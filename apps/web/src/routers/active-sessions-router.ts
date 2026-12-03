@@ -438,6 +438,7 @@ const scopedRosterSessionSchema = z.object({
   organizationId: z.uuid().nullable(),
   title: z.string().nullable(),
   connectionId: z.uuid(),
+  fence: z.uuid(),
   worktreeId: z.string().nullable(),
   status: z.string().nullable(),
   lastActivityAt: z.string().nullable(),
@@ -466,10 +467,10 @@ async function listScopedRoster(
   organizationId: string | null,
   signal: AbortSignal
 ) {
-  if (ctx.interactiveUtsBrowser !== true) {
+  if (process.env.SESSION_INGEST_LIVE_ROSTER !== 'on' || ctx.interactiveUtsBrowser !== true) {
     throw new TRPCError({
       code: 'PRECONDITION_FAILED',
-      message: 'The scoped roster requires a browser session',
+      message: 'Scoped roster is unavailable',
     });
   }
   const { token } = await mintSessionIngestBrowserToken(
@@ -558,11 +559,7 @@ export const activeSessionsRouter = createTRPCRouter({
     .query(async ({ ctx, input }): Promise<{ sessions: ActiveSession[] }> => {
       const organizationId = input?.organizationId;
       const includeCloudAgentSessions = input?.includeCloudAgentSessions === true;
-      if (
-        organizationId !== undefined &&
-        ctx.interactiveUtsBrowser === true &&
-        process.env.SESSION_INGEST_LIVE_ROSTER === 'on'
-      ) {
+      if (organizationId !== undefined && ctx.interactiveUtsBrowser === true) {
         if (organizationId !== null) await ensureMemberOrganizationAccess(ctx.user, organizationId);
         const { sessions } = await listScopedRoster(
           ctx,
@@ -579,6 +576,7 @@ export const activeSessionsRouter = createTRPCRouter({
               status: row.status ?? 'idle',
               connectionId: row.connectionId,
               scopedRosterWorktreeId: row.worktreeId,
+              scopedRosterFence: row.fence,
               createdOnPlatform: row.createdOnPlatform ?? undefined,
               lastActivityAt: row.lastActivityAt ?? undefined,
               createdAt: row.createdAt,
@@ -782,6 +780,7 @@ export const activeSessionsRouter = createTRPCRouter({
         sessionId: z.string().min(1).max(255),
         worktreeId: z.string().min(1).max(255).nullable(),
         connectionId: z.uuid(),
+        fence: z.uuid(),
       })
     )
     .mutation(async ({ ctx, input }) => {

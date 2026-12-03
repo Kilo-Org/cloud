@@ -6,14 +6,13 @@ export const rosterSelectionSchema = z.strictObject({
   sessionId: sessionIdSchema,
   worktreeId: z.string().min(1).max(255).nullable(),
   connectionId: z.uuid(),
+  fence: z.uuid(),
 });
 export type RosterSelection = z.infer<typeof rosterSelectionSchema>;
 
 export const interruptTargetSchema = rosterSelectionSchema.extend({
   command: z.literal('interrupt'),
   instanceId: z.uuid(),
-  fence: z.uuid(),
-  leaseExpiresAt: z.number().int().positive(),
 });
 export type InterruptTarget = z.infer<typeof interruptTargetSchema>;
 

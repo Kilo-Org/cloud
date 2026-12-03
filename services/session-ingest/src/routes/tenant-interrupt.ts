@@ -48,7 +48,7 @@ tenantInterruptApi.post(ticketPath, async c => {
       secret,
       expiresAt,
       grant: { ...session, sub: userId, organizationId: selection.organizationId },
-      target: { ...selection, instanceId, ...row },
+      target: { ...selection, instanceId },
     });
     return c.json({ ticket }, 201);
   } catch {

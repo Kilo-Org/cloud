@@ -127,6 +127,9 @@ type ChatSidebarProps = {
   isDeletionInProgress?: boolean;
   isInSheet?: boolean;
   activeSessions?: ActiveSession[];
+  rosterLoading?: boolean;
+  rosterError?: 'retryable' | 'refused';
+  onRetryRoster?: () => void;
   onInterruptSession?: (sessionId: string) => void;
   isInterruptingSession?: boolean;
   foregroundSession?: SidebarForegroundSessionStatus | null;
@@ -1017,6 +1020,9 @@ export function ChatSidebar({
   isDeletionInProgress = false,
   isInSheet = false,
   activeSessions = [],
+  rosterLoading,
+  rosterError,
+  onRetryRoster,
   onInterruptSession,
   isInterruptingSession,
   foregroundSession,
@@ -1889,14 +1895,41 @@ export function ChatSidebar({
             </button>
           </div>
         )}
+        {rosterError && (
+          <div
+            role="alert"
+            className="text-muted-foreground flex items-center justify-between gap-2 px-2 py-2 text-xs"
+          >
+            <span>
+              {rosterError === 'retryable'
+                ? 'Could not load live CLI sessions. Try again.'
+                : 'Live CLI sessions are not available for this selection.'}
+            </span>
+            {rosterError === 'retryable' && (
+              <button
+                type="button"
+                onClick={onRetryRoster}
+                className="focus-visible:ring-ring rounded px-2 py-1 underline focus-visible:ring-2"
+              >
+                Retry
+              </button>
+            )}
+          </div>
+        )}
         {isLoading || workspaceFolders?.isFirstLoadPending ? (
           <SidebarListSkeleton />
         ) : !hasStoredRows && liveOnlySessions.length === 0 ? (
-          <div className="text-muted-foreground py-8 text-center text-sm">
-            {workspaceGroups?.length
-              ? 'No recent sessions. Use search to find older sessions.'
-              : 'No sessions yet'}
-          </div>
+          rosterLoading ? (
+            <SidebarListSkeleton />
+          ) : (
+            !rosterError && (
+              <div className="text-muted-foreground py-8 text-center text-sm">
+                {workspaceGroups?.length
+                  ? 'No recent sessions. Use search to find older sessions.'
+                  : 'No sessions yet'}
+              </div>
+            )
+          )
         ) : (
           <>
             {hasWorkspaceGroups && workspaceFolders

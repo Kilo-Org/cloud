@@ -19,7 +19,7 @@ import { checkUtsSession } from '../uts-user-gate';
 
 const attachmentSchema = rosterGrantSchema.extend({
   incarnation: z.uuid(),
-  sessionIds: z.array(sessionIdSchema).max(256),
+  claims: z.array(z.object({ sessionId: sessionIdSchema, fence: z.uuid() })).max(256),
   instanceId: z.uuid().optional(),
 });
 type Attachment = z.infer<typeof attachmentSchema>;
@@ -63,7 +63,7 @@ export class TenantConnectionDO extends DurableObject<Env> {
     );
     const pair = new WebSocketPair();
     const server = pair[1];
-    const attachment: Attachment = { ...grant, incarnation: crypto.randomUUID(), sessionIds: [] };
+    const attachment: Attachment = { ...grant, incarnation: crypto.randomUUID(), claims: [] };
     this.ctx.acceptWebSocket(server, [attachment.incarnation]);
     server.serializeAttachment(attachment);
     return new Response(null, { status: 101, webSocket: pair[0] });
@@ -79,7 +79,9 @@ export class TenantConnectionDO extends DurableObject<Env> {
         grant.incarnation === target.connectionId &&
         grant.instanceId &&
         grant.expiresAt * 1000 > Date.now() &&
-        grant.sessionIds.includes(target.sessionId)
+        grant.claims.some(
+          claim => claim.sessionId === target.sessionId && claim.fence === target.fence
+        )
       ) {
         return { ws, grant, instanceId: grant.instanceId };
       }
@@ -108,33 +110,35 @@ export class TenantConnectionDO extends DurableObject<Env> {
     if (!browser.ok) return browser.status === 401 ? 'denied' : 'unavailable';
     if (!cli.ok) return cli.status === 401 ? 'stale' : 'unavailable';
     if (!account || account.blocked) return 'denied';
-    const row = await readInterruptFence(getWorkerDb(connectionString), grant.sub, target);
-    const current = this.selectedSocket(grant.sub, target);
-    if (
-      !row ||
-      row.fence !== target.fence ||
-      row.leaseExpiresAt !== target.leaseExpiresAt ||
-      current?.ws !== selected.ws ||
-      current.instanceId !== target.instanceId ||
-      Math.min(ticket.expiresAt, grant.expiresAt * 1000, row.leaseExpiresAt) <= Date.now()
-    ) {
-      return 'stale';
-    }
-
     const id = crypto.randomUUID();
     const reply = Promise.withResolvers<boolean>();
-    this.pending.set(id, { socket: current.ws, finish: reply.resolve });
-    const timeout = setTimeout(() => reply.resolve(false), 3_000);
+    let timeout: ReturnType<typeof setTimeout> | undefined;
     try {
-      current.ws.send(
-        JSON.stringify({
-          type: 'command',
-          id,
-          command: 'interrupt',
-          sessionId: target.sessionId,
-          data: {},
-        })
-      );
+      const sent = await getWorkerDb(connectionString).transaction(async tx => {
+        // Hold the authoritative row lock through send, never through the ACK wait.
+        const row = await readInterruptFence(tx, grant.sub, target, true);
+        const current = this.selectedSocket(grant.sub, target);
+        if (!row || current?.ws !== selected.ws || current.instanceId !== target.instanceId) {
+          return false;
+        }
+        const now = Date.now();
+        const expiresAt = Math.min(ticket.expiresAt, row.leaseExpiresAt, now + 3_000);
+        if (expiresAt <= now) return false;
+
+        this.pending.set(id, { socket: current.ws, finish: reply.resolve });
+        timeout = setTimeout(() => reply.resolve(false), expiresAt - now);
+        current.ws.send(
+          JSON.stringify({
+            type: 'command',
+            id,
+            command: 'interrupt',
+            sessionId: target.sessionId,
+            data: { fence: target.fence, expiresAt },
+          })
+        );
+        return true;
+      });
+      if (!sent) return 'stale';
       return (await reply.promise) ? 'interrupted' : 'unconfirmed';
     } finally {
       clearTimeout(timeout);
@@ -200,14 +204,16 @@ export class TenantConnectionDO extends DurableObject<Env> {
         const advertised = new Set(frame.sessionIds);
         await releaseLiveRoster(db, {
           ...target,
-          sessionIds: grant.sessionIds.filter(id => !advertised.has(id)),
+          sessionIds: grant.claims.flatMap(({ sessionId }) =>
+            advertised.has(sessionId) ? [] : [sessionId]
+          ),
         });
         const result = await claimLiveRoster(db, {
           ...target,
           sessionIds: frame.sessionIds,
           leaseUntil: new Date(grant.expiresAt * 1000),
         });
-        grant.sessionIds = [...result.claimed];
+        grant.claims = [...result.claimed];
         grant.instanceId = frame.instanceId;
         ws.serializeAttachment(grant);
         if (ws.readyState === WebSocket.OPEN) {
@@ -215,7 +221,7 @@ export class TenantConnectionDO extends DurableObject<Env> {
             JSON.stringify({
               type: 'heartbeat_ack',
               confirmationId: frame.confirmationId,
-              confirmedSessionIds: result.claimed,
+              confirmedClaims: result.claimed,
             })
           );
         }
@@ -238,7 +244,7 @@ export class TenantConnectionDO extends DurableObject<Env> {
       kiloUserId: grant.sub,
       organizationId: grant.organizationId,
       incarnation: grant.incarnation,
-      sessionIds: grant.sessionIds,
+      sessionIds: grant.claims.map(claim => claim.sessionId),
     });
   }
 }

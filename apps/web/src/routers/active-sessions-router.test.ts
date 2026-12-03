@@ -996,6 +996,17 @@ describe('active-sessions-router', () => {
       mockWorkerUrl = 'http://localhost:8821';
     });
 
+    it('refuses an explicit tenant selection when the scoped roster is off', async () => {
+      process.env.SESSION_INGEST_LIVE_ROSTER = 'off';
+      const fetchSpy = jest.spyOn(global, 'fetch');
+      const caller = await utsCaller();
+
+      await expect(caller.activeSessions.list({ organizationId: null })).rejects.toMatchObject({
+        code: 'PRECONDITION_FAILED',
+      });
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
     it('uses the selected tenant roster and never falls back when it is unavailable', async () => {
       process.env.SESSION_INGEST_LIVE_ROSTER = 'on';
       const organizationId = testOrganization.id;
@@ -1014,6 +1025,7 @@ describe('active-sessions-router', () => {
         status: 'busy',
         worktreeId: null,
         connectionId: randomUUID(),
+        fence: randomUUID(),
         leaseExpiresAt: new Date().toISOString(),
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
@@ -1033,6 +1045,7 @@ describe('active-sessions-router', () => {
             organizationId,
             connectionId: row.connectionId,
             scopedRosterWorktreeId: null,
+            scopedRosterFence: row.fence,
           },
         ],
       });

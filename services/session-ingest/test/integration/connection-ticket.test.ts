@@ -67,7 +67,6 @@ describe('connection ticket integration', () => {
       connectionId: crypto.randomUUID(),
       instanceId: crypto.randomUUID(),
       fence: crypto.randomUUID(),
-      leaseExpiresAt: Date.now() + 30_000,
     };
     const state = { grant, target, secret, expiresAt: Date.now() + 5_000 };
     const stub = getStub();

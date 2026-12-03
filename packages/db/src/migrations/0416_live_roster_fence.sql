@@ -1,3 +1,4 @@
+SET LOCAL lock_timeout = '1s';--> statement-breakpoint
 ALTER TABLE "cli_sessions_v2" ADD COLUMN "live_roster_fence" uuid;--> statement-breakpoint
 ALTER TABLE "cli_sessions_v2" ALTER COLUMN "live_roster_fence" SET DEFAULT pg_catalog.gen_random_uuid();--> statement-breakpoint
 ALTER TABLE "cli_sessions_v2" ADD COLUMN "live_roster_claim_incarnation" text;--> statement-breakpoint
@@ -21,4 +22,5 @@ CREATE TRIGGER "cli_sessions_v2_live_roster_fence_trigger"
     OR NEW."cloud_agent_session_scope_id" IS DISTINCT FROM OLD."cloud_agent_session_scope_id"
     OR NEW."cloud_agent_worktree_id" IS DISTINCT FROM OLD."cloud_agent_worktree_id"
   )
-  EXECUTE FUNCTION "cli_sessions_v2_live_roster_fence"();
+  EXECUTE FUNCTION "cli_sessions_v2_live_roster_fence"();--> statement-breakpoint
+SET LOCAL lock_timeout TO DEFAULT;

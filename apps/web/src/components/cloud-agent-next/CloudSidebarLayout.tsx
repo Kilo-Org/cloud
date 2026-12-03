@@ -491,10 +491,12 @@ function CloudSidebarLayoutContent({
   const browser = useUtsBrowserStatus();
   const rosterTenant =
     tenantRosterEnabled && browser?.family === 'uts' ? (organizationId ?? null) : undefined;
-  const { activeSessions } = useActiveSessions(
-    rosterTenant,
-    tenantRosterEnabled && browser?.status === 'loading'
-  );
+  const {
+    activeSessions,
+    isLoading: rosterLoading,
+    rosterError,
+    retryRoster,
+  } = useActiveSessions(rosterTenant, tenantRosterEnabled && browser?.status === 'loading');
   const { mutate: interruptRosterSession, isPending: interruptingRosterSession } = useMutation(
     useTRPC().activeSessions.interruptScopedSession.mutationOptions({
       onSuccess: () => toast.success('Interrupted session'),
@@ -505,12 +507,18 @@ function CloudSidebarLayoutContent({
     (sessionId: string) => {
       if (rosterTenant === undefined) return;
       const row = activeSessions.find(session => session.id === sessionId);
-      if (row?.scopedRosterWorktreeId === undefined || row.organizationId !== rosterTenant) return;
+      if (
+        !row?.scopedRosterFence ||
+        row.scopedRosterWorktreeId === undefined ||
+        row.organizationId !== rosterTenant
+      )
+        return;
       interruptRosterSession({
         organizationId: rosterTenant,
         sessionId: row.id,
         connectionId: row.connectionId,
         worktreeId: row.scopedRosterWorktreeId,
+        fence: row.scopedRosterFence,
       });
     },
     [activeSessions, interruptRosterSession, rosterTenant]
@@ -1190,6 +1198,9 @@ function CloudSidebarLayoutContent({
               onCreateWorktreeChat={handleCreateWorktreeChat}
               isInSheet
               activeSessions={activeSessions}
+              rosterLoading={rosterTenant !== undefined && rosterLoading}
+              rosterError={rosterError}
+              onRetryRoster={retryRoster}
               onInterruptSession={rosterTenant === undefined ? undefined : handleRosterInterrupt}
               isInterruptingSession={interruptingRosterSession}
               foregroundSession={foregroundSession}
@@ -1234,6 +1245,9 @@ function CloudSidebarLayoutContent({
             deletingWorktreeIds={deletingWorktreeIdList}
             onCreateWorktreeChat={handleCreateWorktreeChat}
             activeSessions={activeSessions}
+            rosterLoading={rosterTenant !== undefined && rosterLoading}
+            rosterError={rosterError}
+            onRetryRoster={retryRoster}
             onInterruptSession={rosterTenant === undefined ? undefined : handleRosterInterrupt}
             isInterruptingSession={interruptingRosterSession}
             foregroundSession={foregroundSession}

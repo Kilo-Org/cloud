@@ -38,8 +38,8 @@ export type ClaimLiveRosterParams = LiveRosterTenant & {
 };
 
 export type ClaimLiveRosterResult = {
-  /** Sessions this incarnation now holds. */
-  claimed: readonly string[];
+  /** Sessions and exact fences this incarnation now holds. */
+  claimed: readonly { sessionId: string; fence: string }[];
   /**
    * Sessions the writer did not claim: unknown, another owner's, an exact-tenant
    * mismatch, a lost organization membership, or a different live socket.
@@ -94,14 +94,25 @@ export async function claimLiveRoster(
       memberFilter
     );
 
-    // A legacy row has no fence yet. Initialize it only for rows this claim may
-    // hold, under the same row lock the claim below takes: a concurrent first
-    // claim either initializes it first or reads the committed value. This is a
-    // metadata-shaped row update, never a table rewrite.
+    // A new claim after a lease gap needs a fresh fence, even on the same socket.
     await tx
       .update(cli_sessions_v2)
-      .set({ live_roster_fence: sql`pg_catalog.gen_random_uuid()` })
-      .where(and(owned, isNull(cli_sessions_v2.live_roster_fence), claimable));
+      .set({
+        live_roster_fence: sql`pg_catalog.gen_random_uuid()`,
+        live_roster_claim_incarnation: null,
+        live_roster_claim_fence: null,
+        live_roster_lease_expires_at: null,
+      })
+      .where(
+        and(
+          owned,
+          claimable,
+          or(
+            isNull(cli_sessions_v2.live_roster_fence),
+            lte(cli_sessions_v2.live_roster_lease_expires_at, sql`now()`)
+          )
+        )
+      );
 
     // The claim records the row's current fence. A NULL fence is never written
     // as a credential, and the fence can only change with the row's owner,
@@ -124,11 +135,13 @@ export async function claimLiveRoster(
           claimable
         )
       )
-      .returning({ session_id: cli_sessions_v2.session_id });
+      .returning({
+        sessionId: cli_sessions_v2.session_id,
+        fence: sql<string>`${cli_sessions_v2.live_roster_fence}`,
+      });
 
-    const claimed = rows.map(row => row.session_id);
-    const claimedSet = new Set(claimed);
-    return { claimed, refused: sessionIds.filter(sessionId => !claimedSet.has(sessionId)) };
+    const claimedSet = new Set(rows.map(row => row.sessionId));
+    return { claimed: rows, refused: sessionIds.filter(sessionId => !claimedSet.has(sessionId)) };
   });
 }
 
@@ -207,6 +220,7 @@ export type LiveRosterRow = {
   organizationId: string | null;
   title: string | null;
   connectionId: string;
+  fence: string;
   leaseExpiresAt: string;
   worktreeId: string | null;
   status: string | null;
@@ -235,13 +249,16 @@ function liveClaim(params: ReadLiveRosterParams) {
 }
 
 export async function readInterruptFence(
-  db: WorkerDb,
+  db: Pick<WorkerDb, 'select'>,
   kiloUserId: string,
-  target: Pick<InterruptTarget, 'organizationId' | 'worktreeId' | 'sessionId' | 'connectionId'>
+  target: Pick<
+    InterruptTarget,
+    'organizationId' | 'worktreeId' | 'sessionId' | 'connectionId' | 'fence'
+  >,
+  lock = false
 ) {
-  const [row] = await db
+  const query = db
     .select({
-      fence: cli_sessions_v2.live_roster_fence,
       leaseExpiresAt: cli_sessions_v2.live_roster_lease_expires_at,
     })
     .from(cli_sessions_v2)
@@ -250,15 +267,15 @@ export async function readInterruptFence(
         liveClaim({ kiloUserId, organizationId: target.organizationId }),
         eq(cli_sessions_v2.session_id, target.sessionId),
         eq(cli_sessions_v2.live_roster_claim_incarnation, target.connectionId),
+        eq(cli_sessions_v2.live_roster_fence, target.fence),
         target.worktreeId === null
           ? isNull(cli_sessions_v2.cloud_agent_worktree_id)
           : eq(cli_sessions_v2.cloud_agent_worktree_id, target.worktreeId)
       )
     )
     .limit(1);
-  return row?.fence && row.leaseExpiresAt
-    ? { fence: row.fence, leaseExpiresAt: Date.parse(row.leaseExpiresAt) }
-    : null;
+  const [row] = await (lock ? query.for('no key update', { of: cli_sessions_v2 }) : query);
+  return row?.leaseExpiresAt ? { leaseExpiresAt: Date.parse(row.leaseExpiresAt) } : null;
 }
 
 /**
@@ -287,6 +304,7 @@ export async function readLiveRoster(
       // The WHERE clause guarantees both; the SQL casts keep the result typed
       // without widening the column types elsewhere.
       incarnation: sql<string>`${cli_sessions_v2.live_roster_claim_incarnation}`,
+      fence: sql<string>`${cli_sessions_v2.live_roster_fence}`,
       lease_expires_at: sql<string>`${cli_sessions_v2.live_roster_lease_expires_at}::text`,
     })
     .from(cli_sessions_v2)
@@ -297,6 +315,7 @@ export async function readLiveRoster(
     organizationId: row.organization_id,
     title: row.title,
     connectionId: row.incarnation,
+    fence: row.fence,
     leaseExpiresAt: row.lease_expires_at,
     worktreeId: row.worktree_id,
     status: row.status,

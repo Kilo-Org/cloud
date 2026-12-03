@@ -27,7 +27,7 @@ import { getSessionIngestDO } from './dos/SessionIngestDO';
 import { getSessionAccessCacheDO } from './dos/SessionAccessCacheDO';
 import { getUserConnectionDO } from './dos/UserConnectionDO';
 import { getWorkerDb } from '@kilocode/db/client';
-import { clearLiveRosterOrganizationClaims } from './services/live-roster';
+import { clearLiveRosterOrganizationClaims, liveRosterEnabled } from './services/live-roster';
 import { getSessionExport } from './services/session-export';
 import { resolveSessionShareToken } from './services/session-share-token';
 import {
@@ -290,21 +290,25 @@ app.post(
       return c.json({ success: false, error: 'Invalid request', issues: parsed.error.issues }, 400);
     }
 
+    await getUserConnectionDO(c.env, { kiloUserId: parsed.data.kiloUserId }).closeViewerSockets();
+
     await withDORetry(
       () => getSessionAccessCacheDO(c.env, { kiloUserId: parsed.data.kiloUserId }),
       sessionCache => sessionCache.invalidateOrganization(parsed.data.organizationId),
       'SessionAccessCacheDO.invalidateOrganization'
     );
 
-    // A removed member's live-roster claims for this organization stop being
-    // evidence now, not when the lease would have expired, so a later re-add
-    // inside the lease window cannot revive the pre-removal claim.
-    await clearLiveRosterOrganizationClaims(getWorkerDb(c.env.HYPERDRIVE.connectionString), {
-      kiloUserId: parsed.data.kiloUserId,
-      organizationId: parsed.data.organizationId,
-    });
-
-    await getUserConnectionDO(c.env, { kiloUserId: parsed.data.kiloUserId }).closeViewerSockets();
+    if (liveRosterEnabled(c.env)) {
+      const cleanup = Promise.resolve()
+        .then(() =>
+          clearLiveRosterOrganizationClaims(
+            getWorkerDb(c.env.HYPERDRIVE.connectionString),
+            parsed.data
+          )
+        )
+        .catch(() => console.error('Could not clear live roster claims on membership removal'));
+      requestContext(c)?.waitUntil(cleanup);
+    }
 
     return c.body(null, 204);
   }

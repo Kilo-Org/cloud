@@ -54,6 +54,7 @@ type TestBindings = {
   NEXTAUTH_SECRET_RAW?: string;
   STS: ReturnType<typeof testSts>;
   SESSION_SHARE_TOKEN_MIN_IAT: string;
+  SESSION_INGEST_LIVE_ROSTER?: 'on' | 'off';
 };
 
 function makeDbFakes() {
@@ -191,41 +192,51 @@ describe('session access invalidation route', () => {
     );
   });
 
-  it('closes the removed member viewer sockets', async () => {
-    const cache = { invalidateOrganization: vi.fn(async () => undefined) };
-    vi.mocked(getSessionAccessCacheDO).mockReturnValue(
-      cache as unknown as ReturnType<typeof getSessionAccessCacheDO>
-    );
-    const closeViewerSockets = vi.fn(async () => 1);
-    vi.mocked(getUserConnectionDO).mockReturnValue({
-      closeViewerSockets,
-    } as unknown as ReturnType<typeof getUserConnectionDO>);
+  it.each(['on', 'off'] as const)(
+    'closes the removed member viewer sockets with roster %s',
+    async roster => {
+      const cache = { invalidateOrganization: vi.fn(async () => undefined) };
+      vi.mocked(getSessionAccessCacheDO).mockReturnValue(
+        cache as unknown as ReturnType<typeof getSessionAccessCacheDO>
+      );
+      const closeViewerSockets = vi.fn(async () => 1);
+      vi.mocked(getUserConnectionDO).mockReturnValue({
+        closeViewerSockets,
+      } as unknown as ReturnType<typeof getUserConnectionDO>);
+      const update = vi.fn(() => {
+        throw new Error('Postgres unavailable');
+      });
+      vi.mocked(getWorkerDb).mockReturnValue({ update } as unknown as ReturnType<
+        typeof getWorkerDb
+      >);
+      const env = { ...defaultEnv, SESSION_INGEST_LIVE_ROSTER: roster };
 
-    const res = await app.request(
-      '/internal/session-access/invalidate',
-      {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          Authorization: `Bearer ${await invalidateBearer()}`,
+      const res = await app.request(
+        '/internal/session-access/invalidate',
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            Authorization: `Bearer ${await invalidateBearer()}`,
+          },
+          body: JSON.stringify({
+            kiloUserId: 'usr_removed',
+            organizationId: '11111111-1111-4111-8111-111111111111',
+          }),
         },
-        body: JSON.stringify({
-          kiloUserId: 'usr_removed',
-          organizationId: '11111111-1111-4111-8111-111111111111',
-        }),
-      },
-      defaultEnv
-    );
+        env
+      );
 
-    expect(res.status).toBe(204);
-    expect(getUserConnectionDO).toHaveBeenCalledWith(defaultEnv, {
-      kiloUserId: 'usr_removed',
-    });
-    expect(closeViewerSockets).toHaveBeenCalled();
-    expect(cache.invalidateOrganization).toHaveBeenCalledWith(
-      '11111111-1111-4111-8111-111111111111'
-    );
-  });
+      expect(res.status).toBe(204);
+      expect(getUserConnectionDO).toHaveBeenCalledWith(env, { kiloUserId: 'usr_removed' });
+      expect(closeViewerSockets).toHaveBeenCalled();
+      if (roster === 'off') expect(update).not.toHaveBeenCalled();
+      else expect(closeViewerSockets).toHaveBeenCalledBefore(update);
+      expect(cache.invalidateOrganization).toHaveBeenCalledWith(
+        '11111111-1111-4111-8111-111111111111'
+      );
+    }
+  );
 });
 
 describe('internal-secret middleware', () => {

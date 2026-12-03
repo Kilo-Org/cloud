@@ -30,6 +30,7 @@ export const activeSessionSchema = z.object({
   title: z.string(),
   connectionId: z.string(),
   scopedRosterWorktreeId: z.string().nullable().optional(),
+  scopedRosterFence: z.uuid().optional(),
   gitUrl: z.string().optional(),
   gitBranch: z.string().optional(),
   createdOnPlatform: z.string().optional(),

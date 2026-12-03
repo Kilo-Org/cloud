@@ -224,10 +224,6 @@
             "name": "USER_CONNECTION_DO",
             "class_name": "UserConnectionDO",
           },
-          {
-            "name": "TENANT_CONNECTION_DO",
-            "class_name": "TenantConnectionDO",
-          },
         ],
       },
       "migrations": [
@@ -238,10 +234,6 @@
         {
           "tag": "v2",
           "new_sqlite_classes": ["UserConnectionDO"],
-        },
-        {
-          "tag": "v4",
-          "new_sqlite_classes": ["TenantConnectionDO"],
         },
       ],
       "kv_namespaces": [],

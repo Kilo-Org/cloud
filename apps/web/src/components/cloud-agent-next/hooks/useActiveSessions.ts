@@ -27,6 +27,7 @@ export type ActiveSession = ActiveSessionWithConnectionData & {
   lastActivityAt?: string;
   statusUpdatedAt?: string;
   scopedRosterWorktreeId?: string | null;
+  scopedRosterFence?: string;
 };
 
 type CliConnectionPayload = {
@@ -189,6 +190,8 @@ export function useActiveSessions(
 ): {
   activeSessions: ActiveSession[];
   isLoading: boolean;
+  rosterError?: 'retryable' | 'refused';
+  retryRoster: () => void;
 } {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
@@ -198,15 +201,27 @@ export function useActiveSessions(
     scoped ? { organizationId } : undefined
   );
   const activeSessionsQueryKey = useMemo(() => trpc.activeSessions.list.queryKey(), [trpc]);
-  const { data, isLoading, refetch } = useQuery({
+  const { data, error, isLoading, refetch } = useQuery({
     ...queryOptions,
     enabled: !paused,
-    refetchInterval: 10_000,
+    ...(scoped && {
+      retry: (count, error) => count < 2 && error.data?.code === 'SERVICE_UNAVAILABLE',
+    }),
+    refetchInterval: query =>
+      scoped && query.state.error && query.state.error.data?.code !== 'SERVICE_UNAVAILABLE'
+        ? false
+        : 10_000,
     staleTime: 5_000,
   });
+  const rosterError =
+    scoped && error
+      ? error.data?.code === 'SERVICE_UNAVAILABLE'
+        ? 'retryable'
+        : 'refused'
+      : undefined;
   const activeSessions = useMemo(
-    () => (paused ? [] : (data?.sessions ?? []).filter(isRootSession)),
-    [data?.sessions, paused]
+    () => (paused || rosterError ? [] : (data?.sessions ?? []).filter(isRootSession)),
+    [data?.sessions, paused, rosterError]
   );
 
   useEffect(() => {
@@ -261,5 +276,7 @@ export function useActiveSessions(
   return {
     activeSessions,
     isLoading,
+    rosterError,
+    retryRoster: () => void refetch(),
   };
 }

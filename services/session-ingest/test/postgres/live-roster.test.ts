@@ -7,6 +7,7 @@ import {
   clearLiveRosterOrganizationClaims,
   LIVE_ROSTER_LEASE_MS,
   liveRosterEnabled,
+  readInterruptFence,
   readLiveRoster,
   releaseLiveRoster,
 } from '../../src/services/live-roster';
@@ -118,7 +119,7 @@ describe('live roster claim', () => {
       'conn-org-a'
     );
     // Personal and org B are a different tenant; peer is another owner.
-    expect(result.claimed).toEqual([orgASession]);
+    expect(result.claimed.map(row => row.sessionId)).toEqual([orgASession]);
     expect(result.refused).toEqual([personalSession, orgBSession, peerSession]);
 
     const roster = await read(organizationA);
@@ -131,9 +132,9 @@ describe('live roster claim', () => {
   });
 
   it('reads personal and one organization independently, never across tenants', async () => {
-    expect((await claim([personalSession], null, 'conn-personal')).claimed).toEqual([
-      personalSession,
-    ]);
+    expect(
+      (await claim([personalSession], null, 'conn-personal')).claimed.map(row => row.sessionId)
+    ).toEqual([personalSession]);
     expect((await read(null)).map(row => row.sessionId)).toEqual([personalSession]);
     expect((await read(organizationA)).map(row => row.sessionId)).toEqual([orgASession]);
     expect(await read(organizationB)).toEqual([]);
@@ -142,7 +143,7 @@ describe('live roster claim', () => {
   it('renews the same incarnation without dropping the claim', async () => {
     const before = await fenceOf(personalSession);
     const renewed = await claim([personalSession], null, 'conn-personal');
-    expect(renewed.claimed).toEqual([personalSession]);
+    expect(renewed.claimed).toEqual([{ sessionId: personalSession, fence: before }]);
     expect(await fenceOf(personalSession)).toBe(before);
     expect((await read(null)).map(row => row.sessionId)).toEqual([personalSession]);
   });
@@ -177,9 +178,9 @@ describe('live roster invalidation', () => {
     expect((await claim([personalSession], null, 'conn-personal')).refused).toEqual([
       personalSession,
     ]);
-    expect((await claim([personalSession], null, 'conn-personal-2')).claimed).toEqual([
-      personalSession,
-    ]);
+    expect(
+      (await claim([personalSession], null, 'conn-personal-2')).claimed.map(row => row.sessionId)
+    ).toEqual([personalSession]);
     const roster = await read(null);
     expect(roster.map(row => row.sessionId)).toEqual([personalSession]);
     expect(roster[0].connectionId).toBe('conn-personal-2');
@@ -203,9 +204,9 @@ describe('live roster invalidation', () => {
     });
 
     expect(await read(null)).toEqual([]);
-    expect((await claim([personalSession], null, 'conn-recreated')).claimed).toEqual([
-      personalSession,
-    ]);
+    expect(
+      (await claim([personalSession], null, 'conn-recreated')).claimed.map(row => row.sessionId)
+    ).toEqual([personalSession]);
   });
 
   it('a stale close cannot retire the replacement claim', async () => {
@@ -219,9 +220,9 @@ describe('live roster invalidation', () => {
       .update(cli_sessions_v2)
       .set({ live_roster_lease_expires_at: sql`now() - interval '1 second'` })
       .where(eq(cli_sessions_v2.session_id, personalSession));
-    expect((await claim([personalSession], null, 'conn-replacement')).claimed).toEqual([
-      personalSession,
-    ]);
+    expect(
+      (await claim([personalSession], null, 'conn-replacement')).claimed.map(row => row.sessionId)
+    ).toEqual([personalSession]);
 
     // The stale close names the original incarnation; it releases nothing.
     const released = await releaseLiveRoster(workerDb(), {
@@ -250,11 +251,32 @@ describe('live roster invalidation', () => {
     expect(LIVE_ROSTER_LEASE_MS).toBeGreaterThan(0);
   });
 
+  it('rejects the old selection when the same socket releases and reclaims a session', async () => {
+    const incarnation = 'conn-replacement';
+    await claim([personalSession], null, incarnation);
+    const [selection] = await read(null);
+    if (!selection) throw new Error('Expected the original claim');
+    await releaseLiveRoster(workerDb(), {
+      kiloUserId: owner,
+      organizationId: null,
+      incarnation,
+      sessionIds: [personalSession],
+    });
+    await claim([personalSession], null, incarnation);
+    const [replacement] = await read(null);
+    if (!replacement) throw new Error('Expected the replacement claim');
+    expect(replacement.connectionId).toBe(selection.connectionId);
+    await expect(readInterruptFence(workerDb(), owner, selection)).resolves.toBeNull();
+    await expect(readInterruptFence(workerDb(), owner, replacement)).resolves.not.toBeNull();
+  });
+
   it('lost membership stops the read; clearing on removal prevents a re-add revival', async () => {
     await expireLease(orgASession);
-    expect((await claim([orgASession], organizationA, 'conn-membership')).claimed).toEqual([
-      orgASession,
-    ]);
+    expect(
+      (await claim([orgASession], organizationA, 'conn-membership')).claimed.map(
+        row => row.sessionId
+      )
+    ).toEqual([orgASession]);
     expect((await read(organizationA)).map(row => row.sessionId)).toEqual([orgASession]);
 
     await client.db.execute(

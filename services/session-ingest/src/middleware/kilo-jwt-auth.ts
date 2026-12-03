@@ -17,8 +17,10 @@ import {
 import { decodeJwt, decodeProtectedHeader } from 'jose';
 import { userBearerAcceptance, userBearerFamily } from '@kilocode/worker-uts-auth';
 import {
+  SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE,
   SESSION_INGEST_DELETE_SCOPE,
   SESSION_INGEST_DEV_CONNECTIONS_MANAGE_SCOPE,
+  SESSION_INGEST_LIVE_COMMAND_SCOPE,
   signerOfTokenKid,
 } from '@kilocode/uts-contracts';
 import { MAX_AUTHORIZATION_LENGTH, PAT_PREFIX } from '@kilocode/verify';
@@ -28,6 +30,7 @@ import type { Env } from '../env';
 import { readSessionIngestSecret } from '../secrets';
 import { requestContext } from '../request-context';
 import { resolveConnectionTicket } from '../dos/connection-ticket';
+import { liveRosterEnabled } from '../services/live-roster';
 import { deleteScopeEnabled } from '../services/session-delete-policy';
 import type { CliRelayGrant } from '../dos/cli-relay-grant';
 import {
@@ -51,7 +54,7 @@ export type KiloJwtAuthVariables = {
   deletionAudience?: boolean;
   utsRoute?: SessionIngestUtsRoute;
   userBearer?: 'uts';
-  /** The verified `live.connect` grant of a minted relay ticket (UTC seconds). */
+  /** The verified browser grant behind a relay or scoped command ticket (UTC seconds). */
   utsSession?: { sid: string; issuedAt: number; expiresAt: number };
   /** The grant a redeemed relay ticket names, after the redemption re-check. */
   ticketSession?: TicketSession & { confirmedAt: number };
@@ -84,10 +87,17 @@ export async function userBearerMetadata(env: Env): Promise<Response | null> {
   const metadata = z
     .looseObject({ scopes_supported: z.array(z.string()) })
     .parse(await response.json());
-  // Advertise the mutation scope exactly when its route accepts the scoped bearer.
-  metadata.scopes_supported = metadata.scopes_supported.filter(
-    scope => scope !== SESSION_INGEST_DELETE_SCOPE || deleteScopeEnabled(env)
-  );
+  const rosterEnabled = liveRosterEnabled(env);
+  metadata.scopes_supported = metadata.scopes_supported.filter(scope => {
+    if (scope === SESSION_INGEST_DELETE_SCOPE) return deleteScopeEnabled(env);
+    if (
+      scope === SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE ||
+      scope === SESSION_INGEST_LIVE_COMMAND_SCOPE ||
+      scope === 'session-ingest:live.register'
+    )
+      return rosterEnabled;
+    return true;
+  });
   return Response.json(metadata, { headers: response.headers });
 }
 
@@ -378,10 +388,12 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
       }
       c.set('user_id', userId);
       c.set('userBearer', 'uts');
-      // The verified grant behind this token: `live.connect` mints a relay ticket from it, and
-      // the ticket carries it so redemption can recheck the same grant.
       const sid = decision.claims.sid;
-      if (route === 'connect' && !cliWebsocketUpgrade && typeof sid === 'string') {
+      if (
+        (route === 'connect' || route === 'live-command') &&
+        !cliWebsocketUpgrade &&
+        typeof sid === 'string'
+      ) {
         c.set('utsSession', {
           sid,
           issuedAt: decision.claims.iat,

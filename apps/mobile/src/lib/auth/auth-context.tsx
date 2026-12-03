@@ -49,7 +49,11 @@ import {
   writeCredentials,
 } from '@/lib/auth/credentials';
 import { readLegacyOwnership } from '@/lib/auth/legacy-retirement';
-import { getManagedAuthOwner, setManagedAuthOwner } from '@/lib/auth/managed-owner';
+import {
+  getManagedAuthOwner,
+  type ManagedAuthOwner,
+  setManagedAuthOwner,
+} from '@/lib/auth/managed-owner';
 import {
   clearActiveToken,
   getActiveToken,
@@ -168,6 +172,14 @@ async function observePreloadRejection(preload: Promise<string | null>): Promise
 }
 void observePreloadRejection(preloadedAuthToken);
 void observePreloadRejection(preloadedRefreshToken);
+
+/** The account a sign-out owes delivery cleanup for: the signed-in one, or an offline start's. */
+function retiringAccountOf(owner: ManagedAuthOwner): string | undefined {
+  if (owner.kind === 'account') {
+    return owner.userId;
+  }
+  return owner.kind === 'unresolved' ? getAuthenticatedOwner().offlineUserId : undefined;
+}
 
 const jwtPayloadSchema = z.object({ kiloUserId: z.string().optional() });
 
@@ -927,13 +939,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       if (MOBILE_USES_UTS) {
         const managedOwner = getManagedAuthOwner();
         const signOutEpoch = currentAuthEpoch();
-        // An offline start names its account without resolving it; its rows are owed too.
-        const retiringUserId =
-          managedOwner.kind === 'account'
-            ? managedOwner.userId
-            : managedOwner.kind === 'unresolved'
-              ? getAuthenticatedOwner().offlineUserId
-              : undefined;
+        const retiringUserId = retiringAccountOf(managedOwner);
         setManagedAuthOwner({ kind: 'unresolved' });
         try {
           const store = await import('@/lib/auth/uts-session');

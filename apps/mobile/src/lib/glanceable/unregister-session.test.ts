@@ -96,7 +96,7 @@ describe('deleteActivityTokens with a managed session', () => {
       })
     ).resolves.toEqual([]);
     expect(mocks.journal).toHaveBeenCalledWith('u1', { activity: [rows[1]] });
-    expect(mocks.settle).toHaveBeenCalledWith('u1', { activity: [] });
+    expect(mocks.settle).toHaveBeenCalledWith('u1', { expo: [], activity: [] });
     expect(record.size).toBe(0);
   });
 

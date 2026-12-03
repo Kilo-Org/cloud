@@ -217,7 +217,7 @@ async function runReconciliation(
     return { kind: persisted ? 'expired-discarded' : 'expired-retained' };
   }
   if (MOBILE_USES_UTS && owner !== null) {
-    return convertManagedRecords(epoch, owned, kept, owner);
+    return convertManagedRecords(epoch, owner, { owned, kept });
   }
 
   const outcomes = await Promise.all(
@@ -251,20 +251,15 @@ async function runReconciliation(
  */
 async function convertManagedRecords(
   epoch: number,
-  owned: readonly LogoutCleanupRecord[],
-  kept: LogoutCleanupRecord[],
-  owner: DeliveryOwner
+  owner: DeliveryOwner,
+  records: { owned: readonly LogoutCleanupRecord[]; kept: LogoutCleanupRecord[] }
 ): Promise<ReconciliationAttemptOutcome> {
-  let versions: { expo: DeliveryVersion[]; activity: ActivityRegistration[] };
-  try {
-    versions = await observeRecords(owned, owner);
-    owner.assertCurrent();
-    await journalDeliveryVersions(owner.userId, versions);
-  } catch {
+  const versions = await journalRecords(records.owned, owner).catch(() => null);
+  if (versions === null) {
     // Nothing was journaled or sent: the records stay for the next attempt.
     return { kind: 'attempted', tombstoneDeleted: false };
   }
-  const persisted = await persistRecords(epoch, kept);
+  const persisted = await persistRecords(epoch, records.kept);
   if (persisted) {
     await retireJournaledVersions(trpcClient.user, owner, versions).catch(() => undefined);
   }
@@ -272,10 +267,11 @@ async function convertManagedRecords(
 }
 
 /**
- * The owner's rows that the records' tokens name now, as one owned lookup
- * observes them. Rejects when that cannot be known yet.
+ * Journals the owner's rows that the records' tokens name now, as one owned
+ * lookup observes them, and answers those versions. Rejects, having journaled
+ * nothing, when that cannot be known yet or the journal cannot hold them.
  */
-async function observeRecords(
+async function journalRecords(
   records: readonly LogoutCleanupRecord[],
   owner: DeliveryOwner
 ): Promise<{ expo: DeliveryVersion[]; activity: ActivityRegistration[] }> {
@@ -305,7 +301,10 @@ async function observeRecords(
     ),
     activityTokens.length === 0 ? [] : readActivityRegistrations(client, activityTokens),
   ]);
-  return { expo: expo.filter(row => row !== null), activity };
+  const versions = { expo: expo.filter(row => row !== null), activity };
+  owner.assertCurrent();
+  await journalDeliveryVersions(owner.userId, versions);
+  return versions;
 }
 
 /**

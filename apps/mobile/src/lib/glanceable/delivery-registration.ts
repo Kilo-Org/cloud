@@ -132,7 +132,7 @@ async function registerToken(target: Registration, token: string): Promise<void>
         return;
       }
       target.tokens.add(token);
-      if (MOBILE_USES_UTS && target.userId !== null) {
+      if (MOBILE_USES_UTS && target.kind !== 'ios_activity' && target.userId !== null) {
         // A restarted process knows the scope's row only by this durable record.
         rememberSessionTokenIdentity(
           scopeIdentityKey(target.kind),

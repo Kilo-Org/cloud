@@ -9,6 +9,7 @@ import {
   type RuntimeAuthorization,
 } from '@kilocode/worker-utils/runtime-authorization';
 import type { EgressMode } from '@kilocode/worker-utils/egress-allowlist';
+import type { CloudAgentQueueReport } from '@kilocode/worker-utils/cloud-agent-queue-report';
 import { UTS_ENDPOINTS } from '@kilocode/uts-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
@@ -34,6 +35,7 @@ import {
 import { getWorktreeWorkspacePath } from '../../src/workspace.js';
 import { withStackedWorkspaceInstruction } from '../../src/session/stacked-workspace-instruction.js';
 import { createWithInitialAdmissionReplay } from '../../src/session/initial-admission-rpc.js';
+import { readReportAnchor } from '../../src/sandbox-session/report-outbox.js';
 import type { ControlPlanePromptPayload } from '../../src/shared/control-plane-protocol.js';
 import type {
   PublishCloudAgentSessionStatusParams,
@@ -384,10 +386,10 @@ afterEach(async () => {
 });
 
 describe('SandboxSessionV2 worker RPC surface', () => {
-  it.each(['before commit', 'after message persistence', 'after commit'])(
+  it.each(['before commit', 'after message persistence', 'after admission commit', 'after commit'])(
     'replays grouped initial admission after an RPC fault %s',
     async faultPhase => {
-      const { stub, peer, sessionId, sessionMetadata, sandboxSelection } =
+      const { stub, peer, sessionId, kiloId, sessionMetadata, sandboxSelection } =
         await setupGeneratedTitleSession();
       peer.prepareView = peer.view('ready');
       const firstMessageId = messageId();
@@ -399,7 +401,11 @@ describe('SandboxSessionV2 worker RPC surface', () => {
       const queuedEvents = () =>
         runInDurableObject(stub, (_instance, state) =>
           drizzle(state.storage)
-            .select({ entity: events.entity_id, cursor: events.mutation_cursor })
+            .select({
+              entity: events.entity_id,
+              cursor: events.mutation_cursor,
+              timestamp: events.timestamp,
+            })
             .from(events)
             .where(eq(events.stream_event_type, 'cloud.message.queued'))
             .all()
@@ -414,6 +420,22 @@ describe('SandboxSessionV2 worker RPC surface', () => {
       const readStoredMessageIds = () =>
         runInDurableObject(stub, (_instance, state) => storedMessageIds(state.storage));
       let interruptedMessageIds: string[] | undefined;
+      const reports: CloudAgentQueueReport[] = [];
+      if (faultPhase === 'after admission commit') {
+        await runInDurableObject(stub, (_instance, state) => {
+          const transaction = state.storage.transaction.bind(state.storage);
+          const intercept = vi
+            .spyOn(state.storage, 'transaction')
+            .mockImplementation(async callback => {
+              const result = await transaction(callback);
+              if (typeof result === 'object' && result !== null && 'queuedEvents' in result) {
+                intercept.mockRestore();
+                throw new Error('Interrupted after admission commit');
+              }
+              return result;
+            });
+        });
+      }
       if (faultPhase === 'after message persistence') {
         await runInDurableObject(stub, (instance, state) => {
           const queries = instance['eventQueries'];
@@ -422,6 +444,11 @@ describe('SandboxSessionV2 worker RPC surface', () => {
             if (event.streamEventType !== 'cloud.message.queued') return upsert(event);
             intercept.mockRestore();
             interruptedMessageIds = storedMessageIds(state.storage);
+            expect(readReportAnchor(state.storage)).toMatchObject({
+              kiloSessionId: kiloId,
+              initialMessageId: firstMessageId,
+              createdAt: event.timestamp,
+            });
             throw new Error('Interrupted before queue event write');
           });
         });
@@ -435,7 +462,10 @@ describe('SandboxSessionV2 worker RPC surface', () => {
           const firstStub = sessions.getByName(sessionId);
           return {
             createSessionWithInitialAdmission: async firstInput => {
-              if (faultPhase === 'after message persistence') {
+              if (
+                faultPhase === 'after message persistence' ||
+                faultPhase === 'after admission commit'
+              ) {
                 const failure = await runInDurableObject(firstStub, async instance => {
                   try {
                     await instance.createSessionWithInitialAdmission(firstInput);
@@ -443,10 +473,33 @@ describe('SandboxSessionV2 worker RPC surface', () => {
                     return error instanceof Error ? error.message : undefined;
                   }
                 });
-                expect(failure).toBe('Interrupted before queue event write');
-                expect(interruptedMessageIds).toEqual([firstMessageId]);
-                expect(await readStoredMessageIds()).toEqual([]);
-                expect(await queuedEvents()).toEqual([]);
+                if (faultPhase === 'after message persistence') {
+                  expect(failure).toBe('Interrupted before queue event write');
+                  expect(interruptedMessageIds).toEqual([firstMessageId]);
+                  expect(await readStoredMessageIds()).toEqual([]);
+                  expect(await queuedEvents()).toEqual([]);
+                  await expect(
+                    runInDurableObject(firstStub, (_instance, state) =>
+                      readReportAnchor(state.storage)
+                    )
+                  ).resolves.toBeUndefined();
+                } else {
+                  expect(failure).toBe('Interrupted after admission commit');
+                  expect(await readStoredMessageIds()).toEqual([firstMessageId]);
+                  committedEvents = await queuedEvents();
+                  expect(committedEvents).toHaveLength(1);
+                  expect(peer.deliverCalls).toHaveLength(0);
+                  await evictAllDurableObjects();
+                  await installGeneratedTitleFakes(stub);
+                  await runInDurableObject(stub, instance => {
+                    instance.sandboxPeerFor = () => peer;
+                    instance.env.CLOUD_AGENT_REPORT_QUEUE = {
+                      async send(report: CloudAgentQueueReport) {
+                        reports.push(report);
+                      },
+                    } as typeof instance.env.CLOUD_AGENT_REPORT_QUEUE;
+                  });
+                }
               }
               if (faultPhase === 'after commit') {
                 const result = await firstStub.createSessionWithInitialAdmission(firstInput);
@@ -480,9 +533,24 @@ describe('SandboxSessionV2 worker RPC surface', () => {
       ]);
       const storedEvents = await queuedEvents();
       expect(storedEvents).toEqual([
-        { entity: `cloud-message/queued/${firstMessageId}`, cursor: expect.any(Number) },
+        {
+          entity: `cloud-message/queued/${firstMessageId}`,
+          cursor: expect.any(Number),
+          timestamp: expect.any(Number),
+        },
       ]);
-      if (faultPhase === 'after commit') expect(storedEvents).toEqual(committedEvents);
+      if (committedEvents !== undefined) expect(storedEvents).toEqual(committedEvents);
+      if (faultPhase === 'after admission commit') {
+        const originalEvent = committedEvents?.[0];
+        if (originalEvent === undefined) throw new Error('Missing committed queue event');
+        await stub.onOutcome({ sessionId, status: 'completed', lastMessageId: firstMessageId });
+        expect(reports).toHaveLength(1);
+        expect(reports[0]?.session).toMatchObject({
+          kiloSessionId: kiloId,
+          initialMessageId: firstMessageId,
+          reportingCreatedAt: new Date(originalEvent.timestamp).toISOString(),
+        });
+      }
     }
   );
 

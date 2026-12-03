@@ -2372,6 +2372,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       const { queuedEvents, clearedTransportFailure } = await this.ctx.storage.transaction(
         async () => {
           await this.persistMessages(reduction.changed);
+          this.ensureReportAnchor(reduction.changed[0]);
           const clearedTransportFailure = this.readRetainedTransportFailure() !== null;
           if (clearedTransportFailure) {
             this.db.delete(events).where(eq(events.entity_id, CLOUD_STATUS_ENTITY_ID)).run();
@@ -2385,7 +2386,6 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       this.messages = reduction.messages;
       if (clearedTransportFailure) this.emitCloudStatus(null);
       for (const event of queuedEvents) this.broadcast(event);
-      this.ensureReportAnchor(reduction.changed[0]);
       if (this.messages.length === 1 && this.metadata !== null) {
         this.ctx.waitUntil(generateSessionTitle(this.env, this.metadata, parsed.turn));
       }

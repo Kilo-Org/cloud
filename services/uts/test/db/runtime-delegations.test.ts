@@ -69,7 +69,8 @@ const config: UtsConfig = {
   managerBaseUrl: null,
   loginRotation: { status: 'off' },
 };
-const subjectScope = 'kilo-api:cloud-agent.sessions.read';
+const subjectScope = 'kilo-api:cloud-agent.sessions.write';
+const readScope = 'kilo-api:cloud-agent.sessions.read';
 const now = Math.floor(Date.now() / 1000);
 const deadline = now + 120;
 const keyPair = await generateKeyPair('EdDSA', { extractable: true });
@@ -107,26 +108,26 @@ afterAll(async () => {
   await db.drop();
 });
 
-async function issue(orgId?: string, subjectKid = kid, bundle = cachedBundle) {
+async function exchange(scope: string, orgId?: string, subjectKid = kid, bundle = cachedBundle) {
   const accountId = await insertAccount(owner);
-  const sessionId = await insertDeviceSession(owner, accountId, 'mobile');
+  const sessionId = await insertDeviceSession(owner, accountId, 'desktop');
   const grantId = randomUUID();
   await owner.query(
     `INSERT INTO uts.refresh_grants (
        id, account_id, device_session_id, client_id, client_class, token_hash, dpop_jkt,
        allowed_scopes, org_id, idle_expires_at, expires_at
-     ) VALUES ($1, $2, $3, 'kilo-mobile', 'mobile', $4, $5, $6, $7,
+     ) VALUES ($1, $2, $3, 'kilo-extension', 'desktop', $4, $5, $6, $7,
        now() + interval '1 day', now() + interval '2 days')`,
-    [grantId, accountId, sessionId, randomHash(), randomHash(), [subjectScope], orgId ?? null]
+    [grantId, accountId, sessionId, randomHash(), randomHash(), [scope], orgId ?? null]
   );
   const subject = await new SignJWT({
     iss: config.endpoints.issuer,
     aud: 'kilo-api',
     sub: accountId,
     sid: grantId,
-    client_id: 'kilo-mobile',
+    client_id: 'kilo-extension',
     jti: randomUUID(),
-    scope: subjectScope,
+    scope,
     ...(orgId === undefined ? {} : { org: orgId }),
     iat: now,
     exp: now + 60,
@@ -167,6 +168,11 @@ async function issue(orgId?: string, subjectKid = kid, bundle = cachedBundle) {
       },
     }
   );
+  return { accountId, grantId, response };
+}
+
+async function issue(orgId?: string, subjectKid = kid, bundle = cachedBundle) {
+  const { accountId, grantId, response } = await exchange(subjectScope, orgId, subjectKid, bundle);
   expect(response.status).toBe(200);
   const issued = TokenExchangeResponseSchema.parse(await response.json());
   if (issued.delegation_id === undefined) throw new Error('missing delegation id');
@@ -445,7 +451,7 @@ describe('Cloud Agent runtime delegation', () => {
       const exchanged = await verify(issued.access_token, now);
       expect(exchanged).toMatchObject({
         sub: accountId,
-        client_id: 'kilo-mobile',
+        client_id: 'kilo-extension',
         sid: grantId,
         act: { sub: actor },
       });
@@ -460,7 +466,7 @@ describe('Cloud Agent runtime delegation', () => {
       expect(renewal).toMatchObject({ scope: KILO_GATEWAY_INFERENCE_SCOPE, expires_in: 30 });
       expect(renewed).toMatchObject({
         sub: accountId,
-        client_id: 'kilo-mobile',
+        client_id: 'kilo-extension',
         sid: grantId,
         act: { sub: actor },
         exp: deadline,
@@ -470,6 +476,16 @@ describe('Cloud Agent runtime delegation', () => {
       expect(renewed.jti).not.toBe(exchanged.jti);
     }
   );
+
+  it('refuses a read-scope subject and stores no delegation', async () => {
+    const { grantId, response } = await exchange(readScope);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: 'invalid_scope' });
+    const stored = await owner.query('SELECT 1 FROM uts.runtime_delegations WHERE grant_id = $1', [
+      grantId,
+    ]);
+    expect(stored.rowCount).toBe(0);
+  });
 
   it('does not mint without a delegation, including for another workload', async () => {
     await invalidGrant(await act(randomUUID()));

@@ -614,12 +614,13 @@ statements. The run serves the metadata document and the fake STS key set itself
 
 ## Cloud Agent runtime delegation
 
-Cloud Agent Next exchanges a signed UTS Cloud Agent session read or write token at `POST /token`
+Cloud Agent Next exchanges a signed UTS Cloud Agent session write token at `POST /token`
 using its `uts:token-exchange` STS credential. Use the Gateway resource origin for the environment,
 request `kilo-gateway:inference`, and include the session deadline as `session_deadline` in Unix
 seconds. The response adds `delegation_id`. The token preserves the subject's client and signed
 organization, if present, and carries `act.sub = cloud-agent-next`. Direct inference grants and
-the Kilo MCP exchange do not change.
+the Kilo MCP exchange do not change. The session read scope does not delegate: reads never mint
+inference, and only the write scope carries `delegatesTo`.
 
 Call `POST /internal/delegations/renew` with JSON `{ "delegation_id": "<uuid>" }` and a
 Cloud Agent Next STS token for `uts` with scope `uts:delegation-renew`. Renewal returns the token

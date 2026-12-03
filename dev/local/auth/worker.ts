@@ -225,6 +225,10 @@ export function renderLocalWorker(
   if (service === 'uts') {
     const { d: _private, ...publicKey } = localWebJwk();
     vars.KILO_WEB_CLIENT_JWKS = JSON.stringify({ keys: [publicKey] });
+    // The local proof extension's callback. Set after the hosted-URL rewrite, which drops any
+    // other https value it cannot map to a local service.
+    vars.UTS_EXTENSION_REDIRECT_URIS =
+      'https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.chromiumapp.org/kilo-account';
   }
   if (service === 'git-token-service') Object.assign(vars, localGitEnvelopeVars(false));
   if (!isAuthWorker) {

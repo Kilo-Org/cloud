@@ -5,11 +5,11 @@
 -- know both scopes: `uts.delegated_scopes` (what a subject scope may be exchanged for) and
 -- `uts.token_lifetimes` (the 300-second exchange lifetime). The parity tests compare both against
 -- `UTS_SCOPE_REGISTRY`. This migration is additive: it redefines only those two functions and keeps
--- every mapping from the latest earlier definitions (0049 and 0051).
+-- every mapping from the latest earlier definitions (0046 and 0051).
 
 SET LOCAL ROLE uts_owner;
 
--- Mirrors `UTS_SCOPE_REGISTRY`, as 0049 does. Invoke uses the target-bound call scope for every
+-- Mirrors `UTS_SCOPE_REGISTRY`, as 0046 does. Invoke uses the target-bound call scope for every
 -- procedure, including the two global model reads.
 CREATE OR REPLACE FUNCTION uts.delegated_scopes(p_scope text) RETURNS text[]
 LANGUAGE sql IMMUTABLE PARALLEL SAFE
@@ -18,7 +18,6 @@ AS $$
   SELECT CASE $1
     WHEN 'kilo-mcp:catalog.read' THEN ARRAY['kilo-api:mcp.read']
     WHEN 'kilo-mcp:catalog.invoke' THEN ARRAY['kilo-api:mcp.call']
-    WHEN 'kilo-api:cloud-agent.sessions.read' THEN ARRAY['kilo-gateway:inference']
     WHEN 'kilo-api:cloud-agent.sessions.write' THEN ARRAY['kilo-gateway:inference']
     ELSE '{}'::text[]
   END

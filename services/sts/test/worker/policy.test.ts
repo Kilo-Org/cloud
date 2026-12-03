@@ -1638,7 +1638,6 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'uts:api-credentials.revoke': 'UTS',
     'uts:token-exchange': 'UTS',
     'uts:delegation-renew': 'UTS Cloud Agent runtime renewal and revoke',
-    'uts:workflow-token.mint': 'UTS',
     'uts:work-grant.revoke': 'UTS',
     'uts:work-grant.derive': 'UTS',
     'uts:work-grant.runtime': 'UTS bot runtime delegation',
@@ -1671,6 +1670,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
   /** Registered scopes that no shipped policy grants, with the reason for each omission. */
   const UNGRANTED: Readonly<Record<string, string>> = {
     'web:bot-token.benchmark.mint': 'benchmark Web mint; grant requires rollout approval',
+    'uts:workflow-token.mint': 'workflow grant mint; grant requires rollout approval',
     'session-ingest:active-sessions.read': 'receiver contract only; the Web grant is separate',
     'session-ingest:session-rename.notify': 'receiver contract only; the Web grant is separate',
   };

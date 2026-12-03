@@ -286,6 +286,7 @@ function workGrantScope(scope: string, orgRequired = false): UtsScopeEntry {
     issuance: 'token_exchange',
   };
 }
+
 /** The account-wide live relay ticket mint; its `sid` is the browser/device grant that minted it. */
 export const SESSION_INGEST_LIVE_CONNECT_SCOPE = 'session-ingest:live.connect';
 
@@ -351,7 +352,6 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   // stream ticket. The mobile session-changes screen reads the same two worktree procedures.
   'kilo-api:cloud-agent.sessions.read': firstPartyScope(KILO_API_AUDIENCE, [EXTENSION, MOBILE], {
     requiresSession: true,
-    delegatesTo: [KILO_GATEWAY_INFERENCE_SCOPE],
   }),
   // The extension's Cloud Agent session actions: prepare, send, answer, interrupt, reject.
   'kilo-api:cloud-agent.sessions.write': firstPartyScope(KILO_API_AUDIENCE, [EXTENSION], {

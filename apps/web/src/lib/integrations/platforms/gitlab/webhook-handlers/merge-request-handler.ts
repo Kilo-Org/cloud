@@ -250,10 +250,13 @@ export async function handleMergeRequestCodeReview(
     // optimization so an excluded merge update cannot migrate a review to the new SHA or
     // publish a fresh pending status, which would keep alive a review the exclusion skips.
     // Manual reviews and direct user retries never reach this handler.
-    const branchExclusionScope = automatedReviewBranchExclusion(agentConfig.branchExclusions ?? {}, {
-      repositoryId: project.id,
-      baseBranch: mr.target_branch,
-    });
+    const branchExclusionScope = automatedReviewBranchExclusion(
+      agentConfig.branchExclusions ?? {},
+      {
+        repositoryId: project.id,
+        baseBranch: mr.target_branch,
+      }
+    );
 
     // Skip merge commits on update (e.g. merging base branch into feature branch).
     // Runs before cancellation so that an in-flight review at an earlier SHA is preserved:

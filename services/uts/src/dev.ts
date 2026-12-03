@@ -327,8 +327,8 @@ export async function handleDevRequest(
       recordingMailer,
       serviceTokens: developmentServiceTokens,
       botTokenCallers: developmentServiceTokens,
-      metadataFetcher: devMetadataFetcher(env) ?? ((url, init) => fetch(url, init)),
       stsCallers,
+      metadataFetcher: devMetadataFetcher(env) ?? ((url, init) => fetch(url, init)),
       runtimeDelegationCallers: async (authorization, scope) => {
         const bearer = authorization?.match(/^Bearer (\S+)$/)?.[1];
         if (stsCallers === null || bearer === undefined) return { status: 'invalid' };

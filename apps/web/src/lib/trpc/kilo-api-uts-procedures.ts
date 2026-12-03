@@ -30,6 +30,17 @@ export const KILO_API_UTS_PROCEDURE_SCOPES: Readonly<Record<string, KiloApiUtsSc
   'user.registerPushToken': KILO_API_UTS_SCOPES.deliveryManage,
   'user.unregisterPushToken': KILO_API_UTS_SCOPES.deliveryManage,
   'feedback.submit': KILO_API_UTS_SCOPES.feedbackWrite,
+  // The mobile app's personal Cloud Agent history. Every route is a read of the caller's
+  // own sessions; the organization transcript routes stay unlisted.
+  'activeSessions.list': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'activeSessions.listInstances': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'cliSessionsV2.list': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'cliSessionsV2.search': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'cliSessionsV2.get': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'cliSessionsV2.getWithRuntimeState': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'cliSessionsV2.getSessionMessagesPage': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'cloudAgentNext.getSession': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'cloudAgentNext.getSessionMessagesPage': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'modelPreferences.get': KILO_API_UTS_SCOPES.modelPreferencesRead,
   'modelPreferences.setLastSelected': KILO_API_UTS_SCOPES.modelPreferencesWrite,
   'modelPreferences.clearLastSelected': KILO_API_UTS_SCOPES.modelPreferencesWrite,

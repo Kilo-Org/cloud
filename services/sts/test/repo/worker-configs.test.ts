@@ -83,6 +83,13 @@ const stsBinding = (service: string, extra: Record<string, unknown> = {}) => ({
 const problemsOf = (...configs: WorkerConfig[]) =>
   workerConfigProblems(configs, [workerBindingPolicy('consumer')]);
 
+const utsAdmission = {
+  binding: 'WEBHOOK_RUNTIME_ADMISSION',
+  service: 'cloudflare-webhook-agent-ingest',
+  entrypoint: 'WebhookRuntimeAdmission',
+  props: { caller: 'uts' },
+};
+
 describe('repository Worker configs', () => {
   it('lists every config a deploy can read, test fixtures included', () => {
     const paths = workerConfigPaths(repoRoot);
@@ -325,6 +332,9 @@ describe('Worker-to-Worker caller props', () => {
     service: 'cloudflare-webhook-agent-ingest',
     props: { caller: 'cloud-agent-next' },
   };
+  const admission = { ...utsAdmission, props: { caller: 'cloud-agent-next' } };
+  const uts = (services: unknown[]) =>
+    parseWorkerConfig('services/uts/wrangler.jsonc', { name: 'uts', services });
   const security = {
     binding: 'SECURITY_AUTO_ANALYSIS',
     service: 'security-auto-analysis',
@@ -342,7 +352,7 @@ describe('Worker-to-Worker caller props', () => {
     props: { caller: 'kilo-code-review-worker' },
   };
   const agent = (
-    services: unknown[] = [webhook, security, session],
+    services: unknown[] = [webhook, admission, security, session],
     devServices: unknown[] = [session],
     previews?: unknown
   ) =>
@@ -355,11 +365,15 @@ describe('Worker-to-Worker caller props', () => {
 
   it('accepts the required top-level and dev bindings', () => {
     expect(
-      problemsOf(agent(), consumer({ name: 'kilo-code-review-worker', services: [codeReview] }))
+      problemsOf(
+        agent(),
+        uts([utsAdmission]),
+        consumer({ name: 'kilo-code-review-worker', services: [codeReview] })
+      )
     ).toEqual([]);
   });
 
-  it.each([webhook, security, session, codeReview])(
+  it.each([webhook, admission, security, session, codeReview])(
     'rejects a forged caller for $binding',
     binding => {
       expect(problemsOf(consumer({ services: [binding] }))).toContain(
@@ -368,11 +382,27 @@ describe('Worker-to-Worker caller props', () => {
     }
   );
 
+  it('lets UTS bind only the named webhook admission entrypoint', () => {
+    expect(problemsOf(uts([{ ...webhook, props: { caller: 'uts' } }]))).toContain(
+      'services/uts/wrangler.jsonc (top level): WEBHOOK_AGENT_INGEST: caller uts is not allowed by cloudflare-webhook-agent-ingest'
+    );
+    expect(
+      problemsOf(agent([webhook, admission, security, session], [session, admission]))
+    ).toContain(
+      'services/cloud-agent-next/wrangler.jsonc (env.dev): WEBHOOK_RUNTIME_ADMISSION is not required or permitted in this block'
+    );
+  });
+
   it('requires the exact props shape and logical name, including in dev', () => {
     expect(
       problemsOf(
         agent(
-          [webhook, { ...security, props: { caller: 'cloud-agent-next', extra: true } }, session],
+          [
+            webhook,
+            admission,
+            { ...security, props: { caller: 'cloud-agent-next', extra: true } },
+            session,
+          ],
           [{ ...session, props: { caller: 'cloud-agent-next-dev' } }]
         )
       )
@@ -386,7 +416,9 @@ describe('Worker-to-Worker caller props', () => {
 
   it('rejects a missing edge, wrong entrypoint, or callback binding in dev', () => {
     expect(
-      problemsOf(agent([{ ...security, entrypoint: 'Unexpected' }, session], [session, webhook]))
+      problemsOf(
+        agent([admission, { ...security, entrypoint: 'Unexpected' }, session], [session, webhook])
+      )
     ).toEqual(
       expect.arrayContaining([
         'services/cloud-agent-next/wrangler.jsonc (top level): WEBHOOK_AGENT_INGEST must bind cloudflare-webhook-agent-ingest as cloud-agent-next',
@@ -400,8 +432,8 @@ describe('Worker-to-Worker caller props', () => {
     const alias = { ...webhook, binding: 'WEBHOOK_ALIAS' };
     const expected =
       'services/cloud-agent-next/wrangler.jsonc (top level): WEBHOOK_AGENT_INGEST must bind cloudflare-webhook-agent-ingest as cloud-agent-next';
-    expect(problemsOf(agent([alias, security, session]))).toContain(expected);
-    expect(problemsOf(agent([webhook, security, session, alias]))).toContain(expected);
+    expect(problemsOf(agent([alias, admission, security, session]))).toContain(expected);
+    expect(problemsOf(agent([webhook, admission, security, session, alias]))).toContain(expected);
     expect(problemsOf(agent(undefined, [session, alias]))).toContain(
       'services/cloud-agent-next/wrangler.jsonc (env.dev): WEBHOOK_AGENT_INGEST is not required or permitted in this block'
     );
@@ -422,7 +454,7 @@ describe('Worker-to-Worker caller props', () => {
       service: 'session-ingest-staging',
     };
     expect(problemsOf(agent(), ingest, webhookConfig)).toEqual([]);
-    expect(problemsOf(agent([webhook, security, session, staging]), ingest)).toEqual(
+    expect(problemsOf(agent([webhook, admission, security, session, staging]), ingest)).toEqual(
       expect.arrayContaining([
         'services/cloud-agent-next/wrangler.jsonc (top level): SESSION_INGEST_STAGING: caller props may bind only session-ingest, not session-ingest-staging',
         'services/cloud-agent-next/wrangler.jsonc (top level): SESSION_INGEST must bind session-ingest as cloud-agent-next',
@@ -853,7 +885,7 @@ describe('worker config rules', () => {
         name: 'uts',
         ...NO_TRACES,
         queues: audit('kilo-audit-uts'),
-        services: [utsBinding('sts'), rotationBinding('sts')],
+        services: [utsBinding('sts'), rotationBinding('sts'), utsAdmission],
         env: {
           staging: {
             name: 'uts-staging',
@@ -906,6 +938,7 @@ describe('worker config rules', () => {
       name: 'uts',
       ...NO_TRACES,
       queues: audit('kilo-audit'),
+      services: [utsAdmission],
     });
     expect(problemsOf(foreign, crossed, relay, utsOnSts)).toEqual([
       `${PATH} (top level): AUDIT produces to kilo-audit; only sts may`,

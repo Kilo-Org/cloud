@@ -373,10 +373,15 @@ describe('deliverCallbackJob under sts', () => {
       const fetchMock = vi.fn(async () => new Response(null, { status: 204 }));
       vi.stubGlobal('fetch', fetchMock);
 
-      const result = await deliverCallbackJob({ url, headers: { [header]: 'derived' } }, payload, 1, {
-        env: { STS, CALLBACK_SENDER_AUTH_WEB: 'sts' },
-        ctx: { waitUntil: vi.fn() },
-      });
+      const result = await deliverCallbackJob(
+        { url, headers: { [header]: 'derived' } },
+        payload,
+        1,
+        {
+          env: { STS, CALLBACK_SENDER_AUTH_WEB: 'sts' },
+          ctx: { waitUntil: vi.fn() },
+        }
+      );
 
       expect(result).toEqual({ type: 'success' });
       expect(STS.mintTokens).toHaveBeenCalledWith({ tokens: [{ audience: 'web', scope }] });

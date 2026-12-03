@@ -368,6 +368,7 @@ export function buildE2eWorkerConfig(sourceConfig, overrides) {
   delete vars.BYOC_LOOKUP_SENDER_AUTH;
   delete vars.PR_REFRESH_SENDER_AUTH;
   delete vars.CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST;
+  delete vars.CALLBACK_SENDER_AUTH_WEB;
   config.vars = vars;
 
   config.secrets_store_secrets = [structuredClone(E2E_SIGNING_SECRET)];

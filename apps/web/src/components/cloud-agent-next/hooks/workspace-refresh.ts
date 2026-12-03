@@ -1,6 +1,33 @@
+import type { QueryClient, QueryFilters } from '@tanstack/react-query';
+
 export const WORKSPACE_REFRESH_DELAY_MS = 300;
 export const WORKSPACE_REFRESH_BATCH_SIZE = 200;
 export const WORKSPACE_REFRESH_TIMEOUT_MS = 30_000;
+
+export async function refreshWorkspaceTabQueries(
+  queryClient: QueryClient,
+  filter: QueryFilters,
+  canRefetch = () => true
+) {
+  const cache = queryClient.getQueryCache();
+  const active = cache.findAll({ ...filter, type: 'active' });
+  await queryClient.invalidateQueries({ ...filter, refetchType: 'none' });
+  const results = await Promise.allSettled(
+    active.map(async query => {
+      const pending = query.state.fetchStatus === 'fetching' ? query.promise : undefined;
+      // Preserve a pending next page, but do not let its older response absorb this refresh.
+      if (pending) await Promise.allSettled([pending]);
+      if (!canRefetch() || cache.get(query.queryHash) !== query) return;
+      await queryClient.refetchQueries(
+        { queryKey: query.queryKey, exact: true, type: 'active' },
+        { cancelRefetch: false, throwOnError: true }
+      );
+    })
+  );
+  if (results.some(result => result.status === 'rejected')) {
+    throw new Error('Workspace tab refresh failed');
+  }
+}
 
 export function createWorkspaceRefreshCoordinator(
   refresh: (worktreeIds: string[]) => Promise<void>,

@@ -638,7 +638,24 @@ const WorkspaceSummariesInputSchema = WorktreeDetailsInputSchema.extend({
 
 const WorkspaceChatsInputSchema = WorktreeInputSchema.extend({
   limit: z.number().int().min(1).max(200).default(50),
-  cursor: z.object({ createdAt: z.iso.datetime(), sessionId: z.string().min(1) }).optional(),
+  cursor: z
+    .object({
+      createdAt: z.iso.datetime(),
+      sessionId: z.string().min(1),
+      tabOrderVersion: z
+        .string()
+        .regex(/^[a-f0-9]{32}$/)
+        .optional(),
+    })
+    .describe(
+      'Pass nextCursor unchanged. With tabState, tabOrderVersion is required. On CONFLICT, restart without a cursor.'
+    )
+    .optional(),
+  tabState: z.enum(['open', 'closed']).optional(),
+  sessionId: z.string().min(1).max(200).optional(),
+}).refine(({ tabState, cursor }) => !tabState || !cursor || cursor.tabOrderVersion !== undefined, {
+  path: ['cursor', 'tabOrderVersion'],
+  message: 'Tab pagination requires the tabOrderVersion from nextCursor',
 });
 const ListSessionsInputSchema = z.object({
   cursor: z.iso.datetime().optional(),
@@ -681,6 +698,12 @@ const SearchInputSchema = z.object({
 
 const GetSessionInputSchema = z.object({
   session_id: sessionIdField,
+});
+
+const sessionLookupProcedure = baseProcedure.input(GetSessionInputSchema).use(async ({ next }) => {
+  const result = await next();
+  if (!result.ok) console.warn({ event: 'cli_session_lookup_failed', code: result.error.code });
+  return result;
 });
 
 const GetByCloudAgentSessionIdInputSchema = z.object({
@@ -1168,13 +1191,22 @@ export const cliSessionsV2Router = createTRPCRouter({
       );
     }),
 
-  workspaceChats: baseProcedure.input(WorkspaceChatsInputSchema).query(async ({ ctx, input }) => {
-    if (input.organizationId !== null) await ensureOrganizationAccess(ctx, input.organizationId);
-    return readWorkspaceChatPage(
-      { userId: ctx.user.id, organizationId: input.organizationId },
-      input
-    );
-  }),
+  workspaceChats: baseProcedure
+    .input(WorkspaceChatsInputSchema)
+    .use(async ({ next }) => {
+      const result = await next();
+      if (!result.ok && result.error.code !== 'CONFLICT') {
+        console.warn({ event: 'workspace_tab_read_failed', code: result.error.code });
+      }
+      return result;
+    })
+    .query(async ({ ctx, input }) => {
+      if (input.organizationId !== null) await ensureOrganizationAccess(ctx, input.organizationId);
+      return readWorkspaceChatPage(
+        { userId: ctx.user.id, organizationId: input.organizationId },
+        input
+      );
+    }),
 
   renameWorktree: baseProcedure
     .input(WorktreeInputSchema.extend({ name: z.string().trim().min(1).max(200) }))
@@ -1557,7 +1589,7 @@ export const cliSessionsV2Router = createTRPCRouter({
   /**
    * Get a single session by session_id.
    */
-  get: baseProcedure.input(GetSessionInputSchema).query(async ({ ctx, input }) => {
+  get: sessionLookupProcedure.query(async ({ ctx, input }) => {
     const { session_id } = input;
 
     // Look the rows up without the owner filter first, so a session that exists

@@ -8,7 +8,7 @@ import {
   UTS_WORK_GRANT_REVOKE_SCOPE,
 } from '@kilocode/uts-contracts';
 import { handleWorkSourceRevoke } from '../../src/workflow-grants/work-source';
-import { workSources } from '../../src/workflow-grants/work-source-store';
+import { revokeGitHubForgeGrant, workSources } from '../../src/workflow-grants/work-source-store';
 
 let db: TestDatabase;
 let owner: pg.Client;
@@ -120,6 +120,69 @@ it('enrolls only with live browser authority and single-use client assertion', a
   });
   await owner.query('DELETE FROM uts.browser_sessions WHERE id = $1', [session]);
   expect(await enroll(hash)).toEqual({ outcome: 'invalid_session', grant_id: null });
+});
+
+it('retires only the personal GitHub workflow grant and keeps its revocation on retry', async () => {
+  const { hash } = await browserAuthority(await insertAccount(owner));
+  const scope = 'git-token-service:github-user-authorizations.read';
+  const { rows } = await app.query<{ grant_id: string }>(
+    `SELECT * FROM uts.create_workflow_grant($1, $2, $3, $4, now() + interval '2 minutes',
+      'git-forge', 'web', ARRAY[$5]::text[], NULL)`,
+    [environment, hash, randomBytes(32), randomUUID(), scope]
+  );
+  const grant = rows[0]?.grant_id;
+  if (!grant) throw new Error('test grant not created');
+  const separateGrant = await enrolled(hash);
+  const revoke = (id: string) => app.query(
+    'SELECT * FROM uts.revoke_github_user_forge_grant($1, $2)',
+    [environment, id]
+  );
+  expect((await revoke(separateGrant)).rows).toEqual([{ outcome: 'not_found', feed_entries: [] }]);
+  const context = { waitUntil: () => undefined };
+  const target = `github-user-authorization:${randomUUID()}`;
+  const published: string[] = [];
+  const retire = (enabled: boolean, pending: boolean, workload = 'web') =>
+    handleWorkSourceRevoke(
+      new Request(`${UTS_ENDPOINTS.development.issuer}${UTS_WORK_GRANT_REVOKE_PATH}`, {
+        method: 'POST',
+        body: JSON.stringify({ grant_id: grant, target }),
+      }),
+      {
+        config: {
+          environment,
+          endpoints: UTS_ENDPOINTS.development,
+          jurisdiction: 'none',
+          relyingParty: { rpId: 'localhost', origins: ['http://localhost:8800'] },
+          extensionReleaseClient: false,
+          managerBaseUrl: null,
+          loginRotation: { status: 'off' },
+        },
+        callers: async () => ({ status: 'verified', workload }),
+        store: workSources(db.url('uts_app_a'), context),
+        validateWebRevocation: async input =>
+          pending && input.grant_id === grant && input.target === target ? 'valid' : 'not_found',
+        publish: async entries => {
+          published.push(...entries.map(entry => entry.id));
+          return 'published';
+        },
+        ...(enabled && {
+          revokeGitHubForgeGrant: id =>
+            revokeGitHubForgeGrant(db.url('uts_app_a'), context, environment, id),
+        }),
+      }
+    );
+  expect((await retire(false, true)).status).toBe(404);
+  expect((await retire(true, true, 'security-auto-analysis')).status).toBe(404);
+  expect((await retire(true, false)).status).toBe(404);
+  expect(published).toEqual([]);
+  expect((await retire(true, true)).status).toBe(204);
+  expect((await retire(true, true)).status).toBe(204);
+  expect(published).toEqual([grant, grant]);
+  const mint = await app.query(
+    `SELECT outcome FROM uts.mint_workflow_token($1, 'web', $2, $3, ARRAY['git-forge']::text[], 300)`,
+    [environment, grant, scope]
+  );
+  expect(mint.rows).toEqual([{ outcome: 'grant_inactive' }]);
 });
 
 it('refuses exchange of parentless review sources and disallows direct table writes', async () => {

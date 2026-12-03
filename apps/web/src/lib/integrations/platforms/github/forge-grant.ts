@@ -25,13 +25,16 @@ export function githubForgeGrantConsent(
   headers: Headers | undefined,
   userId: string
 ): GitHubForgeGrantConsent | undefined {
-  if (githubUserTokenIssuer() === 'legacy') return undefined;
+  const issuer = githubUserTokenIssuer();
+  if (issuer === 'legacy') return undefined;
   return async () => {
     const environment = utsBrowserSessionServingEnvironment();
-    if (headers === undefined || environment === null) return null;
-    const created = await createGitForgeGrant(headers, userId, { scopes: [GITHUB_USER_TOKEN_SCOPE] });
-    if (created.kind === 'created') return { grantId: created.grantId, environment };
-    console.warn(JSON.stringify({ event: 'github_forge_grant.not_created', reason: created.kind }));
+    if (headers !== undefined && environment !== null) {
+      const created = await createGitForgeGrant(headers, userId, { scopes: [GITHUB_USER_TOKEN_SCOPE] });
+      if (created.kind === 'created') return { grantId: created.grantId, environment };
+      console.warn(JSON.stringify({ event: 'github_forge_grant.not_created', reason: created.kind }));
+    }
+    if (issuer === 'uts') throw new Error('GitHub forge consent unavailable');
     return null;
   };
 }

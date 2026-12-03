@@ -42,7 +42,7 @@ function operationRoute(scope: string, org: 'forbidden' | 'required'): UtsUserRo
 
 /** The personal or organization-bound route name for one forwarded operation. */
 function operationRouteName(
-  operation: 'sessions.read' | 'sessions.write',
+  operation: 'sessions.read' | 'sessions.write' | 'sessions.history.hydrate',
   organization: boolean
 ): keyof typeof kiloApiOperationRoutes {
   return organization ? `${operation}.org` : operation;
@@ -81,6 +81,11 @@ const kiloApiOperationRoutes = {
   'sessions.write': operationRoute('kilo-api:cloud-agent.sessions.write', 'forbidden'),
   'sessions.read.org': operationRoute('kilo-api:cloud-agent.sessions.read', 'required'),
   'sessions.write.org': operationRoute('kilo-api:cloud-agent.sessions.write', 'required'),
+  // The effectful personal hydrator. Its own authority, never the passive read scope.
+  'sessions.history.hydrate': operationRoute(
+    'kilo-api:cloud-agent.session-history.hydrate',
+    'forbidden'
+  ),
 } as const satisfies Record<string, UtsUserRoute>;
 
 const kiloApiOperationGate = createUtsUserGate({
@@ -456,6 +461,15 @@ export const authMiddleware = createMiddleware<HonoContext>(
       // request's organization through the handler's membership and ownership checks.
       const kiloApiReadOperation =
         c.req.method === 'GET' && readRoute !== null ? 'sessions.read' : null;
+      // The personal hydrator is a query (GET /trpc/getSessionMessagesPage). It is admitted only
+      // under its own signed kilo-api scope and only while the Worker switch is on; the passive
+      // read scope never selects it.
+      const kiloApiHistoryHydrateOperation =
+        c.req.method === 'GET' &&
+        pathname === '/trpc/getSessionMessagesPage' &&
+        c.env.UTS_SESSION_HISTORY_HYDRATE_ACCEPT === 'true'
+          ? 'sessions.history.hydrate'
+          : null;
       const utsWriteEnabled = c.env.UTS_KILO_API_WRITE_ACCEPT === 'true';
       const kiloApiWriteOperation =
         utsWriteEnabled &&
@@ -477,16 +491,24 @@ export const authMiddleware = createMiddleware<HonoContext>(
       const scopedDelete =
         unbatchedPost && pathname === '/trpc/deleteWorktree' && acceptsSoleWorktreeDelete(c.env);
       const routing =
-        family === 'uts' && token !== null && (kiloApiWriteOperation || kiloApiReadOperation)
+        family === 'uts' &&
+        token !== null &&
+        (kiloApiWriteOperation || kiloApiReadOperation || kiloApiHistoryHydrateOperation)
           ? (botRoute ?? readRoutingClaims(token))
           : undefined;
       const claims = routing?.claims;
       const audience = claims === undefined ? undefined : routing?.audienceHint;
       const signedOrg = claims?.org;
       const kiloApiOperation =
-        audience === 'kilo-api' ? (kiloApiWriteOperation ?? kiloApiReadOperation) : null;
+        audience === 'kilo-api'
+          ? (kiloApiWriteOperation ?? kiloApiReadOperation ?? kiloApiHistoryHydrateOperation)
+          : null;
       // sendMessage may look up the model through getSession before submitting a new turn.
-      const kiloApiBaseRoute: 'sessions.read' | 'sessions.write' | null =
+      const kiloApiBaseRoute:
+        | 'sessions.read'
+        | 'sessions.write'
+        | 'sessions.history.hydrate'
+        | null =
         kiloApiOperation === 'sessions.read' &&
         utsWriteEnabled &&
         pathname === '/trpc/getSession' &&

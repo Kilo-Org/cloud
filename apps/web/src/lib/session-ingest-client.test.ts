@@ -252,6 +252,22 @@ describe('deleteSession', () => {
     );
   });
 
+  it('sends an exact Cloud ID to the managed-personal DELETE without redirect fallback', async () => {
+    const cloudId = 'workspace_12345678-1234-4234-9234-123456789abc';
+    mockFetch.mockResolvedValue(new Response(null, { status: 202 }));
+    await expect(
+      deleteSession('ses_abc123', 'user_123', { personalCloudSessionId: cloudId })
+    ).resolves.toBe('pending');
+    expect(mockFetch).toHaveBeenCalledWith(
+      `https://ingest.test.example.com/api/session/ses_abc123/managed-personal?cloudAgentSessionId=${cloudId}`,
+      expect.objectContaining({
+        method: 'DELETE',
+        redirect: 'error',
+        headers: { Authorization: 'Bearer mock-jwt-token' },
+      })
+    );
+  });
+
   it('sends correct Authorization header', async () => {
     mockFetch.mockResolvedValue({ ok: true, status: 200 });
 

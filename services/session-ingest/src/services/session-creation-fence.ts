@@ -14,12 +14,16 @@ export type SessionRetirement = { kind: 'retired' } | { kind: 'available' };
  */
 export async function sessionRetirementForCreation(
   tx: SessionDeleteTransaction,
-  identity: { kiloUserId: string; sessionId: string }
+  identity: { kiloUserId: string; sessionId: string; parentSessionId?: string | null }
 ): Promise<SessionRetirement> {
-  await lockSessionRetirement(tx, identity.kiloUserId, [identity.sessionId]);
-  return (await isSessionRetired(tx, identity.kiloUserId, identity.sessionId))
-    ? { kind: 'retired' }
-    : { kind: 'available' };
+  const { kiloUserId, sessionId, parentSessionId } = identity;
+  const ids =
+    !parentSessionId || parentSessionId === sessionId ? [sessionId] : [sessionId, parentSessionId];
+  await lockSessionRetirement(tx, kiloUserId, ids);
+  for (const id of ids) {
+    if (await isSessionRetired(tx, kiloUserId, id)) return { kind: 'retired' };
+  }
+  return { kind: 'available' };
 }
 
 export function readCommittedSessionRetirement(

@@ -1663,6 +1663,22 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'web:bot-token.benchmark.mint': 'benchmark Web mint; grant requires rollout approval',
     'session-ingest:active-sessions.read': 'receiver contract only; the Web grant is separate',
     'session-ingest:session-rename.notify': 'receiver contract only; the Web grant is separate',
+    'git-token-service:github-user-authorizations.disconnect':
+      'receiver contract only; the Web grant is separate',
+    'git-token-service:github-user-authorizations.token':
+      'receiver contract only; the Web grant is separate',
+    'git-token-service:gitlab-credentials.resolve':
+      'receiver contract only; the Web grant is separate',
+    'git-token-service:bitbucket.repositories.read':
+      'receiver contract only; the Web grant is separate',
+    'git-token-service:bitbucket.workspace-access-token':
+      'receiver contract only; the Web grant is separate',
+    'git-token-service:bitbucket.pull-request.read':
+      'receiver contract only; the Web grant is separate',
+    'git-token-service:bitbucket.webhooks.ensure':
+      'receiver contract only; the Web grant is separate',
+    'git-token-service:bitbucket.webhooks.delete':
+      'receiver contract only; the Web grant is separate',
   };
 
   it('addresses Security Sync notification dispatch only to Web', () => {

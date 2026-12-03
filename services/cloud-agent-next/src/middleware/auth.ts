@@ -138,6 +138,32 @@ const soleWorktreeDelete = {
   org: 'forbidden',
 } as const;
 
+const personalDeleteRoutes = {
+  deleteSession: cloudAgentOperationRoutes['sessions.delete'],
+  deleteHostedWorkspaceSession: {
+    scope: 'cloud-agent-next:hosted-workspace-sessions.delete-personal',
+    requiresSession: true,
+    org: 'forbidden',
+  },
+} as const satisfies Record<string, UtsUserRoute>;
+
+const personalDeleteGate = createUtsUserGate({
+  audience: 'cloud-agent-next',
+  routes: personalDeleteRoutes,
+});
+
+function personalDeleteRouteEnabled(
+  env: HonoContext['Bindings'],
+  route: keyof typeof personalDeleteRoutes
+) {
+  return (
+    env.USER_BEARER_ACCEPT === 'legacy-and-uts' &&
+    (route === 'deleteSession'
+      ? env.UTS_SESSION_DELETE_ACCEPT === 'true'
+      : env.UTS_HOSTED_WORKSPACE_DELETE_ACCEPT === 'true')
+  );
+}
+
 const personalEnvironmentBuildRead = {
   scope: PERSONAL_ENVIRONMENT_BUILD_READ_SCOPE,
   requiresSession: true,
@@ -238,6 +264,9 @@ function readerMetadataGate(env: HonoContext['Bindings']) {
   }
   if (acceptsSoleWorktreeDelete(env)) {
     routes.deleteWorktree = soleWorktreeDelete;
+  }
+  for (const route of ['deleteSession', 'deleteHostedWorkspaceSession'] as const) {
+    if (personalDeleteRouteEnabled(env, route)) routes[route] = personalDeleteRoutes[route];
   }
   return createUtsUserGate({ audience: 'cloud-agent-next', routes });
 }
@@ -342,11 +371,17 @@ export const authMiddleware = createMiddleware<HonoContext>(
         kiloApiWriteSessionKey(procedureName) !== undefined
           ? 'sessions.write'
           : null;
+      const unbatchedPost = c.req.method === 'POST' && url.search === '';
+      const personalDelete = !unbatchedPost
+        ? null
+        : pathname === '/trpc/deleteSession' && personalDeleteRouteEnabled(c.env, 'deleteSession')
+          ? 'deleteSession'
+          : pathname === '/trpc/deleteHostedWorkspaceSession' &&
+              personalDeleteRouteEnabled(c.env, 'deleteHostedWorkspaceSession')
+            ? 'deleteHostedWorkspaceSession'
+            : null;
       const scopedDelete =
-        c.req.method === 'POST' &&
-        pathname === '/trpc/deleteWorktree' &&
-        url.search === '' &&
-        acceptsSoleWorktreeDelete(c.env);
+        unbatchedPost && pathname === '/trpc/deleteWorktree' && acceptsSoleWorktreeDelete(c.env);
       const claims =
         family === 'uts' && token !== null && (kiloApiWriteOperation || kiloApiReadOperation)
           ? readRoutingClaims(token)
@@ -380,6 +415,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
       if (
         (acceptance === null || acceptance.uts) &&
         (kiloApiRoute !== null ||
+          personalDelete !== null ||
           scopedDelete ||
           (c.req.method === 'GET' &&
             (readRoute !== null ||
@@ -393,60 +429,67 @@ export const authMiddleware = createMiddleware<HonoContext>(
         const env = sessionReaderEnv(c.env);
         const waitUntil = (promise: Promise<unknown>) => executionCtx?.waitUntil(promise);
         const decision =
-          kiloApiRoute !== null
-            ? await kiloApiOperationGate.decide(
-                token,
-                env,
-                kiloApiRoute,
-                waitUntil,
-                kiloApiRequestOrg
-              )
-            : scopedDelete
-              ? await soleWorktreeDeleteReaderGate.decide(token, env, 'deleteWorktree', waitUntil)
-              : messageResultRead
-                ? await orgMessageResultReaderGate.decide(token, env, 'getMessageResult', waitUntil)
-                : personalMessageResultRead
-                  ? await personalMessageResultReaderGate.decide(
+          personalDelete !== null
+            ? await personalDeleteGate.decide(token, env, personalDelete, waitUntil)
+            : kiloApiRoute !== null
+              ? await kiloApiOperationGate.decide(
+                  token,
+                  env,
+                  kiloApiRoute,
+                  waitUntil,
+                  kiloApiRequestOrg
+                )
+              : scopedDelete
+                ? await soleWorktreeDeleteReaderGate.decide(token, env, 'deleteWorktree', waitUntil)
+                : messageResultRead
+                  ? await orgMessageResultReaderGate.decide(
                       token,
                       env,
                       'getMessageResult',
                       waitUntil
                     )
-                  : offersRead
-                    ? await allocationOffersReaderGate.decide(
+                  : personalMessageResultRead
+                    ? await personalMessageResultReaderGate.decide(
                         token,
                         env,
-                        'getSandboxSelectionOptions',
+                        'getMessageResult',
                         waitUntil
                       )
-                    : readRoute !== null
-                      ? await cloudAgentOperationGate.decide(
+                    : offersRead
+                      ? await allocationOffersReaderGate.decide(
                           token,
                           env,
-                          readRoute.route,
-                          waitUntil,
-                          readRoute.requestOrg
+                          'getSandboxSelectionOptions',
+                          waitUntil
                         )
-                      : previewOptionsReadRoute
-                        ? await previewOptionsReaderGate.decide(
+                      : readRoute !== null
+                        ? await cloudAgentOperationGate.decide(
                             token,
                             env,
-                            'getPreviewOptions',
-                            waitUntil
+                            readRoute.route,
+                            waitUntil,
+                            readRoute.requestOrg
                           )
-                        : environmentBuildRead !== undefined
-                          ? await environmentBuildReaderGate.decide(
+                        : previewOptionsReadRoute
+                          ? await previewOptionsReaderGate.decide(
                               token,
                               env,
-                              environmentBuildRead,
+                              'getPreviewOptions',
                               waitUntil
                             )
-                          : await pendingInteractionsReaderGate.decide(
-                              token,
-                              env,
-                              'getPendingInteractions',
-                              waitUntil
-                            );
+                          : environmentBuildRead !== undefined
+                            ? await environmentBuildReaderGate.decide(
+                                token,
+                                env,
+                                environmentBuildRead,
+                                waitUntil
+                              )
+                            : await pendingInteractionsReaderGate.decide(
+                                token,
+                                env,
+                                'getPendingInteractions',
+                                waitUntil
+                              );
         if (decision.kind === 'refused') {
           logger
             .withFields({ reason: decision.reason })
@@ -476,6 +519,10 @@ export const authMiddleware = createMiddleware<HonoContext>(
             c.set('utsAllocationOffersOrganizationId', org);
           } else if (scopedDelete) {
             c.set('utsSoleWorktreeDeleteUserId', userId);
+          } else if (personalDelete === 'deleteSession') {
+            c.set('utsSessionDeleteUserId', userId);
+          } else if (personalDelete === 'deleteHostedWorkspaceSession') {
+            c.set('utsHostedWorkspaceDeleteUserId', userId);
           } else if (environmentBuildRead !== undefined) {
             c.set('utsEnvironmentBuildReadUserId', userId);
           } else if (personalMessageResultRead) {

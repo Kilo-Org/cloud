@@ -52,7 +52,7 @@ import {
   browserSessionCohortSecret,
   browserSessionCohortStage,
 } from '@/lib/auth/browser-session-cohort';
-import { isGuidedLegacyReturn } from '@/lib/auth/guided-migration-config';
+import { guidedLegacyReturn } from '@/lib/auth/guided-migration-config';
 import { PENDING_LINK_COOKIE } from '@/lib/auth/pending-link';
 
 export const LEGACY_BROWSER_CONFIRM_PATH = '/users/sign_in/finish';
@@ -523,7 +523,7 @@ async function runLegacyBrowserAttempt(
           !signup &&
           !deviceConfirmation &&
           !pendingLink &&
-          !isGuidedLegacyReturn(returnPath)
+          guidedLegacyReturn(returnPath) === null
         ) {
           // Only the stable, server-signed browser bucket is established here; the route this
           // browser's assignment selects is decided where a generic launch starts.

@@ -13,6 +13,7 @@ import {
   browserSessionCohortSecret,
   browserSessionCohortStage,
   browserSessionStaffSubject,
+  cohortSessionId,
   mintBrowserCohortLaunch,
 } from '@/lib/auth/browser-session-cohort';
 
@@ -53,7 +54,9 @@ export async function GET(request: NextRequest): Promise<Response> {
   const secure = setup.appOrigin.startsWith('https://');
   const cookieHeader = request.headers.get('cookie');
   try {
-    const { user } = await getUserFromSessionForCredentialIssuance();
+    const auth = await getUserFromSessionForCredentialIssuance();
+    if (auth.sessionCheckUnavailable) return auth.authFailedResponse;
+    const { user } = auth;
     if (user === null) {
       return browserSessionResponse({ status: 401, text: 'Sign in to start credential setup.' });
     }
@@ -89,6 +92,11 @@ export async function GET(request: NextRequest): Promise<Response> {
       secret,
       staff: staff !== null,
       holder: selected.kind === 'current' && selected.authority.family === 'uts',
+      sessionId:
+        cohortSessionId(secret, auth.webSessionId, cookieHeader) ??
+        (selected.kind === 'current' || selected.kind === 'initial'
+          ? selected.authority.binding_hash
+          : undefined),
     });
     if (assignment.cohort !== 'uts' || assignment.id === null) {
       return browserSessionResponse({

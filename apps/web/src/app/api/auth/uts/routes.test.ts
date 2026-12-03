@@ -10,9 +10,16 @@ jest.mock('@/lib/user/next-auth-options', () => ({
   nextAuthHttpHandler: (...args: [NextRequest, unknown]) => mockNextAuthHttpHandler(...args),
 }));
 
+jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => {
+  const actual = jest.requireActual<{ publishBrowserAuthority: typeof publishBrowserAuthority }>(
+    '@kilocode/web-shared/lib/uts-bff/web-browser-authority'
+  );
+  return { ...actual, publishBrowserAuthority: jest.fn(actual.publishBrowserAuthority) };
+});
+
 import { createHash, randomUUID } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
-import { kilocode_users } from '@kilocode/db/schema';
+import { kilocode_users, web_browser_authorities } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import { cookies } from 'next/headers';
@@ -202,6 +209,17 @@ async function unscopedBrowserCookie(userId: string) {
   return `next-auth.session-token=${token}`;
 }
 
+async function expectBrowserLockWaiter(holderPid: number) {
+  let waiting = false;
+  for (let poll = 0; poll < 2000 && !waiting; poll++) {
+    const { rows } = await db.execute(sql`
+      SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
+      AND wait_event_type = 'Lock' AND ${holderPid} = ANY(pg_blocking_pids(pid))`);
+    waiting = rows.length > 0;
+  }
+  expect(waiting).toBe(true);
+}
+
 describe('initial binding after issuer rollback', () => {
   test.each(['revoke', 'end'] as const)(
     '%s revokes the old session and allows fresh reauthentication',
@@ -242,6 +260,35 @@ describe('initial binding after issuer rollback', () => {
         (await session(navigation(`${APP}/api/auth/uts/session`, { cookie: freshCookie }))).status
       ).toBe(200);
       expect(uts.calls).toEqual([]);
+    }
+  );
+
+  test.each(['revoke', 'end'] as const)(
+    '%s waits for a live claim but clears an expired issue',
+    async path => {
+      const user = await insertTestUser();
+      const binding = firstPair(await createBrowserBinding(false));
+      const selected = await readBrowserAuthority(binding, false);
+      if (selected.kind !== 'initial') throw new Error('Expected an initial binding');
+      const { binding_hash, generation } = selected.authority;
+      await expect(
+        reserveBrowserAuthority(binding_hash, generation, 'pending', 'issue')
+      ).resolves.toBe(true);
+      const cookie = `${binding}; ${await unscopedBrowserCookie(user.id)}`;
+      process.env.UTS_BROWSER_SESSIONS = 'off';
+      expect((await rollbackAction(path, cookie)).status).toBe(path === 'revoke' ? 409 : 503);
+      await db
+        .update(web_browser_authorities)
+        .set({ reservation_expires_at: sql`clock_timestamp() - interval '1 second'` })
+        .where(eq(web_browser_authorities.binding_hash, binding_hash));
+      expect((await rollbackAction(path, cookie)).status).toBe(200);
+      expect(await readBrowserAuthority(cookie, false)).toMatchObject({
+        kind: 'initial',
+        authority: { reservation_action: null },
+      });
+      expect((await session(navigation(`${APP}/api/auth/uts/session`, { cookie }))).status).toBe(
+        401
+      );
     }
   );
 
@@ -333,14 +380,7 @@ describe('initial binding after issuer rollback', () => {
       ]);
       const attempt = rollbackAction('revoke', oldCookie);
       try {
-        let waiting = false;
-        for (let poll = 0; poll < 2000 && !waiting; poll++) {
-          const { rows } = await db.execute(sql`
-          SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
-          AND wait_event_type = 'Lock' AND ${holderPid} = ANY(pg_blocking_pids(pid))`);
-          waiting = rows.length > 0;
-        }
-        expect(waiting).toBe(true);
+        await expectBrowserLockWaiter(holderPid);
       } finally {
         release.resolve();
         await holder;
@@ -407,6 +447,208 @@ describe('UTS browser session routes', () => {
     );
     expect(forged.status).toBe(400);
     expect(forged.headers.getSetCookie()).toEqual([]);
+  });
+
+  test('two first setup tabs keep their independent launches', async () => {
+    const user = await insertTestUser();
+    const legacy = await unscopedBrowserCookie(user.id);
+    process.env.UTS_BROWSER_COHORT_KEY = 'synthetic-cohort-signing-fixture';
+    process.env.UTS_BROWSER_SESSION_COHORT = 'all';
+    browserSends(legacy);
+    const select = (callbackPath: string) =>
+      cohortStart(
+        navigation(`${APP}/api/auth/uts/cohort-start?${new URLSearchParams({ callbackPath })}`, {
+          cookie: legacy,
+        })
+      );
+    const [first, second] = await Promise.all([select('/profile'), select('/organizations')]);
+    expect([first.status, second.status]).toEqual([303, 303]);
+    const firstUrl = first.headers.get('location') ?? '';
+    const secondUrl = second.headers.get('location') ?? '';
+    const pairs = [...first.headers.getSetCookie(), ...second.headers.getSetCookie()].map(
+      firstPair
+    );
+    const jar = new Map(pairs.map(pair => [pairName(pair), pair]));
+    const selectionCookie = [legacy, ...jar.values()].join('; ');
+    browserSends(selectionCookie);
+    const bootstrap = (url: string) => start(navigation(url, { cookie: selectionCookie }));
+    const [a, b] = await Promise.all([bootstrap(firstUrl), bootstrap(secondUrl)]);
+    expect([a.headers.get('location'), b.headers.get('location')]).toEqual([firstUrl, secondUrl]);
+    expect(a.headers.getSetCookie()).toHaveLength(1);
+    expect(a.headers.getSetCookie().map(firstPair)).toEqual(
+      b.headers.getSetCookie().map(firstPair)
+    );
+    const cookie = [selectionCookie, ...b.headers.getSetCookie().map(firstPair)].join('; ');
+    browserSends(cookie);
+    const launch = (url: string) => start(navigation(url, { cookie }));
+    const [firstLaunch, secondLaunch] = await Promise.all([launch(firstUrl), launch(secondUrl)]);
+    expect([firstLaunch.status, secondLaunch.status]).toEqual([303, 303]);
+    expect(firstLaunch.headers.get('location')).not.toBe(secondLaunch.headers.get('location'));
+  });
+
+  test('a contended attempt cannot start twice, even after a freeze', async () => {
+    const user = await insertTestUser();
+    const prior = await signIn(user.id);
+    process.env.UTS_BROWSER_COHORT_KEY = 'synthetic-cohort-signing-fixture';
+    process.env.UTS_BROWSER_SESSION_COHORT = 'all';
+    browserSends(prior.cookie);
+    const selection = await cohortStart(
+      navigation(`${APP}/api/auth/uts/cohort-start?callbackPath=/profile`, { cookie: prior.cookie })
+    );
+    expect(selection.status).toBe(303);
+    const url = selection.headers.get('location') ?? '';
+    const cookie = [prior.cookie, ...selection.headers.getSetCookie().map(firstPair)].join('; ');
+    browserSends(cookie);
+    const launch = () => start(navigation(url, { cookie }));
+    const selected = await readBrowserAuthority(cookie, false);
+    if (selected.kind !== 'current') throw new Error('Expected a current binding');
+    const locked = Promise.withResolvers<number>();
+    const release = Promise.withResolvers<void>();
+    const holder = db.transaction(async tx => {
+      await tx
+        .select({ hash: web_browser_authorities.binding_hash })
+        .from(web_browser_authorities)
+        .where(eq(web_browser_authorities.binding_hash, selected.authority.binding_hash))
+        .for('no key update');
+      const { rows } = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+      locked.resolve(rows[0].pid);
+      await release.promise;
+    });
+    const holderPid = await Promise.race([
+      locked.promise,
+      holder.then(() => {
+        throw new Error('Missing lock');
+      }),
+    ]);
+    const launches = Promise.all([launch(), launch()]);
+    try {
+      await expectBrowserLockWaiter(holderPid);
+    } finally {
+      release.resolve();
+      await holder;
+    }
+    const [left, right] = await launches;
+    expect([left.status, right.status].sort()).toEqual([303, 409]);
+    expect((left.status === 409 ? left : right).headers.getSetCookie()).toEqual([]);
+    process.env.UTS_BROWSER_SESSION_COHORT = 'off';
+    const replay = await launch();
+    expect(replay.status).toBe(409);
+    expect(replay.headers.getSetCookie()).toEqual([]);
+  });
+
+  test('recovery starts with cohort enabled and without a cohort signing key', async () => {
+    const user = await insertTestUser();
+    const { cookie } = await signIn(user.id);
+    const selected = await readBrowserAuthority(cookie, false);
+    if (selected.kind !== 'current') throw new Error('Expected a current session');
+    await db
+      .update(web_browser_authorities)
+      .set({ expires_at: sql`clock_timestamp() - interval '1 second'` })
+      .where(eq(web_browser_authorities.binding_hash, selected.authority.binding_hash));
+    process.env.UTS_BROWSER_SESSION_COHORT = 'staff';
+    const response = await start(
+      navigation(`${APP}/api/auth/uts/start?callbackPath=/profile`, { cookie })
+    );
+    expect(response.status).toBe(303);
+    expect(new URL(response.headers.get('location') ?? '').origin).toBe(uts.issuer);
+    expect(await readBrowserAuthority(cookie, false)).toMatchObject({ kind: 'ended' });
+  });
+
+  test('selector and verified launch preserve temporary session-check retry information', async () => {
+    const user = await insertTestUser();
+    const { cookie } = await signIn(user.id);
+    browserSends(cookie);
+    process.env.UTS_BROWSER_COHORT_KEY = 'synthetic-cohort-signing-fixture';
+    process.env.UTS_BROWSER_SESSION_COHORT = 'all';
+    const select = () =>
+      cohortStart(navigation(`${APP}/api/auth/uts/cohort-start?callbackPath=/profile`, { cookie }));
+    const refuseRead = () =>
+      uts.failNext(
+        '/account/browser-sessions/read',
+        503,
+        { error: 'temporarily_unavailable' },
+        { 'Retry-After': '17' }
+      );
+    refuseRead();
+    const unavailable = await select();
+    expect(unavailable.status).toBe(503);
+    expect(unavailable.headers.get('retry-after')).toBe('17');
+    expect(unavailable.headers.getSetCookie()).toEqual([]);
+    const selected = await select();
+    expect(selected.status).toBe(303);
+    const launchCookie = [cookie, ...selected.headers.getSetCookie().map(firstPair)].join('; ');
+    browserSends(launchCookie);
+    const begin = () =>
+      start(navigation(selected.headers.get('location') ?? '', { cookie: launchCookie }));
+    refuseRead();
+    const deferred = await begin();
+    expect(deferred.status).toBe(503);
+    expect(deferred.headers.get('retry-after')).toBe('17');
+    expect(deferred.headers.getSetCookie()).toEqual([]);
+    expect((await begin()).status).toBe(303);
+  });
+
+  test('an existing UTS session stays usable through a failed replacement publication', async () => {
+    const user = await insertTestUser();
+    const scoped = await signIn(user.id);
+    const credential = scoped.authority.slice(scoped.authority.indexOf('=') + 1);
+    const priorCookie = `kilo-web-session=${credential}`;
+    browserSends(priorCookie);
+    expect((await session()).status).toBe(200);
+    const [prior] = uts.sessions.values();
+    process.env.UTS_BROWSER_COHORT_KEY = 'synthetic-cohort-signing-fixture';
+    process.env.UTS_BROWSER_SESSION_COHORT = 'all';
+    const selected = await cohortStart(
+      navigation(`${APP}/api/auth/uts/cohort-start?callbackPath=/profile`, { cookie: priorCookie })
+    );
+    expect(selected.status).toBe(303);
+    const launchUrl = selected.headers.get('location') ?? '';
+    let cookie = [priorCookie, ...selected.headers.getSetCookie().map(firstPair)].join('; ');
+    browserSends(cookie);
+    const bootstrap = await start(navigation(launchUrl, { cookie }));
+    expect(bootstrap.headers.get('location')).toBe(launchUrl);
+    cookie = [cookie, ...bootstrap.headers.getSetCookie().map(firstPair)].join('; ');
+    browserSends(cookie);
+    const started = await start(navigation(launchUrl, { cookie }));
+    expect(started.status).toBe(303);
+    const location = new URL(started.headers.get('location') ?? '');
+    const transaction = firstPair(started.headers.getSetCookie()[0]);
+    const code = uts.issueCode(
+      user.id,
+      REDIRECT_URI,
+      location.searchParams.get('code_challenge') ?? ''
+    );
+    cookie = `${cookie}; ${transaction}`;
+    browserSends(cookie);
+    const query = new URLSearchParams({
+      code,
+      state: location.searchParams.get('state') ?? '',
+      iss: uts.issuer,
+    });
+    const request = new NextRequest(`${REDIRECT_URI}?${query}`, {
+      headers: { cookie, 'sec-fetch-site': 'cross-site' },
+    });
+    jest
+      .mocked(publishBrowserAuthority)
+      .mockRejectedValueOnce(new Error('Synthetic publication failure'));
+    const retry = await callback(request);
+    expect(retry.status).toBe(503);
+    expect(retry.headers.getSetCookie()).toEqual([]);
+    expect(prior?.ended).toBe(false);
+    expect((await session()).status).toBe(200);
+    const completed = await callback(request);
+    expect(completed.status).toBe(303);
+    expect(prior?.ended).toBe(true);
+    expect(completed.headers.getSetCookie().map(firstPair)).toContain('kilo-web-session=');
+    const successor = completed.headers
+      .getSetCookie()
+      .map(firstPair)
+      .filter(
+        pair => pair.startsWith('kilo-web-authority-') || pair.startsWith('kilo-web-binding-')
+      )
+      .join('; ');
+    browserSends(successor);
+    expect((await session()).status).toBe(200);
   });
 
   test.each(['scoped', 'pre-authority'] as const)(

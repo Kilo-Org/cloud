@@ -396,10 +396,26 @@ export async function endInitialBrowserSession(
     if (
       selected.kind !== 'initial' ||
       selected.authority.binding_hash !== expected.binding_hash ||
-      selected.authority.generation !== expected.generation ||
-      browserReservation(selected.authority).kind !== 'idle'
+      selected.authority.generation !== expected.generation
     ) {
       return false;
+    }
+    const reservation = browserReservation(selected.authority);
+    if (reservation.kind !== 'idle') {
+      if (reservation.kind !== 'issue') return false;
+      const [cleared] = await tx
+        .update(web_browser_authorities)
+        .set(idleReservation)
+        .where(
+          and(
+            eq(web_browser_authorities.binding_hash, expected.binding_hash),
+            eq(web_browser_authorities.generation, expected.generation),
+            eq(web_browser_authorities.reservation_hash, reservation.hash),
+            lte(web_browser_authorities.reservation_expires_at, sql`clock_timestamp()`)
+          )
+        )
+        .returning({ generation: web_browser_authorities.generation });
+      if (cleared === undefined) return false;
     }
     if (revokeAll) await revokeWebSessions(userId, tx);
     return true;
@@ -413,20 +429,56 @@ export async function storeBrowserContinuation(
     Partial<Pick<BrowserContinuation, 'user_id' | 'captcha_guid' | 'facts'>>,
   lifetimeSeconds = PROOF_LIFETIME_SECONDS
 ): Promise<void> {
-  await db.transaction(async tx => {
+  await storeContinuation(proof, authority, init, lifetimeSeconds);
+}
+
+export async function storeBrowserCohortStart(
+  state: string,
+  authority: Pick<BrowserAuthority, 'binding_hash' | 'generation'>,
+  facts: BrowserContinuation['facts'],
+  attempt: string
+): Promise<boolean> {
+  return storeContinuation(state, authority, { kind: 'uts_start', facts }, 600, attempt);
+}
+
+async function storeContinuation(
+  proof: string,
+  authority: Pick<BrowserAuthority, 'binding_hash' | 'generation'>,
+  init: Pick<BrowserContinuation, 'kind'> &
+    Partial<Pick<BrowserContinuation, 'user_id' | 'captcha_guid' | 'facts'>>,
+  lifetimeSeconds: number,
+  once?: string
+): Promise<boolean> {
+  return db.transaction(async tx => {
     if (
       !(await continuationSubjectsAvailable(tx, init.user_id, init.captcha_guid)) ||
       !(await lockContinuationAuthority(tx, authority))
     ) {
       throw new Error('Browser continuation authority is no longer current');
     }
-    await tx.insert(web_browser_continuations).values({
-      ...init,
-      proof_hash: hash(proof),
+    const common = {
       binding_hash: authority.binding_hash,
       generation: authority.generation,
       expires_at: deadline(lifetimeSeconds),
-    });
+    };
+    if (once !== undefined) {
+      const [claimed] = await tx
+        .insert(web_browser_continuations)
+        .values({
+          ...common,
+          kind: init.kind,
+          proof_hash: hash(`kilo-web:cohort-start:${once}`),
+        })
+        .onConflictDoNothing({ target: web_browser_continuations.proof_hash })
+        .returning({
+          proof: web_browser_continuations.proof_hash,
+        });
+      if (claimed === undefined) return false;
+    }
+    await tx
+      .insert(web_browser_continuations)
+      .values({ ...init, ...common, proof_hash: hash(proof) });
+    return true;
   });
 }
 

@@ -12,10 +12,12 @@ import { credentialSessionRef } from '@kilocode/web-shared/lib/uts-bff/credentia
 import {
   browserReservationIsLive,
   createBrowserBinding,
+  createLegacyBrowserBinding,
   readBrowserAuthority,
   recoverBrowserAuthority,
   staleBrowserAuthorityCookies,
   storeBrowserContinuation,
+  storeBrowserCohortStart,
   type BrowserAuthorityRead,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
@@ -23,12 +25,19 @@ import {
   browserSessionCohortSecret,
   browserSessionCohortStage,
   browserSessionStaffSubject,
+  cohortSessionId,
   readBrowserCohortId,
   readBrowserCohortLaunch,
   type BrowserCohortLaunch,
 } from '@/lib/auth/browser-session-cohort';
 
 const ATTEMPT_PATTERN = /^[A-Za-z0-9_-]{43}$/;
+
+type VerifiedCohortLaunch = {
+  launch: BrowserCohortLaunch;
+  sessionId: string | undefined;
+  pepper: string | null;
+};
 
 /** Verify the already-selected launch without re-evaluating its rollout stage. */
 async function cohortLaunch(
@@ -37,7 +46,7 @@ async function cohortLaunch(
   cookieHeader: string | null,
   selected: BrowserAuthorityRead,
   secret: string
-): Promise<BrowserCohortLaunch | null> {
+): Promise<VerifiedCohortLaunch | Response | null> {
   const attempts = request.nextUrl.searchParams.getAll('attempt');
   const [attempt] = attempts;
   if (attempts.length !== 1 || attempt === undefined || !ATTEMPT_PATTERN.test(attempt)) {
@@ -62,7 +71,9 @@ async function cohortLaunch(
   ) {
     return null;
   }
-  const { user } = await getUserFromSessionForCredentialIssuance();
+  const auth = await getUserFromSessionForCredentialIssuance();
+  if (auth.sessionCheckUnavailable) return auth.authFailedResponse;
+  const { user } = auth;
   if (
     user?.id !== launch.subject ||
     (launch.requiresStaff &&
@@ -70,7 +81,11 @@ async function cohortLaunch(
   ) {
     return null;
   }
-  return launch;
+  return {
+    launch,
+    sessionId: cohortSessionId(secret, auth.webSessionId, cookieHeader),
+    pepper: auth.webSessionPepper ?? null,
+  };
 }
 
 /**
@@ -100,7 +115,7 @@ export async function GET(request: NextRequest): Promise<Response> {
   let started: { location: string; setCookie: string } | undefined;
   try {
     const selected = await readBrowserAuthority(cookieHeader, secure);
-    if (reauth.length > 0 && selected.kind === 'unavailable') {
+    if (selected.kind === 'unavailable') {
       return browserSessionResponse({
         status: 503,
         text: 'Could not check your sign-in. Your current session has not ended.',
@@ -119,10 +134,14 @@ export async function GET(request: NextRequest): Promise<Response> {
         text: 'Your sign-in has changed. Reload the account page.',
       });
     }
-    let launch: BrowserCohortLaunch | null = null;
+    let verified: VerifiedCohortLaunch | null = null;
+    const hasAttempt = request.nextUrl.searchParams.has('attempt');
     if (
       reauth.length === 0 &&
-      (request.nextUrl.searchParams.has('attempt') || browserSessionCohortStage() !== 'off')
+      (hasAttempt ||
+        (selected.kind !== 'recoverable' &&
+          selected.kind !== 'missing_credential' &&
+          browserSessionCohortStage() !== 'off'))
     ) {
       const cohortSecret = await browserSessionCohortSecret();
       if (cohortSecret === null) {
@@ -131,19 +150,35 @@ export async function GET(request: NextRequest): Promise<Response> {
           text: 'A new sign-in is unavailable. Your current session has not ended.',
         });
       }
-      launch = await cohortLaunch(request, secure, cookieHeader, selected, cohortSecret);
-      if (launch === null) {
+      const result = await cohortLaunch(request, secure, cookieHeader, selected, cohortSecret);
+      if (result instanceof Response) return result;
+      if (result === null) {
         return browserSessionResponse({ status: 403, text: 'Start the sign-in from the app.' });
       }
+      verified = result;
     }
     if (isAppOriginRequest(setup, request, new URL(request.url))) {
       expiryCookies = staleBrowserAuthorityCookies(selected, cookieHeader, secure);
     }
     if (selected.kind === 'unbound') {
+      if (verified !== null && verified.sessionId === undefined) {
+        return browserSessionResponse({
+          status: 409,
+          text: 'Your sign-in has changed. Reload the account page.',
+        });
+      }
       return browserSessionResponse({
         status: 303,
         location: `${setup.appOrigin}${request.nextUrl.pathname}${request.nextUrl.search}`,
-        setCookies: [await createBrowserBinding(secure)],
+        setCookies: [
+          verified?.sessionId === undefined
+            ? await createBrowserBinding(secure)
+            : await createLegacyBrowserBinding(secure, {
+                userId: verified.launch.subject,
+                webSessionId: verified.sessionId,
+                webSessionPepper: verified.pepper,
+              }),
+        ],
       });
     }
     if (selected.kind === 'missing_credential') {
@@ -158,12 +193,7 @@ export async function GET(request: NextRequest): Promise<Response> {
         ? await recoverBrowserAuthority(selected, cookieHeader, secure)
         : undefined;
     if (recovered !== undefined) expiryCookies = recovered.setCookies;
-    const authority =
-      selected.kind === 'unavailable'
-        ? undefined
-        : selected.kind === 'recoverable'
-          ? recovered?.authority
-          : selected.authority;
+    const authority = selected.kind === 'recoverable' ? recovered?.authority : selected.authority;
     if (authority !== undefined && !browserReservationIsLive(authority)) {
       const returnTo = request.nextUrl.searchParams.getAll('callbackPath');
       const pending =
@@ -178,22 +208,35 @@ export async function GET(request: NextRequest): Promise<Response> {
       }
       const state = new URL(pending.location).searchParams.get('state');
       if (state !== null) {
-        const facts = {
-          ...(launch === null
-            ? {}
-            : { launch_cohort_id: launch.cohortId, expected_subject: launch.subject }),
-          ...(launch?.provider == null ? {} : { selected_provider: launch.provider }),
-        };
-        await storeBrowserContinuation(
-          state,
-          authority,
-          {
-            kind: 'uts_start',
-            ...(reauth.length === 0 ? {} : { user_id: authority.user_id }),
-            ...(Object.keys(facts).length === 0 ? {} : { facts }),
-          },
-          600
-        );
+        if (verified === null) {
+          await storeBrowserContinuation(
+            state,
+            authority,
+            {
+              kind: 'uts_start',
+              ...(reauth.length === 0 ? {} : { user_id: authority.user_id }),
+            },
+            600
+          );
+        } else {
+          const { launch } = verified;
+          const startedOnce = await storeBrowserCohortStart(
+            state,
+            authority,
+            {
+              launch_cohort_id: launch.cohortId,
+              expected_subject: launch.subject,
+              ...(launch.provider === null ? {} : { selected_provider: launch.provider }),
+            },
+            launch.attempt
+          );
+          if (!startedOnce)
+            return browserSessionResponse({
+              status: 409,
+              text: 'This sign-in has already started.',
+              setCookies: expiryCookies,
+            });
+        }
         started = pending;
       }
     }

@@ -7,6 +7,7 @@ import {
 import {
   readBrowserAuthority,
   storeBrowserContinuation,
+  storeBrowserCohortStart,
   type BrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
@@ -44,6 +45,7 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/web-browser-authority'),
   readBrowserAuthority: jest.fn(),
   storeBrowserContinuation: jest.fn(),
+  storeBrowserCohortStart: jest.fn(),
 }));
 
 jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({
@@ -123,6 +125,7 @@ function live() {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  jest.mocked(storeBrowserCohortStart).mockResolvedValue(true);
   process.env.UTS_BROWSER_SESSIONS = 'on';
   process.env.UTS_BROWSER_COHORT_KEY = SECRET;
   delete process.env.UTS_BROWSER_SESSION_COHORT;
@@ -189,7 +192,7 @@ test('a proof for another browser, path, attempt or duplicated path is refused',
   expect(storeBrowserContinuation).not.toHaveBeenCalled();
 });
 
-test('a valid attempt proof starts the launch once and records the selected provider', async () => {
+test('a valid attempt proof starts the launch with the selected provider', async () => {
   process.env.UTS_BROWSER_SESSION_COHORT = 'all';
   const { id, cookie } = signedCohortCookie();
   const launched = proof({
@@ -202,14 +205,11 @@ test('a valid attempt proof starts the launch once and records the selected prov
     navigation(`?callbackPath=%2Fprofile&attempt=${launched.attempt}`, [cookie, launched.cookie])
   );
   expect(response.status).toBe(303);
-  expect(storeBrowserContinuation).toHaveBeenCalledWith(
+  expect(storeBrowserCohortStart).toHaveBeenCalledWith(
     'synthetic-state',
     authority,
-    {
-      kind: 'uts_start',
-      facts: { launch_cohort_id: id, selected_provider: 'google', expected_subject: SUBJECT },
-    },
-    600
+    { launch_cohort_id: id, selected_provider: 'google', expected_subject: SUBJECT },
+    launched.attempt
   );
 });
 
@@ -236,18 +236,11 @@ test.each(['staff', 'off'])(
       navigation(`?callbackPath=%2Fprofile&attempt=${launched.attempt}`, [cookie, launched.cookie])
     );
     expect(response.status).toBe(303);
-    expect(storeBrowserContinuation).toHaveBeenCalledWith(
+    expect(storeBrowserCohortStart).toHaveBeenCalledWith(
       'synthetic-state',
       expect.objectContaining({ user_id: subject }),
-      {
-        kind: 'uts_start',
-        facts: expect.objectContaining({
-          launch_cohort_id: id,
-          expected_subject: subject,
-          selected_provider: 'github',
-        }),
-      },
-      600
+      { launch_cohort_id: id, expected_subject: subject, selected_provider: 'github' },
+      launched.attempt
     );
     jest.mocked(readBrowserAuthority).mockResolvedValue({
       kind: 'current',
@@ -293,14 +286,14 @@ test('a non-staff proof survives a freeze but never substitutes for the current 
     .mocked(getUserFromSessionForCredentialIssuance)
     .mockResolvedValueOnce({ user: null } as never);
   expect((await start(navigation(query, cookies, { 'x-user-id': SUBJECT }))).status).toBe(403);
-  expect(storeBrowserContinuation).not.toHaveBeenCalled();
+  expect(storeBrowserCohortStart).not.toHaveBeenCalled();
   expect((await start(navigation(query, cookies))).status).toBe(303);
   expect(findUserById).not.toHaveBeenCalled();
-  expect(storeBrowserContinuation).toHaveBeenCalledWith(
+  expect(storeBrowserCohortStart).toHaveBeenCalledWith(
     'synthetic-state',
     authority,
-    { kind: 'uts_start', facts: { launch_cohort_id: id, expected_subject: SUBJECT } },
-    600
+    { launch_cohort_id: id, expected_subject: SUBJECT },
+    launched.attempt
   );
 });
 

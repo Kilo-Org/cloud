@@ -3,6 +3,7 @@ import type { NextRequest } from 'next/server';
 import {
   browserSessionResponse,
   browserSessionSetup,
+  clearedCookie,
   completeBrowserSignIn,
   nextAuthSessionCookieWrite,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
@@ -184,6 +185,13 @@ export async function GET(request: NextRequest): Promise<Response> {
           status: 503,
           text: 'This browser could not confirm its sign-in.',
         });
+      // The browser now has a published successor. Retirement must not turn it into a failed callback.
+      for (const handle of outcome.priorHandlesToEnd ?? []) {
+        const ended = await setup.client.endSession(handle).catch(() => null);
+        if (ended?.kind !== 'ok' && ended?.kind !== 'invalid_session') {
+          warnExceptInTest('Could not retire the previous UTS browser session');
+        }
+      }
       await recordAuthEvent(audit, {
         action: 'auth.sign_in',
         outcome: 'success',
@@ -192,7 +200,14 @@ export async function GET(request: NextRequest): Promise<Response> {
       return browserSessionResponse({
         status: 303,
         location: outcome.location,
-        setCookies: [...setCookies, ...outcome.setCookies.slice(1, 2)],
+        setCookies: [
+          ...setCookies,
+          ...outcome.setCookies.slice(1, 2),
+          ...(outcome.priorHandlesToEnd !== undefined &&
+          cookieValues(cookieHeader, setup.cookies.session).length > 0
+            ? [clearedCookie(setup, setup.cookies.session)]
+            : []),
+        ],
       });
     }
     case 'retry':

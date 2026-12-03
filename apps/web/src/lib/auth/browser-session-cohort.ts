@@ -2,6 +2,7 @@ import 'server-only';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import * as z from 'zod';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { nextAuthSessionCookieWrite } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import {
   cookieValues,
   utsBrowserSessionEnvironment,
@@ -188,16 +189,36 @@ export function assignBrowserSessionCohort(input: {
   secret: string;
   staff: boolean;
   holder: boolean;
+  sessionId?: string | undefined;
 }): BrowserCohortAssignment {
   if (input.stage === 'off') return { cohort: 'legacy', id: null };
   const existing = readBrowserCohortId(input.cookieHeader, input.secure, input.secret);
   if (existing !== null) return evaluateBrowserSessionCohort(input);
-  const id = randomBytes(32).toString('base64url');
+  const id =
+    input.sessionId === undefined
+      ? randomBytes(32).toString('base64url')
+      : signature(input.secret, 'kilo-web cohort bootstrap v1:', input.sessionId);
   return {
     cohort: decideCohort(input.stage, browserCohortBucket(id), input.staff, input.holder),
     id,
     setCookie: cohortCookie(input.secure, input.secret, id),
   };
+}
+
+export function cohortSessionId(
+  secret: string,
+  webSessionId: string | undefined,
+  cookieHeader: string | null
+): string | undefined {
+  if (webSessionId !== undefined) return webSessionId;
+  const legacy = cookieHeader
+    ?.split(';')
+    .map(pair => pair.trim())
+    .filter(pair => nextAuthSessionCookieWrite(pair) === 'issue')
+    .sort();
+  return legacy?.length
+    ? signature(secret, 'kilo-web cohort legacy session v1:', legacy.join(';'))
+    : undefined;
 }
 
 const launchSchema = z.strictObject({

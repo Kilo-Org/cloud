@@ -88,8 +88,17 @@ function userBearerEnv(env: Env) {
   return { mode: env.USER_BEARER_ACCEPT, environment: env.WORKER_ENV, feed: env.UTS_FEED };
 }
 
-export function checkCliRelayGrant(env: Env, sub: string, grant: CliRelayGrant, waitUntil: (p: Promise<unknown>) => void) {
-  return userGate.checkTokenRecord({ sub, sid: grant.sid, kid: grant.kid, issuedAt: grant.issuedAt }, userBearerEnv(env), waitUntil);
+export function checkCliRelayGrant(
+  env: Env,
+  sub: string,
+  grant: CliRelayGrant,
+  waitUntil: (p: Promise<unknown>) => void
+) {
+  return userGate.checkTokenRecord(
+    { sub, sid: grant.sid, kid: grant.kid, issuedAt: grant.issuedAt },
+    userBearerEnv(env),
+    waitUntil
+  );
 }
 
 export function userBearerMetadata(env: Env): Response | null {

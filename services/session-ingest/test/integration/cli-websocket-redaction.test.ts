@@ -9,7 +9,9 @@ vi.mock('@kilocode/db/client', () => ({
     select: () => ({
       from: () => ({
         where: () => ({
-          limit: async () => [{ api_token_pepper: null, blocked_reason: state.blocked ? 'blocked' : null }],
+          limit: async () => [
+            { api_token_pepper: null, blocked_reason: state.blocked ? 'blocked' : null },
+          ],
         }),
       }),
     }),
@@ -21,7 +23,11 @@ afterEach(() => vi.restoreAllMocks());
 it('strips query and header canaries before the internal upgrade and never forwards a blocked account', async () => {
   const fixture = await createUtsFixture();
   const sub = 'synthetic-relay-account';
-  const token = await fixture.mint({ aud: 'session-ingest', scope: 'session-ingest:live.connect', sub });
+  const token = await fixture.mint({
+    aud: 'session-ingest',
+    scope: 'session-ingest:live.connect',
+    sub,
+  });
   const canary = crypto.randomUUID();
   const forward = vi.fn(async (_request: Request) => {
     const pair = new WebSocketPair();
@@ -37,16 +43,26 @@ it('strips query and header canaries before the internal upgrade and never forwa
     USER_CONNECTION_DO: { idFromName: (id: string) => id, get: () => ({ fetch: forward }) },
   } as unknown as Env;
   const logs = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-  const request = () => new Request(`http://local/api/user/cli?token=${encodeURIComponent(token)}&connectionId=relay&extra=${canary}`, {
-    headers: { Upgrade: 'websocket', Cookie: `extra=${canary}`, 'X-Canary': canary },
-  });
+  const request = () =>
+    new Request(
+      `http://local/api/user/cli?token=${encodeURIComponent(token)}&connectionId=relay&extra=${canary}`,
+      {
+        headers: { Upgrade: 'websocket', Cookie: `extra=${canary}`, 'X-Canary': canary },
+      }
+    );
 
   const closed = async (response: Response) => {
     expect(response.status).toBe(101);
     const socket = response.webSocket;
     if (!socket) throw new Error('missing websocket');
     const { promise, resolve } = Promise.withResolvers<number>();
-    socket.addEventListener('close', event => resolve(event.code), { once: true });
+    socket.addEventListener(
+      'close',
+      event => {
+        resolve(event.code);
+      },
+      { once: true }
+    );
     socket.accept();
     return promise;
   };
@@ -54,7 +70,10 @@ it('strips query and header canaries before the internal upgrade and never forwa
   await expect(closed(await app.fetch(request(), env))).resolves.toBe(1000);
   const forwarded = forward.mock.calls[0]?.[0];
   if (!forwarded) throw new Error('no internal upgrade');
-  expect([...new URL(forwarded.url).searchParams]).toEqual([['connectionId', 'relay'], ['kiloUserId', sub]]);
+  expect([...new URL(forwarded.url).searchParams]).toEqual([
+    ['connectionId', 'relay'],
+    ['kiloUserId', sub],
+  ]);
   const forwardedHeaders = JSON.stringify([...forwarded.headers]);
   expect(forwardedHeaders.includes(token) || forwardedHeaders.includes(canary)).toBe(false);
   expect(forwarded.headers.has('authorization')).toBe(false);

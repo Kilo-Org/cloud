@@ -150,6 +150,8 @@ const CREDIT_GRANT_HISTORY_LIMIT = 100;
 const AUTO_TOP_UP_DESCRIPTION = 'Auto top-up via stripe';
 const PERSONAL_TOP_UP_DESCRIPTIONS = ['Top-up via stripe', AUTO_TOP_UP_DESCRIPTION];
 
+const registrationVersion = z.object({ id: z.uuid(), updatedAt: z.string().min(1).max(64) });
+
 /**
  * Resolve one of the user's passkey credential ids from the opaque row id the
  * management UI holds.
@@ -2246,11 +2248,40 @@ export const userRouter = createTRPCRouter({
 
   unregisterPushToken: baseProcedure
     .input(
-      z.object({
-        token: z.string().min(1),
-      })
+      z.union([
+        z.object({ token: z.string().min(1) }),
+        z.object({ registration: registrationVersion }),
+      ])
     )
     .mutation(async ({ ctx, input }) => {
+      if ('registration' in input) {
+        const removed = await db
+          .delete(user_push_tokens)
+          .where(
+            and(
+              eq(user_push_tokens.user_id, ctx.user.id),
+              eq(user_push_tokens.id, input.registration.id),
+              sql`extract(epoch from ${user_push_tokens.updated_at})::text = ${input.registration.updatedAt}`
+            )
+          )
+          .returning({ id: user_push_tokens.id });
+        const pending =
+          removed.length === 0
+            ? await db
+                .select({ id: user_push_tokens.id })
+                .from(user_push_tokens)
+                .where(
+                  and(
+                    eq(user_push_tokens.user_id, ctx.user.id),
+                    eq(user_push_tokens.id, input.registration.id)
+                  )
+                )
+            : [];
+        return {
+          success: pending.length === 0,
+          pendingRegistrationIds: pending.map(row => row.id),
+        };
+      }
       await db
         .delete(user_push_tokens)
         .where(
@@ -2413,29 +2444,43 @@ export const userRouter = createTRPCRouter({
 
   unregisterActivityToken: baseProcedure
     .input(
-      z.object({
-        token: z.string().min(1),
-        /**
-         * Delete only this session's row. An Android device shares one token
-         * across its followed sessions, so an unfollow names the session.
-         * Without it, every row of the token goes: the device left the scope.
-         */
-        sessionId: z.string().min(1).optional(),
-      })
+      z.union([
+        z.object({
+          token: z.string().min(1),
+          /**
+           * Delete only this session's row. An Android device shares one token
+           * across its followed sessions, so an unfollow names the session.
+           * Without it, every row of the token goes: the device left the scope.
+           */
+          sessionId: z.string().min(1).optional(),
+        }),
+        z.object({ registrations: z.array(registrationVersion).min(1) }),
+      ])
     )
     .mutation(async ({ ctx, input }) => {
+      const guarded = 'registrations' in input;
       const removed = await db
         .delete(user_activity_tokens)
         .where(
           and(
             eq(user_activity_tokens.user_id, ctx.user.id),
-            eq(user_activity_tokens.token, input.token),
-            input.sessionId === undefined
-              ? undefined
-              : eq(user_activity_tokens.session_id, input.sessionId)
+            guarded
+              ? or(
+                  ...input.registrations.map(version =>
+                    and(
+                      eq(user_activity_tokens.id, version.id),
+                      sql`extract(epoch from ${user_activity_tokens.updated_at})::text = ${version.updatedAt}`
+                    )
+                  )
+                )
+              : eq(user_activity_tokens.token, input.token),
+            !guarded && input.sessionId !== undefined
+              ? eq(user_activity_tokens.session_id, input.sessionId)
+              : undefined
           )
         )
         .returning({
+          id: user_activity_tokens.id,
           kind: user_activity_tokens.kind,
           organizationId: user_activity_tokens.organization_id,
         });
@@ -2449,7 +2494,26 @@ export const userRouter = createTRPCRouter({
           console.error('[unregisterActivityToken] Failed to request glanceable refresh:', error);
         });
       }
-      return { success: true };
+      if (!guarded) {
+        return { success: true };
+      }
+      const removedIds = new Set(removed.map(row => row.id));
+      const unmatchedIds = input.registrations
+        .filter(row => !removedIds.has(row.id))
+        .map(row => row.id);
+      const pending =
+        unmatchedIds.length > 0
+          ? await db
+              .select({ id: user_activity_tokens.id })
+              .from(user_activity_tokens)
+              .where(
+                and(
+                  eq(user_activity_tokens.user_id, ctx.user.id),
+                  inArray(user_activity_tokens.id, unmatchedIds)
+                )
+              )
+          : [];
+      return { success: pending.length === 0, pendingRegistrationIds: pending.map(row => row.id) };
     }),
 
   getMyPushTokens: baseProcedure.query(async ({ ctx }) => {
@@ -2470,6 +2534,49 @@ export const userRouter = createTRPCRouter({
       .from(user_push_tokens)
       .where(eq(user_push_tokens.user_id, ctx.user.id));
   }),
+
+  lookupDeliveryRegistrations: baseProcedure
+    .input(
+      z.object({
+        expoToken: z.string().min(1).optional(),
+        activityTokens: z.array(z.string().min(1)).max(100).optional(),
+      })
+    )
+    .query(async ({ ctx, input }) => {
+      const { expoToken, activityTokens } = input;
+      const [expo, activity] = await Promise.all([
+        expoToken === undefined
+          ? []
+          : db
+              .select({
+                id: user_push_tokens.id,
+                updatedAt: sql<string>`extract(epoch from ${user_push_tokens.updated_at})::text`,
+              })
+              .from(user_push_tokens)
+              .where(
+                and(
+                  eq(user_push_tokens.user_id, ctx.user.id),
+                  eq(user_push_tokens.token, expoToken)
+                )
+              ),
+        activityTokens?.length
+          ? db
+              .select({
+                id: user_activity_tokens.id,
+                updatedAt: sql<string>`extract(epoch from ${user_activity_tokens.updated_at})::text`,
+                token: user_activity_tokens.token,
+              })
+              .from(user_activity_tokens)
+              .where(
+                and(
+                  eq(user_activity_tokens.user_id, ctx.user.id),
+                  inArray(user_activity_tokens.token, activityTokens)
+                )
+              )
+          : [],
+      ]);
+      return { expo: expo.at(0) ?? null, activity };
+    }),
 
   // ─── Notification Preferences ──────────────────────────────────────
 

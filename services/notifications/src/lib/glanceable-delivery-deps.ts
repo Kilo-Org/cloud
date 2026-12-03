@@ -3,9 +3,10 @@ import { getWorkerDb } from '@kilocode/db/client';
 import { user_activity_tokens, user_push_tokens } from '@kilocode/db/schema';
 import { pushDataSchema, SESSION_LIVE_ACTIVITY_MAX_AGE_MS } from '@kilocode/notifications';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
-import { and, desc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 
+import { checkWidgetGrantRevocations } from '../auth';
 import { readNotificationsSecret, secretsSource } from '../secrets';
 import { withDiagnosticStage } from './diagnostic-error';
 import { sendLiveActivityApns, type ApnsCredentials } from './apns-live-activity';
@@ -21,6 +22,31 @@ const deliveryExtrasSchema = z.object({
   liveActivitySnapshot: z.record(z.string(), z.unknown()).optional(),
   sessionCards: sessionCardSourceSchema.array().optional(),
 });
+
+/**
+ * One target per installation token. A grant-bound row outranks a legacy row,
+ * and among grant-bound rows the newest `updated_at` wins, so a replaced
+ * grant's row is never delivered.
+ */
+export function selectWidgetTargets<
+  T extends { token: string; grant_id: string | null; updated_at: string },
+>(rows: T[]): T[] {
+  const newest = new Map<string, T>();
+  for (const row of rows) {
+    const current = newest.get(row.token);
+    if (current === undefined) {
+      newest.set(row.token, row);
+    } else if (row.grant_id === null) {
+      // A legacy row only wins when no grant bound this installation.
+      if (current.grant_id === null && row.updated_at > current.updated_at) {
+        newest.set(row.token, row);
+      }
+    } else if (current.grant_id === null || row.updated_at > current.updated_at) {
+      newest.set(row.token, row);
+    }
+  }
+  return [...newest.values()];
+}
 
 /**
  * Per-refresh I/O dependencies, shared by every entrypoint through the user DO. `ctx` is that
@@ -394,35 +420,113 @@ export function glanceableDeliveryDeps(
           id: user_activity_tokens.id,
           token: user_activity_tokens.token,
           updated_at: user_activity_tokens.updated_at,
+          grant_id: user_activity_tokens.grant_id,
+          grant_expires_at: user_activity_tokens.grant_expires_at,
         })
         .from(user_activity_tokens)
         .where(
           and(
             eq(user_activity_tokens.user_id, userId),
             orgPredicate,
-            eq(user_activity_tokens.kind, 'ios_widget')
+            eq(user_activity_tokens.kind, 'ios_widget'),
+            // A retired row is a tombstone for the ownership order, not a target.
+            isNull(user_activity_tokens.retired_at),
+            // A grant that has ended stops waking the installation. Legacy rows carry no
+            // expiry and keep the behaviour they had.
+            or(
+              isNull(user_activity_tokens.grant_expires_at),
+              gt(user_activity_tokens.grant_expires_at, sql`now()`)
+            )
           )
         );
+      // An installation may still hold a row from a grant that a newer grant
+      // replaced. Deliver only the newest grant-bound row per installation, and
+      // never a legacy row beside one.
+      const targets = selectWidgetTargets(rows);
+      // A grant that has ended stops waking the installation before any session
+      // is checked. The query already drops ended rows; this repeats the rule.
+      const nowMs = Date.now();
+      const live = targets.filter(row => {
+        if (row.grant_id === null) return true;
+        if (row.grant_expires_at === null) return false;
+        const expiresAt = Date.parse(row.grant_expires_at);
+        return Number.isFinite(expiresAt) && expiresAt > nowMs;
+      });
+      const grants = live.flatMap(row =>
+        row.grant_id === null ? [] : [{ row, sid: row.grant_id }]
+      );
+      const revoked = new Set<string>();
+      let grantCheckUnavailable = false;
+      if (grants.length > 0) {
+        const check = await checkWidgetGrantRevocations(
+          env,
+          grants.map(grant => grant.sid)
+        );
+        if (check.status !== 'ok') {
+          grantCheckUnavailable = true;
+          console.warn('notifications_widget_grant_check_unavailable');
+        } else {
+          for (const sid of check.revoked) revoked.add(sid);
+        }
+      }
+      // A grant row with no verified issuance or no live session is never delivered. A
+      // revoked grant is retired here so the suppression outlives the feed entry.
+      for (const grant of grants) {
+        if (!revoked.has(grant.sid)) continue;
+        await withDiagnosticStage('activity_token_cleanup', () =>
+          getDbForCall()
+            .update(user_activity_tokens)
+            .set({ retired_at: sql`now()` })
+            .where(
+              and(
+                eq(user_activity_tokens.id, grant.row.id),
+                eq(user_activity_tokens.updated_at, grant.row.updated_at),
+                eq(user_activity_tokens.grant_id, grant.sid)
+              )
+            )
+        );
+      }
+      const deliverable = live.filter(row => {
+        if (row.grant_id === null) return true;
+        if (grantCheckUnavailable) return false;
+        return !revoked.has(row.grant_id);
+      });
       const credentials = await readApnsCredentials(env, ctx);
       if (!credentials || (isCurrent && !(await isCurrent()))) return;
       await sendWidgetApns({
         credentials,
-        tokens: rows.map(row => row.token),
+        tokens: deliverable.map(row => row.token),
         isCurrent,
         onGone: async token => {
-          const row = rows.find(candidate => candidate.token === token);
+          const row = deliverable.find(candidate => candidate.token === token);
           if (!row) return;
-          await withDiagnosticStage('activity_token_cleanup', () =>
-            getDbForCall()
-              .delete(user_activity_tokens)
-              .where(
-                and(
-                  eq(user_activity_tokens.id, row.id),
-                  eq(user_activity_tokens.updated_at, row.updated_at),
-                  eq(user_activity_tokens.kind, 'ios_widget')
-                )
-              )
-          );
+          const grantId = row.grant_id;
+          // A grant row keeps the ownership high-water mark: retire it with the same
+          // compare-and-set a registration checks. Only a legacy row is deleted.
+          await withDiagnosticStage('activity_token_cleanup', () => {
+            const table = getDbForCall();
+            return grantId === null
+              ? table
+                  .delete(user_activity_tokens)
+                  .where(
+                    and(
+                      eq(user_activity_tokens.id, row.id),
+                      eq(user_activity_tokens.updated_at, row.updated_at),
+                      eq(user_activity_tokens.kind, 'ios_widget')
+                    )
+                  )
+              : table
+                  .update(user_activity_tokens)
+                  .set({ retired_at: sql`now()` })
+                  .where(
+                    and(
+                      eq(user_activity_tokens.id, row.id),
+                      eq(user_activity_tokens.updated_at, row.updated_at),
+                      eq(user_activity_tokens.kind, 'ios_widget'),
+                      eq(user_activity_tokens.grant_id, grantId)
+                    )
+                  );
+          });
         },
       });
     },

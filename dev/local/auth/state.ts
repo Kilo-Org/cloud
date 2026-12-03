@@ -15,7 +15,7 @@ import { z } from 'zod';
 import { generateEnvelopeKeypair, LOCAL_ENVELOPE_KEY_SPECS } from '../envelope-keys';
 import { authDir } from './paths';
 
-export const nodeWorkloads = ['web', 'ai-gateway', 'dev-stack'] as const;
+export const nodeWorkloads = ['web', 'ai-gateway', 'dev-stack', 'cloud-agent-next'] as const;
 
 export function privateFile(name: string, create: () => string): string {
   mkdirSync(authDir, { recursive: true, mode: 0o700 });
@@ -96,6 +96,7 @@ function syntheticValue(name: string): string {
     });
   }
   if (name === 'BITBUCKET_CLIENT_ID') return 'local-bitbucket-client';
+  if (name === 'UTS_RUNTIME_DELEGATION_PEPPER') return `1:${randomBytes(32).toString('base64url')}`;
   return randomBytes(32).toString('base64url');
 }
 

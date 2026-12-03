@@ -5,7 +5,7 @@ const mockBrowserSessionSetup = jest.fn();
 const mockReadBrowserSession = jest.fn();
 const mockSsoDecision = jest.fn();
 const mockSetTag = jest.fn();
-const mockWidgetPrincipal = jest.fn();
+const mockWidgetPrincipal = jest.fn<Promise<HomeWidgetPrincipal>, []>();
 let mockDeadlineMs: number | undefined;
 /** Account ids whose read runs a real query that fails in the database. */
 const mockFailingAccountReads = new Set<string>();
@@ -93,6 +93,7 @@ import { GET as organizationGet } from '@/app/api/organizations/[id]/route';
 import { GET as notificationsGet } from '@/app/api/users/notifications/route';
 import { POST as widgetPushToken } from '@/app/api/mobile/widgets/push-token/route';
 import { lockActivityToken } from '@/lib/activity-token-lock';
+import type { HomeWidgetPrincipal } from '@/lib/auth/home-widget-uts-receiver';
 import {
   KILO_API_BEARER_ACCEPT_ENV,
   KILO_API_UTS_SCOPES,
@@ -1612,7 +1613,13 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
 
   describe('beside the home widget registration', () => {
     const widgetRegister = (userId: string, widgetToken: string): Promise<Response> => {
-      mockWidgetPrincipal.mockResolvedValue({ userId, organizationId: null });
+      mockWidgetPrincipal.mockResolvedValue({
+        userId,
+        organizationId: null,
+        grantId: null,
+        grantRevision: null,
+        grantExpiresAt: null,
+      });
       return widgetPushToken(
         new NextRequest('http://localhost:3000/api/mobile/widgets/push-token', {
           method: 'POST',

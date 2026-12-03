@@ -2948,6 +2948,20 @@
       "when": 1796282778935,
       "tag": "0420_delivery_grant_sid",
       "breakpoints": true
+    },
+    {
+      "idx": 421,
+      "version": "7",
+      "when": 1796289268050,
+      "tag": "0421_substack_credential_saved_at",
+      "breakpoints": true
+    },
+    {
+      "idx": 422,
+      "version": "7",
+      "when": 1796294825319,
+      "tag": "0422_widget_grant_provenance",
+      "breakpoints": true
     }
   ]
 }

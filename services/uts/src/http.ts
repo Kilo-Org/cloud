@@ -5,6 +5,7 @@ import {
   UTS_BOT_TOKEN_PATH,
   UTS_PAT_PROBE_PATH,
   UTS_ORGANIZATION_AUTHORITY_HOLD_PATH,
+  UTS_RUNTIME_DELEGATION_PATHS,
   UTS_PREVIEW_SESSION_PATH,
   UTS_PREVIEW_SESSION_VERIFY_PATH,
   UTS_PROTECTED_RESOURCE_METADATA_PATH,
@@ -57,7 +58,10 @@ import { handleInternalRequest } from './subjects/routes';
 import type { ServiceTokenVerifier } from './subjects/service-tokens';
 import type { MetadataFetcher } from './third-party/metadata';
 import { type SignerAccess, signerAccess } from './token/mint';
+import { handleRuntimeDelegation } from './exchange/delegation-route';
+import { temporarilyUnavailable } from './oauth/errors';
 import type { StsCallerVerifier } from './exchange/endpoint';
+import { newExchangeWindows } from './exchange/limits';
 import { MANAGER_JWKS_PATH } from './manager/config';
 import { managerKeySet } from './manager/key-set';
 import { deployedStsCallers } from './sts-callers';
@@ -101,6 +105,7 @@ export type MintOptions = {
    * workload narrow it per route.
    */
   botTokenCallers: ServiceTokenVerifier;
+  runtimeDelegationCallers?: ServiceTokenVerifier;
   metadataFetcher: MetadataFetcher;
   stsCallers: StsCallerVerifier | null;
   recordMintCompletion?: RecordMintCompletion;
@@ -117,6 +122,8 @@ const DEPLOYED: Omit<MintOptions, 'serviceTokens' | 'botTokenCallers' | 'stsCall
 
 /** The probe route's per-address lookup windows, per isolate (src/pat/address-limit.ts). */
 const probeWindows: AddressWindows = new Map();
+
+const delegationWindows = { renew: newExchangeWindows(), revoke: newExchangeWindows() };
 
 /** The workflow-grant create route's per-handle call windows, per isolate (src/bff/limits.ts). */
 const workflowWindows: HandleWindows = new Map();
@@ -333,6 +340,27 @@ export async function handleRequest(
   }
   const secrets = requestSecrets(env, config, ctx);
   const oauth = oauthService(env, ctx, config, mint, secrets);
+  const delegationOperation =
+    pathname === UTS_RUNTIME_DELEGATION_PATHS.renew
+      ? 'renew'
+      : pathname === UTS_RUNTIME_DELEGATION_PATHS.revoke
+        ? 'revoke'
+        : null;
+  if (delegationOperation !== null) {
+    if (oauth.kind !== 'ready') {
+      return env.UTS_RUNTIME_DELEGATION_MODE === 'on'
+        ? temporarilyUnavailable()
+        : jsonResponse({ error: 'not_found' }, 404);
+    }
+    return await handleRuntimeDelegation(request, delegationOperation, {
+      config,
+      callers: mint.runtimeDelegationCallers,
+      runtime: oauth.deps.exchange?.runtime,
+      sign: oauth.deps.sign,
+      now: Date.now,
+      windows: delegationWindows[delegationOperation],
+    });
+  }
   if (pathname === UTS_AUTHORIZATION_SERVER_METADATA_PATH) {
     if (request.method !== 'GET') {
       return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'GET' });

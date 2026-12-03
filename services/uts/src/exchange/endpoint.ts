@@ -1,5 +1,5 @@
 import {
-  KILO_MCP_AUDIENCE,
+  RuntimeDelegationDeadlineSchema,
   type TokenExchangeResponse,
   type TokenExchangeSlowDown,
   type UtsAccessTokenClaims,
@@ -7,7 +7,8 @@ import {
   UTS_ACCESS_TOKEN_TYPE_URN,
   UTS_EXCHANGED_TOKEN_MAX_LIFETIME_SECONDS,
   UTS_EXCHANGE_MIN_SUBJECT_SECONDS,
-  UTS_TOKEN_EXCHANGE_ACTOR,
+  UTS_EXCHANGE_POLICY,
+  UTS_RUNTIME_DELEGATION_MAX_SECONDS,
   UTS_TOKEN_EXCHANGE_STS_SCOPE,
   UtsAccessTokenClaimsSchema,
   UtsTokenKidSchema,
@@ -17,7 +18,7 @@ import {
 import { decodeProtectedHeader, importJWK, jwtVerify } from 'jose';
 import type { AccessTokenKeys } from '../account/bearer';
 import type { UtsConfig } from '../env';
-import type { GrantsAccess } from '../grants/store';
+import type { DelegatedExchangeInput, GrantsAccess } from '../grants/store';
 import { identifyClient } from '../oauth/clients';
 import { failureResponse, oauthError, temporarilyUnavailable } from '../oauth/errors';
 import type { Params } from '../oauth/params';
@@ -25,6 +26,7 @@ import { jsonResponse } from '../responses';
 import { type ScopeRegistry, clientScopeRefusal } from '../scopes/policy';
 import type { SignerAccess } from '../token/mint';
 import { type ExchangeLimit, type ExchangeWindows, exchangeRetryAfter } from './limits';
+import type { PepperProof, RuntimeDelegations } from './delegations';
 
 /**
  * The RFC 8693 broker exchange at `POST /token` (design 5.9; wire contract in
@@ -34,11 +36,11 @@ import { type ExchangeLimit, type ExchangeWindows, exchangeRetryAfter } from './
  * carries the subject, its client, grant (`sid`) and organization, with `act: { sub: "kilo-mcp" }`.
  *
  * Steps, each refusing before the next costs anything:
- * 1. the caller: an STS token for the audience `uts` with the scope `uts:token-exchange`, of the
- *    workload `kilo-mcp` (`invalid_client`, 401); then the caller limit;
+ * 1. the caller: an STS token for the audience `uts` with the scope `uts:token-exchange`, of an
+ *    admitted workload (`invalid_client`, 401); then the caller limit;
  * 2. the form: the subject token and its type, the requested type, exactly one `resource` (the
  *    environment's exact resource of the requested scope's audience, else `invalid_target`) and
- *    exactly one `scope` that only this exchange mints (else `invalid_scope`);
+ *    exactly one `scope` the workload may request (else `invalid_scope`);
  * 3. the subject token, verified like any UTS token (signature under a signer key the isolate
  *    holds, `typ`, issuer, environment, time, claim profile), never itself delegated, with a `sid`
  *    (`invalid_grant`); then the subject limit;
@@ -47,6 +49,7 @@ import { type ExchangeLimit, type ExchangeWindows, exchangeRetryAfter } from './
  * 5. the lifetime: min(now + 300 s, subject `exp`), and `invalid_grant` when under 30 s are left;
  * 6. one SQL statement: the grant (consent family or first-party grant), the consent, the subject
  *    and key revocations, and the `token.exchanged` audit row;
+ *    Cloud Agent Next also records the delegation for later renewal, capped at its deadline.
  * 7. one signer call for the one token.
  *
  * A pre-store refusal makes no SQL statement and no signer call; a store refusal writes at most one
@@ -79,6 +82,10 @@ export type ExchangeService = {
   keys: AccessTokenKeys;
   windows: ExchangeWindows;
   now: () => number;
+  runtime?: {
+    store: RuntimeDelegations;
+    pepper: (id: string) => Promise<PepperProof | null>;
+  };
 };
 
 export type ExchangeDeps = {
@@ -180,14 +187,16 @@ export async function handleTokenExchange(
   if (bearer === undefined) return invalidClient('an STS bearer token is required');
   const checked = await exchange.callers(bearer);
   if (checked.status === 'unavailable') return temporarilyUnavailable();
-  if (
-    checked.status === 'invalid' ||
-    checked.caller.workload !== UTS_TOKEN_EXCHANGE_ACTOR ||
-    checked.caller.scope !== UTS_TOKEN_EXCHANGE_STS_SCOPE
-  ) {
+  if (checked.status === 'invalid' || checked.caller.scope !== UTS_TOKEN_EXCHANGE_STS_SCOPE) {
     return invalidClient('the STS token does not allow this exchange');
   }
   const actor = checked.caller.workload;
+  const policy = Object.hasOwn(UTS_EXCHANGE_POLICY, actor) ? UTS_EXCHANGE_POLICY[actor] : undefined;
+  if (policy === undefined) return invalidClient('the STS token does not allow this exchange');
+  // Cloud Agent delegation stays off until `UTS_RUNTIME_DELEGATION_MODE` supplies its store.
+  if (policy.renewable && exchange.runtime === undefined) {
+    return oauthError('unsupported_grant_type', 400);
+  }
   const callerWait = exchangeRetryAfter(exchange.windows, 'caller', actor, exchange.now());
   if (callerWait !== null) return slowDown('caller', callerWait);
 
@@ -212,7 +221,11 @@ export async function handleTokenExchange(
     );
   }
   const scopeEntry = deps.scopes(scope);
-  if (scopeEntry === null || scopeEntry.issuance !== 'token_exchange' || !scopeEntry.delegable) {
+  if (
+    scopeEntry === null ||
+    policy.targetScope !== scope ||
+    (!policy.renewable && (scopeEntry.issuance !== 'token_exchange' || !scopeEntry.delegable))
+  ) {
     return oauthError('invalid_scope', 400, 'the scope is not one this exchange issues');
   }
   if (resourceOriginOf(config.environment, audienceOfScope(scope)) !== resource) {
@@ -221,12 +234,19 @@ export async function handleTokenExchange(
 
   // 3. The subject token.
   const nowSeconds = Math.floor(exchange.now() / 1000);
-  // The one workload the exchange serves is Kilo MCP (step 1), whose resource is `kilo-mcp`.
+  let deadline: number | undefined;
+  if (policy.renewable) {
+    const parsed = RuntimeDelegationDeadlineSchema.safeParse(one(params, 'session_deadline'));
+    if (!parsed.success || parsed.data <= nowSeconds) {
+      return oauthError('invalid_request', 400, 'session_deadline must be a future Unix timestamp');
+    }
+    deadline = Math.min(parsed.data, nowSeconds + UTS_RUNTIME_DELEGATION_MAX_SECONDS);
+  }
   const verified = await verifySubject(
     subjectToken,
     config,
     exchange.keys,
-    KILO_MCP_AUDIENCE,
+    policy.subjectAudience,
     nowSeconds
   );
   if (verified.status === 'unavailable') return temporarilyUnavailable();
@@ -261,32 +281,51 @@ export async function handleTokenExchange(
   const lifetime = Math.min(
     UTS_EXCHANGED_TOKEN_MAX_LIFETIME_SECONDS,
     scopeEntry.maxLifetimeSeconds,
-    remaining
+    remaining,
+    (deadline ?? claims.exp) - nowSeconds
   );
+  // The one `exp` of the issued token: stored-deadline check and signer both use it.
+  const expiresAt = nowSeconds + lifetime;
 
   // 6. The statement.
+  const input: DelegatedExchangeInput = {
+    environment: config.environment,
+    clientKind: client.kind,
+    accountId: claims.sub,
+    clientId: claims.client_id,
+    grantId: claims.sid,
+    orgId: claims.org ?? null,
+    subjectScope: claims.scope,
+    subjectIssuedAt: new Date(claims.iat * 1000),
+    subjectTokenId: claims.jti,
+    subjectKid: kid,
+    scope,
+    actor,
+    lifetimeSeconds: lifetime,
+  };
   let stored;
+  let delegationId: string | undefined;
   try {
-    stored = await deps.grants(grants =>
-      grants.exchangeDelegated({
-        environment: config.environment,
-        clientKind: client.kind,
-        accountId: claims.sub,
-        clientId: claims.client_id,
-        grantId: claims.sid,
-        orgId: claims.org ?? null,
-        subjectScope: claims.scope,
-        subjectIssuedAt: new Date(claims.iat * 1000),
-        subjectTokenId: claims.jti,
-        subjectKid: kid,
-        scope,
-        actor,
-        lifetimeSeconds: lifetime,
-      })
-    );
+    if (deadline === undefined) {
+      stored = await deps.grants(grants => grants.exchangeDelegated(input));
+    } else {
+      const runtime = exchange.runtime;
+      if (runtime === undefined) return oauthError('unsupported_grant_type', 400);
+      delegationId = crypto.randomUUID();
+      const pepper = await runtime.pepper(delegationId);
+      if (pepper === null) return temporarilyUnavailable();
+      stored = await runtime.store.create({
+        ...input,
+        id: delegationId,
+        deadline: new Date(deadline * 1000),
+        pepper,
+        tokenExpiresAt: new Date(expiresAt * 1000),
+      });
+    }
   } catch (error) {
     return failureResponse(error, 'token_exchange');
   }
+  if (stored.outcome === 'pepper_unavailable') return temporarilyUnavailable();
   if (stored.outcome !== 'issued') {
     return stored.outcome === 'invalid_scope'
       ? oauthError('invalid_scope', 400, 'the consent does not cover this scope')
@@ -296,7 +335,7 @@ export async function handleTokenExchange(
   // 7. The signer call.
   const issued = UtsAccessTokenClaimsSchema.parse({
     iss: config.endpoints.issuer,
-    exp: nowSeconds + lifetime,
+    exp: expiresAt,
     aud: audienceOfScope(scope),
     sub: claims.sub,
     client_id: claims.client_id,
@@ -305,7 +344,7 @@ export async function handleTokenExchange(
     scope,
     ...(claims.org === undefined ? {} : { org: claims.org }),
     act: { sub: actor },
-    req: actor,
+    ...(policy.renewable ? {} : { req: actor }),
     sid: claims.sid,
     ...(claims.auth_time === undefined ? {} : { auth_time: claims.auth_time }),
     ...(claims.amr === undefined ? {} : { amr: claims.amr }),
@@ -320,6 +359,7 @@ export async function handleTokenExchange(
     token_type: 'Bearer',
     expires_in: lifetime,
     scope,
+    ...(delegationId === undefined ? {} : { delegation_id: delegationId }),
   };
   return jsonResponse(body, 200, { Pragma: 'no-cache' });
 }

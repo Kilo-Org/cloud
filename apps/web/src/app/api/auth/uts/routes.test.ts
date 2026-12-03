@@ -495,9 +495,9 @@ describe('UTS browser session routes', () => {
       const { binding_hash, generation } = initial.authority;
       const carry = (state: string, proof = { binding: binding_hash, generation }) =>
         carryGuidedWebSignIn(binding, false, state, { userId: owner.id, proof });
-      expect(await carry(interrupted.state, { binding: binding_hash, generation: randomUUID() })).toBe(
-        'none'
-      );
+      expect(
+        await carry(interrupted.state, { binding: binding_hash, generation: randomUUID() })
+      ).toBe('none');
       expect(
         await carryGuidedWebSignIn(binding, false, interrupted.state, { userId: owner.id })
       ).toBe('none');

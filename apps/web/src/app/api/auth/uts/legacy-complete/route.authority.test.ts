@@ -273,14 +273,12 @@ test.each([true, false])(
       ...chatGptProof,
       facts: { ...chatGptProof.facts, utsImportHandoffId: handoffId },
     });
-    jest
-      .mocked(getBrowserSessionState)
-      .mockResolvedValue({
-        status: 'signed_in',
-        family: 'uts',
-        expires: '2099-01-01T00:00:00Z',
-        isNewUser: false,
-      });
+    jest.mocked(getBrowserSessionState).mockResolvedValue({
+      status: 'signed_in',
+      family: 'uts',
+      expires: '2099-01-01T00:00:00Z',
+      isNewUser: false,
+    });
     jest.mocked(getUserFromAuth).mockResolvedValue({
       user: matches ? account : { ...account, id: 'different-fixture' },
       browserSessionFamily: 'uts',

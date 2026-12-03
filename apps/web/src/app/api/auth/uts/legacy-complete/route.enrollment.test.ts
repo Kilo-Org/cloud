@@ -208,7 +208,10 @@ test('a new account proof cannot claim an existing account at the same address',
 test('with the Web sign-in switched off a parked new account proof creates nothing', async () => {
   const address = `paused-${randomUUID()}@example.com`;
   realAccountCreation();
-  const browser = await enrollmentBrowser(`/users/move-account/signup?flow=${randomUUID()}`, address);
+  const browser = await enrollmentBrowser(
+    `/users/move-account/signup?flow=${randomUUID()}`,
+    address
+  );
   process.env.UTS_BROWSER_SESSIONS = 'off';
   const response = await browser.complete();
   expect(response.status).toBe(409);

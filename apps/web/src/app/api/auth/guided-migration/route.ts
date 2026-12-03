@@ -59,7 +59,8 @@ export async function POST(request: NextRequest) {
         result.webSignIn.state,
         result.webSignIn.owner
       );
-      if (carried !== 'carried') result = { kind: carried === 'unavailable' ? 'settling' : 'failed' };
+      if (carried !== 'carried')
+        result = { kind: carried === 'unavailable' ? 'settling' : 'failed' };
     }
   } catch {
     result = { kind: 'settling' };

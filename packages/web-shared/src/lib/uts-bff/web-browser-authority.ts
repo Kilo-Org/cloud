@@ -590,11 +590,7 @@ export async function carryGuidedWebSignIn(
 ): Promise<'carried' | 'none' | 'unavailable'> {
   const selected = await readBrowserAuthority(cookieHeader, secure);
   if (selected.kind === 'unavailable') return 'unavailable';
-  if (
-    selected.kind !== 'initial' &&
-    selected.kind !== 'current' &&
-    selected.kind !== 'ended'
-  ) {
+  if (selected.kind !== 'initial' && selected.kind !== 'current' && selected.kind !== 'ended') {
     return 'none';
   }
   const { authority } = selected;

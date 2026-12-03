@@ -103,7 +103,7 @@ beforeEach(() => {
   process.env.CALLBACK_TOKEN_SECRET = 'test-callback-secret';
 });
 jest.mock('@kilocode/web-shared/lib/ai-gateway/is-free-model', () => ({
-  isFreeModel: () => false,
+  isFreeModel: async () => false,
 }));
 
 const user = { id: 'oauth/bot-owner', api_token_pepper: 'current-pepper' } as User;

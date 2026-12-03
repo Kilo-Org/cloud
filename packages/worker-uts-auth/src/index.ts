@@ -13,6 +13,9 @@ import {
   PAT_PREFIX,
   createVerifier,
   failureResponse,
+  type BrowserSessionCheckContext,
+  type BrowserSessionRecord,
+  type RecordCheckResult,
   type UtsScopeRegistry,
   type Verifier,
   type VerifySuccess,
@@ -119,13 +122,13 @@ type UtsConfig = { environment: UtsEnvironment; resourceOrigin: string; feed: Ut
 /**
  * One user route's UTS contract, fixed in route code. `requiresSession` is explicit on the route,
  * whatever the registry says. `org` decides the organization claim: `forbidden` for a route that
- * acts for the user alone, `required` for a route that acts in the token's organization (and, when
- * the request names one, only in that organization).
+ * acts for the user alone, `required` for a route that only acts in an organization, or
+ * `optional` when the route supports both. A supplied request organization must match either way.
  */
 export type UtsUserRoute = {
   scope: string;
   requiresSession: true;
-  org: 'forbidden' | 'required';
+  org: 'forbidden' | 'required' | 'optional';
 };
 
 export type UtsUserCaller = {
@@ -160,8 +163,7 @@ export type UtsUserGate<Route extends string> = {
   /**
    * Decides how a request's bearer is checked. `token` is the bearer the Worker's own extractor
    * read (null when the request has none). `waitUntil` is the request's own. `requestOrg` is the
-   * organization the request names, for a route with `org: 'required'` that reads one; the
-   * token's organization must then equal it.
+   * organization the request names, if the route allows one; the token's organization must equal it.
    */
   decide(
     token: string | null,
@@ -170,6 +172,17 @@ export type UtsUserGate<Route extends string> = {
     waitUntil: WaitUntil,
     requestOrg?: string
   ): Promise<UserBearerDecision>;
+  /**
+   * Re-checks a browser session or access-token record the Worker authenticated earlier (a
+   * one-use ticket it redeemed, an attachment it already verified) against the held revocation
+   * feed, with the long-credential head-age limit. Grants nothing: it only says the feed revokes
+   * nothing about the record.
+   */
+  checkSession(
+    record: BrowserSessionRecord,
+    env: UserBearerEnv,
+    ctx: BrowserSessionCheckContext
+  ): Promise<RecordCheckResult>;
   /** `GET /.well-known/oauth-protected-resource`: RFC 9728 metadata, or 404 while UTS is off. */
   metadata(env: UserBearerEnv): Response;
 };
@@ -394,6 +407,18 @@ export function createUtsUserGate<Route extends string>(
         };
       }
       return await verifyUts(token, configured, config.routes[routeName], waitUntil, requestOrg);
+    },
+
+    async checkSession(record, env, ctx) {
+      const acceptance = userBearerAcceptance(env.mode);
+      if (acceptance === null || !acceptance.uts) {
+        return { ok: false, status: 401, reason: 'invalid_session_record' };
+      }
+      const configured = utsConfig(env);
+      if ('error' in configured) {
+        return { ok: false, status: 401, reason: 'invalid_session_record' };
+      }
+      return verifierFor(configured).checkBrowserSession(record, ctx);
     },
 
     metadata(env) {

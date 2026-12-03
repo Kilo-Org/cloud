@@ -48,8 +48,10 @@ test('the unprivileged gate admits the locked sync job only through its boolean 
     step => step.name === 'Sync Pages Worker secrets from STS'
   );
   assert.match(sync.run, /scripts\/ci\/pages-worker-secrets\.mjs/);
-  assert.deepEqual(Object.keys(sync.env), ['CLOUDFLARE_ACCOUNT_ID']);
-  assert.equal(sync.env.CLOUDFLARE_ACCOUNT_ID, 'e115e769bcdd4c3d66af59d3332cb394');
+  assert.deepEqual(sync.env, {
+    CLOUDFLARE_ACCOUNT_ID: 'e115e769bcdd4c3d66af59d3332cb394',
+    PAGES_SECRET_SET: '${{ inputs.secret_set }}',
+  });
 });
 
 test('the workflow uploads no code and never runs a deploy', () => {

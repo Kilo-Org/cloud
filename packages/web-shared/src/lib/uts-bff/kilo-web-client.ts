@@ -1,5 +1,7 @@
 import 'server-only';
 import {
+  KILO_API_AUDIENCE,
+  KILO_API_DEV_FIXTURES_WRITE_SCOPE,
   BrowserSessionEndSchema,
   BrowserSessionGrantSchema,
   BrowserSessionReadSchema,
@@ -93,6 +95,17 @@ export type KiloWebOutcome<T> =
 
 export const USER_DATA_EXPORT_DOWNLOAD_SCOPE =
   `${USER_DATA_EXPORT_AUDIENCE}:exports.download` as const;
+export const USER_DATA_EXPORT_DISPATCH_SCOPE =
+  `${USER_DATA_EXPORT_AUDIENCE}:exports.dispatch` as const;
+
+/** The Cloud Agent Next control scopes one operation each; a call names an organization only to
+ * mint an organization-bound token. */
+export type CloudAgentControlScope =
+  | 'cloud-agent-next:sessions.read'
+  | 'cloud-agent-next:sessions.write'
+  | 'cloud-agent-next:sessions.terminal'
+  | 'cloud-agent-next:sessions.preview'
+  | 'cloud-agent-next:sessions.delete';
 
 /**
  * One access token for the browser session's subject: the exact registered scope, and the
@@ -354,8 +367,15 @@ export function createKiloWebClient(config: {
     target: AccountTokenTarget,
     outerSignal?: AbortSignal
   ): Promise<KiloWebOutcome<{ token: string; sessionDeadline: number | null }>> {
-    // The one resource indicator a scope may name: its audience's service origin here.
-    const resource = resourceOriginOf(config.environment, audienceOfScope(target.scope));
+    // The one resource indicator a scope may name: its audience's service origin here. Development
+    // fixture writes and Session Sync grant exchange exist only in development.
+    const developmentOnly =
+      target.scope === KILO_API_DEV_FIXTURES_WRITE_SCOPE ||
+      target.scope === 'session-sync:grants.exchange';
+    const resource =
+      developmentOnly && config.environment !== 'development'
+        ? null
+        : resourceOriginOf(config.environment, audienceOfScope(target.scope));
     if (resource === null) {
       return { kind: 'failed', reason: 'refused', error: 'invalid_target', httpStatus: null };
     }

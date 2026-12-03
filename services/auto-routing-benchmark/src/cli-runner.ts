@@ -537,6 +537,10 @@ export async function debugRunCli(
     model: string;
     prompt: string;
     kiloToken: string;
+    /** Scoped credentials for the list and catalog routes of a split debug run. */
+    kiloApiToken?: string;
+    debugCatalogToken?: string;
+    debugOrganizationCatalogToken?: string;
     kiloApiUrl: string;
     orgId?: string | null;
   }
@@ -556,6 +560,13 @@ export async function debugRunCli(
         model: params.model,
         prompt: params.prompt,
         kiloToken: params.kiloToken,
+        ...(params.kiloApiToken === undefined ? {} : { kiloApiToken: params.kiloApiToken }),
+        ...(params.debugCatalogToken === undefined
+          ? {}
+          : { debugCatalogToken: params.debugCatalogToken }),
+        ...(params.debugOrganizationCatalogToken === undefined
+          ? {}
+          : { debugOrganizationCatalogToken: params.debugOrganizationCatalogToken }),
         kiloApiUrl: params.kiloApiUrl,
         orgId: params.orgId ?? null,
         timeoutMs: DECIDER_CLI_TIMEOUT_MS,

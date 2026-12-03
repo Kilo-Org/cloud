@@ -20,6 +20,7 @@ import {
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import type { ControlPlaneAnswerReply } from '../../shared/control-plane-protocol.js';
 import { withDORetry } from '../../utils/do-retry.js';
+import type { TRPCContext } from '../../types.js';
 
 /**
  * Forwards one question/permission reply through the shared answer admission.
@@ -31,7 +32,7 @@ import { withDORetry } from '../../utils/do-retry.js';
 async function answerControlPlane(
   env: Env,
   userId: string,
-  authToken: string | undefined,
+  credential: Pick<TRPCContext, 'authToken' | 'utsWriteBearer'>,
   sessionId: SessionId,
   reply: ControlPlaneAnswerReply,
   /** The payer the mutation's own access gate already resolved. */
@@ -46,7 +47,7 @@ async function answerControlPlane(
     env,
     ctx,
     userId,
-    ...(authToken === undefined ? {} : { authToken }),
+    ...credential,
     cloudAgentSessionId: sessionId,
     resolvedPayer,
     reply,
@@ -118,11 +119,13 @@ export function createSessionQuestionHandlers() {
               env,
               kiloUserId: userId,
               cloudAgentSessionId: sessionId,
+              expectedOrganizationId: ctx.utsSessionReaderOrganizationId,
+              validatedSessionAccess: ctx.validatedSessionAccess,
             });
             const result = await answerControlPlane(
               env,
               userId,
-              ctx.authToken,
+              { authToken: ctx.authToken, utsWriteBearer: ctx.utsWriteBearer },
               sessionId,
               {
                 action: 'answer',
@@ -167,11 +170,13 @@ export function createSessionQuestionHandlers() {
               env,
               kiloUserId: userId,
               cloudAgentSessionId: sessionId,
+              expectedOrganizationId: ctx.utsSessionReaderOrganizationId,
+              validatedSessionAccess: ctx.validatedSessionAccess,
             });
             const result = await answerControlPlane(
               env,
               userId,
-              ctx.authToken,
+              { authToken: ctx.authToken, utsWriteBearer: ctx.utsWriteBearer },
               sessionId,
               {
                 action: 'reject',
@@ -216,11 +221,13 @@ export function createSessionQuestionHandlers() {
               env,
               kiloUserId: userId,
               cloudAgentSessionId: sessionId,
+              expectedOrganizationId: ctx.utsSessionReaderOrganizationId,
+              validatedSessionAccess: ctx.validatedSessionAccess,
             });
             const result = await answerControlPlane(
               env,
               userId,
-              ctx.authToken,
+              { authToken: ctx.authToken, utsWriteBearer: ctx.utsWriteBearer },
               sessionId,
               {
                 action: 'permission',

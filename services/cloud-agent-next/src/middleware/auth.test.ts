@@ -287,7 +287,7 @@ describe('UTS session-reader admission', () => {
       SESSION_INGEST: {
         listCloudAgentRootSessions: async () => ({ items: [], nextCursor: null }),
         listCloudAgentWorkspaces: async () => ({ items: [], nextCursor: null }),
-      },
+      } as Env['SESSION_INGEST'],
     } as Env;
     const app = new Hono<HonoContext>();
     let internalToken: string | undefined;

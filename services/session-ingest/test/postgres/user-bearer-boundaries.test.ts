@@ -1524,8 +1524,8 @@ describe('Session Ingest user bearer boundaries', () => {
 
     it('titles only the caller personal row with the write scope', async () => {
       const own = await seedSession();
-      const peer = await seedSession(null, otherUserId);
-      const orgRow = await seedSession(null, userId, orgId);
+      const peer = await seedSession(null, { kilo_user_id: otherUserId });
+      const orgRow = await seedSession(null, { kilo_user_id: userId, organization_id: orgId });
       const orgBearer = await mintWriteBearer({ org: orgId });
       const revoked = await mintWriteBearer({ sid: FIXTURE_REVOKED_SESSION });
 
@@ -1547,14 +1547,14 @@ describe('Session Ingest user bearer boundaries', () => {
     });
 
     it('keeps the legacy title report for organization rows', async () => {
-      const orgRow = await seedSession(null, userId, orgId);
+      const orgRow = await seedSession(null, { kilo_user_id: userId, organization_id: orgId });
       expect((await report(orgRow, legacyBearer, 'legacy-and-uts')).status).toBe(200);
       expect(await titleOf(orgRow)).toBe('Renamed');
     });
 
     it('admits the CLI share bearer for the caller personal row only', async () => {
       const own = await seedSession();
-      const orgRow = await seedSession(null, userId, orgId);
+      const orgRow = await seedSession(null, { kilo_user_id: userId, organization_id: orgId });
       const cliShare = await fixture.mint({
         aud: 'session-ingest',
         scope: 'session-ingest:sessions.share',

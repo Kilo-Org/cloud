@@ -139,6 +139,7 @@ export type AuthorityHoldInput = Caller &
 export type SubjectStore = {
   applyOperation(input: OperationInput): Promise<OperationRow>;
   importAccount(input: ImportInput): Promise<ImportRow>;
+  readGuidedImportStatus(appUserId: string, environment: UtsEnvironment): Promise<boolean | null>;
   syncPrimaryEmail(input: EmailSyncInput): Promise<SyncRow>;
   syncCredentialRemoval(input: CredentialRemovalInput): Promise<SyncRow>;
   syncMembership(input: MembershipSyncInput): Promise<SyncRow>;
@@ -258,6 +259,7 @@ const BULK_BASE_PROVIDERS: Readonly<Record<string, true>> = {
 };
 
 const ReadinessRowSchema = z.object({ ready: z.boolean() });
+const GuidedStatusRowSchema = z.object({ imported: z.boolean().nullable() });
 
 /** Every subject statement over one identity-store connection. */
 export function identityStoreSubjects(
@@ -301,6 +303,17 @@ export function identityStoreSubjects(
         default:
           return { outcome: row.outcome, feedEntries: row.feed_entries };
       }
+    },
+
+    async readGuidedImportStatus(appUserId, environment) {
+      const { imported } = await one(
+        `SELECT CASE WHEN $2::text IS NULL OR uts.bulk_import_ready($2, false) THEN EXISTS (
+           SELECT 1 FROM uts.accounts WHERE id = $1 AND imported_at IS NOT NULL
+         ) END AS imported`,
+        [appUserId, additionalBulkProviders === undefined ? null : environment],
+        GuidedStatusRowSchema
+      );
+      return imported;
     },
 
     async importAccount({

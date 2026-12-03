@@ -386,7 +386,8 @@ export async function shouldGuideLegacySignIn(userId: string, destination: strin
     const connection = guidedUtsConnection();
     if (
       !connection ||
-      (await createUtsAccountOperator(connection).checkAccount(userId))?.exists !== false
+      (await createUtsAccountOperator(connection).readGuidedImportStatus(userId))?.imported !==
+        false
     )
       return false;
     const original = await readGuidedWebDestination(userId);

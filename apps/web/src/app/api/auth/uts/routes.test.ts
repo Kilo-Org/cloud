@@ -554,6 +554,47 @@ describe('UTS browser session routes', () => {
       expect(issuedAuthority(finished)).toHaveLength(1);
       expect((await finish()).status).toBe(400);
     });
+
+    test('a browser that signed out normally finishes a passkey-bound start as the proved account', async () => {
+      const owner = await insertTestUser();
+      const earlier = await insertTestUser();
+      const used = await signIn(earlier.id);
+      const ended = await commitEnd(used.cookie, await prepareEnd(used.cookie, false));
+      expect(ended.status).toBe(200);
+      // The browser keeps every cookie the sign-out did not expire.
+      const expired = new Set(
+        ended.headers.getSetCookie().map(value => pairName(firstPair(value)))
+      );
+      const browser = used.cookie
+        .split('; ')
+        .filter(pair => !expired.has(pairName(pair)))
+        .join('; ');
+      const signedOut = await readBrowserAuthority(browser, false);
+      if (signedOut.kind !== 'ended') throw new Error('Expected a signed-out browser binding');
+      const interrupted = pending(await start(navigation(START, { cookie: browser })));
+      const { binding_hash, generation } = signedOut.authority;
+      expect(
+        await carryGuidedWebSignIn(browser, false, interrupted.state, {
+          userId: owner.id,
+          proof: { binding: binding_hash, generation },
+        })
+      ).toBe('carried');
+      const cookie = `${browser}; ${interrupted.transaction}`;
+      const query = new URLSearchParams({
+        code: uts.issueCode(owner.id, REDIRECT_URI, interrupted.challenge),
+        state: interrupted.state,
+        iss: uts.issuer,
+      });
+      browserSends(cookie);
+      const finished = await callback(
+        new NextRequest(`${REDIRECT_URI}?${query}`, {
+          headers: { cookie, 'sec-fetch-site': 'cross-site' },
+        })
+      );
+      expect(finished.status).toBe(303);
+      expect(finished.headers.get('Location')).toBe(`${APP}/profile`);
+      expect(issuedAuthority(finished)).toHaveLength(1);
+    });
   });
 
   test('recovery of an expired session starts a fresh UTS sign-in', async () => {

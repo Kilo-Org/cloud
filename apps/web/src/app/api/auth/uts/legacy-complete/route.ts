@@ -129,13 +129,14 @@ export async function POST(request: NextRequest): Promise<Response> {
     const enrollment = facts.data.guidedProof === true ? guidedLegacyIntent(location) : null;
     if (enrollment?.kind === 'enroll') {
       // "Create an account" from the guided move: a verified email creates the account here and
-      // the issuer flow resumes as that account. It never settles as an ordinary sign-in.
+      // the issuer flow resumes as that account. It never settles as an ordinary sign-in. Only a
+      // signed-out browser enrolls: a binding never used (initial) or signed out normally (ended).
       const moveAccount = guidedPagePath(MOVE_ACCOUNT_PATH, enrollment.flow ?? undefined);
       const domain = getLowerDomainFromEmail(account.google_user_email);
       if (
         attempt === undefined ||
         reauth ||
-        selected.kind !== 'initial' ||
+        (selected.kind !== 'initial' && selected.kind !== 'ended') ||
         provider !== 'email' ||
         !verifiedEmail ||
         !domain ||

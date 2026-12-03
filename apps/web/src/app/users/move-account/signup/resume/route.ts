@@ -60,7 +60,9 @@ export async function GET(request: NextRequest) {
   try {
     const selected = await readBrowserAuthority(cookie, secure);
     if (selected.kind === 'unavailable') return browserSessionResponse({ status: 503 });
-    if (selected.kind !== 'initial') return browserSessionResponse({ status: 409 });
+    if (selected.kind !== 'initial' && selected.kind !== 'ended') {
+      return browserSessionResponse({ status: 409 });
+    }
     const { authority } = selected;
     const receipt = pendingLegacyBrowserProof(cookie, secure, authority.generation, attempt);
     if (!receipt) return browserSessionResponse({ status: 409 });

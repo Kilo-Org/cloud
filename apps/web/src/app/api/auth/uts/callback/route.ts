@@ -131,11 +131,14 @@ export async function GET(request: NextRequest): Promise<Response> {
         ) {
           return { kind: 'stale' as const };
         }
-        if (initial && !mayBeBoundRetry && pending.user_id == null && onClaim(pending) === null) {
-          // A pre-authority session can authenticate beside an initial binding. Verify that
-          // credential only for a bound claim, then use the same atomic claim and scope checks.
-          // With no such session, a guided move's verified passkey proof bound this start to the
-          // proved account; the exchanged session must then be that account.
+        // A signed-out binding, never used (initial) or signed out normally (ended), holds no
+        // session: a guided start on either resolves its subject the same way. A pre-authority
+        // session can authenticate beside an initial binding. Verify that credential only for a
+        // bound claim, then use the same atomic claim and scope checks. With no such session, a
+        // guided move's verified passkey proof bound this start to the proved account; the
+        // exchanged session must then be that account.
+        const signedOut = initial || selected.kind === 'ended';
+        if (signedOut && !mayBeBoundRetry && pending.user_id == null && onClaim(pending) === null) {
           const prior = await readInitialSubject();
           bound = prior ?? forSubject(expectedSubjectOf(pending));
           if (onClaim(pending) !== null) {

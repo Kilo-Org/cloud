@@ -16,19 +16,31 @@ import {
   auditAuthRoute,
   authAuditRequestFromHeaders,
   type AuthAuditAttempt,
+  type AuthAuditRequest,
 } from '@/lib/auth/auth-audit';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete';
+import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
+import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
+import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
+import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { publishLegacyBrowserSignIn } from '@/lib/auth/legacy-browser-publication';
+import { recordAcceptedUtsAccountImport } from '@/lib/auth/uts-account-import';
+import { utsBrowserSessionEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { randomBytes } from 'node:crypto';
 import {
   consumeBrowserContinuation,
   hasBrowserBinding,
   hasScopedBrowserAuthority,
   readBrowserAuthority,
+  readBrowserContinuation,
+  releaseBrowserAuthority,
   storeBrowserContinuation,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import {
   PASSKEY_BROWSER_SESSION_CURRENT,
+  PASSKEY_BROWSER_SESSION_READY,
   PASSKEY_BROWSER_SESSION_STATUS,
   PASSKEY_WEB_SIGN_IN_HEADER,
   type PasskeyBrowserSessionError,
@@ -47,8 +59,11 @@ const OPTIONS_RATE_LIMIT_ID = 'passkey-authentication-options';
 const VERIFY_RATE_LIMIT_ID = 'passkey-authentication-verify';
 
 /**
- * The unmarked request uses the native one-time ticket flow. Browser passkeys can only
- * confirm an existing UTS session; new browser sign-ins start at UTS.
+ * The unmarked request uses the native one-time ticket flow. With `UTS_BROWSER_SESSIONS` on,
+ * browser passkeys can only confirm an existing UTS session; new browser sign-ins start at UTS.
+ * With it off, a browser an earlier UTS sign-in bound keeps today's answers: a signed-out (ended)
+ * binding reauthenticates with its passkey into a NextAuth session, and an unconfirmed request on
+ * a never-used (initial) binding keeps the native ticket.
  *
  * Error contract: 400 invalid request, 401 `{ error }` with a stable
  * `PasskeyVerificationError` code on refusal, 429 when the client exceeds the
@@ -65,28 +80,41 @@ const requestSchema = z.discriminatedUnion('action', [
   }),
 ]);
 
-type WebPasskeyRequest = { cookieHeader: string | null; confirm: boolean };
+/**
+ * Switch on: `confirm` checks the current UTS session; `refuse` is a marked browser that did not
+ * ask. Switch off: `reauth` is a marked browser that asked, `ticket` one that did not.
+ */
+type WebPasskeyRequest = {
+  cookieHeader: string | null;
+  mode: 'confirm' | 'refuse' | 'reauth' | 'ticket';
+};
 
 export async function POST(request: NextRequest) {
   const route = '/api/auth/passkey/authenticate';
   const cookieHeader = request.headers.get('cookie');
   const marked = hasBrowserBinding(cookieHeader) || hasScopedBrowserAuthority(cookieHeader);
   const confirm = request.headers.get(PASSKEY_WEB_SIGN_IN_HEADER) === '1';
-  const web = confirm || marked ? { cookieHeader, confirm } : null;
+  let web: WebPasskeyRequest | null = null;
+  if (utsBrowserSessionEnvironment() === null) {
+    if (marked) web = { cookieHeader, mode: confirm ? 'reauth' : 'ticket' };
+  } else if (confirm || marked) {
+    web = { cookieHeader, mode: confirm ? 'confirm' : 'refuse' };
+  }
   const attempt: AuthAuditAttempt = {
     action: 'auth.sign_in',
     method: 'passkey',
     skipSuccessRow: true,
   };
   const audit = web ? { route, ip: null } : authAuditRequestFromHeaders(request.headers, route);
-  return auditAuthRoute(audit, attempt, () => authenticate(request, attempt, web));
+  return auditAuthRoute(audit, attempt, () => authenticate(request, attempt, web, audit));
 }
 
 async function scopedPasskeyRequest(
   request: NextRequest,
-  { cookieHeader, confirm }: WebPasskeyRequest,
-  body: z.infer<typeof requestSchema>
-): Promise<Response> {
+  { cookieHeader, mode }: WebPasskeyRequest,
+  body: z.infer<typeof requestSchema>,
+  audit: AuthAuditRequest
+): Promise<Response | null> {
   const bff = await import('@kilocode/web-shared/lib/uts-bff/browser-session');
   const refuse = (error: PasskeyBrowserSessionError, retryAfterSeconds?: number | null) =>
     bff.browserSessionResponse({
@@ -95,7 +123,7 @@ async function scopedPasskeyRequest(
       retryAfterSeconds,
     });
   try {
-    if (!confirm) return refuse('browser_session_refused');
+    if (mode === 'refuse') return refuse('browser_session_refused');
     const setup = bff.browserSessionSetup(undefined, undefined, 'existing');
     if (setup === null) return refuse('browser_session_unavailable');
     const fetchSite = request.headers.get('sec-fetch-site');
@@ -109,6 +137,95 @@ async function scopedPasskeyRequest(
     const secure = setup.appOrigin.startsWith('https://');
     const selected = await readBrowserAuthority(cookieHeader, secure);
     if (selected.kind === 'unavailable') return refuse('browser_session_unavailable');
+    if (mode === 'ticket') {
+      if (selected.kind !== 'initial') return refuse('browser_session_refused');
+      audit.ip = authAuditRequestFromHeaders(request.headers).ip;
+      return null;
+    }
+    if (mode === 'reauth') {
+      if (selected.kind !== 'ended') return refuse('browser_session_ended');
+      const { authority } = selected;
+      if (body.action === 'options') {
+        const { challengeId, options } = await createAuthenticationOptions();
+        await storeBrowserContinuation(challengeId, authority, {
+          kind: 'passkey_start',
+          facts: 'passkey_reauth',
+        });
+        return bff.browserSessionResponse({ status: 200, json: { challengeId, options } });
+      }
+      if (body.action === 'verify') {
+        const claimed = await consumeBrowserContinuation(
+          body.challengeId,
+          authority,
+          'passkey_start',
+          null
+        );
+        if (claimed?.facts !== 'passkey_reauth') return refuse('browser_session_ended');
+        const owner = await verifyAuthenticationOwner(
+          body.challengeId,
+          body.response,
+          setup.appOrigin
+        );
+        const receipt = randomBytes(32).toString('base64url');
+        await storeBrowserContinuation(receipt, authority, {
+          kind: 'legacy_sign_in',
+          user_id: owner,
+          facts: 'passkey_reauth',
+        });
+        return bff.browserSessionResponse({
+          status: 200,
+          json: { outcome: PASSKEY_BROWSER_SESSION_READY, receipt },
+        });
+      }
+      const proof = await readBrowserContinuation(body.receipt, 'legacy_sign_in');
+      if (
+        proof?.binding_hash !== authority.binding_hash ||
+        proof.generation !== authority.generation ||
+        proof.facts !== 'passkey_reauth' ||
+        proof.user_id === null
+      )
+        return refuse('browser_session_ended');
+      const user = await findUserById(proof.user_id, db);
+      if (
+        !user ||
+        isGoneOrDeletingBlockedReason(user.blocked_reason) ||
+        isBlockedAccount(user) ||
+        (await isUserBlacklistedByDomain(user, db))
+      ) {
+        return refuse('browser_session_refused');
+      }
+      const domain = getLowerDomainFromEmail(user.google_user_email);
+      if (
+        !domain ||
+        (domain !== 'gmail.com' &&
+          (await resolveSsoAuthorityForDomain(domain)).status !== 'not_required')
+      ) {
+        return refuse('browser_session_refused');
+      }
+      if (!(await consumeBrowserContinuation(body.receipt, authority, 'legacy_sign_in', 'issue'))) {
+        return refuse('browser_session_ended');
+      }
+      let published = false;
+      try {
+        const response = await publishLegacyBrowserSignIn(
+          request,
+          authority,
+          body.receipt,
+          { user, method: 'passkey', isNewUser: false },
+          secure
+        );
+        published = response.ok;
+        if (published) {
+          await recordAcceptedUtsAccountImport(user.id, {
+            provider: 'passkey',
+            provider_account_id: user.id,
+          });
+        }
+        return response;
+      } finally {
+        if (!published) await releaseBrowserAuthority(authority, body.receipt);
+      }
+    }
     if (selected.kind !== 'current' || selected.authority.family !== 'uts') {
       return refuse('browser_session_ended');
     }
@@ -190,7 +307,8 @@ async function scopedPasskeyRequest(
 async function authenticate(
   request: NextRequest,
   attempt: AuthAuditAttempt,
-  web: WebPasskeyRequest | null
+  web: WebPasskeyRequest | null,
+  audit: AuthAuditRequest
 ): Promise<Response> {
   const body = await request.json().catch(() => undefined);
   const parsed = requestSchema.safeParse(body);
@@ -209,7 +327,10 @@ async function authenticate(
       const refusal = firewallRateLimitRefusal(limit);
       if (refusal) return refusal;
 
-      if (web !== null) return await scopedPasskeyRequest(request, web, parsed.data);
+      if (web !== null) {
+        const scoped = await scopedPasskeyRequest(request, web, parsed.data, audit);
+        if (scoped !== null) return scoped;
+      }
       const { challengeId, options } = await createAuthenticationOptions();
       return NextResponse.json({ challengeId, options });
     }
@@ -221,7 +342,10 @@ async function authenticate(
     });
     const refusal = firewallRateLimitRefusal(limit);
     if (refusal) return refusal;
-    if (web !== null) return await scopedPasskeyRequest(request, web, parsed.data);
+    if (web !== null) {
+      const scoped = await scopedPasskeyRequest(request, web, parsed.data, audit);
+      if (scoped !== null) return scoped;
+    }
     if (parsed.data.action === 'continue') {
       return NextResponse.json({ error: 'INVALID_REQUEST' }, { status: 403 });
     }

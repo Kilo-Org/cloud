@@ -5,11 +5,14 @@ import { createUtsAccountOperator, type AccountImportResult } from '@kilocode/ut
 import { kilocode_users } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { scopedWebSessionCookie } from '@kilocode/web-shared/tests/helpers/scoped-web-session.helper';
 import {
   carryGuidedWebSignIn,
   createBrowserBinding,
   readBrowserAuthority,
   readBrowserContinuation,
+  reserveBrowserAuthority,
+  retireBrowserAuthority,
   storeBrowserContinuation,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { createOrUpdateUser } from '@/lib/user';
@@ -69,11 +72,40 @@ beforeEach(() => {
 });
 afterEach(() => jest.restoreAllMocks());
 
+/** A browser that was signed in and then signed out normally: its binding, now ended, remains. */
+async function signedOutBinding() {
+  const signedIn = await scopedWebSessionCookie(await insertTestUser());
+  const current = await readBrowserAuthority(signedIn, false);
+  if (current.kind !== 'current') throw new Error('Expected a signed-in browser');
+  const { binding_hash, generation } = current.authority;
+  const end = randomUUID();
+  if (!(await reserveBrowserAuthority(binding_hash, generation, end, 'end'))) {
+    throw new Error('Could not reserve the sign-out');
+  }
+  const expired = await retireBrowserAuthority(
+    current.authority,
+    end,
+    false,
+    signedIn,
+    'confirmed'
+  );
+  if (expired === null) throw new Error('Expected the sign-out to settle');
+  // The browser drops only the cookies the sign-out expired.
+  const gone = new Set(expired.map(value => value.slice(0, value.indexOf('='))));
+  return signedIn
+    .split('; ')
+    .filter(pair => !gone.has(pair.slice(0, pair.indexOf('='))))
+    .join('; ');
+}
+
 /** A browser whose Web sign-in the guided move interrupted, holding an email proof for `path`. */
-async function enrollmentBrowser(returnPath: string, address: string) {
-  const binding = (await createBrowserBinding(false)).split(';')[0];
+async function enrollmentBrowser(returnPath: string, address: string, signedOut?: string) {
+  const binding = signedOut ?? (await createBrowserBinding(false)).split(';')[0];
   const selected = await readBrowserAuthority(binding, false);
-  if (selected.kind !== 'initial') throw new Error('Expected a new browser binding');
+  if (selected.kind !== 'initial' && selected.kind !== 'ended') {
+    throw new Error('Expected a signed-out browser binding');
+  }
+  expect(selected.kind).toBe(signedOut === undefined ? 'initial' : 'ended');
   const { authority } = selected;
   const startState = randomBytes(32).toString('base64url');
   const otherStart = randomBytes(32).toString('base64url');
@@ -251,6 +283,40 @@ test('a resume whose Web sign-in cannot be bound to the new account hands over n
   // A denied grant hands over nothing either.
   jest.mocked(prepareGuidedResume).mockResolvedValue({ status: 'denied' });
   expect((await navigate(path)).status).toBe(409);
+});
+
+test('a browser signed out after an earlier session enrolls and resumes like a new one', async () => {
+  const address = `again-${randomUUID()}@example.com`;
+  const flow = randomUUID();
+  realAccountCreation();
+  importsWith({ outcome: 'imported' });
+  const browser = await enrollmentBrowser(
+    `/users/move-account/signup?flow=${flow}`,
+    address,
+    await signedOutBinding()
+  );
+  jest
+    .mocked(prepareGuidedResume)
+    .mockResolvedValue({ status: 'prepared', web_authorization_state: browser.startState });
+
+  const completed = await browser.complete();
+  expect(completed.status).toBe(200);
+  const expected = `/users/move-account/signup/resume?attempt=${browser.attempt}&flow=${flow}`;
+  expect(await completed.json()).toEqual({
+    outcome: 'guided_enrollment_completed',
+    location: expected,
+  });
+  const [created] = await db
+    .select()
+    .from(kilocode_users)
+    .where(eq(kilocode_users.google_user_email, address));
+
+  const handoff = await resumeNavigation(browser)(expected);
+  expect(handoff.status).toBe(200);
+  expect(await handoff.text()).toContain('name="resume_token"');
+  expect(await readBrowserContinuation(browser.startState, 'uts_start')).toMatchObject({
+    facts: { expected_subject: created.id },
+  });
 });
 
 test('a new account proof cannot claim an existing account at the same address', async () => {

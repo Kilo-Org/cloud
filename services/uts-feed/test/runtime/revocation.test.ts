@@ -394,6 +394,31 @@ describe('FeedReader entrypoint', () => {
     await waitOnExecutionContext(ctx);
   });
 
+  it('serves kilo-ai-attribution its verifier methods but refuses widgetRevocations', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const ctx = Object.assign(createExecutionContext(), {
+      props: { caller: 'kilo-ai-attribution' },
+    });
+    const reader = new FeedReader(ctx, {
+      UTS_ENVIRONMENT: 'production',
+      UTS_MINT: { signerKeys: async () => null },
+      UTS_FEED_READS: feedReads([okHead()], [okList]).binding,
+      CF_VERSION_METADATA: VERSION,
+    });
+    expect(await reader.head()).toMatchObject({ status: 'ok' });
+    expect(await reader.widgetRevocations(['00000000-0000-4000-8000-000000000001'])).toEqual({
+      status: 'refused',
+    });
+    expect(warn).toHaveBeenCalledWith(
+      JSON.stringify({
+        event: 'uts_feed.reader.refused',
+        method: 'widgetRevocations',
+        caller: 'kilo-ai-attribution',
+      })
+    );
+    await waitOnExecutionContext(ctx);
+  });
+
   it.each(['o11y', 'web', 'ai-gateway', 'ai-attribution', 'session-sync-staging', 'constructor'])(
     'refuses production caller %s on every method before reading',
     async caller => {

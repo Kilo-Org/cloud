@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
-import { STS_ISSUERS } from '@kilocode/sts-contracts';
+import { LOCAL_STS_ISSUER, STS_ISSUERS } from '@kilocode/sts-contracts';
 import type * as SessionIngestClient from './session-ingest-client';
 
 // `invalidateOrganizationSessionAccess` under `SESSION_INGEST_SENDER_AUTH`: the real switch, the
@@ -134,14 +134,20 @@ describe('invalidateOrganizationSessionAccess, sts', () => {
     }
   );
 
-  test('local sts still mints from staging STS for a loopback worker', async () => {
+  test('local sts mints from the loopback issuer for a loopback worker', async () => {
     const url = 'http://127.0.0.1:8781';
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      NODE_ENV: 'development',
+      VERCEL: undefined,
+      STS_URL: LOCAL_STS_ISSUER,
+    });
     mockFetch.mockResolvedValue(new Response(null, { status: 204 }));
     mockTokenGet.mockResolvedValue(TOKEN);
     const client = await loadClient({ auth: 'sts', url, runtime: {} });
     await client.invalidateOrganizationSessionAccess(USER_ID, ORGANIZATION_ID);
 
-    expect(mockCreateHttpServiceTokens.mock.calls[0]?.[0].stsUrl).toBe(STS_ISSUERS.staging);
+    expect(mockCreateHttpServiceTokens.mock.calls[0]?.[0].stsUrl).toBe(LOCAL_STS_ISSUER);
     expect(mockTokenGet).toHaveBeenCalledTimes(1);
     expect(mockFetch.mock.calls[0]?.[0]).toBe(`${url}/internal/session-access/invalidate`);
   });

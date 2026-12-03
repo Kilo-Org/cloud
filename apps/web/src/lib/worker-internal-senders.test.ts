@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
-import type { MintRequest, MintResult } from '@kilocode/sts-contracts';
+import { LOCAL_STS_ISSUER, type MintRequest, type MintResult } from '@kilocode/sts-contracts';
 import type * as ServiceTokenClient from '@kilocode/service-token-client';
 import type { UserDeletionRequest, UserDeletionStep } from '@kilocode/db/schema';
 import type { InternalDispatchSpendAlertRequest } from '@kilocode/notifications/schemas';
@@ -653,9 +653,15 @@ describe.each(
     expect(String(mockFetch.mock.calls[0]?.[0])).toBe(edge.url);
   });
 
-  test('local sts still works at the configured loopback origin', async () => {
+  test('local sts mints from the loopback issuer at the configured loopback origin', async () => {
     const loopback = 'http://127.0.0.1:8787';
     setRuntime({});
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      NODE_ENV: 'development',
+      VERCEL: undefined,
+      STS_URL: LOCAL_STS_ISSUER,
+    });
     mockFetch.mockImplementation(async () => edge.answer());
     const call = await load(edge, 'sts', SECRET, { [variable]: loopback });
     await call();

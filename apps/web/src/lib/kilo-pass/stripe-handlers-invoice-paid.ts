@@ -11,6 +11,7 @@ import {
 
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { and, asc, eq, isNull, sql } from 'drizzle-orm';
 
 import { KILO_PASS_TIER_CONFIG } from '@kilocode/web-shared/lib/kilo-pass/constants';
@@ -536,7 +537,7 @@ export async function handleKiloPassInvoicePaid(params: {
   let duplicateCardEnforcement: DuplicateCardEnforcement | null = null;
 
   try {
-    duplicateCardEnforcement = await db.transaction(async tx => {
+    duplicateCardEnforcement = await withWebAuthorityWriter(async tx => {
       const subscription = await getInvoiceSubscription({ invoice, stripe });
       if (!subscription) {
         throw new KiloPassError('Kilo Pass invoice has no subscription reference', {

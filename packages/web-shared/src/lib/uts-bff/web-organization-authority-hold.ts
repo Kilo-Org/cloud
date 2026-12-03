@@ -24,7 +24,7 @@ import {
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { withWebAuthorityReadiness } from './web-authority-readiness';
 import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
-import { webAuthorityEnabled, acquireWebAuthoritySenderFence } from './web-authority-outbox';
+import { webAuthorityEnabled, withWebAuthorityWriter } from './web-authority-outbox';
 
 export type { OrganizationAuthorityEffect } from '@kilocode/uts-contracts';
 type Plan = {
@@ -221,8 +221,7 @@ export async function runHeldWebOrganizationAuthorityMutation<Result>(
     throw new WebOrganizationAuthorityHoldUnavailable();
   const leaseId = randomUUID();
   const organizationId = canonicalOrganizationId(mutation.organizationId);
-  const request = await db.transaction(async tx => {
-    await acquireWebAuthoritySenderFence(tx);
+  const request = await withWebAuthorityWriter(async tx => {
     const plan = await mutation.plan(tx);
     if (plan === null) return null;
     const [version] = await tx

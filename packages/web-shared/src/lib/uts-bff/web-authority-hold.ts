@@ -34,7 +34,7 @@ import { createUtsImportReadiness } from './account-import-readiness';
 import { createWebAuthoritySender, type WebAuthorityScope } from './web-authority-drain';
 import {
   webAuthorityEnabled,
-  acquireWebAuthoritySenderFence,
+  withWebAuthorityWriter,
   type UserAuthorityEvent,
 } from './web-authority-outbox';
 import {
@@ -281,8 +281,7 @@ export async function runHeldWebAuthorityMutation<Result>(
   if (transport !== production && !(await transport.ready()))
     throw new WebAuthorityHoldUnavailable();
   const lease = randomUUID();
-  const reservation = await db.transaction(async tx => {
-    await acquireWebAuthoritySenderFence(tx);
+  const reservation = await withWebAuthorityWriter(async tx => {
     const plan = await mutation.plan(tx);
     if (!plan) return null;
     const [version] = await tx

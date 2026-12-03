@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it, jest } from '@jest/globals';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { eq, sql } from 'drizzle-orm';
-import type { WebAuthorityHeartbeatRequest } from '@kilocode/uts-contracts';
 import {
   kilocode_users,
   uts_web_authority_intents,
@@ -18,10 +17,13 @@ import {
   type WebAuthorityHoldTransport,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import {
-  acquireWebAuthoritySenderFence,
   armWebAuthoritySenderFence,
+  withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
-import { renewWebAuthorityReadiness } from '@kilocode/web-shared/lib/uts-bff/web-authority-readiness';
+import {
+  renewWebAuthorityReadiness,
+  withWebAuthorityReadiness,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-readiness';
 import { blockUser } from './block';
 
 const flags = {
@@ -462,8 +464,7 @@ describe('durable Web authority hold', () => {
     const locked = Promise.withResolvers<number>();
     const gate = Promise.withResolvers<void>();
     const operationId = randomUUID();
-    const writer = db.transaction(async tx => {
-      await acquireWebAuthoritySenderFence(tx);
+    const writer = withWebAuthorityWriter(async tx => {
       await tx.insert(uts_web_authority_outbox).values({
         operation_id: operationId,
         stream: 'user',
@@ -550,61 +551,85 @@ describe('durable Web authority hold', () => {
     }
   });
 
-  it('adopts an accepted heartbeat while a writer sleeps in the last pool slot', async () => {
+  it('records and applies a prepared hold while a poolful of writers wait for the fence', async () => {
+    const subject = await setup();
     const max = pool.options.max;
     if (max === undefined || max < 2) throw new Error('Expected a bounded writer pool');
-    const held = await Promise.all(Array.from({ length: max - 1 }, () => pool.connect()));
-    const observer = held[0];
-    let renewalId: string | undefined;
-    let writerPid: number | undefined;
-    let waiter: Promise<void> | undefined;
-    const heartbeat = jest.fn(async (_signal: AbortSignal, request: WebAuthorityHeartbeatRequest) => {
-      const { rows } = await observer.query<{ renewal_id: string }>(
-        `SELECT renewal_id FROM web_uts_authority.uts_web_authority_sender_fences
-         WHERE held_until = to_timestamp($1 / 1000.0) AND held_until > clock_timestamp()`,
-        [request.accept_by + 1_000]
-      );
-      expect(rows).toHaveLength(1);
-      renewalId = rows[0].renewal_id;
-      const entered = Promise.withResolvers<number>();
-      waiter = db.transaction(async tx => {
-        await tx.execute(sql`SET LOCAL statement_timeout = '4s'`);
-        const { rows } = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
-        entered.resolve(rows[0].pid);
-        await acquireWebAuthoritySenderFence(tx);
-      });
-      void waiter.catch(entered.reject);
-      writerPid = await entered.promise;
-      for (let attempt = 0; attempt < 500; attempt++) {
-        const sleeping = await observer.query(
-          "SELECT 1 FROM pg_stat_activity WHERE pid = $1 AND wait_event = 'PgSleep'",
-          [writerPid]
+    let fenceId: string | undefined;
+    const controller = new AbortController();
+    const writerWork = jest.fn(async () => undefined);
+    let waiters: Promise<unknown> | undefined;
+    const hold = runHeldWebAuthorityMutation(mutationFor(subject), {
+      ...noRecoveryTransport,
+      ready: async () => true,
+      effect: async () => true,
+      async command(action, request) {
+        expect(action).toBe('prepare');
+        return (
+          (await withWebAuthorityReadiness(
+            AbortSignal.timeout(5000),
+            async () => ({
+              outcome: 'prepared' as const,
+              intent_id: request.intent_id,
+              batch_digest: digest,
+              applied_count: 0,
+            }),
+            { stream: 'user', intentId: request.intent_id },
+            async () => undefined,
+            async (_signal, heartbeat) => {
+              const { rows } = await db.execute<{ renewal_id: string }>(sql`
+                SELECT renewal_id FROM web_uts_authority.uts_web_authority_sender_fences
+                WHERE held_until = to_timestamp(${heartbeat.accept_by + 1_000} / 1000.0)
+              `);
+              expect(rows).toHaveLength(1);
+              fenceId = rows[0].renewal_id;
+              let acquisitions = 0;
+              const attempted = Promise.withResolvers<void>();
+              const observe = () => {
+                if (++acquisitions === max) attempted.resolve();
+              };
+              pool.on('acquire', observe);
+              try {
+                const settled = Promise.allSettled(
+                  Array.from({ length: max }, () =>
+                    withWebAuthorityWriter(writerWork, { signal: controller.signal })
+                  )
+                );
+                waiters = settled;
+                await Promise.race([
+                  attempted.promise,
+                  settled.then(() => {
+                    throw new Error('Poolful of writers did not reach the active fence');
+                  }),
+                ]);
+              } finally {
+                pool.off('acquire', observe);
+              }
+              return 'accepted';
+            }
+          )) ?? null
         );
-        if (sleeping.rowCount === 1) return 'accepted' as const;
-        await sleep(2);
-      }
-      throw new Error('The writer did not occupy the last connection while waiting for the fence');
+      },
     });
-    const renewal = renewWebAuthorityReadiness(
-      AbortSignal.timeout(5000),
-      async () => undefined,
-      heartbeat
-    );
     try {
-      await expect(Promise.race([renewal, sleep(3000, 'pool blocked')])).resolves.toBe(true);
+      await expect(Promise.race([hold, sleep(3000, 'pool blocked')])).resolves.toBe('done');
+      expect(writerWork).not.toHaveBeenCalled();
+      expect(await mutationState(subject)).toBe('synthetic-recovery');
+      const intents = await db
+        .select()
+        .from(uts_web_authority_intents)
+        .where(eq(uts_web_authority_intents.subject, subject));
+      expect(intents).toMatchObject([{ phase: 'committed', batch_digest: digest }]);
     } finally {
-      try {
-        if (writerPid !== undefined) await observer.query('SELECT pg_cancel_backend($1)', [writerPid]);
-        if (renewalId !== undefined) {
-          await observer.query(
-            'DELETE FROM web_uts_authority.uts_web_authority_sender_fences WHERE renewal_id = $1',
-            [renewalId]
-          );
-        }
-      } finally {
-        for (const client of held) client.release();
-        await Promise.allSettled([renewal, waiter]);
+      controller.abort();
+      await waiters;
+      if (fenceId !== undefined) {
+        await db.execute(sql`
+          DELETE FROM web_uts_authority.uts_web_authority_sender_fences
+          WHERE renewal_id = ${fenceId}::uuid
+        `);
       }
+      await Promise.allSettled([hold]);
     }
   });
 
@@ -613,7 +638,9 @@ describe('durable Web authority hold', () => {
     const fetchBudget = new AbortController();
     const timeout = jest
       .spyOn(AbortSignal, 'timeout')
-      .mockImplementation(() => (mintBudget.signal.aborted ? fetchBudget.signal : mintBudget.signal));
+      .mockImplementation(() =>
+        mintBudget.signal.aborted ? fetchBudget.signal : mintBudget.signal
+      );
     const reference = { subject: 'fixture', intent_id: randomUUID(), batch_digest: digest };
     const receipt = {
       outcome: 'prepared',
@@ -663,11 +690,7 @@ describe('durable Web authority hold', () => {
           throw new Error('Renewal settled without sending a heartbeat');
         }),
       ]);
-      const writerStarted = Promise.withResolvers<number>();
-      writer = db.transaction(async tx => {
-        const { rows } = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
-        writerStarted.resolve(rows[0].pid);
-        await acquireWebAuthoritySenderFence(tx);
+      writer = withWebAuthorityWriter(async tx => {
         const { rows: acquired } = await tx.execute<{ expired: boolean }>(sql`
           SELECT clock_timestamp() - interval '750 milliseconds' >=
             to_timestamp(${cutoff} / 1000.0) AS expired
@@ -678,19 +701,6 @@ describe('durable Web authority hold', () => {
           .where(eq(kilocode_users.id, subject));
         return acquired[0]?.expired;
       });
-      const pid = await writerStarted.promise;
-      let sleepingWithoutLock: boolean | undefined;
-      for (let attempt = 0; attempt < 500 && sleepingWithoutLock === undefined; attempt++) {
-        const { rows } = await db.execute<{ unlocked: boolean }>(sql`
-          SELECT NOT EXISTS (
-            SELECT 1 FROM pg_locks WHERE pid = ${pid} AND locktype = 'advisory' AND granted
-          ) AS unlocked
-          FROM pg_stat_activity WHERE pid = ${pid} AND wait_event = 'PgSleep'
-        `);
-        sleepingWithoutLock = rows[0]?.unlocked;
-        if (sleepingWithoutLock === undefined) await sleep(2);
-      }
-      expect(sleepingWithoutLock).toBe(true);
       const skew = jest.spyOn(Date, 'now').mockReturnValue(cutoff + 60_000);
       try {
         abort.abort();
@@ -707,12 +717,13 @@ describe('durable Web authority hold', () => {
   }, 25_000);
 
   it('keeps the renewal window durable when the renewing process is gone', async () => {
+    await setup();
     const renewalId = randomUUID();
     const until = Date.now() + 1500;
     await db.transaction(tx => armWebAuthoritySenderFence(tx, renewalId, until));
     try {
       const started = Date.now();
-      await db.transaction(tx => acquireWebAuthoritySenderFence(tx));
+      await withWebAuthorityWriter(async () => undefined);
       expect(Date.now() - started).toBeGreaterThanOrEqual(1000);
       expect(Date.now()).toBeGreaterThanOrEqual(until - 5);
     } finally {

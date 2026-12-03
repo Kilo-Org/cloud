@@ -3,21 +3,22 @@ import type { TRPCOptionsProxy } from '@trpc/tanstack-react-query';
 import type { RootRouter } from '@/routers/root-router';
 
 type ActiveSessionsTrpc = Pick<TRPCOptionsProxy<RootRouter>, 'activeSessions'>;
-type ListOptions = Parameters<ActiveSessionsTrpc['activeSessions']['list']['queryOptions']>[1];
 
 export function activeSessionsListOptions(
   trpc: ActiveSessionsTrpc,
   scope: { organizationId?: string; tenant?: string | null },
-  options?: ListOptions
+  skipBatch = false
 ) {
   const { organizationId, tenant } = scope;
-  if (organizationId !== undefined && tenant !== organizationId) {
-    return trpc.activeSessions.list.queryOptions(skipToken, { ...options, enabled: false });
-  }
-  return trpc.activeSessions.list.queryOptions(
-    tenant === undefined ? undefined : { organizationId: tenant },
-    options
-  );
+  const input =
+    organizationId !== undefined && tenant !== organizationId
+      ? skipToken
+      : tenant === undefined
+        ? undefined
+        : { organizationId: tenant };
+  return trpc.activeSessions.list.queryOptions(input, {
+    trpc: skipBatch ? { context: { skipBatch: true } } : undefined,
+  });
 }
 
 export function activeSessionsForResolution(
@@ -25,16 +26,7 @@ export function activeSessionsForResolution(
   queryClient: QueryClient,
   organizationId?: string
 ) {
-  const options = activeSessionsListOptions(
-    trpc,
-    { organizationId },
-    {
-      trpc: { context: { skipBatch: true } },
-      staleTime: 5000,
-      retry: false,
-      networkMode: 'always',
-    }
-  );
+  const options = activeSessionsListOptions(trpc, { organizationId }, true);
   return {
     readCachedActiveSessions: () =>
       options.queryFn === skipToken
@@ -42,7 +34,15 @@ export function activeSessionsForResolution(
         : (queryClient.getQueryData(options.queryKey)?.sessions ?? []),
     listActiveSessions: async () => {
       const { queryFn } = options;
-      return queryFn === skipToken ? { sessions: [] } : queryClient.query({ ...options, queryFn });
+      return queryFn === skipToken
+        ? { sessions: [] }
+        : queryClient.query({
+            ...options,
+            queryFn,
+            staleTime: 5000,
+            retry: false,
+            networkMode: 'always',
+          });
     },
   };
 }

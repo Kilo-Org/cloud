@@ -37,7 +37,7 @@ async function requestWorkGrantWeb(
     method: 'POST',
     body: JSON.stringify(input),
     headers: { authorization: `Bearer ${token.token}`, 'content-type': 'application/json' },
-    redirect: 'error',
+    redirect: 'manual',
     signal: AbortSignal.timeout(5_000),
   });
 }

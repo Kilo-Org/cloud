@@ -181,6 +181,15 @@ const EXPECTED: Expected[] = [
     carveOut: false,
   },
   {
+    workload: 'ci-auto-docs',
+    stsEnvironment: 'production',
+    environment: 'production',
+    workflow: 'auto-docs.yml',
+    events: ['push', 'workflow_dispatch'],
+    secrets: ['DOC_WEBHOOK_URL', 'DOC_WEBHOOK_SECRET'],
+    carveOut: false,
+  },
+  {
     workload: 'ci-deploy-pages-dev',
     stsEnvironment: 'production',
     environment: 'deploy-pages-dev',

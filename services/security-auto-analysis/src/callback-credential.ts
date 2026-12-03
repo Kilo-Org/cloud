@@ -22,17 +22,15 @@ type SecurityCallbackEnv = {
 };
 
 export function securityCallbackAcceptMode(env: CloudflareEnv & SecurityCallbackEnv) {
-  const mode = env.SECURITY_CALLBACK_CREDENTIAL_ACCEPT;
-  return mode === 'disabled' || mode === 'legacy-binding-and-sts'
-    ? mode
-    : bindingCallerAcceptance(mode);
+  return env.SECURITY_CALLBACK_CREDENTIAL_ACCEPT === 'disabled'
+    ? 'disabled'
+    : bindingCallerAcceptance(env.SECURITY_CALLBACK_CREDENTIAL_ACCEPT);
 }
 
 export function legacyCallbackRefusal(env: CloudflareEnv): Response | null {
   switch (securityCallbackAcceptMode(env)) {
     case 'legacy-only':
     case 'legacy-and-binding':
-    case 'legacy-binding-and-sts':
       return null;
     case 'disabled':
     case 'binding-only':
@@ -55,11 +53,7 @@ export function securityBindingTarget(
   }
   if (kind === 'analysis' && isLegacyRestartProof(attemptProof)) {
     const acceptMode = securityCallbackAcceptMode(env);
-    if (
-      acceptMode !== 'legacy-only' &&
-      acceptMode !== 'legacy-and-binding' &&
-      acceptMode !== 'legacy-binding-and-sts'
-    ) {
+    if (acceptMode !== 'legacy-only' && acceptMode !== 'legacy-and-binding') {
       throw new Error('Security callback receiver does not accept legacy restart targets');
     }
     return null;

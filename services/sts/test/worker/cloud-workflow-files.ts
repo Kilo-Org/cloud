@@ -5,8 +5,10 @@
  * that adds or removes a workflow file must update it.
  */
 export const CLOUD_WORKFLOW_FILES = [
+  'auto-docs.yml',
   'check-deployment-changes.yml',
   'check-md-table-padding.yml',
+  'chromatic.yml',
   'ci.yml',
   'cloud-agent-e2e.yml',
   'cloud-agent-runtime-publish.yml',

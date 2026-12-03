@@ -1,4 +1,8 @@
 import { UTS_ACCESS_TOKEN_LIFETIME_SECONDS, audienceOfScope } from './token';
+import {
+  SESSION_INGEST_RUNTIME_TOKEN_MAX_LIFETIME_SECONDS,
+  SESSION_INGEST_RUNTIME_WRITE_SCOPE,
+} from './session-ingest-runtime';
 
 /**
  * The UTS scope registry (design 5.3): every scope a UTS token, a PAT or an org bot key can carry.
@@ -79,8 +83,10 @@ export type UtsScopeEntry = {
    * grant. `token_exchange`: only by the RFC 8693 broker exchange at `/token`, as a delegated token
    * whose `act` names the calling workload (design 5.9); `/authorize` and every grant mint refuse
    * such a scope. `bot_mint`: only through the STS-authenticated bot policy, never OAuth.
+   * `runtime_lease`: only from a live runtime lease of the one runtime workload
+   * (`session-ingest-runtime.ts`), as a delegated token whose `act` names that workload.
    */
-  issuance: 'grant' | 'token_exchange' | 'bot_mint';
+  issuance: 'grant' | 'token_exchange' | 'bot_mint' | 'runtime_lease';
   /**
    * The `token_exchange` scopes that a token for this scope may be exchanged for. A consent to this
    * scope covers them: the consent row stores only this scope, and the exchange derives the
@@ -418,6 +424,24 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'session-ingest:sessions.share': firstPartyScope('session-ingest', [BFF, CLI], {
     requiresSession: true,
   }),
+  // A runtime writer's one root session (`session-ingest-runtime.ts`): minted only from a live
+  // runtime lease, never by a grant or a PAT, so it lists no OAuth client.
+  [SESSION_INGEST_RUNTIME_WRITE_SCOPE]: {
+    audience: 'session-ingest',
+    maxLifetimeSeconds: SESSION_INGEST_RUNTIME_TOKEN_MAX_LIFETIME_SECONDS,
+    allowedClients: [],
+    subjects: { kind: 'any_user' },
+    thirdPartySafe: false,
+    stepUp: false,
+    patEligible: false,
+    privileged: false,
+    requiresSession: true,
+    requiresOrgClaim: false,
+    delegable: true,
+    issuance: 'runtime_lease',
+    delegatesTo: [],
+    consentText: null,
+  },
   // Deleting the caller's own personal session tree: the web app and the CLI.
   [SESSION_INGEST_DELETE_SCOPE]: firstPartyScope('session-ingest', [BFF, CLI], {
     requiresSession: true,
@@ -450,6 +474,12 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   // One stored send result (delivery, failure or queued state) of a personal session. It reads
   // DO-local history only and never starts or reconciles a sandbox.
   'cloud-agent-next:message-result.read': firstPartyScope('cloud-agent-next', [BFF], {
+    requiresSession: true,
+  }),
+  // One page of a personal session's history. Effectful: a first read imports the session's
+  // stored history from Session Ingest into the session's own store, bound to the session's
+  // canonical owner. It never starts or reconciles a sandbox.
+  'cloud-agent-next:session-history.hydrate': firstPartyScope('cloud-agent-next', [BFF], {
     requiresSession: true,
   }),
   // The Worker's preview host template for one personal session or worktree. It grants no preview

@@ -68,6 +68,7 @@ import {
 import { InsufficientCreditsError } from './launch.js';
 import { logger, sanitizedExceptionName } from './logger.js';
 import { readSecurityAutoAnalysisSecret } from './secrets';
+import { resolveFindingRepository } from './repository-identity.js';
 import { generateControlToken } from './token.js';
 import { type QueueOwner, type SecurityAgentConfig } from './types.js';
 
@@ -571,6 +572,8 @@ export function buildRemediationPrepareSessionBody(params: {
   prompt: string;
   model: string;
   repoFullName: string;
+  /** Immutable repository ID; binds the session's sandbox credentials to it. */
+  repositoryId?: number;
   organizationId: string | undefined;
   githubIntegrationId: string;
   callbackTarget: SecurityCallbackTarget | { url: string; headers: Record<string, string> };
@@ -580,6 +583,7 @@ export function buildRemediationPrepareSessionBody(params: {
     mode: 'code',
     model: params.model,
     githubRepo: params.repoFullName,
+    ...(params.repositoryId !== undefined ? { githubRepositoryId: params.repositoryId } : {}),
     kilocodeOrganizationId: params.organizationId,
     githubIntegrationId: params.githubIntegrationId,
     createdOnPlatform: 'security-remediation',
@@ -620,6 +624,7 @@ async function markAttemptQueueAdmissionFailed(db: WorkerDb, attemptId: string):
         id: security_findings.id,
         platform_integration_id: security_findings.platform_integration_id,
         repo_full_name: security_findings.repo_full_name,
+        provider_repository_id: security_findings.provider_repository_id,
         source: security_findings.source,
         source_id: security_findings.source_id,
         created_at: security_findings.created_at,
@@ -1353,6 +1358,22 @@ async function launchAttempt(params: {
     throw new Error('Security remediation finding is missing its GitHub integration');
   }
   const githubIntegrationId = params.finding.platform_integration_id;
+  // A finding with an immutable repository ID is remediated in the repository that ID names now,
+  // never by its stored name, which may belong to another repository.
+  let repoFullName = params.finding.repo_full_name;
+  if (params.finding.provider_repository_id) {
+    const resolved = await resolveFindingRepository({
+      env: params.env,
+      providerRepositoryId: params.finding.provider_repository_id,
+      userId: params.actor.id,
+      orgId: params.owner.type === 'org' ? params.owner.id : undefined,
+      expectedIntegrationId: githubIntegrationId,
+    });
+    if (resolved.status !== 'ok') {
+      throw new Error('Security remediation repository is unavailable for its repository ID');
+    }
+    repoFullName = resolved.fullName;
+  }
   const [nextAuthSecret, internalApiSecret, callbackTokenSecret] = await Promise.all([
     readSecurityAutoAnalysisSecret(params.env, 'NEXTAUTH_SECRET', params.ctx),
     readSecurityAutoAnalysisSecret(params.env, 'INTERNAL_API_SECRET', params.ctx),
@@ -1397,7 +1418,10 @@ async function launchAttempt(params: {
         buildRemediationPrepareSessionBody({
           prompt,
           model: params.attempt.remediation_model_slug,
-          repoFullName: params.finding.repo_full_name,
+          repoFullName,
+          ...(params.finding.provider_repository_id
+            ? { repositoryId: Number(params.finding.provider_repository_id) }
+            : {}),
           organizationId: params.owner.type === 'org' ? params.owner.id : undefined,
           githubIntegrationId,
           callbackTarget,
@@ -1725,27 +1749,66 @@ function parsePrUrl(url: string | null | undefined): {
   return { repoFullName: match[1], number: Number(match[2]) };
 }
 
-async function getGitHubTokenForAttempt(params: {
+type AttemptRepository = {
+  token: string;
+  /** Current repository name; resolved from the immutable ID when the finding has one. */
+  repoFullName: string;
+  /** API path prefix that addresses the repository, by ID when the finding has one. */
+  apiPath: string;
+  /** Immutable repository ID when the finding has one; the PR is then matched by it. */
+  repositoryId: number | null;
+};
+
+async function getGitHubRepositoryForAttempt(params: {
   env: CloudflareEnv;
   db: WorkerDb;
   attempt: SecurityRemediationAttempt;
   owner: QueueOwner;
-}): Promise<string | null> {
+}): Promise<AttemptRepository | null> {
   const actor = await actorForAttempt(params);
   if (!actor) return null;
   const [finding] = await params.db
-    .select({ platformIntegrationId: security_findings.platform_integration_id })
+    .select({
+      platformIntegrationId: security_findings.platform_integration_id,
+      providerRepositoryId: security_findings.provider_repository_id,
+    })
     .from(security_findings)
     .where(eq(security_findings.id, params.attempt.finding_id))
     .limit(1);
   if (!finding?.platformIntegrationId) return null;
+  const orgId = params.owner.type === 'org' ? params.owner.id : undefined;
+  if (finding.providerRepositoryId) {
+    const resolved = await resolveFindingRepository({
+      env: params.env,
+      providerRepositoryId: finding.providerRepositoryId,
+      userId: actor.id,
+      orgId,
+      expectedIntegrationId: finding.platformIntegrationId,
+    });
+    return resolved.status === 'ok'
+      ? {
+          token: resolved.token,
+          repoFullName: resolved.fullName,
+          apiPath: `repositories/${finding.providerRepositoryId}`,
+          repositoryId: Number(finding.providerRepositoryId),
+        }
+      : null;
+  }
+  // Older findings without an ID keep the name-based lookup.
   const result = await params.env.GIT_TOKEN_SERVICE.getTokenForRepo({
     githubRepo: params.attempt.repo_full_name,
     userId: actor.id,
-    orgId: params.owner.type === 'org' ? params.owner.id : undefined,
+    orgId,
     expectedIntegrationId: finding.platformIntegrationId,
   });
-  return result.success ? result.token : null;
+  return result.success
+    ? {
+        token: result.token,
+        repoFullName: params.attempt.repo_full_name,
+        apiPath: `repos/${params.attempt.repo_full_name}`,
+        repositoryId: null,
+      }
+    : null;
 }
 
 async function verifyPr(params: {
@@ -1756,18 +1819,23 @@ async function verifyPr(params: {
   result: StructuredRemediationResult;
 }): Promise<StructuredRemediationResult | null> {
   const parsedUrl = parsePrUrl(params.result.prUrl);
-  if (!parsedUrl || parsedUrl.repoFullName !== params.attempt.repo_full_name) return null;
+  if (!parsedUrl) return null;
   if (params.result.headBranch && params.result.headBranch !== params.attempt.branch_name) {
     return null;
   }
-  const token = await getGitHubTokenForAttempt(params);
-  if (!token) return null;
+  const repository = await getGitHubRepositoryForAttempt(params);
+  if (!repository) return null;
+  // A finding with a repository ID verifies the PR by number in that repository, whatever name
+  // the URL carries (the repository may have been renamed) and whatever the PR state is.
+  if (repository.repositoryId === null && parsedUrl.repoFullName !== repository.repoFullName) {
+    return null;
+  }
   const response = await fetch(
-    `https://api.github.com/repos/${params.attempt.repo_full_name}/pulls/${parsedUrl.number}`,
+    `https://api.github.com/${repository.apiPath}/pulls/${parsedUrl.number}`,
     {
       headers: {
         Accept: 'application/vnd.github+json',
-        Authorization: `Bearer ${token}`,
+        Authorization: `Bearer ${repository.token}`,
         'User-Agent': 'kilo-security-remediation',
         'X-GitHub-Api-Version': '2022-11-28',
       },
@@ -1779,11 +1847,17 @@ async function verifyPr(params: {
     html_url?: string;
     draft?: boolean;
     base?: { ref?: string };
-    head?: { ref?: string; repo?: { full_name?: string } };
+    head?: { ref?: string; repo?: { id?: number; full_name?: string } };
   };
   if (pr.number !== parsedUrl.number) return null;
   if (pr.head?.ref !== params.attempt.branch_name) return null;
-  if (pr.head.repo?.full_name !== params.attempt.repo_full_name) return null;
+  if (
+    repository.repositoryId === null
+      ? pr.head.repo?.full_name !== repository.repoFullName
+      : pr.head.repo?.id !== repository.repositoryId
+  ) {
+    return null;
+  }
   return {
     ...params.result,
     prUrl: pr.html_url ?? params.result.prUrl,
@@ -1800,16 +1874,18 @@ async function recoverPrByExpectedBranch(params: {
   attempt: SecurityRemediationAttempt;
   owner: QueueOwner;
 }): Promise<StructuredRemediationResult | null> {
-  const token = await getGitHubTokenForAttempt(params);
-  if (!token) return null;
-  const [repoOwner] = params.attempt.repo_full_name.split('/');
+  const repository = await getGitHubRepositoryForAttempt(params);
+  if (!repository) return null;
+  const [repoOwner] = repository.repoFullName.split('/');
   if (!repoOwner) return null;
+  // A finding with a repository ID also recovers a PR that was already closed or merged.
+  const state = repository.repositoryId === null ? 'open' : 'all';
   const response = await fetch(
-    `https://api.github.com/repos/${params.attempt.repo_full_name}/pulls?state=open&head=${encodeURIComponent(`${repoOwner}:${params.attempt.branch_name}`)}`,
+    `https://api.github.com/${repository.apiPath}/pulls?state=${state}&head=${encodeURIComponent(`${repoOwner}:${params.attempt.branch_name}`)}`,
     {
       headers: {
         Accept: 'application/vnd.github+json',
-        Authorization: `Bearer ${token}`,
+        Authorization: `Bearer ${repository.token}`,
         'User-Agent': 'kilo-security-remediation',
         'X-GitHub-Api-Version': '2022-11-28',
       },
@@ -1821,12 +1897,14 @@ async function recoverPrByExpectedBranch(params: {
     html_url?: string;
     draft?: boolean;
     base?: { ref?: string };
-    head?: { ref?: string; repo?: { full_name?: string } };
+    head?: { ref?: string; repo?: { id?: number; full_name?: string } };
   }>;
   const matches = prs.filter(
     pr =>
       pr.head?.ref === params.attempt.branch_name &&
-      pr.head.repo?.full_name === params.attempt.repo_full_name
+      (repository.repositoryId === null
+        ? pr.head.repo?.full_name === repository.repoFullName
+        : pr.head.repo?.id === repository.repositoryId)
   );
   const pr = matches.length === 1 ? matches[0] : null;
   if (!pr?.html_url || !pr.number) return null;

@@ -705,6 +705,7 @@ export async function getSecurityFindingById(db: WorkerDb, findingId: string) {
       id: security_findings.id,
       platform_integration_id: security_findings.platform_integration_id,
       repo_full_name: security_findings.repo_full_name,
+      provider_repository_id: security_findings.provider_repository_id,
       source: security_findings.source,
       source_id: security_findings.source_id,
       created_at: security_findings.created_at,

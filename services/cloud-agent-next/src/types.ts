@@ -446,6 +446,7 @@ export type GitTokenService = {
     params: ManagedGitHubAuthParams & {
       outboundContainerId: string;
       permissionScope?: 'repository';
+      repositoryId?: number;
     }
   ): Promise<IssueGitHubSessionCapabilityResult>;
   redeemGitHubSessionCapability(params: {
@@ -517,11 +518,19 @@ export type Env = {
   UTS_PENDING_INTERACTIONS_READ_ACCEPT?: string;
   /** Opts only GET /trpc/getMessageResult into the personal message-result read. */
   UTS_MESSAGE_RESULT_READ_ACCEPT?: string;
+  /** Opts only GET /trpc/getSessionMessagesPage into the personal history read and hydration. */
+  UTS_SESSION_HISTORY_HYDRATE_ACCEPT?: string;
   UTS_PREVIEW_OPTIONS_READ_ACCEPT?: string;
   /** Opts only GET /trpc/getSandboxSelectionOptions into the organization-scoped offers read. */
   UTS_ALLOCATION_OFFERS_READ_ACCEPT?: string;
   UTS_ORG_MESSAGE_RESULT_READ_ACCEPT?: string;
   UTS_SOLE_WORKTREE_DELETE_ACCEPT?: string;
+  /**
+   * `on`: a session whose runtime lease recorded a Session Ingest parent
+   * (session-ingest-runtime-token.ts) gets its `session-ingest` token from UTS, never from the
+   * backing session token. Unset or anything else changes nothing.
+   */
+  CLOUD_AGENT_SESSION_INGEST_RUNTIME_TOKEN?: string;
   UTS_PERSONAL_RUNTIME_CONTROL_ACCEPT?: string;
   UTS_SESSION_DELETE_ACCEPT?: string;
   UTS_HOSTED_WORKSPACE_DELETE_ACCEPT?: string;
@@ -761,6 +770,8 @@ export type TRPCContext = {
   userId: string;
   request: Request;
   authToken: string;
+  /** The organization a verified legacy Kilo bearer is bound to; absent for a personal one. */
+  legacyTokenOrganizationId?: string;
   botId?: string;
   /** Set only for a hosted CLI token; handlers enforce it against inputs and resources. */
   hostedTenant?: HostedTenant;

@@ -3,7 +3,6 @@ import {
   BotRuntimeClaimFields,
   isPersonalRuntimeControlScope,
   isValidBotRuntimeBinding,
-  KILO_API_MCP_CALL_SCOPE,
   isValidSessionIngestRuntimeClaims,
   SessionIngestRootSessionIdSchema,
   UtsEnvironmentSchema,

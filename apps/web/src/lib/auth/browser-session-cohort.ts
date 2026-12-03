@@ -328,10 +328,6 @@ export function readBrowserCohortLaunch(input: {
  */
 export async function browserSessionStaffSubject(userId: string | null): Promise<string | null> {
   if (userId === null) return null;
-  try {
-    const user = await findUserById(userId);
-    return user?.is_admin === true ? user.id : null;
-  } catch {
-    return null;
-  }
+  const user = await findUserById(userId);
+  return user?.is_admin === true ? user.id : null;
 }

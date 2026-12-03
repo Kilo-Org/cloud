@@ -18,6 +18,10 @@ import {
   type DrizzleConnection,
   type DrizzleTransaction,
 } from '@kilocode/web-shared/lib/drizzle';
+import {
+  storeBrowserSessionRetirement,
+  type BrowserSessionRetirement,
+} from './web-browser-retirement';
 
 const COOKIE_LIFETIME_SECONDS = 30 * 24 * 60 * 60;
 const PROOF_LIFETIME_SECONDS = 120;
@@ -463,16 +467,16 @@ async function storeContinuation(
     };
     if (once !== undefined) {
       const [claimed] = await tx
-        .insert(web_browser_continuations)
+        .insert(web_browser_authorities)
         .values({
-          ...common,
-          kind: init.kind,
-          proof_hash: hash(`kilo-web:cohort-start:${once}`),
+          binding_hash: `cohort-attempt:${hash(once)}`,
+          generation: randomUUID(),
+          state: 'ended',
+          expires_at: common.expires_at,
+          binding_expires_at: common.expires_at,
         })
-        .onConflictDoNothing({ target: web_browser_continuations.proof_hash })
-        .returning({
-          proof: web_browser_continuations.proof_hash,
-        });
+        .onConflictDoNothing({ target: web_browser_authorities.binding_hash })
+        .returning({ binding: web_browser_authorities.binding_hash });
       if (claimed === undefined) return false;
     }
     await tx
@@ -698,7 +702,8 @@ const idleReservation = {
 export async function recoverBrowserAuthority(
   read: Extract<BrowserAuthorityRead, { kind: 'recoverable' }>,
   cookieHeader: string | null,
-  secure: boolean
+  secure: boolean,
+  startState?: string
 ): Promise<{ authority: BrowserAuthority; setCookies: readonly string[] } | undefined> {
   const { authority } = read;
   const parsed = cookieHeader === null ? null : parseBrowserAuthorityCookies(cookieHeader, secure);
@@ -710,29 +715,47 @@ export async function recoverBrowserAuthority(
   ) {
     return undefined;
   }
-  const [ended] = await db
-    .update(web_browser_authorities)
-    .set({
-      ...idleReservation,
-      state: 'ended',
-      generation: randomUUID(),
-      family: null,
-      user_id: null,
-      credential_hash: null,
-    })
-    .where(
-      and(
-        eq(web_browser_authorities.binding_hash, authority.binding_hash),
-        eq(web_browser_authorities.generation, authority.generation),
-        eq(web_browser_authorities.state, 'live'),
-        gt(web_browser_authorities.binding_expires_at, sql`now()`),
-        claimableReservation('end'),
-        read.retirement === 'expired'
-          ? lte(web_browser_authorities.expires_at, sql`now()`)
-          : eq(web_browser_authorities.family, 'nextauth')
+  const recover = async (connection: DrizzleConnection) => {
+    const [ended] = await connection
+      .update(web_browser_authorities)
+      .set({
+        ...idleReservation,
+        state: 'ended',
+        generation: randomUUID(),
+        family: null,
+        user_id: null,
+        credential_hash: null,
+      })
+      .where(
+        and(
+          eq(web_browser_authorities.binding_hash, authority.binding_hash),
+          eq(web_browser_authorities.generation, authority.generation),
+          eq(web_browser_authorities.state, 'live'),
+          gt(web_browser_authorities.binding_expires_at, sql`now()`),
+          claimableReservation('end'),
+          read.retirement === 'expired'
+            ? lte(web_browser_authorities.expires_at, sql`now()`)
+            : eq(web_browser_authorities.family, 'nextauth')
+        )
       )
-    )
-    .returning();
+      .returning();
+    return ended;
+  };
+  const ended =
+    startState === undefined
+      ? await recover(db)
+      : await db.transaction(async tx => {
+          const next = await recover(tx);
+          if (next === undefined) return undefined;
+          await tx.insert(web_browser_continuations).values({
+            proof_hash: hash(startState),
+            binding_hash: next.binding_hash,
+            generation: next.generation,
+            kind: 'uts_start',
+            expires_at: deadline(600),
+          });
+          return next;
+        });
   return ended === undefined
     ? undefined
     : {
@@ -1003,6 +1026,7 @@ export async function publishBrowserAuthority(
     userId: string;
     credential: string;
     expiresAt: string;
+    retirement?: BrowserSessionRetirement;
   },
   secure: boolean,
   cookieHeader: string | null
@@ -1066,6 +1090,9 @@ export async function publishBrowserAuthority(
         )
       )
       .returning({ generation: web_browser_authorities.generation });
+    if (row !== undefined && publication.retirement !== undefined) {
+      await storeBrowserSessionRetirement(tx, publication.retirement);
+    }
     return row;
   });
   if (published === undefined) return null;

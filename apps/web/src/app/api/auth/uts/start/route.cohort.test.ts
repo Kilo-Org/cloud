@@ -263,6 +263,12 @@ test.each(['staff', 'off'])(
       authority: { ...authority, user_id: subject },
       credential: 'credential-fixture',
     });
+    jest.mocked(findUserById).mockRejectedValueOnce(new Error('Synthetic staff lookup outage'));
+    const unavailable = await start(
+      navigation(`?callbackPath=%2Fprofile&attempt=${launched.attempt}`, [cookie, launched.cookie])
+    );
+    expect(unavailable.status).toBe(503);
+    expect(unavailable.headers.getSetCookie()).toEqual([]);
     jest.mocked(findUserById).mockResolvedValue({ id: subject, is_admin: false } as never);
     expect(
       (

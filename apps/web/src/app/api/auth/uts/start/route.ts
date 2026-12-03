@@ -188,13 +188,12 @@ export async function GET(request: NextRequest): Promise<Response> {
         setCookies: expiryCookies,
       });
     }
-    const recovered =
-      selected.kind === 'recoverable' && isAppOriginSubmission(setup, request)
-        ? await recoverBrowserAuthority(selected, cookieHeader, secure)
-        : undefined;
-    if (recovered !== undefined) expiryCookies = recovered.setCookies;
-    const authority = selected.kind === 'recoverable' ? recovered?.authority : selected.authority;
-    if (authority !== undefined && !browserReservationIsLive(authority)) {
+    const authority = selected.authority;
+    if (
+      selected.kind === 'recoverable'
+        ? isAppOriginSubmission(setup, request)
+        : !browserReservationIsLive(authority)
+    ) {
       const returnTo = request.nextUrl.searchParams.getAll('callbackPath');
       const pending =
         reauth.length === 0
@@ -208,7 +207,16 @@ export async function GET(request: NextRequest): Promise<Response> {
       }
       const state = new URL(pending.location).searchParams.get('state');
       if (state !== null) {
-        if (verified === null) {
+        if (selected.kind === 'recoverable') {
+          const recovered = await recoverBrowserAuthority(selected, cookieHeader, secure, state);
+          if (recovered === undefined) {
+            return browserSessionResponse({
+              status: 503,
+              text: 'This browser could not start sign-in yet.',
+            });
+          }
+          expiryCookies = recovered.setCookies;
+        } else if (verified === null) {
           await storeBrowserContinuation(
             state,
             authority,

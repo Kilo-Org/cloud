@@ -29,6 +29,7 @@ function makeStorage() {
     setAlarm: async (at: number) => {
       alarm = at;
     },
+    sync: async () => undefined,
     deleteAlarm: async () => {
       alarm = null;
     },
@@ -53,8 +54,9 @@ function makeStorage() {
 
 function makeDO() {
   const { store, storage, getAlarm } = makeStorage();
-  const instance = new ConnectionTicketDO({ storage } as never, {} as never);
-  return { instance, store, getAlarm };
+  const waitUntil = vi.fn<(work: Promise<void>) => void>();
+  const instance = new ConnectionTicketDO({ storage, waitUntil } as never, {} as never);
+  return { instance, store, storage, getAlarm, waitUntil };
 }
 
 const SECRET = 'ticket-secret';
@@ -76,8 +78,7 @@ describe('ConnectionTicketDO', () => {
   });
 
   it('logs each completed phase even when the next storage operation is still pending', async () => {
-    const { storage, store, getAlarm } = makeStorage();
-    const instance = new ConnectionTicketDO({ storage } as never, {} as never);
+    const { instance, storage, store, getAlarm, waitUntil } = makeDO();
     const put = storage.put;
     const setAlarm = storage.setAlarm;
     vi.spyOn(storage, 'put').mockImplementation(async (key, value) => {
@@ -111,8 +112,9 @@ describe('ConnectionTicketDO', () => {
 
       await vi.advanceTimersByTimeAsync(600);
       await pending;
+      await waitUntil.mock.calls[0][0];
       expect(getAlarm()).toBe(expiresAt);
-      expect(info).toHaveBeenCalledTimes(3);
+      expect(info).toHaveBeenCalledTimes(4);
       expect(info).toHaveBeenNthCalledWith(3, {
         ...checkpoint,
         phase: 'alarm_complete',
@@ -123,6 +125,43 @@ describe('ConnectionTicketDO', () => {
       info.mockRestore();
     }
   });
+
+  it.each(['storage_confirmed', 'confirmation_failed'] as const)(
+    'observes delayed storage confirmation as %s without awaiting it in mint',
+    async phase => {
+      const { instance, storage, store, getAlarm, waitUntil } = makeDO();
+      const confirmation = Promise.withResolvers<undefined>();
+      vi.spyOn(storage, 'sync').mockReturnValue(confirmation.promise);
+      const info = vi.spyOn(console, 'info').mockImplementation(() => undefined);
+      vi.useFakeTimers();
+      try {
+        const start = Date.now();
+        const expiresAt = start + 60_000;
+        const ticket = { tenant: 'account' as const, userId: 'user-1', expiresAt, secret: SECRET };
+        const correlation = { mintId: 'mint-1', attempt: 1 };
+        const checkpoint = { event: 'web_ticket_do_mint_phase', ...correlation };
+
+        await instance.mint(ticket, correlation);
+        expect(store.get('ticket')).toEqual(ticket);
+        expect(getAlarm()).toBe(expiresAt);
+        expect(info.mock.calls).toEqual(
+          ['entered', 'put_complete', 'alarm_complete'].map(phase => [
+            { ...checkpoint, phase, atMs: start },
+          ])
+        );
+
+        await vi.advanceTimersByTimeAsync(3_100);
+        if (phase === 'confirmation_failed') confirmation.reject(new Error('test sync failure'));
+        else confirmation.resolve(undefined);
+        await waitUntil.mock.calls[0][0];
+        expect(info).toHaveBeenCalledTimes(4);
+        expect(info).toHaveBeenLastCalledWith({ ...checkpoint, phase, atMs: start + 3_100 });
+      } finally {
+        vi.useRealTimers();
+        info.mockRestore();
+      }
+    }
+  );
 
   it('consumes a fresh ticket once and returns the userId', async () => {
     const { instance } = makeDO();

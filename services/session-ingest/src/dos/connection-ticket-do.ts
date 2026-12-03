@@ -59,7 +59,14 @@ export class ConnectionTicketDO extends DurableObject<Env> {
   }
 
   async mint(input: TicketMintRequest, correlation?: TicketMintCorrelation): Promise<void> {
-    const logPhase = (phase: 'entered' | 'put_complete' | 'alarm_complete') => {
+    const logPhase = (
+      phase:
+        | 'entered'
+        | 'put_complete'
+        | 'alarm_complete'
+        | 'storage_confirmed'
+        | 'confirmation_failed'
+    ) => {
       if (!correlation) return;
       console.info({
         event: 'web_ticket_do_mint_phase',
@@ -75,6 +82,19 @@ export class ConnectionTicketDO extends DurableObject<Env> {
     logPhase('put_complete');
     await this.ctx.storage.setAlarm(input.expiresAt);
     logPhase('alarm_complete');
+    if (correlation) {
+      const observeConfirmation = async () => {
+        try {
+          await this.ctx.storage.sync();
+        } catch {
+          logPhase('confirmation_failed');
+          return;
+        }
+        logPhase('storage_confirmed');
+      };
+      // The output gate already controls the RPC reply. Observe confirmation without gating it again.
+      this.ctx.waitUntil(observeConfirmation());
+    }
   }
 
   async consume(secret: string): Promise<ConnectionTicketConsumeResponse | null> {

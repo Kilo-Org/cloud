@@ -1987,14 +1987,11 @@ async function mintWebTicket(c: Context<ApiContext>, subscriptionOnly: boolean) 
     subscriptionOnly
   );
   const mintId = crypto.randomUUID();
-  let attempt = 0;
-  let dispatchedAtMs: number | null = null;
-  let settledAtMs: number | null = null;
+  type MintAttemptTiming = { attempt: number; dispatchedAtMs: number; settledAtMs: number | null };
+  const attempts: MintAttemptTiming[] = [];
   const timing = (observedAtMs = Date.now()) => ({
     mintId,
-    attempt,
-    dispatchedAtMs,
-    settledAtMs,
+    attempts: attempts.map(attempt => ({ ...attempt })),
     observedAtMs,
   });
   const startedAtMs = Date.now();
@@ -2003,9 +2000,12 @@ async function mintWebTicket(c: Context<ApiContext>, subscriptionOnly: boolean) 
     await withDORetry(
       getStub,
       async stub => {
-        const correlation = { mintId, attempt: ++attempt };
-        dispatchedAtMs = Date.now();
-        settledAtMs = null;
+        const attempt: MintAttemptTiming = {
+          attempt: attempts.length + 1,
+          dispatchedAtMs: Date.now(),
+          settledAtMs: null,
+        };
+        attempts.push(attempt);
         try {
           await stub.mint(
             {
@@ -2024,10 +2024,10 @@ async function mintWebTicket(c: Context<ApiContext>, subscriptionOnly: boolean) 
                   }
                 : {}),
             },
-            correlation
+            { mintId, attempt: attempt.attempt }
           );
         } finally {
-          settledAtMs = Date.now();
+          attempt.settledAtMs = Date.now();
         }
       },
       'ConnectionTicketDO.mint',

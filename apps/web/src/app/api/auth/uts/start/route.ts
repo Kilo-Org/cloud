@@ -176,6 +176,7 @@ export async function GET(request: NextRequest): Promise<Response> {
         status: 303,
         location: `${setup.appOrigin}${request.nextUrl.pathname}${request.nextUrl.search}`,
         setCookies: [
+          ...expiryCookies,
           verified?.sessionId === undefined
             ? await createBrowserBinding(secure)
             : await createLegacyBrowserBinding(secure, {

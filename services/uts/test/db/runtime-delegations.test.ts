@@ -45,7 +45,7 @@ import type { UtsConfig } from '../../src/env';
 import type { UtsSecrets } from '../../src/secrets';
 import { handleDiscordStream } from '../../src/tickets/discord-stream';
 import { deployedStsCallers } from '../../src/sts-callers';
-import { STS_ISSUERS } from '@kilocode/sts-contracts';
+import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import {
   TestDatabase,
   insertAccount,
@@ -488,7 +488,7 @@ it('binds Discord tickets to the admitted run and never extends its authority', 
       env: 'staging',
     })
       .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid: stsKid })
-      .setIssuer(STS_ISSUERS.staging)
+      .setIssuer(LOCAL_STS_ISSUER)
       .setAudience('uts')
       .setSubject(`service:${workload}`)
       .setJti(randomUUID())

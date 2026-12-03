@@ -43,9 +43,10 @@ const RESEND_COOLDOWN = sql.raw(`interval '${RESEND_COOLDOWN_SECONDS} seconds'`)
 export type SignInMethodChangeCodeBinding = {
   userId: string;
   email: string;
-  change: SignInMethodChange;
+  change: SignInMethodChange | 'guided_account_migration';
   provider: AuthProviderId;
   webSessionId: string;
+  migrationIntentId?: string;
 };
 
 /**
@@ -62,6 +63,9 @@ async function hashCode(binding: SignInMethodChangeCodeBinding, code: string): P
         binding.change,
         binding.provider,
         binding.webSessionId,
+        ...(binding.change === 'guided_account_migration'
+          ? [binding.email, binding.migrationIntentId]
+          : []),
         code,
       ].join(':')
     )

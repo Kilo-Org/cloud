@@ -680,6 +680,15 @@ describe('C5 sandbox grant through the Session DO', () => {
       return realFetch(input, init);
     });
     try {
+      // Another allocation's fence is refused before any mint.
+      peer.runtimeCredentialProxyFence = fence('alloc_other');
+      await expect(
+        stub.resolveRuntimeCredentialProxyGrant(handle, undefined, 'kilo-gateway')
+      ).resolves.toBeNull();
+      expect(order).toEqual(['fence']);
+
+      order.length = 0;
+      peer.runtimeCredentialProxyFence = fence('alloc_1');
       const served = await stub.resolveRuntimeCredentialProxyGrant(handle, undefined, 'kilo-gateway');
       expect(served && 'token' in served).toBe(true);
     } finally {

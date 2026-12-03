@@ -661,6 +661,7 @@ describe('drizzle', () => {
         WHERE n.nspname = 'public'
           AND c.relkind = 'r'
           AND c.relname <> 'migrations'
+          AND NOT (c.relname = ANY(${sql.param(SEEDED_CONFIG_RELATIONS)}::text[]))
           AND pg_relation_size(c.oid) > 0
       `);
       expect(rows).toEqual([]);

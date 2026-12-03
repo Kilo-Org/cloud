@@ -343,6 +343,20 @@ type ControlPlaneMessageSource = 'coordinator' | 'wrapper_outcome' | 'operation_
 const GENERATION_KEY = 'control_plane_generation';
 const GENERATION = 2;
 const REGISTRATION_KEY = 'control_plane_session';
+const DELETE_GENERATION_KEY = 'personal_delete_generation';
+const DELETE_RECEIPT_PREFIX = 'personal_delete_receipt:';
+
+type PersonalSessionDeletionIdentity = {
+  ownerId: string;
+  cloudAgentSessionId: string;
+  kiloSessionId: string;
+  workspaceId?: string;
+};
+
+type PersonalSessionDeletionReceipt = PersonalSessionDeletionIdentity & { generation: string };
+type PersonalSessionDeletionTarget =
+  | { kind: 'deleted'; receipt: PersonalSessionDeletionReceipt }
+  | { kind: 'live'; receipt: PersonalSessionDeletionReceipt; inWorkspace: boolean };
 const SESSION_METADATA_KEY = 'session_metadata';
 const ROUTE_KEY = 'control_plane_route';
 const TRANSPORT_RECOVERY_KEY = 'control_plane_transport_recovery_at';
@@ -1427,6 +1441,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
 
     await this.enqueue(async () => {
       if (validated.data.clone === undefined) markHistoryHydrated(this.ctx.storage);
+      this.ctx.storage.kv.delete(DELETE_GENERATION_KEY);
       await this.ctx.storage.put(REGISTRATION_KEY, registration);
       this.registration = registration;
       await this.ctx.storage.put(SESSION_METADATA_KEY, serializeSessionMetadata(validated.data));
@@ -1511,6 +1526,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       // Finish seeding before metadata can make a registration retry return success.
       if (initialCommands !== undefined) await this.cacheAvailableCommands(initialCommands);
       if (metadata.clone === undefined) markHistoryHydrated(this.ctx.storage);
+      this.ctx.storage.kv.delete(DELETE_GENERATION_KEY);
       await this.ctx.storage.put(REGISTRATION_KEY, registration);
       this.registration = registration;
       await this.ctx.storage.put(SESSION_METADATA_KEY, serializeSessionMetadata(metadata));
@@ -3633,24 +3649,88 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (this.registration === null) return;
     await this.enqueue(async () => {
       if (this.registration === null) return;
-      const peer = this.sandboxPeer();
-      if (peer !== null) {
-        const standalone =
-          this.metadata !== null && this.metadata.workspace?.worktreeId === undefined;
-        await withDORetry(
-          () => peer,
-          current =>
-            current.release(
-              standalone
-                ? { sessionId: this.sessionId, reason: 'standalone_session_deleted' }
-                : { sessionId: this.sessionId }
-            ),
-          'release'
-        );
-      }
-      await this.settleWorkspaceAuthorityBeforeDelete();
-      await this.tearDownSession();
+      await this.deleteRegisteredSession();
     });
+  }
+
+  async preparePersonalSessionDeletion(
+    identity: PersonalSessionDeletionIdentity
+  ): Promise<PersonalSessionDeletionTarget | null> {
+    await this.initialized;
+    return this.enqueue(async () => {
+      const completed = this.completedPersonalDeletion(identity);
+      if (completed !== undefined) return { kind: 'deleted' as const, receipt: completed };
+      if (!this.matchesPersonalDeletion(identity)) return null;
+      let generation = this.ctx.storage.kv.get<string>(DELETE_GENERATION_KEY);
+      if (generation === undefined) {
+        generation = crypto.randomUUID();
+        this.ctx.storage.kv.put(DELETE_GENERATION_KEY, generation);
+      }
+      return {
+        kind: 'live' as const,
+        receipt: { ...identity, generation },
+        inWorkspace: this.metadata?.workspace?.worktreeId !== undefined,
+      };
+    });
+  }
+
+  async deletePersonalSessionIfCurrent(receipt: PersonalSessionDeletionReceipt): Promise<boolean> {
+    await this.initialized;
+    return this.enqueue(async () => {
+      const completed = this.completedPersonalDeletion(receipt);
+      if (completed !== undefined) return completed.generation === receipt.generation;
+      if (
+        !this.matchesPersonalDeletion(receipt) ||
+        this.ctx.storage.kv.get<string>(DELETE_GENERATION_KEY) !== receipt.generation
+      )
+        return false;
+      await this.deleteRegisteredSession();
+      return true;
+    });
+  }
+
+  private matchesPersonalDeletion(identity: PersonalSessionDeletionIdentity): boolean {
+    const metadata = this.metadata;
+    return (
+      this.registration?.spec.kiloSessionId === identity.kiloSessionId &&
+      metadata?.auth.kiloSessionId === identity.kiloSessionId &&
+      metadata.identity.userId === identity.ownerId &&
+      metadata.identity.sessionId === identity.cloudAgentSessionId &&
+      metadata.identity.orgId === undefined &&
+      (identity.workspaceId === undefined ||
+        metadata.workspace?.worktreeId === identity.workspaceId)
+    );
+  }
+
+  private completedPersonalDeletion(identity: PersonalSessionDeletionIdentity) {
+    const completed = this.ctx.storage.kv.get<PersonalSessionDeletionReceipt>(
+      DELETE_RECEIPT_PREFIX + identity.kiloSessionId
+    );
+    return completed?.ownerId === identity.ownerId &&
+      completed.cloudAgentSessionId === identity.cloudAgentSessionId &&
+      (identity.workspaceId === undefined || completed.workspaceId === identity.workspaceId)
+      ? completed
+      : undefined;
+  }
+
+  private async deleteRegisteredSession(): Promise<void> {
+    const peer = this.sandboxPeer();
+    if (peer !== null) {
+      const standalone =
+        this.metadata !== null && this.metadata.workspace?.worktreeId === undefined;
+      await withDORetry(
+        () => peer,
+        current =>
+          current.release(
+            standalone
+              ? { sessionId: this.sessionId, reason: 'standalone_session_deleted' }
+              : { sessionId: this.sessionId }
+          ),
+        'release'
+      );
+    }
+    await this.settleWorkspaceAuthorityBeforeDelete();
+    await this.tearDownSession();
   }
 
   /**
@@ -3824,11 +3904,33 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     const locator = await this.acceptedHandleLocatorForWipe();
     // A later flush must not write buffered text back into wiped storage.
     this.partText.clear();
-    if (locator === null) {
-      await this.resetSessionStorageByDeleteAll();
-      return;
+    const metadata = this.metadata;
+    const generation = this.ctx.storage.kv.get<string>(DELETE_GENERATION_KEY);
+    const kiloSessionId = metadata?.auth.kiloSessionId;
+    const receipt =
+      generation !== undefined &&
+      kiloSessionId !== undefined &&
+      metadata !== null &&
+      metadata.identity.orgId === undefined
+        ? {
+            generation,
+            kiloSessionId,
+            ownerId: metadata.identity.userId,
+            cloudAgentSessionId: metadata.identity.sessionId,
+            workspaceId: metadata.workspace?.worktreeId,
+          }
+        : undefined;
+    if (locator === null && receipt === undefined) {
+      const [existingReceipt] = this.ctx.storage.kv.list({
+        prefix: DELETE_RECEIPT_PREFIX,
+        limit: 1,
+      });
+      if (existingReceipt === undefined) {
+        await this.resetSessionStorageByDeleteAll();
+        return;
+      }
     }
-    await this.resetSessionStorageWithLocator(locator);
+    await this.resetSessionStorageWithReceipt(locator, receipt);
   }
 
   private async resetSessionStorageByDeleteAll(): Promise<void> {
@@ -3838,21 +3940,24 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     this.clearSessionInMemoryState();
   }
 
-  /**
-   * Tombstone-first transactional wipe: write the locator, delete the
-   * application tables through Drizzle, delete every other KV key, and restore
-   * the generation in one synchronous transaction. The schema and the
-   * `__drizzle_migrations` bookkeeping survive, so no re-migration is needed.
-   * A throw rolls the whole transaction back, leaving the live session intact.
-   * The alarm is cleared outside the transaction after the in-memory reset.
-   */
-  private async resetSessionStorageWithLocator(locator: WipeLocator): Promise<void> {
+  private async resetSessionStorageWithReceipt(
+    locator: WipeLocator | null,
+    receipt: PersonalSessionDeletionReceipt | undefined
+  ): Promise<void> {
     runTransactionalWipe({
       storage: this.ctx.storage,
       locatorKey: WIPE_LOCATOR_KEY,
       generationKey: GENERATION_KEY,
       generation: GENERATION,
       locator,
+      retainKey: key => key.startsWith(DELETE_RECEIPT_PREFIX),
+      writeReceipt:
+        receipt === undefined
+          ? undefined
+          : () => {
+              const key = DELETE_RECEIPT_PREFIX + receipt.kiloSessionId;
+              if (this.ctx.storage.kv.get(key) === undefined) this.ctx.storage.kv.put(key, receipt);
+            },
       deleteApplicationTables: () => {
         this.db.delete(controlPlaneMessages).run();
         this.db.delete(events).run();

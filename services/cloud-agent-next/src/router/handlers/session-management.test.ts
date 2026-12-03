@@ -65,6 +65,8 @@ function setup(createdOnPlatform: string | undefined = 'slack', id = sessionId) 
     lifecycle: { timestamp: 1, version: 1 },
   });
   const stub = {
+    preparePersonalSessionDeletion: vi.fn(),
+    deletePersonalSessionIfCurrent: vi.fn(),
     stop: vi.fn(),
     kiloRequest: vi.fn().mockResolvedValue({
       ok: true,
@@ -121,6 +123,54 @@ beforeEach(() => {
   vi.clearAllMocks();
   access.mockResolvedValue({ kiloSessionId, organizationId: null });
   getPgDb.mockReturnValue(database().db);
+});
+
+describe('personal session deletion', () => {
+  const expectedKiloSessionId = 'ses_12345678901234567890123456';
+  const deleteInput = { sessionId, kiloSessionId: expectedKiloSessionId };
+  const receipt = {
+    ownerId: userId,
+    cloudAgentSessionId: sessionId,
+    kiloSessionId: expectedKiloSessionId,
+    generation: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+  };
+
+  it('does not tear down a different Kilo identity', async () => {
+    const { context, stub } = setup();
+    stub.preparePersonalSessionDeletion.mockResolvedValue(null);
+    const caller = router(createSessionManagementHandlers()).createCaller({
+      ...context,
+      authToken: '',
+      utsSessionDeleteUserId: userId,
+    });
+    await expect(caller.deleteSession(deleteInput)).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(stub.deletePersonalSessionIfCurrent).not.toHaveBeenCalled();
+  });
+
+  it('tears down the verified runtime once and replays its outcome without another Ingest write', async () => {
+    const { context, stub, ingest } = setup();
+    access.mockResolvedValue({ kiloSessionId: expectedKiloSessionId, organizationId: null });
+    stub.preparePersonalSessionDeletion.mockResolvedValueOnce({
+      kind: 'live',
+      receipt,
+      inWorkspace: false,
+    });
+    stub.preparePersonalSessionDeletion.mockResolvedValueOnce({ kind: 'deleted', receipt });
+    stub.deletePersonalSessionIfCurrent.mockResolvedValue(true);
+    const caller = router(createSessionManagementHandlers()).createCaller({
+      ...context,
+      authToken: '',
+      utsSessionDeleteUserId: userId,
+    });
+    await expect(caller.deleteSession(deleteInput)).resolves.toEqual({ success: true });
+    await expect(caller.deleteSession(deleteInput)).resolves.toEqual({ success: true });
+    expect(access).toHaveBeenCalledOnce();
+    expect(access).toHaveBeenCalledWith(
+      expect.objectContaining({ expectedKiloSessionId, expectedOrganizationId: null })
+    );
+    expect(stub.deletePersonalSessionIfCurrent).toHaveBeenCalledExactlyOnceWith(receipt);
+    expect(ingest.fetch).not.toHaveBeenCalled();
+  });
 });
 
 describe('interruptSession', () => {

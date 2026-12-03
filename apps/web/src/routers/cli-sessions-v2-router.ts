@@ -39,7 +39,13 @@ import {
   type CliSessionV2,
   type CloudAgentSessionRunStatus,
 } from '@kilocode/db/schema';
+import { getOperation } from '@kilocode/db/operation-ledger';
 import { createCloudAgentNextClient } from '@/lib/cloud-agent-next/cloud-agent-client';
+import {
+  deleteScopedHostedWorkspaceSession,
+  deleteScopedSession,
+  hostedWorkspaceSessionDeleteOperationKey,
+} from '@/lib/cloud-agent-next/scoped-personal-delete';
 import { deleteScopedSoleWorktree } from '@/lib/cloud-agent-next/scoped-sole-worktree-delete';
 import { createControlTokenForRequest } from '@/lib/auth/resource-delegation';
 import { sessionIngestUserCredential } from '@/lib/auth/interactive-session-ingest';
@@ -2955,6 +2961,38 @@ export const cliSessionsV2Router = createTRPCRouter({
     const session = await findSessionWithAccessCheck(session_id, ctx);
     let cleanup: 'complete' | 'pending' = 'complete';
 
+    const scopedHostedDelete =
+      process.env.CLOUD_AGENT_HOSTED_WORKSPACE_DELETE_TOKEN_ISSUER === 'uts' &&
+      ctx.scopedUtsBrowserSession === true;
+    const hostedOperationKey = scopedHostedDelete
+      ? (input.operationKey ?? hostedWorkspaceSessionDeleteOperationKey(session_id))
+      : undefined;
+    if (hostedOperationKey !== undefined && !session) {
+      const operation = await getOperation(db, {
+        userId: ctx.user.id,
+        domain: 'session',
+        operationKey: hostedOperationKey,
+      });
+      const progress = operation?.canonical_result;
+      const cloudSessionId = progress?.cloudAgentSessionId;
+      if (
+        operation?.intent === 'delete_workspace_session' &&
+        operation.organization_id === null &&
+        progress?.kiloSessionId === session_id &&
+        typeof progress.generation === 'string' &&
+        typeof cloudSessionId === 'string' &&
+        SESSION_ID_RE.test(cloudSessionId)
+      ) {
+        const result = await deleteScopedHostedWorkspaceSession(ctx, {
+          workspaceId: cloudAgentWorktreeIdSchema.parse(operation.resource_key),
+          sessionId: cloudSessionId,
+          kiloSessionId: session_id,
+          operationKey: hostedOperationKey,
+        });
+        return { success: true, session_id, cleanup: result.cleanup };
+      }
+    }
+
     const hostedCloudSessionId =
       session &&
       session.cloud_agent_session_id !== null &&
@@ -2963,6 +3001,19 @@ export const cliSessionsV2Router = createTRPCRouter({
       session.parent_session_id === null
         ? session.cloud_agent_session_id
         : null;
+    if (
+      session?.organization_id === null &&
+      hostedCloudSessionId !== null &&
+      hostedOperationKey !== undefined
+    ) {
+      const result = await deleteScopedHostedWorkspaceSession(ctx, {
+        workspaceId: cloudAgentWorktreeIdSchema.parse(session.cloud_agent_worktree_id),
+        sessionId: hostedCloudSessionId,
+        kiloSessionId: session_id,
+        operationKey: hostedOperationKey,
+      });
+      return { success: true, session_id, cleanup: result.cleanup };
+    }
     if (session && hostedCloudSessionId !== null) {
       const authToken = (
         await createControlTokenForRequest(ctx.user, 'cloud-agent-next', {
@@ -3015,6 +3066,17 @@ export const cliSessionsV2Router = createTRPCRouter({
           });
         }
       }
+    } else if (
+      process.env.CLOUD_AGENT_SESSION_DELETE_TOKEN_ISSUER === 'uts' &&
+      ctx.scopedUtsBrowserSession === true &&
+      session?.organization_id === null &&
+      session.cloud_agent_session_id &&
+      SESSION_ID_RE.test(session.cloud_agent_session_id)
+    ) {
+      await deleteScopedSession(ctx, {
+        sessionId: session.cloud_agent_session_id,
+        kiloSessionId: session_id,
+      });
     } else if (
       session?.cloud_agent_session_id &&
       SESSION_ID_RE.test(session.cloud_agent_session_id)

@@ -16,6 +16,7 @@ import {
   cloudAgentManagedProcedure,
   cloudAgentSessionReadProcedure,
   cloudAgentPreparationReadProcedure,
+  cloudAgentPersonalSessionDeleteProcedure,
 } from '../auth.js';
 import {
   sessionIdSchema,
@@ -43,6 +44,7 @@ import { cli_sessions_v2 } from '@kilocode/db/schema';
 import {
   WORKSPACE_DELETING,
   WORKSPACE_REQUIRES_ROOT_SESSION,
+  sessionIdSchema as kiloSessionIdSchema,
 } from '@kilocode/session-ingest-contracts';
 import { and, eq } from 'drizzle-orm';
 import type { SandboxLifecycleStatus } from '../../shared/sandbox-status.js';
@@ -190,6 +192,44 @@ async function assertHostedRootSessionDeletable(
   }
 }
 
+async function deletePersonalSession(
+  env: TRPCContext['env'],
+  userId: string,
+  sessionId: SessionId,
+  kiloSessionId: string | undefined
+): Promise<{ success: true }> {
+  if (kiloSessionId === undefined) throw new TRPCError({ code: 'BAD_REQUEST' });
+  const getStub = () => getSandboxSessionStub(env, userId, sessionId);
+  const identity = { ownerId: userId, cloudAgentSessionId: sessionId, kiloSessionId };
+  const target = await withDORetry(
+    getStub,
+    async stub => stub.preparePersonalSessionDeletion(identity),
+    'preparePersonalSessionDeletion'
+  );
+  if (target === null)
+    throw new TRPCError({ code: 'CONFLICT', message: 'session_deletion_conflict' });
+  if (target.kind === 'deleted') return { success: true };
+  await requireCurrentSessionAccess({
+    env,
+    kiloUserId: userId,
+    cloudAgentSessionId: sessionId,
+    expectedKiloSessionId: kiloSessionId,
+    expectedOrganizationId: null,
+  });
+  if (target.inWorkspace)
+    await assertHostedRootSessionDeletable(env, userId, sessionId, kiloSessionId);
+  if (
+    !(await withDORetry(
+      getStub,
+      stub => stub.deletePersonalSessionIfCurrent(target.receipt),
+      'deletePersonalSessionIfCurrent'
+    ))
+  ) {
+    throw new TRPCError({ code: 'CONFLICT', message: 'session_deletion_conflict' });
+  }
+  return { success: true };
+}
+
 async function deleteSessionResources(
   sessionId: SessionId,
   userId: string,
@@ -255,14 +295,21 @@ export function createSessionManagementHandlers() {
      * - Returns success if session doesn't exist (already deleted or never created)
      * - Safe to call multiple times for the same session
      */
-    deleteSession: protectedProcedure
+    deleteSession: cloudAgentPersonalSessionDeleteProcedure
       .input(
         z.object({
           sessionId: sessionIdSchema.describe('Session ID to delete'),
+          kiloSessionId: kiloSessionIdSchema.optional(),
         })
       )
       .mutation(async ({ input, ctx }) => {
         const sessionId = input.sessionId as SessionId;
+        if (ctx.utsSessionDeleteUserId !== undefined) {
+          const userId = ctx.utsSessionDeleteUserId;
+          return withLogTags({ source: 'deleteSession' }, () =>
+            deletePersonalSession(ctx.env, userId, sessionId, input.kiloSessionId)
+          );
+        }
         return withLogTags({ source: 'deleteSession' }, () =>
           deleteSessionResources(sessionId, ctx.userId, ctx.env, async () => {
             await requireCurrentSessionAccess({

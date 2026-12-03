@@ -45,6 +45,36 @@ const soleWorktreeDelete = {
   org: 'forbidden',
 } as const;
 
+const personalDeleteRoutes = {
+  deleteSession: {
+    scope: 'cloud-agent-next:sessions.delete',
+    requiresSession: true,
+    org: 'forbidden',
+  },
+  deleteHostedWorkspaceSession: {
+    scope: 'cloud-agent-next:hosted-workspace-sessions.delete-personal',
+    requiresSession: true,
+    org: 'forbidden',
+  },
+} as const;
+
+const personalDeleteGate = createUtsUserGate({
+  audience: 'cloud-agent-next',
+  routes: personalDeleteRoutes,
+});
+
+function personalDeleteRouteEnabled(
+  env: HonoContext['Bindings'],
+  route: keyof typeof personalDeleteRoutes
+) {
+  return (
+    env.USER_BEARER_ACCEPT === 'legacy-and-uts' &&
+    (route === 'deleteSession'
+      ? env.UTS_SESSION_DELETE_ACCEPT === 'true'
+      : env.UTS_HOSTED_WORKSPACE_DELETE_ACCEPT === 'true')
+  );
+}
+
 const pendingInteractionsReaderGate = createUtsUserGate({
   audience: 'cloud-agent-next',
   routes: {
@@ -87,6 +117,9 @@ function readerMetadataGate(env: HonoContext['Bindings']) {
   }
   if (acceptsSoleWorktreeDelete(env)) {
     routes.deleteWorktree = soleWorktreeDelete;
+  }
+  for (const route of ['deleteSession', 'deleteHostedWorkspaceSession'] as const) {
+    if (personalDeleteRouteEnabled(env, route)) routes[route] = personalDeleteRoutes[route];
   }
   return createUtsUserGate({ audience: 'cloud-agent-next', routes });
 }
@@ -148,38 +181,36 @@ export const authMiddleware = createMiddleware<HonoContext>(
         pathname === '/trpc/getSandboxSelectionOptions' && acceptsAllocationOffersRead(c.env)
           ? 'getSandboxSelectionOptions'
           : null;
+      const unbatchedPost = c.req.method === 'POST' && url.search === '';
+      const personalDelete =
+        unbatchedPost &&
+        (pathname === '/trpc/deleteSession' && personalDeleteRouteEnabled(c.env, 'deleteSession')
+          ? 'deleteSession'
+          : pathname === '/trpc/deleteHostedWorkspaceSession' &&
+              personalDeleteRouteEnabled(c.env, 'deleteHostedWorkspaceSession')
+            ? 'deleteHostedWorkspaceSession'
+            : null);
       const scopedDelete =
-        c.req.method === 'POST' &&
-        pathname === '/trpc/deleteWorktree' &&
-        url.search === '' &&
-        acceptsSoleWorktreeDelete(c.env);
-      const scopedRoute = scopedDelete
-        ? 'deleteWorktree'
-        : c.req.method === 'GET'
-          ? (offersRead ?? scopedRead)
-          : null;
+        unbatchedPost && pathname === '/trpc/deleteWorktree' && acceptsSoleWorktreeDelete(c.env);
+      const scopedRoute =
+        personalDelete ||
+        (scopedDelete
+          ? 'deleteWorktree'
+          : c.req.method === 'GET'
+            ? (offersRead ?? scopedRead)
+            : null);
       if (mode && mode !== 'legacy-only' && scopedRoute !== null) {
+        const token = extractBearerToken(authHeader ?? null);
+        const env = sessionReaderEnv(c.env);
+        const waitUntil = (promise: Promise<unknown>) => executionCtx?.waitUntil(promise);
         const decision =
-          scopedRoute === 'getSandboxSelectionOptions'
-            ? await allocationOffersReaderGate.decide(
-                extractBearerToken(authHeader ?? null),
-                sessionReaderEnv(c.env),
-                scopedRoute,
-                promise => executionCtx?.waitUntil(promise)
-              )
-            : scopedRoute === 'deleteWorktree'
-              ? await soleWorktreeDeleteReaderGate.decide(
-                  extractBearerToken(authHeader ?? null),
-                  sessionReaderEnv(c.env),
-                  scopedRoute,
-                  promise => executionCtx?.waitUntil(promise)
-                )
-              : await pendingInteractionsReaderGate.decide(
-                  extractBearerToken(authHeader ?? null),
-                  sessionReaderEnv(c.env),
-                  scopedRoute,
-                  promise => executionCtx?.waitUntil(promise)
-                );
+          scopedRoute === 'deleteSession' || scopedRoute === 'deleteHostedWorkspaceSession'
+            ? await personalDeleteGate.decide(token, env, scopedRoute, waitUntil)
+            : scopedRoute === 'getSandboxSelectionOptions'
+              ? await allocationOffersReaderGate.decide(token, env, scopedRoute, waitUntil)
+              : scopedRoute === 'deleteWorktree'
+                ? await soleWorktreeDeleteReaderGate.decide(token, env, scopedRoute, waitUntil)
+                : await pendingInteractionsReaderGate.decide(token, env, scopedRoute, waitUntil);
         if (decision.kind === 'refused') {
           logger
             .withFields({ reason: decision.reason })
@@ -201,6 +232,10 @@ export const authMiddleware = createMiddleware<HonoContext>(
             c.set('utsAllocationOffersOrganizationId', org);
           } else if (scopedRoute === 'deleteWorktree') {
             c.set('utsSoleWorktreeDeleteUserId', userId);
+          } else if (scopedRoute === 'deleteSession') {
+            c.set('utsSessionDeleteUserId', userId);
+          } else if (scopedRoute === 'deleteHostedWorkspaceSession') {
+            c.set('utsHostedWorkspaceDeleteUserId', userId);
           } else {
             c.set('utsSessionReaderUserId', userId);
           }

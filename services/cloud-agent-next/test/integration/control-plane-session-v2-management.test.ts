@@ -101,13 +101,14 @@ function metadata(input: {
   kiloToken?: string;
   worktreeId?: string;
   workspacePath?: string;
+  personal?: boolean;
 }) {
   return parseSessionMetadata({
     metadataSchemaVersion: 2,
     identity: {
       sessionId: input.sessionId,
       userId: USER_ID,
-      orgId: ORG_ID,
+      orgId: input.personal ? undefined : ORG_ID,
       createdOnPlatform: 'cloud-agent-web',
     },
     auth: {
@@ -186,6 +187,85 @@ async function registerSession(input: {
 
 afterEach(async () => {
   await reset();
+});
+
+it('replays the original deletion across eviction and Cloud ID reuse without releasing the replacement', async () => {
+  const sessionId = newSessionId();
+  const originalKiloId = kiloSessionId();
+  const identity = {
+    ownerId: USER_ID,
+    cloudAgentSessionId: sessionId,
+    kiloSessionId: originalKiloId,
+  };
+  const stub = sessions.getByName(sessionId);
+  const peer = new FakeSandboxPeer();
+  await installPeer(stub, peer);
+  const sandboxId = await generateSandboxId(sessionId);
+  const sandboxSelection = { provider: 'cloudflare-containers' } as const;
+  const original = { sessionId, kiloSessionId: originalKiloId, sandboxId, personal: true };
+  expect(
+    await stub.registerSessionFromMetadata({ metadata: metadata(original), sandboxSelection })
+  ).toEqual({ success: true });
+  expect(
+    await stub.preparePersonalSessionDeletion({ ...identity, ownerId: 'another-owner' })
+  ).toBeNull();
+  expect(
+    await stub.preparePersonalSessionDeletion({ ...identity, kiloSessionId: kiloSessionId() })
+  ).toBeNull();
+  expect(
+    await stub.preparePersonalSessionDeletion({ ...identity, workspaceId: worktreeId() })
+  ).toBeNull();
+  const target = await stub.preparePersonalSessionDeletion(identity);
+  if (target?.kind !== 'live') throw new Error('Original runtime was not found');
+  expect(
+    await stub.deletePersonalSessionIfCurrent({
+      ...target.receipt,
+      generation: crypto.randomUUID(),
+    })
+  ).toBe(false);
+  expect((await stub.getMetadata())?.auth.kiloSessionId).toBe(originalKiloId);
+
+  // Drop the initial acknowledgment and restart the object before retrying.
+  await stub.deletePersonalSessionIfCurrent(target.receipt);
+  await evictAllDurableObjects();
+  expect(await stub.getMetadata()).toBeNull();
+  expect(await stub.preparePersonalSessionDeletion(identity)).toEqual({
+    kind: 'deleted',
+    receipt: target.receipt,
+  });
+
+  const replacementKiloId = kiloSessionId();
+  expect(
+    await stub.registerSessionFromMetadata({
+      metadata: metadata({ ...original, kiloSessionId: replacementKiloId }),
+      sandboxSelection,
+    })
+  ).toEqual({ success: true });
+  const replacement = await stub.preparePersonalSessionDeletion({
+    ...identity,
+    kiloSessionId: replacementKiloId,
+  });
+  expect(replacement?.kind).toBe('live');
+  expect(await stub.deletePersonalSessionIfCurrent(target.receipt)).toBe(true);
+  expect((await stub.getMetadata())?.auth.kiloSessionId).toBe(replacementKiloId);
+});
+
+it('refuses a correctly named organization runtime under personal deletion', async () => {
+  const sessionId = newSessionId();
+  const kiloId = kiloSessionId();
+  const stub = await registerSession({
+    sessionId,
+    sandboxId: await generateSandboxId(sessionId),
+    kiloSessionId: kiloId,
+  });
+  expect(
+    await stub.preparePersonalSessionDeletion({
+      ownerId: USER_ID,
+      cloudAgentSessionId: sessionId,
+      kiloSessionId: kiloId,
+    })
+  ).toBeNull();
+  expect((await stub.getMetadata())?.identity.orgId).toBe(ORG_ID);
 });
 
 describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {

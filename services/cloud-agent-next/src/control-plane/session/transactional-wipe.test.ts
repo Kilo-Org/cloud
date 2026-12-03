@@ -37,6 +37,15 @@ function fakeStorage(initial: Record<string, unknown> = {}): {
 }
 
 describe('runTransactionalWipe', () => {
+  const locator = {
+    version: 1,
+    sandboxId: 'sb',
+    scopeId: 'scope',
+    allocationId: 'alloc',
+    wrapperInstanceId: 'wrapper',
+    expiresAt: 1,
+  } as const;
+
   it('keeps the locator and generation and removes every other KV key', () => {
     const { storage, snapshot } = fakeStorage({
       control_plane_generation: 2,
@@ -49,7 +58,7 @@ describe('runTransactionalWipe', () => {
       locatorKey: 'locator',
       generationKey: 'control_plane_generation',
       generation: 2,
-      locator: { sandboxId: 'sb', expiresAt: 1 },
+      locator,
       deleteApplicationTables: () => {
         deletedTables += 1;
       },
@@ -57,7 +66,7 @@ describe('runTransactionalWipe', () => {
     expect(deletedTables).toBe(1);
     expect(snapshot()).toEqual({
       control_plane_generation: 2,
-      locator: { sandboxId: 'sb', expiresAt: 1 },
+      locator,
     });
   });
 
@@ -75,7 +84,7 @@ describe('runTransactionalWipe', () => {
         locatorKey: 'locator',
         generationKey: 'control_plane_generation',
         generation: 2,
-        locator: { sandboxId: 'sb', expiresAt: 1 },
+        locator,
         deleteApplicationTables: () => {
           deletedTables += 1;
           throw new Error('wipe failure');

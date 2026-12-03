@@ -40,7 +40,14 @@ export const publicProcedure = t.procedure.use(opts => {
   return opts.next();
 });
 
-type UtsCustomerPath = 'getPreparationAttempts' | 'getSandboxSelectionOptions' | 'deleteWorktree';
+const utsCustomerIdentities = {
+  getPreparationAttempts: 'utsSessionReaderUserId',
+  getSandboxSelectionOptions: 'utsAllocationOffersUserId',
+  deleteWorktree: 'utsSoleWorktreeDeleteUserId',
+  deleteSession: 'utsSessionDeleteUserId',
+  deleteHostedWorkspaceSession: 'utsHostedWorkspaceDeleteUserId',
+} as const;
+type UtsCustomerPath = keyof typeof utsCustomerIdentities;
 
 function customerProcedure(utsPath?: UtsCustomerPath) {
   return t.procedure.use(({ ctx, next, path }) => {
@@ -51,13 +58,7 @@ function customerProcedure(utsPath?: UtsCustomerPath) {
       });
     }
     const scopedUserId =
-      path === utsPath
-        ? utsPath === 'deleteWorktree'
-          ? ctx.utsSoleWorktreeDeleteUserId
-          : utsPath === 'getSandboxSelectionOptions'
-            ? ctx.utsAllocationOffersUserId
-            : ctx.utsSessionReaderUserId
-        : undefined;
+      utsPath !== undefined && path === utsPath ? ctx[utsCustomerIdentities[utsPath]] : undefined;
     if (scopedUserId === undefined && (!ctx.userId || !ctx.authToken)) {
       throw new TRPCError({
         code: 'UNAUTHORIZED',
@@ -71,6 +72,10 @@ function customerProcedure(utsPath?: UtsCustomerPath) {
 export const protectedProcedure = customerProcedure();
 export const cloudAgentPreparationReadProcedure = customerProcedure('getPreparationAttempts');
 export const cloudAgentSoleWorktreeDeleteProcedure = customerProcedure('deleteWorktree');
+export const cloudAgentPersonalSessionDeleteProcedure = customerProcedure('deleteSession');
+export const cloudAgentHostedWorkspaceDeleteProcedure = customerProcedure(
+  'deleteHostedWorkspaceSession'
+);
 export const cloudAgentAllocationOffersReadProcedure = customerProcedure(
   'getSandboxSelectionOptions'
 );

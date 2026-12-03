@@ -142,6 +142,7 @@ import {
   HostedWorkspaceSessionDeleteError,
 } from './services/hosted-workspace-session';
 import { clearSessionLocalState } from './services/session-local-state';
+import { drainSessionErases } from './services/session-erasure';
 import { setCloudAgentSessionVersion } from './services/cloud-agent-session-version';
 import { applyReportedSessionTitle, reportSessionTitleSchema } from './services/session-title';
 import { applyMetadataChanges } from './ingest/metadata';
@@ -1704,8 +1705,16 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
       }
     }
 
-    for (const sessionId of outcome.deleted ? outcome.deletedSessionIds : [parsed.sessionId]) {
-      await clearSessionLocalState(this.env, parsed.kiloUserId, sessionId);
+    if (parsed.requirePersonalSubtree) {
+      const complete = await drainSessionErases(this.env, Date.now() + 3_000, {
+        kiloUserId: parsed.kiloUserId,
+        rootSessionId: parsed.sessionId,
+      });
+      if (!complete) throw new Error('session_erase_pending');
+    } else {
+      for (const sessionId of outcome.deleted ? outcome.deletedSessionIds : [parsed.sessionId]) {
+        await clearSessionLocalState(this.env, parsed.kiloUserId, sessionId);
+      }
     }
 
     return {

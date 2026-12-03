@@ -9,6 +9,7 @@ import {
   github_branch_pull_requests,
   organization_memberships,
   organizations,
+  operation_ledgers,
   type CliSessionV2,
   type NewCliSessionV2,
   type NewCloudAgentSessionRun,
@@ -24,6 +25,11 @@ import type {
   DeleteWorktreeInput,
   DeleteWorktreeOutput,
 } from '@/lib/cloud-agent-next/cloud-agent-client';
+
+import type {
+  deleteScopedHostedWorkspaceSession,
+  deleteScopedSession,
+} from '@/lib/cloud-agent-next/scoped-personal-delete';
 
 const UUID = '12345678-1234-4234-9234-123456789abc';
 const ORGANIZATION_ID = '9a283301-b75d-4375-a1ba-e319a02e18b7';
@@ -48,6 +54,8 @@ const mockHostedRuntimeDelete = jest.fn<
     cleanup: 'complete' | 'pending';
   }>
 >();
+const mockScopedHostedDelete = jest.fn<typeof deleteScopedHostedWorkspaceSession>();
+const mockScopedSessionDelete = jest.fn<typeof deleteScopedSession>();
 const mockWorktreeDelete = jest.fn<(input: DeleteWorktreeInput) => Promise<DeleteWorktreeOutput>>();
 const mockDeleteScopedSoleWorktree =
   jest.fn<(ctx: TRPCContext, input: DeleteWorktreeInput) => Promise<DeleteWorktreeOutput>>();
@@ -87,6 +95,12 @@ jest.mock('@/lib/cloud-agent-next/cloud-agent-client', () => ({
 
 jest.mock('@/lib/cloud-agent-next/scoped-sole-worktree-delete', () => ({
   deleteScopedSoleWorktree: mockDeleteScopedSoleWorktree,
+}));
+
+jest.mock('@/lib/cloud-agent-next/scoped-personal-delete', () => ({
+  hostedWorkspaceSessionDeleteOperationKey: jest.fn(() => UUID),
+  deleteScopedHostedWorkspaceSession: mockScopedHostedDelete,
+  deleteScopedSession: mockScopedSessionDelete,
 }));
 
 jest.mock('@/lib/auth/kilo-token-signing', () => ({
@@ -543,6 +557,119 @@ describe('cliSessionsV2 worktree projections and session deletion', () => {
 
     expect(mockDeleteSessionIngest).toHaveBeenCalledWith(SESSION_ID, user.id);
     expect(mockRuntimeDelete).not.toHaveBeenCalled();
+  });
+
+  it('does not fall back after refusing the scoped hosted deletion', async () => {
+    const flag = 'CLOUD_AGENT_HOSTED_WORKSPACE_DELETE_TOKEN_ISSUER';
+    const previous = process.env[flag];
+    process.env[flag] = 'uts';
+    try {
+      mockScopedHostedDelete.mockRejectedValueOnce(new Error('scoped delete refused'));
+      const caller = createCaller({ user, scopedUtsBrowserSession: true });
+      await expect(caller.delete({ session_id: SESSION_ID, operationKey: UUID })).rejects.toThrow(
+        'scoped delete refused'
+      );
+      expect(mockScopedHostedDelete).toHaveBeenCalledWith(expect.anything(), {
+        workspaceId: WORKTREE_ID,
+        sessionId: WORKSPACE_ID,
+        kiloSessionId: SESSION_ID,
+        operationKey: UUID,
+      });
+      expect(mockHostedRuntimeDelete).not.toHaveBeenCalled();
+      expect(mockDeleteSessionIngest).not.toHaveBeenCalled();
+    } finally {
+      if (previous === undefined) delete process.env[flag];
+      else process.env[flag] = previous;
+    }
+  });
+
+  it('keeps the Ingest row retryable until scoped runtime teardown is acknowledged', async () => {
+    await db
+      .update(cli_sessions_v2)
+      .set({ cloud_agent_worktree_id: null })
+      .where(eq(cli_sessions_v2.session_id, SESSION_ID));
+    const flag = 'CLOUD_AGENT_SESSION_DELETE_TOKEN_ISSUER';
+    const previous = process.env[flag];
+    process.env[flag] = 'uts';
+    try {
+      const caller = createCaller({ user, scopedUtsBrowserSession: true });
+      mockScopedSessionDelete.mockRejectedValueOnce(new Error('acknowledgment lost'));
+      await expect(caller.delete({ session_id: SESSION_ID })).rejects.toThrow(
+        'acknowledgment lost'
+      );
+      expect(mockDeleteSessionIngest).not.toHaveBeenCalled();
+      mockScopedSessionDelete.mockResolvedValueOnce({ success: true });
+      await expect(caller.delete({ session_id: SESSION_ID })).resolves.toMatchObject({
+        cleanup: 'complete',
+      });
+      expect(mockScopedSessionDelete).toHaveBeenNthCalledWith(2, expect.anything(), {
+        sessionId: WORKSPACE_ID,
+        kiloSessionId: SESSION_ID,
+      });
+      expect(mockRuntimeDelete).not.toHaveBeenCalled();
+      expect(mockDeleteSessionIngest).toHaveBeenCalledTimes(1);
+    } finally {
+      if (previous === undefined) delete process.env[flag];
+      else process.env[flag] = previous;
+    }
+  });
+
+  it('recovers the exact scoped hosted operation after the ownership row is removed', async () => {
+    const flag = 'CLOUD_AGENT_HOSTED_WORKSPACE_DELETE_TOKEN_ISSUER';
+    const previous = process.env[flag];
+    process.env[flag] = 'uts';
+    try {
+      await db
+        .delete(cli_sessions_v2)
+        .where(
+          and(eq(cli_sessions_v2.session_id, SESSION_ID), eq(cli_sessions_v2.kilo_user_id, USER_ID))
+        );
+      const deadline = new Date(Date.now() + 60_000).toISOString();
+      await db.insert(operation_ledgers).values({
+        operation_key: UUID,
+        kilo_user_id: USER_ID,
+        domain: 'session',
+        intent: 'delete_workspace_session',
+        resource_key: WORKTREE_ID,
+        taxonomy: 'safe-retry',
+        status: 'reconcile_pending',
+        expires_at: deadline,
+        lease_expires_at: deadline,
+        canonical_result: {
+          cloudAgentSessionId: WORKSPACE_ID,
+          kiloSessionId: SESSION_ID,
+          generation: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+        },
+      });
+      mockScopedHostedDelete.mockResolvedValueOnce({
+        success: true,
+        workspaceId: WORKTREE_ID,
+        sessionId: WORKSPACE_ID,
+        cleanup: 'complete',
+      });
+      await expect(
+        createCaller({ user, scopedUtsBrowserSession: true }).delete({ session_id: SESSION_ID })
+      ).resolves.toEqual({ success: true, session_id: SESSION_ID, cleanup: 'complete' });
+      expect(mockScopedHostedDelete).toHaveBeenCalledWith(expect.anything(), {
+        workspaceId: WORKTREE_ID,
+        sessionId: WORKSPACE_ID,
+        kiloSessionId: SESSION_ID,
+        operationKey: UUID,
+      });
+      expect(mockHostedRuntimeDelete).not.toHaveBeenCalled();
+      expect(mockDeleteSessionIngest).not.toHaveBeenCalled();
+    } finally {
+      if (previous === undefined) delete process.env[flag];
+      else process.env[flag] = previous;
+      await db
+        .delete(operation_ledgers)
+        .where(
+          and(
+            eq(operation_ledgers.operation_key, UUID),
+            eq(operation_ledgers.kilo_user_id, USER_ID)
+          )
+        );
+    }
   });
 
   describe('legacy runtime deletion', () => {

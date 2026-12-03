@@ -410,7 +410,10 @@ it('settles a development target through the caller-bound service, not HTTP', as
     status: 'failed' as const,
   };
   await countSettlementWrites(request.trigger);
-  env.EXECUTION_CALLBACK_CREDENTIAL_ACCEPT = 'binding-only';
+  Object.defineProperty(env, 'EXECUTION_CALLBACK_CREDENTIAL_ACCEPT', {
+    configurable: true,
+    value: 'binding-only',
+  });
   try {
     const headers = new Headers(prepared.stored.headers);
     headers.set('content-type', 'application/json');
@@ -433,7 +436,10 @@ it('settles a development target through the caller-bound service, not HTTP', as
     expect(await rawRow(request)).toMatchObject({ process_status: 'failed' });
     expect(await writeCount(request)).toBe(1);
   } finally {
-    env.EXECUTION_CALLBACK_CREDENTIAL_ACCEPT = 'sts-only';
+    Object.defineProperty(env, 'EXECUTION_CALLBACK_CREDENTIAL_ACCEPT', {
+      configurable: true,
+      value: 'sts-only',
+    });
   }
 });
 

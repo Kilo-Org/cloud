@@ -465,16 +465,6 @@ const EXCEPTIONS = {
     signals: { primitive: 1, 'auth-library-import': 1 },
     pins: ['.cloudflareaccess.com', '/cdn-cgi/access/certs'],
   },
-  'services/kilo-ops/src/secrets.ts': {
-    reason: 'post-admission parity diagnostic',
-    signals: { primitive: 1 },
-    pins: [
-      'ctx.waitUntil(work)',
-      'readLegacySecret(env, name)',
-      'readBundleSecret(env.STS, name)',
-      "timingSafeEqual(left, right) ? 'match' : 'mismatch'",
-    ],
-  },
   'services/sts/src/dos/TokenKeySetDO.ts': {
     reason:
       'STS snapshot bootstrap verifies a locally signed challenge against its pinned public key, not an inbound credential',

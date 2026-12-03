@@ -413,6 +413,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
         }
       }
       const readRoute = readRouteOf(pathname, c.env, requestOrg ?? undefined);
+      const personalHistoryRead = pathname === '/trpc/getSessionMessagesPage';
       const pendingInteractionsReadRoute =
         pathname === '/trpc/getPendingInteractions' &&
         c.env.UTS_PENDING_INTERACTIONS_READ_ACCEPT === 'true';
@@ -455,7 +456,10 @@ export const authMiddleware = createMiddleware<HonoContext>(
       // A forwarded `kilo-api` grant names its organization, or is personal and follows the
       // request's organization through the handler's membership and ownership checks.
       const kiloApiReadOperation =
-        c.req.method === 'GET' && readRoute !== null ? 'sessions.read' : null;
+        c.req.method === 'GET' &&
+        (readRoute !== null || (personalHistoryRead && requestOrg === undefined))
+          ? 'sessions.read'
+          : null;
       const utsWriteEnabled = c.env.UTS_KILO_API_WRITE_ACCEPT === 'true';
       const kiloApiWriteOperation =
         utsWriteEnabled &&
@@ -505,7 +509,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
       const kiloApiRoute =
         kiloApiBaseRoute === null
           ? null
-          : operationRouteName(kiloApiBaseRoute, signedOrg !== undefined);
+          : operationRouteName(kiloApiBaseRoute, !personalHistoryRead && signedOrg !== undefined);
       const kiloApiRequestOrg = kiloApiRoute?.endsWith('.org') ? signedOrg : undefined;
       if (
         (acceptance === null || acceptance.uts) &&

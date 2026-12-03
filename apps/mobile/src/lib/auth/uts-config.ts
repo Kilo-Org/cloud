@@ -22,6 +22,7 @@ export const MOBILE_UTS_REDIRECT = client.redirect.uri;
 export { KILO_API_PROFILE_READ_SCOPE as PROFILE_SCOPE };
 export const ORGANIZATIONS_SCOPE = 'kilo-api:organizations.read';
 export const DELIVERY_SCOPE = 'kilo-api:delivery.manage';
+export const AGENT_HISTORY_SCOPE = 'kilo-api:cloud-agent.sessions.read';
 export const EVENT_SCOPE = 'event-service:events.subscribe';
 export const GATEWAY_SCOPE = KILO_GATEWAY_INFERENCE_SCOPE;
 /**
@@ -34,6 +35,7 @@ export const MOBILE_SCOPES: readonly string[] = [
   KILO_API_PROFILE_READ_SCOPE,
   ORGANIZATIONS_SCOPE,
   DELIVERY_SCOPE,
+  AGENT_HISTORY_SCOPE,
   EVENT_SCOPE,
   GATEWAY_SCOPE,
   SESSION_SYNC_SCOPE,

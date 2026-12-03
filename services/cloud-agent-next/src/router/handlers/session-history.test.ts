@@ -63,6 +63,20 @@ describe('workspace history route', () => {
     });
   });
 
+  it('pins managed transcript reads to the personal ledger', async () => {
+    const managed = caller({ authToken: '', utsSessionReaderUserId: 'history-user' });
+    await expect(managed.getSessionMessagesPage({ sessionId: SESSION_ID })).resolves.toMatchObject({
+      updateCursor: 7,
+    });
+    expect(requireAccess).toHaveBeenCalledWith(
+      expect.objectContaining({ kiloUserId: 'history-user', expectedOrganizationId: null })
+    );
+    await expect(
+      managed.getSessionMessagesPage({ sessionId: SESSION_ID, organizationId: 'selected-org' })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(getPage).toHaveBeenCalledTimes(1);
+  });
+
   it('forwards child selection without replacing the ledger-authorized root', async () => {
     await caller().getSessionMessagesPage({
       sessionId: SESSION_ID,

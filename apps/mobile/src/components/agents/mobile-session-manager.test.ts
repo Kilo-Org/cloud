@@ -40,6 +40,9 @@ vi.mock('@kilocode/cloud-agent-sdk', () => ({
 vi.mock('@/lib/auth/token-owner', () => ({
   getAuthTokenForRequest: vi.fn(async () => 'test-token'),
 }));
+vi.mock('@/lib/auth/uts-session', () => ({
+  mobileAccessToken: vi.fn(async () => 'history-token'),
+}));
 vi.mock('@/components/agents/mobile-session-transport-payload', () => ({
   normalizeTransportPayload: vi.fn((x: unknown) => x),
 }));

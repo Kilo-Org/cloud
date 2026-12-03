@@ -78,6 +78,37 @@ it('never batches different scopes or dispatches unsupported tRPC procedures', a
   expect(deps.fetch).not.toHaveBeenCalled();
 });
 
+it('uses the personal Agent history grant without dispatching selected-org reads or writes', async () => {
+  deps.fetch.mockClear();
+  deps.mobileAccessToken.mockImplementation(async scope => scope);
+  deps.fetch.mockResolvedValue(
+    Response.json([{ result: { data: { sessions: [] } } }, { result: { data: null } }])
+  );
+  const client = createTRPCClient<MobileRouter>({ links: [createMobileUtsTrpcLink()] });
+  const context = { mobileAuthEpoch: currentAuthEpoch() };
+  const settled = await Promise.allSettled([
+    client.cliSessionsV2.list.query({ limit: 5 }, { context }),
+    client.cliSessionsV2.get.query({ session_id: 'ses_history' }, { context }),
+    client.cliSessionsV2.list.query({ organizationId: 'selected-org' }, { context }),
+    client.cliSessionsV2.delete.mutate({ session_id: 'ses_history' }, { context }),
+  ]);
+  expect(settled.map(result => result.status)).toEqual([
+    'fulfilled',
+    'fulfilled',
+    'rejected',
+    'rejected',
+  ]);
+  expect(deps.fetch).toHaveBeenCalledExactlyOnceWith(
+    'http://localhost:3000/api/trpc/cliSessionsV2.list,cliSessionsV2.get?batch=1',
+    expect.objectContaining({
+      headers: expect.objectContaining({
+        Authorization: 'Bearer kilo-api:cloud-agent.sessions.read',
+      }),
+      body: '{"0":{"limit":5,"organizationId":null},"1":{"session_id":"ses_history"}}',
+    })
+  );
+});
+
 it('sends activity retirement only with the live delivery scope', async () => {
   const client = createTRPCClient<MobileRouter>({ links: [createMobileUtsTrpcLink()] });
   deps.fetch.mockClear().mockImplementation(async () => {

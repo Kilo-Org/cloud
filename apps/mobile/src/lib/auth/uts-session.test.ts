@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { bumpAuthEpoch, currentAuthEpoch } from './auth-epoch';
 import { setSignOutTeardownActive } from './auth-transition-state';
-import { ORGANIZATIONS_SCOPE, PROFILE_SCOPE } from './uts-config';
+import { AGENT_HISTORY_SCOPE, ORGANIZATIONS_SCOPE, PROFILE_SCOPE } from './uts-config';
 import { MobileUtsError } from './uts-error';
 import type * as protocol from './uts-protocol';
 import {
@@ -232,13 +232,18 @@ describe('mobile UTS grant ownership', () => {
     expect(deps.requestUtsTokens).not.toHaveBeenCalled();
   });
 
-  it('surfaces a scope the grant never included as a new sign-in instead of pretending it can exchange', async () => {
+  it('keeps the old profile grant usable until history requires a new sign-in', async () => {
     const epoch = currentAuthEpoch();
     const refused = vi.fn<(epoch: number) => Promise<void>>().mockResolvedValue(undefined);
     const remove = setMobileGrantRefusedHandler(refused);
     publishMobileGrant(newSession(), epoch);
+    deps.requestUtsTokens.mockResolvedValueOnce(issued(PROFILE_SCOPE));
+    await expect(mobileAccessToken(PROFILE_SCOPE, origin, epoch)).resolves.toEqual(
+      expect.any(String)
+    );
+    expect(refused).not.toHaveBeenCalled();
     deps.requestUtsTokens.mockRejectedValueOnce(new MobileUtsError('invalid_scope'));
-    await expect(mobileAccessToken(PROFILE_SCOPE, origin, epoch)).rejects.toMatchObject({
+    await expect(mobileAccessToken(AGENT_HISTORY_SCOPE, origin, epoch)).rejects.toMatchObject({
       code: 'invalid_scope',
     });
     expect(refused).toHaveBeenCalledExactlyOnceWith(epoch, refreshToken);

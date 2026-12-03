@@ -6,7 +6,12 @@ import { z } from 'zod';
 import { isCurrentAuthEpoch } from './auth-epoch';
 import { isSignOutTeardownActive } from './auth-transition-state';
 import { buildAuthHeaders } from './auth-header';
-import { DELIVERY_SCOPE, ORGANIZATIONS_SCOPE, PROFILE_SCOPE } from './uts-config';
+import {
+  AGENT_HISTORY_SCOPE,
+  DELIVERY_SCOPE,
+  ORGANIZATIONS_SCOPE,
+  PROFILE_SCOPE,
+} from './uts-config';
 import { MobileUtsError } from './uts-error';
 import { buildClientMetadataHeaders } from '@/lib/client-metadata';
 import { WEB_BASE_URL } from '@/lib/config';
@@ -24,6 +29,35 @@ const deliveryPaths = {
   'user.registerPushToken': true,
   'user.unregisterPushToken': true,
 } satisfies Readonly<Record<string, true>>;
+
+const agentHistoryPaths = {
+  'activeSessions.list': true,
+  'activeSessions.listInstances': true,
+  'cliSessionsV2.list': true,
+  'cliSessionsV2.search': true,
+  'cliSessionsV2.get': true,
+  'cliSessionsV2.getWithRuntimeState': true,
+  'cliSessionsV2.getSessionMessagesPage': true,
+  'cloudAgentNext.getSession': true,
+  'cloudAgentNext.getSessionMessagesPage': true,
+} satisfies Readonly<Record<string, true>>;
+
+const historyInput = z.looseObject({ organizationId: z.string().nullable().optional() });
+
+const personalHistoryLink: TRPCLink<MobileRouter> =
+  () =>
+  ({ op, next }) => {
+    const input = historyInput.optional().parse(op.input);
+    if (input?.organizationId != null) throw new MobileUtsError('route_not_available');
+    if (
+      op.path === 'activeSessions.list' ||
+      op.path === 'cliSessionsV2.list' ||
+      op.path === 'cliSessionsV2.search'
+    ) {
+      return next({ ...op, input: { ...input, organizationId: null } });
+    }
+    return next(op);
+  };
 
 function scopedBatch(scope: string): TRPCLink<MobileRouter> {
   return httpBatchLink({
@@ -78,11 +112,15 @@ export function createMobileUtsTrpcLink(): TRPCLink<MobileRouter> {
       false: splitLink({
         condition: op => Object.hasOwn(deliveryPaths, op.path),
         true: scopedBatch(DELIVERY_SCOPE),
-        false: httpLink({
-          url,
-          headers: () => {
-            throw new MobileUtsError('route_not_available');
-          },
+        false: splitLink({
+          condition: op => op.type === 'query' && Object.hasOwn(agentHistoryPaths, op.path),
+          true: [personalHistoryLink, scopedBatch(AGENT_HISTORY_SCOPE)],
+          false: httpLink({
+            url,
+            headers: () => {
+              throw new MobileUtsError('route_not_available');
+            },
+          }),
         }),
       }),
     }),

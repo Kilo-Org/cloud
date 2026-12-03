@@ -1,7 +1,11 @@
 import { z } from 'zod';
 
+import { isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { isSignOutTeardownActive } from '@/lib/auth/auth-transition-state';
 import { getAuthTokenForRequest } from '@/lib/auth/token-owner';
-import { API_BASE_URL } from '@/lib/config';
+import { AGENT_HISTORY_SCOPE } from '@/lib/auth/uts-config';
+import { MobileUtsError } from '@/lib/auth/uts-error';
+import { API_BASE_URL, WEB_BASE_URL } from '@/lib/config';
 
 /**
  * Wire contract for the cloud-agent stream-ticket endpoint. `expiresAt` is the
@@ -63,19 +67,55 @@ export async function fetchCloudAgentStreamTicket(
   organizationId?: string,
   options?: FetchStreamTicketOptions
 ): Promise<{ ticket: string; expiresAt: number }> {
-  const token = await getAuthTokenForRequest();
+  return requestCloudAgentStreamTicket(
+    API_BASE_URL,
+    await getAuthTokenForRequest(),
+    sessionId,
+    organizationId,
+    options
+  );
+}
+
+export async function fetchPersonalAgentHistoryStreamTicket(
+  sessionId: string,
+  epoch: number,
+  options?: FetchStreamTicketOptions
+): Promise<{ ticket: string; expiresAt: number }> {
+  if (!isCurrentAuthEpoch(epoch) || options?.signal?.aborted) {
+    throw new MobileUtsError('superseded');
+  }
+  // Only the managed personal path needs the native credential store.
+  const { mobileAccessToken } = await import('@/lib/auth/uts-session');
+  const token = await mobileAccessToken(AGENT_HISTORY_SCOPE, WEB_BASE_URL, epoch);
+  if (!isCurrentAuthEpoch(epoch) || isSignOutTeardownActive() || options?.signal?.aborted) {
+    throw new MobileUtsError('superseded');
+  }
+  return requestCloudAgentStreamTicket(WEB_BASE_URL, token, sessionId, undefined, {
+    ...options,
+    credentials: 'omit',
+    redirect: 'error',
+  });
+}
+
+async function requestCloudAgentStreamTicket(
+  origin: string,
+  token: string | null,
+  sessionId: string,
+  organizationId: string | undefined,
+  options?: FetchStreamTicketOptions & Pick<RequestInit, 'credentials' | 'redirect'>
+): Promise<{ ticket: string; expiresAt: number }> {
   const body = {
     cloudAgentSessionId: sessionId,
     ...(organizationId ? { organizationId } : {}),
   };
-  const response = await fetch(`${API_BASE_URL}/api/cloud-agent-next/sessions/stream-ticket`, {
+  const response = await fetch(`${origin}/api/cloud-agent-next/sessions/stream-ticket`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
     },
     body: JSON.stringify(body),
-    ...(options?.signal ? { signal: options.signal } : {}),
+    ...options,
   });
   if (!response.ok) {
     throw new StreamTicketHttpError(

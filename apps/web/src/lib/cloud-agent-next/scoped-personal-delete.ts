@@ -71,7 +71,7 @@ export async function deleteScopedHostedWorkspaceSession(
 ) {
   const client = await createScopedCloudAgentClient(
     ctx,
-    HOSTED_WORKSPACE_SESSION_DELETE_SCOPE,
+    { scope: HOSTED_WORKSPACE_SESSION_DELETE_SCOPE },
     unavailable('Cloud Agent workspace session deletion is unavailable')
   );
   const result = await client
@@ -91,7 +91,7 @@ export async function deleteScopedSession(
 ) {
   const client = await createScopedCloudAgentClient(
     ctx,
-    SESSION_DELETE_SCOPE,
+    { scope: SESSION_DELETE_SCOPE },
     unavailable('Cloud Agent session deletion is unavailable')
   );
   const result = await client.mutation('deleteSession', input).catch(mapDeletionError);

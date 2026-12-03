@@ -14,20 +14,19 @@ import {
   decodeBrowserSessionCookie,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import type { KiloWebClient } from '@kilocode/web-shared/lib/uts-bff/kilo-web-client';
 import { readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import { CONTROL_PLANE_UPSTREAM_BUDGET_MS, untilAborted } from '@/lib/bounded-service-fetch';
+import { getResourceDelegationAuthority } from '@/lib/auth/resource-delegation';
+import { lookupSso } from '@/lib/organizations/workos-authority';
 
 export type ScopedBrowserContext = Pick<
   TRPCContext,
   'user' | 'headersList' | 'scopedUtsBrowserSession' | 'webSessionId' | 'webSessionPepper'
 >;
 
-type PersonalCloudAgentScope =
-  | 'cloud-agent-next:sessions.read'
-  | 'cloud-agent-next:pending-interactions.read'
-  | 'cloud-agent-next:sessions.delete'
-  | 'cloud-agent-next:hosted-workspace-sessions.delete-personal';
+export type ScopedCloudAgentTarget = Parameters<KiloWebClient['mintAccountToken']>[1];
 
 export function staleBrowserSession(): TRPCError {
   return new TRPCError({ code: 'UNAUTHORIZED', message: 'Browser session is no longer current' });
@@ -47,18 +46,20 @@ export type ScopedCloudAgentClient = {
 };
 
 /**
- * Mint one personal `kilo-web` browser-session grant for `scope` and return a tRPC client bound to
- * the Cloud Agent Next origin. The caller never sends a legacy bearer: a request that carries an
+ * Mint one `kilo-web` browser-session grant for `target` and return a tRPC client bound to the
+ * Cloud Agent Next origin. The caller never sends a legacy bearer: a request that carries an
  * `Authorization` header, a stale browser binding, or a mint that does not name exactly this
- * person, session and scope is refused before any request is made.
+ * person, session, scope and organization is refused before any request is made. An
+ * organization-bound target also requires the organization's SSO sign-in and membership.
  */
 export async function createScopedCloudAgentClient(
   ctx: ScopedBrowserContext,
-  scope: PersonalCloudAgentScope,
+  target: ScopedCloudAgentTarget,
   unavailable: () => TRPCError,
   outerSignal?: AbortSignal
 ): Promise<ScopedCloudAgentClient> {
   const timeout = AbortSignal.timeout(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
+  const { scope, org } = target;
   const signal = outerSignal === undefined ? timeout : AbortSignal.any([outerSignal, timeout]);
   if (signal.aborted) throw unavailable();
   const { headersList, webSessionId, webSessionPepper } = ctx;
@@ -93,13 +94,49 @@ export async function createScopedCloudAgentClient(
   if (!credential || !isBrowserSessionBindingCurrent(credential.binding, webSessionPepper)) {
     throw staleBrowserSession();
   }
+  if (org !== undefined) {
+    const session = await untilAborted(
+      setup.client.readSession(credential.handle),
+      signal,
+      unavailable
+    );
+    if (session.kind === 'invalid_session') throw staleBrowserSession();
+    if (session.kind !== 'ok') throw unavailable();
+    if (session.value.subject !== ctx.user.id || session.value.session_id !== webSessionId) {
+      throw staleBrowserSession();
+    }
+    const sso = await untilAborted(
+      lookupSso(org).catch(() => {
+        throw unavailable();
+      }),
+      signal,
+      unavailable
+    );
+    if (
+      sso === null ||
+      session.value.sso_organization !== sso.id ||
+      session.value.sso_connection === undefined ||
+      !sso.connectionIds.includes(session.value.sso_connection)
+    ) {
+      throw new TRPCError({ code: 'FORBIDDEN', message: 'Sign in with this organization’s SSO' });
+    }
+    await untilAborted(
+      getResourceDelegationAuthority(ctx.user, { headers: headersList, organizationId: org }),
+      signal,
+      unavailable
+    );
+  }
+  if (signal.aborted) throw unavailable();
   const minted = await untilAborted(
-    setup.client.mintAccountToken(credential.handle, { scope }),
+    setup.client.mintAccountToken(credential.handle, target),
     signal,
     unavailable
   );
   if (signal.aborted) throw unavailable();
   if (minted.kind === 'invalid_session') throw staleBrowserSession();
+  if (org !== undefined && minted.kind === 'failed' && minted.httpStatus === 403) {
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'Organization access denied' });
+  }
   if (minted.kind !== 'ok') throw unavailable();
 
   const claims = readClaims(minted.value);
@@ -107,11 +144,11 @@ export async function createScopedCloudAgentClient(
     claims?.iss !== setup.issuer ||
     claims.env !== setup.environment ||
     claims.client_id !== KILO_WEB_CLIENT_ID ||
+    claims.org !== org ||
     claims.aud !== CLOUD_AGENT_NEXT_AUDIENCE ||
     claims.scope !== scope ||
     claims.sid !== webSessionId ||
     claims.sub !== ctx.user.id ||
-    claims.org !== undefined ||
     claims.act !== undefined ||
     claims.req !== undefined ||
     claims.bot_user !== undefined

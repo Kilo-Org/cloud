@@ -1,33 +1,67 @@
 import 'server-only';
 import { TRPCClientError } from '@trpc/client';
 import { TRPCError } from '@trpc/server';
+import type { z } from 'zod';
+import { previewTargetSchema, type PreviewTarget } from '@cloud-agent-shared/preview-target';
+import { workerPreviewOptionsSchema } from '@/routers/cloud-agent-next-schemas';
 import {
   createScopedCloudAgentClient,
   staleBrowserSession,
   type ScopedBrowserContext,
 } from './scoped-browser-client';
 
+type BrowserReadContext = ScopedBrowserContext;
+
 type BrowserReadProcedures = {
   'cloud-agent-next:sessions.read': 'getSession' | 'getPreparationAttempts';
   'cloud-agent-next:pending-interactions.read': 'getPendingInteractions';
+  'cloud-agent-next:org-message-result.read': 'getMessageResult';
+  'cloud-agent-next:allocation-offers.read': 'getSandboxSelectionOptions';
+  'cloud-agent-next:environment-build.read':
+    | 'getEnvironmentBuildStatus'
+    | 'getEnvironmentBuildLogs';
+  'cloud-agent-next:preview-options.read': 'getPreviewOptions';
 };
 
-async function createScopedBrowserQuery<Scope extends keyof BrowserReadProcedures>(
-  ctx: ScopedBrowserContext,
-  scope: Scope,
-  cloudAgentSessionId: string,
+export type ScopedPreviewOptionsReader = (
+  target: PreviewTarget,
+  signal?: AbortSignal
+) => Promise<z.output<typeof workerPreviewOptionsSchema>>;
+
+type OrgReadScope =
+  | 'cloud-agent-next:org-message-result.read'
+  | 'cloud-agent-next:allocation-offers.read';
+type ReadTarget = {
+  [S in keyof BrowserReadProcedures]: S extends OrgReadScope
+    ? { scope: S; org: string }
+    : { scope: S; org?: never };
+}[keyof BrowserReadProcedures];
+
+async function createScopedBrowserQuery<Target extends ReadTarget>(
+  ctx: BrowserReadContext,
+  target: Target,
   unavailable: () => TRPCError,
   outerSignal?: AbortSignal
 ) {
-  const client = await createScopedCloudAgentClient(ctx, scope, unavailable, outerSignal);
-  return async (procedure: BrowserReadProcedures[Scope]): Promise<unknown> => {
+  const client = await createScopedCloudAgentClient(ctx, target, unavailable, outerSignal);
+  const { scope } = target;
+  return async (
+    procedure: BrowserReadProcedures[Target['scope']],
+    input: object
+  ): Promise<unknown> => {
     try {
-      return await client.query(procedure, { cloudAgentSessionId }, { signal: outerSignal });
+      return await client.query(procedure, input, { signal: outerSignal });
     } catch (error) {
       if (error instanceof TRPCClientError) {
         if (error.data?.code === 'UNAUTHORIZED') throw staleBrowserSession();
         if (error.data?.code === 'FORBIDDEN') {
-          throw new TRPCError({ code: 'FORBIDDEN', message: 'Cloud Agent session access denied' });
+          throw new TRPCError({
+            code: 'FORBIDDEN',
+            message:
+              scope === 'cloud-agent-next:environment-build.read'
+                ? 'Cloud Agent environment access denied'
+                : 'Cloud Agent session access denied',
+          });
         }
       }
       throw error;
@@ -36,34 +70,73 @@ async function createScopedBrowserQuery<Scope extends keyof BrowserReadProcedure
 }
 
 export async function createScopedSessionQueries(
-  ctx: ScopedBrowserContext,
+  ctx: BrowserReadContext,
   cloudAgentSessionId: string,
   unavailable: () => TRPCError,
   signal?: AbortSignal
 ) {
   const query = await createScopedBrowserQuery(
     ctx,
-    'cloud-agent-next:sessions.read',
-    cloudAgentSessionId,
+    { scope: 'cloud-agent-next:sessions.read' },
     unavailable,
     signal
   );
   return {
-    getSession: () => query('getSession'),
-    getPreparationAttempts: () => query('getPreparationAttempts'),
+    getSession: () => query('getSession', { cloudAgentSessionId }),
+    getPreparationAttempts: () => query('getPreparationAttempts', { cloudAgentSessionId }),
   };
 }
 
 export async function queryScopedPendingInteractions(
-  ctx: ScopedBrowserContext,
+  ctx: BrowserReadContext,
   cloudAgentSessionId: string,
   unavailable: () => TRPCError
 ) {
   const query = await createScopedBrowserQuery(
     ctx,
-    'cloud-agent-next:pending-interactions.read',
-    cloudAgentSessionId,
+    { scope: 'cloud-agent-next:pending-interactions.read' },
     unavailable
   );
-  return query('getPendingInteractions');
+  return query('getPendingInteractions', { cloudAgentSessionId });
+}
+
+export function createScopedOrganizationQuery<Target extends Extract<ReadTarget, { org: string }>>(
+  ctx: BrowserReadContext,
+  target: Target,
+  unavailable: () => TRPCError
+) {
+  return createScopedBrowserQuery(ctx, target, unavailable);
+}
+
+export async function queryScopedEnvironmentBuild(
+  ctx: BrowserReadContext,
+  procedure: BrowserReadProcedures['cloud-agent-next:environment-build.read'],
+  input: object,
+  unavailable: () => TRPCError
+) {
+  const query = await createScopedBrowserQuery(
+    ctx,
+    { scope: 'cloud-agent-next:environment-build.read' },
+    unavailable
+  );
+  return query(procedure, input);
+}
+
+/** Read the Worker's preview host template under one live browser-session permission. The
+ * target is the personal session or worktree only; the organization-bound read stays legacy. */
+export async function queryScopedPreviewOptions(
+  ctx: BrowserReadContext,
+  target: PreviewTarget,
+  unavailable: () => TRPCError,
+  signal?: AbortSignal
+): Promise<z.output<typeof workerPreviewOptionsSchema>> {
+  const query = await createScopedBrowserQuery(
+    ctx,
+    { scope: 'cloud-agent-next:preview-options.read' },
+    unavailable,
+    signal
+  );
+  return workerPreviewOptionsSchema.parse(
+    await query('getPreviewOptions', previewTargetSchema.parse(target))
+  );
 }

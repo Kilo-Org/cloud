@@ -6,6 +6,7 @@ import { Hono } from 'hono';
 import { GitTokenRPCEntrypoint } from '../../../git-token-service/src/index.js';
 import { GitLabSessionCapabilityCodec } from '../../../git-token-service/src/gitlab-session-capability.js';
 import type * as BitbucketResolver from '../../../git-token-service/src/bitbucket-runtime-token-resolver.js';
+import { testSts } from '../../../git-token-service/src/sts-test-fixture.js';
 import { ContainersOutbound } from '../../src/sandbox-containers/containers-outbound.js';
 import type { ByocVercelCredential } from '../../src/byoc/vercel-credential-resolver.js';
 import { registerVercelEgressRoute } from '../../src/egress/vercel-egress-route.js';
@@ -64,7 +65,7 @@ async function harness(
 ) {
   const binding = `synthetic-${provider}-allocation`;
   const service = new GitTokenRPCEntrypoint(createExecutionContext(), {
-    SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: KEY,
+    STS: testSts({ SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: KEY }),
   } as ConstructorParameters<typeof GitTokenRPCEntrypoint>[1]);
   const identity = { accountId: 'synthetic-account', accountLogin: 'synthetic-login' };
   const current = { identity, credentialId: CREDENTIAL, version: 1, connected: true };

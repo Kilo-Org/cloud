@@ -52,7 +52,7 @@ function decide(decision: { allowed: boolean; eligibleProviderRoutes?: ReadonlyS
 describe('checkDirectProviderAccess', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    mockedIsFreeModel.mockReturnValue(false);
+    mockedIsFreeModel.mockResolvedValue(false);
     mockedGetBalance.mockResolvedValue({ balance: 10, plan: 'teams', payer, settings: undefined });
     decide({ allowed: true });
   });
@@ -72,7 +72,7 @@ describe('checkDirectProviderAccess', () => {
   });
 
   it('omits usage funding for free models', async () => {
-    mockedIsFreeModel.mockReturnValue(true);
+    mockedIsFreeModel.mockResolvedValue(true);
     await checkDirectProviderAccess(params({ organizationId: undefined }));
     expect(mockedGetBalance.mock.calls).toEqual([[undefined, user, readDb, undefined]]);
   });

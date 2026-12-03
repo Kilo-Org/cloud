@@ -14,6 +14,7 @@ import {
   publicProcedure,
   internalApiProtectedProcedure,
   cloudAgentManagedProcedure,
+  cloudAgentMessageResultReadProcedure,
   cloudAgentSessionReadProcedure,
   cloudAgentPreparationReadProcedure,
   cloudAgentPersonalSessionDeleteProcedure,
@@ -40,7 +41,11 @@ import type {
 import type { MessageResultRPCResponse } from '../../session/message-result.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
 import { getPgDb } from '../../db/pg.js';
-import { cli_sessions_v2 } from '@kilocode/db/schema';
+import { cli_sessions_v2, organization_memberships, organizations } from '@kilocode/db/schema';
+import {
+  activeOrganizationJoinCondition,
+  organizationMembershipJoinCondition,
+} from '@kilocode/worker-utils/organization-membership';
 import {
   WORKSPACE_DELETING,
   WORKSPACE_IDENTITY_CONFLICT,
@@ -377,6 +382,8 @@ export function createSessionManagementHandlers() {
             env,
             kiloUserId: userId,
             cloudAgentSessionId: sessionId,
+            expectedOrganizationId: ctx.utsSessionReaderOrganizationId,
+            validatedSessionAccess: ctx.validatedSessionAccess,
           });
 
           let interruptResult: Awaited<ReturnType<typeof interruptControlSession>>;
@@ -509,7 +516,7 @@ export function createSessionManagementHandlers() {
             ...(cloudAgentAuthority
               ? { expectedOrganizationId: cloudAgentAuthority.organizationId }
               : utsUserId !== undefined
-                ? { expectedOrganizationId: null }
+                ? { expectedOrganizationId: ctx.utsSessionReaderOrganizationId ?? null }
                 : {}),
           });
 
@@ -839,18 +846,64 @@ export function createSessionManagementHandlers() {
         });
       }),
 
-    getMessageResult: cloudAgentManagedProcedure
+    getMessageResult: cloudAgentMessageResultReadProcedure
       .input(GetMessageResultInput)
       .output(GetMessageResultOutput)
       .query(async ({ input, ctx }) => {
         return withLogTags({ source: 'getMessageResult' }, async () => {
           const sessionId = input.cloudAgentSessionId as SessionId;
-          const { userId, env } = ctx;
-          await requireCurrentSessionAccess({
-            env,
-            kiloUserId: userId,
-            cloudAgentSessionId: sessionId,
-          });
+          const { env, utsSessionReaderUserId, utsSessionReaderOrganizationId } = ctx;
+          const userId = utsSessionReaderUserId ?? ctx.userId;
+          if (utsSessionReaderUserId !== undefined) {
+            const org = utsSessionReaderOrganizationId;
+            if (org === undefined || input.organizationId !== org || !input.expectedWorktreeId) {
+              throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+            }
+            const [session] = await getPgDb(env)
+              .select({ worktreeId: cli_sessions_v2.cloud_agent_worktree_id })
+              .from(cli_sessions_v2)
+              .innerJoin(
+                organizations,
+                activeOrganizationJoinCondition(cli_sessions_v2.organization_id)
+              )
+              .innerJoin(
+                organization_memberships,
+                organizationMembershipJoinCondition({
+                  kiloUserId: userId,
+                  organizationIdColumn: cli_sessions_v2.organization_id,
+                })
+              )
+              .where(
+                and(
+                  eq(cli_sessions_v2.kilo_user_id, userId),
+                  eq(cli_sessions_v2.organization_id, org),
+                  eq(cli_sessions_v2.cloud_agent_session_id, sessionId)
+                )
+              )
+              .limit(1)
+              .catch(cause => {
+                throw new TRPCError({
+                  code: 'SERVICE_UNAVAILABLE',
+                  message: 'Session access is temporarily unavailable',
+                  cause,
+                });
+              });
+            if (!session) {
+              throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+            }
+            if (session.worktreeId !== input.expectedWorktreeId) {
+              throw new TRPCError({
+                code: 'PRECONDITION_FAILED',
+                message: 'The destination chat is no longer in this worktree',
+              });
+            }
+          } else {
+            await requireCurrentSessionAccess({
+              env,
+              kiloUserId: userId,
+              cloudAgentSessionId: sessionId,
+            });
+          }
           const getStub = () => getSandboxSessionStub(env, userId, sessionId);
 
           const response: MessageResultRPCResponse = await withDORetry(
@@ -887,7 +940,9 @@ export function createSessionManagementHandlers() {
             env,
             kiloUserId: userId,
             cloudAgentSessionId: sessionId,
-            ...(utsSessionReaderUserId === undefined ? {} : { expectedOrganizationId: null }),
+            ...(utsSessionReaderUserId === undefined
+              ? {}
+              : { expectedOrganizationId: ctx.utsSessionReaderOrganizationId ?? null }),
           });
           const attempts: PreparationAttempt[] = await withDORetry(
             () => getSandboxSessionStub(env, userId, sessionId),

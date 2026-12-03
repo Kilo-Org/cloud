@@ -84,12 +84,9 @@ export type BitbucketAuthorizationResult =
 type WorkerDb = ReturnType<typeof getWorkerDb>;
 type WorkerTransaction = Parameters<Parameters<WorkerDb['transaction']>[0]>[0];
 type Secret = SecretsStoreSecret | string | undefined;
-type BitbucketAuthorizationEnv = Pick<CloudflareEnv, 'HYPERDRIVE'> & {
-  BITBUCKET_CLIENT_ID?: Secret;
-  BITBUCKET_CLIENT_SECRET?: Secret;
+type BitbucketAuthorizationEnv = Pick<CloudflareEnv, 'HYPERDRIVE' | 'STS'> & {
   BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID?: Secret;
   BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY?: Secret;
-  BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY?: Secret;
 };
 
 type ActiveAuthorization = {

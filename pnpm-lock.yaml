@@ -366,6 +366,12 @@ importers:
       '@jest/globals':
         specifier: 30.3.0
         version: 30.3.0
+      '@kilocode/auto-routing-contracts':
+        specifier: workspace:*
+        version: link:../../packages/auto-routing-contracts
+      '@kilocode/uts-contracts':
+        specifier: workspace:*
+        version: link:../../packages/uts-contracts
       '@playwright/test':
         specifier: 1.65.0
         version: 1.65.0
@@ -3614,12 +3620,6 @@ importers:
       '@kilocode/db':
         specifier: workspace:*
         version: link:../../packages/db
-      '@kilocode/encryption':
-        specifier: workspace:*
-        version: link:../../packages/encryption
-      '@kilocode/secrets-client':
-        specifier: workspace:*
-        version: link:../../packages/secrets-client
       '@kilocode/sts-contracts':
         specifier: workspace:*
         version: link:../../packages/sts-contracts
@@ -4042,6 +4042,9 @@ importers:
       '@kilocode/sts-contracts':
         specifier: workspace:*
         version: link:../../packages/sts-contracts
+      '@kilocode/uts-contracts':
+        specifier: workspace:*
+        version: link:../../packages/uts-contracts
       '@kilocode/worker-utils':
         specifier: workspace:*
         version: link:../../packages/worker-utils

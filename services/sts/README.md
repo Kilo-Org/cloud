@@ -444,11 +444,9 @@ Bindings: `AUDIT_QUEUE` (queue producer), the Hyperdrive bindings `LEASE_REPLICA
 
 **Rolling back the key-set object.** Once migration `v6` has run, a plain revert of the change
 that added `TokenKeySetDO` fails to deploy: the class is gone but its migration is applied. Roll
-back by keeping the class exported (and bound) but unused, which is preferred: it needs no
-migration and the change can be re-applied without one. If the class must go, add a `v7`
-migration with `deleted_classes: ["TokenKeySetDO"]`, which deletes only the stored public key-set
-documents, and remove the `STS_TOKEN_KEY_SET_DO` binding from all three environment blocks of
-`wrangler.jsonc` (top level, `staging`, `local`) in the same change.
+back by keeping the class exported and bound. If the object has imported the snapshot signer,
+do not delete or reset its storage unless recovery of the matching pinned private key is
+verified: deleting the object removes the signing key as well as the public key-set documents.
 
 A shard's change note to the key-set object runs under `ctx.waitUntil`, which does not keep a
 Durable Object alive: a note lost to an eviction leaves the documents to expire on their own, so
@@ -495,7 +493,7 @@ hold; both default to empty, so a policy without them mints nothing. Every scope
 under `uts` the scopes `uts:subjects.revoke`, `uts:browser-sessions.end`,
 `uts:api-credentials.revoke`, `uts:token-exchange`, `uts:bot-token.mint`, `uts:accounts.import`
 and `uts:accounts.read`, under `bouncer` the scopes `bouncer:decide`,
-`bouncer:usage.write`, `bouncer:signup.decide` and `bouncer:signup.history`, the phase 4
+`bouncer:usage.write` and `bouncer:signup.decide`, the phase 4
 service scopes, and the phase 2 C1 scopes listed in the grant table below, under `web`,
 `webhook-agent-ingest`, `security-auto-analysis`, `code-review`, `session-ingest`,
 `model-eval-ingest`, `session-sync`, `notifications`, `auto-routing` and
@@ -620,10 +618,9 @@ For the Web proof, staging grants `web` only the UTS feed read scope and the cur
 Production grants `web` the `uts` audience's two D151 account scopes (`uts:accounts.import` and
 `uts:accounts.read`), not the feed. The `bouncer` grants are production only because Bouncer
 (`Kilo-Org/bouncer`) runs in production only and accepts only production STS tokens.
-`bouncer:signup.history` is registered for the signup-history import job,
-and no policy grants it yet. The phase 2 C1 grants are production only except the two AI gateway
-scopes for the web app, which run in staging too. Each scope's docblock in
-`packages/sts-contracts/src/scopes.ts` names its senders, and the policy tests pin them.
+The phase 2 C1 grants are production only except the two AI gateway scopes for the web app,
+which run in staging too. Each scope's docblock in `packages/sts-contracts/src/scopes.ts` names
+its senders, and the policy tests pin them.
 Web and Code Review share the Cloud Agent Next session-prepare and balance-bypass scopes;
 only Code Review holds the session-update scope. Web, AI Gateway, and Auto Routing share the
 read-only Benchmark routing-table scope. The token's subject names the caller. The two region
@@ -657,30 +654,32 @@ must bind `sts-local`, the staging STS: its `dev` block may only bind `sts-dev`,
 not deploy, so the binding goes in an `env.local` block named `kilo-mcp-local`, with
 `observability.traces.enabled: false` in every block.
 
-The dual-accept grants each serve one receiver that already accepts the scope from exactly these
-workloads, behind its own switch: `web:usage.record` from `usage-ingest` (the web app's
+These grants each serve one receiver that accepts the scope from exactly these workloads:
+`web:usage.record` from `usage-ingest` (the web app's
 `USAGE_RECORD_AUTH`), `usage-ingest:usage.publish` from `ai-gateway` on `/usage` and
 `/enkrypt-usage` and from `web` on `/exa-usage` (usage-ingest's `USAGE_INGEST_PUBLISH_AUTH`),
 `o11y:api-metrics.write` from `ai-gateway` and `web` and both alerting scopes from `web` (o11y's
-`ADMIN_CREDENTIAL_ACCEPT`), and `ai-gateway-secure-proxy:request.forward` from `ai-gateway` (the
-Secure Proxy's `KILO_AI_GATEWAY_SECURE_PROXY_CREDENTIAL_ACCEPT`). Each receiver repeats the
+STS service-token receiver), and `ai-gateway-secure-proxy:request.forward` from `ai-gateway` (the
+Secure Proxy accepts only STS). Each receiver repeats the
 workload check, so a grant alone opens no route to another caller.
 
 `ai-gateway` (Vercel project `kilocode-ai-gateway`, see [Vercel callers](#vercel-callers)) has grants
 for production and its custom staging target. Only production holds `uts-feed:revocation.read`,
 `bouncer:decide` and `bouncer:usage.write`. The gateway sends no signup call.
 
-`web` and `ai-gateway` read `INTERNAL_API_SECRET` from their bundle only when the deployment's
-`SECRETS_SOURCE` is `sts` (`packages/web-shared/src/lib/sts-secret-reader.ts`), from
-`/workloads/web` or `/workloads/ai-gateway` if the name is there, else from `/shared`. The grant
-applies to each project's production and custom staging targets.
+`web` and `ai-gateway` read `INTERNAL_API_SECRET` from their bundle
+(`packages/web-shared/src/lib/sts-secret-reader.ts`), from
+`/workloads/web` or `/workloads/ai-gateway` if the name is there, else from `/shared`. The runtime
+reader enrolls it on each project's exact production target only; the custom staging target keeps
+its environment values.
 
 `web` and `ai-gateway` also hold the four database URLs (decision D67): `POSTGRES_URL`, the
 primary (`packages/db/src/database-url.ts`), and `POSTGRES_REPLICA_US_URL`,
 `POSTGRES_REPLICA_EU_URL` and `POSTGRES_REPLICA_EU_URL_2`, the read replicas of
 `packages/web-shared/src/lib/read-replicas.ts` that `packages/web-shared/src/lib/drizzle.ts`
-connects with. Production and each project's custom staging target grant them for reads under
-`SECRETS_SOURCE=sts`. A granted name that comes back `missing` is a configuration error for the
+connects with. Production grants them for reads; the runtime reader enrolls them on the exact
+production target only, and staging keeps its environment values. A
+granted name that comes back `missing` is a configuration error for the
 reader to report: a missing EU replica never routes EU reads to the primary. No other workload
 holds them: Workers reach the database through their Hyperdrive bindings.
 
@@ -2762,3 +2761,21 @@ STS revoke; that live leases keep their sessions through several sweeps; that th
 `app_pool`, `postgres` and a dropped role that was never a lease survive every sweep; that a
 paused replica gives a `failed` row and its return an `ended` row with `afterFailures`; and that
 no sweep row or log line carries a lease username, a password or a host.
+
+### Signed JWKS snapshot signer migration
+
+Deploy the key-set object with `signSnapshot` while `JWKS_SNAPSHOT_SIGNER` is
+unset (`worker`). Once that version serves all traffic, deploy the reviewed
+configuration change to `JWKS_SNAPSHOT_SIGNER=key-set`. Keep the bootstrap
+secret until a serving snapshot verifies against the existing public pin and
+the observation window is clean. The key-set object refuses to persist a
+bootstrap key that does not match `JWKS_SNAPSHOT_PUBLIC_KEY`. The HTTP route
+returns an unavailable response if the selected key-set object cannot sign;
+it does not automatically fall back to signing in the HTTP Worker.
+
+If the first key-set request refuses the bootstrap, restore `worker` mode in
+configuration before removing the bootstrap binding. Compare the configured
+public key against the verifier's existing pin and restore the matching
+private key using the approved secret workflow. Do not change the verifier pin
+to match an accidental replacement. A rejected bootstrap import writes no
+key, so correcting the binding and switching back to `key-set` is sufficient.

@@ -128,15 +128,21 @@ const OWNER_AUTHORITY_MESSAGE = 'Only an organization owner can manage owners';
 async function requireOwnerAuthority(
   ctx: OrganizationAccessContext,
   organizationId: string,
-  target: { currentRole?: OrganizationRole | null; nextRole?: OrganizationRole | null }
+  target: { currentRole?: OrganizationRole | null; nextRole?: OrganizationRole | null },
+  actorRoles?: { role: OrganizationRole }[]
 ): Promise<void> {
-  const actorRole = await ensureOrganizationAccess(ctx, organizationId, ORGANIZATION_MANAGE_ROLES);
+  const actorRole = await ensureOrganizationAccess(
+    ctx,
+    organizationId,
+    ORGANIZATION_MANAGE_ROLES,
+    actorRoles
+  );
   if (actorRole === 'owner') return;
   if (target.currentRole !== 'owner' && target.nextRole !== 'owner') return;
   if (
     ctx.user.is_admin &&
     !isSupportAccessEnabled() &&
-    (await ensureOrganizationAccess(ctx, organizationId, ['owner'])) === 'owner'
+    (await ensureOrganizationAccess(ctx, organizationId, ['owner'], actorRoles)) === 'owner'
   ) {
     return;
   }
@@ -382,6 +388,31 @@ export const organizationsMembersRouter = createTRPCRouter({
         nextRole: role,
       });
 
+      // The decision above used an unlocked read. The held plan locks the
+      // membership and rechecks the same authority against the locked role, so
+      // a target promoted to owner before the plan cannot be demoted by an
+      // admin who was cleared only for the former role.
+      const authorizeLockedRole = async (
+        lockedRole: OrganizationRole,
+        actorRoles: { role: OrganizationRole }[]
+      ) => {
+        if (lockedRole !== targetMember.role) {
+          throw new TRPCError({
+            code: 'CONFLICT',
+            message: 'Member role changed; retry the operation',
+          });
+        }
+        await requireOwnerAuthority(
+          ctx,
+          organizationId,
+          {
+            currentRole: lockedRole,
+            nextRole: role,
+          },
+          actorRoles
+        );
+      };
+
       return runElevatedOrganizationWrite(
         ctx,
         {
@@ -398,35 +429,29 @@ export const organizationsMembersRouter = createTRPCRouter({
           const updatedUser = await findUserById(memberId);
           const updatedUserEmail = updatedUser?.google_user_email || 'unknown';
 
-          await db.transaction(async tx => {
-            const updateResult = await updateUserRoleInOrganization(
-              organizationId,
-              memberId,
-              role,
-              tx
-            );
-            if (!updateResult.success) {
-              throw new TRPCError({
-                code: 'NOT_FOUND',
-                message: 'Failed to update user role',
+          const updateResult = await updateUserRoleInOrganization(organizationId, memberId, role, {
+            authorization: { actorId: user.id, check: authorizeLockedRole },
+            async afterUpdate(tx) {
+              await createAuditLog({
+                action: 'organization.member.change_role',
+                actor_email: user.google_user_email,
+                actor_id: user.id,
+                actor_name: user.google_user_name,
+                details: {
+                  id: 'member.role',
+                  email: updatedUserEmail,
+                  previous: targetMember.role,
+                  next: role,
+                },
+                message: `Changed role for user ${updatedUserEmail} from ${targetMember.role} to ${role}`,
+                organization_id: organizationId,
+                tx,
               });
-            }
-            await createAuditLog({
-              action: 'organization.member.change_role',
-              actor_email: user.google_user_email,
-              actor_id: user.id,
-              actor_name: user.google_user_name,
-              details: {
-                id: 'member.role',
-                email: updatedUserEmail,
-                previous: targetMember.role,
-                next: role,
-              },
-              message: `Changed role for user ${updatedUserEmail} from ${targetMember.role} to ${role}`,
-              organization_id: organizationId,
-              tx,
-            });
+            },
           });
+          if (!updateResult.success) {
+            throw new TRPCError({ code: 'NOT_FOUND', message: 'Failed to update user role' });
+          }
 
           if (dailyUsageLimitUsd !== undefined) {
             await updateOrganizationUserLimit(organizationId, memberId, dailyUsageLimitUsd);

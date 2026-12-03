@@ -91,9 +91,12 @@ declare type CloudflareEnv = {
   // its bundle, `@kilocode/worker-utils/web-internal-credential` mints over it.
   /** `legacy` (absent: `legacy`) or `sts`: `@kilocode/worker-utils/web-internal-credential`. */
   WEB_INTERNAL_AUTH?: string;
+  SECURITY_ANALYSIS_RESULT_READ_AUTH?: string;
   KILOCODE_BACKEND_BASE_URL: string;
   SESSION_INGEST_WORKER_URL: string;
   ENVIRONMENT: string;
+  STS_ENVIRONMENT?: string;
+  STS_RESOURCE_ORIGIN?: string;
   SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE: 'worker' | 'web';
   SECURITY_ANALYSIS_CALLBACK_WEB_BASE_URL: string;
   SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL: string;

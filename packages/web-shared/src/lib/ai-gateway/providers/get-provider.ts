@@ -81,7 +81,7 @@ import { getSupportedReasoningEfforts } from '@kilocode/web-shared/lib/ai-gatewa
 import {
   ReasoningDetailsTransform,
   ReasoningEffortSchema,
-  type CustomLlmCredentials,
+  type StoredCustomLlmCredentials,
   type CustomPricingTiers,
 } from '@kilocode/db/schema-types';
 import {
@@ -350,14 +350,14 @@ async function isEligibleForCustomLlm(
 ) {
   // An anonymous caller has no balance to bill.
   if (isAnonymousContext(user))
-    return isPublicCustomLlm(customLlm.definition) && isFreeModel(customLlm.public_id);
+    return isPublicCustomLlm(customLlm.definition) && (await isFreeModel(customLlm.public_id));
   if (isPublicCustomLlm(customLlm.definition)) return true;
   if (!organizationId) return false;
   return await userHasCustomLlmAccess(customLlm.definition, organizationId, user.id);
 }
 
 async function resolveCustomLlmAuth(
-  credentials: CustomLlmCredentials
+  credentials: StoredCustomLlmCredentials
 ): Promise<DirectUpstreamAuth> {
   switch (credentials.type) {
     case 'api_key':
@@ -432,7 +432,7 @@ async function resolveCustomLlmProvider(
   return servedBy({
     provider: isPublic ? withoutPaidServerFeatures(provider) : provider,
     userByok: null,
-    isFree: isFreeModel(customLlm.public_id),
+    isFree: await isFreeModel(customLlm.public_id),
     bypassAccessCheck: !isPublic,
   });
 }
@@ -668,7 +668,7 @@ export async function getProvider(input: GetProviderInput): Promise<GetProviderR
   const servedModel = await resolveOpenRouterModelAlias(input.requestedModel);
   const result = await selectProvider(input, decision, {
     id: servedModel,
-    isFree: isFreeModel(servedModel),
+    isFree: await isFreeModel(servedModel),
   });
   if (input.onDecision) {
     const decided =
@@ -1248,7 +1248,7 @@ export async function getEmbeddingProvider(
     openRouterDisabled: options.openRouterDisabled ?? false,
   });
   if ('kind' in route) return route;
-  return { ...route, isFree: isFreeModel(requestedModel) };
+  return { ...route, isFree: await isFreeModel(requestedModel) };
 }
 
 /** The route of a transcription request; see `resolveTranscriptionRoute`. */

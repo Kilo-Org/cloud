@@ -80,6 +80,13 @@ export type ControlPlanePreparationStep = (typeof CONTROL_PLANE_PREPARATION_STEP
  */
 export const CONTROL_PLANE_WRAPPER_FINALIZING_EVENT = 'wrapper_finalizing';
 
+export const gitLabReviewRecoveryWarningSchema = z.enum([
+  'unverified',
+  'submission_rejected',
+  'submission_timeout',
+]);
+export type GitLabReviewRecoveryWarning = z.infer<typeof gitLabReviewRecoveryWarningSchema>;
+
 /**
  * Setup-command lifecycle events the wrapper sends inside `session.events`.
  * The Session DO renders them as per-command preparation steps. `command` is
@@ -412,6 +419,23 @@ export const controlPlaneWorkspaceRootSchema = z
   .strict();
 export type ControlPlaneWorkspaceRoot = z.infer<typeof controlPlaneWorkspaceRootSchema>;
 
+/**
+ * The trusted GitLab code-review publication target, projected by the Sandbox DO
+ * from the session's credential repository and the issued grant. The wrapper
+ * reads it to classify a direct `glab` summary post for the recovery decision;
+ * it carries no credential.
+ */
+export const controlPlaneReviewPublicationTargetSchema = z
+  .object({
+    platform: z.literal('gitlab'),
+    projectPath: z.string().min(1).max(500),
+    mergeRequestIid: z.number().int().positive(),
+  })
+  .strict();
+export type ControlPlaneReviewPublicationTarget = z.infer<
+  typeof controlPlaneReviewPublicationTargetSchema
+>;
+
 const routeSpecObjectSchema = z
   .object({
     sessionId: z.string().min(1),
@@ -427,6 +451,12 @@ const routeSpecObjectSchema = z
       })
       .strict()
       .optional(),
+    /**
+     * The trusted GitLab code-review publication target. Only a GitLab
+     * code-review session carries it; the wrapper uses it to classify a direct
+     * `glab` summary post. GitHub behavior never depends on it.
+     */
+    reviewPublicationTarget: controlPlaneReviewPublicationTargetSchema.optional(),
     permission: z
       .record(
         z.string().min(1).max(256),
@@ -641,6 +671,8 @@ export const controlPlaneCredentialRepositorySchema = z.discriminatedUnion('type
       url: z.string().min(1),
       token: z.string().min(1).optional(),
       gitlabTokenManaged: z.boolean().optional(),
+      /** GitLab merge request IID the review must publish its summary to. */
+      mergeRequestIid: z.number().int().positive().optional(),
     })
     .strict(),
   z

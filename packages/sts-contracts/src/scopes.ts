@@ -144,12 +144,6 @@ export const STS_BOUNCER_SIGNUP_DECIDE = {
   scope: 'bouncer:signup.decide',
 } as const;
 
-/** The signup-history import job writes signup history to Bouncer; no app holds this scope. */
-export const STS_BOUNCER_SIGNUP_HISTORY = {
-  audience: 'bouncer',
-  scope: 'bouncer:signup.history',
-} as const;
-
 /**
  * Security Auto Analysis pushes a finding's lifecycle event to the web app's
  * `POST /api/internal/security-agent/notifications`. Only the `security-auto-analysis` workload
@@ -395,6 +389,11 @@ export const STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE = {
   scope: 'session-ingest:session-access.invalidate',
 } as const;
 
+export const STS_SESSION_INGEST_ACCOUNT_ERASURE = {
+  audience: 'session-ingest',
+  scope: 'session-ingest:account-erasure.delete-leaf',
+} as const;
+
 /** Web reads the active-session list; the user assertion is verified separately. */
 export const STS_SESSION_INGEST_ACTIVE_SESSIONS_READ = {
   audience: 'session-ingest',
@@ -405,6 +404,11 @@ export const STS_SESSION_INGEST_ACTIVE_SESSIONS_READ = {
 export const STS_SESSION_INGEST_SESSION_RENAME_NOTIFY = {
   audience: 'session-ingest',
   scope: 'session-ingest:session-rename.notify',
+} as const;
+
+export const STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ = {
+  audience: 'session-ingest',
+  scope: 'session-ingest:security-analysis.result.read',
 } as const;
 
 export const SESSION_INGEST_PRODUCTION_ORIGIN = 'https://ingest.kilosessions.ai';
@@ -512,6 +516,12 @@ export const STS_AUTO_ROUTING_DECIDE = {
 export const STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ = {
   audience: 'ai-gateway',
   scope: 'ai-gateway:auto-routing.denied-models.read',
+} as const;
+
+/** A persisted benchmark assignment forwarded by the Benchmark Worker. */
+export const STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE = {
+  audience: 'ai-gateway',
+  scope: 'ai-gateway:benchmark-case.inference',
 } as const;
 
 /**
@@ -891,7 +901,6 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_BOUNCER_DECIDE.scope,
       STS_BOUNCER_USAGE_WRITE.scope,
       STS_BOUNCER_SIGNUP_DECIDE.scope,
-      STS_BOUNCER_SIGNUP_HISTORY.scope,
     ],
   },
   'webhook-agent-ingest': {
@@ -921,8 +930,10 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
   'session-ingest': {
     scopes: [
       STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE.scope,
+      STS_SESSION_INGEST_ACCOUNT_ERASURE.scope,
       STS_SESSION_INGEST_ACTIVE_SESSIONS_READ.scope,
       STS_SESSION_INGEST_SESSION_RENAME_NOTIFY.scope,
+      STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ.scope,
     ],
   },
   'model-eval-ingest': {
@@ -940,7 +951,12 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_AUTO_ROUTING_DECIDE.scope,
     ],
   },
-  'ai-gateway': { scopes: [STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ.scope] },
+  'ai-gateway': {
+    scopes: [
+      STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ.scope,
+      STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE.scope,
+    ],
+  },
   'auto-routing-benchmark': {
     scopes: [
       STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ.scope,

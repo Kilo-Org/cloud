@@ -244,10 +244,12 @@ export function startApply(request: ApplyRequest, log: Log): RunHandle {
         login.password = '';
       }
       await probe(client, login.loginMode);
+      // As the login: scoped-member's owner role is not a member of the login, so it reads the
+      // login's own `backend_start` as null.
+      await actAsLogin(client, login);
       status.pair = await ownPair(client);
       status.phase = 'migrating';
 
-      await actAsLogin(client, login);
       const counts = await countSessions(client, login, request.recordedPairs);
       const ended = await endLeftovers(client, login, request.recordedPairs);
       status.cleanup = { terminated: ended.ended, unexpected: counts.unexpected };

@@ -126,6 +126,7 @@ describe(`scoped-member mode on ${IMAGE}`, () => {
     ]);
     const { status } = await apply(applyBody(LOGIN, database, set));
     expect(status.failure).toBeNull();
+    expect(status.pair?.backendStart).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/);
     expect(status.applied.map(item => item.tag)).toEqual(['0001_widgets', '0002_widgets_x']);
     expect(status.cleanup).toEqual({ terminated: 0, unexpected: 0 });
 
@@ -208,6 +209,8 @@ describe(`scoped-member mode on ${IMAGE}`, () => {
   it('ends a labelled leftover with a recorded pair and leaves an unlabelled session alone', async () => {
     const database = await newDatabase();
     const leftover = await loginSession('kilo-migration-proxy:lost-run');
+    // As the login, as the proxy records its pair; its owner role reads backend_start as null.
+    await leftover.query('SET ROLE NONE');
     const pair = (await leftover.query<{ pid: number; backendStart: string }>(PAIR_SQL)).rows[0];
     if (pair === undefined) throw new Error('no pair');
     const { status } = await apply(applyBody(LOGIN, database, one, { recordedPairs: [pair] }));

@@ -89,7 +89,9 @@ export default {
     const allowed =
       url.search === '' &&
       ((request.method === 'POST' && url.pathname === '/decide') ||
-        (request.method === 'GET' && url.pathname === '/health'));
+        (request.method === 'GET' &&
+          (url.pathname === '/health' ||
+            url.pathname === '/.well-known/oauth-protected-resource')));
     if (!allowed) return new Response('Not found', { status: 404 });
 
     const violations: string[] = [];

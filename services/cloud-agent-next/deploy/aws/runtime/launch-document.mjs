@@ -158,16 +158,121 @@ async function startRuntime(document, stdin, trust) {
   child.on('exit', code => process.exit(code ?? 1));
 }
 
-/** The EC2 supervisor sends the document once over stdin. Docker does not store it in its configuration. */
-export async function startLaunchFromStdin(stream = process.stdin) {
-  const chunks = [];
-  let size = 0;
-  for await (const chunk of stream) {
-    size += chunk.byteLength;
-    if (size > MAX_DOCUMENT_BYTES) throw new Error('AWS launch document is too large');
-    chunks.push(chunk);
+const STACK_PROXY_PORT = 3129;
+const POLL_MS = 1_000;
+
+/** The stack's DHCP options name the proxy as the only DNS server, so its address is the VM's DNS. */
+export async function stackProxyAddress(path = '/run/systemd/resolve/resolv.conf') {
+  const match = /^nameserver\s+(10\.\d{1,3}\.\d{1,3}\.\d{1,3})\s*$/m.exec(
+    await readFile(path, 'utf8')
+  );
+  if (!match) throw new Error('AWS stack proxy address unavailable');
+  return match[1];
+}
+
+async function readBounded(response) {
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  if (bytes.byteLength > MAX_DOCUMENT_BYTES) throw new Error('AWS launch document is too large');
+  return bytes;
+}
+
+/**
+ * Reads the CA and this VM's launch document from the stack proxy, then runs the workload. The
+ * proxy selects the document by this VM's source address. A 403 or 404 means the Worker has not
+ * granted this start yet, so the VM keeps polling; the Worker's startup deadline bounds the wait.
+ */
+export async function loadLaunchFromProxy(input = {}) {
+  const fetcher = input.fetch ?? fetch;
+  const pause = input.wait ?? (ms => new Promise(resolve => setTimeout(resolve, ms)));
+  const now = input.now ?? Date.now;
+  for (;;) {
+    try {
+      const base = `http://${await (input.address ?? stackProxyAddress)()}:${STACK_PROXY_PORT}`;
+      const get = path =>
+        fetcher(base + path, { redirect: 'error', signal: AbortSignal.timeout(10_000) });
+      const authority = await get('/ca.pem');
+      if (!authority.ok) throw new Error('AWS stack proxy CA unavailable');
+      const certificate = new TextDecoder().decode(await readBounded(authority));
+      const launch = await get('/launch');
+      if (launch.status === 200) {
+        // An expired or malformed document is final: polling again returns the same document.
+        const document = parseLaunchDocument(await readBounded(launch), undefined, now());
+        return {
+          base,
+          document: {
+            ...document,
+            env: { ...document.env, KILO_AWS_EGRESS_CA_CERTIFICATE: certificate },
+          },
+        };
+      }
+      await launch.body?.cancel();
+    } catch (error) {
+      if (error instanceof Error && error.message === 'Invalid AWS launch document') throw error;
+    }
+    await pause(POLL_MS);
   }
-  await startRuntime(parseLaunchDocument(Buffer.concat(chunks, size)), 'ignore', {
-    tempRoot: '/run/kilo-boot',
+}
+
+/** Waits until this process is the last one in its systemd unit, sending SIGTERM to the others. */
+export async function drainUnitProcesses(input = {}) {
+  const procRoot = input.procRoot ?? '/proc';
+  const cgroupRoot = input.cgroupRoot ?? '/sys/fs/cgroup';
+  const self = input.pid ?? process.pid;
+  const kill = input.kill ?? ((pid, signal) => process.kill(pid, signal));
+  const pause = input.wait ?? (ms => new Promise(resolve => setTimeout(resolve, ms)));
+  const entry = (await readFile(`${procRoot}/self/cgroup`, 'utf8'))
+    .split('\n')
+    .find(line => line.startsWith('0::/'));
+  if (!entry) throw new Error('Unit cgroup unavailable');
+  const signalled = new Set();
+  for (;;) {
+    const others = (await readFile(`${cgroupRoot}${entry.slice(3)}/cgroup.procs`, 'utf8'))
+      .split('\n')
+      .filter(Boolean)
+      .map(Number)
+      .filter(pid => pid !== self);
+    if (others.length === 0) return;
+    for (const pid of others) {
+      if (signalled.has(pid)) continue;
+      signalled.add(pid);
+      try {
+        kill(pid, 'SIGTERM');
+      } catch {}
+    }
+    await pause(200);
+  }
+}
+
+/** The sandbox VM unit. A stop forwards SIGTERM, and a clean exit after it records a clean stop. */
+export async function startLaunchFromProxy(input = {}) {
+  const fetcher = input.fetch ?? fetch;
+  const { base, document } = await loadLaunchFromProxy(input);
+  const child = spawn(document.argv[0], document.argv.slice(1), {
+    env: await installProxyTrust(document.env, { tempRoot: input.tempRoot ?? '/run/kilo-boot' }),
+    stdio: ['ignore', 'inherit', 'inherit'],
   });
+  let stopping = false;
+  process.on('SIGTERM', () => {
+    stopping = true;
+    child.kill('SIGTERM');
+  });
+  const code = await new Promise(resolve => {
+    child.on('error', () => resolve(1));
+    child.on('exit', exitCode => resolve(exitCode));
+  });
+  if (!stopping) process.exit(code ?? 1);
+  // A clean stop means every workload process exited before systemd's kill timeout. Processes
+  // that outlived the runtime get SIGTERM too; if they do not exit, systemd kills the unit and no
+  // marker is written. Flush the workspace first: the Worker captures images only after a clean stop.
+  await (input.drain ?? drainUnitProcesses)();
+  await new Promise(resolve =>
+    spawn('sync', { stdio: 'ignore' }).on('close', resolve).on('error', resolve)
+  );
+  const response = await fetcher(base + '/stopped', {
+    method: 'POST',
+    redirect: 'error',
+    signal: AbortSignal.timeout(10_000),
+  }).catch(() => undefined);
+  await response?.body?.cancel();
+  process.exit(0);
 }

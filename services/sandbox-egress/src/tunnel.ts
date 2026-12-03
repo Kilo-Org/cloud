@@ -1,12 +1,12 @@
 import { connect, type Socket } from 'node:net';
-import type { PolicyLease } from './policies.js';
+import type { EgressLease } from './egress-lease.js';
 
 /** Pipe only the checked public address; do not resolve the hostname again. */
 type Tunnel = {
   client: Socket;
   head: Buffer;
   address: string;
-  lease: PolicyLease;
+  lease: EgressLease;
   signal: AbortSignal;
 };
 

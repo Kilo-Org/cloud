@@ -176,6 +176,24 @@ describe('internalApiProtectedProcedure with STS', () => {
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
   });
 
+  it.each(['cloudflare-webhook-agent-ingest', 'security-auto-analysis'])(
+    'requires a work grant for %s when automation is enabled',
+    async workload => {
+      const ctx = context(
+        { [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: await token({ scope: prepare, workload }) },
+        'legacy-and-sts'
+      );
+      const automation = router.createCaller({
+        ...ctx,
+        env: { ...ctx.env, UTS_AUTOMATION_WORK_GRANT_ACCEPT: 'true' },
+      });
+      await expect(automation.prepareSession({})).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Bot work grant denied',
+      });
+    }
+  );
+
   it.each([
     ['updateSession', update],
     ['cleanupSession', cleanup],

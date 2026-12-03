@@ -609,12 +609,8 @@ export const STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE = {
 
 /**
  * Prepares a Cloud Agent session through the internal `prepareSession` tRPC procedure
- * (`services/cloud-agent-next/src/router/handlers/session-prepare.ts`). Only the `web` and
- * `kilo-code-review-worker` workloads may send it: the web app's `CloudAgentNextClient`
- * (`apps/web/src/lib/cloud-agent-next/cloud-agent-client.ts`) and the Code Review Worker's
- * `CodeReviewOrchestrator` (`services/code-review-infra/src/code-review-orchestrator.ts`).
- * Security Auto Analysis and Webhook Agent Ingest reach the procedure over a service binding,
- * outside STS.
+ * (`services/cloud-agent-next/src/router/handlers/session-prepare.ts`). The receiver admits web,
+ * Code Review, and Webhook Agent Ingest. Security Auto Analysis still uses its existing path.
  */
 export const STS_CLOUD_AGENT_NEXT_SESSION_PREPARE = {
   audience: 'cloud-agent-next',
@@ -651,9 +647,8 @@ export const STS_CLOUD_AGENT_NEXT_SESSION_CLEANUP = {
  * Skips Cloud Agent's balance check (`x-skip-balance-check`). The caller asserts that the session
  * does not bill the Kilo balance, an authority separate from the action's own. The scope is not
  * tied to a session or an owner: it names only the calling workload. STS policy decides which
- * workloads can mint it; today `web` and `kilo-code-review-worker`. Under STS (decisions M243 and
- * M246), the token grants no new authority: it only replaces the legacy internal key as the proof
- * where a bypass exists today.
+ * workloads can mint it. The token grants no new authority: it replaces the legacy internal key
+ * as the proof where the legacy path permits a bypass.
  * - (1) In a request with an STS action token, which today means only `session.prepare` through
  *   the authority preflight, the bypass token's workload must equal the action token's workload.
  *   `updateSession` never reads `x-skip-balance-check`, so a bypass sent with `session.update`
@@ -673,7 +668,8 @@ export const STS_CLOUD_AGENT_NEXT_SESSION_CLEANUP = {
  *   `router/handlers/session-creation-preflight.ts`. The two public Kilo prompt mutations in
  *   `kilo-facade/user-kilo-facade.ts` always refuse `x-skip-balance-check` with a 400 (M246), for
  *   every caller, a valid bypass token included; they are not token-check points.
- * Webhook Agent Ingest sends the bypass over a service binding, outside STS.
+ * Webhook Agent Ingest's token is accepted only for a single, non-batched
+ * `initiateFromKilocodeSessionV2` with customer authorization.
  */
 export const STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS = {
   audience: 'cloud-agent-next',
@@ -908,8 +904,8 @@ export const STS_UTS_PREVIEW_SESSION_VERIFY = {
  * the AI gateway's low-balance dispatch to the Notifications Worker
  * (`STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH`) and the web app's post-as-user call to Kilo Chat
  * (`STS_KILO_CHAT_MESSAGES_POST_AS_USER`).
- * The Cloud Agent scopes (`STS_CLOUD_AGENT_NEXT_*`) are the web app's and the Code Review
- * Worker's calls to Cloud Agent's internal routes and procedures, one scope per action.
+ * The Cloud Agent scopes (`STS_CLOUD_AGENT_NEXT_*`) are calls to Cloud Agent's internal routes
+ * and procedures, one scope per action.
  * STS mints each one only where a policy grants it (default deny).
  */
 export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
@@ -938,6 +934,7 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_WEB_SECURITY_ANALYSIS_CALLBACK.scope,
       'web:security-analysis.principal.resolve',
       'web:work-grant-link.validate',
+      'web:cloud-agent-automation.authorize',
       'web:bot-link.validate',
       STS_WEB_CODE_REVIEW_AGENT_CALLBACK.scope,
       STS_WEB_CODE_REVIEW_STATUS_CALLBACK.scope,

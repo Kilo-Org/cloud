@@ -872,21 +872,24 @@ describe('normalize', () => {
     });
   });
 
+  it.each([{ queued: ['m1', 'm2'] }, { queued: [] }])(
+    'ignores Kilo queue snapshots in Cloud events (queued: $queued)',
+    ({ queued }) => {
+      const data = { sessionID: 'ses-1', queued };
+      expect(normalize(createRaw('session.queue.changed', data))).toBeNull();
+      expect(normalize(createKilocode('session.queue.changed', data))).toBeNull();
+    }
+  );
+
   describe('session.queue.changed', () => {
-    it.each([{ queued: ['m1', 'm2'] }, { queued: [] }])(
-      'ignores Kilo queue snapshots in Cloud events (queued: $queued)',
-      ({ queued }) => {
-        const data = { sessionID: 'ses-1', queued };
-        expect(normalize(createRaw('session.queue.changed', data))).toBeNull();
-        expect(normalize(createKilocode('session.queue.changed', data))).toBeNull();
-      }
-    );
+    // The upstream boundary tests use Cloud-shaped fixtures; validate the CLI payload instead.
+    const normalize = ({ streamEventType, data }: CloudAgentEvent) =>
+      normalizeCliEvent(streamEventType, data);
 
     it('normalizes a populated snapshot with sessionId and queued list', () => {
-      const result = normalizeCliEvent('session.queue.changed', {
-        sessionID: 'ses-1',
-        queued: ['m1', 'm2', 'm3'],
-      });
+      const result = normalize(
+        createRaw('session.queue.changed', { sessionID: 'ses-1', queued: ['m1', 'm2', 'm3'] })
+      );
       expect(result).toEqual({
         type: 'queue.changed',
         sessionId: 'ses-1',

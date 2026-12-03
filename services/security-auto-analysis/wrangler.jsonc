@@ -42,6 +42,7 @@
     "KILOCODE_BACKEND_BASE_URL": "https://api.kilo.ai",
     "WEB_INTERNAL_AUTH": "sts",
     "SESSION_INGEST_WORKER_URL": "https://ingest.kilosessions.ai",
+    "SECURITY_CALLBACK_CREDENTIAL_ACCEPT": "legacy-and-binding",
     "SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE": "worker",
     "SECURITY_ANALYSIS_CALLBACK_WEB_BASE_URL": "https://app.kilo.ai",
     "SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL": "https://security-auto-analysis.kilosessions.ai",
@@ -148,10 +149,8 @@
       "service": "git-token-service",
       "entrypoint": "GitTokenRPCEntrypoint",
     },
-    // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
-    // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
-    // security-auto-analysis.yaml grants INTERNAL_API_SECRET, CALLBACK_TOKEN_SECRET and
-    // NEXTAUTH_SECRET. Production reads its runtime secrets only here; `env.dev` binds no STS.
+    // The production broker serves the runtime secret bundle and the scoped Cloud Agent
+    // preparation token. The local stack injects its own loopback broker for `env.dev`.
     {
       "binding": "STS",
       "service": "sts",

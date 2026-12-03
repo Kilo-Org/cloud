@@ -17,6 +17,7 @@ import {
   credentialRemovalAuthorityEvent,
   enqueueUserAuthority,
   webAuthorityEnabled,
+  withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
   requiresWebAuthorityHold,
@@ -165,7 +166,7 @@ async function handleAppleEvent(event: AppleEvent): Promise<UnlinkedAccount[]> {
               return { value, effects: value.length === 1 ? effects : [] };
             },
           })) ?? [])
-        : await db.transaction(async tx => {
+        : await withWebAuthorityWriter(async tx => {
             const [account] = await tx
               .select({ id: kilocode_users.id })
               .from(user_auth_provider)

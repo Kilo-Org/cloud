@@ -30,11 +30,19 @@ import {
   type SandboxAllocationInput,
   type SandboxSelectionCapabilities,
 } from '@kilocode/worker-utils/sandbox-allocation';
+import {
+  SIDEBAR_PARENT_ADMISSION_HEADER,
+  type SidebarOperation,
+} from '@kilocode/worker-utils/workspace-sidebar-grant';
 import type { EncryptedEnvelope } from '@kilocode/web-shared/lib/encryption';
 import type { CloudAgentAttachments } from '@/lib/cloud-agent/constants';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { captureException } from '@sentry/nextjs';
-import { cloudAgentTrpcFetch, cloudAgentTrpcHeaders } from './sender-auth';
+import {
+  CLOUD_AGENT_NEXT_CANONICAL_URL,
+  cloudAgentTrpcFetch,
+  cloudAgentTrpcHeaders,
+} from './sender-auth';
 import { parseCustomerBillingFailure, type PreparationAttempt } from '@kilocode/cloud-agent-sdk';
 import {
   cloudSessionMessagesPageInputSchema,
@@ -93,8 +101,6 @@ import {
 } from '@kilocode/app-shared/cloud-agent-error';
 import { isTRPCErrorCode } from './cloud-agent-error';
 export type { SendMessagePayload } from './types.js';
-
-const CLOUD_AGENT_NEXT_API_URL = getEnvVariable('CLOUD_AGENT_NEXT_API_URL') || '';
 
 // MCP server config types — CLI-native local/remote format.
 // Each env/header value is either a plain string (passed through verbatim)
@@ -693,6 +699,9 @@ type CloudAgentNextTRPCClient = {
   deleteWorktree: {
     mutate: (input: DeleteWorktreeInput) => Promise<DeleteWorktreeOutput>;
   };
+  authorizeWorkspaceSidebar: {
+    mutate: (input: { operation: SidebarOperation; proof?: string }) => Promise<unknown>;
+  };
   cleanupSession: {
     mutate: (input: { sessionId: string }) => Promise<{ success: boolean; message?: string }>;
   };
@@ -705,7 +714,10 @@ type CloudAgentNextTRPCClient = {
     ) => Promise<{ dropped: boolean }>;
   };
   getSession: {
-    query: (input: GetSessionInput & { stackOnWorktreeId?: string }) => Promise<GetSessionOutput>;
+    query: (
+      input: GetSessionInput & { stackOnWorktreeId?: string },
+      options?: { context: { organizationId: string } }
+    ) => Promise<GetSessionOutput>;
   };
   getSessionMessagesPage: {
     query: (input: GetSessionMessagesPageInput & { organizationId?: string }) => Promise<unknown>;
@@ -840,6 +852,8 @@ export type CloudAgentNextClientOptions = {
    */
   skipBalanceCheck?: boolean;
   delegatedAuthority?: boolean;
+  forwardedUtsBearer?: boolean;
+  sidebarParentAdmission?: { origin: string; token: string };
 };
 
 /**
@@ -852,22 +866,50 @@ export class CloudAgentNextClient {
   private client: CloudAgentNextTRPCClient;
 
   constructor(authToken: string, options: CloudAgentNextClientOptions = {}) {
+    const url = getEnvVariable('CLOUD_AGENT_NEXT_API_URL');
+    const forwardedUtsBearer = options.forwardedUtsBearer === true;
+    if (forwardedUtsBearer && url !== CLOUD_AGENT_NEXT_CANONICAL_URL) {
+      throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'Cloud Agent is unavailable' });
+    }
+    const admission = options.sidebarParentAdmission;
+    if (admission !== undefined && new URL(url).origin !== admission.origin) {
+      throw new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Workspace authority is temporarily unavailable',
+      });
+    }
+
     // Create TRPC client - only uses httpLink for mutations/queries
     // (streaming is handled via WebSocketManager)
     this.client = createTRPCClient({
       links: [
         httpLink({
-          url: `${CLOUD_AGENT_NEXT_API_URL}/trpc`,
+          url: `${url}/trpc`,
           headers: async ({ op }) => ({
             Authorization: `Bearer ${authToken}`,
-            ...(await cloudAgentTrpcHeaders(
-              CLOUD_AGENT_NEXT_API_URL,
-              op.path,
-              options.skipBalanceCheck === true,
-              options.delegatedAuthority === true
-            )),
+            ...(typeof op.context?.organizationId === 'string'
+              ? { 'x-kilocode-organizationid': op.context.organizationId }
+              : {}),
+            ...(op.path === 'prepareSession' && admission !== undefined
+              ? { [SIDEBAR_PARENT_ADMISSION_HEADER]: admission.token }
+              : {}),
+            ...(forwardedUtsBearer
+              ? {}
+              : await cloudAgentTrpcHeaders(
+                  url,
+                  op.path,
+                  options.skipBalanceCheck === true,
+                  options.delegatedAuthority === true
+                )),
           }),
-          fetch: (input, init) => cloudAgentTrpcFetch(CLOUD_AGENT_NEXT_API_URL, input, init),
+          fetch: forwardedUtsBearer
+            ? (input, init) => fetch(input, { ...init, redirect: 'error' })
+            : (input, init) =>
+                cloudAgentTrpcFetch(
+                  url,
+                  input,
+                  admission === undefined ? init : { ...init, redirect: 'error' }
+                ),
         }),
       ],
     }) as unknown as CloudAgentNextTRPCClient;
@@ -1055,11 +1097,14 @@ export class CloudAgentNextClient {
     return this.request(
       'getSession',
       () =>
-        this.client.getSession.query({
-          cloudAgentSessionId,
-          ...(organizationId === undefined ? {} : { organizationId }),
-          ...(stackOnWorktreeId === undefined ? {} : { stackOnWorktreeId }),
-        }),
+        this.client.getSession.query(
+          {
+            cloudAgentSessionId,
+            ...(organizationId === undefined ? {} : { organizationId }),
+            ...(stackOnWorktreeId === undefined ? {} : { stackOnWorktreeId }),
+          },
+          organizationId === undefined ? undefined : { context: { organizationId } }
+        ),
       { cloudAgentSessionId }
     );
   }
@@ -1251,6 +1296,15 @@ export class CloudAgentNextClient {
       sourceKiloSessionId: input.sourceKiloSessionId,
       sourceCloudAgentSessionId: input.sourceCloudAgentSessionId,
     });
+  }
+
+  authorizeWorkspaceSidebar(input: {
+    operation: SidebarOperation;
+    proof?: string;
+  }): Promise<unknown> {
+    return this.request('authorizeWorkspaceSidebar', () =>
+      this.client.authorizeWorkspaceSidebar.mutate(input)
+    );
   }
 
   async getSandboxSelectionOptions(
@@ -1567,8 +1621,19 @@ export function createSkippedBalanceCheckCloudAgentNextClient(
  */
 export function createCloudAgentNextClientForModel(
   authToken: string,
-  model: { isFree: boolean; hasUserByokAvailable: boolean; delegatedAuthority?: boolean }
+  model: {
+    isFree: boolean;
+    hasUserByokAvailable: boolean;
+    delegatedAuthority?: boolean;
+    sidebarParentAdmission?: CloudAgentNextClientOptions['sidebarParentAdmission'];
+  }
 ): CloudAgentNextClient {
+  if (model.sidebarParentAdmission !== undefined) {
+    return createCloudAgentNextClient(authToken, {
+      sidebarParentAdmission: model.sidebarParentAdmission,
+      skipBalanceCheck: model.isFree || model.hasUserByokAvailable,
+    });
+  }
   if (model.isFree || model.hasUserByokAvailable) {
     return createSkippedBalanceCheckCloudAgentNextClient(authToken, model.delegatedAuthority);
   }

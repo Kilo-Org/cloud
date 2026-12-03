@@ -266,7 +266,9 @@ export const internalApiProtectedProcedure = t.procedure.use(
       observeInternalAuth('cloud-agent-next', path, 'sts', callerLabel(admission.workload));
       return next({ ctx: { ...ctx, internalServiceWorkload: admission.workload } });
     }
-    if (!ctx.userId || !ctx.authToken) {
+    // Preparation may carry the caller's verified UTS write grant instead of a Kilo token; the
+    // grant is never ctx.authToken, so code that verifies a Kilo credential cannot receive it.
+    if (!ctx.userId || (!ctx.authToken && ctx.utsPrepareBearer === undefined)) {
       throw new TRPCError({
         code: 'UNAUTHORIZED',
         message: 'Invalid customer token',

@@ -14,7 +14,7 @@ import {
 import { TRPCError } from '@trpc/server';
 import { GenerateLinkIntent, OrganizationDomainState } from '@workos-inc/node';
 import * as z from 'zod';
-import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { organizations } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
 import { OrganizationSSODomainSchema } from '@kilocode/web-shared/lib/organizations/company-domain';
@@ -35,6 +35,7 @@ import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizat
 import {
   enqueueSsoAuthority,
   webAuthorityEnabled,
+  withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { lockSsoDomainAuthorities } from '@kilocode/web-shared/lib/organizations/sso-domain-authority-lock';
 import {
@@ -191,7 +192,7 @@ export const organizationSsoRouter = createTRPCRouter({
       }
       const createdOrg = await createProvider();
       if (webAuthorityEnabled()) {
-        await db.transaction(async tx => {
+        await withWebAuthorityWriter(async tx => {
           const [current] = await tx
             .select({ domain: organizations.sso_domain, deletedAt: organizations.deleted_at })
             .from(organizations)
@@ -331,7 +332,7 @@ export const organizationSsoRouter = createTRPCRouter({
       await deleteProvider();
 
       // Release whatever domain the organization records, and audit it.
-      await db.transaction(async tx => {
+      await withWebAuthorityWriter(async tx => {
         const domain = await releaseSsoDomain(tx, organizationId, opts.ctx.user);
         await enqueueSsoAuthority(tx, organizationId, {
           actor: `user:${opts.ctx.user.id}`,
@@ -463,7 +464,7 @@ export const organizationSsoRouter = createTRPCRouter({
           apply: tx => apply(tx, false),
         });
       } else {
-        await db.transaction(apply);
+        await withWebAuthorityWriter(apply);
       }
 
       return successResult({ message: 'SSO domain updated successfully' });
@@ -491,7 +492,7 @@ export const organizationSsoRouter = createTRPCRouter({
         return successResult({ message: 'SSO domain cleared successfully' });
       }
 
-      await db.transaction(async tx => {
+      await withWebAuthorityWriter(async tx => {
         const released = await releaseSsoDomain(tx, organizationId, opts.ctx.user);
         if (released)
           await enqueueSsoAuthority(tx, organizationId, {

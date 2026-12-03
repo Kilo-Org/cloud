@@ -1,6 +1,7 @@
 import { creditManagerProcedure } from '@/lib/trpc/admin-procedures';
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { reconcileCreditExpirationsInTransaction } from '@kilocode/db/credit-expiration';
 import { resolvePaidCreditPolicy } from '@kilocode/web-shared/lib/paidCreditPolicy';
 import { getPaidCreditTerms } from '@kilocode/web-shared/lib/paidCreditPolicy.server';
@@ -1435,7 +1436,7 @@ export const organizationAdminRouter = createTRPCRouter({
 
       let affectedUserIds: string[] = [];
       try {
-        await db.transaction(async tx => {
+        await withWebAuthorityWriter(async tx => {
           const currentParentId = await lockCurrentOrganizationHierarchy(tx, organizationId);
           await assertOrganizationHierarchyChangeAllowed(tx, organizationId, currentParentId);
           affectedUserIds = await markOrganizationAsDeleted(organizationId, tx);

@@ -3,6 +3,7 @@ import 'server-only';
 import { captureException } from '@sentry/nextjs';
 import { addDays } from 'date-fns';
 import { insertKiloClawSubscriptionChangeLog } from '@kilocode/db';
+import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
   auto_top_up_configs,
   coding_plan_subscriptions,
@@ -501,7 +502,7 @@ async function blockUserForAcceptedDispute(params: {
 
   const reason = `${DISPUTE_ENFORCEMENT_REASON}:${params.caseRow.stripe_dispute_id}`;
   let didBlock = false;
-  await db.transaction(async tx => {
+  await withWebAuthorityWriter(async tx => {
     const [user] = await tx
       .select({ blocked_reason: kilocode_users.blocked_reason })
       .from(kilocode_users)

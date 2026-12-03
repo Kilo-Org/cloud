@@ -6,7 +6,10 @@ import {
 import { PAID_CREDIT_EXPIRATION_EFFECTIVE_AT } from '@kilocode/web-shared/lib/config.server';
 import { getPaidCreditPolicyPresentation } from '@kilocode/web-shared/lib/paidCreditPolicy';
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
-import { enqueueUserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import {
+  enqueueUserAuthority,
+  withWebAuthorityWriter,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
   assertUserCanBeSoftDeleted,
   checkAuthProviderUnlink,
@@ -1398,7 +1401,7 @@ export const userRouter = createTRPCRouter({
       // one transaction: a stolen token or browser session cannot survive it,
       // and a failure part-way leaves the old credentials intact rather than
       // half-evicted.
-      const revokedSessionIds = await db.transaction(async tx => {
+      const revokedSessionIds = await withWebAuthorityWriter(async tx => {
         await tx
           .update(kilocode_users)
           .set({

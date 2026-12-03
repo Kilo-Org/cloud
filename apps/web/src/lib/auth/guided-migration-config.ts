@@ -7,11 +7,13 @@ import {
   UTS_GUIDED_WEB_PATH,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
-import { utsBrowserSessionServingEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { utsBrowserSessionEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 
 export const MOVE_ACCOUNT_PATH = UTS_GUIDED_WEB_PATH;
 export const GUIDED_FINISH_PATH = `${MOVE_ACCOUNT_PATH}/finish`;
-export const PREVIOUS_SIGN_IN_PATH = `/users/sign_in?callbackPath=${encodeURIComponent(MOVE_ACCOUNT_PATH)}`;
+export const GUIDED_PREVIOUS_PATH = `${MOVE_ACCOUNT_PATH}/previous`;
+export const GUIDED_SIGNUP_PATH = `${MOVE_ACCOUNT_PATH}/signup`;
+export const GUIDED_ENROLLMENT_RESUME_PATH = `${GUIDED_SIGNUP_PATH}/resume`;
 
 export const guidedFlowIdSchema = z.uuid();
 
@@ -20,13 +22,34 @@ export function guidedPagePath(path: string, flowId?: string) {
 }
 
 export function guidedPreviousSignInPath(flowId?: string) {
-  return `/users/sign_in?${new URLSearchParams({ callbackPath: guidedPagePath(MOVE_ACCOUNT_PATH, flowId) })}`;
+  return guidedPagePath(GUIDED_PREVIOUS_PATH, flowId);
+}
+export function guidedFlowIdFromReturn(path: string | null | undefined): string | undefined {
+  const direct = guidedLegacyIntent(path)?.flow ?? undefined;
+  if (direct || !path) return direct;
+  const parsed = URL.parse(path, 'http://localhost');
+  if (parsed?.pathname !== '/users/after-sign-in') return undefined;
+  return guidedLegacyIntent(parsed.searchParams.get('callbackPath'))?.flow ?? undefined;
 }
 
+export function guidedLegacyIntent(path: string | null | undefined) {
+  if (guidedMigrationEnvironment() === null || !path) return null;
+  const parsed = URL.parse(path, 'http://localhost');
+  if (parsed?.origin !== 'http://localhost' || parsed.hash) return null;
+  const [rawFlow, duplicate] = parsed.searchParams.getAll('flow');
+  const flow = rawFlow === undefined ? null : guidedFlowIdSchema.safeParse(rawFlow).data;
+  if (flow === undefined || duplicate !== undefined) return null;
+  if (parsed.pathname === MOVE_ACCOUNT_PATH) return { kind: 'previous' as const, flow };
+  if (parsed.pathname === GUIDED_SIGNUP_PATH) return { kind: 'enroll' as const, flow };
+  return null;
+}
+
+/**
+ * The environment whose UTS issuer serves the guided account migration: wherever this deployment
+ * starts UTS browser sign-ins (`UTS_BROWSER_SESSIONS=on`), the switch the issuer reads too.
+ */
 export function guidedMigrationEnvironment() {
-  return process.env.UTS_GUIDED_ACCOUNT_MIGRATION === 'on'
-    ? utsBrowserSessionServingEnvironment()
-    : null;
+  return utsBrowserSessionEnvironment();
 }
 
 export function guidedResumeUrl(environment: UtsEnvironment): string {
@@ -61,7 +84,7 @@ export function guidedLegacyReturn(path: string | null | undefined): { flowId?: 
 }
 
 export function guidedRefusalPath(
-  result: 'another-method' | 'company-help',
+  result: 'another-method' | 'company-help' | 'failed',
   flowId?: string
 ): string {
   const query = new URLSearchParams({ result });

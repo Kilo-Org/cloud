@@ -2,7 +2,11 @@ import 'server-only';
 import {
   KILO_API_AUDIENCE,
   KILO_API_DEV_FIXTURES_WRITE_SCOPE,
+  BrowserSessionEndAllSchema,
   BrowserSessionEndSchema,
+  UTS_WORKFLOW_GRANTS_PATH,
+  WorkflowGrantResponseSchema,
+  type WorkflowGrantRequest,
   BrowserSessionGrantSchema,
   BrowserSessionReadSchema,
   BrowserSessionTicketSchema,
@@ -14,6 +18,7 @@ import {
   UTS_BROWSER_RECOVERY_REQUEST_PARAM,
   type BrowserRecoveryBinding,
   UTS_BROWSER_SESSION_DEADLINE_PARAM,
+  UTS_BROWSER_SESSION_END_ALL_PATH,
   UTS_BROWSER_SESSION_END_PATH,
   UTS_BROWSER_SESSION_READ_PATH,
   UTS_BROWSER_SESSION_READ_SCOPE,
@@ -155,6 +160,12 @@ type AccountTokenTarget =
       org: string;
     }
   | {
+      scope:
+        | 'cloud-agent-next:worktrees.chat.create'
+        | 'cloud-agent-next:workspaces.parent.register';
+      org?: string;
+    }
+  | {
       scope: typeof USER_DATA_EXPORT_DOWNLOAD_SCOPE | typeof USER_DATA_EXPORT_DISPATCH_SCOPE;
       org?: never;
     }
@@ -215,6 +226,13 @@ export type KiloWebClient = {
   ): Promise<KiloWebOutcome<BrowserSessionTicket>>;
   /** Ends only this session (its `sid` goes to the revocation feed). Safe to repeat. */
   endSession(handle: string): Promise<KiloWebOutcome<null>>;
+  createWorkflowGrant(handle: string, grant: WorkflowGrantRequest): Promise<KiloWebOutcome<string>>;
+  /**
+   * Ends every browser session of this session's subject, this one included. `ended` is how many
+   * this call ended: 0 when the handle's own session had already ended, which proves nothing about
+   * the others.
+   */
+  endAllSessions(handle: string): Promise<KiloWebOutcome<{ ended: number }>>;
 };
 
 const BrowserMintResponseSchema = BrowserSessionTokenSchema.partial({ session_deadline: true });
@@ -298,7 +316,7 @@ export function createKiloWebClient(config: {
 
   async function call<T>(
     path: string,
-    fields: Record<string, string>,
+    fields: Record<string, string> | URLSearchParams,
     schema: z.ZodType<T>,
     recovery?: BrowserRecoveryBinding,
     outerSignal?: AbortSignal
@@ -330,11 +348,12 @@ export function createKiloWebClient(config: {
             'Content-Type': 'application/x-www-form-urlencoded',
             Accept: 'application/json',
           },
-          body: new URLSearchParams({
-            ...fields,
-            client_assertion_type: UTS_CLIENT_ASSERTION_TYPE,
-            client_assertion: assertion,
-          }),
+          body: (() => {
+            const form = new URLSearchParams(fields);
+            form.set('client_assertion_type', UTS_CLIENT_ASSERTION_TYPE);
+            form.set('client_assertion', assertion);
+            return form;
+          })(),
           redirect: 'manual',
           cache: 'no-store',
           signal,
@@ -464,6 +483,8 @@ export function createKiloWebClient(config: {
         case 'cloud-agent-next:allocation-offers.read':
         case 'cloud-agent-next:org-message-result.read':
         case 'cloud-agent-next:environment-build.read':
+        case 'cloud-agent-next:worktrees.chat.create':
+        case 'cloud-agent-next:workspaces.parent.register':
           resource = resourceOriginOf(config.environment, CLOUD_AGENT_NEXT_AUDIENCE);
           break;
         case 'session-ingest:sessions.read':
@@ -627,6 +648,16 @@ export function createKiloWebClient(config: {
           : malformed();
       }),
 
+    createWorkflowGrant: (handle, grant) =>
+      onHandle(handle, async () => {
+        const form = new URLSearchParams({ session_handle: handle, purpose: grant.purpose });
+        for (const scope of grant.scopes) form.append('scope', scope);
+        if (grant.org !== undefined) form.set('org', grant.org);
+        if (grant.target !== undefined) form.set('target', grant.target);
+        const answer = await call(UTS_WORKFLOW_GRANTS_PATH, form, WorkflowGrantResponseSchema);
+        return answer.kind === 'ok' ? { kind: 'ok', value: answer.value.grant_id } : answer;
+      }),
+
     endSession: handle =>
       onHandle(handle, async () => {
         const answer = await call(
@@ -635,6 +666,16 @@ export function createKiloWebClient(config: {
           BrowserSessionEndSchema
         );
         return answer.kind === 'ok' ? { kind: 'ok', value: null } : answer;
+      }),
+
+    endAllSessions: handle =>
+      onHandle(handle, async () => {
+        const answer = await call(
+          UTS_BROWSER_SESSION_END_ALL_PATH,
+          { session_handle: handle },
+          BrowserSessionEndAllSchema
+        );
+        return answer.kind === 'ok' ? { kind: 'ok', value: { ended: answer.value.ended } } : answer;
       }),
   };
 }

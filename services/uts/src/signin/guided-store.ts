@@ -66,6 +66,8 @@ type GuidedSignInStore = {
     binderHash: Uint8Array,
     resumeHash: Uint8Array
   ): Promise<string | null>;
+  /** The live continuation's return path, read only after the Web app prepared its resume. */
+  readContinuationReturn(flowId: string): Promise<string | null>;
 };
 
 export function identityStoreGuidedSignIn(
@@ -214,6 +216,16 @@ export function identityStoreGuidedSignIn(
         {
           text: 'SELECT * FROM uts.take_guided_signin_continuation($1, $2, $3, $4, $5)',
           values: [environment, flowId, intentId, binderHash, resumeHash],
+        },
+        z.object({ return_to: z.string() })
+      );
+      return row?.return_to ?? null;
+    },
+    async readContinuationReturn(flowId) {
+      const row = await store.maybeOne(
+        {
+          text: 'SELECT * FROM uts.read_guided_signin_return($1, $2)',
+          values: [environment, flowId],
         },
         z.object({ return_to: z.string() })
       );

@@ -351,6 +351,7 @@ export function buildE2eWorkerConfig(sourceConfig, overrides) {
     // production manifest has no selector and always reads STS.
     ENVIRONMENT: 'e2e',
     SECRETS_SOURCE: 'secrets-store',
+    INTERNAL_ROUTES_CREDENTIAL_ACCEPT: 'legacy-and-sts',
   };
   // Without its hostname the Worker has no address, so it must not inherit
   // production's, and the e2e entry refuses every request. With it, callbacks
@@ -368,6 +369,8 @@ export function buildE2eWorkerConfig(sourceConfig, overrides) {
   delete vars.BYOC_LOOKUP_SENDER_AUTH;
   delete vars.PR_REFRESH_SENDER_AUTH;
   delete vars.CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST;
+  delete vars.CALLBACK_SENDER_AUTH_WEB;
+  delete vars.CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS;
   config.vars = vars;
 
   config.secrets_store_secrets = [structuredClone(E2E_SIGNING_SECRET)];

@@ -1,5 +1,6 @@
 import { installFakeRuntimeProxyPeer } from './helpers/fake-session-peer.js';
 import { env, evictAllDurableObjects, reset, runInDurableObject } from 'cloudflare:test';
+import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import {
   RuntimeAuthorizationExpiredError,
@@ -16,6 +17,7 @@ import type {
   ControlPlaneSessionRegistration,
   SandboxSessionV2,
 } from '../../src/control-plane/session/session-do.js';
+import { events } from '../../src/control-plane/session/sqlite-schema.js';
 import type {
   ProviderAdapter,
   ProviderCreateIntent,
@@ -31,6 +33,7 @@ import {
 } from '../../src/persistence/session-metadata.js';
 import { getWorktreeWorkspacePath } from '../../src/workspace.js';
 import { withStackedWorkspaceInstruction } from '../../src/session/stacked-workspace-instruction.js';
+import { createWithInitialAdmissionReplay } from '../../src/session/initial-admission-rpc.js';
 import type { ControlPlanePromptPayload } from '../../src/shared/control-plane-protocol.js';
 import type {
   PublishCloudAgentSessionStatusParams,
@@ -381,6 +384,73 @@ afterEach(async () => {
 });
 
 describe('SandboxSessionV2 worker RPC surface', () => {
+  it.each(['before commit', 'after commit'])(
+    'replays grouped initial admission after an RPC fault %s',
+    async faultPhase => {
+      const { stub, peer, sessionId, sessionMetadata, sandboxSelection } =
+        await setupGeneratedTitleSession();
+      peer.prepareView = peer.view('ready');
+      const firstMessageId = messageId();
+      const input = {
+        metadata: sessionMetadata,
+        sandboxSelection,
+        message: promptPayload(firstMessageId),
+      };
+      const queuedEvents = () =>
+        runInDurableObject(stub, (_instance, state) =>
+          drizzle(state.storage)
+            .select({ entity: events.entity_id, cursor: events.mutation_cursor })
+            .from(events)
+            .where(eq(events.stream_event_type, 'cloud.message.queued'))
+            .all()
+        );
+      const resetError = new Error('Durable Object reset because its code was updated.');
+      let committedEvents: Awaited<ReturnType<typeof queuedEvents>> | undefined;
+      const getStub = vi
+        .fn<Parameters<typeof createWithInitialAdmissionReplay>[0]>(() =>
+          sessions.getByName(sessionId)
+        )
+        .mockImplementationOnce(() => {
+          const firstStub = sessions.getByName(sessionId);
+          return {
+            createSessionWithInitialAdmission: async firstInput => {
+              if (faultPhase === 'after commit') {
+                const result = await firstStub.createSessionWithInitialAdmission(firstInput);
+                expect(result).toMatchObject({
+                  success: true,
+                  messageId: firstMessageId,
+                  compatibilityDelivery: 'sent',
+                });
+                committedEvents = await queuedEvents();
+              }
+              throw resetError;
+            },
+          };
+        });
+
+      await expect(createWithInitialAdmissionReplay(getStub, input)).resolves.toEqual({
+        success: true,
+        outcome: 'queued',
+        messageId: firstMessageId,
+        compatibilityDelivery: 'sent',
+      });
+      expect(getStub).toHaveBeenCalledTimes(2);
+      await expect(stub.getSession()).resolves.toMatchObject({
+        type: 'found',
+        messages: [{ messageId: firstMessageId, state: 'accepted' }],
+      });
+      expect(peer.deliverCalls).toHaveLength(1);
+      expect(peer.deliverCalls[0]?.messages.map(message => message.messageId)).toEqual([
+        firstMessageId,
+      ]);
+      const storedEvents = await queuedEvents();
+      expect(storedEvents).toEqual([
+        { entity: `cloud-message/queued/${firstMessageId}`, cursor: expect.any(Number) },
+      ]);
+      if (faultPhase === 'after commit') expect(storedEvents).toEqual(committedEvents);
+    }
+  );
+
   it('publishes background status for preparation, input waits, answers, completion, and failure without a chat socket', async () => {
     const { stub, peer, sessionId, kiloId, sessionMetadata, sandboxSelection } =
       await setupGeneratedTitleSession();

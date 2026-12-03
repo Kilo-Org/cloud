@@ -53,12 +53,14 @@ import {
   SESSION_CREATE_INTENT_FINGERPRINT_KEY,
   SESSION_CREATE_TOMBSTONED_IDS_KEY,
   SESSION_CREATE_WORKTREE_ENABLED_KEY,
+  startNewSession,
   type SessionRegistrationContext,
 } from './session-registration.js';
 import { prepareInputToSessionCreateRequest } from '../router/handlers/session-prepare.js';
 import { VERCEL_RUNTIME_UPGRADE_REASON } from '../sandbox-selection.js';
 import { vercelRuntimeBaseDigest } from '../byoc/vercel-runtime-base.js';
 import { PrepareSessionInput, StartSessionInput } from '../router/schemas.js';
+import { projectTrpcErrorData } from '../trpc-error.js';
 
 const {
   admitOperationMock,
@@ -150,10 +152,13 @@ vi.mock('../db/pg.js', () => ({
   getPgDb: getPgDbMock,
 }));
 
-vi.mock('../utils/do-retry.js', () => ({
-  withDORetry: (getStub: () => unknown, operation: (stub: unknown) => unknown): unknown =>
-    operation(getStub()),
-}));
+vi.mock(import('../utils/do-retry.js'), async importOriginal => {
+  const actual = await importOriginal();
+  return {
+    withDORetry: (getStub, operation, name, config) =>
+      config?.scope ? actual.withDORetry(getStub, operation, name, config) : operation(getStub()),
+  };
+});
 
 vi.mock('../session-identity.js', async importOriginal => {
   const actual = await importOriginal<typeof SessionPlaneModule>();
@@ -4455,14 +4460,86 @@ describe('createSessionWithLedger admission ladder', () => {
     });
   });
 
-  it('marks the row reconcile-pending when the DO transport outcome is unknown', async () => {
+  it('replays grouped admission on the same object and settles once with the original message ID', async () => {
+    const firstStub = makeDoStub({
+      createSessionWithInitialAdmission: vi
+        .fn()
+        .mockRejectedValue(new Error('internal error; reference = example-reference')),
+    });
+    const replayStub = makeDoStub();
+    const ctx = makeContext(firstStub);
+    vi.mocked(ctx.env.SANDBOX_SESSION.get)
+      .mockReturnValueOnce(firstStub as unknown as ReturnType<Env['SANDBOX_SESSION']['get']>)
+      .mockReturnValueOnce(replayStub as unknown as ReturnType<Env['SANDBOX_SESSION']['get']>);
+
+    await expect(
+      createSessionWithLedger(makeRequest(), ctx, {
+        ...CREATE_OPTIONS,
+        includeInitialMessage: true,
+      })
+    ).resolves.toMatchObject({ messageId: INITIAL_MESSAGE_ID, delivery: 'queued' });
+
+    expect(ctx.env.SANDBOX_SESSION.get).toHaveBeenCalledTimes(2);
+    expect(ctx.env.SANDBOX_SESSION.idFromName).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(ctx.env.SANDBOX_SESSION.idFromName).mock.calls[0]).toEqual(
+      vi.mocked(ctx.env.SANDBOX_SESSION.idFromName).mock.calls[1]
+    );
+    expect(firstStub.createSessionWithInitialAdmission).toHaveBeenCalledOnce();
+    expect(replayStub.createSessionWithInitialAdmission.mock.calls).toEqual(
+      firstStub.createSessionWithInitialAdmission.mock.calls
+    );
+    expect(createCliSessionMock).toHaveBeenCalledOnce();
+    expect(deleteCliSessionMock).not.toHaveBeenCalled();
+    expect(markReconcilePendingMock).not.toHaveBeenCalled();
+    expect(settleOperationMock).toHaveBeenCalledExactlyOnceWith(
+      expect.any(Object),
+      expect.objectContaining({
+        status: 'completed',
+        outcomeCode: 'ok',
+        canonicalResult: expect.objectContaining({
+          initialMessageId: INITIAL_MESSAGE_ID,
+          delivery: 'queued',
+        }),
+      })
+    );
+  });
+
+  it.each([
+    new Error('rpc timed out'),
+    Object.assign(new Error('internal error'), { retryable: true }),
+    new Error('internal error; reference = '),
+    new Error('Durable Object reset because its code was updated unexpectedly'),
+    Object.assign(new Error('internal error; reference = example-reference'), { remote: true }),
+    Object.assign(new Error('internal error; reference = example-reference'), { overloaded: true }),
+    Object.assign(new Error('Durable Object is overloaded'), { retryable: true }),
+    Object.assign(
+      new Error(
+        'Durable Object storage operation exceeded timeout which caused object to be reset.'
+      ),
+      { retryable: true, durableObjectReset: true }
+    ),
+    Object.assign(new Error('Durable Object exceeded its CPU time limit and was reset.'), {
+      retryable: true,
+      durableObjectReset: true,
+    }),
+    Object.assign(new Error("Durable Object's isolate exceeded its memory limit and was reset."), {
+      retryable: true,
+      durableObjectReset: true,
+    }),
+  ])('keeps ownership and marks the ledger reconcile-pending without replaying %s', async error => {
     const doStub = makeDoStub({
-      createSessionWithInitialAdmission: vi.fn().mockRejectedValue(new Error('rpc timed out')),
+      createSessionWithInitialAdmission: vi.fn().mockRejectedValue(error),
     });
     const ctx = makeContext(doStub);
 
-    await expect(runCreate(ctx)).rejects.toThrow('rpc timed out');
+    await expect(runCreate(ctx)).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Initial session admission could not be confirmed',
+      cause: expect.objectContaining({ retryable: false }),
+    });
 
+    expect(doStub.createSessionWithInitialAdmission).toHaveBeenCalledOnce();
+    expect(deleteCliSessionMock).not.toHaveBeenCalled();
     expect(markReconcilePendingMock).toHaveBeenCalledWith(expect.any(Object), {
       rowId: ROW_ID,
     });
@@ -4473,6 +4550,98 @@ describe('createSessionWithLedger admission ladder', () => {
       }),
       expect.any(Object)
     );
+  });
+
+  it.each(['persistent error', 'explicit replay rejection'])(
+    'does not settle after a %s',
+    async failure => {
+      const reset = new Error('Durable Object reset because its code was updated.');
+      const doStub = makeDoStub();
+      const admit = doStub.createSessionWithInitialAdmission.mockRejectedValueOnce(reset);
+      if (failure === 'persistent error') admit.mockRejectedValueOnce(reset);
+      else
+        admit.mockResolvedValueOnce({
+          success: false,
+          code: 'BAD_REQUEST',
+          error: 'registration rejected',
+        });
+
+      await expect(runCreate(makeContext(doStub))).rejects.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Initial session admission could not be confirmed',
+        cause: expect.objectContaining({ retryable: false }),
+      });
+      expect(admit).toHaveBeenCalledTimes(2);
+      expect(deleteCliSessionMock).not.toHaveBeenCalled();
+      expect(settleOperationMock).not.toHaveBeenCalled();
+      expect(markReconcilePendingMock).toHaveBeenCalledExactlyOnceWith(expect.any(Object), {
+        rowId: ROW_ID,
+      });
+    }
+  );
+
+  it('retains unkeyed ownership and does not advertise a client retry after cancellation', async () => {
+    const controller = new AbortController();
+    const doStub = makeDoStub({
+      createSessionWithInitialAdmission: vi.fn().mockImplementationOnce(() => {
+        controller.abort();
+        throw new Error('Durable Object reset because its code was updated.');
+      }),
+    });
+    const ctx = { ...makeContext(doStub), signal: controller.signal };
+    const error: unknown = await startNewSession(makeRequest({ options: undefined }), ctx).catch(
+      (cause: unknown) => cause
+    );
+
+    expect(error).toBeInstanceOf(TRPCError);
+    if (!(error instanceof TRPCError)) throw new Error('Expected a tRPC error');
+    expect(error.code).toBe('SERVICE_UNAVAILABLE');
+    expect(
+      projectTrpcErrorData({ code: error.code, httpStatus: 503 }, error.message, error.cause)
+    ).toMatchObject({
+      retryable: false,
+      clientError: { code: 'SERVICE_UNAVAILABLE', retryable: false },
+    });
+    expect(doStub.createSessionWithInitialAdmission).toHaveBeenCalledOnce();
+    expect(createCliSessionMock).toHaveBeenCalledOnce();
+    expect(deleteCliSessionMock).not.toHaveBeenCalled();
+    expect(admitOperationMock).not.toHaveBeenCalled();
+  });
+
+  it('includes jitter and the pending replay in the 500 ms admission budget', async () => {
+    vi.useFakeTimers();
+    try {
+      const firstAttempt = Promise.withResolvers<void>();
+      const doStub = makeDoStub();
+      const admit = doStub.createSessionWithInitialAdmission
+        .mockImplementationOnce(() => {
+          firstAttempt.resolve();
+          throw new Error('Durable Object reset because its code was updated.');
+        })
+        .mockImplementationOnce(() => new Promise(() => {}));
+      const result = runCreate(makeContext(doStub));
+      const outcome = result.catch((error: unknown) => error);
+      await firstAttempt.promise;
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(24);
+      expect(admit).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(76);
+      expect(admit).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(399);
+      expect(markReconcilePendingMock).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(outcome).resolves.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Initial session admission could not be confirmed',
+      });
+      expect(markReconcilePendingMock).toHaveBeenCalledExactlyOnceWith(expect.any(Object), {
+        rowId: ROW_ID,
+      });
+      expect(deleteCliSessionMock).not.toHaveBeenCalled();
+      expect(settleOperationMock).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('surfaces a typed retryable internal error when the completed settle fails after a successful DO registration', async () => {
@@ -5684,7 +5853,9 @@ describe('createSessionWithLedger takeover reconciliation ladder', () => {
     const ctx = makeContext(doStub);
 
     // First retry: fresh allocation, then unknown transport.
-    await expect(runCreate(ctx)).rejects.toThrow('rpc timed out');
+    await expect(runCreate(ctx)).rejects.toThrow(
+      'Initial session admission could not be confirmed'
+    );
 
     // The fresh allocation recorded its new IDs on the reconcile_pending row
     // and the unknown transport kept the row reconcile-pending.
@@ -5830,7 +6001,9 @@ describe('createSessionWithLedger worktree and ownership reconciliation', () => 
       register.mockRejectedValueOnce(new Error('registration response lost'));
       createCliSessionMock.mockResolvedValue({ status: 'ready' });
 
-      await expect(runCreate(ctx, input)).rejects.toThrow('registration response lost');
+      await expect(runCreate(ctx, input)).rejects.toThrow(
+        clone ? 'registration response lost' : 'Initial session admission could not be confirmed'
+      );
       const progress = Object.assign(
         {},
         ...recordOperationProgressMock.mock.calls.map(call => call[2])

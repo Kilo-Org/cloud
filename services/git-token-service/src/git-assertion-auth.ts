@@ -82,10 +82,14 @@ const utsGate = createUtsUserGate({
       scope: 'git-token-service:github-user-authorizations.read',
       requiresSession: true,
       org: 'forbidden',
+      feed: 'refresh',
       actorWorkloads: FORGE_WORKLOADS,
     },
     // An integration's unattended project-exact read, from the `git-forge` grant its user gave
     // while enabling the integration's projects. Personal or organization integrations.
+    // `feed: 'refresh'` bounds a revoked grant's already-minted bearer: it can still release
+    // only until the feed serves a head dated after the revocation (about a second by design,
+    // 30 s at worst; see the verifier's `Route.feed`).
     gitlabCredentials: {
       scope: GITLAB_CREDENTIALS_READ_SCOPE,
       requiresSession: true,

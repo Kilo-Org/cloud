@@ -151,7 +151,14 @@ export type Route = {
   org?: string;
   /** The route needs a live session (`sid`), whatever its scope's registry entry says; UTS only. */
   requiresSession?: boolean;
-  /** Do not release a credential from a cached revocation list. UTS only. */
+  /**
+   * Refetch the revocation feed before deciding, and refuse when no fresh head counts instead
+   * of serving the held list; UTS only. A refetch can still return the head that was current
+   * when a revocation committed (a feed object dates a changed list from its next backfill), so
+   * a token revoked in that interval passes until the newer dated head is served — normally
+   * about a second, and never past the 30 s a fetched head may be old
+   * (`FEED_MAX_FETCHED_HEAD_AGE_MS`), after which this mode answers unavailable.
+   */
   feed?: 'refresh';
 };
 

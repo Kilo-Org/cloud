@@ -162,7 +162,9 @@ export function readConfig(vars: Record<string, unknown>): ConfigResult {
     loginMode === 'scoped-member' &&
     mintEnvironment !== 'production'
   ) {
-    problems.push('MIGRATION_PROXY_GITHUB_RELAY_MINT: production scoped-member requires relay mint');
+    problems.push(
+      'MIGRATION_PROXY_GITHUB_RELAY_MINT: production scoped-member requires relay mint'
+    );
   }
   if (mintEnvironment !== null) {
     const stagingApp = v.MIGRATION_PROXY_GITHUB_APP_ID === MIGRATION_PROXY_GITHUB_MINT.appId;
@@ -178,7 +180,9 @@ export function readConfig(vars: Record<string, unknown>): ConfigResult {
       mintEnvironment === 'production' &&
       (environment !== 'production' || stagingApp || stagingInstallation)
     ) {
-      problems.push('MIGRATION_PROXY_GITHUB_RELAY_MINT: requires a separate production installation');
+      problems.push(
+        'MIGRATION_PROXY_GITHUB_RELAY_MINT: requires a separate production installation'
+      );
     }
     if (relayUrl === null || (local && !isLoopbackUrl(relayUrl))) {
       problems.push('MIGRATION_PROXY_GITHUB_RELAY_MINT: requires a relay URL for this environment');

@@ -74,6 +74,22 @@ export type StsVerifier = {
   verifier: Verifier<false>;
 };
 
+/**
+ * One opt-in installation-mint route. The App and installation IDs are plain strings because the
+ * production pair is configured, while the staging pair is pinned; the runtime check is unchanged.
+ */
+type MintRouteConfig = {
+  name: 'mint' | 'mint-proof';
+  post: MintPost | undefined;
+  sts: StsVerifier | undefined;
+  appId: string;
+  installationId: string;
+  scope: string;
+  authRefusal: string;
+  upstreamRefusal: string;
+  inFlight: boolean;
+};
+
 export type RelayDeps = {
   /** One per STS environment the relay serves; the first answers tokens of no known issuer. */
   verifiers: readonly StsVerifier[];
@@ -188,7 +204,7 @@ export function createRelay(deps: RelayDeps): (request: RelayRequest) => Promise
       request.target === MIGRATION_PROXY_GITHUB_MINT_PROOF.path
     ) {
       const authorization = request.headers.get(RELAY_AUTHORIZATION_HEADER);
-      let mintRoute: typeof mint | typeof mintProof = mint;
+      let mintRoute: MintRouteConfig = mint;
       if (request.target === MIGRATION_PROXY_GITHUB_MINT_PROOF.path) {
         mintRoute = mintProof;
       } else if (
@@ -199,7 +215,8 @@ export function createRelay(deps: RelayDeps): (request: RelayRequest) => Promise
       ) {
         mintRoute = productionMint;
       }
-      const { name, post, sts, appId, installationId, scope, authRefusal, upstreamRefusal } = mintRoute;
+      const { name, post, sts, appId, installationId, scope, authRefusal, upstreamRefusal } =
+        mintRoute;
       if (sts === undefined || post === undefined) {
         return finish(refusal(403, 'not_allowed'), 'path_not_allowed');
       }

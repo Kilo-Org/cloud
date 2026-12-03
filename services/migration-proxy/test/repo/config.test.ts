@@ -126,7 +126,10 @@ describe('the real wrangler.jsonc', () => {
     expect(loaded.ok && loaded.config.loginMode).toBe('scoped-member');
     const staging = stagingVars();
     expect(
-      readConfig({ ...relayed, MIGRATION_PROXY_GITHUB_APP_ID: staging.MIGRATION_PROXY_GITHUB_APP_ID })
+      readConfig({
+        ...relayed,
+        MIGRATION_PROXY_GITHUB_APP_ID: staging.MIGRATION_PROXY_GITHUB_APP_ID,
+      })
     ).toEqual({
       ok: false,
       problems: ['MIGRATION_PROXY_GITHUB_RELAY_MINT: requires a separate production installation'],

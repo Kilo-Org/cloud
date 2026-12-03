@@ -1715,7 +1715,7 @@ describe('phase 2 C1 grants under the shipped policies', () => {
     }
   );
 
-  it('hands the migration proxy its GitHub relay read only in staging', async () => {
+  it('hands the migration proxy its GitHub relay read in both deployed environments', async () => {
     const entry = STS_GITHUB_RELAY_MIGRATION_PROXY_READ;
     const signed: Array<Parameters<TokenSignerDO['mint']>[0]> = [];
     const spy = vi.spyOn(env.STS_TOKEN_SIGNER_DO, 'getByName').mockImplementation(
@@ -1730,6 +1730,11 @@ describe('phase 2 C1 grants under the shipped policies', () => {
     );
     try {
       await mintAsShipped('staging', 'migration-proxy', entry);
+      // The production grant reaches the signer too; the signer itself answers unavailable here.
+      expect(await mintAsShipped('production', 'migration-proxy', entry)).toEqual({
+        status: 'unavailable',
+        retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS,
+      });
     } finally {
       spy.mockRestore();
     }
@@ -1739,9 +1744,13 @@ describe('phase 2 C1 grants under the shipped policies', () => {
         workload: 'migration-proxy',
         request: { tokens: [{ audience: entry.audience, scope: entry.scope }] },
       }),
+      expect.objectContaining({
+        environment: 'production',
+        workload: 'migration-proxy',
+        request: { tokens: [{ audience: entry.audience, scope: entry.scope }] },
+      }),
     ]);
     for (const [environment, workload] of [
-      ['production', 'migration-proxy'],
       ['staging', 'web'],
       ['staging', 'ai-gateway'],
     ] as const) {

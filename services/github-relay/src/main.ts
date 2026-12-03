@@ -52,7 +52,9 @@ const productionMigrationProxyMint = (() => {
     installationId === MIGRATION_PROXY_GITHUB_MINT.installationId ||
     !environments.includes('production')
   ) {
-    throw new Error('Production mint requires its own App, installation and production STS verifier');
+    throw new Error(
+      'Production mint requires its own App, installation and production STS verifier'
+    );
   }
   return { appId, installationId, post: postInstallationMint };
 })();

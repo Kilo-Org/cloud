@@ -197,7 +197,7 @@ async function launch(owner = GRANT_OWNER, worktreeId?: string) {
  * Registers a #13631 bot runtime: its reservation and lease are stored first, as the launch does,
  * and the registration matches them. UTS runtime handles are selected.
  */
-async function launchBot() {
+async function launchBot(flag = true) {
   const sessionId = `workspace_${crypto.randomUUID()}`;
   const sandboxId = await generateSandboxId(sessionId);
   const kiloSessionId = `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;
@@ -254,7 +254,7 @@ async function launchBot() {
               orgId: GRANT_ORG,
               createdOnPlatform: 'slack',
             },
-            auth: { kiloSessionId, kilocodeToken: kiloToken, botRuntime: true },
+            auth: { kiloSessionId, kilocodeToken: kiloToken, ...(flag ? { botRuntime: true } : {}) },
             agent: { mode: 'code', model: 'test/model' },
             repository: { type: 'github', repo: 'acme/widgets', upstreamBranch: 'main' },
             workspace: {
@@ -1278,8 +1278,10 @@ describe('C5 sandbox grant through the Session DO', () => {
       Object.assign(env, { RUNTIME_HANDLE_ISSUER: 'legacy' });
     });
 
-    it('serves a reserved bot runtime its lease-backed handle through verified use', async () => {
-      const { stub, peer, kiloToken } = await launchBot();
+    it.each([true, false])(
+      'serves a reserved bot runtime its lease-backed handle through verified use (flag %s)',
+      async flag => {
+      const { stub, peer, kiloToken } = await launchBot(flag);
       const handle = await stub.issueRuntimeCredentialProxyGrant(fence('alloc_bot'), ATTEMPT);
       if (typeof handle !== 'string') throw new Error('expected the bot handle');
       expect(isUtsRuntimeHandle(handle)).toBe(false);
@@ -1306,6 +1308,16 @@ describe('C5 sandbox grant through the Session DO', () => {
       expect(served && 'token' in served ? served.token : null).toBe(kiloToken);
       // A replay at the same fence reuses the handle.
       expect(await stub.issueRuntimeCredentialProxyGrant(fence('alloc_bot'), ATTEMPT)).toBe(handle);
+      }
+    );
+
+    it('takes the bot flag with no stored reservation as no bot', async () => {
+      const { stub } = await launchBot();
+      await runInDurableObject(stub, async (_instance, state) => {
+        await state.storage.delete('bot_runtime_reservation');
+      });
+      const handle = await stub.issueRuntimeCredentialProxyGrant(fence('alloc_bot'), ATTEMPT);
+      expect(typeof handle).not.toBe('string');
     });
 
     it('refuses a user runtime a handle without its sandbox grant', async () => {

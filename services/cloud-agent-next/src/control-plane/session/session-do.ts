@@ -1547,7 +1547,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   }
 
   private async runtimeProxyBacking(): Promise<RuntimeProxyBacking | null> {
-    if (this.metadata?.auth.botRuntime) {
+    if (await this.isReservedBot()) {
       const bot = await this.botRuntime.read();
       return (
         bot && {
@@ -1794,7 +1794,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     // reflect the latest state at issuance time (parity with the legacy
     // `SandboxSession.ts` token-then-fence read order). Only its expiry is read,
     // and every destination's token shares it.
-    const destination = this.metadata?.auth.botRuntime ? 'kilo-gateway' : 'kilo-api';
+    const botRuntime = await this.isReservedBot();
+    const destination = botRuntime ? 'kilo-gateway' : 'kilo-api';
     const token = await this.getRuntimeToken(destination).catch((error: unknown) => {
       const denial = runtimeProxyAuthorizationDenial(error);
       if (denial) return denial;
@@ -1805,7 +1806,6 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     // C5: the allocation admits its sandbox grant before the handle exists; a failed write fails it.
     // It runs in the serial queue, so a stop or delete either ends what it reserved or runs first.
     let sandboxSessionKey: string | undefined;
-    const botRuntime = await this.isReservedBot();
     const issuer = botRuntime ? 'legacy' : localCredentialIssuer(this.env.RUNTIME_HANDLE_ISSUER);
     if (!botRuntime && sandboxGrantSelected(this.env)) {
       const attemptId = issuance?.attemptId;
@@ -1867,7 +1867,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     destination?: RuntimeTokenDestination | 'ingest-binding'
   ): Promise<RuntimeProxyGrantResolution> {
     await this.initialized;
-    const botRuntime = this.metadata?.auth.botRuntime === true;
+    const botRuntime = await this.isReservedBot();
     const target =
       destination === 'ingest-binding'
         ? botRuntime
@@ -2102,7 +2102,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       });
     }
     const metadata = await this.getMetadata();
-    if (metadata?.auth.botRuntime) {
+    if (await this.isReservedBot()) {
       return destination === 'kilo-gateway' ? this.botRuntime.getToken(beforeRenew) : null;
     }
     if (destination === 'session-ingest') {
@@ -2614,12 +2614,12 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   }
 
   /**
-   * The session is a bot runtime only when its stored reservation and lease match its
-   * registration, as registration itself checks; the metadata flag alone establishes nothing.
+   * The session is a bot runtime exactly when its stored reservation and lease match its
+   * registered identity, as registration itself checks. The metadata flag takes no part.
    */
   private async isReservedBot(): Promise<boolean> {
     const metadata = this.metadata;
-    if (metadata?.auth.botRuntime !== true) return false;
+    if (metadata === null) return false;
     const bot = await this.botRuntime.read();
     return (
       bot !== null &&

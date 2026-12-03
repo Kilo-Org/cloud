@@ -63,6 +63,7 @@ it.each(['url', 'secret'])(
           compatibility_flags: service.compatibility_flags,
           vars: {
             ...service.vars,
+            USAGE_WRITER_AUTH: 'legacy',
             USAGE_WRITER_URL:
               missing === 'url' ? undefined : 'http://127.0.0.1:1/api/internal/usage/record',
             USAGE_WRITER_SECRET: missing === 'secret' ? undefined : 'synthetic-writer-secret',

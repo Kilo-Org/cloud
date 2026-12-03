@@ -3112,6 +3112,13 @@ export const cliSessionsV2Router = createTRPCRouter({
           throw new TRPCError({ code: 'CONFLICT', message, cause: err });
         }
         const code = sessionTrpcErrorCode(err);
+        if (code === 'SERVICE_UNAVAILABLE') {
+          throw new TRPCError({
+            code,
+            message: err instanceof Error ? err.message : 'Session deletion is retryable',
+            cause: err,
+          });
+        }
         if (
           code === 'FORBIDDEN' ||
           code === 'UNAUTHORIZED' ||
@@ -3124,7 +3131,7 @@ export const cliSessionsV2Router = createTRPCRouter({
             cause: err,
           });
         }
-        if (!isSessionNotFoundError(err)) {
+        if (code !== 'NOT_FOUND') {
           captureException(err, {
             tags: { source: 'cli-sessions-v2-router', endpoint: 'delete' },
             extra: {
@@ -3132,7 +3139,11 @@ export const cliSessionsV2Router = createTRPCRouter({
               cloud_agent_session_id: session.cloud_agent_session_id,
             },
           });
-          cleanup = 'pending';
+          throw new TRPCError({
+            code: 'SERVICE_UNAVAILABLE',
+            message: 'Cloud Agent could not confirm session deletion',
+            cause: err,
+          });
         }
         // Session not found in cloud-agent DO — already gone, continue with DB cleanup.
       }

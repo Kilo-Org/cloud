@@ -619,6 +619,9 @@ async function defaultAdmitPrompt(params: {
   if (result.type === 'queue-full') {
     return pendingQueueFullAdmissionFailure();
   }
+  if (result.type === 'bot-runtime-stopped') {
+    return { success: false, code: 'FORBIDDEN', error: 'Bot runtime stopped' };
+  }
   return {
     success: true,
     outcome: 'queued',

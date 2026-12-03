@@ -1199,7 +1199,13 @@ describe('UTS kilo-api forwarded-grant admission', () => {
       path = '/trpc/getSession',
       method = 'GET',
       headers = {},
-    }: { path?: string; method?: string; headers?: Record<string, string> } = {}
+      acceptBotGrants = false,
+    }: {
+      path?: string;
+      method?: string;
+      headers?: Record<string, string>;
+      acceptBotGrants?: boolean;
+    } = {}
   ) {
     const app = new Hono<HonoContext>();
     app.use('/trpc/*', authMiddleware);
@@ -1221,6 +1227,7 @@ describe('UTS kilo-api forwarded-grant admission', () => {
         USER_BEARER_ACCEPT: 'legacy-and-uts',
         UTS_PREPARATION_READ_ACCEPT: 'true',
         UTS_KILO_API_WRITE_ACCEPT: 'true',
+        UTS_BOT_WORK_GRANT_ACCEPT: acceptBotGrants ? 'true' : undefined,
         ENVIRONMENT: 'development',
         UTS_FEED: (await fixture).feed,
       } as Env,
@@ -1245,34 +1252,27 @@ describe('UTS kilo-api forwarded-grant admission', () => {
     expect(validateKiloToken).not.toHaveBeenCalled();
   });
 
-  it('admits a write grant on each write procedure and a read grant on none', async () => {
-    const write = await mint(writeClaims);
-    for (const path of [
-      'initiateFromKilocodeSessionV2',
-      'sendMessageV2',
-      'answerQuestion',
-      'answerPermission',
-      'interruptSession',
-      'rejectQuestion',
-    ]) {
-      expect((await request(write, { path: `/trpc/${path}`, method: 'POST' })).status, path).toBe(
-        200
-      );
+  it.each([false, true])(
+    'admits only a write grant on each write procedure (bot receiver active=%s)',
+    async acceptBotGrants => {
+      const write = await mint(writeClaims);
+      const read = await mint();
+      for (const path of [
+        'initiateFromKilocodeSessionV2',
+        'sendMessageV2',
+        'answerQuestion',
+        'answerPermission',
+        'interruptSession',
+        'rejectQuestion',
+      ]) {
+        const options = { path: `/trpc/${path}`, method: 'POST', acceptBotGrants };
+        const admitted = await request(write, options);
+        expect(admitted.status, path).toBe(200);
+        await expect(admitted.json()).resolves.toMatchObject({ scoped: readClaims.sub });
+        expect((await request(read, options)).status, path).toBe(403);
+      }
     }
-    const read = await mint();
-    for (const path of [
-      'initiateFromKilocodeSessionV2',
-      'sendMessageV2',
-      'answerQuestion',
-      'answerPermission',
-      'interruptSession',
-      'rejectQuestion',
-    ]) {
-      expect((await request(read, { path: `/trpc/${path}`, method: 'POST' })).status, path).toBe(
-        403
-      );
-    }
-  });
+  );
 
   it('lets a write grant use the model lookup but not preparation history', async () => {
     const write = await mint(writeClaims);

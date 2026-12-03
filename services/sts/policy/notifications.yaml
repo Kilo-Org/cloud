@@ -2,7 +2,8 @@
 # notifications-staging deployment shares production resources and has no supported config, so it
 # gets no policy. The two NOTIFICATIONS_ names live in /workloads/notifications; NEXTAUTH_SECRET
 # and INTERNAL_API_SECRET resolve from /shared. It reads the web app's glanceable agents snapshot
-# with a web:glanceable-snapshot.read token.
+# with a web:glanceable-snapshot.read token, and asks UTS which mobile delivery registrations'
+# grants are live with a uts:grants.live.read token before it sends to them.
 workload: notifications
 environments:
   - production
@@ -15,5 +16,7 @@ secrets:
   - INTERNAL_API_SECRET
 audiences:
   - web
+  - uts
 scopes:
   - web:glanceable-snapshot.read
+  - uts:grants.live.read

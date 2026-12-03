@@ -1769,11 +1769,17 @@ async function discardUnadmittedSibling(
     throw error;
   }
   try {
-    await withDORetry(
+    const result = await withDORetry(
       () => getSandboxSessionStub(ctx.env, ctx.userId, progress.cloudAgentSessionId),
       stub => stub.deleteSession(),
       'deleteSession'
     );
+    if (result === 'revocation-pending') {
+      throw new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'bot_runtime_revocation_pending',
+      });
+    }
   } catch (error) {
     logControlDiagnostic(
       'worktree_chat_result',

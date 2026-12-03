@@ -159,6 +159,12 @@ describe('workflow grant scopes', () => {
     expect(refusal([orgScope], ORG)).toBeNull();
   });
 
+  it('refuses an account-only scope bound to an organization', () => {
+    const accountScope = 'session-ingest:instances.read';
+    expect(refusal([accountScope])).toBeNull();
+    expect(refusal([accountScope], ORG)).toBe(accountScope);
+  });
+
   it('refuses an unregistered scope', () => {
     expect(refusal(['cloud-agent-next:unknown'])).toBe('cloud-agent-next:unknown');
   });

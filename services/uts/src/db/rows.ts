@@ -418,6 +418,9 @@ const GuidedProviderAttemptRowSchema = z.strictObject({
   completion_hash: sha256.nullable(),
   claimed_at: timestamp.nullable(),
   flow_id: uuid.nullable(),
+  import_account_id: z.string().nullable(),
+  import_web_flow_id: uuid.nullable(),
+  import_legacy_provider_subject: z.string().nullable(),
 });
 
 const GuidedSigninContinuationRowSchema = z.strictObject({

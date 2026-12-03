@@ -82,7 +82,6 @@ const launchedSubject = '2ad2e1dd-0a2b-4d71-8d33-6e6fb2a1c6f0';
 
 beforeEach(() => {
   jest.resetAllMocks();
-  delete process.env.UTS_BROWSER_SESSION_COHORT;
   lastReservation = undefined;
   jest.mocked(recordAuthEvent).mockResolvedValue(undefined);
   issuer = 'retry';
@@ -141,7 +140,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  delete process.env.UTS_BROWSER_SESSION_COHORT;
   expect(readServerSecret).not.toHaveBeenCalled();
   expect(getRedisClient).not.toHaveBeenCalled();
 });
@@ -223,7 +221,6 @@ test.each(['signed_in', 'failed'] as const)('issuer %s audit carries outcome onl
 });
 
 test('a subject-bound claim keeps its subject across a freeze and another callback result', async () => {
-  process.env.UTS_BROWSER_SESSION_COHORT = 'staff';
   authority = { ...initial, user_id: launchedSubject, family: 'nextauth' };
   proof = { ...startProof, facts: { expected_subject: launchedSubject } };
 
@@ -233,7 +230,6 @@ test('a subject-bound claim keeps its subject across a freeze and another callba
     reservation: { kind: 'ready', expectedSubject: launchedSubject },
   });
 
-  delete process.env.UTS_BROWSER_SESSION_COHORT;
   const other = await callback('synthetic-other-code');
   expect({ status: other.status, cookies: other.headers.getSetCookie() }).toEqual({
     status: 400,
@@ -266,6 +262,27 @@ test.each(['other-subject', null])(
     expect(releaseBrowserAuthority).not.toHaveBeenCalled();
   }
 );
+
+test('a transient failure of a start bound only by its own record frees the browser to start again', async () => {
+  proof = { ...startProof, facts: { expected_subject: launchedSubject } };
+
+  const first = await callback();
+  expect(lastReservation).toMatchObject({ kind: 'ready', expectedSubject: launchedSubject });
+  expect(first.status).toBe(503);
+  expect(await first.text()).toBe('The sign-in could not finish. Start the sign-in again.');
+  const ordinary = createHash('sha256').update(state).update('\0').update(code).digest('hex');
+  expect(releaseBrowserAuthority).toHaveBeenCalledWith(
+    initial,
+    `${ordinary}\0cohort\0${launchedSubject}`
+  );
+  expect(publishBrowserAuthority).not.toHaveBeenCalled();
+
+  // The consumed start named the account; a reload finds nothing to claim and never signs in.
+  const reload = await callback();
+  expect(reload.status).toBe(400);
+  expect(lastReservation).toEqual({ kind: 'stale' });
+  expect(publishBrowserAuthority).not.toHaveBeenCalled();
+});
 
 test('a reauth callback uses only the reauth subject and the existing issue claim', async () => {
   authority = { ...initial, user_id: launchedSubject, family: 'uts' };

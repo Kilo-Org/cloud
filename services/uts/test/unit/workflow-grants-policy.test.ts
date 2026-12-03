@@ -149,8 +149,8 @@ describe('workflow grant scopes', () => {
   });
 
   it('refuses a scope no first-party web client may hold', () => {
-    expect(refusal(['kilo-api:permission-policy.read'])).toBe('kilo-api:permission-policy.read');
-    expect(refusal(['kilo-api:delivery.manage'])).toBe('kilo-api:delivery.manage');
+    expect(refusal(['kilo-api:organizations.read'])).toBe('kilo-api:organizations.read');
+    expect(refusal(['kilo-gateway:inference'])).toBe('kilo-gateway:inference');
   });
 
   it('needs the organization a scope asks for', () => {

@@ -965,6 +965,17 @@ export const BFF_PERSONAL_RESOURCE_SCOPES = [
 ] as const;
 
 /**
+ * Every scope the web BFF mints from a live browser session for its resource tokens. The live
+ * session is the authority: none of these is a durable workflow-grant scope, even though the
+ * registry names `kilo-web` for them.
+ */
+export const BFF_RESOURCE_SCOPES: ReadonlySet<string> = new Set([
+  ...BFF_ORG_RESOURCE_SCOPES,
+  ...BFF_ATTRIBUTION_RESOURCE_SCOPES,
+  ...BFF_PERSONAL_RESOURCE_SCOPES,
+]);
+
+/**
  * The attribution scopes the organization route offers: only when the attribution receiver accepts
  * UTS tokens AND the environment registers its origin. Staging registers none, so it never offers
  * them whatever the readiness switch says.

@@ -57,6 +57,25 @@ describe('clientReturnOrigin', () => {
     expect(clientReturnOrigin(webRequest(CALLBACKS.production), 'development')).toBeNull();
   });
 
+  it('accepts only a parsed HTTP loopback callback in development', () => {
+    for (const origin of ['http://localhost:4100', 'http://127.0.0.1:4100']) {
+      expect(clientReturnOrigin(webRequest(`${origin}/api/auth/uts/callback`), 'development')).toBe(
+        origin
+      );
+    }
+    for (const redirectUri of [
+      'https://localhost:4100/api/auth/uts/callback',
+      'http://0.0.0.0:4100/api/auth/uts/callback',
+      'http://localhost:4100/api/auth/uts/callback?x=1',
+      'http://localhost:4100/api/auth/uts/callback#x',
+      'http://user@localhost:4100/api/auth/uts/callback',
+      'http://localhost:4100/api/auth/uts/other',
+      'http://localhost:4101/api/auth/uts/callback/',
+    ]) {
+      expect(clientReturnOrigin(webRequest(redirectUri), 'development')).toBeNull();
+    }
+  });
+
   it('gives null when client_id or redirect_uri is missing or repeated', () => {
     const callback = CALLBACKS.production;
     for (const params of [

@@ -46,10 +46,15 @@ import {
 } from '@/lib/auth/pending-link';
 import { createOrUpdateUser, findUserByEmail, findUserIdByAuthProvider } from '@/lib/user';
 import {
+  GUIDED_ENROLLMENT_RESUME_PATH,
+  guidedLegacyIntent,
   guidedMigrationEnvironment,
   guidedLegacyReturn,
+  guidedPagePath,
   guidedRefusalPath,
+  MOVE_ACCOUNT_PATH,
 } from '@/lib/auth/guided-migration-config';
+import { completeGuidedEnrollment } from '@/lib/auth/guided-enrollment';
 import { verifyGuidedWorkosAccount } from '@/lib/auth/guided-migration-workos';
 import { processSSOUserLogin } from '@/lib/user/sso';
 import {
@@ -121,8 +126,59 @@ export async function POST(request: NextRequest): Promise<Response> {
     const movingAccount = guidedLegacyReturn(location);
     handoffId = z.uuid().safeParse(facts.data.utsImportHandoffId).data;
     if (provider === 'openai' && reauth) return refused(409, 'fresh_sign_in_required');
+    const enrollment = facts.data.guidedProof === true ? guidedLegacyIntent(location) : null;
+    if (enrollment?.kind === 'enroll') {
+      // "Create an account" from the guided move: a verified email creates the account here and
+      // the issuer flow resumes as that account. It never settles as an ordinary sign-in. Only a
+      // signed-out browser enrolls: a binding never used (initial) or signed out normally (ended).
+      const moveAccount = guidedPagePath(MOVE_ACCOUNT_PATH, enrollment.flow ?? undefined);
+      const domain = getLowerDomainFromEmail(account.google_user_email);
+      if (
+        attempt === undefined ||
+        reauth ||
+        (selected.kind !== 'initial' && selected.kind !== 'ended') ||
+        provider !== 'email' ||
+        !verifiedEmail ||
+        !domain ||
+        (await isEmailBlacklisted(account.google_user_email)) ||
+        (await isBlockedTLD(account.google_user_email))
+      ) {
+        return refused(409, 'fresh_sign_in_required', moveAccount);
+      }
+      const sso = await resolveSsoAuthorityForDomain(domain);
+      if (sso.status === 'misconfigured') return unavailable();
+      if (sso.status === 'required') return refused(409, 'fresh_sign_in_required', moveAccount);
+      const enrolled = await completeGuidedEnrollment({
+        receipt,
+        proof,
+        facts: facts.data,
+        headers: request.headers,
+      });
+      if (enrolled.status !== 'completed') {
+        return enrolled.status === 'unavailable'
+          ? unavailable()
+          : refused(409, 'fresh_sign_in_required', moveAccount);
+      }
+      // The resume route prepares the issuer grant and hands over its token only after it binds
+      // the interrupted Web sign-in to the new account.
+      const resume = new URLSearchParams({ attempt, flow: enrollment.flow ?? '' });
+      return browserSessionResponse({
+        status: 200,
+        json: {
+          outcome: 'guided_enrollment_completed',
+          location:
+            enrollment.flow === null
+              ? '/users/sign_in'
+              : `${GUIDED_ENROLLMENT_RESUME_PATH}?${resume}`,
+        },
+      });
+    }
     const existingId = await findUserIdByAuthProvider(provider, account.provider_account_id);
     if (proof.user_id !== null && proof.user_id !== existingId)
+      return refused(409, 'fresh_sign_in_required');
+    // A guided proof keeps its purpose while parked: once the move is paused or the receipt no
+    // longer names it, the receipt is refused rather than settled as an ordinary sign-in.
+    if (facts.data.guidedProof === true && movingAccount === null)
       return refused(409, 'fresh_sign_in_required');
     const existing = existingId ? await findUserById(existingId, db) : null;
     if (movingAccount && (!existing || provider === 'fake-login'))

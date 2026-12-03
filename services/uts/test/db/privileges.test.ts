@@ -813,6 +813,7 @@ describe('functions', () => {
       { routine: 'read_bot_runtime_delegation', grantee: 'uts_app' },
       { routine: 'read_browser_session', grantee: 'uts_app' },
       { routine: 'read_device_code', grantee: 'uts_app' },
+      { routine: 'read_guided_signin_return', grantee: 'uts_app' },
       { routine: 'read_passkey_assertion', grantee: 'uts_app' },
       { routine: 'read_selected_org_browser_session', grantee: 'uts_app' },
       { routine: 'read_web_session', grantee: 'uts_app' },

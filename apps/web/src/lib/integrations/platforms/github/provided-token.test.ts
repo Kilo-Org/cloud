@@ -1,7 +1,11 @@
 import { generateKeyPairSync } from 'node:crypto';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { kilocode_users, user_github_app_tokens } from '@kilocode/db/schema';
+import {
+  kilocode_users,
+  user_github_app_tokens,
+  user_github_forge_grants,
+} from '@kilocode/db/schema';
 import { createSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete-reasons';
 import { insertTestUser as insertFixtureUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { lockGitHubIdentity, lockGitHubIdentityWrites } from '@kilocode/db/github-identity';
@@ -249,6 +253,106 @@ describe('provided personal GitHub identity', () => {
       revokeStoredGitHubUserAuthorization('8080', 'standard', 'provider_revoked')
     ).resolves.toBeNull();
     expect((await getGitHubUserAuthorizationStatus(user.id)).connected).toBe(true);
+  });
+
+  it('binds the connect consent to the connection and replaces or ends it with the connection', async () => {
+    const user = await insertTestUser();
+    const bindings = async () =>
+      db
+        .select({
+          authorizationId: user_github_forge_grants.authorization_id,
+          grantId: user_github_forge_grants.grant_id,
+        })
+        .from(user_github_forge_grants)
+        .innerJoin(
+          user_github_app_tokens,
+          eq(user_github_app_tokens.id, user_github_forge_grants.authorization_id)
+        )
+        .where(eq(user_github_app_tokens.kilo_user_id, user.id));
+    const first = crypto.randomUUID();
+    const connected = await connectProvidedGitHubToken(
+      user.id,
+      { token: sentinel, expected: absent },
+      async () => first
+    );
+    if (connected.status !== 'connected') throw new Error('not connected');
+    expect(await bindings()).toEqual([
+      { authorizationId: connected.authorizationId, grantId: first },
+    ]);
+
+    // A reconnect is a new consent: its grant replaces the earlier one.
+    const second = crypto.randomUUID();
+    await connectProvidedGitHubToken(
+      user.id,
+      { token: replacement, expected: await current(user.id) },
+      async () => second
+    );
+    expect((await bindings()).map(({ grantId }) => grantId)).toEqual([second]);
+
+    // A reconnect without a live UTS browser session leaves no grant bound.
+    await connectProvidedGitHubToken(
+      user.id,
+      { token: sentinel, expected: await current(user.id) },
+      async () => null
+    );
+    expect(await bindings()).toEqual([]);
+
+    // With the selector off the connect runs no binding SQL: a bound grant is left as it was.
+    await db
+      .insert(user_github_forge_grants)
+      .values({ authorization_id: connected.authorizationId, grant_id: first });
+    await connectProvidedGitHubToken(user.id, {
+      token: replacement,
+      expected: await current(user.id),
+    });
+    expect((await bindings()).map(({ grantId }) => grantId)).toEqual([first]);
+
+    // A disconnect deletes the connection, and its binding with it.
+    await db.delete(user_github_app_tokens).where(eq(user_github_app_tokens.kilo_user_id, user.id));
+    expect(
+      await db
+        .select()
+        .from(user_github_forge_grants)
+        .where(eq(user_github_forge_grants.grant_id, first))
+    ).toEqual([]);
+  });
+
+  it('removes the binding of a GitHub App revocation only while the selector enrols grants', async () => {
+    const user = await insertTestUser();
+    const githubUserId = `${Date.now()}${Math.floor(Math.random() * 1000)}`;
+    const [row] = await db
+      .insert(user_github_app_tokens)
+      .values({
+        kilo_user_id: user.id,
+        credential_source: 'github_app',
+        github_user_id: githubUserId,
+        github_login: 'app-user',
+        access_token_encrypted: 'opaque',
+        access_token_expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+        refresh_token_encrypted: 'opaque',
+        refresh_token_expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+      })
+      .returning({ id: user_github_app_tokens.id });
+    const grant = crypto.randomUUID();
+    await db.insert(user_github_forge_grants).values({ authorization_id: row.id, grant_id: grant });
+    const bound = () =>
+      db
+        .select()
+        .from(user_github_forge_grants)
+        .where(eq(user_github_forge_grants.authorization_id, row.id));
+
+    await revokeStoredGitHubUserAuthorization(githubUserId, 'standard', 'provider_revoked');
+    expect(await bound()).toHaveLength(1);
+
+    const saved = process.env.GITHUB_USER_TOKEN_ISSUER;
+    process.env.GITHUB_USER_TOKEN_ISSUER = 'enroll';
+    try {
+      await revokeStoredGitHubUserAuthorization(githubUserId, 'standard', 'provider_revoked');
+    } finally {
+      if (saved === undefined) delete process.env.GITHUB_USER_TOKEN_ISSUER;
+      else process.env.GITHUB_USER_TOKEN_ISSUER = saved;
+    }
+    expect(await bound()).toEqual([]);
   });
 
   it('enforces source and refresh constraints in PostgreSQL', async () => {

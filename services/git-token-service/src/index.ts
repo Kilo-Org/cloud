@@ -2003,9 +2003,26 @@ export default {
           { status: 400, headers: { 'Cache-Control': 'no-store' } }
         );
       }
+      if (admission.kind === 'uts' && admission.expiresAt <= Math.floor(Date.now() / 1000)) {
+        return Response.json(
+          { error: 'unauthorized' },
+          { status: 401, headers: { 'Cache-Control': 'no-store' } }
+        );
+      }
       try {
         const service = new GitHubUserAuthorizationService(env, ctx);
-        const result = await service.getUserAccessToken(authorization.kiloUserId, parsed.data);
+        const result =
+          admission.kind === 'uts'
+            ? await service.getUserAccessToken(authorization.kiloUserId, parsed.data, {
+                grantId: admission.grantId,
+              })
+            : await service.getUserAccessToken(authorization.kiloUserId, parsed.data);
+        if (result === 'grant_not_bound') {
+          return Response.json(
+            { error: 'grant_not_bound' },
+            { status: 403, headers: { 'Cache-Control': 'no-store' } }
+          );
+        }
         if (
           result.connected &&
           result.credentialSource === 'github_app' &&

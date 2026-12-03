@@ -99,7 +99,8 @@ async function authenticateToken(token: string) {
 
 export async function connectProvidedGitHubToken(
   userId: string,
-  input: z.infer<typeof ProvidedGitHubTokenInputSchema>
+  input: z.infer<typeof ProvidedGitHubTokenInputSchema>,
+  forgeGrantConsent?: () => Promise<string | null>
 ) {
   try {
     const { user, expiresAt } = await authenticateToken(input.token);
@@ -119,7 +120,9 @@ export async function connectProvidedGitHubToken(
         refresh_token_encrypted: null,
         refresh_token_expires_at: null,
       },
-      input.expected
+      input.expected,
+      undefined,
+      forgeGrantConsent
     );
   } catch (error) {
     if (error instanceof ProvidedGitHubTokenError) throw error;

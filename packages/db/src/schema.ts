@@ -5335,6 +5335,21 @@ export const user_github_app_tokens = pgTable(
 export type UserGitHubAppToken = typeof user_github_app_tokens.$inferSelect;
 export type NewUserGitHubAppToken = typeof user_github_app_tokens.$inferInsert;
 
+/**
+ * The `git-forge` UTS workflow grant the user gave when connecting this GitHub authorization. The
+ * git token service releases the authorization's credential to a UTS token only when the token's
+ * grant is the one bound here, so a disconnect (the row cascades) or a reconnect (the web app
+ * replaces the binding) ends the grant's authority. Read and written only while
+ * `GITHUB_USER_TOKEN_ISSUER` enrols grants.
+ */
+export const user_github_forge_grants = pgTable('user_github_forge_grants', {
+  authorization_id: uuid()
+    .primaryKey()
+    .references(() => user_github_app_tokens.id, { onDelete: 'cascade' }),
+  grant_id: uuid().notNull().unique('UQ_user_github_forge_grants_grant_id'),
+  created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+});
+
 export const platform_oauth_credentials = pgTable(
   'platform_oauth_credentials',
   {

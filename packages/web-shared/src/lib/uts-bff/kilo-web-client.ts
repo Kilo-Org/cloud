@@ -3,6 +3,9 @@ import {
   KILO_API_AUDIENCE,
   KILO_API_DEV_FIXTURES_WRITE_SCOPE,
   BrowserSessionEndSchema,
+  UTS_WORKFLOW_GRANTS_PATH,
+  WorkflowGrantResponseSchema,
+  type WorkflowGrantRequest,
   BrowserSessionGrantSchema,
   BrowserSessionReadSchema,
   BrowserSessionTicketSchema,
@@ -215,6 +218,8 @@ export type KiloWebClient = {
   ): Promise<KiloWebOutcome<BrowserSessionTicket>>;
   /** Ends only this session (its `sid` goes to the revocation feed). Safe to repeat. */
   endSession(handle: string): Promise<KiloWebOutcome<null>>;
+  /** The durable workflow grant consent of this session's user; answers the grant id. */
+  createWorkflowGrant(handle: string, grant: WorkflowGrantRequest): Promise<KiloWebOutcome<string>>;
 };
 
 const BrowserMintResponseSchema = BrowserSessionTokenSchema.partial({ session_deadline: true });
@@ -298,7 +303,7 @@ export function createKiloWebClient(config: {
 
   async function call<T>(
     path: string,
-    fields: Record<string, string>,
+    fields: Record<string, string> | URLSearchParams,
     schema: z.ZodType<T>,
     recovery?: BrowserRecoveryBinding,
     outerSignal?: AbortSignal
@@ -320,6 +325,9 @@ export function createKiloWebClient(config: {
         return { kind: 'failed', reason: 'client_key_invalid', error: null, httpStatus: null };
       }
 
+      const form = new URLSearchParams(fields);
+      form.set('client_assertion_type', UTS_CLIENT_ASSERTION_TYPE);
+      form.set('client_assertion', assertion);
       let response: Response;
       let text: string;
       try {
@@ -330,11 +338,7 @@ export function createKiloWebClient(config: {
             'Content-Type': 'application/x-www-form-urlencoded',
             Accept: 'application/json',
           },
-          body: new URLSearchParams({
-            ...fields,
-            client_assertion_type: UTS_CLIENT_ASSERTION_TYPE,
-            client_assertion: assertion,
-          }),
+          body: form,
           redirect: 'manual',
           cache: 'no-store',
           signal,
@@ -635,6 +639,15 @@ export function createKiloWebClient(config: {
           BrowserSessionEndSchema
         );
         return answer.kind === 'ok' ? { kind: 'ok', value: null } : answer;
+      }),
+
+    createWorkflowGrant: (handle, grant) =>
+      onHandle(handle, async () => {
+        const form = new URLSearchParams({ session_handle: handle, purpose: grant.purpose });
+        for (const scope of grant.scopes) form.append('scope', scope);
+        if (grant.org !== undefined) form.set('org', grant.org);
+        const answer = await call(UTS_WORKFLOW_GRANTS_PATH, form, WorkflowGrantResponseSchema);
+        return answer.kind === 'ok' ? { kind: 'ok', value: answer.value.grant_id } : answer;
       }),
   };
 }

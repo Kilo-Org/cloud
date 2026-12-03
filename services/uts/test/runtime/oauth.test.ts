@@ -947,15 +947,22 @@ describe('authorization endpoint', () => {
       scope: KILO_EXTENSION_ORG_AGENT_SCOPES.join(' '),
       org: orgId,
     };
-    const depsFor = (approvedOrg: string | null) => ({
+    const depsFor = (approvedOrg: string | null, enabled = true) => ({
       ...oauthDeps(grants.access, {
         handoff: async () => ({ status: 'approved', approval: {
           accountId: 'oauth/user', amr: ['sso'], authTime: new Date(), browserSessionId,
           clientKind: 'first_party', orgId: approvedOrg,
         }}),
       }),
-      config: { ...config, environment: 'production' as const, extensionReleaseClient: true },
+      config: {
+        ...config,
+        environment: 'production' as const,
+        extensionReleaseClient: true,
+        ...(enabled ? { extensionSelectedOrg: true as const } : {}),
+      },
     });
+    const off = redirectOf(await call(authorizeUrl(inputs), depsFor(orgId, false)));
+    expect(off.searchParams.get('error')).toBe('invalid_request');
     const uncorrelated = redirectOf(await call(authorizeUrl({ ...inputs, state: '' }), depsFor(orgId)));
     expect(uncorrelated.searchParams.get('error')).toBe('invalid_request');
     for (const other of [null, crypto.randomUUID()]) {

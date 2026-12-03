@@ -990,7 +990,10 @@ describe('a runtime route with a signed work target', () => {
     });
     const headers = new Headers({ authorization: `Bearer ${token}` });
 
-    expect((await trpcGet(new Request('http://localhost:3000/api/trpc/models.preferred', { headers }))).status).toBe(403);
+    expect(
+      (await trpcGet(new Request('http://localhost:3000/api/trpc/models.preferred', { headers })))
+        .status
+    ).toBe(403);
   });
 });
 

@@ -1722,15 +1722,29 @@ api.post('/session/:sessionId/title', bodyLimit({ maxSize: 1024 }), async c => {
   const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
   const kiloUserId = c.get('user_id');
 
-  // A scoped bearer names no organization, so it titles only the caller's personal rows.
-  const result = await applyReportedSessionTitle(db, {
-    sessionId: parsed.data,
-    kiloUserId,
-    input: bodyParse.data,
-    ...(runtime !== undefined
-      ? { scope: runtimeTenantCondition(runtime) }
-      : c.get('userBearer') === 'uts' && { scope: isNull(cli_sessions_v2.organization_id) }),
-  });
+  // A scoped bearer names no organization, so it titles only the caller's personal rows. A
+  // runtime token titles its root in its own tenant, in the transaction that re-checks the
+  // owner's live access to that tenant, as its register, ingest and export do.
+  const result =
+    runtime === undefined
+      ? await applyReportedSessionTitle(db, {
+          sessionId: parsed.data,
+          kiloUserId,
+          input: bodyParse.data,
+          ...(c.get('userBearer') === 'uts' && {
+            scope: isNull(cli_sessions_v2.organization_id),
+          }),
+        })
+      : await db.transaction(async tx =>
+          (await lockScopedUploadAccess(tx, kiloUserId, parsed.data, runtime.organizationId))
+            ? await applyReportedSessionTitle(tx, {
+                sessionId: parsed.data,
+                kiloUserId,
+                input: bodyParse.data,
+                scope: runtimeTenantCondition(runtime),
+              })
+            : ({ kind: 'not_found' } as const)
+        );
   if (result.kind === 'not_found') {
     return c.json({ success: false, error: 'session_not_found' }, 404);
   }

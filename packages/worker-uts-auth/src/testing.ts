@@ -79,7 +79,6 @@ export type FixtureClaims = {
   iss?: string;
   /** `true` only on a bot token, which UTS mints without `sid` (`bot-token.ts`). */
   bot_user?: true;
-  req?: string | undefined;
   /** Only on a runtime Session Ingest token. */
   root_session_id?: string | undefined;
   /** Defaults to the fixture's environment, the one `env` claim its verifier accepts. */

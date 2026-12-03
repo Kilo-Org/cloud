@@ -370,6 +370,11 @@ export function createUtsUserGate<Route extends string>(
     if (result.claims.exp - result.claims.iat > entry.maxLifetimeSeconds) {
       return challenged('lifetime', metadataUrl);
     }
+    // A runtime-lease token never outlives its parent lease, so its expiry gets none of the
+    // verifier's clock-skew grace.
+    if (route.runtimeActor !== undefined && result.claims.exp * 1000 <= Date.now()) {
+      return challenged('expired', metadataUrl);
+    }
     return {
       kind: 'uts',
       claims: result.claims,

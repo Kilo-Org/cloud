@@ -113,17 +113,23 @@ export function selectUtsUserRoute(route: NonNullable<SessionIngestUserRoute>) {
  * token against that route's scope and workload, so a bearer that lies about its scope is refused.
  * Registered after `selectUtsUserRoute`, it replaces that choice for a runtime token only.
  */
-export const selectRuntimeIngestRoute = createMiddleware<KiloJwtAuthEnv>((c, next) => {
-  if (
-    c.env.SESSION_INGEST_RUNTIME_WRITE !== 'on' ||
-    userBearerAcceptance(c.env.USER_BEARER_ACCEPT)?.uts !== true
-  ) {
+export function selectRuntimeIngestRoute(method: 'GET' | 'POST') {
+  return createMiddleware<KiloJwtAuthEnv>((c, next) => {
+    // Hono matches HEAD on a GET route; only the route's own method selects the runtime route.
+    if (
+      c.req.raw.method !== method ||
+      c.env.SESSION_INGEST_RUNTIME_WRITE !== 'on' ||
+      userBearerAcceptance(c.env.USER_BEARER_ACCEPT)?.uts !== true
+    ) {
+      return next();
+    }
+    const token = extractBearerToken(c.req.header('Authorization')) ?? undefined;
+    if (unverifiedScope(token) === SESSION_INGEST_RUNTIME_WRITE_SCOPE) {
+      c.set('utsRoute', 'runtime');
+    }
     return next();
-  }
-  const token = extractBearerToken(c.req.header('Authorization')) ?? undefined;
-  if (unverifiedScope(token) === SESSION_INGEST_RUNTIME_WRITE_SCOPE) c.set('utsRoute', 'runtime');
-  return next();
-});
+  });
+}
 
 /**
  * Select the exact verifier route for CLI upgrades. The unverified scope can only select

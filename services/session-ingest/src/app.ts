@@ -179,9 +179,9 @@ app.on(
 app.on(
   'POST',
   ['/api/session', '/api/session/:sessionId/ingest', '/api/session/:sessionId/title'],
-  selectRuntimeIngestRoute
+  selectRuntimeIngestRoute('POST')
 );
-app.on('GET', '/api/session/:sessionId/export', selectRuntimeIngestRoute);
+app.on('GET', '/api/session/:sessionId/export', selectRuntimeIngestRoute('GET'));
 app.use('/api/*', rejectUnscopedUtsBearer, kiloJwtAuthMiddleware);
 app.route('/api', api);
 app.route('/', accountErasureApi);

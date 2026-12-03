@@ -111,6 +111,7 @@ SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
   parent uts.session_ingest_runtime_parents;
+  parent_account uts.account_id;
   account_state uts.account_status;
   membership_state uts.membership_status;
 BEGIN
@@ -122,8 +123,16 @@ BEGIN
     RAISE EXCEPTION 'a runtime Session Ingest token lives 1 to 300 seconds' USING ERRCODE = '22023';
   END IF;
 
+  -- The account row is locked before the parent row, in the order account erasure takes them, so
+  -- a mint and an erasure cannot deadlock.
+  SELECT held.account_id INTO parent_account FROM uts.session_ingest_runtime_parents AS held
+  WHERE held.id = p_parent_id;
+  IF FOUND THEN
+    SELECT account.status INTO account_state FROM uts.accounts AS account
+    WHERE account.id = parent_account FOR SHARE;
+  END IF;
   SELECT * INTO parent FROM uts.session_ingest_runtime_parents AS held
-  WHERE held.id = p_parent_id FOR SHARE;
+  WHERE held.id = p_parent_id AND held.account_id = parent_account FOR SHARE;
   IF NOT FOUND THEN
     outcome := 'unknown_parent';
     RETURN NEXT;
@@ -144,8 +153,6 @@ BEGIN
     RETURN;
   END IF;
 
-  SELECT account.status INTO account_state FROM uts.accounts AS account
-  WHERE account.id = parent.account_id FOR SHARE;
   IF account_state IS DISTINCT FROM 'active'
     OR uts.subject_revoked_since(parent.account_id, parent.created_at)
   THEN

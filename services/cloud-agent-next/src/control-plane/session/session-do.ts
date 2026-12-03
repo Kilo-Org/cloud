@@ -78,7 +78,11 @@ import {
   type RuntimeProxyGrantResolution,
 } from '../../runtime-credential-proxy-rpc.js';
 import { classifyRuntimeProxyFenceError, readRuntimeProxyFence } from './runtime-proxy-fence.js';
-import type { ScopeHandleResolution } from '../sandbox/accepted-handles.js';
+import {
+  SCOPE_BACKING_DENIED,
+  type ScopeBackingAnswer,
+  type ScopeHandleResolution,
+} from '../sandbox/accepted-handles.js';
 import type { AllocationView } from '../sandbox/allocation.js';
 import {
   getRuntimeAuthorizationRecoveryState as readRuntimeAuthorizationRecoveryState,
@@ -1818,13 +1822,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     destination?: RuntimeTokenDestination,
     revocation?: 'return-revoked'
   ): Promise<RuntimeTokenPreflightOutcome> {
-    const target = RuntimeTokenDestinationSchema.optional().parse(destination);
-    const secret = await readCloudAgentNextSecret(this.env, 'NEXTAUTH_SECRET', this.ctx).catch(
-      () => null
-    );
-    if (!secret) throw new Error('NEXTAUTH_SECRET is not configured on the worker');
     try {
-      return await this.getStoredRuntimeToken(secret, target);
+      return await this.readRuntimeToken(destination);
     } catch (error) {
       if (revocation === 'return-revoked' && error instanceof RuntimeAuthorizationRevokedError) {
         return { type: 'revoked' };
@@ -1833,6 +1832,15 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       if (error instanceof SessionIngestRuntimeDeniedError) return null;
       throw error;
     }
+  }
+
+  private async readRuntimeToken(destination?: RuntimeTokenDestination): Promise<string | null> {
+    const target = RuntimeTokenDestinationSchema.optional().parse(destination);
+    const secret = await readCloudAgentNextSecret(this.env, 'NEXTAUTH_SECRET', this.ctx).catch(
+      () => null
+    );
+    if (!secret) throw new Error('NEXTAUTH_SECRET is not configured on the worker');
+    return await this.getStoredRuntimeToken(secret, target);
   }
 
   private async getStoredRuntimeToken(
@@ -1914,16 +1922,12 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     kiloSessionId: string;
     /** The service that receives the token. Only an earlier Worker version omits it. */
     destination?: RuntimeTokenDestination;
-  }): Promise<{
-    token: string;
-    organizationId?: string;
-    runtimeAuthorization: { userId: string; authorizationId: string; resourceId: string };
-  } | null> {
+  }): Promise<ScopeBackingAnswer> {
     await this.initialized;
     if (!this.runtimeProxyScopeMatches(input)) return null;
     let token: string | null;
     try {
-      token = await this.getRuntimeToken(input.destination);
+      token = await this.readRuntimeToken(input.destination);
     } catch (error) {
       // Revoked/expired is a known denial for this member; anything else is a
       // real failure the Sandbox DO treats as `unavailable`.
@@ -1933,6 +1937,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       ) {
         return null;
       }
+      // A refused runtime parent denies the whole handle: no other member serves it.
+      if (error instanceof SessionIngestRuntimeDeniedError) return SCOPE_BACKING_DENIED;
       throw error;
     }
     if (!token) return null;

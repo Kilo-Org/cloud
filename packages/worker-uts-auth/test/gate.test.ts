@@ -395,6 +395,13 @@ describe('a runtime-lease route', () => {
     expect([refused.status, refused.reason]).toEqual([403, 'runtime_actor']);
   });
 
+  it('refuses a runtime token at its expiry, with no clock-skew grace', async () => {
+    const { decide, mint } = await runtimeSetup();
+    const now = Math.floor(Date.now() / 1000);
+    const refused = await refusal(decide(await mint({ iat: now - 60, exp: now - 1 })));
+    expect([refused.status, refused.reason]).toEqual([401, 'expired']);
+  });
+
   it('keeps every other route closed to the runtime workload, and its scope out of metadata', async () => {
     const { gate, env, decide, mint } = await runtimeSetup();
     const refused = await refusal(decide(await mint({ scope: WRITE }), 'write'));

@@ -3378,6 +3378,10 @@ describe('server control log routes', () => {
       .mockResolvedValueOnce(null)
       .mockRejectedValueOnce(new Error('unavailable'));
     const env = Object.assign(createEnv(), { R2_BUCKET: { put } });
+    env.SANDBOX_CONTROL.getByName.mockReturnValue({
+      isLogUploadAuthorized: vi.fn().mockResolvedValue(true),
+      reserveLogUpload: vi.fn().mockResolvedValue('admitted'),
+    });
     const identity = {
       sandboxId: 'sandbox_test',
       allocationId: 'allocation_test',
@@ -3421,10 +3425,14 @@ describe('server control log routes', () => {
         ([event]) => event === 'cloud_agent_terminal_wrapper_failure'
       )
     ).toHaveLength(1);
-    expect(loggerWithFieldsMock).toHaveBeenCalledWith({
-      code: 'snapshot_failed',
-      statusCode: 503,
-    });
+    expect(loggerWithFieldsMock.mock.calls).toEqual([
+      [{ logTag: 'control_log_upload', status: 401, reason: 'grant' }],
+      [{ logTag: 'control_log_upload', status: 400, reason: 'body_invalid' }],
+      [{ logTag: 'control_log_upload', status: 400, reason: 'body_invalid' }],
+      [{ code: 'snapshot_failed', statusCode: 503 }],
+      [expect.objectContaining({ kind: 'batch', reason: 'unclassified' })],
+      [{ logTag: 'control_log_upload', status: 503, reason: 'storage_unavailable' }],
+    ]);
     expect(put).toHaveBeenCalledTimes(3);
   });
 

@@ -34,6 +34,8 @@ import {
 import { recordBotRequestCloudAgentSession } from '@/lib/bot/request-logging';
 import { resolveOrganizationBotModel } from '@/lib/bot/organization-model';
 import { botInferenceAuthorization } from './inference-authorization';
+import { botCloudAgentToken, BotCloudAgentReconnectRequired } from './cloud-agent-authorization';
+import { generateCloudAgentWorkflowToken } from '@/lib/auth/kilo-token-signing';
 import { generateApiToken } from '@/lib/auth/kilo-token-signing';
 
 type AgentOptions = {
@@ -70,6 +72,10 @@ jest.mock('@ai-sdk/openai-compatible', () => ({
 }));
 jest.mock('./inference-authorization', () => ({
   botInferenceAuthorization: jest.fn(async () => null),
+}));
+jest.mock('./cloud-agent-authorization', () => ({
+  botCloudAgentToken: jest.fn(async () => null),
+  BotCloudAgentReconnectRequired: class BotCloudAgentReconnectRequired extends Error {},
 }));
 jest.mock('@/lib/bot/state', () => ({ getBotState: jest.fn() }));
 jest.mock('@/lib/bot/platforms', () => ({
@@ -156,7 +162,7 @@ jest.mock('@kilocode/web-shared/lib/constants', () => ({
 }));
 jest.mock('@/lib/auth/kilo-token-signing', () => ({
   generateApiToken: jest.fn(async () => 'auth-token'),
-  generateCloudAgentWorkflowToken: async () => 'workflow-token',
+  generateCloudAgentWorkflowToken: jest.fn(async () => 'workflow-token'),
   TOKEN_EXPIRY: { oneHour: 3600 },
 }));
 jest.mock('@/lib/auth/cloud-agent-workflow-user', () => ({
@@ -236,6 +242,7 @@ function runParams(platform: 'github' | 'slack' | 'linear' = 'github') {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  jest.mocked(botCloudAgentToken).mockResolvedValue(null);
   toolInput = { prompt: 'Review PR #42 without changing it', mode: 'ask' };
   mockGenerate.mockImplementation(async () => {
     const result = await agentOptions().tools.spawnCloudAgentSession.execute(toolInput);
@@ -440,6 +447,47 @@ describe.each(['initial', 'continuation'] as const)('GitHub %s execution', execu
     );
     expect(mockPrepareSession).not.toHaveBeenCalled();
     expect(getGitLabTokenForOrganization).not.toHaveBeenCalled();
+  });
+});
+
+describe('Cloud Agent launch token', () => {
+  function launchParams() {
+    const params: Parameters<typeof runBotAgent>[0] = runParams();
+    delete params.rawMessage;
+    return params;
+  }
+
+  it('mints once and sends that token to both prepare and initiate', async () => {
+    jest.mocked(botCloudAgentToken).mockResolvedValue('uts-launch-token');
+
+    await runBotAgent(launchParams());
+
+    expect(botCloudAgentToken).toHaveBeenCalledTimes(1);
+    expect(botCloudAgentToken).toHaveBeenCalledWith(
+      expect.objectContaining({
+        platform: 'github',
+        integrationId: 'bot-integration-1',
+        subject: 'user-1',
+        organizationId: 'org-1',
+        operation: 'launch',
+      })
+    );
+    expect(generateCloudAgentWorkflowToken).not.toHaveBeenCalled();
+    expect(createCloudAgentNextClient).toHaveBeenCalledTimes(1);
+    expect(createCloudAgentNextClient).toHaveBeenCalledWith('uts-launch-token');
+    expect(mockPrepareSession).toHaveBeenCalledTimes(1);
+    expect(mockInitiateFromPreparedSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses before dispatch when the grant needs reconnecting, with no legacy fallback', async () => {
+    jest.mocked(botCloudAgentToken).mockRejectedValue(new BotCloudAgentReconnectRequired());
+
+    const result = await runBotAgent(launchParams());
+
+    expect(result.startedCloudAgentSession).toBe(false);
+    expect(generateCloudAgentWorkflowToken).not.toHaveBeenCalled();
+    expect(createCloudAgentNextClient).not.toHaveBeenCalled();
+    expect(mockPrepareSession).not.toHaveBeenCalled();
   });
 });
 

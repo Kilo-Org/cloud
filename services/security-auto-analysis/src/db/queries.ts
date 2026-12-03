@@ -8,6 +8,7 @@ import {
   organization_memberships,
 } from '@kilocode/db/schema';
 import { and, asc, count, eq, inArray, isNull, lte, not, like, or, sql } from 'drizzle-orm';
+import { z } from 'zod';
 import type { QueueOwner, SecurityAgentConfig, SecurityFindingAnalysis } from '../types.js';
 import {
   AUTO_ANALYSIS_OWNER_CAP,
@@ -439,22 +440,6 @@ export async function prepareActiveAnalysisRestart(
   const jobId = `manual-restart:${params.commandId}`;
 
   return db.transaction(async tx => {
-    const queueRows = await tx
-      .select({
-        id: security_analysis_queue.id,
-        status: security_analysis_queue.queue_status,
-        claimToken: security_analysis_queue.claim_token,
-        claimedByJobId: security_analysis_queue.claimed_by_job_id,
-        ownedByOrganizationId: security_analysis_queue.owned_by_organization_id,
-        ownedByUserId: security_analysis_queue.owned_by_user_id,
-      })
-      .from(security_analysis_queue)
-      .where(eq(security_analysis_queue.finding_id, params.findingId))
-      .for('update')
-      .limit(1);
-    const queue = queueRows[0];
-    if (!queue) return { status: 'no-op' };
-
     const findingRows = await tx
       .select({
         id: security_findings.id,
@@ -470,6 +455,21 @@ export async function prepareActiveAnalysisRestart(
       .limit(1);
     const finding = findingRows[0];
     if (!finding || finding.status !== 'open') return { status: 'no-op' };
+    const queueRows = await tx
+      .select({
+        id: security_analysis_queue.id,
+        status: security_analysis_queue.queue_status,
+        claimToken: security_analysis_queue.claim_token,
+        claimedByJobId: security_analysis_queue.claimed_by_job_id,
+        ownedByOrganizationId: security_analysis_queue.owned_by_organization_id,
+        ownedByUserId: security_analysis_queue.owned_by_user_id,
+      })
+      .from(security_analysis_queue)
+      .where(eq(security_analysis_queue.finding_id, params.findingId))
+      .for('update')
+      .limit(1);
+    const queue = queueRows[0];
+    if (!queue) return { status: 'no-op' };
 
     const expectedOrganizationId = params.owner.type === 'org' ? params.owner.id : null;
     const expectedUserId = params.owner.type === 'user' ? params.owner.id : null;
@@ -795,29 +795,73 @@ export async function tryAcquireAnalysisStartLease(
 
 export async function setFindingPending(
   db: WorkerDb,
-  findingId: string,
-  analysis: SecurityFindingAnalysis | null
-): Promise<void> {
-  await db
-    .update(security_findings)
-    .set({
-      analysis_status: 'pending',
-      analysis_error: null,
-      analysis: analysis ? sql`${JSON.stringify(analysis)}::jsonb` : null,
-      analysis_completed_at: null,
-      session_id: null,
-      cli_session_id: null,
-      updated_at: sql`now()`.mapWith(String),
-    })
-    .where(
-      and(
-        eq(security_findings.id, findingId),
-        or(
-          isNull(security_findings.ignored_reason),
-          not(like(security_findings.ignored_reason, 'superseded:%'))
-        )
+  claim: { findingId: string; claimToken: string },
+  analysis: SecurityFindingAnalysis | null,
+  options: { phase: 'reserve' | 'prepare'; selector?: string }
+): Promise<'written' | 'stale' | 'invalid-selector'> {
+  // The private claim must never be stored on the public finding.
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(claim.claimToken));
+  const attempt = Array.from(new Uint8Array(digest), byte =>
+    byte.toString(16).padStart(2, '0')
+  ).join('');
+  return db.transaction(async tx => {
+    const guard = and(
+      eq(security_findings.id, claim.findingId),
+      or(
+        isNull(security_findings.analysis_status),
+        eq(security_findings.analysis_status, 'pending')
+      ),
+      or(
+        isNull(security_findings.ignored_reason),
+        not(like(security_findings.ignored_reason, 'superseded:%'))
       )
     );
+    const [finding] = await tx
+      .select({
+        attempt: sql<string | null>`${security_findings.analysis}->>'resultReadAttempt'`,
+      })
+      .from(security_findings)
+      .where(guard)
+      .for('update');
+    if (!finding) return 'stale';
+    const [queue] = await tx
+      .select({ id: security_analysis_queue.id })
+      .from(security_analysis_queue)
+      .where(
+        and(
+          eq(security_analysis_queue.finding_id, claim.findingId),
+          eq(security_analysis_queue.claim_token, claim.claimToken),
+          eq(security_analysis_queue.queue_status, 'pending')
+        )
+      )
+      .for('update');
+    if (!queue) return 'stale';
+    if (finding.attempt === attempt) return 'written';
+    const selector = options.selector;
+    if (selector !== undefined && selector !== '' && selector !== 'legacy' && selector !== 'sts') {
+      return 'invalid-selector';
+    }
+    const scoped = selector === 'sts' && z.uuidv4().safeParse(claim.claimToken).success;
+    const pending = analysis
+      ? sql`${JSON.stringify(analysis)}::jsonb - 'resultReadAttempt' - 'resultReadAuth'`
+      : null;
+    await tx
+      .update(security_findings)
+      .set({
+        analysis_status: 'pending',
+        analysis_error: null,
+        analysis:
+          options.phase === 'prepare'
+            ? sql`${pending} || ${JSON.stringify({ resultReadAttempt: attempt, resultReadAuth: scoped ? 'sts' : undefined })}::jsonb`
+            : pending,
+        analysis_completed_at: null,
+        session_id: null,
+        cli_session_id: null,
+        updated_at: sql`now()`.mapWith(String),
+      })
+      .where(guard);
+    return 'written';
+  });
 }
 
 /**
@@ -843,6 +887,7 @@ export async function clearSupersededAnalysisStatus(
     .where(
       and(
         eq(security_findings.id, params.findingId),
+        like(security_findings.ignored_reason, 'superseded:%'),
         inArray(security_findings.analysis_status, ['pending', 'running']),
         sql`EXISTS (
           SELECT 1

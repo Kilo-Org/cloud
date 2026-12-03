@@ -42,6 +42,7 @@ let platformIntegrationId: string;
 type PeerRequest = { path: string; body: unknown };
 const cloudAgentRequests: PeerRequest[] = [];
 let admissionOutcome: 'unavailable' | 'admitted' | 'refused' = 'unavailable';
+let beforePrepare: (() => Promise<void>) | undefined;
 
 /**
  * Cloud Agent peer. `unavailable` answers the admission query the way a peer
@@ -64,6 +65,7 @@ async function cloudAgentFetch(request: Request): Promise<Response> {
     return Response.json({ result: { data: { outcome: 'admitted' } } });
   }
   if (pathname === '/trpc/prepareSession') {
+    await beforePrepare?.();
     return Response.json({
       result: { data: { cloudAgentSessionId: 'agent-session-1', kiloSessionId: 'ses-1' } },
     });
@@ -150,6 +152,7 @@ beforeEach(() => {
   cloudAgentRequests.length = 0;
   triageRequests.length = 0;
   admissionOutcome = 'unavailable';
+  beforePrepare = undefined;
 });
 
 afterEach(async () => {
@@ -265,9 +268,11 @@ function queueMessage(command: ManualAnalysisStartCommand, attempts: number) {
   return { body: command, attempts, ack: vi.fn(), retry: vi.fn() };
 }
 
-async function deliver(command: ManualAnalysisStartCommand, attempts: number) {
+async function deliver(command: ManualAnalysisStartCommand, attempts: number, selector?: string) {
   const message = queueMessage(command, attempts);
-  await consumeManualAnalysisBatch({ messages: [message] } as never, analysisEnv() as never);
+  const env = analysisEnv();
+  env.SECURITY_ANALYSIS_RESULT_READ_AUTH = selector;
+  await consumeManualAnalysisBatch({ messages: [message] } as never, env);
   return message;
 }
 
@@ -487,6 +492,67 @@ describe('manual analysis command replay', () => {
       status: 'running',
       claimToken: pending?.claimToken,
       failureCode: null,
+    });
+  });
+
+  it('keeps the selected credential when a restart replays while prepareSession is paused', async () => {
+    const findingId = await insertFinding({ analysisStatus: 'running', sessionId: 'agent-old' });
+    await client.db.insert(security_analysis_queue).values({
+      finding_id: findingId,
+      owned_by_user_id: testUserId,
+      queue_status: 'running',
+      severity_rank: 1,
+      queued_at: new Date().toISOString(),
+      claim_token: randomUUID(),
+    });
+    const command = await insertCommand({ findingId, restartActive: true, forceSandbox: true });
+    admissionOutcome = 'admitted';
+    const entered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    beforePrepare = async () => {
+      beforePrepare = undefined;
+      entered.resolve();
+      await resume.promise;
+    };
+    const first = deliver(command, 1, 'sts');
+    try {
+      await Promise.race([
+        entered.promise,
+        first.then(() => {
+          throw new Error('First delivery did not reach prepareSession');
+        }),
+      ]);
+      const before = await readQueueRow(findingId);
+      await deliver(command, 2, 'legacy');
+      expect(await readQueueRow(findingId)).toMatchObject({
+        status: 'running',
+        claimToken: before?.claimToken,
+      });
+      const [finding] = await client.db
+        .select({ analysis: security_findings.analysis })
+        .from(security_findings)
+        .where(eq(security_findings.id, findingId));
+      expect(finding?.analysis).toMatchObject({ resultReadAuth: 'sts' });
+    } finally {
+      resume.resolve();
+      await first;
+    }
+    expect(await readFinding(findingId)).toMatchObject({ analysisStatus: 'running' });
+  });
+
+  it('refuses an unknown credential selector on a new claim before starting paid work', async () => {
+    const findingId = await insertFinding({ analysisStatus: null });
+    const command = await insertCommand({ findingId, forceSandbox: true });
+    admissionOutcome = 'admitted';
+    const delivery = await deliver(command, 1, 'typo');
+    expect(delivery.ack).toHaveBeenCalledOnce();
+    expect(triageRequests).toHaveLength(0);
+    expect(cloudAgentRequests.map(request => request.path)).toEqual([
+      '/trpc/getAnalysisCreditAdmission',
+    ]);
+    expect(await readCommand(command.commandId)).toEqual({
+      status: 'failed',
+      resultCode: 'PERMISSION_DENIED_PERMANENT',
     });
   });
 });

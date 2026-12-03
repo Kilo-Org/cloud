@@ -47,7 +47,8 @@ import {
 import { createOrUpdateUser, findUserByEmail, findUserIdByAuthProvider } from '@/lib/user';
 import {
   guidedMigrationEnvironment,
-  isGuidedLegacyReturn,
+  guidedLegacyReturn,
+  guidedRefusalPath,
 } from '@/lib/auth/guided-migration-config';
 import { verifyGuidedWorkosAccount } from '@/lib/auth/guided-migration-workos';
 import { processSSOUserLogin } from '@/lib/user/sso';
@@ -117,7 +118,7 @@ export async function POST(request: NextRequest): Promise<Response> {
     const { account, verifiedEmail, githubMailboxProof } = facts.data;
     const location = legacyBrowserReturnPath(facts.data.returnPath, setup.appOrigin);
     const provider = account.provider;
-    const movingAccount = isGuidedLegacyReturn(location);
+    const movingAccount = guidedLegacyReturn(location);
     handoffId = z.uuid().safeParse(facts.data.utsImportHandoffId).data;
     if (provider === 'openai' && reauth) return refused(409, 'fresh_sign_in_required');
     const existingId = await findUserIdByAuthProvider(provider, account.provider_account_id);
@@ -125,7 +126,11 @@ export async function POST(request: NextRequest): Promise<Response> {
       return refused(409, 'fresh_sign_in_required');
     const existing = existingId ? await findUserById(existingId, db) : null;
     if (movingAccount && (!existing || provider === 'fake-login'))
-      return refused(403, 'fresh_sign_in_required', '/users/move-account?result=another-method');
+      return refused(
+        403,
+        'fresh_sign_in_required',
+        guidedRefusalPath('another-method', movingAccount.flowId)
+      );
     const cookieUts = cookieValues(cookieHeader, setup.cookies.session).length > 0;
     const browserState = reauth
       ? ({ status: 'signed_out' } as const)
@@ -255,7 +260,11 @@ export async function POST(request: NextRequest): Promise<Response> {
           ? await verifyGuidedWorkosAccount(existing, facts.data.guidedWorkosProfile)
           : undefined;
       if (provider === 'workos' && !guidedWorkos)
-        return refused(403, 'fresh_sign_in_required', '/users/move-account?result=company-help');
+        return refused(
+          403,
+          'fresh_sign_in_required',
+          guidedRefusalPath('company-help', movingAccount.flowId)
+        );
       const response = await publishLegacyBrowserSignIn(
         request,
         authority,

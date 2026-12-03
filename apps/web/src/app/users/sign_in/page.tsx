@@ -1,7 +1,7 @@
 import { allow_fake_login } from '@kilocode/web-shared/lib/constants';
 import { utsBrowserSessionEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { getAuthPageProps } from '@/lib/auth/auth-page-wrapper';
-import { isGuidedLegacyReturn } from '@/lib/auth/guided-migration-config';
+import { guidedLegacyReturn } from '@/lib/auth/guided-migration-config';
 import { AuthPageLayout } from '@/components/auth/AuthPageLayout';
 import { SignInForm } from '@/components/auth/SignInForm';
 import React from 'react';
@@ -41,7 +41,7 @@ export default async function SignInPage({
           emailOnly={ssoMode}
           accountMismatch={accountMismatch}
           checkPasskeyBrowserSession={checkPasskeyBrowserSession}
-          guidedPreviousSignIn={isGuidedLegacyReturn(params.callbackPath)}
+          guidedPreviousSignIn={guidedLegacyReturn(params.callbackPath) !== null}
         />
       </div>
     </AuthPageLayout>

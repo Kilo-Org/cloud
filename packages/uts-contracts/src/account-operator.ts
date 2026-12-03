@@ -7,11 +7,13 @@ import {
   AccountCheckAnswerSchema,
   AccountImportAnswerSchema,
   AccountImportRequestSchema,
+  canAttestPortableImport,
   UTS_ACCOUNT_CHECK_PATH,
   UTS_ACCOUNT_CHECK_SCOPE,
   UTS_ACCOUNT_IMPORT_PATH,
   UTS_ACCOUNT_IMPORT_SCOPE,
   UTS_EXACT_IMPORT_REPLAY,
+  UTS_EXACT_PORTABLE_REPLAY,
   UTS_IMPORT_REPLAY_HEADER,
   UTS_INTERNAL_AUDIENCE,
   type AccountImportRequest,
@@ -103,6 +105,8 @@ export function createUtsAccountOperator({
     if (
       (guidedImport !== undefined && exactReplay === undefined) ||
       !request.success ||
+      (exactReplay === UTS_EXACT_PORTABLE_REPLAY &&
+        (guidedImport !== undefined || !canAttestPortableImport(request.data))) ||
       (exactReplay === UTS_EXACT_IMPORT_REPLAY &&
         !request.data.verified_identities.some(
           identity => identity.legacy_provider_subject !== undefined

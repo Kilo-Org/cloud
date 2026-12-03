@@ -90,7 +90,6 @@ const CREDENTIAL_FORMATS: { title: string; description: ReactNode; example: stri
     ),
     example: `{
   "type": "secure_proxy",
-  "proxy_secret": "KILO_AI_GATEWAY_SECURE_PROXY_SECRET value",
   "config": {
     "url": "https://upstream.example.com/v1",
     "extra_headers": { "Authorization": "Bearer YOUR_API_KEY" }

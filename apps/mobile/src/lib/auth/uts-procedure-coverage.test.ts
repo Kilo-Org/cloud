@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
-  KILO_API_MOBILE_SESSION_DENY_PROCEDURES,
+  KILO_API_MOBILE_SESSION_EXCLUDED_PROCEDURES,
   THIRD_PARTY_CLIENTS,
   UTS_SCOPE_REGISTRY,
 } from '@kilocode/uts-contracts';
@@ -15,8 +15,8 @@ import { mobileUtsProcedureScope } from './uts-procedures';
 /**
  * The mobile UTS client routes every path the shared policy admits under the one mobile session
  * scope, and the Web receiver reads the same policy. This suite fails when the app grows a call
- * path outside the mobile router's namespaces or outside the checked-in deny-list, so the two
- * sides cannot drift.
+ * path that is neither in the checked-in allow-list nor in the documented exclusion list, so the
+ * two sides cannot drift.
  *
  * The app reaches the router through three fixed entries (`trpc` from `useTRPC()` and from
  * parameters typed from it, the `trpcClient` exported by `lib/trpc`, and `utils` from `useUtils()`)
@@ -262,12 +262,12 @@ function unresolvedAssignments(): string[] {
 const CALLED = calledProcedurePaths();
 
 describe('mobile UTS procedure coverage', () => {
-  it('routes every call path except the checked-in deny-list', () => {
+  it('routes every call path except the documented exclusion list', () => {
     const uncovered = [...CALLED]
       .filter(
         path =>
           mobileUtsProcedureScope(path) === null &&
-          !Object.hasOwn(KILO_API_MOBILE_SESSION_DENY_PROCEDURES, path)
+          !Object.hasOwn(KILO_API_MOBILE_SESSION_EXCLUDED_PROCEDURES, path)
       )
       .sort();
     expect(uncovered).toEqual([]);
@@ -282,11 +282,11 @@ describe('mobile UTS procedure coverage', () => {
     expect(mobileUtsProcedureScope('user.revokeCurrentDeviceSession')).toBe(MOBILE_SESSION_SCOPE);
   });
 
-  it('never sends a deny-listed path', () => {
+  it('never sends an excluded path', () => {
     expect(
       [...CALLED].filter(
         path =>
-          Object.hasOwn(KILO_API_MOBILE_SESSION_DENY_PROCEDURES, path) &&
+          Object.hasOwn(KILO_API_MOBILE_SESSION_EXCLUDED_PROCEDURES, path) &&
           mobileUtsProcedureScope(path) !== null
       )
     ).toEqual([]);

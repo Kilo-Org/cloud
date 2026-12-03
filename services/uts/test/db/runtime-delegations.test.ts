@@ -27,6 +27,12 @@ import {
   type WorktreeGrantBinding,
   type WorktreeGrantRequest,
 } from '@kilocode/worker-utils/worktree-runtime-grant';
+import {
+  SIDEBAR_GRANT_PATH,
+  SidebarGrantProofSchema,
+  SidebarGrantRequestSchema,
+  WORKSPACE_PARENT_SCOPE,
+} from '@kilocode/worker-utils/workspace-sidebar-grant';
 import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair, jwtVerify } from 'jose';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -37,6 +43,7 @@ import {
 } from '../../src/exchange/bot-runtime';
 import { handleRuntimeDelegation } from '../../src/exchange/delegation-route';
 import { handleWorktreeRuntimeGrant } from '../../src/exchange/worktree-runtime';
+import { handleWorkspaceSidebarGrant } from '../../src/exchange/workspace-sidebar';
 import {
   delegationPepper,
   runtimeDelegations,
@@ -301,9 +308,72 @@ it('binds a signed worktree launch to one renewable allocation and refuses revok
   const renew = { action: 'renew', binding } as const;
   expect((await call(renew)).status).toBe(200);
   expect((await call({ ...renew, binding: { ...binding, allocationId: randomUUID() } })).status).toBe(403);
-  await owner.query("UPDATE uts.browser_sessions SET status='revoked' WHERE id=$1", [session]);
+  await owner.query("UPDATE uts.browser_sessions SET status='revoked', revoked_at=now() WHERE id=$1", [session]);
   expect((await call(renew)).status).toBe(403);
   expect((await call(issue)).status).toBe(403);
+});
+
+it('derives and verifies only the exact sidebar operation from a signed live workspace grant', async () => {
+  const account = await insertAccount(owner);
+  const sessionId = await insertBrowserSession(owner, account);
+  await owner.query(
+    `UPDATE uts.browser_sessions
+       SET handle_hash=$2, handle_issued_at=now(), handle_auth_time=now(), handle_amr='{oauth}'
+     WHERE id=$1`,
+    [sessionId, randomHash()]
+  );
+  const issueAt = Math.floor(Date.now() / 1000);
+  const parent = {
+    workspaceSessionId: `workspace_${randomUUID()}`,
+    worktreeId: `worktree_${randomUUID()}`,
+    ownerId: account,
+    organizationId: null,
+    grantId: randomUUID(),
+    authorizationId: randomUUID(),
+    deadline: issueAt + 120,
+  };
+  const admission = await new SignJWT({
+    iss: config.endpoints.issuer,
+    aud: actor,
+    sub: account,
+    client_id: 'kilo-web',
+    scope: WORKSPACE_PARENT_SCOPE,
+    sid: sessionId,
+    jti: randomUUID(),
+    iat: issueAt,
+    exp: issueAt + 60,
+    env: environment,
+  })
+    .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid })
+    .sign(keyPair.privateKey);
+  const call = (request: unknown) =>
+    handleWorkspaceSidebarGrant(
+      new Request(`${config.endpoints.issuer}${SIDEBAR_GRANT_PATH}`, {
+        method: 'POST',
+        body: JSON.stringify(SidebarGrantRequestSchema.parse(request)),
+      }),
+      {
+        config,
+        callers: async () => ({ status: 'verified', workload: actor }),
+        keys: async () => ({ status: 'found', key }),
+        sign,
+        connectionString: db.url('uts_app_a'),
+        ctx: context,
+      }
+    );
+  expect((await call({ action: 'register', parent, admission })).status).toBe(204);
+  const operation = { type: 'move', childSessionId: `workspace_${randomUUID()}`, worktreeId: parent.worktreeId };
+  const derived = await call({ action: 'derive', parent, operation });
+  expect(derived.status).toBe(200);
+  const { token: proof } = SidebarGrantProofSchema.parse(await derived.json());
+  const request = { action: 'verify', parent, operation, proof };
+  expect((await call(request)).status).toBe(204);
+  expect((await call({ ...request, operation: { type: 'list' } })).status).toBe(403);
+  expect((await call({ ...request, operation: { ...operation, worktreeId: `worktree_${randomUUID()}` } })).status).toBe(403);
+  expect((await call({ ...request, parent: { ...parent, authorizationId: randomUUID() } })).status).toBe(403);
+  expect((await call({ action: 'revoke', parent })).status).toBe(204);
+  expect((await call(request)).status).toBe(403);
+  expect((await call({ action: 'derive', parent, operation })).status).toBe(403);
 });
 
 it('registers one distinct bot workspace lease and rechecks the live consent on renewal', async () => {

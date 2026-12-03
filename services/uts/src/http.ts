@@ -54,9 +54,11 @@ import type { ServiceTokenVerifier } from './subjects/service-tokens';
 import type { MetadataFetcher } from './third-party/metadata';
 import { type SignerAccess, signerAccess } from './token/mint';
 import { WORKTREE_GRANT_PATH } from '@kilocode/worker-utils/worktree-runtime-grant';
+import { SIDEBAR_GRANT_PATH } from '@kilocode/worker-utils/workspace-sidebar-grant';
 import { handleRuntimeDelegation } from './exchange/delegation-route';
 import { botRuntimeDelegations, issueBotRuntime } from './exchange/bot-runtime';
 import { handleWorktreeRuntimeGrant } from './exchange/worktree-runtime';
+import { handleWorkspaceSidebarGrant } from './exchange/workspace-sidebar';
 import { temporarilyUnavailable } from './oauth/errors';
 import type { StsCallerVerifier } from './exchange/endpoint';
 import { newExchangeWindows } from './exchange/limits';
@@ -285,15 +287,18 @@ export async function handleRequest(
   }
   const secrets = requestSecrets(env, config, ctx);
   const oauth = oauthService(env, ctx, config, mint, secrets);
-  if (pathname === WORKTREE_GRANT_PATH) {
-    if (env.UTS_WORKTREE_RUNTIME_GRANTS !== 'on') {
+  if (pathname === WORKTREE_GRANT_PATH || pathname === SIDEBAR_GRANT_PATH) {
+    const worktree = pathname === WORKTREE_GRANT_PATH;
+    const enabled = worktree ? env.UTS_WORKTREE_RUNTIME_GRANTS : env.UTS_WORKSPACE_SIDEBAR_GRANTS;
+    if (enabled !== 'on') {
       return jsonResponse({ error: 'not_found' }, 404);
     }
     const binding = identityStoreBinding(env);
     if (oauth.kind !== 'ready' || binding.kind !== 'ready' || !oauth.deps.exchange) {
       return temporarilyUnavailable();
     }
-    return await handleWorktreeRuntimeGrant(request, {
+    const handleGrant = worktree ? handleWorktreeRuntimeGrant : handleWorkspaceSidebarGrant;
+    return await handleGrant(request, {
       callers: mint.runtimeDelegationCallers,
       keys: oauth.deps.exchange.keys,
       sign: oauth.deps.sign,

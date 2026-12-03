@@ -385,6 +385,11 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     orgRoles: 'any',
     lifetimeSeconds: SHORT_LIFETIME_SECONDS,
   }),
+  'cloud-agent-next:workspaces.parent.register': firstPartyScope('cloud-agent-next', [BFF], {
+    requiresSession: true,
+    orgRoles: 'any',
+    lifetimeSeconds: SHORT_LIFETIME_SECONDS,
+  }),
   'user-data-export:exports.dispatch': firstPartyScope('user-data-export', [BFF], {
     requiresSession: true,
     lifetimeSeconds: SHORT_LIFETIME_SECONDS,

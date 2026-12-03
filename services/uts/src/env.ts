@@ -182,6 +182,7 @@ export type Env = {
   UTS_SECURITY_WORK_GRANTS?: string;
   UTS_BOT_RUNTIME_DELEGATIONS?: string;
   UTS_WORKTREE_RUNTIME_GRANTS?: string;
+  UTS_WORKSPACE_SIDEBAR_GRANTS?: string;
   STS?: SecretsEnv['STS'] & Partial<PrincipalMintBinding>;
   UTS_ACCOUNT_IMPORT_BULK_RECEIVER?: string;
   UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS?: string;

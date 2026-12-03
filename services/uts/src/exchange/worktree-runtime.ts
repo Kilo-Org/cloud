@@ -24,14 +24,48 @@ const rowSchema = z.object({
   deadline: z.number().int().positive(),
 });
 
-export async function handleWorktreeRuntimeGrant(request: Request, deps: {
+export type WorkspaceGrantDeps = {
   callers: ServiceTokenVerifier;
   keys: Parameters<typeof verifySubject>[2];
   sign: SignerAccess;
   config: UtsConfig;
   connectionString: string;
   ctx: WaitUntil;
-}): Promise<Response> {
+};
+
+export async function readWorkspaceBrowserAdmission(
+  deps: WorkspaceGrantDeps,
+  token: string,
+  scope: string,
+  binding: { ownerId: string; organizationId: string | null },
+  now: number
+) {
+  const verified = await verifySubject(token, deps.config, deps.keys, WORKTREE_GRANT_ACTOR, now);
+  if (verified.status !== 'ok') return { status: verified.status } as const;
+  const { claims, kid } = verified.subject;
+  if (
+    claims.client_id !== KILO_WEB_CLIENT_ID ||
+    claims.scope !== scope ||
+    claims.sub !== binding.ownerId ||
+    (claims.org ?? null) !== binding.organizationId ||
+    claims.exp <= now ||
+    claims.iat > now ||
+    claims.req !== undefined ||
+    claims.bot_user !== undefined ||
+    claims.workflow_grant !== undefined
+  ) {
+    return { status: 'invalid' } as const;
+  }
+  return {
+    status: 'valid',
+    source: { id: claims.sid, issuedAt: new Date(claims.iat * 1000), kid },
+  } as const;
+}
+
+export async function handleWorktreeRuntimeGrant(
+  request: Request,
+  deps: WorkspaceGrantDeps
+): Promise<Response> {
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
   }
@@ -50,18 +84,16 @@ export async function handleWorktreeRuntimeGrant(request: Request, deps: {
     const destination = WorktreeGrantDestinationSchema.strip().parse(binding);
     let source: { id: string; issuedAt: Date; kid: string } | null = null;
     if (input.action === 'issue') {
-      const now = Math.floor(Date.now() / 1000);
-      const verified = await verifySubject(input.admission, deps.config, deps.keys, WORKTREE_GRANT_ACTOR, now);
+      const verified = await readWorkspaceBrowserAdmission(
+        deps,
+        input.admission,
+        WORKTREE_CHAT_SCOPE,
+        destination,
+        Math.floor(Date.now() / 1000)
+      );
       if (verified.status === 'unavailable') return temporarilyUnavailable();
-      if (verified.status !== 'ok') return invalidGrant();
-      const { claims, kid } = verified.subject;
-      if (
-        claims.client_id !== KILO_WEB_CLIENT_ID || claims.scope !== WORKTREE_CHAT_SCOPE ||
-        claims.sub !== destination.ownerId || (claims.org ?? null) !== destination.organizationId ||
-        claims.exp <= now || claims.iat > now || claims.req !== undefined ||
-        claims.bot_user !== undefined || claims.workflow_grant !== undefined
-      ) return invalidGrant();
-      source = { id: claims.sid, issuedAt: new Date(claims.iat * 1000), kid };
+      if (verified.status !== 'valid') return invalidGrant();
+      source = verified.source;
     }
     const row = await withIdentityStore(deps.connectionString, deps.ctx, store => store.maybeOne({
       text: 'SELECT * FROM uts.worktree_runtime_grant($1, $2, $3, $4, $5, $6, $7)',

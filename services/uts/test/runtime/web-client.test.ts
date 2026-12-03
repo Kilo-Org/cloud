@@ -995,7 +995,10 @@ describe('browser-session API', () => {
         }),
       });
       const ok = await call(
-        formRequest(path('token'), await fields('token', { scope, resource })),
+        formRequest(
+          path('token'),
+          await fields('token', { scope, resource, include_session_deadline: 'true' })
+        ),
         webDeps(personal)
       );
       expect(ok.status).toBe(200);

@@ -123,6 +123,7 @@ jest.mock('../../../../services/git-token-service/src/bitbucket-code-review-serv
 
 type FixtureEnv = {
   NEXTAUTH_SECRET: { get: () => Promise<string> };
+  GIT_TOKEN_DEV_SECRET_BINDINGS?: string;
   INTERNAL_CREDENTIAL_ACCEPT?: string;
   STS_ENVIRONMENT?: string;
   STS_RESOURCE_ORIGIN?: string;
@@ -176,6 +177,9 @@ async function fixture(mode: 'legacy-and-sts' | 'sts-only' | undefined) {
   const key = { ...(await exportJWK(signer.publicKey)), kid: 'fixture-web-key' };
   const nextAuthGet = jest.fn(async () => getEnvVariable('NEXTAUTH_SECRET'));
   const env: FixtureEnv = {
+    // The raw dev profile reads the legacy secret binding; production reads only STS.
+    WORKER_ENV: 'development',
+    GIT_TOKEN_DEV_SECRET_BINDINGS: 'true',
     NEXTAUTH_SECRET: { get: nextAuthGet },
     INTERNAL_CREDENTIAL_ACCEPT: mode,
     STS_ENVIRONMENT: 'staging',

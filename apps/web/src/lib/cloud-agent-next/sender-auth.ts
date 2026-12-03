@@ -25,6 +25,8 @@ import {
 type CloudAgentScope = { audience: 'cloud-agent-next'; scope: `cloud-agent-next:${string}` };
 type SenderSwitch = 'CLOUD_AGENT_NEXT_TRPC_SENDER_AUTH' | 'CLOUD_AGENT_NEXT_INTERNAL_SENDER_AUTH';
 
+export const CLOUD_AGENT_NEXT_CANONICAL_URL = 'https://cloud-agent-next.kilosessions.ai';
+
 function resolveSender(variable: SenderSwitch, url: string) {
   const mode = getEnvVariable(variable);
   if (mode === '' || mode === 'legacy') return 'legacy';
@@ -36,7 +38,7 @@ function resolveSender(variable: SenderSwitch, url: string) {
   ) {
     throw new Error(`${variable}=sts requires the production web workload`);
   }
-  if (url !== 'https://cloud-agent-next.kilosessions.ai') {
+  if (url !== CLOUD_AGENT_NEXT_CANONICAL_URL) {
     throw new Error(`${variable}=sts requires the canonical Cloud Agent Next URL`);
   }
   return 'sts';

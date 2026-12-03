@@ -1003,7 +1003,7 @@ export function redirectTargetHost(response: Response, requestUrl: URL): string 
 }
 
 export async function dispatchReadyNotifications(
-  env: Pick<ExportEnv, 'USER_DATA_EXPORT_WEB_URL' | 'STS'> & WebInternalAuthEnv,
+  env: Pick<ExportEnv, 'USER_DATA_EXPORT_WEB_URL' | 'STS' | 'WORKER_ENV'> & WebInternalAuthEnv,
   state: Pick<StateDb, 'pendingNotifications'>,
   ctx?: SecretsExecutionContext
 ): Promise<void> {
@@ -1017,18 +1017,21 @@ export async function dispatchReadyNotifications(
   const pending = await state.pendingNotifications();
   // Nothing to send is the common cron run, and it must not fail on a secret read.
   if (pending.length === 0) return;
-  // The shared key is read only when a send actually falls back to it: under WEB_INTERNAL_AUTH=sts
-  // every item carries a minted token, so a missing INTERNAL_API_SECRET must not fail the sweep.
-  // One read per sweep.
+  const production = env.WORKER_ENV === 'production';
+  const authEnv = production ? { STS: env.STS, WEB_INTERNAL_AUTH: 'sts' } : env;
+  // Only non-production legacy sends read the shared key, once per sweep.
   let sharedKey: Promise<string> | undefined;
+  const legacy = {
+    header: 'x-internal-api-key',
+    secret: production
+      ? async () => undefined
+      : () => (sharedKey ??= readUserDataExportSecret(env, 'INTERNAL_API_SECRET', ctx)),
+  };
   for (const item of pending) {
     // Per item: a held STS token is a memory read, and a long sweep presents a fresh one.
     let credential: Awaited<ReturnType<typeof webInternalCredential>>;
     try {
-      credential = await webInternalCredential(env, STS_WEB_USER_DATA_EXPORT_READY, {
-        header: 'x-internal-api-key',
-        secret: () => (sharedKey ??= readUserDataExportSecret(env, 'INTERNAL_API_SECRET', ctx)),
-      });
+      credential = await webInternalCredential(authEnv, STS_WEB_USER_DATA_EXPORT_READY, legacy);
     } catch (error) {
       // An unreadable shared key is a credential problem, not a failed sweep: report it the way the
       // unavailable path does and leave every item for the next run.
@@ -1040,11 +1043,11 @@ export async function dispatchReadyNotifications(
       return;
     }
     if (credential.kind === 'unavailable') {
-      // The rest of the sweep would fail the same way; the lease keeps every item for the next.
       logExportEvent('warn', 'export_notification_callback_failed', {
         exportId: item.id,
         reason: 'credential_unavailable',
       });
+      if (production) continue;
       return;
     }
     try {

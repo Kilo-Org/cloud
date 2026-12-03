@@ -42,6 +42,7 @@
     "KILOCODE_BACKEND_BASE_URL": "https://api.kilo.ai",
     "WEB_INTERNAL_AUTH": "sts",
     "SESSION_INGEST_WORKER_URL": "https://ingest.kilosessions.ai",
+    "SECURITY_CALLBACK_CREDENTIAL_ACCEPT": "legacy-and-binding",
     "SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE": "worker",
     "SECURITY_ANALYSIS_CALLBACK_WEB_BASE_URL": "https://app.kilo.ai",
     "SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL": "https://security-auto-analysis.kilosessions.ai",

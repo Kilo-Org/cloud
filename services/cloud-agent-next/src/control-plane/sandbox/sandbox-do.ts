@@ -52,6 +52,12 @@ import type {
   ControlPlaneScmForwardAdmissionResult,
 } from '../../shared/control-plane-protocol.js';
 import {
+  WRAPPER_DISCONNECTED,
+  WRAPPER_NOT_CONNECTED,
+  WRAPPER_REQUEST_TIMED_OUT,
+  WRAPPER_WRITE_FAILED,
+} from './wrapper-control-errors.js';
+import {
   CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE_ENV,
   commitReadTimeoutSubtypeEnabled,
 } from '../../shared/runtime-environment.js';
@@ -971,9 +977,6 @@ const MAX_PENDING_CONTROL_REQUESTS = 64;
 /** Wrapper scan bound plus headroom, below the generic control request budget. */
 const PREVIEW_SERVICES_CONTROL_TIMEOUT_MS = 6_000;
 
-const WRAPPER_NOT_CONNECTED = 'Wrapper is not connected';
-const WRAPPER_WRITE_FAILED = 'Wrapper socket write failed';
-const WRAPPER_REQUEST_TIMED_OUT = 'Wrapper request timed out';
 const PRE_SEND_NOT_READY_MESSAGES = new Set([WRAPPER_NOT_CONNECTED, WRAPPER_WRITE_FAILED]);
 
 /**
@@ -3317,10 +3320,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       return;
     }
     // Fail every request bound to this socket at once; do not wait the timeout.
-    this.settlePendingForSocket(
-      ws,
-      controlRequestFailure('not_ready', 'Wrapper disconnected', true)
-    );
+    this.settlePendingForSocket(ws, controlRequestFailure('not_ready', WRAPPER_DISCONNECTED, true));
     await this.enqueue(async () => {
       const attachment = this.readAttachment(ws);
       if (attachment?.allocationId === undefined || attachment.connectionId === undefined) {
@@ -8008,7 +8008,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         // the full request timeout.
         this.settlePendingForSocket(
           ws,
-          controlRequestFailure('not_ready', 'Wrapper disconnected', true)
+          controlRequestFailure('not_ready', WRAPPER_DISCONNECTED, true)
         );
         ws.serializeAttachment({ credential: attachment.credential ?? null });
         try {
@@ -8316,7 +8316,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         await this.applyEvent({ type: 'stop-requested', at: now, reason: 'billing_blocked' });
         this.settlePendingForSocket(
           ws,
-          controlRequestFailure('not_ready', 'Wrapper disconnected', true)
+          controlRequestFailure('not_ready', WRAPPER_DISCONNECTED, true)
         );
         ws.close(4402, 'Container billing blocked');
         return;
@@ -8591,7 +8591,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       // outstanding control requests now (the close handler may not run).
       this.settlePendingForSocket(
         other,
-        controlRequestFailure('not_ready', 'Wrapper disconnected', true)
+        controlRequestFailure('not_ready', WRAPPER_DISCONNECTED, true)
       );
       // The attachment stays: the connectionId fence, not the cleared binding,
       // is what stops a replaced socket's late close from disconnecting.

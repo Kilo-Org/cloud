@@ -322,6 +322,18 @@ const prepareSessionHandler = internalApiProtectedProcedure
   .input(PrepareSessionInput)
   .output(PrepareSessionOutput)
   .mutation(async ({ input, ctx }) => {
+    if (input.githubRepositoryId !== undefined && ctx.securityAgentPrepareAttested !== true) {
+      logger
+        .withFields({
+          event: 'pinned_repository_prepare_refused',
+          reason: 'security_agent_attestation_required',
+        })
+        .warn('Pinned repository prepare refused');
+      throw new TRPCError({
+        code: 'FORBIDDEN',
+        message: 'A pinned GitHub repository requires Security Agent attestation',
+      });
+    }
     return withLogTags({ source: 'prepareSession' }, async () => {
       const utsPrepareBearer = ctx.utsPrepareBearer;
       if (

@@ -4,6 +4,12 @@ import type * as SessionIdentityModule from './session-identity.js';
 import { TRPCError } from '@trpc/server';
 import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
 import { getHTTPStatusCodeFromError } from '@trpc/server/http';
+import { trpcServer } from '@hono/trpc-server';
+import { Hono } from 'hono';
+import {
+  BALANCE_BYPASS_AUTHORIZATION_HEADER,
+  INTERNAL_SERVICE_AUTHORIZATION_HEADER,
+} from '@kilocode/worker-utils/internal-auth-observation';
 import {
   getSandboxAllocation,
   getSandboxAllocationRequest,
@@ -91,7 +97,13 @@ vi.mock('./session-identity.js', async importOriginal => ({
 }));
 
 import { appRouter } from './router.js';
+import type { HonoContext } from './hono-context.js';
+import { internalCallerMiddleware } from './internal-caller-auth.js';
+import { INTERNAL_PROCEDURES } from './internal-service-auth.js';
+import { serviceToken, stubKeySet, testSigner } from './internal-service-auth.test-fixture.js';
+import { logger } from './logger.js';
 import { profileResolutionPolicyForSessionCreateOrigin } from './router/handlers/session-creation-preflight.js';
+import { createTrpcContext } from './trpc-context.js';
 import type { TRPCContext, SessionId } from './types.js';
 
 function createMockDOStub(
@@ -616,6 +628,203 @@ describe('prepareSession endpoint', () => {
     mergeProfileConfigurationMock.mockResolvedValue({});
     organizationMembershipLimitMock.mockResolvedValue([{ id: 'membership-123' }]);
     assertKiloModelAvailableMock.mockResolvedValue(undefined);
+  });
+
+  describe('pinned repository admission', () => {
+    const securityAgentProps = { caller: 'security-auto-analysis' };
+    const key = 'test-internal-api-secret';
+    const pinnedInput = {
+      prompt: 'Test prompt',
+      mode: 'code',
+      model: 'fixture/model',
+      githubRepo: 'o/r',
+      githubRepositoryId: 4242,
+      githubIntegrationId: '123e4567-e89b-12d3-a456-426614174022',
+      createdOnPlatform: 'security-agent',
+    };
+
+    async function invoke({
+      props,
+      callerMode = 'legacy-and-binding',
+      credentialMode = 'legacy-and-sts',
+      internalKey,
+      headers,
+      route = 'prepareSession',
+      input = pinnedInput,
+    }: {
+      props?: Record<string, unknown>;
+      callerMode?: string;
+      credentialMode?: string;
+      internalKey?: string;
+      headers?: Record<string, string>;
+      route?: string;
+      input?: unknown;
+    }) {
+      const doStub = createMockDOStub();
+      const ctx = createInternalApiContext({ doStub });
+      const app = new Hono<HonoContext>();
+      app.use('/trpc/*', internalCallerMiddleware);
+      app.use('/trpc/*', async (c, next) => {
+        c.set('userId', ctx.userId);
+        c.set('authToken', ctx.authToken);
+        await next();
+      });
+      app.use(
+        '/trpc/*',
+        trpcServer({ router: appRouter, endpoint: '/trpc', createContext: createTrpcContext })
+      );
+      const request = new Request(`https://example.test/trpc/${route}`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          ...(internalKey === undefined ? {} : { 'x-internal-api-key': internalKey }),
+          ...headers,
+        },
+        body: JSON.stringify(input),
+      });
+      const response = await app.fetch(
+        request,
+        {
+          ...ctx.env,
+          INTERNAL_API_CALLER_ACCEPT: callerMode,
+          INTERNAL_CREDENTIAL_ACCEPT: credentialMode,
+          STS_ENVIRONMENT: 'production',
+        },
+        { props } as ExecutionContext
+      );
+      return { response, doStub };
+    }
+
+    it.each([
+      ['legacy-and-binding', 'security-agent'],
+      ['legacy-only', 'security-remediation'],
+      ['binding-only', 'security-agent'],
+    ])('registers an attested %s %s launch with the shared key', async (callerMode, origin) => {
+      const { response, doStub } = await invoke({
+        props: securityAgentProps,
+        callerMode,
+        internalKey: key,
+        input: { ...pinnedInput, createdOnPlatform: origin },
+      });
+      expect(await response.json()).toMatchObject({
+        result: { data: { cloudAgentSessionId: expect.stringMatching(/^workspace_/) } },
+      });
+      expect(doStub.registerSessionFromMetadata).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          metadata: expect.objectContaining({
+            repository: expect.objectContaining({
+              githubRepositoryId: pinnedInput.githubRepositoryId,
+              githubIntegrationId: pinnedInput.githubIntegrationId,
+            }),
+          }),
+        })
+      );
+    });
+
+    it.each([
+      { internalKey: undefined, credentialMode: 'legacy-only' },
+      { internalKey: 'wrong-fixture-key', credentialMode: 'legacy-and-sts' },
+      { internalKey: key, credentialMode: 'disabled' },
+      { internalKey: key, credentialMode: 'sts-only' },
+    ])('does not replace key admission (%j)', async ({ internalKey, credentialMode }) => {
+      const { response } = await invoke({ props: securityAgentProps, internalKey, credentialMode });
+      expect(response.status).toBe(401);
+      expect(createCliSessionMock).not.toHaveBeenCalled();
+    });
+
+    it.each<{ route?: string; headers?: Record<string, string>; reason: string }>([
+      { route: 'updateSession', reason: 'unsupported_action' },
+      { route: 'cleanupSession', reason: 'unsupported_action' },
+      { route: 'prepareSession?batch=1', reason: 'batch' },
+      { route: 'prepareSession,updateSession?batch=1', reason: 'batch' },
+      { headers: { [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: 'fixture' }, reason: 'service_token' },
+      { headers: { [BALANCE_BYPASS_AUTHORIZATION_HEADER]: 'fixture' }, reason: 'balance_bypass' },
+      { headers: { 'x-skip-balance-check': 'true' }, reason: 'balance_bypass' },
+      {
+        route: 'initiateFromKilocodeSessionV2',
+        headers: { 'x-skip-balance-check': 'true' },
+        reason: 'balance_bypass',
+      },
+    ])('refuses invalid attestation use (%j)', async ({ route, headers, reason }) => {
+      const log = vi.spyOn(logger, 'withFields');
+      try {
+        const { response } = await invoke({
+          props: securityAgentProps,
+          callerMode: 'legacy-only',
+          internalKey: key,
+          route,
+          headers,
+        });
+        expect(response.status).toBe(403);
+        expect(log).toHaveBeenCalledWith({
+          event: 'security_agent_prepare_attestation_refused',
+          reason,
+        });
+        expect(createCliSessionMock).not.toHaveBeenCalled();
+      } finally {
+        log.mockRestore();
+      }
+    });
+
+    it.each([
+      { internalKey: key, headers: { 'x-kilo-caller': 'security-auto-analysis' } },
+      {
+        props: { ...securityAgentProps, extra: true },
+        internalKey: key,
+        callerMode: 'legacy-only',
+      },
+      { props: { caller: 'kilo-code-review-worker' } },
+    ])('refuses the pinned field for other admitted identities (%j)', async options => {
+      const log = vi.spyOn(logger, 'withFields');
+      try {
+        const { response, doStub } = await invoke(options);
+        expect(response.status).toBe(403);
+        expect(await response.json()).toMatchObject({ error: { data: { code: 'FORBIDDEN' } } });
+        expect(log).toHaveBeenCalledWith({
+          event: 'pinned_repository_prepare_refused',
+          reason: 'security_agent_attestation_required',
+        });
+        expect(assertKiloModelAvailableMock).not.toHaveBeenCalled();
+        expect(createCliSessionMock).not.toHaveBeenCalled();
+        expect(doStub.registerSessionFromMetadata).not.toHaveBeenCalled();
+      } finally {
+        log.mockRestore();
+      }
+    });
+
+    it('refuses the pinned field after STS admission', async () => {
+      const signer = await testSigner();
+      stubKeySet(signer);
+      try {
+        const { response } = await invoke({
+          credentialMode: 'sts-only',
+          headers: {
+            [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: await serviceToken(signer, {
+              scope: INTERNAL_PROCEDURES.prepareSession.scope,
+            }),
+          },
+        });
+        expect(response.status).toBe(403);
+        expect(await response.json()).toMatchObject({
+          error: { message: 'A pinned GitHub repository requires Security Agent attestation' },
+        });
+        expect(createCliSessionMock).not.toHaveBeenCalled();
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it.each([{ internalKey: key }, { props: { caller: 'kilo-code-review-worker' } }])(
+      'continues to register an unpinned request without attestation (%j)',
+      async options => {
+        const { response, doStub } = await invoke({
+          ...options,
+          input: { ...pinnedInput, githubRepositoryId: undefined },
+        });
+        expect(response.status).toBe(200);
+        expect(doStub.registerSessionFromMetadata).toHaveBeenCalledOnce();
+      }
+    );
   });
 
   it('rejects request without internal API key header', async () => {

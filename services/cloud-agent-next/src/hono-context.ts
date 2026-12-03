@@ -36,5 +36,6 @@ export type HonoContext = {
     validatedSessionAccess?: ValidatedSessionAccess;
     codeReviewBindingAction?: 'prepareSession' | 'updateSession';
     codeReviewBindingBypass?: true;
+    securityAgentPrepareAttested?: true;
   };
 };

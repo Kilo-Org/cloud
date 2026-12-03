@@ -820,6 +820,7 @@ export type TRPCContext = {
   executionCtx?: SecretsExecutionContext;
   /** Set only for a tRPC action admitted by the native Code Review binding gate. */
   codeReviewBindingAction?: 'prepareSession' | 'updateSession';
+  securityAgentPrepareAttested?: true;
   userId: string;
   request: Request;
   authToken: string;

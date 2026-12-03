@@ -8,6 +8,7 @@ export function createTrpcContext(_opts: unknown, c: Context<HonoContext>) {
     env: c.env,
     executionCtx: requestContext(c),
     codeReviewBindingAction: c.get('codeReviewBindingAction'),
+    securityAgentPrepareAttested: c.get('securityAgentPrepareAttested'),
     userId: c.get('userId'),
     authToken: c.get('authToken'),
     botWorkGrant: c.get('botWorkGrant'),

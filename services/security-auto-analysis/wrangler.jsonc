@@ -144,6 +144,7 @@
     {
       "binding": "CLOUD_AGENT_NEXT",
       "service": "cloud-agent-next",
+      "props": { "caller": "security-auto-analysis" },
     },
     {
       "binding": "GIT_TOKEN_SERVICE",

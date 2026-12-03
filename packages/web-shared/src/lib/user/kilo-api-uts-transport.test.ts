@@ -158,9 +158,10 @@ describe('UTS deployment selection', () => {
 
   test('an extension-less Web scope stays closed to the extension', () => {
     // The widened owner check above must not admit the extension anywhere its registry entry does
-    // not name it. `kilo-api:notifications.read` is a CLI-only scope.
+    // not name it. The CLI and web BFF can mint notification tokens.
     expect(utsScopeEntry(KILO_API_UTS_SCOPES.notificationsRead)?.allowedClients).toEqual([
       'kilo-cli',
+      'kilo-web',
     ]);
   });
 });

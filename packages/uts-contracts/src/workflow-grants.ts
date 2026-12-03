@@ -1,7 +1,12 @@
 import { z } from 'zod';
 import { UtsAudienceSchema, UtsScopeSchema } from './token';
 import { KILO_WEB_CLIENT_ID } from './clients';
-import { UTS_ACCOUNT_AUDIENCE, UTS_CREDENTIAL_SCOPES, type UtsScopeEntry } from './scopes';
+import {
+  BFF_RESOURCE_SCOPES,
+  UTS_ACCOUNT_AUDIENCE,
+  UTS_CREDENTIAL_SCOPES,
+  type UtsScopeEntry,
+} from './scopes';
 import { UtsWorkGrantTargetSchema } from './work-grants';
 
 /**
@@ -75,6 +80,9 @@ export function workflowScopeEligible(scope: string, entry: UtsScopeEntry): bool
     entry.audience !== UTS_ACCOUNT_AUDIENCE &&
     // A runtime-lease scope is minted only from its live parent lease, never from a grant.
     entry.issuance !== 'runtime_lease' &&
+    // The BFF's browser-session resource scopes are minted from a live session, never from a
+    // durable grant: naming `kilo-web` in the registry does not widen grant eligibility.
+    !BFF_RESOURCE_SCOPES.has(scope) &&
     (entry.delegable ||
       (entry.issuance === 'grant' && entry.allowedClients.includes(KILO_WEB_CLIENT_ID)))
   );

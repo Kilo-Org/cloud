@@ -1,4 +1,5 @@
 import {
+  isPersonalRuntimeControlScope,
   SessionHandleSchema,
   UTS_BROWSER_SESSION_DEADLINE_PARAM,
   UTS_BROWSER_SESSION_END_ALL_PATH,
@@ -123,6 +124,17 @@ async function mintSessionToken(
   if (entry.accountOnly === true && orgId !== null) {
     return oauthError('invalid_scope', 400, 'this scope is account-only');
   }
+  const control = isPersonalRuntimeControlScope(scope.data);
+  const cloudSession = params.one('cloud_session');
+  if (
+    control
+      ? cloudSession.status !== 'present' ||
+        cloudSession.value.length === 0 ||
+        cloudSession.value.length > 255
+      : cloudSession.status !== 'absent'
+  ) {
+    return oauthError('invalid_request', 400, 'cloud_session must name the control target');
+  }
   const origins = UTS_RESOURCE_ORIGINS[deps.config.environment];
   if (
     !Object.hasOwn(origins, resourceParam.value) ||
@@ -134,12 +146,16 @@ async function mintSessionToken(
     sessions.mint({ ...input, scope: scope.data, stepUp: entry.stepUp, orgId })
   );
   if (result.outcome !== 'issued') return refusal(result.outcome);
+  if (control && !result.amr.some(method => method !== 'legacy_session')) {
+    return oauthError('invalid_grant', 400, 'runtime control needs interactive sign-in');
+  }
   const deadlineSeconds = Math.floor(result.sessionDeadline.getTime() / 1000);
   const signed = await signMinted(deps, client, result.sessionId, result, {
     now: deps.now,
     issuedAtSeconds: Math.floor(result.mintTime.getTime() / 1000),
     deadlineSeconds,
     ended: invalidSession,
+    ...(cloudSession.status === 'present' ? { cloudSession: cloudSession.value } : {}),
   });
   if (signed instanceof Response) return signed;
   const [claims] = signed.claims;

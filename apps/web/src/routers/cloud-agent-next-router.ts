@@ -1,4 +1,5 @@
 import 'server-only';
+import { controlPersonalRuntime } from '@/lib/cloud-agent-next/personal-runtime-control';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { sandboxSelectionCapabilitiesSchema } from '@kilocode/worker-utils/sandbox-allocation';
 import {
@@ -886,6 +887,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
       return { success: true };
     }),
 
+
   /**
    * Interrupt a running session by killing all associated processes.
    */
@@ -900,10 +902,16 @@ export const cloudAgentNextRouter = createTRPCRouter({
     )
     .mutation(async ({ ctx, input }) => {
       await assertUserOwnsSession(ctx.user.id, input.sessionId);
-      const authToken = await createCloudAgentControlToken(ctx.user, ctx.headersList);
-      const client = createCloudAgentNextClient(authToken);
-
-      return client.interruptSession(input.sessionId).catch(rethrowCloudAgentInterruptError);
+      return controlPersonalRuntime(
+        ctx,
+        'interruptSession',
+        input,
+        z.object({ success: z.boolean(), message: z.string(), processesFound: z.boolean() }),
+        async () => {
+          const token = await createCloudAgentControlToken(ctx.user, ctx.headersList);
+          return createCloudAgentNextClient(token).interruptSession(input.sessionId);
+        }
+      ).catch(rethrowCloudAgentInterruptError);
     }),
 
   /**
@@ -950,10 +958,10 @@ export const cloudAgentNextRouter = createTRPCRouter({
     .output(z.object({ dropped: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
       await assertUserOwnsSession(ctx.user.id, input.sessionId);
-      const authToken = await createCloudAgentControlToken(ctx.user, ctx.headersList);
-      const client = createCloudAgentNextClient(authToken);
-
-      return await client.cancelQueuedMessage(input.sessionId, input.messageId);
+      return controlPersonalRuntime(ctx, 'cancelQueuedMessage', input, z.object({ dropped: z.boolean() }), async () => {
+        const token = await createCloudAgentControlToken(ctx.user, ctx.headersList);
+        return createCloudAgentNextClient(token).cancelQueuedMessage(input.sessionId, input.messageId);
+      });
     }),
 
   answerQuestion: baseProcedure
@@ -961,10 +969,11 @@ export const cloudAgentNextRouter = createTRPCRouter({
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
       await assertUserOwnsSession(ctx.user.id, input.sessionId);
-      const authToken = await createCloudAgentControlToken(ctx.user, ctx.headersList);
-      const client = createCloudAgentNextClient(authToken);
       try {
-        return await client.answerQuestion(input);
+        return await controlPersonalRuntime(ctx, 'answerQuestion', input, z.object({ success: z.boolean() }), async () => {
+          const token = await createCloudAgentControlToken(ctx.user, ctx.headersList);
+          return createCloudAgentNextClient(token).answerQuestion(input);
+        });
       } catch (error) {
         rethrowCloudAgentError(error);
       }
@@ -975,10 +984,11 @@ export const cloudAgentNextRouter = createTRPCRouter({
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
       await assertUserOwnsSession(ctx.user.id, input.sessionId);
-      const authToken = await createCloudAgentControlToken(ctx.user, ctx.headersList);
-      const client = createCloudAgentNextClient(authToken);
       try {
-        return await client.rejectQuestion(input);
+        return await controlPersonalRuntime(ctx, 'rejectQuestion', input, z.object({ success: z.boolean() }), async () => {
+          const token = await createCloudAgentControlToken(ctx.user, ctx.headersList);
+          return createCloudAgentNextClient(token).rejectQuestion(input);
+        });
       } catch (error) {
         rethrowCloudAgentError(error);
       }
@@ -989,9 +999,10 @@ export const cloudAgentNextRouter = createTRPCRouter({
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
       await assertUserOwnsSession(ctx.user.id, input.sessionId);
-      const authToken = await createCloudAgentControlToken(ctx.user, ctx.headersList);
-      const client = createCloudAgentNextClient(authToken);
-      return await client.answerPermission(input);
+      return controlPersonalRuntime(ctx, 'answerPermission', input, z.object({ success: z.boolean() }), async () => {
+        const token = await createCloudAgentControlToken(ctx.user, ctx.headersList);
+        return createCloudAgentNextClient(token).answerPermission(input);
+      });
     }),
 
   /**

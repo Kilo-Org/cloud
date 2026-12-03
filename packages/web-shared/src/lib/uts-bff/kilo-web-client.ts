@@ -18,6 +18,8 @@ import {
   UTS_BROWSER_SESSION_TOKEN_PATH,
   UTS_CLIENT_ASSERTION_TYPE,
   KILO_CHAT_USE_SCOPE,
+  PERSONAL_RUNTIME_CONTROL_SCOPES,
+  type PersonalRuntimeControlScope,
   SESSION_INGEST_LIVE_CONNECT_SCOPE,
   SESSION_INGEST_INSTANCES_READ_SCOPE,
   type UTS_PATS_MANAGE_SCOPE,
@@ -121,6 +123,7 @@ type AccountTokenTarget =
   | { scope: typeof KILO_CHAT_USE_SCOPE; org?: never }
   | { scope: CloudAgentControlScope; org?: string }
   | { scope: 'cloud-agent-next:pending-interactions.read'; org?: never }
+  | { scope: PersonalRuntimeControlScope; cloudSession: string; org?: never }
   | {
       scope:
         | 'cloud-agent-next:worktrees.delete-sole-session'
@@ -406,6 +409,11 @@ export function createKiloWebClient(config: {
         case 'cloud-agent-next:sessions.preview':
         case 'cloud-agent-next:sessions.delete':
         case 'cloud-agent-next:pending-interactions.read':
+        case PERSONAL_RUNTIME_CONTROL_SCOPES.interruptSession:
+        case PERSONAL_RUNTIME_CONTROL_SCOPES.cancelQueuedMessage:
+        case PERSONAL_RUNTIME_CONTROL_SCOPES.answerQuestion:
+        case PERSONAL_RUNTIME_CONTROL_SCOPES.rejectQuestion:
+        case PERSONAL_RUNTIME_CONTROL_SCOPES.answerPermission:
         case 'cloud-agent-next:worktrees.delete-sole-session':
         case 'cloud-agent-next:allocation-offers.read':
         case 'cloud-agent-next:org-message-result.read':
@@ -448,6 +456,7 @@ export function createKiloWebClient(config: {
           scope: target.scope,
           resource,
           ...(target.org === undefined ? {} : { org: target.org }),
+          ...('cloudSession' in target ? { cloud_session: target.cloudSession } : {}),
         },
         BrowserMintResponseSchema,
         undefined,

@@ -12,6 +12,9 @@ import {
   UTS_CLIENT_ASSERTION_TYPE,
   UTS_JWT_TOKEN_TYPE,
   type UtsScopeEntry,
+  PERSONAL_RUNTIME_CONTROL_SCOPES,
+  resourceOriginOf,
+  utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
 import {
@@ -1384,5 +1387,55 @@ describe('end with a handle that names no stored session', () => {
     expect(response.status).toBe(401);
     expect(await errorOf(response)).toBe('invalid_session');
     expect(published.batches).toEqual([]);
+  });
+});
+
+describe('personal runtime control mint', () => {
+  const path = '/account/browser-sessions/token';
+  const scope = PERSONAL_RUNTIME_CONTROL_SCOPES.cancelQueuedMessage;
+  const target = 'workspace_11111111-1111-4111-8111-111111111111';
+  const resource = resourceOriginOf(config.environment, 'cloud-agent-next');
+
+  async function mintControl(amr: string[], cloudSession: string | undefined) {
+    if (!resource) throw new Error('test environment needs a Cloud Agent resource');
+    const sessions = fakeSessions({
+      mint: async () => ({
+        outcome: 'issued',
+        ...minted([scope], { amr }),
+        sessionId: SESSION_ID,
+        sessionDeadline: new Date(Date.now() + 300_000),
+      }),
+    });
+    const response = await call(
+      formRequest(path, {
+        ...(await assertionFields(`${ISSUER}${path}`)),
+        session_handle: randomCredential(),
+        scope,
+        resource,
+        ...(cloudSession === undefined ? {} : { cloud_session: cloudSession }),
+      }),
+      webDeps(sessions, { scopes: utsScopeEntry })
+    );
+    return { response, calls: sessions.calls };
+  }
+
+  it('signs the resource and operation into the short-lived browser credential', async () => {
+    const { response } = await mintControl(['passkey'], target);
+    expect(response.status).toBe(200);
+    const { access_token } = BrowserSessionTokenSchema.parse(await response.json());
+    const claims = decodeJwt(access_token);
+    expect(claims).toMatchObject({ cloud_session: target, scope, sid: SESSION_ID, aud: 'cloud-agent-next' });
+    expect(Number(claims.exp) - Number(claims.iat)).toBe(60);
+  });
+
+  it('refuses an unbound mint before touching the browser session', async () => {
+    const { response, calls } = await mintControl(['passkey'], undefined);
+    expect(await errorOf(response)).toBe('invalid_request');
+    expect(calls).toEqual([]);
+  });
+
+  it('does not issue from a legacy bridge session', async () => {
+    const { response } = await mintControl(['legacy_session'], target);
+    expect(await errorOf(response)).toBe('invalid_grant');
   });
 });

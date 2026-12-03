@@ -25,6 +25,7 @@ import {
   PERSONAL_ENVIRONMENT_BUILD_READ_SCOPE,
 } from '../environment-build/personal-read.js';
 import { kiloApiWriteSessionKey } from '../uts-write-procedures.js';
+import { admitPersonalRuntimeControl } from '../personal-runtime-control.js';
 
 /** The organization a request names, the same header the Web API reads. */
 const ORGANIZATION_ID_HEADER = 'x-kilocode-organizationid';
@@ -269,6 +270,20 @@ export const authMiddleware = createMiddleware<HonoContext>(
         rawRequestOrg === undefined ? undefined : canonicalOrganizationId(rawRequestOrg);
       if (utsEnabled && rawRequestOrg !== undefined && requestOrg === null && family === 'uts') {
         return buildTrpcErrorResponse(400, 'Invalid organization id', procedureName ?? undefined);
+      }
+      if (
+        c.env.UTS_PERSONAL_RUNTIME_CONTROL_ACCEPT === 'true' &&
+        family === 'uts' &&
+        token !== null &&
+        readRoutingClaims(token)?.audience === 'cloud-agent-next'
+      ) {
+        const admission = await admitPersonalRuntimeControl(c, token, url, executionCtx);
+        if (admission instanceof Response) return admission;
+        if (admission !== null) {
+          c.set('userId', admission.userId);
+          c.set('personalRuntimeControl', admission);
+          return next();
+        }
       }
       const readRoute = readRouteOf(pathname, c.env, requestOrg ?? undefined);
       const pendingInteractionsReadRoute =

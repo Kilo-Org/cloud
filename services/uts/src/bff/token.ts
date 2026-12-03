@@ -6,6 +6,7 @@ import {
   UTS_BROWSER_SESSION_READ_SCOPE,
   UTS_GRANT_TYPES,
   UTS_JWT_TOKEN_TYPE,
+  isPersonalRuntimeControlScope,
 } from '@kilocode/uts-contracts';
 import { failureResponse, oauthError } from '../oauth/errors';
 import { type Params, targetMismatch } from '../oauth/params';
@@ -66,6 +67,9 @@ function refuseDpop(request: Request): Response | null {
 
 /** A step-up scope is minted only by the browser-session token call, which checks the passkey. */
 function stepUpRefusal(scopes: readonly string[], deps: WebClientDeps): Response | null {
+  if (scopes.some(isPersonalRuntimeControlScope)) {
+    return oauthError('invalid_scope', 400, 'runtime control scopes are minted only per session');
+  }
   return needsStepUp(scopes, deps.scopes)
     ? oauthError('invalid_scope', 400, 'a scope that needs a step-up is minted only per session')
     : null;

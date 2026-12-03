@@ -393,6 +393,28 @@ describe('cloudAgentNextRouter.interruptSession', () => {
       caller.interruptSession({ sessionId: 'workspace_12345678-1234-4234-9234-123456789abc' })
     ).rejects.toMatchObject({ code: expectedCode, message, cause: error });
   });
+
+  it('refuses a bearer caller on the scoped arm without calling the legacy Worker client', async () => {
+    const before = process.env.CLOUD_AGENT_PERSONAL_RUNTIME_CONTROL_TOKEN_ISSUER;
+    process.env.CLOUD_AGENT_PERSONAL_RUNTIME_CONTROL_TOKEN_ISSUER = 'uts';
+    mockVerifyUserOwnsSessionV2ByCloudAgentId.mockResolvedValueOnce({
+      kiloSessionId: 'ses_12345678901234567890123456',
+    });
+    const count = mockInterruptSession.mock.calls.length;
+    try {
+      const caller = createCaller({
+        user: { id: 'user-1', is_admin: false } as User,
+        headersList: new Headers({ authorization: '' }),
+      });
+      await expect(caller.interruptSession({
+        sessionId: 'workspace_12345678-1234-4234-9234-123456789abc',
+      })).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+      expect(mockInterruptSession).toHaveBeenCalledTimes(count);
+    } finally {
+      if (before === undefined) delete process.env.CLOUD_AGENT_PERSONAL_RUNTIME_CONTROL_TOKEN_ISSUER;
+      else process.env.CLOUD_AGENT_PERSONAL_RUNTIME_CONTROL_TOKEN_ISSUER = before;
+    }
+  });
 });
 
 describe('cloudAgentNextRouter.getSession concurrency', () => {

@@ -1084,6 +1084,7 @@ app.use(
       utsAllocationOffersUserId: c.get('utsAllocationOffersUserId'),
       utsAllocationOffersOrganizationId: c.get('utsAllocationOffersOrganizationId'),
       utsSoleWorktreeDeleteUserId: c.get('utsSoleWorktreeDeleteUserId'),
+      personalRuntimeControl: c.get('personalRuntimeControl'),
       botId: c.get('botId'),
       validatedSessionAccess: c.get('validatedSessionAccess'),
       request: c.req.raw,

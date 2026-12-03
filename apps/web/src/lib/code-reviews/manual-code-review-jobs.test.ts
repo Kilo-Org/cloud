@@ -622,7 +622,7 @@ describe('createManualCodeReviewJob happy path', () => {
     expect(mockTryDispatchPendingReviews).toHaveBeenCalledWith(OWNER);
   });
 
-  it('creates the job even when the stored config excludes the target branch', async () => {
+  it('creates the job even when the stored config excludes the source branch', async () => {
     jest.spyOn(global, 'fetch').mockResolvedValue(
       providerResponse(200, {
         number: 123,
@@ -641,9 +641,9 @@ describe('createManualCodeReviewJob happy path', () => {
         review_style: 'balanced',
         focus_areas: [],
         model_slug: 'kilo/test',
-        excluded_base_branches: ['main'],
+        excluded_base_branches: ['feature'],
         repository_excluded_base_branches: [
-          { repository_id: 1, repo_full_name: 'owner/repo', branches: ['main'] },
+          { repository_id: 1, repo_full_name: 'o/r', branches: ['feature'] },
         ],
       },
     });

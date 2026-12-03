@@ -56,11 +56,11 @@ const RepositoryExcludedBaseBranchesInputSchema = z
     }
   });
 
-/** Owner-wide target branches. Omission preserves the stored list; `[]` clears it. */
+/** Owner-wide excluded source branches. Omission preserves the stored list; `[]` clears it. */
 export const excludedBaseBranchesInputSchema = ExcludedBaseBranchesSchema.optional();
 
 /**
- * Per-repository target branches. Omission leaves the stored list untouched (the DB conflict
+ * Per-repository excluded source branches. Omission leaves the stored list untouched (the DB conflict
  * update copies the absent key under the write lock); `[]` clears it.
  */
 export const repositoryExcludedBaseBranchesInputSchema =

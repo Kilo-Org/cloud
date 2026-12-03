@@ -143,14 +143,14 @@ export async function handlePullRequestCodeReview(
     const skipBotPullRequests = config.skip_bot_pull_requests ?? true;
     const isBotPullRequestSkip = skipBotPullRequests && pull_request.user.type === 'Bot';
 
-    // Target-branch exclusions skip automatic admission the same way bots do. Computed here so
+    // Branch exclusions skip automatic admission the same way bots do. Computed here so
     // the merge-commit path defers to it too: a merge head on an excluded branch must not be
     // re-pointed to a new SHA with a fresh check run, which would keep alive a review the
     // exclusion is meant to skip. Manual reviews and direct user retries never reach this
     // handler, so a person's explicit request is unaffected.
     const branchExclusionScope = automatedReviewBranchExclusion(config, {
       repositoryId: repository.id,
-      baseBranch: pull_request.base.ref,
+      headBranch: pull_request.head.ref,
     });
 
     if (
@@ -333,7 +333,7 @@ export async function handlePullRequestCodeReview(
       );
     }
 
-    // Target-branch exclusion runs AFTER supersession so a push to an excluded branch still
+    // Branch exclusion runs after supersession so an update to an excluded pull request still
     // cancels any stale in-flight review and resolves its check run, instead of leaving it stuck.
     if (branchExclusionScope !== null) {
       logBranchExclusionSkip(reviewScope, branchExclusionScope);

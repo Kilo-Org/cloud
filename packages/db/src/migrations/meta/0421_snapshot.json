@@ -1,5 +1,5 @@
 {
-  "id": "2fba3cce-f786-43bd-98b3-b71fc2cef5bc",
+  "id": "c2c6854e-b318-4c1a-838d-2dabc50a4f0d",
   "prevId": "5a285a4c-1979-40ea-891c-0019a79c65d8",
   "version": "7",
   "dialect": "postgresql",
@@ -41916,37 +41916,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "grant_id": {
-          "name": "grant_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "grant_revision": {
-          "name": "grant_revision",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "grant_expires_at": {
-          "name": "grant_expires_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "retired_at": {
-          "name": "retired_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "operation_sequence": {
-          "name": "operation_sequence",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
-        },
         "uts_sid": {
           "name": "uts_sid",
           "type": "text",
@@ -43673,6 +43642,12 @@
           "primaryKey": false,
           "notNull": true,
           "default": "now()"
+        },
+        "saved_at": {
+          "name": "saved_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
         },
         "updated_by_kilo_user_id": {
           "name": "updated_by_kilo_user_id",

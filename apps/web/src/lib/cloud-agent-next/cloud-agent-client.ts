@@ -92,6 +92,7 @@ import type { PreviewTarget } from '@cloud-agent-shared/preview-target';
 import {
   readCloudAgentErrorFields,
   UNCONFIRMED_SESSION_REGISTRATION_MESSAGE,
+  isUnconfirmedInitialAdmission,
   workspaceStopRetryMessage,
 } from '@kilocode/app-shared/cloud-agent-error';
 import { isTRPCErrorCode } from './cloud-agent-error';
@@ -578,7 +579,7 @@ function isDeleteSessionFailureVisible(error: unknown): boolean {
 /**
  * Re-throws a Cloud Agent error as a TRPCError for the web tRPC response.
  * Billing errors keep their billing status. A worker 4xx error keeps its tRPC
- * code and message; tRPC reports any other error as a 500.
+ * code and message, as does the known unconfirmed-admission response.
  */
 export function rethrowCloudAgentError(error: unknown): never {
   if (error instanceof CloudAgentBillingError) {
@@ -603,7 +604,10 @@ export function rethrowCloudAgentError(error: unknown): never {
     const { code } = readCloudAgentErrorFields(error);
     if (code !== undefined && isTRPCErrorCode(code)) {
       const workerError = new TRPCError({ code, message: error.message, cause: error });
-      if (getHTTPStatusCodeFromError(workerError) < 500) {
+      if (
+        getHTTPStatusCodeFromError(workerError) < 500 ||
+        isUnconfirmedInitialAdmission(code, error.message)
+      ) {
         throw workerError;
       }
     }

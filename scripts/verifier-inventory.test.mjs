@@ -311,9 +311,14 @@ const EXCEPTIONS = {
     signals: { primitive: 1 },
   },
   'packages/web-shared/src/lib/ai-gateway/handlers/gateway-bearer.ts': {
-    reason: `${sharedWeb}: selects the Gateway bearer family and calls the legacy verifier`,
-    signals: { 'helper-call': 3, 'auth-library-import': 1, 'helper-import': 1 },
+    reason: `${sharedWeb}: selects the Gateway bearer family, verifies the runtime proxy attestation, and calls the legacy verifier`,
+    signals: { 'helper-call': 4, 'auth-library-import': 1, 'helper-import': 2 },
     pins: ["'jsonwebtoken'", "'@kilocode/web-shared/lib/user/server'"],
+  },
+  'packages/web-shared/src/lib/ai-gateway/handlers/gateway-uts-access.ts': {
+    reason: `${sharedWeb}: inspects a bearer's scope hint and calls the injected Gateway UTS verifier`,
+    signals: { 'verify-library': 1 },
+    pins: ["'@kilocode/verify'"],
   },
   'packages/web-shared/src/lib/ai-gateway/handlers/gateway-uts-verifier.ts': {
     reason: `${sharedWeb}: constructs the scoped kilo-gateway UTS bearer verifier`,
@@ -473,16 +478,6 @@ const EXCEPTIONS = {
     reason: 'Third party: Cloudflare Access JWT of the team domain',
     signals: { primitive: 1, 'auth-library-import': 1 },
     pins: ['.cloudflareaccess.com', '/cdn-cgi/access/certs'],
-  },
-  'services/kilo-ops/src/secrets.ts': {
-    reason: 'post-admission parity diagnostic',
-    signals: { primitive: 1 },
-    pins: [
-      'ctx.waitUntil(work)',
-      'readLegacySecret(env, name)',
-      'readBundleSecret(env.STS, name)',
-      "timingSafeEqual(left, right) ? 'match' : 'mismatch'",
-    ],
   },
   'services/sts/src/dos/TokenKeySetDO.ts': {
     reason:

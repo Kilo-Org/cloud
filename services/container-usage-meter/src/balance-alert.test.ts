@@ -33,7 +33,7 @@ type Fixture = {
   settle: () => Promise<unknown[]>;
 };
 
-/** The production vars by default: `WORKER_ENV` `production` and `WEB_INTERNAL_AUTH` unset. */
+/** Uses the production secret source and defaults to the legacy sender. */
 function fixture(vars: { WORKER_ENV?: string; WEB_INTERNAL_AUTH?: string } = {}): Fixture {
   const store = vi.fn(async () => LEGACY);
   const getBundle = vi.fn<BundleBinding['getBundle']>(async () => okBundle(BUNDLE));

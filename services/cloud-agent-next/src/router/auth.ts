@@ -9,6 +9,7 @@ import { observeCodeReviewBinding } from '../internal-caller-auth.js';
 import type { TRPCContext } from '../types.js';
 import { projectTrpcErrorData } from '../trpc-error.js';
 import { validateScopedWorkerPreparation } from '../cloud-agent-authority.js';
+import { PERSONAL_ENVIRONMENT_BUILD_READ_PROCEDURES } from '../environment-build/personal-read.js';
 import { assertCloudAgentManagementRequest } from '../cloud-agent-child-management.js';
 import {
   INTERNAL_API_KEY_HEADER,
@@ -45,7 +46,8 @@ type UtsCustomerPath =
   | 'getPreparationAttempts'
   | 'getSandboxSelectionOptions'
   | 'getPreviewOptions'
-  | 'deleteWorktree';
+  | 'deleteWorktree'
+  | 'environment-build';
 
 function utsIdentityFor(path: string, customerPath?: string): boolean {
   return customerPath === path || kiloApiWriteSessionKey(path) !== undefined;
@@ -60,15 +62,19 @@ function customerProcedure(utsPath?: UtsCustomerPath) {
       });
     }
     const scopedUserId =
-      path === utsPath
-        ? utsPath === 'deleteWorktree'
-          ? ctx.utsSoleWorktreeDeleteUserId
-          : utsPath === 'getSandboxSelectionOptions'
-            ? ctx.utsAllocationOffersUserId
-            : ctx.utsSessionReaderUserId
-        : utsIdentityFor(path, utsPath)
-          ? ctx.utsSessionReaderUserId
-          : undefined;
+      utsPath === 'environment-build'
+        ? PERSONAL_ENVIRONMENT_BUILD_READ_PROCEDURES[path] === true
+          ? ctx.utsEnvironmentBuildReadUserId
+          : undefined
+        : path === utsPath
+          ? utsPath === 'deleteWorktree'
+            ? ctx.utsSoleWorktreeDeleteUserId
+            : utsPath === 'getSandboxSelectionOptions'
+              ? ctx.utsAllocationOffersUserId
+              : ctx.utsSessionReaderUserId
+          : utsIdentityFor(path, utsPath)
+            ? ctx.utsSessionReaderUserId
+            : undefined;
     if (scopedUserId === undefined && (!ctx.userId || !ctx.authToken)) {
       throw new TRPCError({
         code: 'UNAUTHORIZED',
@@ -81,6 +87,7 @@ function customerProcedure(utsPath?: UtsCustomerPath) {
 
 export const protectedProcedure = customerProcedure();
 export const cloudAgentPreparationReadProcedure = customerProcedure('getPreparationAttempts');
+export const personalEnvironmentBuildReadProcedure = customerProcedure('environment-build');
 export const cloudAgentSoleWorktreeDeleteProcedure = customerProcedure('deleteWorktree');
 export const cloudAgentAllocationOffersReadProcedure = customerProcedure(
   'getSandboxSelectionOptions'

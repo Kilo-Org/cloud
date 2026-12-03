@@ -3,6 +3,7 @@ import { createTRPCUntypedClient, httpLink, TRPCClientError } from '@trpc/client
 import { TRPCError } from '@trpc/server';
 import { decodeJwt } from 'jose';
 import type { z } from 'zod';
+import { previewTargetSchema, type PreviewTarget } from '@cloud-agent-shared/preview-target';
 import {
   KILO_WEB_CLIENT_ID,
   resourceOriginOf,
@@ -17,7 +18,6 @@ import {
 import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
-import { previewTargetSchema, type PreviewTarget } from '@cloud-agent-shared/preview-target';
 import { workerPreviewOptionsSchema } from '@/routers/cloud-agent-next-schemas';
 import { CONTROL_PLANE_UPSTREAM_BUDGET_MS, untilAborted } from '@/lib/bounded-service-fetch';
 
@@ -28,6 +28,9 @@ type BrowserReadContext = Pick<
 type BrowserReadProcedures = {
   'cloud-agent-next:sessions.read': 'getSession' | 'getPreparationAttempts';
   'cloud-agent-next:pending-interactions.read': 'getPendingInteractions';
+  'cloud-agent-next:environment-build.read':
+    | 'getEnvironmentBuildStatus'
+    | 'getEnvironmentBuildLogs';
   'cloud-agent-next:preview-options.read': 'getPreviewOptions';
 };
 
@@ -48,9 +51,10 @@ function readClaims(token: string) {
   }
 }
 
-async function createScopedBrowserTransport<Scope extends keyof BrowserReadProcedures>(
+async function createScopedBrowserQuery<Scope extends keyof BrowserReadProcedures>(
   ctx: BrowserReadContext,
   scope: Scope,
+  input: object,
   unavailable: () => TRPCError,
   outerSignal?: AbortSignal
 ) {
@@ -121,29 +125,25 @@ async function createScopedBrowserTransport<Scope extends keyof BrowserReadProce
         headers: { authorization: `Bearer ${minted.value}` },
         fetch: (url, init) => {
           signal.throwIfAborted();
-          init?.signal?.throwIfAborted();
           return fetch(url, { ...init, redirect: 'error', cache: 'no-store' });
         },
       }),
     ],
   });
-  return async (
-    procedure: BrowserReadProcedures[Scope],
-    input: unknown,
-    requestSignal?: AbortSignal
-  ): Promise<unknown> => {
-    const querySignal =
-      requestSignal === undefined || requestSignal === outerSignal
-        ? signal
-        : AbortSignal.any([signal, requestSignal]);
-    if (querySignal.aborted) throw unavailable();
+  return async (procedure: BrowserReadProcedures[Scope]): Promise<unknown> => {
     try {
-      return await client.query(procedure, input, { signal: querySignal });
+      return await client.query(procedure, input, { signal });
     } catch (error) {
       if (error instanceof TRPCClientError) {
         if (error.data?.code === 'UNAUTHORIZED') throw staleSession();
         if (error.data?.code === 'FORBIDDEN') {
-          throw new TRPCError({ code: 'FORBIDDEN', message: 'Cloud Agent session access denied' });
+          throw new TRPCError({
+            code: 'FORBIDDEN',
+            message:
+              scope === 'cloud-agent-next:environment-build.read'
+                ? 'Cloud Agent environment access denied'
+                : 'Cloud Agent session access denied',
+          });
         }
       }
       throw error;
@@ -157,15 +157,16 @@ export async function createScopedSessionQueries(
   unavailable: () => TRPCError,
   signal?: AbortSignal
 ) {
-  const query = await createScopedBrowserTransport(
+  const query = await createScopedBrowserQuery(
     ctx,
     'cloud-agent-next:sessions.read',
+    { cloudAgentSessionId },
     unavailable,
     signal
   );
   return {
-    getSession: () => query('getSession', { cloudAgentSessionId }),
-    getPreparationAttempts: () => query('getPreparationAttempts', { cloudAgentSessionId }),
+    getSession: () => query('getSession'),
+    getPreparationAttempts: () => query('getPreparationAttempts'),
   };
 }
 
@@ -174,12 +175,28 @@ export async function queryScopedPendingInteractions(
   cloudAgentSessionId: string,
   unavailable: () => TRPCError
 ) {
-  const query = await createScopedBrowserTransport(
+  const query = await createScopedBrowserQuery(
     ctx,
     'cloud-agent-next:pending-interactions.read',
+    { cloudAgentSessionId },
     unavailable
   );
-  return query('getPendingInteractions', { cloudAgentSessionId });
+  return query('getPendingInteractions');
+}
+
+export async function queryScopedEnvironmentBuild(
+  ctx: BrowserReadContext,
+  procedure: BrowserReadProcedures['cloud-agent-next:environment-build.read'],
+  input: object,
+  unavailable: () => TRPCError
+) {
+  const query = await createScopedBrowserQuery(
+    ctx,
+    'cloud-agent-next:environment-build.read',
+    input,
+    unavailable
+  );
+  return query(procedure);
 }
 
 /** Read the Worker's preview host template under one live browser-session permission. The
@@ -190,13 +207,12 @@ export async function queryScopedPreviewOptions(
   unavailable: () => TRPCError,
   signal?: AbortSignal
 ): Promise<z.output<typeof workerPreviewOptionsSchema>> {
-  const query = await createScopedBrowserTransport(
+  const query = await createScopedBrowserQuery(
     ctx,
     'cloud-agent-next:preview-options.read',
+    previewTargetSchema.parse(target),
     unavailable,
     signal
   );
-  return workerPreviewOptionsSchema.parse(
-    await query('getPreviewOptions', previewTargetSchema.parse(target))
-  );
+  return workerPreviewOptionsSchema.parse(await query('getPreviewOptions'));
 }

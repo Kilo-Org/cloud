@@ -5515,10 +5515,9 @@ export type NewPlatformAccessTokenCredential =
 /**
  * The Bitbucket Code Reviewer's UTS workflow grant, bound to the integration and workspace it was
  * given for. An owner, admin or billing manager gives it when enabling Code Reviewer;
- * `kilo_user_id` is that person, the grant's subject and the actor of every Code Reviewer
- * operation. git-token-service accepts a Code Reviewer token only when its `sid` is the live row's
- * `grant_id` for the request's integration and workspace. Disabling Code Reviewer or
- * disconnecting the integration sets `revoked_at`; deleting the integration deletes the row.
+ * `kilo_user_id` records the person who consented. The organization's Code Reviewer bot acts on
+ * the grant. git-token-service accepts its token only for the live binding to the integration and
+ * workspace. Disabling or disconnecting ends the grant; deleting the integration deletes the row.
  */
 export const bitbucket_code_review_grants = pgTable(
   'bitbucket_code_review_grants',

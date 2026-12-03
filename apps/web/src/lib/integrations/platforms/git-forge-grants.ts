@@ -3,6 +3,7 @@ import 'server-only';
 import { decodeJwt } from 'jose';
 import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import {
+  UTS_BITBUCKET_CODE_REVIEW_GRANT_REVOKE_PATH,
   KILO_WEB_CLIENT_ID,
   UTS_ENDPOINTS,
   UTS_WORKFLOW_PURPOSES,
@@ -120,6 +121,24 @@ async function workflowMintConnection() {
     return null;
   }
   return { environment, issuer: UTS_ENDPOINTS[environment].issuer, sts: deployment.issuer };
+}
+
+export async function endBitbucketCodeReviewWorkflowGrant(grantId: string, organizationId: string): Promise<void> {
+  const connection = await workflowMintConnection();
+  if (connection === null) throw new Error('Bitbucket Code Reviewer authorization unavailable');
+  const sts = await stsServiceTokenFrom(connection.sts, {
+    audience: 'uts',
+    scope: UTS_WORKFLOW_TOKEN_MINT_SCOPE,
+  });
+  const response = await fetch(new URL(UTS_BITBUCKET_CODE_REVIEW_GRANT_REVOKE_PATH, connection.issuer), {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${sts}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ grant_id: grantId, org: organizationId }),
+    cache: 'no-store',
+    redirect: 'error',
+    signal: AbortSignal.timeout(8_000),
+  });
+  if (response.status !== 204) throw new Error('Bitbucket Code Reviewer authorization unavailable');
 }
 
 export type GitForgeTokenMint =

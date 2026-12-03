@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { AuditEventSchema } from '@kilocode/sts-contracts';
+import { BITBUCKET_CODE_REVIEW_SCOPES } from '@kilocode/uts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
@@ -130,6 +131,37 @@ it('uses an account index covering revoked rows for cascading deletion', async (
        AND pg_get_indexdef(indexrelid, 1, false) = 'account_id'`
   );
   expect(rows).toEqual([{ index_name: 'uts.workflow_grants_account_idx' }]);
+});
+
+it('retires only the named Bitbucket grant, refuses the next mint and republishes its SID on retry', async () => {
+  const manager = await member('owner');
+  const { result } = await created(manager, {
+    purpose: 'git-forge',
+    scopes: Object.values(BITBUCKET_CODE_REVIEW_SCOPES).sort(),
+    orgId: ORG,
+  });
+  if (result.outcome !== 'created') throw new Error(`Bitbucket consent: ${result.outcome}`);
+  const { grantId } = result;
+  const { result: unrelated } = await created(manager, { orgId: ORG });
+  if (unrelated.outcome !== 'created') throw new Error('Unrelated grant missing');
+  const revoke = { environment, grantId, organizationId: ORG };
+  const mint = {
+    environment,
+    grantId,
+    scope: BITBUCKET_CODE_REVIEW_SCOPES.pullRequest,
+    workload: 'web',
+    purposes: ['git-forge'],
+    lifetimeSeconds: 300,
+  };
+  await expect(grants.revokeBitbucketCodeReview({ ...revoke, organizationId: randomUUID() })).resolves.toEqual([]);
+  await expect(grants.revokeBitbucketCodeReview({ ...revoke, grantId: unrelated.grantId })).resolves.toEqual([]);
+  await expect(grants.mint(mint)).resolves.toMatchObject({ outcome: 'issued', subjectId: manager });
+  const entries = await grants.revokeBitbucketCodeReview(revoke);
+  expect(entries).toMatchObject([{ kind: 'workflow_grant', id: grantId }]);
+  await expect(grants.mint(mint)).resolves.toEqual({ outcome: 'grant_inactive' });
+  await expect(grants.revokeBitbucketCodeReview(revoke)).resolves.toEqual(entries);
+  await expect(grants.mint({ ...mint, grantId: unrelated.grantId,
+    scope: SCOPE, purposes: ['code-review'] })).resolves.toMatchObject({ outcome: 'issued' });
 });
 
 describe('uts.create_workflow_grant', () => {

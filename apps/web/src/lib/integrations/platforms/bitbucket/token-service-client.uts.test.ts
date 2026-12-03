@@ -33,7 +33,6 @@ const workspace = {
   workspaceSlug: 'acme',
 };
 const bot = 'bot-code-review-fixture';
-const manager = 'fixture-manager';
 const grantId = '44444444-4444-4444-8444-444444444444';
 const callbackUrl = `https://app.example.test/api/webhooks/bitbucket/${workspace.integrationId}`;
 
@@ -84,7 +83,7 @@ let tokens = 0;
 beforeEach(() => {
   tokens = 0;
   mockAuth.mockResolvedValue({ headers: { 'x-fixture': 'auth' }, redirect: 'error' });
-  mockLiveGrant.mockResolvedValue({ grantId, kiloUserId: manager });
+  mockLiveGrant.mockResolvedValue({ grantId });
   mockMint.mockImplementation(async () => ({ kind: 'ok', token: `uts-token-${++tokens}` }));
   fetchSpy = jest
     .spyOn(globalThis, 'fetch')
@@ -111,7 +110,7 @@ it.each(['legacy', 'enroll'] as const)(
   }
 );
 
-it('mints each operation its own scope from the grant, once per call, as the grant subject', async () => {
+it('mints each operation its own scope from the grant, once per call, as the Code Reviewer bot', async () => {
   mockIssuer.mockReturnValue('uts');
   for (const operation of operations) {
     await operation.call();
@@ -125,7 +124,7 @@ it('mints each operation its own scope from the grant, once per call, as the gra
       Array.from({ length: 2 }, () => ({
         grantId,
         scope: operation.scope,
-        userId: manager,
+        userId: bot,
         destination: 'https://git-token-service.example.test',
         org: organizationId,
       }))
@@ -134,8 +133,8 @@ it('mints each operation its own scope from the grant, once per call, as the gra
   // Every request carries the token minted for it, never an earlier one.
   expect(mockAuth.mock.calls.map(([path, actor, , , bearer]) => [path, actor, bearer])).toEqual(
     operations.flatMap((operation, index) => [
-      [operation.path, manager, `uts-token-${index * 2 + 1}`],
-      [operation.path, manager, `uts-token-${index * 2 + 2}`],
+      [operation.path, bot, `uts-token-${index * 2 + 1}`],
+      [operation.path, bot, `uts-token-${index * 2 + 2}`],
     ])
   );
 });

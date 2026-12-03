@@ -1934,7 +1934,10 @@ export default {
       const service = new BitbucketCodeReviewService(env, {}, ctx);
       // A UTS token acts only through the live Code Reviewer grant stored for the integration and
       // workspace the request names; the check runs before any provider request.
-      const inactiveGrant = async (target: { integrationId: string; workspaceUuid: string }) =>
+      const inactiveGrant = async (
+        target: { integrationId: string; workspaceUuid: string; workspaceSlug: string },
+        repository?: { repositoryUuid: string; repositoryFullName: string }
+      ) =>
         admission.kind === 'uts' &&
         (admission.grantId === null ||
           !(await isLiveBitbucketCodeReviewGrant(env, {
@@ -1943,6 +1946,8 @@ export default {
             kiloUserId: owner.userId,
             integrationId: target.integrationId,
             workspaceUuid: target.workspaceUuid,
+            workspaceSlug: target.workspaceSlug,
+            ...(repository === undefined ? {} : { repository }),
           })))
           ? Response.json({ error: 'grant_inactive' }, { status: 403 })
           : null;
@@ -1955,7 +1960,7 @@ export default {
               return Response.json({ success: false, reason: 'invalid_request' }, { status: 400 });
             }
             return (
-              (await inactiveGrant(parsed.data)) ??
+              (await inactiveGrant(parsed.data, parsed.data)) ??
               Response.json(await service.getPullRequest({ owner, ...parsed.data }))
             );
           }

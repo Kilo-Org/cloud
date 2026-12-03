@@ -3,6 +3,7 @@ import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDrizzleClient } from '@kilocode/db/client';
 import {
+  agent_configs,
   bitbucket_code_review_grants,
   kilocode_users,
   organization_memberships,
@@ -13,6 +14,7 @@ import {
 import { eq, inArray, sql } from 'drizzle-orm';
 import { encryptKeyedEnvelope } from '@kilocode/encryption';
 import { STS_GIT_TOKEN_SERVICE_ROUTES, STS_ISSUERS } from '@kilocode/sts-contracts';
+import { bitbucketCodeReviewerSubject } from '@kilocode/uts-contracts';
 import {
   createUtsFixture,
   FIXTURE_REVOKED_SESSION,
@@ -102,6 +104,7 @@ describe.skipIf(!databaseUrl)('Bitbucket Code Reviewer operations under a git-fo
   let webKey: Awaited<ReturnType<typeof ed25519>>;
   let env: Record<string, unknown>;
   let organizationId: string;
+  let bot: string;
   let otherOrganizationId: string;
   let integrationId: string;
   let provider: { method: string; path: string; authorization: string | null }[];
@@ -155,12 +158,11 @@ describe.skipIf(!databaseUrl)('Bitbucket Code Reviewer operations under a git-fo
     return `${input}.${base64Url(new Uint8Array(signature))}`;
   }
 
-  /** A token as UTS mints it from the web app's `git-forge` grant `grant` of `sub`. */
-  function workflowToken(path: CodeReviewPath, sub: string, grant: string, overrides: object = {}) {
+  function workflowToken(path: CodeReviewPath, grant: string, overrides: object = {}) {
     return uts.mint({
       aud: 'git-token-service',
       scope: SCOPE[path],
-      sub,
+      sub: bot,
       sid: grant,
       org: organizationId,
       client_id: 'kilo-web',
@@ -271,9 +273,27 @@ describe.skipIf(!databaseUrl)('Bitbucket Code Reviewer operations under a git-fo
       .insert(organizations)
       .values([{ name: 'Synthetic Code Reviewer org' }, { name: 'Synthetic other org' }])
       .returning({ id: organizations.id });
+    bot = bitbucketCodeReviewerSubject(organizationId);
+    await database.db.insert(kilocode_users).values({
+      id: bot,
+      is_bot: true,
+      google_user_email: `${bot}@example.com`,
+      google_user_name: 'Synthetic Code Reviewer Bot',
+      google_user_image_url: '',
+      stripe_customer_id: 'synthetic',
+    });
+    await database.db.insert(agent_configs).values({
+      agent_type: 'code_review',
+      platform: 'bitbucket',
+      owned_by_organization_id: organizationId,
+      config: { selected_repository_ids: [REPOSITORY_UUID] },
+      created_by: manager,
+      is_enabled: true,
+    });
     await database.db.insert(organization_memberships).values([
       { organization_id: organizationId, kilo_user_id: manager, role: 'owner' },
       { organization_id: organizationId, kilo_user_id: member, role: 'member' },
+      { organization_id: organizationId, kilo_user_id: bot, role: 'member' },
       { organization_id: otherOrganizationId, kilo_user_id: manager, role: 'owner' },
     ]);
     uts = await createUtsFixture();
@@ -295,6 +315,10 @@ describe.skipIf(!databaseUrl)('Bitbucket Code Reviewer operations under a git-fo
         integration_type: 'workspace_access_token',
         platform_account_id: WORKSPACE_UUID,
         platform_account_login: WORKSPACE_SLUG,
+        repositories: [
+          { id: REPOSITORY_UUID, name: 'Repository', full_name: REPOSITORY, private: true },
+          { id: '70ea1711-a6a7-4111-883e-17b320d80750', name: 'Other', full_name: `${WORKSPACE_SLUG}/other`, private: true },
+        ],
         integration_status: 'active',
       })
       .returning({ id: platform_integrations.id });
@@ -361,24 +385,24 @@ describe.skipIf(!databaseUrl)('Bitbucket Code Reviewer operations under a git-fo
     await database.db
       .delete(organizations)
       .where(inArray(organizations.id, [organizationId, otherOrganizationId]));
-    await database.db.delete(kilocode_users).where(inArray(kilocode_users.id, [manager, member]));
+    await database.db.delete(kilocode_users).where(inArray(kilocode_users.id, [manager, member, bot]));
     await database.pool.end();
   });
 
-  it('runs each operation with its own scope through the live grant, as the grant subject', async () => {
+  it('runs each operation with its own scope through the manager’s grant, as the Code Reviewer bot', async () => {
     const grant = randomUUID();
     await bind(grant);
 
-    const read = await send(PULL_REQUEST, await workflowToken(PULL_REQUEST, manager, grant));
+    const read = await send(PULL_REQUEST, await workflowToken(PULL_REQUEST, grant));
     expect(read).toMatchObject({
       status: 200,
       body: { success: true, pullRequest: { id: 7, state: 'OPEN' } },
     });
-    expect(await send(ENSURE, await workflowToken(ENSURE, manager, grant))).toMatchObject({
+    expect(await send(ENSURE, await workflowToken(ENSURE, grant))).toMatchObject({
       status: 200,
       body: { success: true, webhook: { uuid: HOOK_UUID } },
     });
-    expect(await send(DELETE, await workflowToken(DELETE, manager, grant))).toEqual({
+    expect(await send(DELETE, await workflowToken(DELETE, grant))).toEqual({
       status: 200,
       body: { success: true },
     });
@@ -403,40 +427,42 @@ describe.skipIf(!databaseUrl)('Bitbucket Code Reviewer operations under a git-fo
     await bind(grant);
     const refusals = [
       // An ensure token cannot delete, and a pull request token cannot touch webhooks.
-      send(DELETE, await workflowToken(ENSURE, manager, grant)),
-      send(ENSURE, await workflowToken(PULL_REQUEST, manager, grant)),
-      send(PULL_REQUEST, await workflowToken(DELETE, manager, grant)),
-      // The token's organization is the one the manager also belongs to, not the grant's.
-      send(DELETE, await workflowToken(DELETE, manager, grant, { org: otherOrganizationId })),
-      // Another member presenting the manager's grant, and a grant this integration never held.
-      send(DELETE, await workflowToken(DELETE, member, grant)),
-      send(DELETE, await workflowToken(DELETE, manager, randomUUID())),
+      send(DELETE, await workflowToken(ENSURE, grant)),
+      send(ENSURE, await workflowToken(PULL_REQUEST, grant)),
+      send(PULL_REQUEST, await workflowToken(DELETE, grant)),
+      send(DELETE, await workflowToken(DELETE, grant, {
+        org: otherOrganizationId,
+        sub: bitbucketCodeReviewerSubject(otherOrganizationId),
+      })),
+      send(DELETE, await workflowToken(DELETE, grant, { sub: manager })),
+      send(DELETE, await workflowToken(DELETE, grant, { sub: member })),
+      send(DELETE, await workflowToken(DELETE, randomUUID())),
       // The right grant for another integration or workspace in the body.
-      send(DELETE, await workflowToken(DELETE, manager, grant), {
+      send(DELETE, await workflowToken(DELETE, grant), {
         ...bodies()[DELETE],
         integrationId: randomUUID(),
       }),
-      send(DELETE, await workflowToken(DELETE, manager, grant), {
+      send(DELETE, await workflowToken(DELETE, grant), {
         ...bodies()[DELETE],
         workspaceUuid: randomUUID(),
       }),
       // Another workload's delegation, a browser-session token and a token with no organization.
       send(
         DELETE,
-        await workflowToken(DELETE, manager, grant, {
+        await workflowToken(DELETE, grant, {
           act: { sub: 'security-auto-analysis' },
           req: 'security-auto-analysis',
         })
       ),
       send(
         DELETE,
-        await workflowToken(DELETE, manager, grant, {
+        await workflowToken(DELETE, grant, {
           act: undefined,
           req: undefined,
           workflow_grant: undefined,
         })
       ),
-      send(DELETE, await workflowToken(DELETE, manager, grant, { org: undefined })),
+      send(DELETE, await workflowToken(DELETE, grant, { org: undefined })),
     ];
     for (const refusal of await Promise.all(refusals)) {
       expect([401, 403]).toContain(refusal.status);
@@ -444,10 +470,27 @@ describe.skipIf(!databaseUrl)('Bitbucket Code Reviewer operations under a git-fo
     expect(provider).toEqual([]);
   });
 
+  it('refuses an unselected repository, a mismatched name, or a different installation before provider I/O', async () => {
+    const grant = randomUUID();
+    await bind(grant);
+    const token = await workflowToken(PULL_REQUEST, grant);
+    for (const change of [
+      { repositoryUuid: '70ea1711-a6a7-4111-883e-17b320d80750', repositoryFullName: `${WORKSPACE_SLUG}/other` },
+      { repositoryFullName: `${WORKSPACE_SLUG}/other` },
+      { integrationId: randomUUID() },
+    ]) {
+      expect(await send(PULL_REQUEST, token, { ...bodies()[PULL_REQUEST], ...change })).toEqual({
+        status: 403,
+        body: { error: 'grant_inactive' },
+      });
+    }
+    expect(provider).toEqual([]);
+  });
+
   it('ends the authority on disable, replacement, revocation and integration removal', async () => {
     const first = randomUUID();
     await bind(first);
-    const firstToken = await workflowToken(DELETE, manager, first);
+    const firstToken = await workflowToken(DELETE, first);
     expect((await send(DELETE, firstToken)).status).toBe(200);
 
     // Re-enabling by another manager replaces the grant.
@@ -463,12 +506,12 @@ describe.skipIf(!databaseUrl)('Bitbucket Code Reviewer operations under a git-fo
       .update(bitbucket_code_review_grants)
       .set({ revoked_at: sql`now()` })
       .where(eq(bitbucket_code_review_grants.grant_id, second));
-    expect((await send(DELETE, await workflowToken(DELETE, member, second))).status).toBe(403);
+    expect((await send(DELETE, await workflowToken(DELETE, second))).status).toBe(403);
 
     // A grant UTS revoked is refused by the gate itself.
     await bind(FIXTURE_REVOKED_SESSION);
     expect(
-      (await send(DELETE, await workflowToken(DELETE, manager, FIXTURE_REVOKED_SESSION))).status
+      (await send(DELETE, await workflowToken(DELETE, FIXTURE_REVOKED_SESSION))).status
     ).toBe(401);
 
     // Deleting the integration deletes its grants.
@@ -483,7 +526,7 @@ describe.skipIf(!databaseUrl)('Bitbucket Code Reviewer operations under a git-fo
         .from(bitbucket_code_review_grants)
         .where(eq(bitbucket_code_review_grants.grant_id, third))
     ).toEqual([]);
-    expect((await send(DELETE, await workflowToken(DELETE, manager, third))).status).toBe(403);
+    expect((await send(DELETE, await workflowToken(DELETE, third))).status).toBe(403);
     expect(provider.filter(call => call.method === 'DELETE')).toEqual([]);
   });
 
@@ -505,7 +548,7 @@ describe.skipIf(!databaseUrl)('Bitbucket Code Reviewer operations under a git-fo
 
     // Unset: today's path, and a UTS token is refused.
     env.BITBUCKET_CODE_REVIEW_BEARER_ACCEPT = undefined;
-    expect((await send(DELETE, await workflowToken(DELETE, manager, grant))).status).toBe(401);
+    expect((await send(DELETE, await workflowToken(DELETE, grant))).status).toBe(401);
     // Only a path that never reads the grant table can answer while it is gone.
     await database.db.execute(
       sql`ALTER TABLE bitbucket_code_review_grants RENAME TO bitbucket_code_review_grants_hidden`
@@ -520,7 +563,7 @@ describe.skipIf(!databaseUrl)('Bitbucket Code Reviewer operations under a git-fo
         status: 200,
         body: { success: true },
       });
-      expect((await send(DELETE, await workflowToken(DELETE, manager, grant))).body).toEqual({
+      expect((await send(DELETE, await workflowToken(DELETE, grant))).body).toEqual({
         success: false,
         reason: 'temporarily_unavailable',
       });
@@ -533,11 +576,11 @@ describe.skipIf(!databaseUrl)('Bitbucket Code Reviewer operations under a git-fo
     // `uts-only` refuses the web assertion and admits the grant.
     env.BITBUCKET_CODE_REVIEW_BEARER_ACCEPT = 'uts-only';
     expect((await send(DELETE, await assertion())).status).toBe(401);
-    expect((await send(DELETE, await workflowToken(DELETE, manager, grant))).status).toBe(200);
+    expect((await send(DELETE, await workflowToken(DELETE, grant))).status).toBe(200);
     // Enabling another row's variable does not enable this one.
     env.BITBUCKET_CODE_REVIEW_BEARER_ACCEPT = undefined;
     env.USER_BEARER_ACCEPT = 'legacy-and-uts';
     env.GITHUB_USER_TOKEN_BEARER_ACCEPT = 'legacy-and-uts';
-    expect((await send(DELETE, await workflowToken(DELETE, manager, grant))).status).toBe(401);
+    expect((await send(DELETE, await workflowToken(DELETE, grant))).status).toBe(401);
   });
 });

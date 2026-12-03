@@ -56,6 +56,6 @@ export async function cleanupBitbucketCodeReviewerForIntegration(
     });
   }
   if (bitbucketCodeReviewIssuer() !== 'legacy') {
-    await revokeBitbucketCodeReviewGrants(input.organizationId);
+    await revokeBitbucketCodeReviewGrants(input.organizationId, input.integrationId);
   }
 }

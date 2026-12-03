@@ -205,7 +205,6 @@ const AUTHORIZATION_REQUIRED: BitbucketCodeReviewFailure = {
 };
 
 type TokenServiceCallOptions<Result> = {
-  /** The legacy actor; the UTS issuer acts as the subject of the organization's grant instead. */
   actorUserId: string;
   organizationId: string;
   workspace: BitbucketCodeReviewWorkspaceIdentity;
@@ -273,7 +272,6 @@ async function callBitbucketCodeReviewTokenService<Result>(
   }
 
   const uts = bitbucketCodeReviewIssuer() === 'uts';
-  let actorUserId = options.actorUserId;
   let utsBearer: string | undefined;
   if (uts) {
     let grant;
@@ -286,13 +284,12 @@ async function callBitbucketCodeReviewTokenService<Result>(
     const minted = await mintGitForgeToken({
       grantId: grant.grantId,
       scope: options.scope,
-      userId: grant.kiloUserId,
+      userId: options.actorUserId,
       org: options.organizationId,
       destination: GIT_TOKEN_SERVICE_API_URL,
     });
     if (minted.kind === 'refused') return AUTHORIZATION_REQUIRED;
     if (minted.kind === 'unavailable') return TEMPORARILY_UNAVAILABLE;
-    actorUserId = grant.kiloUserId;
     utsBearer = minted.token;
   }
 
@@ -300,7 +297,7 @@ async function callBitbucketCodeReviewTokenService<Result>(
   try {
     const { headers, redirect } = await gitTokenServiceAuth(
       options.path,
-      actorUserId,
+      options.actorUserId,
       options.organizationId,
       requestBody,
       utsBearer

@@ -7,7 +7,12 @@ import {
 import { Hono } from 'hono';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { HonoContext } from './hono-context.js';
-import { INTERNAL_ROUTES, requireInternalApi, type InternalRoute } from './internal-route-auth.js';
+import {
+  INTERNAL_ROUTES,
+  internalResourceMetadata,
+  requireInternalApi,
+  type InternalRoute,
+} from './internal-route-auth.js';
 import {
   serviceToken,
   stubKeySet,
@@ -43,6 +48,7 @@ app.all('/internal/:route', async c => {
 });
 
 type TestEnv = {
+  ENVIRONMENT?: string;
   INTERNAL_API_SECRET?: string;
   INTERNAL_ROUTES_CREDENTIAL_ACCEPT?: string;
   INTERNAL_CREDENTIAL_ACCEPT?: string;
@@ -121,6 +127,69 @@ describe('requireInternalApi, unset mode', () => {
       { INTERNAL_API_SECRET: '' }
     );
     expect(response.status).toBe(500);
+  });
+});
+
+describe('requireInternalApi in production', () => {
+  const PRODUCTION = { ENVIRONMENT: 'production', STS_ENVIRONMENT: 'production' };
+  const STALE_SELECTORS = [undefined, '', 'legacy-only', 'legacy-and-sts', 'disabled', 'bogus'];
+
+  it('refuses the secret whatever stale selector is supplied', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const fetch = stubKeySet(signer);
+    for (const selector of STALE_SELECTORS) {
+      const response = await call(
+        'streamsClose',
+        { 'x-internal-api-key': SECRET },
+        { ...PRODUCTION, INTERNAL_ROUTES_CREDENTIAL_ACCEPT: selector }
+      );
+      expect(response.status).toBe(401);
+    }
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('admits a web STS token whatever stale selector is supplied', async () => {
+    stubKeySet(signer);
+    for (const selector of STALE_SELECTORS) {
+      const response = await call(
+        'streamsClose',
+        { [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: await token() },
+        { ...PRODUCTION, INTERNAL_ROUTES_CREDENTIAL_ACCEPT: selector }
+      );
+      expect(response.status).toBe(200);
+    }
+  });
+
+  it('refuses both credentials together', async () => {
+    stubKeySet(signer);
+    const response = await call(
+      'streamsClose',
+      { [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: await token(), 'x-internal-api-key': SECRET },
+      PRODUCTION
+    );
+    expect(response.status).toBe(400);
+  });
+
+  it('advertises the route scopes without any selector', async () => {
+    const response = internalResourceMetadata(PRODUCTION as Env);
+    const body = (await response?.json()) as { scopes_supported: string[] };
+    expect(body.scopes_supported).toEqual(
+      expect.arrayContaining(Object.values(INTERNAL_ROUTES).map(route => route.scope))
+    );
+  });
+
+  it('keeps the selector outside production, where unset still means legacy-only', async () => {
+    const fetch = stubKeySet(signer);
+    for (const ENVIRONMENT of ['e2e', 'development', undefined]) {
+      const response = await call(
+        'streamsClose',
+        { 'x-internal-api-key': SECRET },
+        { ENVIRONMENT, STS_ENVIRONMENT: 'production' }
+      );
+      expect(response.status).toBe(200);
+    }
+    expect(fetch).not.toHaveBeenCalled();
+    expect(internalResourceMetadata({ ENVIRONMENT: 'e2e', STS_ENVIRONMENT: 'production' } as Env)).toBeNull();
   });
 });
 

@@ -290,28 +290,28 @@ async function launchBot({
         state: 'active',
       });
     const metadata = parseSessionMetadata({
-          metadataSchemaVersion: 2,
-          identity: {
-            sessionId,
-            userId: GRANT_OWNER,
-            orgId: GRANT_ORG,
-            createdOnPlatform: 'slack',
-          },
-          auth: {
-            kiloSessionId,
-            kilocodeToken: kiloToken,
-            ...(flag ? { botRuntime: true } : {}),
-          },
-          agent: { mode: 'code', model: 'test/model' },
-          repository: { type: 'github', repo: 'acme/widgets', upstreamBranch: 'main' },
-          workspace: {
-            branchName: 'kilo/test-branch',
-            sandboxId,
-            sandboxProvider: 'cloudflare-containers',
-          },
-          initialMessage: { id: initialMessageId, turn: { type: 'prompt', prompt: 'Run' } },
-          lifecycle: { version: 1, timestamp: 1 },
-        });
+      metadataSchemaVersion: 2,
+      identity: {
+        sessionId,
+        userId: GRANT_OWNER,
+        orgId: GRANT_ORG,
+        createdOnPlatform: 'slack',
+      },
+      auth: {
+        kiloSessionId,
+        kilocodeToken: kiloToken,
+        ...(flag ? { botRuntime: true } : {}),
+      },
+      agent: { mode: 'code', model: 'test/model' },
+      repository: { type: 'github', repo: 'acme/widgets', upstreamBranch: 'main' },
+      workspace: {
+        branchName: 'kilo/test-branch',
+        sandboxId,
+        sandboxProvider: 'cloudflare-containers',
+      },
+      initialMessage: { id: initialMessageId, turn: { type: 'prompt', prompt: 'Run' } },
+      lifecycle: { version: 1, timestamp: 1 },
+    });
     const common = {
       metadata,
       sandboxSelection: { provider: 'cloudflare-containers' as const },
@@ -327,15 +327,13 @@ async function launchBot({
         },
       });
     }
-    return instance.registerSessionFromMetadata(common,
-      {
-        sessionId: kiloSessionId,
-        cloudAgentSessionId: sessionId,
-        kiloUserId: GRANT_OWNER,
-        organizationId: GRANT_ORG,
-        createdOnPlatform: 'slack',
-      }
-    );
+    return instance.registerSessionFromMetadata(common, {
+      sessionId: kiloSessionId,
+      cloudAgentSessionId: sessionId,
+      kiloUserId: GRANT_OWNER,
+      organizationId: GRANT_ORG,
+      createdOnPlatform: 'slack',
+    });
   });
   return { stub, peer, kiloToken, registered };
 }
@@ -1340,59 +1338,61 @@ describe('C5 sandbox grant through the Session DO', () => {
     it.each(['split', 'initial'] as const)(
       'serves a reserved bot runtime its lease-backed handle until Stop and Delete (%s)',
       async via => {
-      const { stub, peer, kiloToken, registered } = await launchBot({ via });
-      expect(registered).toMatchObject({ success: true });
-      await becomeCurrent(stub, ATTEMPT.attemptId);
-      const handle = await stub.issueRuntimeCredentialProxyGrant(fence('alloc_bot'), ATTEMPT);
-      if (typeof handle !== 'string') throw new Error('expected the bot handle');
-      expect(isUtsRuntimeHandle(handle)).toBe(false);
-      // The bot reserves no sandbox grant.
-      const grant = await runInDurableObject(stub, (_instance, state) =>
-        state.storage.get(UTS_SANDBOX_GRANT_KEY)
-      );
-      expect((grant as GrantState | undefined)?.current ?? null).toBeNull();
+        const { stub, peer, kiloToken, registered } = await launchBot({ via });
+        expect(registered).toMatchObject({ success: true });
+        await becomeCurrent(stub, ATTEMPT.attemptId);
+        const handle = await stub.issueRuntimeCredentialProxyGrant(fence('alloc_bot'), ATTEMPT);
+        if (typeof handle !== 'string') throw new Error('expected the bot handle');
+        expect(isUtsRuntimeHandle(handle)).toBe(false);
+        // The bot reserves no sandbox grant.
+        const grant = await runInDurableObject(stub, (_instance, state) =>
+          state.storage.get(UTS_SANDBOX_GRANT_KEY)
+        );
+        expect((grant as GrantState | undefined)?.current ?? null).toBeNull();
 
-      // Ingress verifies it, reads its expiry, and the session serves its gateway from the lease.
-      const verifierEnv = await runInDurableObject(stub, instance => instance.env);
-      expect(await verifyRuntimeCredentialProxyHandle(verifierEnv, handle)).toMatchObject({
-        userId: GRANT_OWNER,
-      });
-      expect(
-        await verifyRuntimeCredentialProxyHandleExpiresAt(verifierEnv, handle)
-      ).toBeGreaterThan(Date.now());
-      peer.runtimeCredentialProxyFence = fence('alloc_bot');
-      const served = await stub.resolveRuntimeCredentialProxyGrant(
-        handle,
-        undefined,
-        'kilo-gateway'
-      );
-      expect(served && 'token' in served ? served.token : null).toBe(kiloToken);
-      // A replay at the same fence reuses the handle.
-      expect(await stub.issueRuntimeCredentialProxyGrant(fence('alloc_bot'), ATTEMPT)).toBe(handle);
+        // Ingress verifies it, reads its expiry, and the session serves its gateway from the lease.
+        const verifierEnv = await runInDurableObject(stub, instance => instance.env);
+        expect(await verifyRuntimeCredentialProxyHandle(verifierEnv, handle)).toMatchObject({
+          userId: GRANT_OWNER,
+        });
+        expect(
+          await verifyRuntimeCredentialProxyHandleExpiresAt(verifierEnv, handle)
+        ).toBeGreaterThan(Date.now());
+        peer.runtimeCredentialProxyFence = fence('alloc_bot');
+        const served = await stub.resolveRuntimeCredentialProxyGrant(
+          handle,
+          undefined,
+          'kilo-gateway'
+        );
+        expect(served && 'token' in served ? served.token : null).toBe(kiloToken);
+        // A replay at the same fence reuses the handle.
+        expect(await stub.issueRuntimeCredentialProxyGrant(fence('alloc_bot'), ATTEMPT)).toBe(
+          handle
+        );
 
-      // Stop revokes the bot's delegation at UTS; the handle then serves nothing.
-      const realFetch = globalThis.fetch;
-      const revokes: string[] = [];
-      vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-        const url = input instanceof Request ? input.url : String(input);
-        if (url === `${UTS_ENDPOINTS.development.issuer}/internal/delegations/revoke`) {
-          revokes.push(typeof init?.body === 'string' ? init.body : '');
-          return new Response(null, { status: 204 });
-        }
-        return realFetch(input, init);
-      });
-      await expect(stub.stop()).resolves.not.toHaveProperty('state');
-      expect(revokes).toHaveLength(1);
-      await expect(
-        stub.resolveRuntimeCredentialProxyGrant(handle, undefined, 'kilo-gateway')
-      ).resolves.toBeNull();
-      expect(await stub.issueRuntimeCredentialProxyGrant(fence('alloc_bot'), ATTEMPT)).not.toBe(
-        handle
-      );
-      await expect(stub.deleteSession()).resolves.toBe('deleted');
-      await expect(
-        stub.resolveRuntimeCredentialProxyGrant(handle, undefined, 'kilo-gateway')
-      ).resolves.toBeNull();
+        // Stop revokes the bot's delegation at UTS; the handle then serves nothing.
+        const realFetch = globalThis.fetch;
+        const revokes: string[] = [];
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+          const url = input instanceof Request ? input.url : String(input);
+          if (url === `${UTS_ENDPOINTS.development.issuer}/internal/delegations/revoke`) {
+            revokes.push(typeof init?.body === 'string' ? init.body : '');
+            return new Response(null, { status: 204 });
+          }
+          return realFetch(input, init);
+        });
+        await expect(stub.stop()).resolves.not.toHaveProperty('state');
+        expect(revokes).toHaveLength(1);
+        await expect(
+          stub.resolveRuntimeCredentialProxyGrant(handle, undefined, 'kilo-gateway')
+        ).resolves.toBeNull();
+        expect(await stub.issueRuntimeCredentialProxyGrant(fence('alloc_bot'), ATTEMPT)).not.toBe(
+          handle
+        );
+        await expect(stub.deleteSession()).resolves.toBe('deleted');
+        await expect(
+          stub.resolveRuntimeCredentialProxyGrant(handle, undefined, 'kilo-gateway')
+        ).resolves.toBeNull();
       }
     );
 
@@ -1452,27 +1452,33 @@ describe('C5 sandbox grant through the Session DO', () => {
       }
     );
 
-    it.each(([
-      { case: 'no flag with a user seal', flag: false, seal: true, reservation: 'match' },
-      { case: 'no flag and no seal', flag: false, seal: false, reservation: 'match' },
-      { case: 'the flag with a user seal', flag: true, seal: true, reservation: 'match' },
-      { case: 'the flag with no stored reservation', flag: true, seal: false, reservation: 'none' },
-      {
-        case: 'the flag with another reservation',
-        flag: true,
-        seal: false,
-        reservation: 'mismatch',
-      },
-    ] as const).flatMap(arm => (['split', 'initial'] as const).map(via => ({ ...arm, via }))))(
-      'refuses a $via registration with $case',
-      async ({ flag, seal, reservation, via }) => {
+    it.each(
+      (
+        [
+          { case: 'no flag with a user seal', flag: false, seal: true, reservation: 'match' },
+          { case: 'no flag and no seal', flag: false, seal: false, reservation: 'match' },
+          { case: 'the flag with a user seal', flag: true, seal: true, reservation: 'match' },
+          {
+            case: 'the flag with no stored reservation',
+            flag: true,
+            seal: false,
+            reservation: 'none',
+          },
+          {
+            case: 'the flag with another reservation',
+            flag: true,
+            seal: false,
+            reservation: 'mismatch',
+          },
+        ] as const
+      ).flatMap(arm => (['split', 'initial'] as const).map(via => ({ ...arm, via })))
+    )('refuses a $via registration with $case', async ({ flag, seal, reservation, via }) => {
       const { stub, registered } = await launchBot({ flag, seal, reservation, via });
       expect(registered).toMatchObject({ success: false });
       await expect(
         stub.issueRuntimeCredentialProxyGrant(fence('alloc_bot'), ATTEMPT)
       ).resolves.not.toEqual(expect.any(String));
-      }
-    );
+    });
 
     it('refuses a user runtime a handle without its sandbox grant', async () => {
       const { stub } = await launch();

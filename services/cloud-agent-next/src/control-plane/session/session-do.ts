@@ -1620,18 +1620,23 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       await this.ctx.storage.get<unknown>(RUNTIME_AUTHORIZATION_KEY)
     );
     // C5: the allocation admits its sandbox grant before the handle exists; a failed write fails it.
+    // It runs in the serial queue, so a stop or delete either ends what it reserved or runs first.
     if (sandboxGrantSelected(this.env)) {
       if (!authorization.success || metadata === null) return null;
-      const admission = await admitSandboxGrant({
-        env: this.env,
-        ctx: this.ctx,
-        storage: this.ctx.storage,
-        sessionId: metadata.identity.sessionId,
-        authorization: authorization.data,
-        allocationId: fence.allocationId,
+      const admission = await this.enqueue(async () => {
+        if (this.registration === null) return 'unavailable' as const;
+        const outcome = await admitSandboxGrant({
+          env: this.env,
+          ctx: this.ctx,
+          storage: this.ctx.storage,
+          sessionId: metadata.identity.sessionId,
+          authorization: authorization.data,
+          allocationId: fence.allocationId,
+        });
+        // A superseded allocation's grant ends now, or from the alarm, whatever this admission found.
+        await this.retireSandboxGrantsNow(false);
+        return outcome;
       });
-      // A superseded allocation's grant ends now, or from the alarm, whatever this admission found.
-      await this.retireSandboxGrantsNow(false);
       if (admission === 'refused') return { type: 'denied', reason: 'issuer_refused' };
       if (admission === 'unavailable') return null;
     }
@@ -2301,12 +2306,13 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       .filter(message => message.createdAt <= stopAt)
       .map(message => message.messageId);
     if (cancel.length > 0) await this.settleMessages(cancel, 'cancelled', 'interrupted');
+    // The stopped allocation's grant ends even when newer work will prepare another one.
+    await this.retireSandboxGrantsNow(true);
     if (newerIntent) {
       await this.armAlarm();
       return true;
     }
     await this.settleCancelledRoute(retiredAttemptId);
-    await this.retireSandboxGrantsNow(true);
     return true;
   }
 
@@ -3712,10 +3718,6 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         );
       }
       await this.settleWorkspaceAuthorityBeforeDelete();
-      // The grant must be ended before the storage that records it is gone; a failure retries the delete.
-      if ((await this.retireSandboxGrantsNow(true)) !== null) {
-        throw new Error('Sandbox grant end unavailable');
-      }
       await this.tearDownSession();
     });
   }
@@ -3796,6 +3798,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
    * runs under the serial queue.
    */
   private async tearDownSession(): Promise<void> {
+    // The grant must be ended before the storage that records it is gone; a failure retries the
+    // delete, for a session delete and a worktree delete alike.
+    if ((await this.retireSandboxGrantsNow(true)) !== null) {
+      throw new Error('Sandbox grant end unavailable');
+    }
     const parentSessionId = this.metadata?.parentCloudAgentSessionId;
     const ownerId = this.metadata?.identity.userId;
     for (const socket of this.ctx.getWebSockets()) socket.close(1001, 'Session deleted');

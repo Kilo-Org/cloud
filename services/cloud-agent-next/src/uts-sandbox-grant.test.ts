@@ -9,6 +9,7 @@ import {
   retireSandboxGrants,
   sandboxGrantRetryAt,
   sandboxGrantScope,
+  UTS_SANDBOX_GRANT_KEY,
 } from './uts-sandbox-grant.js';
 
 const request = vi.hoisted(() => vi.fn());
@@ -16,6 +17,14 @@ vi.mock('./uts-local-credentials.js', async original => ({
   ...(await original<object>()),
   requestUtsLocalCredential: request,
 }));
+
+/** The reserved key and grant id of the current binding, as storage holds them. */
+async function sandboxGrantPending(storage: Memory) {
+  const state = await storage.get<{ current: { sessionKey: string; grantId: string | null } | null }>(
+    UTS_SANDBOX_GRANT_KEY
+  );
+  return state?.current ? { sessionKey: state.current.sessionKey, grantId: state.current.grantId } : null;
+}
 
 const NOW = Date.parse('2026-12-03T00:00:00Z');
 const GRANT = '11111111-1111-4111-8111-111111111111';
@@ -175,11 +184,59 @@ describe('admitSandboxGrant', () => {
 
   it('fails the launch on refusal and moves past the refused key', async () => {
     const storage = memory();
-    request.mockResolvedValueOnce({ status: 'denied' });
+    request.mockResolvedValueOnce({ status: 'denied', error: 'access_denied' });
     expect(await admit(storage, 'alloc-1')).toBe('refused');
     request.mockResolvedValueOnce({ status: 'unavailable' });
     expect(await admit(storage, 'alloc-1')).toBe('unavailable');
     expect(request.mock.calls[1][3]).toMatchObject({ session_id: 'session-1:1' });
+  });
+});
+
+describe('admitSandboxGrant before an answer', () => {
+  it('reserves the key before asking, and a lost answer re-asks under the same key', async () => {
+    const storage = memory();
+    request.mockImplementationOnce(async () => {
+      expect(await sandboxGrantPending(storage)).toEqual({ sessionKey: 'session-1:0', grantId: null });
+      return { status: 'unavailable', dispatched: true };
+    });
+    expect(await admit(storage, 'alloc-1')).toBe('unavailable');
+    request.mockResolvedValueOnce({ status: 'ok', body: { grant_id: GRANT } });
+    expect(await admit(storage, 'alloc-1')).toBe('admitted');
+    expect(request.mock.calls[1][3]).toMatchObject({ session_id: 'session-1:0' });
+  });
+
+  it('keeps the reservation when UTS refuses the caller rather than the grant', async () => {
+    const storage = memory();
+    request.mockResolvedValueOnce({ status: 'denied', error: 'insufficient_scope' });
+    expect(await admit(storage, 'alloc-1')).toBe('unavailable');
+    expect(await sandboxGrantPending(storage)).toEqual({ sessionKey: 'session-1:0', grantId: null });
+  });
+
+  it('ends a grant whose issue answer was lost by asking for it again', async () => {
+    const storage = memory();
+    request.mockResolvedValueOnce({ status: 'unavailable', dispatched: true });
+    await admit(storage, 'alloc-1');
+    request
+      .mockResolvedValueOnce({ status: 'ok', body: { grant_id: GRANT } })
+      .mockResolvedValueOnce({ status: 'ok', body: null });
+    expect(await retireSandboxGrants({ env, storage, all: true, now: NOW })).toBeNull();
+    expect(request.mock.calls[1][3]).toMatchObject({ session_id: 'session-1:0', sub: 'user-1' });
+    expect(request.mock.calls[2][3]).toEqual({
+      grant_id: GRANT,
+      session_id: 'session-1:0',
+      authorization_id: '33333333-3333-4333-8333-333333333333',
+      allocation_id: 'alloc-1',
+    });
+    expect(request.mock.calls[2][5]).toBe('DELETE');
+  });
+
+  it('drops a lost issue that UTS confirms holds no live grant', async () => {
+    const storage = memory();
+    request.mockResolvedValueOnce({ status: 'unavailable', dispatched: true });
+    await admit(storage, 'alloc-1');
+    request.mockResolvedValueOnce({ status: 'denied', error: 'access_denied' });
+    expect(await retireSandboxGrants({ env, storage, all: true, now: NOW })).toBeNull();
+    expect(request).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -220,7 +277,7 @@ describe('mintSandboxGrantToken', () => {
 
   it('denies an ended grant and a mismatched answer, and throws when UTS is unavailable', async () => {
     const storage = await admitted();
-    request.mockResolvedValueOnce({ status: 'denied' });
+    request.mockResolvedValueOnce({ status: 'denied', error: 'access_denied' });
     expect(await mint(storage)).toBeNull();
     request.mockResolvedValueOnce({
       status: 'ok',
@@ -252,6 +309,30 @@ describe('retireSandboxGrants', () => {
     expect(await retireSandboxGrants({ env, storage, all: true, now: NOW + 60_000 })).toBeNull();
     expect(await retireSandboxGrants({ env, storage, all: true, now: NOW + 60_000 })).toBeNull();
     expect(request).toHaveBeenCalledTimes(3);
+  });
+
+  it('keeps the end when UTS refuses the caller, and drops it once UTS finds no grant', async () => {
+    const storage = memory();
+    request.mockResolvedValueOnce({ status: 'ok', body: { grant_id: GRANT } });
+    await admit(storage, 'alloc-1');
+    request.mockResolvedValueOnce({ status: 'denied', error: 'insufficient_scope' });
+    expect(await retireSandboxGrants({ env, storage, all: true, now: NOW })).toBe(NOW + 60_000);
+    request.mockResolvedValueOnce({ status: 'denied', error: null });
+    expect(await retireSandboxGrants({ env, storage, all: false, now: NOW })).toBe(NOW + 60_000);
+    request.mockResolvedValueOnce({ status: 'denied', error: 'access_denied' });
+    expect(await retireSandboxGrants({ env, storage, all: false, now: NOW })).toBeNull();
+  });
+
+  it('gives up an end only after UTS has certainly expired the grant', async () => {
+    const storage = memory();
+    request.mockResolvedValueOnce({ status: 'ok', body: { grant_id: GRANT } });
+    await admit(storage, 'alloc-1');
+    const expiry = NOW + 3_600_000;
+    request.mockResolvedValueOnce({ status: 'unavailable', dispatched: true });
+    expect(await retireSandboxGrants({ env, storage, all: true, now: expiry + 5 * 60_000 })).not.toBeNull();
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(await retireSandboxGrants({ env, storage, all: false, now: expiry + 10 * 60_000 })).toBeNull();
+    expect(request).toHaveBeenCalledTimes(2);
   });
 
   it('does nothing without a grant', async () => {

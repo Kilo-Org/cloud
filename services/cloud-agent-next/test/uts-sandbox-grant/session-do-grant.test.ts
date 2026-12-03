@@ -16,6 +16,7 @@ import {
 import { decodeJwt } from 'jose';
 import { describe, expect, it } from 'vitest';
 import type { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
+import { openMessages } from '../../src/control-plane/session/messages.js';
 import { parseSessionMetadata } from '../../src/persistence/session-metadata.js';
 import { generateSandboxId } from '../../src/sandbox-id.js';
 import { UTS_SANDBOX_GRANT_KEY } from '../../src/uts-sandbox-grant.js';
@@ -94,12 +95,12 @@ async function utsReachable(stub: DurableObjectStub<SandboxSessionV2>, reachable
 }
 
 type GrantState = {
-  current: { grantId: string; allocationId: string } | null;
-  retiring: { grantId: string }[];
+  current: { grantId: string | null; allocationId: string } | null;
+  retiring: { grantId: string | null }[];
   retryAt: number | null;
 };
 
-async function launch(owner = GRANT_OWNER) {
+async function launch(owner = GRANT_OWNER, worktreeId?: string) {
   const sessionId = `workspace_${crypto.randomUUID()}`;
   const sandboxId = await generateSandboxId(sessionId);
   const kiloSessionId = `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;
@@ -155,6 +156,9 @@ async function launch(owner = GRANT_OWNER) {
           branchName: 'kilo/test-branch',
           sandboxId,
           sandboxProvider: 'cloudflare-containers',
+          ...(worktreeId === undefined
+            ? {}
+            : { worktreeId, workspacePath: `/workspace/${worktreeId}` }),
         },
         lifecycle: { version: 1, timestamp: 1 },
       }),
@@ -413,5 +417,68 @@ describe('C5 sandbox grant through the Session DO', () => {
     // The handle the wrapper got carries no backing bearer: it is not the grant or a UTS token.
     expect(JSON.stringify(prepare.credentials)).not.toContain(grantId);
     expect(JSON.stringify(prepare.credentials)).not.toContain(kiloToken);
+
+    // A stop with newer queued work still ends the stopped allocation's grant.
+    await runInDurableObject(session, async instance => {
+      expect(openMessages(Reflect.get(instance, 'messages'))).not.toEqual([]);
+      await Reflect.apply(Reflect.get(instance, 'enqueue'), instance, [
+        () => Reflect.apply(Reflect.get(instance, 'settleWorkspaceStop'), instance, [1, 0]),
+      ]);
+    });
+    const stopped = await runInDurableObject(session, (_instance, state) =>
+      state.storage.get<GrantState>(UTS_SANDBOX_GRANT_KEY)
+    );
+    expect(stopped?.current).toBeNull();
+    expect(await utsMints(grantId)).toBe(403);
+  });
+
+  it('ends a grant whose issue was in flight when the stop came', async () => {
+    const { stub, state } = await launch();
+    const { promise: held, resolve: release } = Promise.withResolvers<void>();
+    // A binding of its own, so no token cached by an earlier case skips the gate.
+    const gated = { gate: held as Promise<void> | null, mintTokens: sts.mintTokens };
+    gated.mintTokens = async request => {
+      if (gated.gate !== null) await gated.gate;
+      return sts.mintTokens(request);
+    };
+    await runInDurableObject(stub, instance => {
+      Object.assign(instance.env, { STS: gated });
+    });
+    const issued = stub.issueRuntimeCredentialProxyGrant(fence('alloc_1'));
+    // The reservation is stored before UTS is asked.
+    await waitFor(async () => expect((await state())?.current).toMatchObject({ grantId: null }));
+    const stopped = runInDurableObject(stub, instance =>
+      Reflect.apply(Reflect.get(instance, 'enqueue'), instance, [
+        () => Reflect.apply(Reflect.get(instance, 'settleWorkspaceStop'), instance, [1, Date.now()]),
+      ])
+    );
+    gated.gate = null;
+    release();
+    await issued;
+    await stopped;
+    const after = await state();
+    expect(after?.current).toBeNull();
+    expect(after?.retiring).toEqual([]);
+  });
+
+  it('ends the grant before a worktree delete, and refuses it while UTS is unreachable', async () => {
+    const worktreeId = `worktree_${crypto.randomUUID()}`;
+    const { stub, state } = await launch(GRANT_OWNER, worktreeId);
+    await stub.issueRuntimeCredentialProxyGrant(fence('alloc_1'));
+    const grantId = (await state())?.current?.grantId;
+    expect(grantId).toEqual(expect.any(String));
+    if (!grantId) return;
+
+    await utsReachable(stub, false);
+    await runInDurableObject(stub, async instance => {
+      await expect(instance.finishWorktreeDeletion(worktreeId)).rejects.toThrow(
+        'Sandbox grant end unavailable'
+      );
+    });
+    expect(await utsMints(grantId)).toBe(200);
+
+    await utsReachable(stub, true);
+    await stub.finishWorktreeDeletion(worktreeId);
+    expect(await utsMints(grantId)).toBe(403);
   });
 });

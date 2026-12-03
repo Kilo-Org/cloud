@@ -230,7 +230,6 @@ export async function startSecurityAnalysis(
     finding.analysis?.manualTriageCommandId === params.manualCommandId;
   const existingTriage =
     params.retrySandboxOnly || replayingManualTriage ? finding.analysis?.triage : undefined;
-  const skipTriage = existingTriage !== undefined;
 
   let controlToken: string | undefined;
   let preparedAttempt: { cloudAgentSessionId: string; kiloSessionId: string } | null = null;
@@ -284,7 +283,7 @@ export async function startSecurityAnalysis(
     const pending = await setFindingPending(
       params.db,
       params.lifecycleClaim,
-      skipTriage ? (finding.analysis ?? null) : null,
+      existingTriage !== undefined ? (finding.analysis ?? null) : null,
       { phase: 'reserve', selector }
     );
     if (pending === 'stale') {
@@ -318,7 +317,7 @@ export async function startSecurityAnalysis(
 
     const runSandbox =
       params.forceSandbox === true ||
-      skipTriage ||
+      (params.retrySandboxOnly === true && existingTriage !== undefined) ||
       params.analysisMode === 'deep' ||
       (params.analysisMode === 'auto' && triage.needsSandboxAnalysis);
 

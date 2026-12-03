@@ -4,6 +4,7 @@ import { createServer, type Server } from 'node:http';
 import { createDrizzleClient, type WorkerDb } from '@kilocode/db/client';
 import type * as ClientModule from '@kilocode/db/client';
 import {
+  agent_configs,
   kilocode_users,
   platform_integrations,
   security_agent_commands,
@@ -168,6 +169,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  await client.db.delete(agent_configs).where(eq(agent_configs.owned_by_user_id, testUserId));
   const findings = await client.db
     .select({ id: security_findings.id })
     .from(security_findings)
@@ -414,6 +416,40 @@ describe('manual analysis command replay', () => {
       status: 'succeeded',
       resultCode: 'ANALYSIS_LAUNCH_STARTED',
     });
+  });
+
+  it('reuses triage without preparing a session when the owner switches to shallow', async () => {
+    const configId = randomUUID();
+    await client.db.insert(agent_configs).values({
+      id: configId,
+      owned_by_user_id: testUserId,
+      agent_type: 'security_scan',
+      platform: 'github',
+      config: { analysis_mode: 'deep' },
+      created_by: testUserId,
+    });
+    const findingId = await insertFinding({ analysisStatus: null });
+    const command = await insertCommand({ findingId });
+    admissionOutcome = 'admitted';
+    const mint = vi.fn(mintPrepareToken).mockRejectedValueOnce(new Error('STS unavailable'));
+    mintTokens = mint;
+
+    const first = await deliver(command, 1);
+    expect(first.retry).toHaveBeenCalledOnce();
+    expect(first.ack).not.toHaveBeenCalled();
+
+    await client.db
+      .update(agent_configs)
+      .set({ config: { analysis_mode: 'shallow' } })
+      .where(eq(agent_configs.id, configId));
+
+    const second = await deliver(command, 2);
+    expect(second.ack).toHaveBeenCalledOnce();
+    expect(second.retry).not.toHaveBeenCalled();
+    expect(triageRequests).toHaveLength(1);
+    expect(mint).toHaveBeenCalledOnce();
+    expect(cloudAgentRequests.some(request => request.path === '/trpc/prepareSession')).toBe(false);
+    expect(await readFinding(findingId)).toEqual({ analysisStatus: 'completed', sessionId: null });
   });
 
   it('settles the row as failed when the last delivery still cannot decide', async () => {

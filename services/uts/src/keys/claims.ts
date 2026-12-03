@@ -1,4 +1,9 @@
-import { UtsEnvironmentSchema, isPersonalRuntimeControlScope } from '@kilocode/uts-contracts';
+import {
+  isPersonalRuntimeControlScope,
+  isValidSessionIngestRuntimeClaims,
+  SessionIngestRootSessionIdSchema,
+  UtsEnvironmentSchema,
+} from '@kilocode/uts-contracts';
 import { z } from 'zod';
 
 /**
@@ -59,6 +64,8 @@ export const SignableClaimsSchema = z
     env: UtsEnvironmentSchema,
     /** Design 5.3: `true` on a bot token, absent on every other token. */
     bot_user: z.literal(true).optional(),
+    /** The root session of a runtime Session Ingest token, and of no other token. */
+    root_session_id: SessionIngestRootSessionIdSchema.optional(),
     workflow_grant: z.literal(true).optional(),
   })
   .refine(claims => claims.scope.startsWith(`${claims.aud}:`), 'scope must belong to the audience')
@@ -67,6 +74,7 @@ export const SignableClaimsSchema = z
     'personal runtime controls must name a Cloud Agent session'
   )
   .refine(claims => claims.exp > claims.iat, 'exp must be after iat')
+  .refine(isValidSessionIngestRuntimeClaims, 'malformed runtime Session Ingest token')
   .refine(
     claims => claims.exp - claims.iat <= UTS_MAX_TOKEN_LIFETIME_SECONDS,
     'lifetime over the UTS maximum'

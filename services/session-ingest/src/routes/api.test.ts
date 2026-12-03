@@ -108,14 +108,15 @@ function makeTestEnv(overrides: Partial<TestBindings> = {}): TestBindings {
   };
 }
 
-function makeApiApp(options?: { deletionAudience?: boolean }) {
+function makeApiApp(options?: { deletionAudience?: boolean; internalAssertion?: boolean }) {
   const app = new Hono<{
     Bindings: TestBindings;
-    Variables: { user_id: string; deletionAudience?: boolean };
+    Variables: { user_id: string; deletionAudience?: boolean; internalAssertion?: boolean };
   }>();
   app.use('*', async (c, next) => {
     c.set('user_id', 'usr_test');
     c.set('deletionAudience', options?.deletionAudience === true);
+    if (options?.internalAssertion === true) c.set('internalAssertion', true);
     await next();
   });
   app.route('/', api);
@@ -4278,6 +4279,71 @@ describe('api routes', () => {
 
       expect(res.status).toBe(200);
       expect(await res.json()).toEqual({ instances: [] });
+    });
+  });
+
+  describe('POST /session/:sessionId/rename-notify cutover policy', () => {
+    const sessionId = 'ses_12345678901234567890123456';
+    const cutoverEnv = () =>
+      makeTestEnv({
+        USER_BEARER_ACCEPT: 'legacy-and-uts',
+        SESSION_INGEST_UTS_RENAME_NOTIFY: 'legacy-and-uts',
+        SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT: 'legacy-and-sts',
+      });
+
+    it('refuses a personal rename from an unproven legacy callers after cutover', async () => {
+      vi.mocked(resolveAccessibleKiloSession).mockResolvedValue({
+        kiloSessionId: sessionId,
+        organizationId: null,
+        cloudAgentSessionScopeId: null,
+      } as never);
+      const notifyPersonalSessionRenamed = vi.fn(async () => ({ delivered: true }));
+      vi.mocked(getUserConnectionDO).mockReturnValue({ notifyPersonalSessionRenamed } as never);
+
+      const app = makeApiApp();
+      const response = await app.fetch(
+        new Request(`http://local/session/${sessionId}/rename-notify`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ title: 'Personal title' }),
+        }),
+        cutoverEnv()
+      );
+
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({
+        success: false,
+        error: 'scoped_rename_required',
+      });
+      expect(notifyPersonalSessionRenamed).not.toHaveBeenCalled();
+    });
+
+    it('keeps a server-minted internal personal rename on the committed-title policy', async () => {
+      vi.mocked(resolveAccessibleKiloSession).mockResolvedValue({
+        kiloSessionId: sessionId,
+        organizationId: null,
+        cloudAgentSessionScopeId: null,
+      } as never);
+      const notifyPersonalSessionRenamed = vi.fn(async () => ({ delivered: true }));
+      vi.mocked(getUserConnectionDO).mockReturnValue({ notifyPersonalSessionRenamed } as never);
+
+      const app = makeApiApp({ internalAssertion: true });
+      const response = await app.fetch(
+        new Request(`http://local/session/${sessionId}/rename-notify`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ title: 'Personal title' }),
+        }),
+        cutoverEnv()
+      );
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ delivered: true });
+      expect(notifyPersonalSessionRenamed).toHaveBeenCalledWith(
+        'usr_test',
+        sessionId,
+        'Personal title'
+      );
     });
   });
 

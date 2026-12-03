@@ -406,6 +406,9 @@ export const SESSION_INGEST_SENDER_AUTH = getEnvVariable('SESSION_INGEST_SENDER_
 export const SESSION_INGEST_WEB_ROUTES_SENDER_AUTH = getEnvVariable(
   'SESSION_INGEST_WEB_ROUTES_SENDER_AUTH'
 );
+export const SESSION_INGEST_RENAME_SENDER_AUTH = getEnvVariable(
+  'SESSION_INGEST_RENAME_SENDER_AUTH'
+);
 
 // Push-notifications worker (internal dispatch)
 export const NOTIFICATIONS_WORKER_URL = getEnvVariable('NOTIFICATIONS_WORKER_URL') || '';

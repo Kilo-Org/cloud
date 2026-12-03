@@ -34,7 +34,7 @@ import {
 } from '@kilocode/session-ingest-contracts';
 
 import type { Env } from '../env';
-import type { KiloJwtAuthVariables } from '../middleware/kilo-jwt-auth';
+import { renameArm, type KiloJwtAuthVariables } from '../middleware/kilo-jwt-auth';
 import {
   activeOrganizationJoinCondition,
   organizationMembershipJoinCondition,
@@ -1425,6 +1425,23 @@ api.post('/session/:sessionId/rename-notify', bodyLimit({ maxSize: 1024 }), asyn
   }
 
   const stub = getUserConnectionDO(c.env, { kiloUserId });
+  if (renameArm(c.env) === 'ready' && accessibleSession.organizationId === null) {
+    // A personal rename after cutover carries the scoped workload proof. A grandfathered
+    // server-minted internal assertion may still deliver, but only with the committed title
+    // and owner; an ordinary user bearer is refused rather than downgrading the policy.
+    if (c.get('internalAssertion') !== true) {
+      return c.json({ success: false, error: 'scoped_rename_required' }, 403);
+    }
+    const result = await stub.notifyPersonalSessionRenamed(
+      kiloUserId,
+      parsed.data,
+      bodyParse.data.title
+    );
+    return result === null
+      ? c.json({ success: false, error: 'session_not_found' }, 404)
+      : c.json(result, 200);
+  }
+
   const { delivered } = await stub.notifySessionRenamed(parsed.data, bodyParse.data.title);
   return c.json({ delivered }, 200);
 });

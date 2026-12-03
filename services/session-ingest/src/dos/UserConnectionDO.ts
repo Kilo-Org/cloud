@@ -1137,6 +1137,31 @@ export class UserConnectionDO extends DurableObject<Env> {
     }
   }
 
+  /**
+   * Delete a pending rename only while it is still the entry the caller read. A scoped rename
+   * that replaced the key during an awaited check must survive, so catch-up never deletes the
+   * newer notice by key alone.
+   */
+  private async deleteRenameEntryIfUnchanged(key: string, entry: RenameEntry): Promise<void> {
+    try {
+      const current = await this.ctx.storage.get<RenameEntry>(key);
+      if (current === undefined) return;
+      if (
+        current.title !== entry.title ||
+        current.at !== entry.at ||
+        current.personalKiloUserId !== entry.personalKiloUserId
+      ) {
+        return;
+      }
+      await this.ctx.storage.delete(key);
+    } catch (error: unknown) {
+      console.error('Failed to delete a stale rename entry', {
+        key: key.slice(RENAME_KEY_PREFIX.length),
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
   private findHeartbeatTitle(sessionId: string): string | undefined {
     for (const sessions of this.connectionSessions.values()) {
       for (const session of sessions) {
@@ -1164,26 +1189,12 @@ export class UserConnectionDO extends DurableObject<Env> {
 
       // Prune entries past TTL so finished/ignored renames do not re-emit forever.
       if (typeof entry.at === 'number' && now - entry.at > RENAME_ENTRY_TTL_MS) {
-        try {
-          await this.ctx.storage.delete(key);
-        } catch (error: unknown) {
-          console.error('Failed to delete expired rename entry', {
-            sessionId: session.id,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        }
+        await this.deleteRenameEntryIfUnchanged(key, entry);
         continue;
       }
 
       if (session.title === entry.title) {
-        try {
-          await this.ctx.storage.delete(key);
-        } catch (error: unknown) {
-          console.error('Failed to delete matched rename entry', {
-            sessionId: session.id,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        }
+        await this.deleteRenameEntryIfUnchanged(key, entry);
         continue;
       }
 
@@ -1192,39 +1203,40 @@ export class UserConnectionDO extends DurableObject<Env> {
         continue;
       }
 
-      // An entry queued before the scoped arm carried the owner marker can still name a personal
-      // session. Apply the cutover checks instead of replaying an obsolete title; organization
-      // sessions keep their existing replay.
-      let row: { owner: string; organizationId: string | null; title: string | null } | undefined;
-      try {
-        const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
-        [row] = await db
-          .select({
-            owner: cli_sessions_v2.kilo_user_id,
-            organizationId: cli_sessions_v2.organization_id,
-            title: cli_sessions_v2.title,
-          })
-          .from(cli_sessions_v2)
-          .where(eq(cli_sessions_v2.session_id, session.id))
-          .limit(1);
-      } catch (error: unknown) {
-        // A read failure keeps the pre-existing replay rather than losing the notice.
-        console.error('Failed to revalidate a pending rename', {
-          sessionId: session.id,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
-      if (row && row.organizationId === null) {
-        const attachment = ws.deserializeAttachment() as WSAttachment | null;
-        if (row.title !== entry.title || attachment?.kiloUserId !== row.owner) {
-          try {
-            await this.ctx.storage.delete(key);
-          } catch (error: unknown) {
-            console.error('Failed to delete stale personal rename entry', {
-              sessionId: session.id,
-              error: error instanceof Error ? error.message : String(error),
-            });
-          }
+      // A scoped cutover applies the trusted tenant/title policy to entries queued before the
+      // owner marker existed. With the selector off, the legacy replay below is unchanged.
+      if (this.env.SESSION_INGEST_UTS_RENAME_NOTIFY === 'legacy-and-uts') {
+        const owner = (ws.deserializeAttachment() as WSAttachment | null)?.kiloUserId;
+        // Without an authenticated owner the tenant is ambiguous: defer to the TTL, never send.
+        if (!owner) continue;
+        let row: { organizationId: string | null; title: string | null } | undefined;
+        try {
+          const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
+          [row] = await db
+            .select({
+              organizationId: cli_sessions_v2.organization_id,
+              title: cli_sessions_v2.title,
+            })
+            .from(cli_sessions_v2)
+            .where(
+              and(
+                eq(cli_sessions_v2.session_id, session.id),
+                eq(cli_sessions_v2.kilo_user_id, owner)
+              )
+            )
+            .limit(1);
+        } catch (error: unknown) {
+          // Unreadable is ambiguous: defer to the TTL rather than replay.
+          console.error('Failed to revalidate a pending rename', {
+            sessionId: session.id,
+            error: error instanceof Error ? error.message : String(error),
+          });
+          continue;
+        }
+        // A missing row is another tenant's or a deleted session: defer without sending.
+        if (!row) continue;
+        if (row.organizationId === null && row.title !== entry.title) {
+          await this.deleteRenameEntryIfUnchanged(key, entry);
           continue;
         }
       }

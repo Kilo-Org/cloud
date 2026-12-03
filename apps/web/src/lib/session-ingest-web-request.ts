@@ -6,6 +6,7 @@ import {
   type STS_SESSION_INGEST_SESSION_RENAME_NOTIFY,
 } from '@kilocode/sts-contracts';
 import {
+  SESSION_INGEST_RENAME_SENDER_AUTH,
   SESSION_INGEST_WEB_ROUTES_SENDER_AUTH,
   SESSION_INGEST_WORKER_URL,
 } from '@kilocode/web-shared/lib/config.server';
@@ -13,6 +14,7 @@ import {
   resolveServiceSenderAuth,
   serviceSenderHeaders,
   serviceSenderRefusalMessage,
+  type ServiceSenderAuth,
 } from '@kilocode/web-shared/lib/service-sender-auth';
 import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import { SESSION_INGEST_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
@@ -23,6 +25,7 @@ type RouteScope =
   | typeof STS_SESSION_INGEST_SESSION_RENAME_NOTIFY;
 
 const SENDER_VARIABLE = 'SESSION_INGEST_WEB_ROUTES_SENDER_AUTH';
+const RENAME_SENDER_VARIABLE = 'SESSION_INGEST_RENAME_SENDER_AUTH';
 
 const stsOrigin =
   SESSION_INGEST_WORKER_URL === SESSION_INGEST_PRODUCTION_ORIGIN ||
@@ -31,6 +34,13 @@ const stsOrigin =
     : '';
 const sender = resolveServiceSenderAuth({
   auth: SESSION_INGEST_WEB_ROUTES_SENDER_AUTH,
+  url: stsOrigin,
+  runtime: process.env,
+});
+// The scoped rename arm's own switch: activation does not flip the shared Web-route sender
+// (and therefore does not depend on the separate active-sessions grant).
+const renameSender = resolveServiceSenderAuth({
+  auth: SESSION_INGEST_RENAME_SENDER_AUTH,
   url: stsOrigin,
   runtime: process.env,
 });
@@ -53,17 +63,18 @@ export function assertSessionIngestWebDestination(): void {
 async function buildSessionIngestWebRequest(
   path: `/api/${string}`,
   userHeaders: () => Promise<Record<string, string>>,
-  request: RouteScope
+  request: RouteScope,
+  config: { sender: ServiceSenderAuth; variable: string; label: string }
 ): Promise<{ url: string; init: { headers: Record<string, string>; redirect?: 'error' } }> {
   const headers = await serviceSenderHeaders({
-    sender,
-    variable: SENDER_VARIABLE,
-    label: 'session ingest web routes',
+    sender: config.sender,
+    variable: config.variable,
+    label: config.label,
     request,
     authorizationHeader: INTERNAL_SERVICE_AUTHORIZATION_HEADER,
     legacyHeaders: userHeaders,
   });
-  if (sender.kind === 'sts') {
+  if (config.sender.kind === 'sts') {
     // The service credential authenticates Web, not the user who owns the session.
     return {
       url: `${stsOrigin}${path}`,
@@ -86,7 +97,8 @@ export async function sessionIngestWebRequest(
         expiresIn: 60 * 60,
       })}`,
     }),
-    request
+    request,
+    { sender, variable: SENDER_VARIABLE, label: 'session ingest web routes' }
   );
 }
 
@@ -101,16 +113,21 @@ export async function sessionIngestWebRequestWithUserBearer(
   userBearer: string,
   request: RouteScope
 ): Promise<{ url: string; init: { headers: Record<string, string>; redirect?: 'error' } }> {
-  if (sender.kind !== 'sts') {
+  if (renameSender.kind !== 'sts') {
     throw new Error(
-      sender.kind === 'refused'
-        ? serviceSenderRefusalMessage(SENDER_VARIABLE, sender.reason)
-        : `${SENDER_VARIABLE} must be sts for the scoped Session Ingest arm`
+      renameSender.kind === 'refused'
+        ? serviceSenderRefusalMessage(RENAME_SENDER_VARIABLE, renameSender.reason)
+        : `${RENAME_SENDER_VARIABLE} must be sts for the scoped Session Ingest arm`
     );
   }
   return buildSessionIngestWebRequest(
     path,
     async () => ({ Authorization: `Bearer ${userBearer}` }),
-    request
+    request,
+    {
+      sender: renameSender,
+      variable: RENAME_SENDER_VARIABLE,
+      label: 'session ingest rename notify',
+    }
   );
 }

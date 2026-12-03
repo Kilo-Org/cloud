@@ -28,6 +28,7 @@ const originalEnv = process.env;
 async function clients(
   options: {
     mode?: string;
+    renameMode?: string;
     url?: string;
     env?: string;
     target?: string;
@@ -42,6 +43,7 @@ async function clients(
   jest.doMock('@kilocode/web-shared/lib/config.server', () => ({
     SESSION_INGEST_WORKER_URL: options.url ?? ORIGIN,
     SESSION_INGEST_WEB_ROUTES_SENDER_AUTH: options.mode,
+    SESSION_INGEST_RENAME_SENDER_AUTH: options.renameMode ?? options.mode,
     SESSION_INGEST_SENDER_AUTH: 'sts',
   }));
   // The sender resolves its switch on import, so each scenario must load it after setting config.
@@ -143,7 +145,7 @@ it.each([
 });
 
 it('sends the scoped browser bearer beside the required STS rename proof', async () => {
-  const client = await clients({ mode: 'sts' });
+  const client = await clients({ mode: 'legacy', renameMode: 'sts' });
   fetchMock.mockResolvedValueOnce(Response.json({ delivered: true }));
 
   await expect(client.renameScoped()).resolves.toEqual({ delivered: true });
@@ -161,8 +163,8 @@ it('sends the scoped browser bearer beside the required STS rename proof', async
   expect(init?.redirect).toBe('error');
 });
 
-it('refuses the scoped browser bearer when the sender is not sts', async () => {
-  const client = await clients({ mode: 'legacy' });
+it('refuses the scoped browser bearer when the rename sender is not sts', async () => {
+  const client = await clients({ mode: 'sts', renameMode: 'legacy' });
 
   await expect(client.renameScoped()).rejects.toThrow('must be sts');
   expect(mockGetToken).not.toHaveBeenCalled();

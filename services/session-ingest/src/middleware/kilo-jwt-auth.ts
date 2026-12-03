@@ -1,5 +1,6 @@
 import { createMiddleware } from 'hono/factory';
 import { extractBearerToken } from '@kilocode/worker-utils';
+import { internalCredentialAcceptance } from '@kilocode/worker-utils/internal-service-receiver';
 import {
   SESSION_INGEST_AUDIENCE,
   SESSION_INGEST_USER_DELETION_AUDIENCE,
@@ -49,9 +50,26 @@ export type KiloJwtAuthVariables = {
   /** The grant a redeemed relay ticket names, after the redemption re-check. */
   ticketSession?: TicketSession & { confirmedAt: number };
   utsUploadOrganizationId?: string | null;
+  /** The legacy bearer verified as a server-minted internal-service assertion. */
+  internalAssertion?: boolean;
 };
 
 type KiloJwtAuthEnv = { Bindings: Env; Variables: KiloJwtAuthVariables };
+
+/**
+ * One decision for rename discovery and admission. `off` keeps the legacy behavior; `ready` is a
+ * fully configured scoped arm; `refuse` is an opted-in arm the Worker cannot serve (invalid user
+ * mode, or an STS receiver mode that cannot verify the workload proof), which must never fall
+ * back to the legacy path.
+ */
+export function renameArm(env: Env): 'off' | 'ready' | 'refuse' {
+  if (env.SESSION_INGEST_UTS_RENAME_NOTIFY !== 'legacy-and-uts') return 'off';
+  const user = userBearerAcceptance(env.USER_BEARER_ACCEPT);
+  if (user === null || !user.uts) return 'refuse';
+  const sts = internalCredentialAcceptance(env.SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT);
+  if (sts === null || !sts.sts) return 'refuse';
+  return 'ready';
+}
 
 export async function userBearerMetadata(env: Env): Promise<Response | null> {
   if (userBearerAcceptance(env.USER_BEARER_ACCEPT)?.uts !== true) return null;
@@ -61,12 +79,9 @@ export async function userBearerMetadata(env: Env): Promise<Response | null> {
   const metadata = z
     .looseObject({ scopes_supported: z.array(z.string()) })
     .parse(await response.json());
-  // The rename arm has its own receiver selector: independent of the read and share switches.
+  // The rename arm is advertised exactly when discovery and admission both say `ready`.
   metadata.scopes_supported = metadata.scopes_supported.filter(
-    scope =>
-      scope !== SESSION_INGEST_RENAME_NOTIFY_SCOPE ||
-      (env.USER_BEARER_ACCEPT === 'legacy-and-uts' &&
-        env.SESSION_INGEST_UTS_RENAME_NOTIFY === 'legacy-and-uts')
+    scope => scope !== SESSION_INGEST_RENAME_NOTIFY_SCOPE || renameArm(env) === 'ready'
   );
   return Response.json(metadata, { headers: response.headers });
 }
@@ -77,14 +92,15 @@ export function selectUtsUserRoute(route: NonNullable<KiloJwtAuthVariables['utsR
     if (route === 'ingest' && c.env.SESSION_INGEST_UTS_INGEST !== 'legacy-and-uts') return next();
     if (route === 'dev-cli' && c.env.WORKER_ENV !== 'development') return next();
     if (route === 'renameNotify') {
+      if (renameArm(c.env) !== 'ready' || c.req.raw.method !== method) return next();
+      // In a mixed receiver only a UTS-family bearer is claimed here; the grandfathered
+      // callers keep the legacy path, whose handler applies the personal cutover policy. A
+      // UTS-only receiver claims every rename so the legacy path cannot reopen.
       const acceptance = userBearerAcceptance(c.env.USER_BEARER_ACCEPT);
-      if (acceptance?.uts !== true) return next();
-      if (c.env.SESSION_INGEST_UTS_RENAME_NOTIFY !== 'legacy-and-uts') return next();
-      if (c.req.raw.method !== method) return next();
-      // In a mixed receiver only a UTS-family bearer is claimed here; the legacy callers
-      // (organization, bearer, in-process) keep the grandfathered user path. A UTS-only
-      // receiver claims every rename so the legacy path cannot reopen.
-      if (acceptance.legacy && !isUtsFamily(extractBearerToken(c.req.header('Authorization')))) {
+      if (
+        acceptance?.legacy === true &&
+        !isUtsFamily(extractBearerToken(c.req.header('Authorization')))
+      ) {
         return next();
       }
       c.set('utsRoute', route);
@@ -298,15 +314,14 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
     // assertion never satisfies it, whatever else authenticated the request.
     if (route === 'renameNotify') return refuseUtsBearer();
   }
-  // A UTS-only user receiver closes the rename route even while its scoped selector is off:
-  // the legacy user assertion must not reopen it.
+  // The rename route never falls back: an opted-in arm the Worker cannot serve refuses, and a
+  // UTS-only user receiver closes the legacy path even while the scoped selector is off.
+  const renamePost = c.req.raw.method === 'POST' && SESSION_RENAME_NOTIFY_PATH.test(c.req.path);
   const acceptance = userBearerAcceptance(c.env.USER_BEARER_ACCEPT);
   if (
+    renamePost &&
     route === undefined &&
-    acceptance !== null &&
-    !acceptance.legacy &&
-    c.req.raw.method === 'POST' &&
-    SESSION_RENAME_NOTIFY_PATH.test(c.req.path)
+    (renameArm(c.env) === 'refuse' || (acceptance !== null && !acceptance.legacy))
   ) {
     return refuseUtsBearer();
   }
@@ -424,5 +439,8 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
 
   c.set('user_id', auth.userId);
   c.set('deletionAudience', deletionAudience);
+  // The token is verified here, so its purpose claim is authentic. Only a server-minted
+  // internal assertion may use the grandfathered personal rename path after cutover.
+  c.set('internalAssertion', decodeJwt(token).tokenPurpose === 'internal-service');
   return next();
 });

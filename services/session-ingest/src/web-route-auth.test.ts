@@ -519,10 +519,10 @@ it('honors the configured STS admission policy instead of substituting sts-only'
     body,
     service,
   };
-  // The kill switch and an invalid mode decide before any scoped arm.
+  // One decision covers discovery and admission: an opted-in arm that this receiver cannot
+  // serve (disabled, invalid, or no STS) refuses before the route.
   expect((await request(RENAME_PATH, { ...dual, mode: 'disabled' })).status).toBe(401);
-  expect((await request(RENAME_PATH, { ...dual, mode: 'unsupported-mode' })).status).toBe(500);
-  // A legacy-only receiver cannot verify the workload proof: the scoped arm fails closed.
+  expect((await request(RENAME_PATH, { ...dual, mode: 'unsupported-mode' })).status).toBe(401);
   expect((await request(RENAME_PATH, { ...dual, mode: 'legacy-only' })).status).toBe(401);
   expect(notifyPersonalSessionRenamed).not.toHaveBeenCalled();
 });
@@ -538,18 +538,25 @@ it('keeps grandfathered legacy renames on their own path in a mixed receiver', a
     body,
     service,
   };
+  // A server-minted internal assertion keeps the grandfathered personal path, under the
+  // committed-title/owner check the Durable Object applies.
   authorizedSessions = [
     { kiloSessionId: SESSION_ID, organizationId: null, cloudAgentSessionScopeId: null },
   ];
   expect((await request(RENAME_PATH, legacy)).status).toBe(200);
-  expect(notifySessionRenamed).toHaveBeenCalledExactlyOnceWith(SESSION_ID, 'Fixture title');
-  expect(notifyPersonalSessionRenamed).not.toHaveBeenCalled();
+  expect(notifyPersonalSessionRenamed).toHaveBeenCalledExactlyOnceWith(
+    USER_ID,
+    SESSION_ID,
+    'Fixture title'
+  );
+  expect(notifySessionRenamed).not.toHaveBeenCalled();
 
+  // An organization session keeps the legacy workload path.
   authorizedSessions = [
     { kiloSessionId: SESSION_ID, organizationId: 'org_fixture', cloudAgentSessionScopeId: null },
   ];
   expect((await request(RENAME_PATH, legacy)).status).toBe(200);
-  expect(notifySessionRenamed).toHaveBeenCalledTimes(2);
+  expect(notifySessionRenamed).toHaveBeenCalledExactlyOnceWith(SESSION_ID, 'Fixture title');
 });
 
 it('closes the legacy rename path in a UTS-only user receiver', async () => {

@@ -22,6 +22,7 @@ export * from './security';
 export * from './signer-keys';
 export * from './subjects';
 export * from './authority-holds';
+export * from './authority-heartbeat';
 export * from './token';
 export * from './work-grants';
 export * from './workflow-grants';

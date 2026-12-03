@@ -28,34 +28,36 @@ export const AUTO_FREE_FALLBACK_CONFIG: AutoFreeConfig = { models: [AUTO_FREE_FA
  * candidate only when it is public, free, unrestricted by country, and
  * serves Chat Completions.
  */
-export function isAutoFreeEligibleModelId(
+export async function isAutoFreeEligibleModelId(
   model: string,
   customLlm: CustomLlm | undefined
-): boolean {
+): Promise<boolean> {
   if (isKiloAutoModel(model)) {
     return false;
   }
   if (customLlm) {
     return (
       isPublicCustomLlm(customLlm.definition) &&
-      isFreeModel(customLlm.public_id) &&
       !customLlm.definition.country_deny_list?.length &&
-      getCustomLlmApiKinds(customLlm.definition).includes('chat_completions')
+      getCustomLlmApiKinds(customLlm.definition).includes('chat_completions') &&
+      (await isFreeModel(customLlm.public_id))
     );
   }
-  return isFreeModel(model) && getAiSdkProvider(model) === undefined;
+  return getAiSdkProvider(model) === undefined && (await isFreeModel(model));
 }
 
-export function getIneligibleAutoFreeModelIds(
+export async function getIneligibleAutoFreeModelIds(
   config: AutoFreeConfig,
   customLlms: ReadonlyArray<CustomLlm>
-): string[] {
+): Promise<string[]> {
   const customLlmsById = new Map(
     customLlms.map(customLlm => [customLlm.public_id.toLowerCase(), customLlm])
   );
-  return config.models
-    .map(({ model }) => model)
-    .filter(model => !isAutoFreeEligibleModelId(model, customLlmsById.get(model.toLowerCase())));
+  const models = config.models.map(({ model }) => model);
+  const eligible = await Promise.all(
+    models.map(model => isAutoFreeEligibleModelId(model, customLlmsById.get(model.toLowerCase())))
+  );
+  return models.filter((_, index) => !eligible[index]);
 }
 
 /** Returns the configured auto-free models, or null when none are stored or the stored value is invalid. */

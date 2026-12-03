@@ -9,6 +9,7 @@ import { z } from 'zod';
 
 const SCOPE = KILO_GATEWAY_INFERENCE_SCOPE;
 const scopeEntry = utsScopeEntry(SCOPE);
+const GATEWAY_INFERENCE_ACTORS: readonly string[] = ['cloud-agent-next'];
 const ciPayer = z
   .strictObject({
     organizationId: z.uuid(),
@@ -69,10 +70,14 @@ export async function verifyGatewayUtsAccess(
   }
   const { actor, clientId, org, subject } = result.caller;
   const { claims } = result;
-  if (actor !== null || claims.req !== undefined || 'bot_user' in claims) {
+  if (
+    (actor !== null && !GATEWAY_INFERENCE_ACTORS.includes(actor.sub)) ||
+    claims.req !== undefined ||
+    'bot_user' in claims
+  ) {
     return insufficientScope('non_user_grant');
   }
-  if (isGatewayCiClientId(clientId)) {
+  if (actor === null && isGatewayCiClientId(clientId)) {
     const payer = parseCiPayer(ci?.payer);
     const payerOrganizationId = payer === null ? null : canonicalUuid(payer.organizationId);
     if (!ci || !payer || payerOrganizationId === null || payer.subjects[clientId] !== subject) {
@@ -93,11 +98,12 @@ export async function verifyGatewayUtsAccess(
     }
     return { kind: 'uts-ci', subject, organizationId: payerOrganizationId } as const;
   }
-  if (!scopeEntry?.allowedClients.includes(clientId))
+  if (!scopeEntry || (actor === null && !scopeEntry.allowedClients.includes(clientId))) {
     return insufficientScope('client_not_allowed');
+  }
   if (claims.exp - claims.iat > scopeEntry.maxLifetimeSeconds) return insufficientScope('lifetime');
-  if (org !== null) {
+  if (actor === null && org !== null) {
     return { kind: 'refused', status: 403, error: 'org_mismatch', reason: 'org_in_token' } as const;
   }
-  return { kind: 'uts', subject } as const;
+  return { kind: 'uts', subject, ...(org === null ? {} : { boundOrganizationId: org }) } as const;
 }

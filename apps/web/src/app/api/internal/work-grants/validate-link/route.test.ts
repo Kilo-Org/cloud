@@ -360,7 +360,7 @@ beforeAll(async () => {
   const timestamp = new Date().toISOString();
   const mr = {
     iid: 4100,
-    state: 'opened',
+    state: 'opened' as const,
     source_project_id: gitlabProject,
     target_project_id: gitlabProject,
     source_branch: 'feature/fixture',
@@ -377,9 +377,15 @@ beforeAll(async () => {
   });
   const { handleMergeRequestCodeReview } =
     await import('@/lib/integrations/platforms/gitlab/webhook-handlers/merge-request-handler');
-  jest
-    .mocked(fetchGitLabMergeRequest)
-    .mockResolvedValue({ ...mr, sha: 'fixture-sha-gitlab-ingress', web_url: url });
+  jest.mocked(fetchGitLabMergeRequest).mockResolvedValue({
+    ...mr,
+    id: 4100,
+    title: 'Fixture review',
+    description: null,
+    author: { id: 1, username: 'fixture', name: 'Fixture' },
+    sha: 'fixture-sha-gitlab-ingress',
+    web_url: url,
+  });
   const response = await handleMergeRequestCodeReview(
     MergeRequestPayloadSchema.parse({
       object_kind: 'merge_request',
@@ -405,7 +411,7 @@ beforeAll(async () => {
         last_commit: { id: 'fixture-sha-gitlab-ingress', message: 'Fixture' },
       },
     }),
-    gitlabIntegration,
+    { ...gitlabIntegration, webhook_secret: 'fixture-only' },
     {
       integration: gitlabIntegration,
       instanceUrl: gitlabInstance,

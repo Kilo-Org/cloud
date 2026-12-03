@@ -17,6 +17,7 @@ type ResolveAccessibleKiloSessionParams = {
   kiloSessionId: string;
   expectedCloudAgentSessionScopeId?: string;
   personalOnly?: boolean;
+  expectedOrganizationId?: string | null;
 };
 
 export async function resolveAccessibleKiloSession(
@@ -48,6 +49,12 @@ export async function resolveAccessibleKiloSession(
       )
       .limit(1);
     return row ?? null;
+  }
+  if (params.expectedOrganizationId !== undefined) {
+    return queryAccessibleKiloSessionWithSessionScope(
+      getWorkerDb(env.HYPERDRIVE.connectionString),
+      params
+    );
   }
 
   try {

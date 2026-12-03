@@ -53,6 +53,7 @@ import {
   revokeWebSessions,
 } from '@kilocode/web-shared/lib/web-session-revocation';
 import { setAuthActionSinkForTest, type AuthActionEvent } from '@/lib/auth/auth-audit';
+import { readBrowserCohortId, readBrowserCohortLaunch } from '@/lib/auth/browser-session-cohort';
 import { GET as start } from './start/route';
 import { GET as callback } from './callback/route';
 import { GET as cohortStart } from './cohort-start/route';
@@ -490,6 +491,59 @@ describe('UTS browser session routes', () => {
     const [firstLaunch, secondLaunch] = await Promise.all([launch(firstUrl), launch(secondUrl)]);
     expect([firstLaunch.status, secondLaunch.status]).toEqual([303, 303]);
     expect(firstLaunch.headers.get('location')).not.toBe(secondLaunch.headers.get('location'));
+  });
+
+  test('rotation preserves an established assignment and its in-flight launch', async () => {
+    const user = await insertTestUser();
+    const { cookie } = await signIn(user.id);
+    const previous = 'synthetic-cohort-root-before-rotation';
+    const active = 'synthetic-cohort-root-after-rotation';
+    process.env.UTS_BROWSER_SESSION_COHORT = 'all';
+    process.env.UTS_BROWSER_COHORT_KEY = previous;
+    const select = (cookie: string) => {
+      browserSends(cookie);
+      return cohortStart(
+        navigation(`${APP}/api/auth/uts/cohort-start?callbackPath=/profile`, { cookie })
+      );
+    };
+    const selected = await select(cookie);
+    expect(selected.status).toBe(303);
+    const [oldAssignment, oldLaunch] = selected.headers.getSetCookie().map(firstPair);
+    const id = readBrowserCohortId(oldAssignment, false, { active: previous });
+    expect(id).not.toBeNull();
+    process.env.UTS_BROWSER_COHORT_KEY = JSON.stringify({ active, previous });
+    const renewed = await select(`${cookie}; ${oldAssignment}`);
+    expect(renewed.status).toBe(303);
+    const [renewedAssignment, newLaunch] = renewed.headers.getSetCookie().map(firstPair);
+    expect(readBrowserCohortId(renewedAssignment, false, { active })).toBe(id);
+    expect(readBrowserCohortId(renewedAssignment, false, { active: previous })).toBeNull();
+    const attempt =
+      new URL(renewed.headers.get('location') ?? '').searchParams.get('attempt') ?? '';
+    const proofFrom = (active: string) =>
+      readBrowserCohortLaunch({
+        secure: false,
+        keys: { active },
+        cookieHeader: newLaunch,
+        attempt,
+      });
+    expect(proofFrom(active)).toMatchObject({ cohortId: id, subject: user.id });
+    expect(proofFrom(previous)).toBeNull();
+
+    const carried = `${cookie}; ${renewedAssignment}; ${oldLaunch}`;
+    browserSends(carried);
+    const launch = () =>
+      start(navigation(selected.headers.get('location') ?? '', { cookie: carried }));
+    process.env.UTS_BROWSER_COHORT_KEY = active;
+    const wrongKey = await launch();
+    expect(wrongKey.status).toBe(403);
+    expect(wrongKey.headers.getSetCookie()).toEqual([]);
+    process.env.UTS_BROWSER_COHORT_KEY = JSON.stringify({ active, previous });
+    const continued = await launch();
+    expect(continued.status).toBe(303);
+    const state = new URL(continued.headers.get('location') ?? '').searchParams.get('state') ?? '';
+    expect(await readBrowserContinuation(state, 'uts_start')).toMatchObject({
+      facts: { launch_cohort_id: id, expected_subject: user.id },
+    });
   });
 
   test('a contended attempt cannot start twice, even after a freeze', async () => {

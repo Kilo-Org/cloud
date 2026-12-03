@@ -73,7 +73,7 @@ function signedCohortCookie(): { id: string; cookie: string } {
     stage: 'all',
     secure: true,
     cookieHeader: null,
-    secret: SECRET,
+    keys: { active: SECRET },
     staff: false,
     holder: false,
   });

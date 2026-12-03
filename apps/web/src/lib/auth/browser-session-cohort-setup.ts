@@ -6,7 +6,7 @@ import {
   type BrowserAuthorityRead,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import {
-  browserSessionCohortSecret,
+  browserSessionCohortKeys,
   browserSessionCohortStage,
   browserSessionStaffSubject,
   evaluateBrowserSessionCohort,
@@ -54,8 +54,8 @@ export async function browserSessionSetupChoice(): Promise<{
   const secure = NEXTAUTH_URL?.startsWith('https://') ?? false;
   const cookieHeader = await browserSessionCookieHeader();
   try {
-    const secret = await browserSessionCohortSecret();
-    if (secret === null) return { path: '/api/auth/uts/cohort-start', allowed: false };
+    const keys = await browserSessionCohortKeys();
+    if (keys === null) return { path: '/api/auth/uts/cohort-start', allowed: false };
     const selected = await readBrowserAuthority(cookieHeader, secure);
     if (selected.kind === 'unavailable')
       return { path: '/api/auth/uts/cohort-start', allowed: false };
@@ -65,7 +65,7 @@ export async function browserSessionSetupChoice(): Promise<{
       stage,
       secure,
       cookieHeader,
-      secret,
+      keys,
       staff,
       holder,
     });

@@ -40,7 +40,7 @@ function assign(stageValue: string, cookieHeader: string | null, staff = false, 
     stage: stage(stageValue),
     secure: SECURE,
     cookieHeader,
-    secret: SECRET,
+    keys: { active: SECRET },
     staff,
     holder,
   });
@@ -70,13 +70,21 @@ test('an assignment is a signed id and a forged or edited value is refused', () 
   const assigned = assign('all', null);
   expect(assigned.setCookie).toContain(cookieName);
   const value = assigned.setCookie?.split(';')[0]?.split('=')[1] ?? '';
-  expect(readBrowserCohortId(cookie(cookieName, value), SECURE, SECRET)).toBe(assigned.id);
-  expect(readBrowserCohortId(cookie(cookieName, value), SECURE, 'another-secret')).toBeNull();
+  expect(readBrowserCohortId(cookie(cookieName, value), SECURE, { active: SECRET })).toBe(
+    assigned.id
+  );
+  expect(
+    readBrowserCohortId(cookie(cookieName, value), SECURE, { active: 'another-secret' })
+  ).toBeNull();
   const [, mac] = value.split('.');
   expect(
-    readBrowserCohortId(cookie(cookieName, `${idInBucket(true)}.${mac}`), SECURE, SECRET)
+    readBrowserCohortId(cookie(cookieName, `${idInBucket(true)}.${mac}`), SECURE, {
+      active: SECRET,
+    })
   ).toBeNull();
-  expect(readBrowserCohortId(cookie(cookieName, idInBucket(true)), SECURE, SECRET)).toBeNull();
+  expect(
+    readBrowserCohortId(cookie(cookieName, idInBucket(true)), SECURE, { active: SECRET })
+  ).toBeNull();
 });
 
 test('off and unset stages leave the browser untouched and on the legacy route', () => {
@@ -131,7 +139,7 @@ test('each launch proof is one attempt and binds id, provider, subject and retur
   expect(
     readBrowserCohortLaunch({
       secure: SECURE,
-      secret: SECRET,
+      keys: { active: SECRET },
       cookieHeader: header,
       attempt: first,
     })
@@ -147,7 +155,7 @@ test('each launch proof is one attempt and binds id, provider, subject and retur
   expect(
     readBrowserCohortLaunch({
       secure: SECURE,
-      secret: SECRET,
+      keys: { active: SECRET },
       cookieHeader: header,
       attempt: second,
     })
@@ -155,7 +163,7 @@ test('each launch proof is one attempt and binds id, provider, subject and retur
   expect(
     readBrowserCohortLaunch({
       secure: SECURE,
-      secret: SECRET,
+      keys: { active: SECRET },
       cookieHeader: header,
       attempt: first,
       now: Date.now() + 601_000,
@@ -164,7 +172,7 @@ test('each launch proof is one attempt and binds id, provider, subject and retur
   expect(
     readBrowserCohortLaunch({
       secure: SECURE,
-      secret: 'another-secret',
+      keys: { active: 'another-secret' },
       cookieHeader: header,
       attempt: first,
     })
@@ -172,7 +180,7 @@ test('each launch proof is one attempt and binds id, provider, subject and retur
   expect(
     readBrowserCohortLaunch({
       secure: SECURE,
-      secret: SECRET,
+      keys: { active: SECRET },
       cookieHeader: `${header}; ${header}`,
       attempt: first,
     })
@@ -198,7 +206,7 @@ test('two attempt proofs live side by side in one browser', () => {
   expect(
     readBrowserCohortLaunch({
       secure: SECURE,
-      secret: SECRET,
+      keys: { active: SECRET },
       cookieHeader: header,
       attempt: first,
     })
@@ -206,7 +214,7 @@ test('two attempt proofs live side by side in one browser', () => {
   expect(
     readBrowserCohortLaunch({
       secure: SECURE,
-      secret: SECRET,
+      keys: { active: SECRET },
       cookieHeader: header,
       attempt: second,
     })
@@ -219,7 +227,7 @@ test('an established assignment is evaluated without drawing a new one', () => {
       stage: stage(stageValue),
       secure: SECURE,
       cookieHeader: null,
-      secret: SECRET,
+      keys: { active: SECRET },
       staff,
       holder,
     });
@@ -233,7 +241,7 @@ test('an established assignment is evaluated without drawing a new one', () => {
     stage: stage('canary'),
     secure: SECURE,
     cookieHeader: cookie(cookieName, value),
-    secret: SECRET,
+    keys: { active: SECRET },
     staff: false,
     holder: false,
   });

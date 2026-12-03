@@ -123,7 +123,7 @@ test.each(['canary', 'all'] as const)(
     expect(
       readBrowserCohortLaunch({
         secure: true,
-        secret: SECRET,
+        keys: { active: SECRET },
         cookieHeader: launch?.split(';')[0] ?? '',
         attempt,
       })
@@ -183,7 +183,7 @@ test('a verified staff browser is launched for its own subject', async () => {
   expect(
     readBrowserCohortLaunch({
       secure: true,
-      secret: SECRET,
+      keys: { active: SECRET },
       cookieHeader: launch?.split(';')[0] ?? '',
       attempt,
     })

@@ -30,7 +30,7 @@ Before enabling issuance, qualify the UTS browser sign-in and the matching infer
 
 ### Web browser session cohort
 
-- `UTS_BROWSER_COHORT_KEY` - Web-only STS secret. Accepts the existing single key or an object with `active` and optional `previous` keys. New cohort launches and retirement receipts use `active`; retain the outgoing key as `previous` until its pending session retirements have finished or expired. Rotating `NEXTAUTH_SECRET` does not affect those receipts. [SECRET]
+- `UTS_BROWSER_COHORT_KEY` - Web-only STS secret. Accepts a single key or a JSON object with `active` and optional `previous` keys. New signatures and retirement receipts use `active`; verification accepts either configured key. An assignment verified with `previous` is renewed with `active` without changing its cohort. Make both keys available to readers before promoting the new key, and keep the outgoing key until its launches, assignments, and retirement receipts have been renewed, completed, or expired. Rotating `NEXTAUTH_SECRET` does not affect those receipts. [SECRET]
 
 ### Personal Session Ingest
 

@@ -10,7 +10,7 @@ import { isSameOriginNavigation } from '@/lib/auth/same-origin';
 import {
   assignBrowserSessionCohort,
   browserCohortAttemptId,
-  browserSessionCohortSecret,
+  browserSessionCohortKeys,
   browserSessionCohortStage,
   browserSessionStaffSubject,
   cohortSessionId,
@@ -60,8 +60,8 @@ export async function GET(request: NextRequest): Promise<Response> {
     if (user === null) {
       return browserSessionResponse({ status: 401, text: 'Sign in to start credential setup.' });
     }
-    const secret = await browserSessionCohortSecret();
-    if (secret === null) {
+    const keys = await browserSessionCohortKeys();
+    if (keys === null) {
       return browserSessionResponse({ status: 503, text: 'A new sign-in is unavailable.' });
     }
     const selected = await readBrowserAuthority(cookieHeader, secure);
@@ -89,11 +89,11 @@ export async function GET(request: NextRequest): Promise<Response> {
       stage,
       secure,
       cookieHeader,
-      secret,
+      keys,
       staff: staff !== null,
       holder: selected.kind === 'current' && selected.authority.family === 'uts',
       sessionId:
-        cohortSessionId(secret, auth.webSessionId, cookieHeader) ??
+        cohortSessionId(auth.webSessionId, cookieHeader) ??
         (selected.kind === 'current' || selected.kind === 'initial'
           ? selected.authority.binding_hash
           : undefined),
@@ -108,7 +108,7 @@ export async function GET(request: NextRequest): Promise<Response> {
     const attempt = browserCohortAttemptId();
     const launch = mintBrowserCohortLaunch({
       secure,
-      secret,
+      secret: keys.active,
       attempt,
       cohortId: assignment.id,
       subject: user.id,

@@ -1,7 +1,10 @@
 import 'server-only';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import * as z from 'zod';
-import { readBrowserCohortKeyring } from '@kilocode/web-shared/lib/uts-bff/web-browser-cohort-key';
+import {
+  readBrowserCohortKeyring,
+  type BrowserCohortKeyring,
+} from '@kilocode/web-shared/lib/uts-bff/web-browser-cohort-key';
 import { nextAuthSessionCookieWrite } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import {
   cookieValues,
@@ -43,12 +46,12 @@ const LAUNCH_LABEL = `kilo-web cohort launch v${LAUNCH_VERSION}.`;
 const COHORT_LABEL = 'kilo-web browser cohort v1:';
 
 /**
- * The cohort signing key, or null when the deployment has not provisioned it. Callers fail closed
+ * The cohort signing keyring, or null when the deployment has not provisioned it. Callers fail closed
  * while a stage is on: no assignment, no launch and no legacy pin without a verified key.
  */
-export async function browserSessionCohortSecret(): Promise<string | null> {
+export async function browserSessionCohortKeys(): Promise<BrowserCohortKeyring | null> {
   try {
-    return (await readBrowserCohortKeyring()).active;
+    return await readBrowserCohortKeyring();
   } catch {
     return null;
   }
@@ -80,6 +83,14 @@ function sameSignature(carried: string, expected: string): boolean {
   return left.length === right.length && timingSafeEqual(left, right);
 }
 
+function signatureKey(keys: BrowserCohortKeyring, label: string, value: string, carried: string) {
+  if (!TOKEN_PATTERN.test(carried)) return null;
+  if (sameSignature(carried, signature(keys.active, label, value))) return 'active';
+  if (keys.previous !== undefined && sameSignature(carried, signature(keys.previous, label, value)))
+    return 'previous';
+  return null;
+}
+
 function cookieValue(cookieHeader: string | null, name: string): string | null {
   const [value, duplicate] = cookieValues(cookieHeader, name);
   return value !== undefined && duplicate === undefined ? value : null;
@@ -98,17 +109,23 @@ export function browserCohortAttemptId(): string {
   return randomBytes(32).toString('base64url');
 }
 
-/** The browser's stable cohort id, verified against the cohort key, or null. */
+function readAssignment(cookieHeader: string | null, secure: boolean, keys: BrowserCohortKeyring) {
+  const value = cookieValue(cookieHeader, browserCohortCookieName(secure));
+  if (value === null) return null;
+  const [id, carried, extra] = value.split('.');
+  if (id === undefined || carried === undefined || extra !== undefined || !TOKEN_PATTERN.test(id))
+    return null;
+  const key = signatureKey(keys, COHORT_LABEL, id, carried);
+  return key === null ? null : { id, key };
+}
+
+/** The browser's verified stable cohort id, or null. */
 export function readBrowserCohortId(
   cookieHeader: string | null,
   secure: boolean,
-  secret: string
+  keys: BrowserCohortKeyring
 ): string | null {
-  const value = cookieValue(cookieHeader, browserCohortCookieName(secure));
-  if (value === null) return null;
-  const [id, carried] = value.split('.');
-  if (id === undefined || carried === undefined || !TOKEN_PATTERN.test(id)) return null;
-  return sameSignature(carried, signature(secret, COHORT_LABEL, id)) ? id : null;
+  return readAssignment(cookieHeader, secure, keys)?.id ?? null;
 }
 
 /** Stable bucket 0–99 for a browser id; the same id always lands in the same bucket. */
@@ -129,7 +146,7 @@ export type BrowserCohortAssignment = {
   cohort: BrowserSessionCohortRoute;
   /** The browser's stable, server-signed id, when the stage assigned one. */
   id: string | null;
-  /** Set only when this request assigned the browser's stable id. */
+  /** Written for a new assignment or to retain an existing one under the active key. */
   setCookie?: string;
 };
 
@@ -144,30 +161,31 @@ function decideCohort(
   return 'legacy';
 }
 
+type CohortSelection = {
+  stage: BrowserSessionCohortStage;
+  secure: boolean;
+  cookieHeader: string | null;
+  keys: BrowserCohortKeyring;
+  staff: boolean;
+  holder: boolean;
+};
+
 /**
  * The route this browser's already established assignment selects, without assigning anything. A
  * page that shows a setup call to action reads this, so a browser with no established id is never
  * given a fresh random draw on each render; only `all` (and a verified staff browser or an admitted
  * holder) selects UTS without one.
  */
-export function evaluateBrowserSessionCohort(input: {
-  stage: BrowserSessionCohortStage;
-  secure: boolean;
-  cookieHeader: string | null;
-  secret: string;
-  staff: boolean;
-  holder: boolean;
-}): BrowserCohortAssignment {
+export function evaluateBrowserSessionCohort(input: CohortSelection): BrowserCohortAssignment {
   if (input.stage === 'off') return { cohort: 'legacy', id: null };
-  const id = readBrowserCohortId(input.cookieHeader, input.secure, input.secret);
-  if (id === null) {
-    return {
-      cohort: decideCohort(input.stage, 100, input.staff, input.holder),
-      id: null,
-    };
-  }
+  const id = readBrowserCohortId(input.cookieHeader, input.secure, input.keys);
   return {
-    cohort: decideCohort(input.stage, browserCohortBucket(id), input.staff, input.holder),
+    cohort: decideCohort(
+      input.stage,
+      id === null ? 100 : browserCohortBucket(id),
+      input.staff,
+      input.holder
+    ),
     id,
   };
 }
@@ -178,31 +196,26 @@ export function evaluateBrowserSessionCohort(input: {
  * marks a browser that already holds an admitted UTS session or a recovery, which always keeps UTS
  * even while new assignments are frozen.
  */
-export function assignBrowserSessionCohort(input: {
-  stage: BrowserSessionCohortStage;
-  secure: boolean;
-  cookieHeader: string | null;
-  secret: string;
-  staff: boolean;
-  holder: boolean;
-  sessionId?: string | undefined;
-}): BrowserCohortAssignment {
+export function assignBrowserSessionCohort(
+  input: CohortSelection & { sessionId?: string | undefined }
+): BrowserCohortAssignment {
   if (input.stage === 'off') return { cohort: 'legacy', id: null };
-  const existing = readBrowserCohortId(input.cookieHeader, input.secure, input.secret);
-  if (existing !== null) return evaluateBrowserSessionCohort(input);
+  const existing = readAssignment(input.cookieHeader, input.secure, input.keys);
   const id =
-    input.sessionId === undefined
+    existing?.id ??
+    (input.sessionId === undefined
       ? randomBytes(32).toString('base64url')
-      : signature(input.secret, 'kilo-web cohort bootstrap v1:', input.sessionId);
+      : signature(input.keys.active, 'kilo-web cohort bootstrap v1:', input.sessionId));
   return {
     cohort: decideCohort(input.stage, browserCohortBucket(id), input.staff, input.holder),
     id,
-    setCookie: cohortCookie(input.secure, input.secret, id),
+    ...(existing?.key === 'active'
+      ? {}
+      : { setCookie: cohortCookie(input.secure, input.keys.active, id) }),
   };
 }
 
 export function cohortSessionId(
-  secret: string,
   webSessionId: string | undefined,
   cookieHeader: string | null
 ): string | undefined {
@@ -213,7 +226,9 @@ export function cohortSessionId(
     .filter(pair => nextAuthSessionCookieWrite(pair) === 'issue')
     .sort();
   return legacy?.length
-    ? signature(secret, 'kilo-web cohort legacy session v1:', legacy.join(';'))
+    ? createHash('sha256')
+        .update(`kilo-web cohort legacy session v1:${legacy.join(';')}`)
+        .digest('base64url')
     : undefined;
 }
 
@@ -249,10 +264,15 @@ function signedJson(secret: string, label: string, payload: unknown): string {
   return `${body}.${signature(secret, label, body)}`;
 }
 
-function readSignedJson(secret: string, label: string, value: string): unknown {
-  const [body, carried] = value.split('.');
-  if (body === undefined || carried === undefined) return null;
-  if (!sameSignature(carried, signature(secret, label, body))) return null;
+function readSignedJson(keys: BrowserCohortKeyring, label: string, value: string): unknown {
+  const [body, carried, extra] = value.split('.');
+  if (
+    body === undefined ||
+    carried === undefined ||
+    extra !== undefined ||
+    signatureKey(keys, label, body, carried) === null
+  )
+    return null;
   try {
     return JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
   } catch {
@@ -291,7 +311,7 @@ export function mintBrowserCohortLaunch(input: {
 /** A verified launch proof for one attempt from the request, or null. */
 export function readBrowserCohortLaunch(input: {
   secure: boolean;
-  secret: string;
+  keys: BrowserCohortKeyring;
   cookieHeader: string | null;
   attempt: string;
   now?: number;
@@ -299,7 +319,7 @@ export function readBrowserCohortLaunch(input: {
   const name = browserCohortLaunchCookieName(input.secure, input.attempt);
   const value = cookieValue(input.cookieHeader, name);
   if (value === null) return null;
-  const parsed = launchSchema.safeParse(readSignedJson(input.secret, LAUNCH_LABEL, value));
+  const parsed = launchSchema.safeParse(readSignedJson(input.keys, LAUNCH_LABEL, value));
   if (
     !parsed.success ||
     parsed.data.e * 1000 <= (input.now ?? Date.now()) ||

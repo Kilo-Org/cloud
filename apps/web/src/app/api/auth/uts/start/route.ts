@@ -9,6 +9,7 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { isSameOriginNavigation } from '@/lib/auth/same-origin';
 import { credentialSessionRef } from '@kilocode/web-shared/lib/uts-bff/credential-issuer';
+import type { BrowserCohortKeyring } from '@kilocode/web-shared/lib/uts-bff/web-browser-cohort-key';
 import {
   browserReservationIsLive,
   createBrowserBinding,
@@ -23,7 +24,7 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
 import {
-  browserSessionCohortSecret,
+  browserSessionCohortKeys,
   browserSessionCohortStage,
   browserSessionStaffSubject,
   cohortSessionId,
@@ -46,15 +47,15 @@ async function cohortLaunch(
   secure: boolean,
   cookieHeader: string | null,
   selected: BrowserAuthorityRead,
-  secret: string
+  keys: BrowserCohortKeyring
 ): Promise<VerifiedCohortLaunch | Response | null> {
   const attempts = request.nextUrl.searchParams.getAll('attempt');
   const [attempt] = attempts;
   if (attempts.length !== 1 || attempt === undefined || !ATTEMPT_PATTERN.test(attempt)) {
     return null;
   }
-  const launch = readBrowserCohortLaunch({ secure, secret, cookieHeader, attempt });
-  const cohortId = readBrowserCohortId(cookieHeader, secure, secret);
+  const launch = readBrowserCohortLaunch({ secure, keys, cookieHeader, attempt });
+  const cohortId = readBrowserCohortId(cookieHeader, secure, keys);
   const returnPaths = request.nextUrl.searchParams.getAll('callbackPath');
   if (
     launch === null ||
@@ -84,7 +85,7 @@ async function cohortLaunch(
   }
   return {
     launch,
-    sessionId: cohortSessionId(secret, auth.webSessionId, cookieHeader),
+    sessionId: cohortSessionId(auth.webSessionId, cookieHeader),
     pepper: auth.webSessionPepper ?? null,
   };
 }
@@ -147,14 +148,14 @@ export async function GET(request: NextRequest): Promise<Response> {
           selected.kind !== 'missing_credential' &&
           browserSessionCohortStage() !== 'off'))
     ) {
-      const cohortSecret = await browserSessionCohortSecret();
-      if (cohortSecret === null) {
+      const keys = await browserSessionCohortKeys();
+      if (keys === null) {
         return browserSessionResponse({
           status: 503,
           text: 'A new sign-in is unavailable. Your current session has not ended.',
         });
       }
-      const result = await cohortLaunch(request, secure, cookieHeader, selected, cohortSecret);
+      const result = await cohortLaunch(request, secure, cookieHeader, selected, keys);
       if (result instanceof Response) return result;
       if (result === null) {
         return browserSessionResponse({ status: 403, text: 'Start the sign-in from the app.' });

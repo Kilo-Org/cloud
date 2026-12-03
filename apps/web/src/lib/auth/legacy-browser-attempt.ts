@@ -49,7 +49,7 @@ import { authAuditRequestFromCurrentRequest, recordAuthEvent } from '@/lib/auth/
 import { runAfterResponse } from '@/lib/after-response';
 import {
   assignBrowserSessionCohort,
-  browserSessionCohortSecret,
+  browserSessionCohortKeys,
   browserSessionCohortStage,
 } from '@/lib/auth/browser-session-cohort';
 import { guidedLegacyReturn } from '@/lib/auth/guided-migration-config';
@@ -516,9 +516,9 @@ async function runLegacyBrowserAttempt(
         const deviceConfirmation =
           returned?.get('callbackPath')?.startsWith('/device-auth') === true;
         const pendingLink = cookieValues(cookieHeader, PENDING_LINK_COOKIE).length > 0;
-        const secret = stage === 'off' ? null : await browserSessionCohortSecret();
+        const keys = stage === 'off' ? null : await browserSessionCohortKeys();
         if (
-          secret !== null &&
+          keys !== null &&
           cohortProviders[oauth.data] === true &&
           !signup &&
           !deviceConfirmation &&
@@ -531,7 +531,7 @@ async function runLegacyBrowserAttempt(
             stage,
             secure,
             cookieHeader,
-            secret,
+            keys,
             staff: false,
             holder: selected.kind === 'current' && authority.family === 'uts',
           });

@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { IdentityStore } from '../../src/db/client';
@@ -53,6 +54,40 @@ function input(overrides: Partial<SandboxGrantInput> = {}): SandboxGrantInput {
     ttlSeconds: 3600,
     ...overrides,
   };
+}
+
+async function freshAccount(): Promise<string> {
+  const accountId = `user-${randomBytes(6).toString('hex')}`;
+  await owner.query('INSERT INTO uts.accounts (id, primary_email) VALUES ($1, $2)', [
+    accountId,
+    `${accountId}@example.com`,
+  ]);
+  return accountId;
+}
+
+/** Lock requests of this database's backends that wait for another holder. */
+async function waitingLocks(): Promise<number> {
+  const { rows } = await owner.query<{ waiting: number }>(
+    `SELECT count(*)::int AS waiting FROM pg_locks AS lock
+     JOIN pg_stat_activity AS activity USING (pid)
+     WHERE NOT lock.granted AND activity.datname = current_database()`
+  );
+  return rows[0].waiting;
+}
+
+/**
+ * Returns once `count` lock requests wait, or once `pending` settled without waiting. Postgres
+ * signals no lock wait to a client, so this polls `pg_locks`.
+ */
+async function untilBlocked(count: number, pending?: Promise<unknown>): Promise<void> {
+  let settled = false;
+  pending?.then(
+    () => (settled = true),
+    () => (settled = true)
+  );
+  while (!settled && (await waitingLocks()) < count) {
+    await delay(10);
+  }
 }
 
 describe('uts.issue_sandbox_grant', () => {
@@ -382,5 +417,98 @@ describe('uts.mint_sandbox_token', () => {
       [issued.grantId]
     );
     expect(rows).toHaveLength(1);
+  });
+
+  it('makes a mint wait for an explicit end that holds the grant row, then refuses it', async () => {
+    const binding = input();
+    const issued = await store.issue(binding);
+    if (issued.outcome !== 'issued') throw new Error('expected issued');
+    const ender = await db.connect('uts_app_a');
+    try {
+      await ender.query('BEGIN');
+      await ender.query('SELECT uts.end_sandbox_grant($1, $2, $3, $4, $5)', [
+        'development',
+        issued.grantId,
+        binding.sessionId,
+        binding.authorizationId,
+        binding.allocationId,
+      ]);
+      const other = identityStoreSandboxGrants(new IdentityStore(await db.connect('uts_app_a')));
+      const minted = other.mint({ grantId: issued.grantId, scope: SCOPES[0] });
+      await untilBlocked(1, minted);
+      await ender.query('COMMIT');
+      expect(await minted).toEqual({ outcome: 'grant_ended' });
+    } finally {
+      await ender.end();
+    }
+  });
+
+  it('dates a reset cutoff after a mint that committed while the reset waited', async () => {
+    const accountId = await freshAccount();
+    const issued = await store.issue(input({ accountId }));
+    if (issued.outcome !== 'issued') throw new Error('expected issued');
+    const reset = await db.connectAsOwner();
+    try {
+      await reset.query('BEGIN');
+      const token = await store.mint({ grantId: issued.grantId, scope: SCOPES[0] });
+      if (token.outcome !== 'issued') throw new Error(`expected issued, got ${token.outcome}`);
+      await reset.query(
+        "SELECT uts.revoke_everything_of($1, 'account_reset', interval '70 minutes')",
+        [accountId]
+      );
+      // The cutoff is taken once the reset holds the subject lock, after the mint above committed,
+      // never at the reset transaction's earlier start.
+      const cutoffs = await reset.query<{
+        after_start: boolean;
+        same_cutoff: boolean;
+        cutoff_second: number;
+      }>(
+        `SELECT account.revoked_before > now() AS after_start,
+                account.revoked_before = entry.revoked_before AS same_cutoff,
+                floor(extract(epoch FROM entry.revoked_before))::int AS cutoff_second
+         FROM uts.accounts AS account
+         JOIN uts.revocations AS entry ON entry.kind = 'subject' AND entry.subject_id = account.id
+         WHERE account.id = $1`,
+        [accountId]
+      );
+      expect(cutoffs.rows[0]).toMatchObject({ after_start: true, same_cutoff: true });
+      expect(cutoffs.rows[0].cutoff_second).toBeGreaterThanOrEqual(token.issuedAt);
+      const statement = await reset.query<{ entries: { kind: string; id: string }[] }>(
+        'SELECT uts.feed_entries_of_statement() AS entries'
+      );
+      expect(statement.rows[0].entries).toContainEqual(
+        expect.objectContaining({ kind: 'subject', id: accountId })
+      );
+      await reset.query('COMMIT');
+    } finally {
+      await reset.end();
+    }
+  });
+
+  it('refuses an issue that waited while a reset took the subject lock first', async () => {
+    const accountId = await freshAccount();
+    const holder = await db.connectAsOwner();
+    const reset = await db.connectAsOwner();
+    try {
+      await holder.query('BEGIN');
+      await holder.query('SELECT uts.lock_subject($1)', [accountId]);
+      await reset.query('BEGIN');
+      const resetLocked = reset.query('SELECT uts.lock_subject($1)', [accountId]);
+      await untilBlocked(1);
+      const waiting = identityStoreSandboxGrants(new IdentityStore(await db.connect('uts_app_a')));
+      const issued = waiting.issue(input({ accountId }));
+      await untilBlocked(2, issued);
+      await holder.query('COMMIT');
+      await resetLocked;
+      await reset.query(
+        "SELECT uts.revoke_everything_of($1, 'account_reset', interval '70 minutes')",
+        [accountId]
+      );
+      await reset.query('COMMIT');
+      expect(await issued).toEqual({ outcome: 'subject_reset' });
+    } finally {
+      await holder.end();
+      await reset.end();
+    }
   });
 });

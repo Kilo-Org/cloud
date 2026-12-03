@@ -823,12 +823,15 @@ mints one short-lived access token per destination scope from it (`src/sandbox/`
   "authorization_id", "allocation_id" }` ends the bound launch and answers `204`. A retry can
   publish the same entry if feed publication failed. Account revocation and organization membership
   removal also end the affected grants and publish their `sandbox_grant` revocation entries.
-- **Refusals.** `400 invalid_request` (body), `400 invalid_scope` (a scope the grant route may not
-  carry, or one the mint route does not serve), `401 invalid_token`, `403 insufficient_scope`
-  (another scope or workload), `403 access_denied` with the statement reason
-  (`account_inactive`, `membership_denied`, `session_conflict`; `unknown_grant`,
-  `grant_ended`, `scope_not_granted`, `account_inactive`), `404 not_found` (off), `503
-  temporarily_unavailable` with `Retry-After` (identity store, signer), `500 server_error`.
+- **Refusals.** `400 invalid_request` (body), `400 invalid_scope` (a grant scope outside the
+  sandbox destination allowlist or the organization role), `401 invalid_token`, `403
+  insufficient_scope` (another scope or workload), `403 access_denied` with the closed reason from
+  `SANDBOX_GRANT_DENIALS` (`account_inactive`, `membership_denied`, `session_conflict`,
+  `subject_reset`) or `SANDBOX_TOKEN_DENIALS` (`unknown_grant`, `grant_ended`,
+  `scope_not_granted`, `account_inactive`, `membership_denied`); a mint whose grant expires before
+  the answer is `grant_ended`. `404 not_found` (off), `503 temporarily_unavailable` with
+  `Retry-After` (identity store, signer, or a mint in the second of an account reset), `500
+  server_error`.
 
 ## Account API, PATs and org bot keys
 
@@ -1463,11 +1466,13 @@ bearer, `uts-dev-sts:<workload>:<scope>`, for local testing only.
 0 to 2^53 - 1. An `operation_id` is kept 7 days; a repeat answers `already_applied` and hands the
 entries of the first run to the feed again.
 
-- `revoke` with `access_block`, `account_recovery` or `account_reset`: `revoked_before = now` (70
-  minutes in the feed), every browser session, device grant, third-party family, PAT, CI trust
-  policy and sandbox grant revoked, each grant and session with its `revoked_sids` entry and each
-  PAT with its `revoked_pat_ids` entry; an approved device code becomes denied, an authorization
-  code not yet exchanged is deleted and every third-party consent is revoked (migration 0021), so
+- `revoke` with `access_block`, `account_recovery` or `account_reset`: `revoked_before` = the clock
+  once the statement holds the subject lock, so it follows every token an earlier mint of the
+  subject signed (70 minutes in the feed), every browser session, device grant, third-party family,
+  PAT, CI trust policy and sandbox grant revoked, each grant and session with its `revoked_sids`
+  entry and each PAT with its `revoked_pat_ids` entry; an approved device code becomes denied, an
+  authorization code not yet exchanged is deleted and every third-party consent is revoked
+  (migration 0021), so
   neither code becomes a grant and the consent screen comes back; the active org bot keys the
   subject created are flagged (audit rows and org admin notices), not revoked, because a key
   belongs to its organization. `access_block` also blocks the account and lists it in

@@ -17,6 +17,96 @@ ALTER TABLE uts.sandbox_grants
 
 CREATE INDEX sandbox_grants_account_org_idx ON uts.sandbox_grants (account_id, org_id);
 
+-- A subject cutoff is taken under the subject lock, after every earlier mint of the subject
+-- committed, so it is later than each token those mints signed. The feed still finds the entry by
+-- its transaction-time `revoked_at`, so the cutoff may now follow it by the lock wait.
+ALTER TABLE uts.revocations DROP CONSTRAINT revocations_kind_shape;
+ALTER TABLE uts.revocations ADD CONSTRAINT revocations_kind_shape CHECK (
+  CASE kind
+    WHEN 'subject' THEN revoked_before IS NOT NULL
+      AND revoked_before < feed_expires_at
+      AND feed_expires_at >= revoked_at + interval '10 minutes'
+    WHEN 'pat' THEN revoked_before IS NULL
+      AND feed_expires_at = revoked_at + interval '15 minutes'
+    ELSE revoked_before IS NULL AND feed_expires_at >= revoked_at + interval '10 minutes'
+  END
+);
+
+CREATE OR REPLACE FUNCTION uts.revoke_everything_of(
+  p_subject text,
+  p_reason uts.revoke_reason,
+  p_keep interval
+) RETURNS jsonb
+LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  cutoff timestamptz;
+  browser integer;
+  device integer;
+  families integer := 0;
+  pats integer;
+  policies integer;
+  sandboxes integer;
+  denied_device_codes integer;
+  codes integer;
+  consents integer;
+  item record;
+BEGIN
+  PERFORM uts.lock_subject(p_subject);
+  cutoff := clock_timestamp();
+  INSERT INTO uts.revocations (kind, subject_id, revoked_before, feed_expires_at)
+  VALUES ('subject', p_subject, cutoff, now() + p_keep)
+  ON CONFLICT ON CONSTRAINT revocations_kind_subject_key DO UPDATE
+  SET revoked_before = greatest(uts.revocations.revoked_before, EXCLUDED.revoked_before),
+    feed_expires_at = greatest(uts.revocations.feed_expires_at, EXCLUDED.feed_expires_at);
+  UPDATE uts.accounts AS account SET revoked_before = cutoff, updated_at = now()
+  WHERE account.id = p_subject;
+  browser := uts.end_browser_sessions_of(p_subject, p_reason);
+  device := uts.end_device_grants_of(p_subject, p_reason);
+  FOR item IN
+    SELECT family.id FROM uts.third_party_grant_families AS family
+    WHERE family.account_id = p_subject AND family.status = 'active'
+  LOOP
+    IF uts.end_grant('third_party', item.id, p_reason) IS NOT NULL THEN
+      families := families + 1;
+    END IF;
+  END LOOP;
+  pats := uts.revoke_pats_of(p_subject, p_reason);
+  UPDATE uts.ci_trust_policies AS policy
+  SET status = 'revoked', revoked_at = now(), updated_at = now()
+  WHERE policy.account_id = p_subject AND policy.status = 'active';
+  GET DIAGNOSTICS policies = ROW_COUNT;
+  UPDATE uts.sandbox_grants AS sandbox SET status = 'ended', ended_at = now()
+  WHERE sandbox.account_id = p_subject AND sandbox.status = 'active';
+  GET DIAGNOSTICS sandboxes = ROW_COUNT;
+  -- The device polls `access_denied` (RFC 8628 section 3.5) and starts again.
+  UPDATE uts.device_codes AS code
+  SET status = 'denied', denied_at = now(), approved_at = NULL, gate_pass_id = NULL,
+    auth_time = NULL, amr = NULL
+  WHERE code.account_id = p_subject AND code.status = 'approved';
+  GET DIAGNOSTICS denied_device_codes = ROW_COUNT;
+  -- An exchange then finds no code (`invalid_grant`); a consumed code stays for reuse detection.
+  DELETE FROM uts.authorization_codes AS code
+  WHERE code.account_id = p_subject AND code.status = 'issued';
+  GET DIAGNOSTICS codes = ROW_COUNT;
+  UPDATE uts.third_party_consents AS consent SET status = 'revoked', revoked_at = now()
+  WHERE consent.account_id = p_subject AND consent.status = 'active';
+  GET DIAGNOSTICS consents = ROW_COUNT;
+  RETURN jsonb_build_object(
+    'browserSessions', browser,
+    'deviceGrants', device,
+    'thirdPartyFamilies', families,
+    'pats', pats,
+    'ciTrustPolicies', policies,
+    'sandboxGrants', sandboxes,
+    'deviceCodes', denied_device_codes,
+    'authorizationCodes', codes,
+    'consents', consents
+  );
+END
+$$;
+
 CREATE FUNCTION uts.end_removed_member_sandbox_grants() RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = pg_catalog, pg_temp
@@ -102,6 +192,7 @@ DECLARE
   member_role uts.org_role;
   new_id uuid;
   held uts.sandbox_grants%ROWTYPE;
+  cutoff timestamptz;
 BEGIN
   PERFORM uts.require_inputs(
     'uts.issue_sandbox_grant',
@@ -123,7 +214,8 @@ BEGIN
   END IF;
 
   PERFORM uts.lock_subject(p_account_id);
-  SELECT account.status INTO account_state FROM uts.accounts AS account
+  SELECT account.status, account.revoked_before INTO account_state, cutoff
+  FROM uts.accounts AS account
   WHERE account.id = p_account_id;
   IF p_org_id IS NOT NULL THEN
     SELECT membership.status, membership.role INTO membership_state, member_role
@@ -134,6 +226,12 @@ BEGIN
 
   IF account_state IS DISTINCT FROM 'active' THEN
     outcome := 'account_inactive';
+    RETURN NEXT;
+    RETURN;
+  END IF;
+  -- A reset that took the subject lock while this request waited refuses the launch it predates.
+  IF cutoff >= now() THEN
+    outcome := 'subject_reset';
     RETURN NEXT;
     RETURN;
   END IF;
@@ -219,7 +317,8 @@ BEGIN
   END IF;
   PERFORM uts.lock_subject(subject_id);
 
-  SELECT * INTO held FROM uts.sandbox_grants AS sandbox WHERE sandbox.id = p_grant_id;
+  -- The share lock makes an explicit end wait for this decision, or this read see it ended.
+  SELECT * INTO held FROM uts.sandbox_grants AS sandbox WHERE sandbox.id = p_grant_id FOR SHARE;
   IF NOT FOUND THEN
     outcome := 'unknown_grant';
     RETURN NEXT;

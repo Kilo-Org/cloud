@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import {
+  SANDBOX_GRANT_DENIALS,
+  SANDBOX_TOKEN_DENIALS,
   UTS_ENDPOINTS,
   UTS_SANDBOX_GRANT_ISSUE_SCOPE,
   UTS_SANDBOX_GRANT_PATH,
@@ -62,7 +64,8 @@ function request(path: string, init: RequestInit = {}): Request {
 type Stub = {
   issue?: SandboxGrantResult | Error;
   mint?: SandboxTokenResult | Error;
-  signed?: 'signed' | 'unavailable' | 'misconfigured';
+  signed?: 'signed' | 'unavailable' | 'misconfigured' | 'already_expired';
+  now?: () => number;
   publish?: FeedPublish;
   end?: SandboxGrantStore['end'];
 };
@@ -77,6 +80,7 @@ function deps(stub: Stub = {}) {
     sign: async (_grantId, signed) => {
       claims.push(...signed.map(item => SignableClaimsSchema.parse(item)));
       const status = stub.signed ?? 'signed';
+      if (status === 'already_expired') return { status: 'misconfigured', reason: status };
       return status === 'signed' ? { status, tokens: ['signed-token'] } : { status };
     },
     grants: async work =>
@@ -104,6 +108,7 @@ function deps(stub: Stub = {}) {
         end: stub.end ?? (async () => null),
       }),
     publish: stub.publish ?? (async () => 'published'),
+    nowSeconds: stub.now ?? (() => NOW),
   };
   return { value, issues, mints, claims };
 }
@@ -219,7 +224,7 @@ describe('the sandbox grant routes', () => {
     expect(issues[0].orgId).toBe(ORG);
   });
 
-  it('refuse a malformed body and the store denial as access_denied', async () => {
+  it('refuse a malformed body and answer every store denial with a reason of the closed list', async () => {
     const { value } = deps();
     const malformed = await handleSandboxRequest(
       request(UTS_SANDBOX_GRANT_PATH, {
@@ -231,7 +236,12 @@ describe('the sandbox grant routes', () => {
     );
     expect(malformed?.status).toBe(400);
 
-    for (const outcome of ['account_inactive', 'membership_denied', 'session_conflict'] as const) {
+    for (const outcome of [
+      'account_inactive',
+      'membership_denied',
+      'session_conflict',
+      'subject_reset',
+    ] as const) {
       const denied = deps({ issue: { outcome } });
       const response = await handleSandboxRequest(
         request(UTS_SANDBOX_GRANT_PATH, {
@@ -246,6 +256,7 @@ describe('the sandbox grant routes', () => {
         error: 'access_denied',
         error_description: outcome,
       });
+      expect(SANDBOX_GRANT_DENIALS).toContain(outcome);
     }
   });
 
@@ -379,12 +390,13 @@ describe('the sandbox grant routes', () => {
     expect(publish.mock.calls).toEqual([[entries], [entries]]);
   });
 
-  it('answer the statement denial as access_denied', async () => {
+  it('answer every statement denial as access_denied with a reason of the closed list', async () => {
     for (const outcome of [
       'unknown_grant',
       'grant_ended',
       'scope_not_granted',
       'account_inactive',
+      'membership_denied',
     ] as const) {
       const { value } = deps({ mint: { outcome } });
       const response = await handleSandboxRequest(
@@ -400,7 +412,41 @@ describe('the sandbox grant routes', () => {
         error: 'access_denied',
         error_description: outcome,
       });
+      expect(SANDBOX_TOKEN_DENIALS).toContain(outcome);
     }
+  });
+
+  it('answer grant_ended when the grant expires before signing, at the signer, or before the answer', async () => {
+    const send = (stub: Stub) => {
+      const routeDeps = deps(stub);
+      return {
+        claims: routeDeps.claims,
+        response: handleSandboxRequest(
+          request(UTS_SANDBOX_TOKEN_PATH, {
+            ...body({ grant_id: GRANT, scope: PERSONAL }),
+            headers: { Authorization: `Bearer cloud-agent-next ${UTS_SANDBOX_TOKEN_MINT_SCOPE}` },
+          }),
+          UTS_SANDBOX_TOKEN_PATH,
+          { status: 'on', deps: routeDeps.value }
+        ),
+      };
+    };
+    const ended = { error: 'access_denied', error_description: 'grant_ended' };
+
+    const before = send({ now: () => NOW + 300 });
+    const beforeResponse = await before.response;
+    expect(beforeResponse?.status).toBe(403);
+    expect(await beforeResponse?.json()).toEqual(ended);
+    expect(before.claims).toEqual([]);
+
+    const atSigner = await send({ signed: 'already_expired' }).response;
+    expect(atSigner?.status).toBe(403);
+    expect(await atSigner?.json()).toEqual(ended);
+
+    let reads = 0;
+    const during = await send({ now: () => (reads++ === 0 ? NOW : NOW + 300) }).response;
+    expect(during?.status).toBe(403);
+    expect(await during?.json()).toEqual(ended);
   });
 
   it('answer a signer failure as 503 or 500', async () => {

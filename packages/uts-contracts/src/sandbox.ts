@@ -88,13 +88,19 @@ export type SandboxTokenResponse = z.infer<typeof SandboxTokenResponseSchema>;
  *
  * * `account_inactive`: the account is missing or blocked.
  * * `membership_denied`: the body names an organization the account is not an active member of.
- * * `session_conflict`: the session already holds a grant with another binding, so a retry can
- *   never rewrite the authority one launch recorded.
+ * * `session_conflict`: the session already holds a grant with another binding, or an ended or
+ *   expired one, so a retry can never rewrite or extend the authority one launch recorded.
+ * * `subject_reset`: the account's tokens were reset after this request arrived; the launch it
+ *   carries predates the reset.
+ *
+ * A scope outside the sandbox destination allowlist, or one the organization role does not admit,
+ * answers `400 invalid_scope`.
  */
 export const SANDBOX_GRANT_DENIALS = [
   'account_inactive',
   'membership_denied',
   'session_conflict',
+  'subject_reset',
 ] as const;
 export type SandboxGrantDenial = (typeof SANDBOX_GRANT_DENIALS)[number];
 
@@ -102,14 +108,20 @@ export type SandboxGrantDenial = (typeof SANDBOX_GRANT_DENIALS)[number];
  * The broker mint's refusals with `403 access_denied` and the reason in `error_description`:
  *
  * * `unknown_grant`: no grant names the id.
- * * `grant_ended`: the grant is ended or expired.
- * * `scope_not_granted`: the scope is not one the grant allows.
+ * * `grant_ended`: the grant is ended, or expired before the token could be answered.
+ * * `scope_not_granted`: the grant does not list the scope, or the destination allowlist no longer
+ *   admits it for the account's current organization role.
  * * `account_inactive`: the grant's account is missing or blocked.
+ * * `membership_denied`: the account is no longer an active member of the grant's organization.
+ *
+ * A mint in the same second as an account reset answers `503 temporarily_unavailable`; a retry
+ * after that second succeeds when the grant still holds.
  */
 export const SANDBOX_TOKEN_DENIALS = [
   'unknown_grant',
   'grant_ended',
   'scope_not_granted',
   'account_inactive',
+  'membership_denied',
 ] as const;
 export type SandboxTokenDenial = (typeof SANDBOX_TOKEN_DENIALS)[number];

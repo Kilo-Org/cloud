@@ -1,3 +1,9 @@
+import {
+  SANDBOX_GRANT_DENIALS,
+  SANDBOX_TOKEN_DENIALS,
+  type SandboxGrantDenial,
+  type SandboxTokenDenial,
+} from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
 import { type FeedEntry, StatementFeedEntriesSchema } from '../revocation/entries';
@@ -15,7 +21,7 @@ export type SandboxGrantInput = {
 
 export type SandboxGrantResult =
   | { outcome: 'issued' | 'existing'; grantId: string }
-  | { outcome: 'account_inactive' | 'membership_denied' | 'session_conflict' | 'scope_denied' };
+  | { outcome: SandboxGrantDenial | 'scope_denied' };
 
 export type SandboxTokenInput = { grantId: string; scope: string };
 
@@ -29,15 +35,7 @@ export type SandboxTokenResult =
       issuedAt: number;
       expiresAt: number;
     }
-  | {
-      outcome:
-        | 'unknown_grant'
-        | 'grant_ended'
-        | 'scope_not_granted'
-        | 'account_inactive'
-        | 'membership_denied'
-        | 'reset_pending';
-    };
+  | { outcome: SandboxTokenDenial | 'reset_pending' };
 
 type SandboxEndInput = Pick<SandboxGrantInput, 'sessionId' | 'authorizationId' | 'allocationId'> & {
   environment: string;
@@ -58,7 +56,7 @@ export type SandboxGrantAccess = <Result>(
 const IssueRowSchema = z.discriminatedUnion('outcome', [
   z.object({ outcome: z.enum(['issued', 'existing']), grant_id: z.uuid() }),
   z.object({
-    outcome: z.enum(['account_inactive', 'membership_denied', 'session_conflict', 'scope_denied']),
+    outcome: z.enum([...SANDBOX_GRANT_DENIALS, 'scope_denied']),
     grant_id: z.null(),
   }),
 ]);
@@ -74,14 +72,7 @@ const TokenRowSchema = z.discriminatedUnion('outcome', [
     expires_at: z.number().int().positive(),
   }),
   z.object({
-    outcome: z.enum([
-      'unknown_grant',
-      'grant_ended',
-      'scope_not_granted',
-      'account_inactive',
-      'membership_denied',
-      'reset_pending',
-    ]),
+    outcome: z.enum([...SANDBOX_TOKEN_DENIALS, 'reset_pending']),
     token_id: z.null(),
     account_id: z.null(),
     org_id: z.null(),

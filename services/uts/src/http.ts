@@ -141,6 +141,7 @@ function sandboxRouteDeps(
     sign: mint.signer ?? signerAccess(env, config),
     grants: binding.kind === 'ready' ? sandboxGrantAccess(binding.connectionString, ctx) : null,
     publish: feedPublisher(env, config, ctx),
+    nowSeconds: () => Math.floor(Date.now() / 1000),
   };
   return { status: 'on', deps };
 }

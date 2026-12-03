@@ -327,7 +327,12 @@ app.post('/internal/v1/dispatch', async c => {
     ? await internalAdmission(c, LOW_BALANCE_DISPATCH_ROUTE, gatewayEnv, inspection, workload => {
         gatewayWorkload = workload;
       })
-    : await internalAdmission(c, WEB_ROUTES.dispatch, webReceiverEnv(c.env), inspection ?? undefined);
+    : await internalAdmission(
+        c,
+        WEB_ROUTES.dispatch,
+        webReceiverEnv(c.env),
+        inspection ?? undefined
+      );
   if (refusal !== null) return refusal;
 
   const body: unknown = await c.req.json().catch(() => null);

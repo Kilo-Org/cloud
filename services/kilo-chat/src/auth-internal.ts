@@ -122,9 +122,7 @@ const NO_STORE = { 'cache-control': 'no-store' };
 /** The RFC 9728 document for the internal STS route, separate from the user resource. */
 export function postAsUserResourceMetadata(c: InternalContext): Response | Promise<Response> {
   const env: Env & PostAsUserCredentialEnv = c.env;
-  if (
-    !postAsUserAcceptance(env.INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT, env.STS_ENVIRONMENT)?.sts
-  )
+  if (!postAsUserAcceptance(env.INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT, env.STS_ENVIRONMENT)?.sts)
     return c.notFound();
   const resource = resolveStsResource(env.STS_ENVIRONMENT, env.STS_ISSUER);
   if (typeof resource === 'string') return c.notFound();

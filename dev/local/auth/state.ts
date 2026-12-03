@@ -1,5 +1,13 @@
 import { createHash, createPublicKey, generateKeyPairSync, randomBytes } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  linkSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseEnv } from 'node:util';
@@ -13,10 +21,14 @@ export function privateFile(name: string, create: () => string): string {
   mkdirSync(authDir, { recursive: true, mode: 0o700 });
   const path = join(authDir, name);
   if (!existsSync(path)) {
+    const temporary = join(authDir, `.${randomBytes(16).toString('hex')}`);
     try {
-      writeFileSync(path, create(), { flag: 'wx', mode: 0o600 });
+      writeFileSync(temporary, create(), { flag: 'wx', mode: 0o600 });
+      linkSync(temporary, path);
     } catch (error) {
       if (!(error instanceof Error) || !('code' in error) || error.code !== 'EEXIST') throw error;
+    } finally {
+      rmSync(temporary, { force: true });
     }
   }
   const stat = lstatSync(path);
@@ -87,6 +99,12 @@ function syntheticValue(name: string): string {
   return randomBytes(32).toString('base64url');
 }
 
+export function localRoutingDecisionSecretFile(): string {
+  return privateFile('auto-routing.AUTO_ROUTING_DECISION_SECRET', () =>
+    syntheticValue('AUTO_ROUTING_DECISION_SECRET')
+  );
+}
+
 function localAppSecrets(): Record<string, string | undefined> {
   const root = fileURLToPath(new URL('../../../', import.meta.url));
   const vars: Record<string, string> = {};
@@ -95,9 +113,12 @@ function localAppSecrets(): Record<string, string | undefined> {
     const file = existsSync(appFile) ? appFile : join(root, name);
     if (existsSync(file)) Object.assign(vars, parseEnv(readFileSync(file, 'utf8')));
   }
+  const openRouterKey = process.env.OPENROUTER_API_KEY ?? vars.OPENROUTER_API_KEY;
   return {
     INTERNAL_API_SECRET: process.env.INTERNAL_API_SECRET ?? vars.INTERNAL_API_SECRET,
     BOT_TOKEN_MINT_SECRET: process.env.BOT_TOKEN_MINT_SECRET ?? vars.BOT_TOKEN_MINT_SECRET,
+    OPENROUTER_API_KEY:
+      openRouterKey === 'sk-or-v1-your-openrouter-key' ? undefined : openRouterKey,
   };
 }
 
@@ -109,16 +130,18 @@ export function localFixtureValues(
     Object.entries(workloads).map(([workload, { secrets }]) => [
       workload,
       Object.fromEntries(
-        secrets.map(name => [
-          name,
-          name === 'UTS_KILO_WEB_CLIENT_KEY'
-            ? JSON.stringify(localWebJwk())
-            : (shared[name] ??
-              readFileSync(
-                privateFile(`${workload}.${name}`, () => syntheticValue(name)),
-                'utf8'
-              )),
-        ])
+        secrets
+          .filter(name => name !== 'OPENROUTER_API_KEY' || shared[name])
+          .map(name => [
+            name,
+            name === 'UTS_KILO_WEB_CLIENT_KEY'
+              ? JSON.stringify(localWebJwk())
+              : (shared[name] ??
+                readFileSync(
+                  privateFile(`${workload}.${name}`, () => syntheticValue(name)),
+                  'utf8'
+                )),
+          ])
       ),
     ])
   );

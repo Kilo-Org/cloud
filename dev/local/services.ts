@@ -709,7 +709,6 @@ function buildServiceDefs(): ServiceDef[] {
           `AI_GATEWAY_WEB_PORT=${nextjsTargetPort}`,
           `STS_URL=${stsOrigin}`,
           `STS_LOCAL_IDENTITY_FILE=${path.join(authDir, 'ai-gateway.identity')}`,
-          `AUTO_ROUTING_LOCAL_DECISION_SECRET_FILE=${path.join(authDir, 'auto-routing.AUTO_ROUTING_DECISION_SECRET')}`,
           `O11Y_SERVICE_URL=${o11yOrigin}`,
           'O11Y_API_METRICS_SENDER_AUTH=sts',
           'STS_LOCAL_WORKLOAD=ai-gateway',

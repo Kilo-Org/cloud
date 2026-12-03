@@ -2,7 +2,8 @@ import { safeGuidedWebDestination } from './guided-web-destination';
 import { guidedLegacyReturn, guidedRefusalPath } from './guided-migration-config';
 
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session-config', () => ({
-  utsBrowserSessionServingEnvironment: () => 'development',
+  utsBrowserSessionEnvironment: () =>
+    process.env.UTS_BROWSER_SESSIONS === 'on' ? 'development' : null,
 }));
 
 it.each([
@@ -22,7 +23,7 @@ it('preserves the canonical same-origin path, query and fragment', () => {
 });
 
 it('keeps the validated pending flow in a direct or wrapped refusal', () => {
-  jest.replaceProperty(process, 'env', { ...process.env, UTS_GUIDED_ACCOUNT_MIGRATION: 'on' });
+  jest.replaceProperty(process, 'env', { ...process.env, UTS_BROWSER_SESSIONS: 'on' });
   try {
     const flowId = 'e9ae92ef-14a1-43db-9eca-c39ac991e7fb';
     const direct = `/users/move-account?flow=${flowId}`;

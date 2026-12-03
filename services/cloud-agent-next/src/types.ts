@@ -672,10 +672,7 @@ export type Env = {
    * `disabled`, `legacy-only` (unset), `legacy-and-sts` or `sts-only`.
    */
   INTERNAL_CREDENTIAL_ACCEPT?: string;
-  /**
-   * The same closed set for the Hono `/internal/*` routes alone (internal-route-auth.ts); it does
-   * not follow `INTERNAL_CREDENTIAL_ACCEPT`.
-   */
+  /** Credential mode for the Hono `/internal/*` routes outside production. */
   INTERNAL_ROUTES_CREDENTIAL_ACCEPT?: string;
   /** The one STS environment (`env` claim and issuer) service tokens must carry. */
   STS_ENVIRONMENT?: string;

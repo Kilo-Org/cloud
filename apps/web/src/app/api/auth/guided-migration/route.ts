@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { guidedIssuerForm } from '@/lib/auth/guided-issuer-form';
 import { type NextRequest, NextResponse } from 'next/server';
 import { isSameOrigin } from '@/lib/auth/same-origin';
 import {
@@ -14,6 +14,8 @@ import {
   handleGuidedMigrationAction,
   type GuidedResult,
 } from '@/lib/auth/guided-migration';
+import { carryGuidedWebSignIn } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 
 export async function POST(request: NextRequest) {
   const headers = { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' };
@@ -48,6 +50,18 @@ export async function POST(request: NextRequest) {
           : undefined,
     });
     if (action.success) result = await handleGuidedMigrationAction(action.data, flowId);
+    if (result.kind === 'resume' && result.webSignIn) {
+      // The resumed Web authorization may finish only as the proved account. Without that exact
+      // binding the resume does not proceed: it could otherwise finish as any account.
+      const carried = await carryGuidedWebSignIn(
+        request.headers.get('cookie'),
+        NEXTAUTH_URL.startsWith('https://'),
+        result.webSignIn.state,
+        result.webSignIn.owner
+      );
+      if (carried !== 'carried')
+        result = { kind: carried === 'unavailable' ? 'settling' : 'failed' };
+    }
   } catch {
     result = { kind: 'settling' };
   }
@@ -62,25 +76,7 @@ export async function POST(request: NextRequest) {
       result.kind === 'launch'
         ? { launch_token: result.token, ...(flowId ? { flow_id: flowId } : {}) }
         : { intent_id: result.intentId, resume_token: result.token, flow_id: flowId };
-    const inputs = Object.entries(fields)
-      .map(([name, value]) => `<input type="hidden" name="${name}" value="${value}">`)
-      .join('');
-    const nonce = randomBytes(16).toString('base64');
-    return new Response(
-      `<!doctype html><html lang="en"><meta charset="utf-8"><title>Continue to sign-in</title>
-      <form id="reconnect" method="post" action="${launch.href}">
-        ${inputs}
-        <button type="submit">Continue to sign-in</button>
-      </form><script nonce="${nonce}">document.getElementById('reconnect').requestSubmit()</script></html>`,
-      {
-        headers: {
-          ...headers,
-          'Content-Type': 'text/html; charset=utf-8',
-          'Referrer-Policy': 'origin',
-          'Content-Security-Policy': `default-src 'none'; script-src 'nonce-${nonce}'; form-action ${launch.origin}; frame-ancestors 'none'; base-uri 'none'`,
-        },
-      }
-    );
+    return guidedIssuerForm(launch, fields);
   }
   const params = new URLSearchParams();
   if (flowId) params.set('flow', flowId);

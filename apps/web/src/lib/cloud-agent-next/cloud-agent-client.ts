@@ -38,7 +38,11 @@ import type { EncryptedEnvelope } from '@kilocode/web-shared/lib/encryption';
 import type { CloudAgentAttachments } from '@/lib/cloud-agent/constants';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { captureException } from '@sentry/nextjs';
-import { cloudAgentTrpcFetch, cloudAgentTrpcHeaders } from './sender-auth';
+import {
+  CLOUD_AGENT_NEXT_CANONICAL_URL,
+  cloudAgentTrpcFetch,
+  cloudAgentTrpcHeaders,
+} from './sender-auth';
 import { parseCustomerBillingFailure, type PreparationAttempt } from '@kilocode/cloud-agent-sdk';
 import {
   cloudSessionMessagesPageInputSchema,
@@ -97,8 +101,6 @@ import {
 } from '@kilocode/app-shared/cloud-agent-error';
 import { isTRPCErrorCode } from './cloud-agent-error';
 export type { SendMessagePayload } from './types.js';
-
-const CLOUD_AGENT_NEXT_API_URL = getEnvVariable('CLOUD_AGENT_NEXT_API_URL') || '';
 
 // MCP server config types — CLI-native local/remote format.
 // Each env/header value is either a plain string (passed through verbatim)
@@ -847,6 +849,7 @@ export type CloudAgentNextClientOptions = {
    */
   skipBalanceCheck?: boolean;
   delegatedAuthority?: boolean;
+  forwardedUtsBearer?: boolean;
   sidebarParentAdmission?: { origin: string; token: string };
 };
 
@@ -860,37 +863,47 @@ export class CloudAgentNextClient {
   private client: CloudAgentNextTRPCClient;
 
   constructor(authToken: string, options: CloudAgentNextClientOptions = {}) {
+    const url = getEnvVariable('CLOUD_AGENT_NEXT_API_URL');
+    const forwardedUtsBearer = options.forwardedUtsBearer === true;
+    if (forwardedUtsBearer && url !== CLOUD_AGENT_NEXT_CANONICAL_URL) {
+      throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'Cloud Agent is unavailable' });
+    }
     const admission = options.sidebarParentAdmission;
-    if (admission !== undefined && new URL(CLOUD_AGENT_NEXT_API_URL).origin !== admission.origin) {
+    if (admission !== undefined && new URL(url).origin !== admission.origin) {
       throw new TRPCError({
         code: 'SERVICE_UNAVAILABLE',
         message: 'Workspace authority is temporarily unavailable',
       });
     }
+
     // Create TRPC client - only uses httpLink for mutations/queries
     // (streaming is handled via WebSocketManager)
     this.client = createTRPCClient({
       links: [
         httpLink({
-          url: `${CLOUD_AGENT_NEXT_API_URL}/trpc`,
+          url: `${url}/trpc`,
           headers: async ({ op }) => ({
             Authorization: `Bearer ${authToken}`,
             ...(op.path === 'prepareSession' && admission !== undefined
               ? { [SIDEBAR_PARENT_ADMISSION_HEADER]: admission.token }
               : {}),
-            ...(await cloudAgentTrpcHeaders(
-              CLOUD_AGENT_NEXT_API_URL,
-              op.path,
-              options.skipBalanceCheck === true,
-              options.delegatedAuthority === true
-            )),
+            ...(forwardedUtsBearer
+              ? {}
+              : await cloudAgentTrpcHeaders(
+                  url,
+                  op.path,
+                  options.skipBalanceCheck === true,
+                  options.delegatedAuthority === true
+                )),
           }),
-          fetch: (input, init) =>
-            cloudAgentTrpcFetch(
-              CLOUD_AGENT_NEXT_API_URL,
-              input,
-              admission === undefined ? init : { ...init, redirect: 'error' }
-            ),
+          fetch: forwardedUtsBearer
+            ? (input, init) => fetch(input, { ...init, redirect: 'error' })
+            : (input, init) =>
+                cloudAgentTrpcFetch(
+                  url,
+                  input,
+                  admission === undefined ? init : { ...init, redirect: 'error' }
+                ),
         }),
       ],
     }) as unknown as CloudAgentNextTRPCClient;

@@ -57,6 +57,8 @@ import {
 import {
   readPersonalUtsSession,
   readPersonalUtsSessionParent,
+  readNativeUtsSession,
+  usesNativeUtsRuntimeRead,
   usesPersonalUtsRuntimeRead,
 } from '@/lib/cloud-agent-next/personal-session-read';
 import {
@@ -569,7 +571,7 @@ function sessionNotFound() {
 /** Verify the user owns the session and still has access to its organization. */
 async function findSessionWithAccessCheck(
   sessionId: string,
-  ctx: Parameters<typeof ensureOrganizationAccess>[0]
+  ctx: Parameters<typeof ensureOrganizationAccess>[0] & { userBearerFamily?: 'uts' }
 ) {
   const [session] = await db
     .select()
@@ -578,6 +580,13 @@ async function findSessionWithAccessCheck(
       and(eq(cli_sessions_v2.session_id, sessionId), eq(cli_sessions_v2.kilo_user_id, ctx.user.id))
     )
     .limit(1);
+
+  // A UTS bearer reads only the caller's personal sessions. An owned row that
+  // belongs to an organization is refused here, before any organization access
+  // check or upstream read, because the mobile history grant is personal.
+  if (session?.organization_id && ctx.userBearerFamily === 'uts') {
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+  }
 
   if (session?.organization_id) {
     await ensureOrganizationAccess(ctx, session.organization_id);
@@ -588,7 +597,7 @@ async function findSessionWithAccessCheck(
 
 async function getSessionWithAccessCheck(
   sessionId: string,
-  ctx: Parameters<typeof ensureOrganizationAccess>[0]
+  ctx: Parameters<typeof ensureOrganizationAccess>[0] & { userBearerFamily?: 'uts' }
 ) {
   const session = await findSessionWithAccessCheck(sessionId, ctx);
   if (!session) throw sessionNotFound();
@@ -815,9 +824,20 @@ function addGitUrlConditions(whereConditions: SQL[], gitUrl: string | string[] |
 
 async function addOrganizationCondition(
   whereConditions: SQL[],
-  ctx: Parameters<typeof ensureOrganizationAccess>[0],
+  ctx: Parameters<typeof ensureOrganizationAccess>[0] & { userBearerFamily?: 'uts' },
   organizationId: string | null | undefined
 ): Promise<void> {
+  // A UTS bearer lists and searches only personal rows. The mobile history
+  // grant is personal, so an explicit organization is refused and an omitted
+  // one never widens to the organizations the user belongs to.
+  if (ctx.userBearerFamily === 'uts') {
+    if (organizationId !== undefined && organizationId !== null) {
+      throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+    }
+    whereConditions.push(isNull(cli_sessions_v2.organization_id));
+    return;
+  }
+
   if (organizationId === undefined) {
     // Staff included: a session in an organization the caller does not belong
     // to is listed only through an explicit `organizationId`, which the
@@ -2043,6 +2063,12 @@ export const cliSessionsV2Router = createTRPCRouter({
 
     const session = sessions.find(row => row.kilo_user_id === ctx.user.id);
 
+    // A UTS bearer reads only the caller's personal sessions; an owned row that
+    // belongs to an organization is refused before any organization check.
+    if (session?.organization_id && ctx.userBearerFamily === 'uts') {
+      throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+    }
+
     if (!session) {
       throw new TRPCError(
         sessions.length > 0
@@ -2340,6 +2366,12 @@ export const cliSessionsV2Router = createTRPCRouter({
         )
         .limit(1);
 
+      // The UTS grant is personal: refuse an owned organization row before any
+      // runtime-state read or organization check.
+      if (row?.session.organization_id && ctx.userBearerFamily === 'uts') {
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+      }
+
       if (!row) {
         throw new TRPCError({
           code: 'NOT_FOUND',
@@ -2361,17 +2393,26 @@ export const cliSessionsV2Router = createTRPCRouter({
       let runtimeState: z.infer<typeof baseGetSessionNextOutputSchema> | null = null;
 
       if (session.cloud_agent_session_id && SESSION_ID_RE.test(session.cloud_agent_session_id)) {
+        const nativeUts = ctx.userBearerFamily === 'uts';
+        if (nativeUts && !usesNativeUtsRuntimeRead(ctx, session.organization_id)) {
+          throw new TRPCError({
+            code: 'SERVICE_UNAVAILABLE',
+            message: 'Cloud Agent runtime state is unavailable',
+          });
+        }
         const useUts = usesPersonalUtsRuntimeRead(ctx, session.organization_id);
         try {
-          runtimeState = useUts
-            ? await readPersonalUtsSession(ctx, session.cloud_agent_session_id)
-            : await readLegacyRuntimeSession(
-                ctx,
-                session.organization_id,
-                session.cloud_agent_session_id
-              );
+          runtimeState = nativeUts
+            ? await readNativeUtsSession(ctx, session.cloud_agent_session_id)
+            : useUts
+              ? await readPersonalUtsSession(ctx, session.cloud_agent_session_id)
+              : await readLegacyRuntimeSession(
+                  ctx,
+                  session.organization_id,
+                  session.cloud_agent_session_id
+                );
         } catch (error) {
-          if (useUts && error instanceof TRPCError) throw error;
+          if ((useUts || nativeUts) && error instanceof TRPCError) throw error;
           // Only swallow "not found" errors - these indicate legacy sessions
           // For transient errors (network, timeout, 5xx), re-throw so the client can retry
           if (isSessionNotFoundError(error)) {

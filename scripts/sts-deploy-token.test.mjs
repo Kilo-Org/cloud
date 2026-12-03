@@ -431,6 +431,90 @@ for (const { body, detail, status } of REFUSALS) {
   });
 }
 
+function rateLimited(retryAfterSeconds) {
+  return { reason: 'rate_limited', retryAfterSeconds, status: 'limited' };
+}
+
+test('mint waits out a rate-limit refusal once, then mints again', async () => {
+  const answers = stsAnswers(MINT_PATH, 200, ISSUED);
+  let attempts = 0;
+  answers[MINT_PATH] = () =>
+    ++attempts === 1 ? { body: rateLimited(300), status: 429 } : { body: ISSUED, status: 200 };
+  const result = await runAgainst(answers, ['mint'], { fastClock: true });
+  assert.equal(result.code, 0, result.stdout);
+  assert.equal(attempts, 2);
+  assert.match(result.stdout, /rate is limited; waiting 305 s, then retrying once/);
+  assert.deepEqual(
+    result.requests.map(request => request.path),
+    ['/oidc', MINT_PATH, '/oidc', MINT_PATH, VERIFY_PATH]
+  );
+  assert.equal(result.written, `token_id=${TOKEN_ID}\ntoken=${TOKEN}\n`);
+  assertNoLeak(result);
+});
+
+test('mint fails at once on a rate-limit refusal longer than the retry limit', async () => {
+  const result = await runAgainst(stsAnswers(MINT_PATH, 429, rateLimited(301)), ['mint'], {
+    fastClock: true,
+  });
+  assert.equal(result.code, 1);
+  assert.equal(
+    errorLine(result.stdout),
+    '::error::STS issued no deploy token (HTTP 429: limited, rate_limited, retry after 301 s)'
+  );
+  assert.doesNotMatch(result.stdout, /retrying once/);
+  assert.deepEqual(
+    result.requests.map(request => request.path),
+    ['/oidc', MINT_PATH]
+  );
+  assert.equal(result.written, '');
+  assertNoLeak(result);
+});
+
+test('mint fails when the single retry is rate limited again', async () => {
+  const result = await runAgainst(stsAnswers(MINT_PATH, 429, rateLimited(300)), ['mint'], {
+    fastClock: true,
+  });
+  assert.equal(result.code, 1);
+  assert.equal(
+    errorLine(result.stdout),
+    '::error::STS issued no deploy token (HTTP 429: limited, rate_limited, retry after 300 s)'
+  );
+  assert.equal(result.stdout.match(/retrying once/g)?.length, 1);
+  assert.deepEqual(
+    result.requests.map(request => request.path),
+    ['/oidc', MINT_PATH, '/oidc', MINT_PATH]
+  );
+  assert.equal(result.written, '');
+  assertNoLeak(result);
+});
+
+test('mint retries only a rate-limited answer', async () => {
+  for (const { body, detail } of [
+    {
+      body: { reason: 'account_limit', retryAfterSeconds: 30, status: 'limited' },
+      detail: 'HTTP 429: limited, account_limit, retry after 30 s',
+    },
+    { body: rateLimited(0), detail: 'HTTP 429: limited, rate_limited, retry after 0 s' },
+    {
+      body: { retryAfterSeconds: 30, status: 'limited' },
+      detail: 'HTTP 429: limited, retry after 30 s',
+    },
+  ]) {
+    const result = await runAgainst(stsAnswers(MINT_PATH, 429, body), ['mint'], {
+      fastClock: true,
+    });
+    assert.equal(result.code, 1, detail);
+    assert.equal(errorLine(result.stdout), `::error::STS issued no deploy token (${detail})`);
+    assert.doesNotMatch(result.stdout, /retrying once/);
+    assert.deepEqual(
+      result.requests.map(request => request.path),
+      ['/oidc', MINT_PATH]
+    );
+    assert.equal(result.written, '');
+    assertNoLeak(result);
+  }
+});
+
 const ACTIVE_SLOT_REFUSAL = {
   reason: 'too_many_active',
   retryAfterSeconds: 2969,

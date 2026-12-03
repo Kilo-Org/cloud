@@ -32,6 +32,9 @@ import ciKilocodeAppKeyPolicy from '../../policy/ci-kilocode-app-key.yaml';
 import ciKilocodeAppKeyV2Policy from '../../policy/ci-kilocode-app-key-v2.yaml';
 import ciKilocodeCommunityPolicy from '../../policy/ci-kilocode-community.yaml';
 import ciKilocodeLandingReviewPolicy from '../../policy/ci-kilocode-landing-review.yaml';
+import ciKilocodeDocsSyncPolicy from '../../policy/ci-kilocode-docs-sync.yaml';
+import ciKilocodeV2PortTrackerPolicy from '../../policy/ci-kilocode-v2-port-tracker.yaml';
+import ciKilocodeLandingReviewBotPolicy from '../../policy/ci-kilocode-landing-review-bot.yaml';
 import ciKilocodeNotifyPolicy from '../../policy/ci-kilocode-notify.yaml';
 import ciKilocodeReleaseJetbrainsPolicy from '../../policy/ci-kilocode-release-jetbrains.yaml';
 import ciKilocodeReleasePolicy from '../../policy/ci-kilocode-release.yaml';
@@ -125,6 +128,9 @@ const sources: Record<PolicyFile, string> = {
   'ci-kilocode-app-key-v2.yaml': ciKilocodeAppKeyV2Policy,
   'ci-kilocode-community.yaml': ciKilocodeCommunityPolicy,
   'ci-kilocode-landing-review.yaml': ciKilocodeLandingReviewPolicy,
+  'ci-kilocode-docs-sync.yaml': ciKilocodeDocsSyncPolicy,
+  'ci-kilocode-v2-port-tracker.yaml': ciKilocodeV2PortTrackerPolicy,
+  'ci-kilocode-landing-review-bot.yaml': ciKilocodeLandingReviewBotPolicy,
   'ci-kilocode-notify.yaml': ciKilocodeNotifyPolicy,
   'ci-kilocode-release-jetbrains.yaml': ciKilocodeReleaseJetbrainsPolicy,
   'ci-kilocode-release.yaml': ciKilocodeReleasePolicy,

@@ -22,16 +22,29 @@ import { UtsWorkGrantTargetSchema } from './work-grants';
  * `{grant_id, scope}`. The mint Worker's `WORKFLOW_TOKEN_POLICIES` says which purposes and scopes
  * each calling workload may mint; the grant's `requesting_workload` must be the caller.
  *
- * The token is an ordinary UTS access token of the user: `sub` is the user, `sid` is the grant,
- * `client_id` is `kilo-web`, `org` is the grant's organization, `act.sub` and `req` name the
- * requesting workload. It lives at most 5 minutes and has no refresh token: the workload mints
- * again. Revoking the grant puts its id on the revocation feed, so every verifier refuses the
- * tokens already issued.
+ * The token's `sub` is usually the consenting user; Bitbucket Code Reviewer operations use the
+ * grant organization's Code Reviewer bot. `sid` is the grant, `client_id` is `kilo-web`, and
+ * `act.sub` and `req` name the requesting workload. It lives at most 5 minutes and has no refresh
+ * token: the workload mints again. Revoking the grant puts its id on the revocation feed, so every
+ * verifier refuses the tokens already issued.
  */
 
 /** The BFF create route, and the STS mint route. */
 export const UTS_WORKFLOW_GRANTS_PATH = '/account/workflow-grants';
 export const UTS_WORKFLOW_TOKENS_PATH = '/internal/workflow-tokens';
+export const UTS_BITBUCKET_CODE_REVIEW_GRANT_REVOKE_PATH =
+  '/internal/bitbucket-code-review-grants/revoke';
+
+export const BitbucketCodeReviewGrantRevokeRequestSchema = z.strictObject({
+  grant_id: z.uuid(),
+  org: z.uuid(),
+});
+
+export const CODE_REVIEWER_SUBJECT_PREFIX = 'bot-code-review';
+
+export function bitbucketCodeReviewerSubject(organizationId: string): string {
+  return `${CODE_REVIEWER_SUBJECT_PREFIX}-${organizationId}`;
+}
 
 /** The STS scope (audience `uts`) a caller's service token must carry to mint. */
 export const UTS_WORKFLOW_TOKEN_MINT_SCOPE = 'uts:workflow-token.mint';

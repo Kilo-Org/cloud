@@ -126,6 +126,7 @@ import {
   BitbucketPullRequestRequestSchema,
   BitbucketWorkspaceTargetSchema,
 } from './bitbucket-code-review-service.js';
+import { isLiveBitbucketCodeReviewGrant } from './bitbucket-code-review-grant.js';
 import {
   BitbucketWorkspaceAccessTokenAuthorizationService,
   type BitbucketWorkspaceAccessTokenAuthorizationResult,
@@ -1942,6 +1943,25 @@ export default {
         orgId: authorization.organizationId,
       };
       const service = new BitbucketCodeReviewService(env, {}, ctx);
+      // A UTS token acts only through the live Code Reviewer grant stored for the integration and
+      // workspace the request names; the check runs before any provider request.
+      const inactiveGrant = async (
+        target: { integrationId: string; workspaceUuid: string; workspaceSlug: string },
+        repository?: { repositoryUuid: string; repositoryFullName: string }
+      ) =>
+        admission.kind === 'uts' &&
+        (admission.grantId === null ||
+          !(await isLiveBitbucketCodeReviewGrant(env, {
+            grantId: admission.grantId,
+            organizationId: owner.orgId,
+            kiloUserId: owner.userId,
+            integrationId: target.integrationId,
+            workspaceUuid: target.workspaceUuid,
+            workspaceSlug: target.workspaceSlug,
+            ...(repository === undefined ? {} : { repository }),
+          })))
+          ? Response.json({ error: 'grant_inactive' }, { status: 403 })
+          : null;
 
       try {
         switch (path) {
@@ -1950,21 +1970,30 @@ export default {
             if (!parsed.success) {
               return Response.json({ success: false, reason: 'invalid_request' }, { status: 400 });
             }
-            return Response.json(await service.getPullRequest({ owner, ...parsed.data }));
+            return (
+              (await inactiveGrant(parsed.data, parsed.data)) ??
+              Response.json(await service.getPullRequest({ owner, ...parsed.data }))
+            );
           }
           case BITBUCKET_CODE_REVIEW_WEBHOOK_ENSURE_PATH: {
             const parsed = BitbucketEnsureWebhookHttpRequestSchema.safeParse(body);
             if (!parsed.success) {
               return Response.json({ success: false, reason: 'invalid_request' }, { status: 400 });
             }
-            return Response.json(await service.ensureWorkspaceWebhook({ owner, ...parsed.data }));
+            return (
+              (await inactiveGrant(parsed.data)) ??
+              Response.json(await service.ensureWorkspaceWebhook({ owner, ...parsed.data }))
+            );
           }
           case BITBUCKET_CODE_REVIEW_WEBHOOK_DELETE_PATH: {
             const parsed = BitbucketDeleteWebhookHttpRequestSchema.safeParse(body);
             if (!parsed.success) {
               return Response.json({ success: false, reason: 'invalid_request' }, { status: 400 });
             }
-            return Response.json(await service.deleteWorkspaceWebhooks({ owner, ...parsed.data }));
+            return (
+              (await inactiveGrant(parsed.data)) ??
+              Response.json(await service.deleteWorkspaceWebhooks({ owner, ...parsed.data }))
+            );
           }
           default:
             return new Response(null, { status: 404 });

@@ -955,6 +955,7 @@ export const AdminActionAuditAction = z.enum([
   'organization.sso.admin_portal_link.generate',
   'organization.sso.sign_in_methods_policy.set',
   'internal_bot_user.create',
+  'internal_bot_user.ensure_ci_bot',
   'sales_demo.create',
   'sales_demo.reset',
   'oss_sponsorship.enroll',
@@ -2944,6 +2945,7 @@ export type SecurityFindingAnalysis = {
   triageModel?: string;
   analysisModel?: string;
   triggeredByUserId?: string;
+  manualTriageCommandId?: string;
   resultReadAuth?: 'sts';
   correlationId?: string;
 };

@@ -36,6 +36,7 @@ export type GitAssertionEnv = InternalReceiverEnv & {
   GITHUB_USER_TOKEN_BEARER_ACCEPT?: string;
   /** The GitLab project-exact credential read's own `USER_BEARER_ACCEPT` mode. */
   GITLAB_CREDENTIALS_BEARER_ACCEPT?: string;
+  BITBUCKET_CODE_REVIEW_BEARER_ACCEPT?: string;
   WORKER_ENV?: string;
   ENVIRONMENT?: string;
   UTS_FEED?: UtsFeedBinding;
@@ -100,9 +101,40 @@ const utsGate = createUtsUserGate({
       feed: 'refresh',
       actorWorkloads: FORGE_WORKLOADS,
     },
+    // The Code Reviewer bot's three operations release a provider credential from a workflow-grant
+    // bearer for as long as the integration stays live. Refetch the feed so an issuer-side
+    // revocation stops the release within the 30 s revoke bound, not on the verifier's next
+    // liveness refresh.
+    bitbucketCodeReviewPullRequest: {
+      scope: 'git-token-service:bitbucket.code-review.pull-request',
+      requiresSession: true,
+      org: 'required',
+      feed: 'refresh',
+      actorWorkloads: FORGE_WORKLOADS,
+    },
+    bitbucketCodeReviewWebhookEnsure: {
+      scope: 'git-token-service:bitbucket.code-review.webhooks.ensure',
+      requiresSession: true,
+      org: 'required',
+      feed: 'refresh',
+      actorWorkloads: FORGE_WORKLOADS,
+    },
+    bitbucketCodeReviewWebhookDelete: {
+      scope: 'git-token-service:bitbucket.code-review.webhooks.delete',
+      requiresSession: true,
+      org: 'required',
+      feed: 'refresh',
+      actorWorkloads: FORGE_WORKLOADS,
+    },
   },
 });
-type UtsGateRoute = 'disconnect' | 'githubUserToken' | 'gitlabCredentials';
+type UtsGateRoute =
+  | 'disconnect'
+  | 'githubUserToken'
+  | 'gitlabCredentials'
+  | 'bitbucketCodeReviewPullRequest'
+  | 'bitbucketCodeReviewWebhookEnsure'
+  | 'bitbucketCodeReviewWebhookDelete';
 
 /**
  * The routes that accept a UTS user assertion beside the web app's STS workload token. Each row
@@ -119,7 +151,8 @@ const UTS_ASSERTION_ROUTES: Partial<
       acceptVar:
         | 'USER_BEARER_ACCEPT'
         | 'GITHUB_USER_TOKEN_BEARER_ACCEPT'
-        | 'GITLAB_CREDENTIALS_BEARER_ACCEPT';
+        | 'GITLAB_CREDENTIALS_BEARER_ACCEPT'
+        | 'BITBUCKET_CODE_REVIEW_BEARER_ACCEPT';
       workflow: boolean;
     }
   >
@@ -137,6 +170,21 @@ const UTS_ASSERTION_ROUTES: Partial<
   '/internal/gitlab/credentials': {
     gate: 'gitlabCredentials',
     acceptVar: 'GITLAB_CREDENTIALS_BEARER_ACCEPT',
+    workflow: true,
+  },
+  '/internal/bitbucket/code-review/pull-request': {
+    gate: 'bitbucketCodeReviewPullRequest',
+    acceptVar: 'BITBUCKET_CODE_REVIEW_BEARER_ACCEPT',
+    workflow: true,
+  },
+  '/internal/bitbucket/code-review/webhooks/ensure': {
+    gate: 'bitbucketCodeReviewWebhookEnsure',
+    acceptVar: 'BITBUCKET_CODE_REVIEW_BEARER_ACCEPT',
+    workflow: true,
+  },
+  '/internal/bitbucket/code-review/webhooks/delete': {
+    gate: 'bitbucketCodeReviewWebhookDelete',
+    acceptVar: 'BITBUCKET_CODE_REVIEW_BEARER_ACCEPT',
     workflow: true,
   },
 };

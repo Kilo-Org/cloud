@@ -10,6 +10,13 @@ import {
   kiloApiUtsProcedurePolicy,
   kiloApiUtsResponseMeta,
 } from '@/lib/trpc/kilo-api-uts-procedures';
+import { presentedUtsScope } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
+import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
+
+function presentedScope(req: Request): string | null {
+  const token = extractBearerToken(req.headers.get('authorization'));
+  return token === null ? null : presentedUtsScope(token);
+}
 
 export const maxDuration = 800;
 
@@ -88,7 +95,7 @@ const handler = async (req: Request): Promise<Response> => {
           ...opts,
           uts:
             hostedRepositoryUtsPolicy(req.method, opts.info) ??
-            kiloApiUtsProcedurePolicy(opts.info),
+            kiloApiUtsProcedurePolicy(opts.info, presentedScope(req)),
         });
         if (ctx.credential === 'uts_session' && ctx.scopedUtsBrowserSession === true) {
           ctx.interactiveUtsBrowser = true;
@@ -103,11 +110,14 @@ const handler = async (req: Request): Promise<Response> => {
     },
     // Context refusals set their own status and headers; any other error caused by an unchecked
     // browser session keeps its Retry-After.
-    responseMeta: ({ errors }) =>
+    responseMeta: ({ errors, info }) =>
       contextRefusalMeta(contextFailures.at(-1)?.error ?? null) ?? {
         headers: {
           ...sessionCheckResponseHeaders(errors),
           ...sessionIngestResponseHeaders(errors),
+          ...(info?.calls.some(call => call.path === 'factory.uiAccess') && {
+            'cache-control': 'private, no-store',
+          }),
         },
       },
     allowMethodOverride: true,

@@ -5,6 +5,7 @@ import { enqueueUtsAccountImport } from '@kilocode/web-shared/lib/uts-bff/accoun
 import {
   enqueueUserAuthority,
   primaryEmailAuthorityEvent,
+  withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
   payment_methods,
@@ -2861,7 +2862,7 @@ describe('User', () => {
       });
       const user = await insertTestUser();
       try {
-        await db.transaction(tx =>
+        await withWebAuthorityWriter(tx =>
           enqueueUserAuthority(
             tx,
             user.id,

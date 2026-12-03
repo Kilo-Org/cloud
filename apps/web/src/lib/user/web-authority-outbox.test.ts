@@ -15,6 +15,9 @@ import {
   primaryEmailAuthorityEvent,
   enqueueSsoAuthority,
   enqueueUserAuthority,
+  lockWebAuthoritySenderFence,
+  UnfencedWebAuthorityWriterError,
+  withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
   createWebAuthoritySender,
@@ -54,6 +57,34 @@ afterEach(async () => {
 });
 
 describe('Web lifecycle authority outbox', () => {
+  it('rejects an unmarked writer without waiting for the sender lock', async () => {
+    process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
+    const user = await insertTestUser();
+    const locked = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const holder = db.transaction(async tx => {
+      await lockWebAuthoritySenderFence(tx);
+      locked.resolve();
+      await release.promise;
+    });
+    let submission: Promise<void> | undefined;
+    try {
+      await locked.promise;
+      submission = db.transaction(tx =>
+        enqueueUserAuthority(tx, user.id, {
+          kind: 'revoke',
+          body: { actor, reason: 'access_block' },
+        })
+      );
+      await expect(Promise.race([submission, sleep(1500, 'lock taken')])).rejects.toBeInstanceOf(
+        UnfencedWebAuthorityWriterError
+      );
+    } finally {
+      release.resolve();
+      await Promise.allSettled([holder, submission]);
+    }
+  });
+
   it('leaves the legacy mutation in place without creating an event by default', async () => {
     delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
     const user = await insertTestUser();
@@ -163,7 +194,7 @@ describe('Web lifecycle authority outbox', () => {
     process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
     const user = await insertTestUser();
     await expect(
-      db.transaction(async tx => {
+      withWebAuthorityWriter(async tx => {
         expect(await blockUser({ kiloUserId: user.id, reason: 'proof', dbOrTx: tx })).toBe(true);
         expect(await tx.select().from(uts_web_authority_outbox)).toHaveLength(1);
         throw new Error('force rollback');
@@ -180,7 +211,7 @@ describe('Web lifecycle authority outbox', () => {
   it('keeps a retry at the front of the subject and reuses the exact receipt across claims', async () => {
     process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
     const user = await insertTestUser();
-    await db.transaction(tx =>
+    await withWebAuthorityWriter(tx =>
       enqueueUserAuthority(
         tx,
         user.id,
@@ -227,7 +258,7 @@ describe('Web lifecycle authority outbox', () => {
     async disposition => {
       process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
       const user = await insertTestUser();
-      await db.transaction(tx =>
+      await withWebAuthorityWriter(tx =>
         enqueueUserAuthority(
           tx,
           user.id,
@@ -259,7 +290,7 @@ describe('Web lifecycle authority outbox', () => {
   it('scrubs personal payloads while capture is paused and sends the terminal row on resume', async () => {
     process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
     const user = await insertTestUser();
-    await db.transaction(tx =>
+    await withWebAuthorityWriter(tx =>
       enqueueUserAuthority(
         tx,
         user.id,
@@ -318,7 +349,7 @@ describe('Web lifecycle authority outbox', () => {
   it('supersedes pending personal payloads on deletion and cannot queue against the tombstone', async () => {
     process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
     const user = await insertTestUser();
-    await db.transaction(tx =>
+    await withWebAuthorityWriter(tx =>
       enqueueUserAuthority(
         tx,
         user.id,
@@ -329,19 +360,19 @@ describe('Web lifecycle authority outbox', () => {
       .select()
       .from(uts_web_authority_versions)
       .where(eq(uts_web_authority_versions.subject, user.id));
-    await db.transaction(tx =>
+    await withWebAuthorityWriter(tx =>
       enqueueUserAuthority(tx, user.id, {
         kind: 'revoke',
         body: { actor, reason: 'account_deleted' },
       })
     );
-    await db.transaction(tx =>
+    await withWebAuthorityWriter(tx =>
       enqueueUserAuthority(tx, user.id, {
         kind: 'unblock',
         body: { actor, reason: 'access_unblock' },
       })
     );
-    await db.transaction(tx =>
+    await withWebAuthorityWriter(tx =>
       enqueueUserAuthority(tx, user.id, {
         kind: 'revoke',
         body: { actor, reason: 'account_deleted' },
@@ -355,7 +386,7 @@ describe('Web lifecycle authority outbox', () => {
     await expect(
       drainWebAuthority({ lookupSso, send: async () => ({ state: 'done' }) })
     ).resolves.toMatchObject({ done: 1 });
-    await db.transaction(tx =>
+    await withWebAuthorityWriter(tx =>
       enqueueUserAuthority(tx, user.id, {
         kind: 'unblock',
         body: { actor, reason: 'access_unblock' },
@@ -371,7 +402,7 @@ describe('Web lifecycle authority outbox', () => {
     const child = await createTestOrganization('Synthetic child', user.id, 0);
     fixtureIds.push(parent.id, child.id);
     const domain = 'parent.example.invalid';
-    await db.transaction(async tx => {
+    await withWebAuthorityWriter(async tx => {
       await tx
         .update(organizations)
         .set({ sso_domain: domain })
@@ -383,7 +414,7 @@ describe('Web lifecycle authority outbox', () => {
       await enqueueSsoAuthority(tx, parent.id, { actor, domain, released: false });
     });
     await markOrganizationAsDeleted(parent.id);
-    await db.transaction(tx =>
+    await withWebAuthorityWriter(tx =>
       enqueueSsoAuthority(tx, parent.id, { actor, domain, released: false })
     );
     const rows = await db
@@ -411,7 +442,7 @@ describe('Web lifecycle authority outbox', () => {
       fixtureIds.push(org.id);
       const initial = 'verified-a.example.invalid';
       const updateSso = (domain: string | null) =>
-        db.transaction(async tx => {
+        withWebAuthorityWriter(async tx => {
           await tx
             .update(organizations)
             .set({ sso_domain: domain })
@@ -453,7 +484,9 @@ describe('Web lifecycle authority outbox', () => {
     const org = await createTestOrganization('Synthetic org', user.id, 0);
     fixtureIds.push(org.id);
     const domain = 'scope.example.invalid';
-    await db.transaction(tx => enqueueSsoAuthority(tx, org.id, { actor, domain, released: false }));
+    await withWebAuthorityWriter(tx =>
+      enqueueSsoAuthority(tx, org.id, { actor, domain, released: false })
+    );
     const observedLookup = Promise.withResolvers<void>();
     const returnLookup = Promise.withResolvers<void>();
     const sent: string[] = [];
@@ -469,7 +502,7 @@ describe('Web lifecycle authority outbox', () => {
       },
     });
     await observedLookup.promise;
-    await db.transaction(async tx => {
+    await withWebAuthorityWriter(async tx => {
       const version = await tx.execute(
         sql`SELECT pg_backend_pid() AS pid FROM web_uts_authority.uts_web_authority_versions WHERE subject = ${org.id} FOR UPDATE`
       );

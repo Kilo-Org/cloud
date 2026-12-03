@@ -1,11 +1,20 @@
-export type BotType = 'code-review' | 'security-scan' | 'slack-bot' | 'discord-bot' | 'webhook-bot';
+import { CODE_REVIEWER_SUBJECT_PREFIX } from '@kilocode/uts-contracts';
+
+export type BotType =
+  | 'code-review'
+  | 'security-scan'
+  | 'slack-bot'
+  | 'discord-bot'
+  | 'webhook-bot'
+  | 'ci';
+
 
 /**
  * Bot user naming patterns
  */
 const BOT_USER_PATTERNS = {
   'code-review': {
-    idPrefix: 'bot-code-review',
+    idPrefix: CODE_REVIEWER_SUBJECT_PREFIX,
     emailSuffix: 'code-review-bot',
     displayName: 'Code Review Bot',
   },
@@ -29,16 +38,21 @@ const BOT_USER_PATTERNS = {
     emailSuffix: 'webhook-bot',
     displayName: 'Webhook Bot',
   },
+  ci: {
+    idPrefix: 'bot-ci',
+    emailSuffix: 'ci-bot',
+    displayName: 'CI Automation Bot',
+  },
 } as const;
 
 export function generateBotUserId(organizationId: string, botType: BotType): string {
   const pattern = BOT_USER_PATTERNS[botType];
-  return `${pattern.idPrefix}-${organizationId}`;
+  return `${pattern.idPrefix}-${botType === 'ci' ? organizationId.toLowerCase() : organizationId}`;
 }
 
 export function generateBotUserEmail(organizationId: string, botType: BotType): string {
   const pattern = BOT_USER_PATTERNS[botType];
-  return `${pattern.emailSuffix}-${organizationId}@kilocode.internal`;
+  return `${pattern.emailSuffix}-${botType === 'ci' ? organizationId.toLowerCase() : organizationId}@kilocode.internal`;
 }
 
 export function getBotDisplayName(botType: BotType): string {

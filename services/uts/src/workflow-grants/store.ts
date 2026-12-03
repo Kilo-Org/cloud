@@ -2,6 +2,7 @@ import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
 import type { JtiUse } from '../bff/client-auth';
+import { StatementFeedEntriesSchema, type FeedEntry } from '../revocation/entries';
 
 /**
  * The durable workflow grant statements (migration `0044_workflow_grants.sql`): one SECURITY
@@ -57,6 +58,11 @@ export type MintWorkflowTokenResult =
 export type WorkflowGrantStore = {
   create(input: WorkflowGrantInput): Promise<CreateWorkflowGrantResult>;
   mint(input: MintWorkflowTokenInput): Promise<MintWorkflowTokenResult>;
+  revokeBitbucketCodeReview(input: {
+    environment: UtsEnvironment;
+    grantId: string;
+    organizationId: string;
+  }): Promise<FeedEntry[]>;
 };
 
 /** Runs `work` with the workflow-grant store of one identity-store connection. */
@@ -157,6 +163,15 @@ export function identityStoreWorkflowGrants(store: IdentityStore): WorkflowGrant
         purpose: row.purpose,
         grantId: row.grant_id,
       };
+    },
+
+    async revokeBitbucketCodeReview(input) {
+      const row = await one(
+        'SELECT uts.revoke_bitbucket_code_review_grant($1, $2, $3) AS feed_entries',
+        [input.environment, input.grantId, input.organizationId],
+        z.object({ feed_entries: StatementFeedEntriesSchema })
+      );
+      return row.feed_entries;
     },
   };
 }

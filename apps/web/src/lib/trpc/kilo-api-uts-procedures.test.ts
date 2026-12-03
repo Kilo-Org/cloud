@@ -177,7 +177,11 @@ describe('kiloApiUtsProcedurePolicy', () => {
         calls('query', 'organizations.cloudAgentNext.getSession'),
         organizationId
       )
-    ).toEqual({ scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead, allowedClients: ['kilo-extension', 'kilo-mobile'], organizationId });
+    ).toEqual({
+      scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+      allowedClients: ['kilo-extension', 'kilo-mobile'],
+      organizationId,
+    });
     expect(kiloApiUtsProcedurePolicy(calls('query', 'organizations.list'), organizationId)).toEqual(
       { scope: KILO_API_UTS_SCOPES.organizationsRead }
     );

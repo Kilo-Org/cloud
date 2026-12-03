@@ -76,6 +76,8 @@ function issuedChild() {
     scope: KILO_API_HOME_WIDGET_SCOPE,
     iat: now,
     exp: now + 600,
+    grant_exp: now + 14 * 86_400,
+    grant_rev: 1,
   };
   const token = `header.${btoa(JSON.stringify(claims))}.signature`;
   return {

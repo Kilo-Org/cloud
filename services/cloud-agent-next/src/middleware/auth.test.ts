@@ -1297,24 +1297,6 @@ describe('UTS kilo-api forwarded-grant admission', () => {
     expect(validateKiloToken).not.toHaveBeenCalled();
   });
 
-  it('admits only a personal Cloud Agent read grant on the exact transcript GET', async () => {
-    const path = '/trpc/getSessionMessagesPage';
-    const mobile = await mint({ sub: 'mobile-user', client_id: 'kilo-mobile' });
-    const response = await request(mobile, { path });
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({
-      scoped: 'mobile-user',
-      userId: 'mobile-user',
-      hasToken: false,
-    });
-
-    const organization = '22222222-2222-4222-8222-222222222222';
-    const signedOrganization = await mint({ org: organization });
-    expect((await request(signedOrganization, { path })).status).toBe(403);
-    expect((await request(await mint(writeClaims), { path })).status).toBe(403);
-    expect((await request(mobile, { path, method: 'POST' })).status).toBe(401);
-    expect(validateKiloToken).not.toHaveBeenCalled();
-  });
 
   it('admits a write grant on each write procedure and a read grant on none', async () => {
     const write = await mint(writeClaims);

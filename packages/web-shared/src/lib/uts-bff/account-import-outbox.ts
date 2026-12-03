@@ -17,6 +17,7 @@ import {
   type UtsImportScope,
 } from './account-import-config';
 import { keyUtsImportSubjects, type UtsImportSubject } from './account-import-key';
+import { webCopySubject } from './account-import-marker';
 import type { SourceRefusal } from './account-import-source';
 
 const pending = sql`${outbox.status} = 'pending'`;
@@ -24,42 +25,6 @@ const refused = sql`${outbox.status} = 'refused'`;
 const clock = sql`clock_timestamp()`;
 const leaseWindow = sql`interval '75 seconds'`;
 export const UTS_IMPORT_SPACING_MS = 100;
-
-
-/** Replace only an older marker. A claimed row retains its lease until settlement. */
-export async function markUtsAccountCopy(
-  tx: DrizzleTransaction,
-  versions: readonly { subject: string; source_version: number; deleted: boolean }[]
-): Promise<void> {
-  if (versions.length === 0) return;
-  const keys = await keyUtsImportSubjects(versions.map(row => row.subject));
-  const values = versions.map(({ source_version, deleted }, index) => ({
-    ...keys[index],
-    user_id: deleted ? null : keys[index].user_id,
-    status: deleted ? ('deleted' as const) : ('pending' as const),
-    source_version,
-  }));
-  const release = sql`${outbox.claim_id} IS NULL OR excluded.status = 'deleted'`;
-  await tx
-    .insert(outbox)
-    .values(values)
-    .onConflictDoUpdate({
-      target: outbox.subject_key,
-      setWhere: sql`${outbox.status} <> 'deleted'
-        AND (${outbox.source_version} IS NULL OR ${outbox.source_version} < excluded.source_version)`,
-      set: {
-        status: sql`excluded.status`,
-        user_id: sql`excluded.user_id`,
-        source_version: sql`excluded.source_version`,
-        claim_id: sql`CASE WHEN ${release} THEN NULL ELSE ${outbox.claim_id} END`,
-        signaled_during_claim: sql`NOT (${release})`,
-        available_at: sql`CASE WHEN ${release} THEN ${clock} ELSE ${outbox.available_at} END`,
-        enqueued_at: clock,
-        attempts: sql`CASE WHEN ${release} THEN 0 ELSE ${outbox.attempts} END`,
-        last_outcome: sql`CASE WHEN excluded.status = 'deleted' THEN 'account_deleted' END`,
-      },
-    });
-}
 
 /** An authenticated source signal. It never replaces or invalidates an active claim. */
 export async function enqueueUtsAccountImport(
@@ -109,6 +74,7 @@ export async function admitUtsImportPage(
   subjects: UtsImportSubject[]
 ): Promise<number> {
   if (subjects.length === 0) return 0;
+  const copy = webAccountCopyEnabled();
   // Account deletion takes the user row first, then scrubs the outbox row. Recheck under the
   // corresponding share lock so a late scan or callback cannot restore an ID erased by deletion.
   const live = await tx
@@ -120,6 +86,7 @@ export async function admitUtsImportPage(
           kilocode_users.id,
           subjects.map(subject => subject.user_id)
         ),
+        copy ? webCopySubject(kilocode_users.id, kilocode_users.is_bot) : undefined,
         sql`NOT COALESCE(${goneOrDeletingBlockedReasonSql(kilocode_users.blocked_reason)}, false)`
       )
     )
@@ -128,7 +95,7 @@ export async function admitUtsImportPage(
   const allowed = new Set(live.map(row => row.id));
   const eligible = subjects.filter(subject => allowed.has(subject.user_id));
   if (eligible.length === 0) return 0;
-  const reopen = webAccountCopyEnabled()
+  const reopen = copy
     ? sql`${refused} OR (${outbox.status} = 'completed' AND ${outbox.source_version} IS NULL)`
     : refused;
   const rows = await tx

@@ -31,7 +31,7 @@ import {
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { webAccountCopyEnabled } from './account-import-config';
-import { markUtsAccountCopy } from './account-import-outbox';
+import { markUtsAccountCopy } from './account-import-marker';
 import { invalidatesWebAccountCopy } from './web-authority-events';
 import { createUtsImportReadiness } from './account-import-readiness';
 import { createWebAuthoritySender, type WebAuthorityScope } from './web-authority-drain';

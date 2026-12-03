@@ -1,17 +1,32 @@
 import { eq, and, sql } from 'drizzle-orm';
 import {
   kilocode_users,
+  organization_memberships,
+  organizations,
   uts_account_import_outbox as copyOutbox,
   uts_web_authority_outbox as authorityOutbox,
   uts_web_authority_versions as versions,
 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
+import {
+  addUserToOrganization,
+  updateUserRoleInOrganization,
+} from '@kilocode/web-shared/lib/organizations/organizations';
+import { unblockBulkBlockedUsers } from '@/lib/abuse/bulkBlock';
 import { UTS_ENDPOINTS, SubjectOperationRequestSchema } from '@kilocode/uts-contracts';
 import { drainWebAuthority } from '@kilocode/web-shared/lib/uts-bff/web-authority-drain';
 import { keyUtsImportSubjects } from '@kilocode/web-shared/lib/uts-bff/account-import-key';
 import {
+  acquireUtsImportDrain,
+  claimUtsImport,
+  releaseUtsImportDrain,
+  settleUtsImport,
+} from '@kilocode/web-shared/lib/uts-bff/account-import-outbox';
+import {
   advanceUserAuthorityVersion,
+  enqueueSsoAuthority,
   enqueueUserAuthority,
   readUserAuthorityVersion,
   withWebAuthorityWriter,
@@ -134,4 +149,80 @@ it('keeps the invalidation floor when a later positive mutation reopens the copy
       lastInvalidatingVersion: old.version,
     });
   });
+});
+
+it('does not let completion of a claimed copy erase a newer committed marker', async () => {
+  const { id } = await insertTestUser();
+  await withWebAuthorityWriter(tx => advanceUserAuthorityVersion(tx, id));
+  const lease = await acquireUtsImportDrain();
+  if (!lease) throw new Error('Expected to own the import lease');
+  try {
+    const claim = await claimUtsImport(lease, { mode: 'canary', userId: id });
+    if (!claim) throw new Error('Expected to claim the initial marker');
+    await withWebAuthorityWriter(tx => advanceUserAuthorityVersion(tx, id));
+    await expect(settleUtsImport(lease, claim, { status: 'completed', reason: 'imported' }, 0))
+      .resolves.toBe('pending');
+    const next = await claimUtsImport(lease, { mode: 'canary', userId: id });
+    expect(next?.sourceVersion).toBeGreaterThan(claim.sourceVersion ?? 0);
+    if (!next) throw new Error('Expected to claim the newer marker');
+    await expect(settleUtsImport(lease, next, { status: 'completed', reason: 'imported' }, 0))
+      .resolves.toBe('completed');
+  } finally {
+    await releaseUtsImportDrain(lease);
+  }
+});
+
+it('leaves bulk unblock behind an unsettled block and keeps the invalidation floor', async () => {
+  const { id } = await insertTestUser();
+  const send = jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 503 }));
+  const reason = `fixture:${id}`;
+  await expect(blockUser({ kiloUserId: id, reason })).resolves.toBe(true);
+  const [blocked] = await db.select({ day: sql<string>`DATE(${kilocode_users.blocked_at})::text` })
+    .from(kilocode_users).where(eq(kilocode_users.id, id));
+  const floor = await db.transaction(tx => readUserAuthorityVersion(tx, id));
+  await expect(unblockBulkBlockedUsers(reason, blocked.day, null))
+    .resolves.toMatchObject({ unblockedUserIds: [id] });
+  expect(send).toHaveBeenCalledTimes(1);
+  const unblocked = await db.transaction(tx => readUserAuthorityVersion(tx, id));
+  expect(unblocked?.version).toBeGreaterThan(floor?.version ?? 0);
+  expect(unblocked?.lastInvalidatingVersion).toBe(floor?.lastInvalidatingVersion);
+  const effects = await db.select({ kind: authorityOutbox.kind }).from(authorityOutbox)
+    .where(eq(authorityOutbox.subject, id)).orderBy(authorityOutbox.source_version);
+  expect(effects.map(row => row.kind)).toEqual(['revoke', 'unblock']);
+});
+
+it('captures a real membership role change and an org-wide SSO update atomically', async () => {
+  const owner = await insertTestUser();
+  const member = await insertTestUser();
+  const org = await createTestOrganization('Copy fixture', owner.id, 0);
+  const domain = 'sso-copy.example.test';
+  const memberWhere = and(eq(organization_memberships.organization_id, org.id),
+    eq(organization_memberships.kilo_user_id, member.id));
+  await expect(withWebAuthorityWriter(async tx => {
+    await addUserToOrganization(org.id, member.id, 'admin', tx);
+    await tx.update(organizations).set({ sso_domain: domain }).where(eq(organizations.id, org.id));
+    await enqueueSsoAuthority(tx, org.id, { actor: 'system:fixture', domain, released: false });
+    throw new Error('abort organization policy');
+  })).rejects.toThrow('abort organization policy');
+  expect(await db.query.organization_memberships.findFirst({ where: memberWhere })).toBeUndefined();
+  expect(await db.query.uts_account_import_outbox.findFirst({ where: eq(copyOutbox.user_id, member.id) }))
+    .toBeUndefined();
+  expect(await db.query.uts_web_authority_versions.findFirst({ where: eq(versions.subject, org.id) }))
+    .toBeUndefined();
+
+  await withWebAuthorityWriter(async tx => {
+    await addUserToOrganization(org.id, member.id, 'admin', tx);
+    await tx.update(organizations).set({ sso_domain: domain }).where(eq(organizations.id, org.id));
+    await enqueueSsoAuthority(tx, org.id, { actor: 'system:fixture', domain, released: false });
+  });
+  const memberAdded = await db.transaction(tx => readUserAuthorityVersion(tx, member.id));
+  expect(memberAdded?.lastInvalidatingVersion).toBeNull();
+  await updateUserRoleInOrganization(org.id, member.id, 'member');
+  const memberChanged = await db.transaction(tx => readUserAuthorityVersion(tx, member.id));
+  expect(memberChanged?.version).toBeGreaterThan(memberAdded?.version ?? 0);
+  expect(memberChanged?.lastInvalidatingVersion).toBe(memberChanged?.version);
+  expect(await db.query.uts_web_authority_outbox.findFirst({where: eq(authorityOutbox.subject, org.id)}))
+    .toMatchObject({ stream: 'organization', kind: 'sso-organization', body: { domain } });
+  expect(await db.query.uts_account_import_outbox.findFirst({ where: eq(copyOutbox.user_id, owner.id) }))
+    .toBeUndefined();
 });

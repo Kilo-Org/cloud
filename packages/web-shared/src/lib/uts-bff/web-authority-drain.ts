@@ -1,7 +1,11 @@
 import 'server-only';
 import { randomUUID } from 'node:crypto';
 import { and, eq, gt, sql, type SQL } from 'drizzle-orm';
-import { uts_web_authority_outbox, uts_web_authority_versions } from '@kilocode/db/schema';
+import {
+  uts_account_import_outbox,
+  uts_web_authority_outbox,
+  uts_web_authority_versions,
+} from '@kilocode/db/schema';
 import {
   AuthorityAnswerSchema,
   OperationActorSchema,
@@ -136,9 +140,7 @@ export function createWebAuthoritySender({
         answer.outcome !== 'refused'
       ) {
         return kind === 'membership' && answer.outcome === 'no_subject'
-          ? webAccountCopyEnabled()
-            ? { state: 'retry' }
-            : { state: 'dead', reason: 'membership_reconciliation_required' }
+          ? { state: 'dead', reason: 'membership_reconciliation_required' }
           : { state: 'done' };
       }
       if (response.status === 409 && answer?.outcome === 'retry_later') {
@@ -329,11 +331,19 @@ function authorityCandidates(subjects: SQL) {
       ) AS security_effect
     ) lane
     WHERE ${subjects} AND q.dead_reason IS NULL
+      AND (NOT ${webAccountCopyEnabled()} OR q.kind <> 'membership' OR q.body @> '{"role":null}'::jsonb
+        OR NOT EXISTS (
+          SELECT 1 FROM ${uts_account_import_outbox} imported
+          WHERE imported.user_id = q.subject AND imported.status <> 'completed'
+        ))
       AND (q.due_at <= now() OR (lane.security_effect AND q.lease_id IS NOT NULL))
       AND NOT EXISTS (
         SELECT 1 FROM ${uts_web_authority_outbox} previous
         WHERE previous.stream = q.stream AND previous.subject = q.subject
           AND previous.source_version < q.source_version
+          AND NOT (${webAccountCopyEnabled()} AND q.kind <> 'membership'
+            AND previous.kind = 'membership' AND previous.body->>'role' IS NOT NULL
+            AND previous.lease_id IS NULL)
           AND (previous.dead_reason IS NULL OR (${webAccountCopyEnabled()} AND q.kind = 'unblock'
             AND previous.kind = 'revoke' AND previous.body->>'reason' = 'access_block'))
           AND CASE WHEN lane.urgent THEN

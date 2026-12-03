@@ -11,7 +11,7 @@ import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address';
 import type { z } from 'zod';
 import { webAccountCopyEnabled } from './account-import-config';
-import { markUtsAccountCopy } from './account-import-outbox';
+import { markUtsAccountCopy, webCopySubject } from './account-import-marker';
 import { pushCommittedWebAuthority } from './web-authority-drain';
 import {
   invalidatesWebAccountCopy,
@@ -29,6 +29,8 @@ export type UserAuthorityEvent = Exclude<WebAuthorityEvent, { kind: 'sso-organiz
 type OrganizationAuthorityEvent = Extract<WebAuthorityEvent, { kind: 'sso-organization' }>;
 type UserAuthorityInput = UserAuthorityEvent & { subject: string };
 type AuthorityInput = UserAuthorityInput | (OrganizationAuthorityEvent & { subject: string });
+
+const copySubject = webCopySubject(sql`u.id`, sql`u.is_bot`);
 
 /**
  * The sender generation shared by the heartbeat renewal, the outbox enqueue and
@@ -241,28 +243,33 @@ export async function advanceUserAuthorityVersion(
   const legacy = legacyWebAuthorityEnabled();
   if (legacy) requireWebAuthorityWriter(tx);
   const copy = webAccountCopyEnabled();
-  const updated = await tx.execute<{ subject: string; source_version: number; deleted: boolean }>(sql`
+  const updated = await tx.execute<{ subject: string; source_version: number; deleted: boolean;
+    copy_subject: boolean }>(sql`
     WITH source AS (
       SELECT u.id, 1 + greatest(floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint,
-        floor(extract(epoch FROM u.updated_at) * 1000)::bigint) AS version
+        floor(extract(epoch FROM u.updated_at) * 1000)::bigint) AS version,
+        (${copySubject}) AS copy_subject
       FROM ${kilocode_users} u WHERE u.id = ${subject}
-        AND (${!copy} OR (NOT u.is_bot AND NOT starts_with(u.id, 'uts_') AND NOT starts_with(u.id, 'sales-demo-')))
+        AND (${legacy || !copy} OR (${copySubject}))
+    ), versions AS (
+      INSERT INTO ${uts_web_authority_versions} AS v
+        (stream, subject, source_version, last_invalidating_version)
+      SELECT 'user', id, version, CASE WHEN ${invalidates} AND copy_subject THEN version END FROM source
+      ON CONFLICT (stream, subject) DO UPDATE
+        SET source_version = greatest(v.source_version + 1, excluded.source_version),
+          last_invalidating_version = CASE WHEN excluded.last_invalidating_version IS NOT NULL
+            THEN greatest(v.source_version + 1, excluded.source_version)
+            ELSE v.last_invalidating_version END
+        WHERE NOT v.deleted AND NOT v.hold_required
+      RETURNING subject, source_version, deleted
     )
-    INSERT INTO ${uts_web_authority_versions} AS v
-      (stream, subject, source_version, last_invalidating_version)
-    SELECT 'user', id, version, CASE WHEN ${invalidates} THEN version END FROM source
-    ON CONFLICT (stream, subject) DO UPDATE
-      SET source_version = greatest(v.source_version + 1, excluded.source_version),
-        last_invalidating_version = CASE WHEN ${invalidates}
-          THEN greatest(v.source_version + 1, excluded.source_version)
-          ELSE v.last_invalidating_version END
-      WHERE NOT v.deleted AND NOT v.hold_required
-    RETURNING subject, source_version::float8 AS source_version, deleted
+    SELECT subject, source_version::float8 AS source_version, deleted, copy_subject
+    FROM versions JOIN source ON source.id = versions.subject
   `);
   if (updated.rowCount !== 1 && (legacy || await holdsWebAuthority(tx, subject))) {
     throw new Error('Enrolled authority mutation has no prepared hold');
   }
-  if (copy) await markUtsAccountCopy(tx, updated.rows);
+  if (copy) await markUtsAccountCopy(tx, updated.rows.filter(row => row.copy_subject));
 }
 
 async function holdsWebAuthority(tx: DrizzleTransaction, subject: string) {
@@ -315,7 +322,8 @@ async function enqueue(
     stream === 'organization'
       ? input.map(event => ({ ...event, subject: event.subject.toLowerCase() }))
       : input;
-  if (legacyWebAuthorityEnabled()) requireWebAuthorityWriter(tx);
+  const legacy = legacyWebAuthorityEnabled();
+  if (legacy) requireWebAuthorityWriter(tx);
   const copy = webAccountCopyEnabled() && stream === 'user';
   const rows = events.map(event => ({
     ...event,
@@ -334,6 +342,7 @@ async function enqueue(
     subject: string;
     source_version: number;
     deleted: boolean;
+    copy_subject: boolean;
   }>(sql`
     WITH input AS (
       SELECT e->>'subject' AS subject, e->>'kind' AS kind, e->'body' AS body,
@@ -346,14 +355,14 @@ async function enqueue(
       SELECT batch.*, batch.size + greatest(
         floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint,
         coalesce(floor(extract(epoch FROM u.updated_at) * 1000)::bigint, 0)
-      ) AS source_version FROM batch
+      ) AS source_version, (${copySubject}) AS copy_subject FROM batch
       LEFT JOIN ${kilocode_users} AS u ON ${stream} = 'user' AND u.id = batch.subject
-      WHERE NOT ${copy} OR (NOT u.is_bot AND NOT starts_with(u.id, 'uts_') AND NOT starts_with(u.id, 'sales-demo-'))
+      WHERE ${legacy || !copy} OR (${copySubject})
     ), versions AS (
       INSERT INTO ${uts_web_authority_versions} AS v
         (stream, subject, source_version, deleted, last_invalidating_version)
       SELECT ${stream}, seed.subject, seed.source_version, seed.terminal,
-        CASE WHEN seed.invalidates THEN seed.source_version END
+        CASE WHEN seed.invalidates AND seed.copy_subject THEN seed.source_version END
       FROM seed
       ORDER BY seed.subject
       ON CONFLICT (stream, subject) DO UPDATE SET
@@ -376,14 +385,31 @@ async function enqueue(
       RETURNING operation_id, subject, kind
     )
     SELECT operations.operation_id, operations.kind, versions.subject,
-      versions.source_version::float8 AS source_version, versions.deleted
-    FROM operations JOIN versions USING (subject)
+      versions.source_version::float8 AS source_version, versions.deleted, seed.copy_subject
+    FROM operations JOIN versions USING (subject) JOIN seed USING (subject)
   `);
   if (copy) {
-    await markUtsAccountCopy(tx, [...new Map(written.rows.map(row => [row.subject, row])).values()]);
+    const copied = written.rows.filter(row => row.copy_subject);
+    await markUtsAccountCopy(tx, [...new Map(copied.map(row => [row.subject, row])).values()]);
     const operations = committedEffects.get(tx);
-    for (const row of written.rows) {
+    for (const row of copied) {
       if (row.kind !== 'membership') operations?.push(row.operation_id);
+    }
+    if (rows.some(row => row.kind === 'membership' && row.body.role === null)) {
+      // An absent subject acknowledges a membership operation without applying it.
+      // Supersede only never-sent additions; do not make a removal wait for the copy.
+      const membershipIds = copied.filter(row => row.kind === 'membership').map(row => row.operation_id);
+      if (membershipIds.length > 0) {
+        await tx.execute(sql`
+          DELETE FROM ${uts_web_authority_outbox} earlier USING ${uts_web_authority_outbox} removed
+          WHERE removed.operation_id IN (${sql.join(membershipIds.map(id => sql`${id}::uuid`), sql`, `)})
+            AND removed.body @> '{"role":null}'::jsonb
+            AND earlier.stream = 'user' AND earlier.subject = removed.subject AND earlier.kind = 'membership'
+            AND earlier.source_version < removed.source_version AND earlier.attempts = 0
+            AND earlier.body->>'role' IS NOT NULL
+            AND earlier.body->>'app_organization_id' = removed.body->>'app_organization_id'
+        `);
+      }
     }
   }
   const [held] = await tx

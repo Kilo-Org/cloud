@@ -9481,6 +9481,39 @@ describe('User', () => {
       return user;
     }
 
+    test('captures linking and unlinking by the exact persisted provider subject', async () => {
+      const env = jest.replaceProperty(process, 'env', { ...process.env, UTS_WEB_ACCOUNT_COPY: 'on' });
+      try {
+        const user = await seedUserWithOpenAiProvider();
+        const subject = `github-${user.id}`;
+        await expect(linkAuthProviderToUser({
+          kilo_user_id: user.id,
+          provider: 'github',
+          provider_account_id: subject,
+          email: user.google_user_email,
+          avatar_url: '',
+          display_name: null,
+          hosted_domain: null,
+        })).resolves.toMatchObject({ success: true });
+        const marker = () => db.query.uts_account_import_outbox.findFirst({
+          where: eq(uts_account_import_outbox.user_id, user.id),
+        });
+        const linked = await marker();
+        expect(linked?.source_version).toBeGreaterThan(0);
+        await expect(unlinkAuthProviderFromUser(user.id, 'github')).resolves.toMatchObject({ success: true });
+        expect((await marker())?.source_version).toBeGreaterThan(linked?.source_version ?? 0);
+        const queued = await db.query.uts_web_authority_outbox.findFirst({
+          where: eq(uts_web_authority_outbox.subject, user.id),
+        });
+        expect(queued).toMatchObject({
+          kind: 'credential-removal',
+          body: { credential: { kind: 'identity', provider: 'github', provider_subject: subject } },
+        });
+      } finally {
+        env.restore();
+      }
+    });
+
     test('re-linking the identical account id succeeds and keeps one row', async () => {
       const user = await seedUserWithOpenAiProvider();
 

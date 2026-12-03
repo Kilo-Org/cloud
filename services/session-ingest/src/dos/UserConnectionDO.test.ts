@@ -17,6 +17,7 @@ import {
   GLANCEABLE_APPROVAL_MIN_INTERVAL_MS,
   GLANCEABLE_DELIVERY_MIN_INTERVAL_MS,
 } from '../../../notifications/src/lib/glanceable-refresh';
+import * as relayAuth from '../middleware/kilo-jwt-auth';
 import {
   sendPushNotifications,
   type ExpoPushMessage,
@@ -314,8 +315,10 @@ describe('UTS CLI relay authorization', () => {
       },
     });
     mockCtx.addSocket(cli);
+    const confirmationId = crypto.randomUUID();
     const heartbeat = JSON.stringify({
       type: 'heartbeat',
+      confirmationId,
       sessions: ['personal', 'organization', 'foreign', 'unknown'].map(id => makeSession(id)),
     });
     try {
@@ -329,7 +332,11 @@ describe('UTS CLI relay authorization', () => {
         ['organization', 'legacy'],
         ['personal', 'personal-cli'],
       ]);
-      expect(allSent(cli)).toContainEqual({ type: 'heartbeat_ack' });
+      expect(allSent(cli)).toContainEqual({
+        type: 'heartbeat_ack',
+        confirmationId,
+        confirmedSessionIds: ['personal'],
+      });
 
       clock.mockReturnValue((issuedAt + 5) * 1000);
       cli.send.mockClear();
@@ -357,6 +364,73 @@ describe('UTS CLI relay authorization', () => {
       expect(revoked.send).not.toHaveBeenCalled();
     } finally {
       clock.mockRestore();
+      vi.mocked(getWorkerDb).mockReset();
+    }
+  });
+
+  it('routes a grandchild to its verified root and drops sends after an owner transfer', async () => {
+    const { doInstance, mockCtx, ctx } = setup(databaseEnv());
+    const db = drizzle(async (_query, params) => ({
+      rows: params.includes('root') ? [['root', null]] : [],
+    }));
+    vi.mocked(getWorkerDb).mockReturnValue(
+      Object.assign(db, {
+        execute: async () => ({ rows: [{ id: 'root' }] }),
+      }) as never
+    );
+    const verify = vi.spyOn(relayAuth, 'checkCliRelayGrant').mockResolvedValue({ ok: true });
+    const cli = createMockWs(['cli', 'uts-cli'], {
+      role: 'cli',
+      connectionId: 'personal',
+      kiloUserId: 'fixture-user',
+      sessions: [
+        makeSession('root'),
+        makeSession('child', 'idle', 'Child', 'root'),
+        makeSession('grandchild', 'idle', 'Grandchild', 'child'),
+      ],
+      grant: {
+        sid: FIXTURE_SESSION,
+        kid: 'uts-token-fixture',
+        issuedAt: Math.floor(Date.now() / 1000),
+        expiresAt: Date.now() + 60_000,
+        personal: true,
+      },
+    });
+    mockCtx.addSocket(cli);
+    const replacement = addCliSocket(mockCtx, 'replacement');
+    const web = addWebSocket(mockCtx, 'viewer', ['root']);
+    const event = JSON.stringify({
+      type: 'event',
+      sessionId: 'grandchild',
+      parentSessionId: 'root',
+      event: 'message.updated',
+      data: {},
+    });
+    try {
+      await doInstance.webSocketMessage(cli as never, event);
+      expect(allSent(web)).toContainEqual(
+        expect.objectContaining({ type: 'event', sessionId: 'grandchild', parentSessionId: 'root' })
+      );
+      web.send.mockClear();
+
+      const entered = Promise.withResolvers<void>();
+      const pending = Promise.withResolvers<{ ok: true }>();
+      verify.mockImplementation(() => {
+        entered.resolve();
+        return pending.promise;
+      });
+      const rename = doInstance.notifySessionRenamed('root', 'Updated');
+      const lateEvent = doInstance.webSocketMessage(cli as never, event);
+      await entered.promise;
+      sendHeartbeat(doInstance, replacement, [makeSession('root')]);
+      pending.resolve({ ok: true });
+      await expect(rename).resolves.toEqual({ delivered: false });
+      await lateEvent;
+      expect(allSent(web).some(message => message.type === 'event')).toBe(false);
+      expect(allSent(cli).some(message => message.event === 'session.renamed')).toBe(false);
+      expect(ctx.storage.store.get('rename:root')).toMatchObject({ title: 'Updated' });
+    } finally {
+      verify.mockRestore();
       vi.mocked(getWorkerDb).mockReset();
     }
   });

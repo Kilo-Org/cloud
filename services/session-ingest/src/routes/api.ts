@@ -243,12 +243,18 @@ async function deleteOwnedLeafSession(
 
 const createSessionSchema = z.object({
   sessionId: sessionIdSchema,
+  parentSessionId: z.unknown().optional(),
 });
 
 const ingestVersionSchema = z.coerce.number().int().nonnegative().catch(0);
 
 api.post('/session', zodJsonValidator(createSessionSchema), async c => {
   const body = c.req.valid('json');
+  const personalOnly = c.get('userBearer') === 'uts';
+  const parent = sessionIdSchema
+    .optional()
+    .safeParse(personalOnly ? body.parentSessionId : undefined);
+  if (!parent.success) return c.json({ success: false, error: 'Invalid parent session ID' }, 400);
 
   // Reject known retired ids before inserting. If this initial probe fails,
   // the required post-insert tombstone check must still confirm availability.
@@ -277,11 +283,26 @@ api.post('/session', zodJsonValidator(createSessionSchema), async c => {
   // This is intentionally minimal; we only need a working Hyperdrive -> Postgres path.
   const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
   const kiloUserId = c.get('user_id');
-  const personalOnly = c.get('userBearer') === 'uts';
+  const parentSessionId = parent.data;
 
   const result = await db.transaction(async tx => {
     if (!(await canCreateCliSessionForUser(tx, kiloUserId))) {
       return { status: 'not_admitted' } as const;
+    }
+    if (parentSessionId) {
+      if (parentSessionId === body.sessionId) return { status: 'session_not_found' } as const;
+      const [parent] = await tx
+        .select({ id: cli_sessions_v2.session_id })
+        .from(cli_sessions_v2)
+        .where(
+          and(
+            eq(cli_sessions_v2.session_id, parentSessionId),
+            eq(cli_sessions_v2.kilo_user_id, kiloUserId),
+            isNull(cli_sessions_v2.organization_id)
+          )
+        )
+        .limit(1);
+      if (!parent) return { status: 'session_not_found' } as const;
     }
 
     const [createdRow] = await tx
@@ -289,6 +310,7 @@ api.post('/session', zodJsonValidator(createSessionSchema), async c => {
       .values({
         session_id: body.sessionId,
         kilo_user_id: kiloUserId,
+        ...(parentSessionId ? { parent_session_id: parentSessionId } : {}),
       })
       .onConflictDoNothing({
         target: [cli_sessions_v2.session_id, cli_sessions_v2.kilo_user_id],
@@ -303,7 +325,8 @@ api.post('/session', zodJsonValidator(createSessionSchema), async c => {
           and(
             eq(cli_sessions_v2.session_id, body.sessionId),
             eq(cli_sessions_v2.kilo_user_id, kiloUserId),
-            isNull(cli_sessions_v2.organization_id)
+            isNull(cli_sessions_v2.organization_id),
+            parentSessionId ? eq(cli_sessions_v2.parent_session_id, parentSessionId) : undefined
           )
         )
         .limit(1);

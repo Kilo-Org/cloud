@@ -46,8 +46,14 @@ it('accepts one monotone renewal and reports only the committed row', async () =
       )
     ).rows[0]?.value
   );
-  expect(await renew(await cutoff(10_000), generation)).toMatchObject({ ready: true });
+  const acceptBy = await cutoff(10_000);
+  expect(await renew(acceptBy, generation)).toMatchObject({ ready: true });
   expect(await committed(generation)).toBe(true);
+  const { rows } = await app.query(
+    'SELECT fresh_until_ms FROM uts.web_authority_readiness_state($1, $2)',
+    ['staging', generation]
+  );
+  expect(rows).toEqual([{ fresh_until_ms: BigInt(acceptBy) }]);
   // The same generation replays only with its own cutoff.
   expect(await renew(await cutoff(9_000), generation)).toMatchObject({ ready: false });
   // A newer generation moves the window forward; an older one never moves back.

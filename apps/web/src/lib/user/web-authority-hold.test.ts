@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it, jest } from '@jest/globals';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { UTS_WEB_HEARTBEAT_CLOCK_SKEW_MS } from '@kilocode/uts-contracts';
 import { eq, sql } from 'drizzle-orm';
 import {
   kilocode_users,
@@ -475,9 +474,10 @@ describe('durable Web authority hold', () => {
       locked.resolve(rows[0].pid);
       await gate.promise;
     });
+    let renewal: Promise<boolean> | undefined;
     try {
       const writerPid = await locked.promise;
-      const renewal = renewWebAuthorityReadiness(signal, async () => undefined, heartbeat);
+      renewal = renewWebAuthorityReadiness(signal, async () => undefined, heartbeat);
       // The renewal takes the exclusive sender fence and must wait for this
       // writer to commit; that wait is a non-granted advisory lock.
       let waiting = 0;
@@ -489,6 +489,12 @@ describe('durable Web authority hold', () => {
         waiting = rows[0]?.waiting ?? 0;
       }
       expect(waiting).toBe(1);
+      // The writer must not have to wait out a renewal that is queued behind it.
+      const { rows: armed } = await db.execute(sql`
+        SELECT 1 FROM web_uts_authority.uts_web_authority_sender_fences
+        WHERE held_until > clock_timestamp()
+      `);
+      expect(armed).toEqual([]);
       expect(heartbeat).not.toHaveBeenCalled();
       gate.resolve();
       await writer;
@@ -496,14 +502,14 @@ describe('durable Web authority hold', () => {
       expect(heartbeat).not.toHaveBeenCalled();
     } finally {
       gate.resolve();
-      await writer;
+      await Promise.allSettled([writer, renewal]);
       await db
         .delete(uts_web_authority_outbox)
         .where(eq(uts_web_authority_outbox.operation_id, operationId));
     }
   });
 
-  it('keeps writers fenced on the primary clock after losing the heartbeat response', async () => {
+  it('keeps writers fenced if the receiver clock lags and its heartbeat response is lost', async () => {
     const subject = await setup();
     const abort = new AbortController();
     const requestStarted = Promise.withResolvers<number>();
@@ -532,8 +538,8 @@ describe('durable Web authority hold', () => {
         writerStarted.resolve(rows[0].pid);
         await acquireWebAuthoritySenderFence(tx);
         const { rows: acquired } = await tx.execute<{ expired: boolean }>(sql`
-          SELECT clock_timestamp() >=
-            to_timestamp(${cutoff + UTS_WEB_HEARTBEAT_CLOCK_SKEW_MS} / 1000.0) AS expired
+          SELECT clock_timestamp() - interval '750 milliseconds' >=
+            to_timestamp(${cutoff} / 1000.0) AS expired
         `);
         await tx
           .update(kilocode_users)
@@ -594,7 +600,7 @@ describe('durable Web authority hold', () => {
             AbortSignal.timeout(5000),
             async () => undefined,
             async (_signal, request) => {
-              heldUntil = request.accept_by + UTS_WEB_HEARTBEAT_CLOCK_SKEW_MS;
+              heldUntil = request.accept_by + 1_000;
               return result;
             }
           )

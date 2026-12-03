@@ -25,6 +25,10 @@ const subjectScopes = new Set(
   Object.values(UTS_SUBJECT_OPERATIONS).map(operation => operation.scope)
 );
 
+// UTS stores accept_by verbatim. Keep writers fenced even if the Web primary
+// clock is up to one second ahead of the UTS primary clock.
+const databaseClockMarginMs = 1_000;
+
 async function checkSenderScopes() {
   await Promise.all(
     [...subjectScopes].map(scope =>
@@ -58,37 +62,40 @@ export async function withWebAuthorityReadiness<T>(
 ): Promise<T | undefined> {
   if (signal.aborted) return;
   await verifyScopes();
-  // The cutoff is the primary's clock, and the sender publishes the window as a
-  // durable row before the request can leave: a writer still honors it if this
-  // process dies while UTS may accept the renewal.
-  const { rows: window } = await db.execute<{ accept_by: string }>(sql`
-    SELECT (floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint
-      + ${UTS_WEB_HEARTBEAT_MAX_WINDOW_MS - 2 * UTS_WEB_HEARTBEAT_CLOCK_SKEW_MS})::text AS accept_by
-  `);
-  const acceptBy = Number(window[0]?.accept_by);
-  if (!Number.isSafeInteger(acceptBy) || acceptBy <= 0) return;
-  const renewalId = randomUUID();
-  await armWebAuthoritySenderFence(renewalId, acceptBy + UTS_WEB_HEARTBEAT_CLOCK_SKEW_MS);
   return db.transaction(async tx => {
     await lockWebAuthoritySenderFence(tx);
+    if (signal.aborted) return undefined;
     const exclude = (
       stream: 'organization' | 'user',
       intent:
         | typeof uts_web_authority_intents.intent_id
         | typeof uts_web_organization_authority_intents.intent_id
     ) => (allowed?.stream === stream ? sql`WHERE ${intent} <> ${allowed.intentId}` : sql``);
-    const { rows } = await tx.execute<{ settled: boolean; generation: string }>(sql`
+    const { rows } = await tx.execute<{
+      settled: boolean;
+      generation: string;
+      accept_by: string;
+    }>(sql`
       SELECT NOT (
         EXISTS (SELECT 1 FROM ${uts_web_authority_outbox}) OR
         EXISTS (SELECT 1 FROM ${uts_web_authority_intents} ${exclude('user', uts_web_authority_intents.intent_id)}) OR
         EXISTS (SELECT 1 FROM ${uts_web_organization_authority_intents} ${exclude('organization', uts_web_organization_authority_intents.intent_id)})
-      ) AS settled, txid_current()::text AS generation
+      ) AS settled, txid_current()::text AS generation,
+        (floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint
+          + ${UTS_WEB_HEARTBEAT_MAX_WINDOW_MS - 2 * UTS_WEB_HEARTBEAT_CLOCK_SKEW_MS})::text AS accept_by
     `);
     const state = rows[0];
-    const result =
-      state?.settled && !signal.aborted
-        ? await heartbeat(signal, { accept_by: acceptBy, generation: Number(state.generation) })
-        : 'refused';
+    if (!state?.settled || signal.aborted) return undefined;
+    const acceptBy = Number(state.accept_by);
+    if (!Number.isSafeInteger(acceptBy) || acceptBy <= 0) return undefined;
+
+    // Commit the row on a separate connection while retaining the exclusive
+    // lock. A writer cannot race the heartbeat, even if the renewal process dies.
+    const renewalId = randomUUID();
+    await armWebAuthoritySenderFence(renewalId, acceptBy + databaseClockMarginMs);
+    const result = signal.aborted
+      ? 'refused'
+      : await heartbeat(signal, { accept_by: acceptBy, generation: Number(state.generation) });
     if (result === 'refused') {
       await clearWebAuthoritySenderFence(tx, renewalId);
       return undefined;

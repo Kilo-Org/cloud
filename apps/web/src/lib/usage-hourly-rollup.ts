@@ -463,12 +463,22 @@ export async function rebuildUsageHourlyHour(
       for (let index = 0; index < values.length; index += INSERT_BATCH_SIZE) {
         await tx.insert(usage_hourly).values(values.slice(index, index + INSERT_BATCH_SIZE));
       }
+      // The daily rollup rebuilds a day once one of its hours has a `built_at`
+      // later than the latest one its last build read. Holding the day's lock
+      // shared, which `rebuildUsageDailyDay` takes exclusively, and reading the
+      // clock under it makes every hour committed after a daily build carry a
+      // later `built_at` than that build saw. `now()` would not: it is the
+      // transaction's start, so an hour that started earlier but committed
+      // later could hide behind another hour's newer timestamp.
+      await tx.execute(
+        sql`SELECT pg_advisory_xact_lock_shared(hashtext('usage_daily'), (${hourStart}::timestamptz AT TIME ZONE 'UTC')::date - '1970-01-01'::date)`
+      );
       await tx
         .insert(usage_hourly_hours)
-        .values({ hour: hourStart, rows: values.length })
+        .values({ hour: hourStart, rows: values.length, built_at: sql`clock_timestamp()` })
         .onConflictDoUpdate({
           target: usage_hourly_hours.hour,
-          set: { rows: values.length, built_at: sql`now()` },
+          set: { rows: values.length, built_at: sql`clock_timestamp()` },
         });
     });
 

@@ -16,6 +16,7 @@ import {
   rebuildUsageDailyDay,
   usageDailyDaysToBuild,
 } from '@/lib/usage-daily-rollup';
+import { rebuildUsageHourlyHour } from '@/lib/usage-hourly-rollup';
 
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/utils.server'),
@@ -498,5 +499,73 @@ describe('usage daily rollup', () => {
 
     expect((await dailyRows()).map(row => row.inputTokens)).toEqual([5]);
     expect(await recordedDays()).toEqual([{ day, rows: 1, hoursBuiltAt: BUILT_AT }]);
+  });
+
+  describe('a day lock shared by hourly writes and daily builds', () => {
+    const dayLockKey = (day: string) =>
+      sql`hashtext('usage_daily'), (${day}::date - '1970-01-01'::date)`;
+
+    /** Opens a transaction that runs `statements` and stays open until `release` is called. */
+    function holdTransaction(statements: ReturnType<typeof sql>[]) {
+      let release = () => {};
+      const released = new Promise<void>(resolve => (release = resolve));
+      let markHeld = () => {};
+      const held = new Promise<void>(resolve => (markHeld = resolve));
+      const done = db.transaction(async tx => {
+        for (const statement of statements) await tx.execute(statement);
+        markHeld();
+        await released;
+      });
+      return { held, release, done };
+    }
+
+    async function waitForBlockedAdvisoryLock() {
+      for (let attempt = 0; attempt < 200; attempt++) {
+        const result = await db.execute<{ waiting: number }>(
+          sql`SELECT count(*)::int AS waiting FROM pg_locks WHERE locktype = 'advisory' AND NOT granted`
+        );
+        if (result.rows[0].waiting > 0) return;
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      throw new Error('nothing waited for the day lock');
+    }
+
+    test('an hourly write waits for a daily build of its day, then lands after it', async () => {
+      const day = '2026-11-10';
+      await recordDay(day);
+      await rebuildUsageDailyDay(day, { db });
+
+      const dailyBuild = holdTransaction([sql`SELECT pg_advisory_xact_lock(${dayLockKey(day)})`]);
+      await dailyBuild.held;
+      const hourly = rebuildUsageHourlyHour(hourOf(day, 5), { db });
+      await waitForBlockedAdvisoryLock();
+      dailyBuild.release();
+      await dailyBuild.done;
+      await hourly;
+
+      expect(await usageDailyDaysToBuild(db)).toEqual([day]);
+    });
+
+    test('a daily build waits for an hourly write of its day in flight, then reads it', async () => {
+      const day = '2026-11-10';
+      await recordDay(day);
+      await insertUsageHourly({ hour: hourOf(day, 3), userNumericId: 1, inputTokens: 10 });
+      await rebuildUsageDailyDay(day, { db });
+
+      const hourlyWrite = holdTransaction([
+        sql`SELECT pg_advisory_xact_lock_shared(${dayLockKey(day)})`,
+        sql`UPDATE usage_hourly SET input_tokens = 100 WHERE hour = ${hourOf(day, 3)}::timestamptz`,
+        sql`UPDATE usage_hourly_hours SET built_at = clock_timestamp() WHERE hour = ${hourOf(day, 3)}::timestamptz`,
+      ]);
+      await hourlyWrite.held;
+      const daily = rebuildUsageDailyDay(day, { db });
+      await waitForBlockedAdvisoryLock();
+      hourlyWrite.release();
+      await hourlyWrite.done;
+      await daily;
+
+      expect((await dailyRows()).map(row => row.inputTokens)).toEqual([100]);
+      expect(await usageDailyDaysToBuild(db)).toEqual([]);
+    });
   });
 });

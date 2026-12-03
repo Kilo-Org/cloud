@@ -98,6 +98,8 @@ export async function rebuildUsageDailyDay(
       await tx.execute(sql.raw(`SET LOCAL work_mem = '${DAY_WORK_MEM}'`));
       // Serializes concurrent rebuilds of the same day, so an overlapping run
       // replaces the first run's committed rows instead of duplicating them.
+      // Hourly writes hold the same lock shared, so this waits for those in
+      // flight and none of the day's hours is recorded while the day is read.
       // The key is the day number since the epoch.
       await tx.execute(
         sql`SELECT pg_advisory_xact_lock(hashtext('usage_daily'), (${day}::date - '1970-01-01'::date))`

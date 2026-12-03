@@ -96,8 +96,8 @@ const CLIENT_ACCESSORS: ReadonlySet<string> = new Set([
 ]);
 
 type ClientEntries = {
-  /** Every name the file calls the router through, with the path prefix it stands for. */
-  readonly prefix: ReadonlyMap<string, string>;
+  /** Every name the file calls the router through, with every path prefix it was bound to. */
+  readonly prefix: ReadonlyMap<string, ReadonlySet<string>>;
   /** Assignments from a client handle the scanner cannot turn into a path prefix. */
   readonly unresolved: readonly string[];
 };
@@ -117,18 +117,25 @@ function sourceFiles(directory: string): string[] {
   return files;
 }
 
-/** The identifiers a file calls the router through, with their alias prefixes. */
+/** The identifiers a file calls the router through, with every alias prefix each was bound to. */
 function clientEntries(source: string): ClientEntries {
-  const prefix = new Map<string, string>();
+  const prefix = new Map<string, Set<string>>();
+  const bind = (name: string, value: string): boolean => {
+    const values = prefix.get(name) ?? new Set<string>();
+    const before = values.size;
+    values.add(value);
+    prefix.set(name, values);
+    return values.size !== before;
+  };
   for (const entry of CLIENT_ENTRIES) {
-    prefix.set(entry, '');
+    bind(entry, '');
   }
   for (const line of source.split('\n')) {
     if (CLIENT_CONSTRUCTORS.some(constructor => line.includes(constructor))) {
       const bound = /\b(?:const|let|var)\s+(?:\[\s*)?([A-Za-z_$][\w$]*)/.exec(line);
       const name = bound?.at(1);
       if (name !== undefined) {
-        prefix.set(name, '');
+        bind(name, '');
       }
     }
   }
@@ -137,8 +144,8 @@ function clientEntries(source: string): ClientEntries {
     const binding = (match[1] ?? '').trim();
     const rhs = (match[2] ?? '').replace(/^await\s+/, '').trim();
     const root = /^([A-Za-z_$][\w$]*)/.exec(rhs)?.at(1);
-    const base = root === undefined ? undefined : prefix.get(root);
-    if (root === undefined || base === undefined || binding === '') {
+    const bases = root === undefined ? undefined : prefix.get(root);
+    if (root === undefined || bases === undefined || binding === '') {
       return false;
     }
     const rest = rhs.slice(root.length);
@@ -153,22 +160,30 @@ function clientEntries(source: string): ClientEntries {
       return false;
     }
     const chain = (segments.at(1) ?? '').replace(/^\./, '');
-    let full = chain;
-    if (base !== '') {
-      full = chain === '' ? base : `${base}.${chain}`;
-    }
+    const prefixed = (base: string): string => {
+      if (base === '' || chain === '') {
+        return base === '' ? chain : base;
+      }
+      return `${base}.${chain}`;
+    };
+    let grew = false;
     if (binding.startsWith('{')) {
       for (const part of binding.slice(1, -1).split(',')) {
         const fields = part.split(':').map(field => field.trim());
         const key = fields.at(0);
         if (key !== undefined && key !== '') {
-          prefix.set(fields.at(1) ?? key, full === '' ? key : `${full}.${key}`);
+          for (const base of bases) {
+            const full = prefixed(base);
+            grew = bind(fields.at(1) ?? key, full === '' ? key : `${full}.${key}`) || grew;
+          }
         }
       }
     } else {
-      prefix.set(binding, full);
+      for (const base of bases) {
+        grew = bind(binding, prefixed(base)) || grew;
+      }
     }
-    return true;
+    return grew;
   };
   for (let pass = 0; pass < 8; pass += 1) {
     let changed = false;
@@ -201,26 +216,31 @@ function procedurePath(raw: string): string | null {
   return segments.length < 2 ? null : segments.join('.');
 }
 
+/** Add every procedure path one file names, once per alias prefix it was bound to. */
+function addCalledPaths(source: string, paths: Set<string>): void {
+  const { prefix } = clientEntries(source);
+  const names = [...prefix.keys()].map(name => name.replaceAll('$', String.raw`\$`));
+  const callSite = new RegExp(
+    `\\b(${names.join('|')})\\.(${IDENTIFIER}(?:\\.${IDENTIFIER})+)`,
+    'g'
+  );
+  for (const match of source.matchAll(callSite)) {
+    const chain = match[2] ?? '';
+    for (const base of prefix.get(match[1] ?? '') ?? new Set<string>()) {
+      const path = procedurePath(base === '' ? chain : `${base}.${chain}`);
+      if (path !== null) {
+        paths.add(path);
+      }
+    }
+  }
+}
+
 /** Every procedure path the app names through any client or alias, without client accessors. */
 function calledProcedurePaths(): ReadonlySet<string> {
   const paths = new Set<string>();
   for (const file of sourceFiles(SOURCE_ROOT)) {
     if (file !== COVERAGE_FILE) {
-      const source = readFileSync(file, 'utf8');
-      const { prefix } = clientEntries(source);
-      const names = [...prefix.keys()].map(name => name.replaceAll('$', String.raw`\$`));
-      const callSite = new RegExp(
-        `\\b(${names.join('|')})\\.(${IDENTIFIER}(?:\\.${IDENTIFIER})+)`,
-        'g'
-      );
-      for (const match of source.matchAll(callSite)) {
-        const base = prefix.get(match[1] ?? '') ?? '';
-        const chain = match[2] ?? '';
-        const path = procedurePath(base === '' ? chain : `${base}.${chain}`);
-        if (path !== null) {
-          paths.add(path);
-        }
-      }
+      addCalledPaths(readFileSync(file, 'utf8'), paths);
     }
   }
   return paths;

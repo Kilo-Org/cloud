@@ -46,6 +46,8 @@ function makeParams(): EfficientDecisionParams {
     clientRequestId: 'req-1',
     mode: 'code',
     userAgent: 'Kilo-Code/1.2.3',
+    feature: null,
+    parentSessionId: null,
   };
 }
 
@@ -113,7 +115,7 @@ describe('fetchEfficientAutoDecision', () => {
     const headers = init?.headers as Headers;
     expect(headers.get('authorization')).toBe('Bearer classifier-token');
     expect(headers.get('content-type')).toBe('application/json');
-    expect(result).toEqual({ decision: validDecision, costUsd: 0.001 });
+    expect(result).toMatchObject({ decision: validDecision, costUsd: 0.001 });
   });
 
   describe('routing record compatibility', () => {
@@ -140,6 +142,54 @@ describe('fetchEfficientAutoDecision', () => {
       mockedFetch.mockResolvedValueOnce(
         new Response(JSON.stringify({ ...validResponse, decision }), { status: 200 })
       );
+
+    describe.each(['efficient', 'frontier'] as const)('%s switch reasons', router => {
+      it.each([
+        ['threshold', 'threshold', 1],
+        ['cost', 'cost', 2],
+        ['capability', 'capability', 3],
+        ['future_reason', null, null],
+      ])(
+        'reads %s as %s and keeps the rest of the decision',
+        async (switchReason, expected, code) => {
+          const requestedModel = `kilo-auto/${router}`;
+          const decision = {
+            ...validDecision,
+            variant: 'high',
+            switchReason,
+            routing: { labelSource: 'fresh', switched: true, ...ranking },
+          };
+          respond(decision);
+
+          const result = await fetchEfficientAutoDecision(
+            { ...makeParams(), router, requestedModel },
+            options
+          );
+
+          expect(result).toMatchObject({
+            decision: { ...decision, switchReason: expected },
+            costUsd: validResponse.cost,
+            routingUsage: {
+              picked_model: decision.model,
+              picked_variant: decision.variant,
+              model_switched: true,
+              switch_reason: code,
+            },
+          });
+        }
+      );
+    });
+
+    it('still rejects a future reason paired with conflicting serving variants', async () => {
+      respond({
+        ...validDecision,
+        switchReason: 'future_reason',
+        variant: 'high',
+        reasoningEffort: 'low',
+      });
+
+      expect(await fetchEfficientAutoDecision(makeParams(), options)).toBeNull();
+    });
 
     const classifierResult = {
       classification: {
@@ -180,13 +230,13 @@ describe('fetchEfficientAutoDecision', () => {
         })
       );
       const fetched = await fetchEfficientAutoDecision({ ...makeParams(), router }, options);
-      expect(fetched).toEqual({ decision, costUsd: 0 });
+      expect(fetched).toMatchObject({ decision, costUsd: 0 });
     });
 
     it('accepts a decision from a worker that predates the record', async () => {
       respond(validDecision);
       const result = await fetchEfficientAutoDecision(makeParams(), options);
-      expect(result).toEqual({ decision: validDecision, costUsd: 0.001 });
+      expect(result).toMatchObject({ decision: validDecision, costUsd: 0.001 });
       expect(result?.decision).not.toHaveProperty('routing');
     });
 
@@ -263,9 +313,135 @@ describe('fetchEfficientAutoDecision', () => {
     ])('keeps the decision when the record is %s', async (_, value) => {
       respond({ ...validDecision, routing: value });
       const result = await fetchEfficientAutoDecision(makeParams(), options);
-      expect(result).toEqual({ decision: validDecision, costUsd: 0.001 });
+      expect(result).toMatchObject({ decision: validDecision, costUsd: 0.001 });
       expect(result?.decision?.routing).toBeUndefined();
     });
+
+    it.each([
+      ['efficient', 'fresh', classifierResult, 1],
+      ['efficient', 'cached', classifierResult, 2],
+      ['frontier', 'fresh', classifierResult, 1],
+      ['frontier', 'cached', classifierResult, 2],
+    ] as const)(
+      'maps a %s %s pick with its classifier attributes before the result is dropped',
+      async (router, labelSource, result, source) => {
+        const decision = {
+          ...validDecision,
+          variant: 'high',
+          switchReason: 'cost',
+          routing: { labelSource, switched: true },
+        };
+        mockedFetch.mockResolvedValueOnce(
+          new Response(JSON.stringify({ cost: 0, decision, classifierResult: result }), {
+            status: 200,
+          })
+        );
+
+        const fetched = await fetchEfficientAutoDecision({ ...makeParams(), router }, options);
+
+        expect(fetched?.routingUsage).toMatchObject({
+          task_type: 1,
+          subtask_type: 1,
+          context_complexity: 2,
+          reasoning_complexity: 3,
+          risk_level: 1,
+          execution_mode: 2,
+          requires_tools: true,
+          classification_source: source,
+          model_switched: true,
+          switch_reason: 2,
+          picked_model: validDecision.model,
+          picked_variant: 'high',
+          routing_table_version: 'v1',
+        });
+        expect(fetched?.routingUsage).not.toHaveProperty('routing_outcome');
+        expect(fetched?.routingUsage).not.toHaveProperty('parent_session_id');
+        // Reporting fields only: neither the prompt nor the normalized input is carried.
+        const serialized = JSON.stringify(fetched?.routingUsage);
+        expect(serialized).not.toContain('Fix the parser bug.');
+        expect(serialized).not.toContain('You are Kilo Code.');
+      }
+    );
+
+    it('leaves the classifier attributes unknown on a sticky pick', async () => {
+      const decision = { ...validDecision, routing: { labelSource: 'sticky', switched: false } };
+      mockedFetch.mockResolvedValueOnce(
+        new Response(JSON.stringify({ cost: 0, decision, classifierResult: null }), {
+          status: 200,
+        })
+      );
+
+      const fetched = await fetchEfficientAutoDecision(makeParams(), options);
+
+      expect(fetched?.routingUsage).toMatchObject({
+        task_type: 1,
+        subtask_type: 1,
+        context_complexity: null,
+        reasoning_complexity: null,
+        risk_level: null,
+        execution_mode: null,
+        requires_tools: null,
+        classification_source: 3,
+        model_switched: false,
+        switch_reason: null,
+        picked_model: validDecision.model,
+      });
+    });
+
+    it('maps a response from a worker that predates the record with an unknown source', async () => {
+      respond(validDecision);
+
+      const fetched = await fetchEfficientAutoDecision(makeParams(), options);
+
+      expect(fetched?.routingUsage).toMatchObject({
+        task_type: 1,
+        classification_source: null,
+        model_switched: null,
+        picked_model: validDecision.model,
+        routing_table_version: 'v1',
+      });
+    });
+
+    it('maps a null decision to unknown routing fields', async () => {
+      mockedFetch.mockResolvedValueOnce(
+        new Response(JSON.stringify({ cost: 0, decision: null, classifierResult: null }), {
+          status: 200,
+        })
+      );
+
+      const fetched = await fetchEfficientAutoDecision(makeParams(), options);
+
+      expect(fetched?.decision).toBeNull();
+      expect(Object.values(fetched?.routingUsage ?? { missing: true }).every(v => v === null)).toBe(
+        true
+      );
+    });
+  });
+
+  it('sends the product feature and parent session for classifier usage', async () => {
+    mockedFetch.mockResolvedValueOnce(new Response(JSON.stringify(validResponse), { status: 200 }));
+
+    await fetchEfficientAutoDecision(
+      { ...makeParams(), feature: 'cli', parentSessionId: 'ses_parent' },
+      options
+    );
+
+    const [, init] = mockedFetch.mock.calls[0];
+    expect(JSON.parse(init?.body as string)).toMatchObject({
+      feature: 'cli',
+      parentSessionId: 'ses_parent',
+    });
+  });
+
+  it('omits an absent feature and parent session from the worker payload', async () => {
+    mockedFetch.mockResolvedValueOnce(new Response(JSON.stringify(validResponse), { status: 200 }));
+
+    await fetchEfficientAutoDecision(makeParams(), options);
+
+    const [, init] = mockedFetch.mock.calls[0];
+    const body: unknown = JSON.parse(init?.body as string);
+    expect(body).not.toHaveProperty('feature');
+    expect(body).not.toHaveProperty('parentSessionId');
   });
 
   it('keeps the omitted router on the efficient default payload', async () => {
@@ -326,7 +502,7 @@ describe('fetchEfficientAutoDecision', () => {
         { ...makeParams(), router: 'frontier', requestedModel: 'kilo-auto/frontier' },
         options
       )
-    ).toEqual({ decision: null, costUsd: 0 });
+    ).toMatchObject({ decision: null, costUsd: 0 });
   });
 
   it('preserves zero classifier cost for worker-owned billing', async () => {
@@ -339,7 +515,7 @@ describe('fetchEfficientAutoDecision', () => {
         { status: 200 }
       )
     );
-    expect(await fetchEfficientAutoDecision(makeParams(), options)).toEqual({
+    expect(await fetchEfficientAutoDecision(makeParams(), options)).toMatchObject({
       decision: validDecision,
       costUsd: 0,
     });
@@ -475,7 +651,7 @@ describe('fetchEfficientAutoDecision', () => {
 
     const result = await fetchEfficientAutoDecision(makeParams(), options);
 
-    expect(result).toEqual({ decision: null, costUsd: 0.001 });
+    expect(result).toMatchObject({ decision: null, costUsd: 0.001 });
   });
 
   it('forwards requiredInputModalities=["image"] into constraints for an image-bearing body', async () => {

@@ -171,7 +171,7 @@ const ack = await client.initiateFromKilocodeSessionV2.mutate({
 // match the session's organization and your current membership. A personal
 // session omits the field.
 const ticketResponse = await fetch(
-  'https://your-backend.com/api/cloud-agent/sessions/stream-ticket',
+  'https://your-backend.com/api/cloud-agent-next/sessions/stream-ticket',
   {
     method: 'POST',
     headers: {
@@ -729,8 +729,9 @@ Copy and configure `.dev.vars`:
 cp .dev.vars.example .dev.vars
 ```
 
-The Hono `/internal/*` routes (billing, BYOC, `streams/close`, `widgets/approval-key`) read
-`INTERNAL_ROUTES_CREDENTIAL_ACCEPT`; `prepareSession`, `updateSession`, `cleanupSession` and both
+The Hono `/internal/*` routes (billing, BYOC, `streams/close`, `widgets/approval-key`) take only
+STS where `ENVIRONMENT=production`, whatever `INTERNAL_ROUTES_CREDENTIAL_ACCEPT` says; other
+environments read that selector. `prepareSession`, `updateSession`, `cleanupSession` and both
 `x-skip-balance-check` bypasses read `INTERNAL_CREDENTIAL_ACCEPT`. Unset or `legacy-only` keeps
 `x-internal-api-key`. `legacy-and-sts` and `sts-only` also need `STS_ENVIRONMENT` and take an STS
 service token of audience `cloud-agent-next` with the action's one scope in
@@ -764,11 +765,11 @@ the shared key on STS failure.
   balance bypasses. The user or delegated bearer stays in `Authorization`. Enable this switch
   only after `INTERNAL_CREDENTIAL_ACCEPT=legacy-and-sts` is in effect.
 - `CLOUD_AGENT_NEXT_INTERNAL_SENDER_AUTH` sends the route-scoped service token on the billing,
-  BYOC, stream close, and widget approval-key routes. Enable this switch only after
-  `INTERNAL_ROUTES_CREDENTIAL_ACCEPT=legacy-and-sts` is in effect.
+  BYOC, stream close, and widget approval-key routes. Production routes accept nothing else, so
+  the production Web sender must stay on `sts`.
 
-Roll back each sender independently to `legacy` (or unset) while its receiver still accepts
-legacy. Keep tRPC in `legacy-and-sts` when using the
+Roll back the tRPC sender to `legacy` (or unset) while its receiver still accepts legacy. Keep
+tRPC in `legacy-and-sts` when using the
 [Code Review binding](../code-review-infra/README.md#cloud-agent-next-caller-credential).
 
 #### Running

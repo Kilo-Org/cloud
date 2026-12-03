@@ -6,6 +6,7 @@
     "lib": ["ESNext"],
     "strict": true,
     "noEmit": true,
+    "allowImportingTsExtensions": true,
     "skipLibCheck": true,
     "isolatedModules": true,
     "noImplicitReturns": true,

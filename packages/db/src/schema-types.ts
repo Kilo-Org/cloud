@@ -955,6 +955,7 @@ export const AdminActionAuditAction = z.enum([
   'organization.sso.admin_portal_link.generate',
   'organization.sso.sign_in_methods_policy.set',
   'internal_bot_user.create',
+  'internal_bot_user.ensure_ci_bot',
   'sales_demo.create',
   'sales_demo.reset',
   'oss_sponsorship.enroll',
@@ -2669,6 +2670,38 @@ export const RepositoryModelOverrideSchema = z.object({
 });
 export type RepositoryModelOverride = z.infer<typeof RepositoryModelOverrideSchema>;
 
+// A source branch name excluded from automatic reviews. Trim surrounding whitespace, then
+// reject remaining whitespace and Unicode control characters. Matching is exact and case-sensitive.
+export const ExcludedBaseBranchNameSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(255)
+  .refine(value => !/\s/.test(value), 'Use a branch name with no whitespace')
+  .refine(value => !/\p{Cc}/u.test(value), 'Use a branch name with no control characters');
+
+// Bound each list so a caller cannot grow the JSONB config unbounded. The per-repository list is
+// larger because it covers every repository the owner configures.
+export const MAX_EXCLUDED_BASE_BRANCHES = 100;
+export const MAX_EXCLUDED_BASE_BRANCHES_PER_REPOSITORY = 100;
+export const MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES = 1_000;
+
+// Per-repository source-branch exclusion. `repository_id` matches the platform repository ID by
+// exact value and type, exactly like `RepositoryModelOverrideSchema.repository_id`; the display
+// name is carried for the settings UI and is never used for matching. Uniqueness is enforced at
+// the write boundary, not here, so an older stored row still parses.
+export const RepositoryExcludedBaseBranchesSchema = z.object({
+  repository_id: z.union([z.number(), z.string()]),
+  repo_full_name: z.string().max(511),
+  branches: z
+    .array(ExcludedBaseBranchNameSchema)
+    .min(1)
+    .max(MAX_EXCLUDED_BASE_BRANCHES_PER_REPOSITORY),
+});
+export type RepositoryExcludedBaseBranchesEntry = z.infer<
+  typeof RepositoryExcludedBaseBranchesSchema
+>;
+
 export const ReviewGuidelineSourceRepositoriesSchema = z
   .array(
     z
@@ -2710,6 +2743,20 @@ export const CodeReviewAgentConfigSchema = z.object({
   manually_added_repositories: z.array(ManuallyAddedRepositorySchema).optional(),
   // Per-repository model overrides. Absent/empty = every repo uses the global model_slug.
   repository_model_overrides: z.array(RepositoryModelOverrideSchema).optional(),
+  // Owner-wide source-branch exclusions for automatic reviews on this platform. Despite the
+  // legacy key, only the exact, case-sensitive source branch name is compared. A match here or
+  // in the per-repository list skips automatic review. An absent or empty list adds no exclusions.
+  // Manual reviews and direct user retries are unaffected.
+  excluded_base_branches: z
+    .array(ExcludedBaseBranchNameSchema)
+    .max(MAX_EXCLUDED_BASE_BRANCHES)
+    .optional(),
+  // Per-repository source-branch exclusions. Match the exact typed repository ID, not the display
+  // name. Additive with `excluded_base_branches`.
+  repository_excluded_base_branches: z
+    .array(RepositoryExcludedBaseBranchesSchema)
+    .max(MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES)
+    .optional(),
   // Per-repository council opt-in. A repository whose ID is listed here runs the COUNCIL review
   // type on automated (webhook) reviews, using the single org-level `council` config above.
   // Absent/empty = no repo runs council automatically. Only meaningful when the org is
@@ -2898,6 +2945,8 @@ export type SecurityFindingAnalysis = {
   triageModel?: string;
   analysisModel?: string;
   triggeredByUserId?: string;
+  manualTriageCommandId?: string;
+  resultReadAuth?: 'sts';
   correlationId?: string;
 };
 
@@ -3395,7 +3444,6 @@ export type CustomLlmXApiKeyCredentials = z.infer<typeof CustomLlmXApiKeyCredent
  */
 export const CustomLlmSecureProxyCredentialsSchema = z.object({
   type: z.literal('secure_proxy'),
-  proxy_secret: z.string().min(1),
   config: z.object({
     url: SecureProxyUpstreamUrlSchema,
     extra_headers: CustomLlmExtraHeadersSchema.optional(),
@@ -3908,6 +3956,9 @@ export const CustomLlmPublicSchema = z.object({
   inference_providers: z.array(CustomLlmInferenceProviderSlugSchema).min(1),
   /** Shown in model pickers instead of the private custom LLM disclaimer. */
   description: z.string().trim().min(1),
+  /** True refuses anonymous callers, which a free public custom LLM otherwise serves. It also
+   * keeps the model out of `kilo-auto/free`. A paid model already requires authentication. */
+  require_authentication: z.boolean().optional(),
 });
 
 export type CustomLlmPublic = z.infer<typeof CustomLlmPublicSchema>;
@@ -4221,45 +4272,33 @@ export const PreferredProviderOrderConfigSchema = z.object({
 
 export type PreferredProviderOrderConfig = z.infer<typeof PreferredProviderOrderConfigSchema>;
 
-export const CUSTOM_PRICING_MAX_MODELS = 500;
+export const CUSTOM_PRICING_MAX_FREE_MODELS = 500;
 
-export const CustomPricingSchema = z.object({
-  model: GatewayModelIdSchema,
-  pricing: CustomPricingTiersSchema,
-  /** Human-readable discount shown in the model name; never used in calculations. */
-  discountPercentage: z.number().gt(0).lte(100).optional(),
-  /** Only use this pricing when the upstream response does not report a market cost. */
-  fallbackOnly: z.boolean().optional(),
-});
-
-export type CustomPricing = z.infer<typeof CustomPricingSchema>;
-
-/** Stored as an array because jsonb does not keep object key order. */
+/** Per-model custom pricing (`models`) was removed in https://github.com/Kilo-Org/cloud/pull/13568;
+ * revert that PR to restore it. */
 export const CustomPricingConfigSchema = z.object({
-  models: z
-    .array(CustomPricingSchema)
-    .max(CUSTOM_PRICING_MAX_MODELS)
+  /** Exact model ids `isFreeModel` treats as free, on top of its built-in id rules. */
+  free_models: z
+    .array(GatewayModelIdSchema)
+    .max(CUSTOM_PRICING_MAX_FREE_MODELS)
     .superRefine((models, ctx) => {
       const seen = new Set<string>();
-      for (const [index, { model }] of models.entries()) {
+      for (const [index, model] of models.entries()) {
         if (seen.has(model)) {
-          ctx.addIssue({
-            code: 'custom',
-            message: `Duplicate model "${model}"`,
-            path: [index, 'model'],
-          });
+          ctx.addIssue({ code: 'custom', message: `Duplicate model "${model}"`, path: [index] });
         }
-        // A latest alias is billed at the custom pricing of the model it resolves to.
+        // The gateway decides whether a latest alias is free by the model it resolves to.
         if (model.startsWith('~')) {
           ctx.addIssue({
             code: 'custom',
-            message: `"${model}" is a latest alias. Aliases are billed at their target model's custom pricing, so add an entry for the target model instead.`,
-            path: [index, 'model'],
+            message: `"${model}" is a latest alias. Aliases are free when their target model is, so add the target model instead.`,
+            path: [index],
           });
         }
         seen.add(model);
       }
-    }),
+    })
+    .default([]),
 });
 
 export type CustomPricingConfig = z.infer<typeof CustomPricingConfigSchema>;
@@ -4504,6 +4543,12 @@ export const CODE_REVIEW_TERMINAL_REASONS = [
   'session_import_failed',
   'setup_command_failed',
   'container_shutdown',
+  // The review completed, but its provider summary was never published to the
+  // merge request. Set by the web completion gate for GitLab provider reviews,
+  // where the agent posts the note itself and there is no provider-verified
+  // publication signal to trust. Deliberately NOT benign: it is a publish-rate
+  // regression signal, not a customer or billing outcome.
+  'review_summary_not_published',
   // Closed out by the stale review reaper because it sat in a non-terminal state
   // past the reap threshold. Distinct from 'timeout', which means the agent
   // itself timed out; this one means nothing ever reported back at all.

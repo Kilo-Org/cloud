@@ -273,9 +273,12 @@ test.each([true, false])(
       ...chatGptProof,
       facts: { ...chatGptProof.facts, utsImportHandoffId: handoffId },
     });
-    jest
-      .mocked(getBrowserSessionState)
-      .mockResolvedValue({ status: 'signed_in', family: 'uts', expires: '2099-01-01T00:00:00Z' });
+    jest.mocked(getBrowserSessionState).mockResolvedValue({
+      status: 'signed_in',
+      family: 'uts',
+      expires: '2099-01-01T00:00:00Z',
+      isNewUser: false,
+    });
     jest.mocked(getUserFromAuth).mockResolvedValue({
       user: matches ? account : { ...account, id: 'different-fixture' },
       browserSessionFamily: 'uts',
@@ -316,6 +319,29 @@ test.each(['lost claim', 'foreign origin', 'wrong original binding'])(
   }
 );
 
+test('a parked guided proof is refused, not settled as a sign-in, once the move is paused', async () => {
+  const prior = process.env.UTS_BROWSER_SESSIONS;
+  process.env.UTS_BROWSER_SESSIONS = 'off';
+  try {
+    const guided = {
+      ...proof,
+      facts: { ...proof.facts, returnPath: '/users/move-account', guidedProof: true },
+    };
+    jest.mocked(readBrowserContinuation).mockResolvedValue(guided);
+    jest.mocked(consumeBrowserContinuation).mockResolvedValue(guided);
+    const response = await complete();
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: 'fresh_sign_in_required' });
+    expect(response.headers.getSetCookie()).toEqual([]);
+    expect(consumeBrowserContinuation).not.toHaveBeenCalled();
+    expect(createOrUpdateUser).not.toHaveBeenCalled();
+    expect(publishBrowserAuthority).not.toHaveBeenCalled();
+  } finally {
+    if (prior === undefined) delete process.env.UTS_BROWSER_SESSIONS;
+    else process.env.UTS_BROWSER_SESSIONS = prior;
+  }
+});
+
 test('post-publication audit and posture errors cannot discard the committed cookies', async () => {
   jest.mocked(recordAuthEvent).mockRejectedValue(new Error('fixture audit outage'));
   jest.mocked(scheduleNewSignInCheck).mockRejectedValue(new Error('fixture notice outage'));
@@ -355,9 +381,11 @@ test('an issuer outage or an unconfirmed prior retirement gives a cookie-free 50
 
   jest.mocked(getBrowserSessionState).mockResolvedValue({ status: 'ended', retirement: 'pending' });
   jest.mocked(ownsBrowserReservation).mockReturnValue(true);
-  jest
-    .mocked(endBrowserSession)
-    .mockResolvedValueOnce({ kind: 'ended', setCookies: ['unscoped-must-not-forward'] });
+  jest.mocked(endBrowserSession).mockResolvedValueOnce({
+    kind: 'ended',
+    setCookies: ['unscoped-must-not-forward'],
+    othersEnded: true,
+  });
   const retried = await complete(`${cookie}; __Host-kilo-web-session=fixture`);
   expect(retried.status).toBe(200);
   expect(retried.headers.getSetCookie()).toEqual(publishedCookies);
@@ -381,6 +409,7 @@ test.each([true, false])(
       status: 'signed_in',
       family: 'uts',
       expires: '2099-01-01T00:00:00.000Z',
+      isNewUser: false,
     });
     jest.mocked(getUserFromAuth).mockResolvedValue({
       user: same ? account : { ...account, id: 'other-account-fixture' },

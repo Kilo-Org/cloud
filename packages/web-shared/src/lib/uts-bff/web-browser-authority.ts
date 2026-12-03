@@ -9,12 +9,19 @@ import {
 import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
-import { isWebSessionCurrent } from '@kilocode/web-shared/lib/web-session-revocation';
+import {
+  isWebSessionCurrent,
+  revokeWebSessions,
+} from '@kilocode/web-shared/lib/web-session-revocation';
 import {
   db,
   type DrizzleConnection,
   type DrizzleTransaction,
 } from '@kilocode/web-shared/lib/drizzle';
+import {
+  storeBrowserSessionRetirement,
+  type BrowserSessionRetirement,
+} from './web-browser-retirement';
 
 const COOKIE_LIFETIME_SECONDS = 30 * 24 * 60 * 60;
 const PROOF_LIFETIME_SECONDS = 120;
@@ -33,6 +40,7 @@ const MAX_COOKIE_HEADER_LENGTH = 32 * 1024;
 const MAX_BINDING_CANDIDATES = 8;
 // A deletion has no ordinary end receipt, whose SHA-256 hash is always hex.
 const ACCOUNT_DELETION_SETTLED = 'account-deleted';
+const BROWSER_START_RECOVERY = 'browser-start-recovery';
 
 export type BrowserAuthority = typeof web_browser_authorities.$inferSelect;
 export type BrowserContinuation = typeof web_browser_continuations.$inferSelect;
@@ -288,18 +296,29 @@ export async function readBrowserAuthority(
   cookieHeader: string | null,
   secure: boolean
 ): Promise<BrowserAuthorityRead> {
+  return selectBrowserAuthority(cookieHeader, secure);
+}
+
+async function selectBrowserAuthority(
+  cookieHeader: string | null,
+  secure: boolean,
+  tx?: DrizzleTransaction
+): Promise<BrowserAuthorityRead> {
   if (cookieHeader === null) return { kind: 'unbound' };
   const parsed = parseBrowserAuthorityCookies(cookieHeader, secure);
   if (parsed === null) return { kind: 'unavailable' };
   const { bindings, credentials } = parsed;
-  if (bindings.size === 0) return { kind: credentials.size > 0 ? 'unavailable' : 'unbound' };
+  // An authority cookie whose binding cookie is gone can never be selected again: signed out.
+  if (bindings.size === 0) return { kind: 'unbound' };
 
   try {
-    const authorities = await db
+    const query = (tx ?? db)
       .select()
       .from(web_browser_authorities)
-      .where(inArray(web_browser_authorities.binding_hash, [...bindings.keys()]))
-      .limit(bindings.size);
+      .where(inArray(web_browser_authorities.binding_hash, [...bindings.keys()]));
+    const authorities = await (tx
+      ? query.orderBy(web_browser_authorities.binding_hash).for('update')
+      : query.limit(bindings.size));
     if (authorities.length !== bindings.size) return { kind: 'unavailable' };
     const now = Date.now();
     let established: BrowserAuthority | undefined;
@@ -362,6 +381,53 @@ export async function readBrowserAuthority(
   }
 }
 
+export async function endInitialBrowserSession(
+  cookieHeader: string | null,
+  secure: boolean,
+  expected: BrowserAuthority,
+  userId: string,
+  pepper: string | null,
+  revokeAll: boolean
+): Promise<boolean> {
+  return db.transaction(async tx => {
+    // Publication takes the account lock before the authority lock. Recheck both
+    // snapshots under those locks before rotating the account pepper.
+    const [user] = await tx
+      .select({ web_session_pepper: kilocode_users.web_session_pepper })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, userId))
+      .for('update');
+    if (!user || !isWebSessionCurrent(pepper, user)) return false;
+    const selected = await selectBrowserAuthority(cookieHeader, secure, tx);
+    if (
+      selected.kind !== 'initial' ||
+      selected.authority.binding_hash !== expected.binding_hash ||
+      selected.authority.generation !== expected.generation
+    ) {
+      return false;
+    }
+    const reservation = browserReservation(selected.authority);
+    if (reservation.kind !== 'idle') {
+      if (reservation.kind !== 'issue') return false;
+      const [cleared] = await tx
+        .update(web_browser_authorities)
+        .set(idleReservation)
+        .where(
+          and(
+            eq(web_browser_authorities.binding_hash, expected.binding_hash),
+            eq(web_browser_authorities.generation, expected.generation),
+            eq(web_browser_authorities.reservation_hash, reservation.hash),
+            lte(web_browser_authorities.reservation_expires_at, sql`clock_timestamp()`)
+          )
+        )
+        .returning({ generation: web_browser_authorities.generation });
+      if (cleared === undefined) return false;
+    }
+    if (revokeAll) await revokeWebSessions(userId, tx);
+    return true;
+  });
+}
+
 export async function storeBrowserContinuation(
   proof: string,
   authority: Pick<BrowserAuthority, 'binding_hash' | 'generation'>,
@@ -369,20 +435,32 @@ export async function storeBrowserContinuation(
     Partial<Pick<BrowserContinuation, 'user_id' | 'captcha_guid' | 'facts'>>,
   lifetimeSeconds = PROOF_LIFETIME_SECONDS
 ): Promise<void> {
-  await db.transaction(async tx => {
+  await storeContinuation(proof, authority, init, lifetimeSeconds);
+}
+
+async function storeContinuation(
+  proof: string,
+  authority: Pick<BrowserAuthority, 'binding_hash' | 'generation'>,
+  init: Pick<BrowserContinuation, 'kind'> &
+    Partial<Pick<BrowserContinuation, 'user_id' | 'captcha_guid' | 'facts'>>,
+  lifetimeSeconds: number
+): Promise<boolean> {
+  return db.transaction(async tx => {
     if (
       !(await continuationSubjectsAvailable(tx, init.user_id, init.captcha_guid)) ||
       !(await lockContinuationAuthority(tx, authority))
     ) {
       throw new Error('Browser continuation authority is no longer current');
     }
-    await tx.insert(web_browser_continuations).values({
-      ...init,
-      proof_hash: hash(proof),
+    const common = {
       binding_hash: authority.binding_hash,
       generation: authority.generation,
       expires_at: deadline(lifetimeSeconds),
-    });
+    };
+    await tx
+      .insert(web_browser_continuations)
+      .values({ ...init, ...common, proof_hash: hash(proof) });
+    return true;
   });
 }
 
@@ -491,6 +569,90 @@ async function lockContinuationAuthority(
   return matched !== undefined;
 }
 
+/**
+ * A guided account move proved the previous sign-in in the middle of this browser's own Web
+ * authorization. UTS names the exact authorization it will resume (`state`) from its guided
+ * continuation. Bind only that pending start, on this binding, to the proved account and move it
+ * to the binding's current generation, so the resumed sign-in can finish only as that account.
+ * Every other pending start keeps its generation and stays stale.
+ *
+ * The proved account is vouched for in one of two ways: an email or provider proof published the
+ * account's own legacy session on this binding (`session`), or a passkey proof left a signed proof
+ * bound to this exact binding and generation (`proof`), which the caller has verified.
+ */
+export async function carryGuidedWebSignIn(
+  cookieHeader: string | null,
+  secure: boolean,
+  state: string,
+  owner: {
+    userId: string;
+    proof?: { binding: string; generation: string };
+  }
+): Promise<'carried' | 'none' | 'unavailable'> {
+  const selected = await readBrowserAuthority(cookieHeader, secure);
+  if (selected.kind === 'unavailable') return 'unavailable';
+  if (selected.kind !== 'initial' && selected.kind !== 'current' && selected.kind !== 'ended') {
+    return 'none';
+  }
+  const { authority } = selected;
+  const vouched = owner.proof
+    ? authority.binding_hash === owner.proof.binding &&
+      authority.generation === owner.proof.generation
+    : selected.kind === 'current' &&
+      authority.family === 'nextauth' &&
+      authority.user_id === owner.userId;
+  if (!vouched) return 'none';
+  const facts = { expected_subject: owner.userId };
+  return db.transaction(async tx => {
+    if (!(await lockContinuationAuthority(tx, authority))) return 'none';
+    const carried = await tx
+      .update(web_browser_continuations)
+      .set({ generation: authority.generation, facts })
+      .where(
+        and(
+          eq(web_browser_continuations.proof_hash, hash(state)),
+          eq(web_browser_continuations.binding_hash, authority.binding_hash),
+          eq(web_browser_continuations.kind, 'uts_start'),
+          isNull(web_browser_continuations.user_id),
+          // A repeated resume of the same move finds the start it already bound.
+          or(
+            isNull(web_browser_continuations.facts),
+            sql`${web_browser_continuations.facts} = ${JSON.stringify(facts)}::jsonb`
+          ),
+          gt(web_browser_continuations.expires_at, sql`now()`)
+        )
+      )
+      .returning({ proof: web_browser_continuations.proof_hash });
+    return carried.length === 1 ? 'carried' : 'none';
+  });
+}
+
+export async function attachBrowserEnrollment(
+  tx: DrizzleTransaction,
+  proof: BrowserContinuation,
+  userId: string,
+  facts: BrowserContinuation['facts']
+): Promise<void> {
+  if (!(await lockContinuationAuthority(tx, proof))) {
+    throw new Error('Enrollment browser changed before account creation');
+  }
+  const [saved] = await tx
+    .update(web_browser_continuations)
+    .set({ user_id: userId, facts })
+    .where(
+      and(
+        eq(web_browser_continuations.proof_hash, proof.proof_hash),
+        eq(web_browser_continuations.binding_hash, proof.binding_hash),
+        eq(web_browser_continuations.generation, proof.generation),
+        eq(web_browser_continuations.kind, 'legacy_sign_in'),
+        isNull(web_browser_continuations.user_id),
+        gt(web_browser_continuations.expires_at, sql`now()`)
+      )
+    )
+    .returning({ id: web_browser_continuations.proof_hash });
+  if (!saved) throw new Error('Enrollment proof expired before account creation');
+}
+
 export async function replaceOAuthStartWithVerification(
   state: string,
   proof: string,
@@ -581,10 +743,7 @@ function claimableReservation(action: BrowserAuthorityAction) {
         : or(
             eq(web_browser_authorities.reservation_action, 'issue'),
             action === 'end_all'
-              ? and(
-                  eq(web_browser_authorities.reservation_action, 'end_all'),
-                  eq(web_browser_authorities.reservation_rotated, false)
-                )
+              ? eq(web_browser_authorities.reservation_action, 'end_all')
               : undefined
           )
     )
@@ -598,45 +757,76 @@ const idleReservation = {
   reservation_expires_at: null,
 };
 
+export function isBrowserStartRecovery(authority: BrowserAuthority): boolean {
+  return authority.state === 'ended' && authority.last_end_hash === BROWSER_START_RECOVERY;
+}
+
 /** A same-origin start can reconcile a dead generation without issuing a new binding. */
 export async function recoverBrowserAuthority(
-  read: Extract<BrowserAuthorityRead, { kind: 'recoverable' }>,
+  read: Extract<BrowserAuthorityRead, { kind: 'recoverable' | 'ended' }>,
   cookieHeader: string | null,
-  secure: boolean
+  secure: boolean,
+  startState?: string
 ): Promise<{ authority: BrowserAuthority; setCookies: readonly string[] } | undefined> {
   const { authority } = read;
+  if (read.kind === 'ended' && (startState === undefined || !isBrowserStartRecovery(authority))) {
+    return undefined;
+  }
   const parsed = cookieHeader === null ? null : parseBrowserAuthorityCookies(cookieHeader, secure);
   if (!parsed?.bindings.has(authority.binding_hash)) return undefined;
   const credential = parsed.credentials.get(authority.generation);
   if (
     credential !== undefined &&
-    (read.retirement === 'local' || hash(credential) !== authority.credential_hash)
+    (read.kind === 'ended' ||
+      read.retirement === 'local' ||
+      hash(credential) !== authority.credential_hash)
   ) {
     return undefined;
   }
-  const [ended] = await db
-    .update(web_browser_authorities)
-    .set({
-      ...idleReservation,
-      state: 'ended',
-      generation: randomUUID(),
-      family: null,
-      user_id: null,
-      credential_hash: null,
-    })
-    .where(
-      and(
-        eq(web_browser_authorities.binding_hash, authority.binding_hash),
-        eq(web_browser_authorities.generation, authority.generation),
-        eq(web_browser_authorities.state, 'live'),
-        gt(web_browser_authorities.binding_expires_at, sql`now()`),
-        claimableReservation('end'),
-        read.retirement === 'expired'
-          ? lte(web_browser_authorities.expires_at, sql`now()`)
-          : eq(web_browser_authorities.family, 'nextauth')
+  const recover = async (connection: DrizzleConnection) => {
+    const [ended] = await connection
+      .update(web_browser_authorities)
+      .set({
+        ...idleReservation,
+        state: 'ended',
+        generation: randomUUID(),
+        family: null,
+        user_id: null,
+        credential_hash: null,
+        ...(startState === undefined ? {} : { last_end_hash: BROWSER_START_RECOVERY }),
+      })
+      .where(
+        and(
+          eq(web_browser_authorities.binding_hash, authority.binding_hash),
+          eq(web_browser_authorities.generation, authority.generation),
+          eq(web_browser_authorities.state, read.kind === 'ended' ? 'ended' : 'live'),
+          gt(web_browser_authorities.binding_expires_at, sql`now()`),
+          claimableReservation('end'),
+          read.kind === 'ended'
+            ? eq(web_browser_authorities.last_end_hash, BROWSER_START_RECOVERY)
+            : read.retirement === 'expired'
+              ? lte(web_browser_authorities.expires_at, sql`now()`)
+              : eq(web_browser_authorities.family, 'nextauth')
+        )
       )
-    )
-    .returning();
+      .returning();
+    return ended;
+  };
+  const ended =
+    startState === undefined
+      ? await recover(db)
+      : await db.transaction(async tx => {
+          const next = await recover(tx);
+          if (next === undefined) return undefined;
+          await tx.insert(web_browser_continuations).values({
+            proof_hash: hash(startState),
+            binding_hash: next.binding_hash,
+            generation: next.generation,
+            kind: 'uts_start',
+            expires_at: deadline(600),
+          });
+          return next;
+        });
   return ended === undefined
     ? undefined
     : {
@@ -659,7 +849,11 @@ export async function reserveBrowserAuthority(
     .set({
       reservation_hash: hash(operation),
       reservation_action: action,
-      reservation_rotated: false,
+      // A new end-all that takes over an expired one which already rotated the pepper continues it.
+      reservation_rotated:
+        action === 'end_all'
+          ? sql`(${web_browser_authorities.reservation_action} is not distinct from 'end_all' and ${web_browser_authorities.reservation_rotated})`
+          : false,
       reservation_expires_at: expiresAt,
     })
     .where(
@@ -769,17 +963,20 @@ export async function consumeBrowserContinuation(
   expected: BrowserAuthority,
   kind: BrowserContinuation['kind'],
   action: BrowserAuthorityAction | null,
-  operation = proof,
+  operation:
+    | string
+    | { pending: string; onClaim: (row: BrowserContinuation) => string | null } = proof,
   replaceOperation?: string
 ): Promise<BrowserContinuation | undefined> {
   // Match deletion's authority → continuation lock order; an absent proof rolls back the claim.
+  const pendingOperation = typeof operation === 'string' ? operation : operation.pending;
   return db
     .transaction(async tx => {
       if (
         !(await reserveBrowserAuthority(
           expected.binding_hash,
           expected.generation,
-          operation,
+          pendingOperation,
           action ?? 'issue',
           tx,
           undefined,
@@ -803,12 +1000,19 @@ export async function consumeBrowserContinuation(
         )
         .returning();
       if (claimed === undefined) throw claimLost;
+      // Select the final operation under the same lock; refusal rolls back both writes.
+      const claimedOperation =
+        typeof operation === 'string' ? operation : operation.onClaim(claimed);
+      if (claimedOperation === null) throw claimLost;
       if (action === null) {
-        await releaseBrowserAuthority(expected, operation, tx);
+        await releaseBrowserAuthority(expected, pendingOperation, tx);
       } else {
         await tx
           .update(web_browser_authorities)
           .set({
+            ...(claimedOperation === pendingOperation
+              ? {}
+              : { reservation_hash: hash(claimedOperation) }),
             reservation_expires_at:
               kind === 'legacy_sign_in' ? deadline(ISSUE_LEASE_SECONDS) : claimed.expires_at,
             ...(kind === 'legacy_sign_in' &&
@@ -817,7 +1021,7 @@ export async function consumeBrowserContinuation(
               ? ({ state: 'ended', family: null, user_id: null, credential_hash: null } as const)
               : {}),
           })
-          .where(ownedReservation(expected, operation));
+          .where(ownedReservation(expected, pendingOperation));
       }
       return claimed;
     })
@@ -897,6 +1101,7 @@ export async function publishBrowserAuthority(
     userId: string;
     credential: string;
     expiresAt: string;
+    retirement?: BrowserSessionRetirement;
   },
   secure: boolean,
   cookieHeader: string | null
@@ -948,7 +1153,9 @@ export async function publishBrowserAuthority(
         state: 'live',
         expires_at: new Date(authorityExpiry).toISOString(),
         ...(firstPublication ? { binding_expires_at: bindingExpiry.toISOString() } : {}),
-        ...(expected.last_end_hash === ACCOUNT_DELETION_SETTLED ? { last_end_hash: null } : {}),
+        ...(expected.last_end_hash === ACCOUNT_DELETION_SETTLED || isBrowserStartRecovery(expected)
+          ? { last_end_hash: null }
+          : {}),
         ...idleReservation,
       })
       .where(
@@ -960,6 +1167,9 @@ export async function publishBrowserAuthority(
         )
       )
       .returning({ generation: web_browser_authorities.generation });
+    if (row !== undefined && publication.retirement !== undefined) {
+      await storeBrowserSessionRetirement(tx, publication.retirement);
+    }
     return row;
   });
   if (published === undefined) return null;
@@ -1002,7 +1212,6 @@ export function staleBrowserAuthorityCookies(
 ): readonly string[] {
   if (
     cookieHeader === null ||
-    selected.kind === 'unbound' ||
     selected.kind === 'unavailable' ||
     selected.kind === 'initial' ||
     !hasScopedBrowserAuthority(cookieHeader)
@@ -1010,7 +1219,11 @@ export function staleBrowserAuthorityCookies(
     return [];
   }
   const parsed = parseBrowserAuthorityCookies(cookieHeader, secure);
-  if (!parsed?.bindings.has(selected.authority.binding_hash)) return [];
+  if (parsed === null) return [];
+  if (selected.kind === 'unbound') {
+    return parsed.bindings.size === 0 ? observedPredecessors(parsed.credentials, secure) : [];
+  }
+  if (!parsed.bindings.has(selected.authority.binding_hash)) return [];
   if (selected.kind === 'ended' && parsed.credentials.has(selected.authority.generation)) return [];
   return observedPredecessors(parsed.credentials, secure, selected.authority.generation);
 }

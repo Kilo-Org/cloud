@@ -1,0 +1,27 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "models-health-check",
+  // Top level is PRODUCTION; this Worker deploys production only.
+  "account_id": "e115e769bcdd4c3d66af59d3332cb394",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-12-02",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "upload_source_maps": true,
+  "observability": { "enabled": true, "traces": { "enabled": false } },
+  "logpush": true,
+  "vars": {
+    "MODELS_HEALTH_CHECK_ENABLED": "false",
+    "WEB_APP_ORIGIN": "https://app.kilo.ai",
+  },
+  "services": [
+    {
+      "binding": "STS",
+      "service": "sts",
+      "entrypoint": "SecretsBroker",
+      "props": { "caller": "models-health-check" },
+    },
+  ],
+  "triggers": { "crons": ["*/30 * * * *"] },
+}

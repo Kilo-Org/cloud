@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { createServer } from 'node:http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as z from 'zod';
+import { stsBinding } from './test-support/sts-bundle';
 import {
   BenchmarkModelSummarySchema,
   BenchmarkRegistryResponseSchema,
@@ -14,7 +15,17 @@ import {
   type BenchmarkRun,
   type RoutingTable,
 } from '@kilocode/auto-routing-contracts';
+import {
+  KILO_API_AUDIENCE,
+  KILO_API_AUTO_ROUTING_READ_SCOPE,
+  KILO_API_BENCHMARK_CATALOG_SCOPE,
+  KILO_GATEWAY_AUDIENCE,
+  KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
+  KILO_GATEWAY_INFERENCE_SCOPE,
+  UTS_BOT_TOKEN_MINT_SCOPE,
+} from '@kilocode/uts-contracts';
 import { app } from './index';
+import { STS_ENV, stsBearer, stsOnlyFetch, warmStsVerifier } from './test-support/sts-request-auth';
 import type * as DbModule from './db';
 import type * as ExecutableModelsModule from './executable-models';
 import type * as ProfilesModule from './profiles';
@@ -237,8 +248,10 @@ function schedulerDatabase(db: DatabaseSync): D1Database {
 }
 
 const env = {
+  ...STS_ENV,
   INTERNAL_API_SECRET_PROD: { get: tokenGet },
   BOT_TOKEN_MINT_SECRET: { get: async () => 'mint-secret' },
+  STS: stsBinding({ INTERNAL_API_SECRET: 'bench-token', BOT_TOKEN_MINT_SECRET: 'mint-secret' }),
   BENCH_DB: undefined,
   BENCH_QUEUE: { sendBatch: queueSendBatch, send: queueSend },
   BENCHMARK_SCHEDULER_CONFIG: '{}',
@@ -261,23 +274,28 @@ function request(path: string, init: RequestInit = {}) {
   return app.request(`https://bench.example.com${path}`, init, env, executionCtx);
 }
 
-function authedGet(path: string) {
-  return request(path, { headers: { authorization: 'Bearer bench-token' } });
+async function authedGet(path: string) {
+  return request(path, {
+    headers: { authorization: `Bearer ${await stsBearer('GET', path.split('?')[0] ?? path)}` },
+  });
 }
 
-function authedPost(path: string, body: unknown) {
+async function authedPost(path: string, body: unknown) {
   return request(path, {
     method: 'POST',
-    headers: { authorization: 'Bearer bench-token', 'content-type': 'application/json' },
+    headers: {
+      authorization: `Bearer ${await stsBearer('POST', path.split('?')[0] ?? path)}`,
+      'content-type': 'application/json',
+    },
     body: JSON.stringify(body),
   });
 }
 
-function authedPut(path: string, body: unknown, extraHeaders: Record<string, string> = {}) {
+async function authedPut(path: string, body: unknown, extraHeaders: Record<string, string> = {}) {
   return request(path, {
     method: 'PUT',
     headers: {
-      authorization: 'Bearer bench-token',
+      authorization: `Bearer ${await stsBearer('PUT', path.split('?')[0] ?? path)}`,
       'content-type': 'application/json',
       ...extraHeaders,
     },
@@ -290,7 +308,9 @@ afterEach(() => {
   sqlite.close();
 });
 
-beforeEach(() => {
+beforeEach(async () => {
+  vi.stubGlobal('fetch', stsOnlyFetch);
+  await warmStsVerifier();
   vi.clearAllMocks();
   sqlite = new DatabaseSync(':memory:');
   // The real migration set, not a hand-written subset: the save path drains a queue that
@@ -405,7 +425,7 @@ describe('auth middleware', () => {
   it('rejects requests without a bearer token', async () => {
     const res = await request('/admin/config');
     expect(res.status).toBe(401);
-    await expect(res.json()).resolves.toEqual({ error: 'Unauthorized' });
+    expect(res.headers.get('www-authenticate')).toContain('resource_metadata=');
   });
 
   it('rejects requests with the wrong bearer token', async () => {
@@ -422,7 +442,7 @@ describe('auth middleware', () => {
       body: JSON.stringify(TEST_CONFIG),
     });
     expect(res.status).toBe(401);
-    await expect(res.json()).resolves.toEqual({ error: 'Unauthorized' });
+    expect(res.headers.get('www-authenticate')).toContain('resource_metadata=');
     expect(getConfigRows).not.toHaveBeenCalled();
     expect(replaceConfig).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
@@ -443,7 +463,7 @@ describe('auth middleware', () => {
   it('requires a bearer token to read the routing table', async () => {
     const res = await request('/admin/routing-table');
     expect(res.status).toBe(401);
-    await expect(res.json()).resolves.toEqual({ error: 'Unauthorized' });
+    expect(res.headers.get('www-authenticate')).toContain('resource_metadata=');
     expect(getLatestRoutingTable).not.toHaveBeenCalled();
   });
 
@@ -588,7 +608,7 @@ describe('PUT /admin/config', () => {
     const res = await request('/admin/config', {
       method: 'PUT',
       headers: {
-        authorization: 'Bearer bench-token',
+        authorization: `Bearer ${await stsBearer('PUT', '/admin/config')}`,
         'content-type': 'application/json',
       },
       body: 'not json {{{',
@@ -1032,12 +1052,23 @@ describe('PUT /admin/config', () => {
       Promise.withResolvers<{ model: string; variant: string; requested_at: string }[]>();
     vi.mocked(listPendingCurrentProfiles).mockReturnValue(pendingGate.promise);
     vi.spyOn(console, 'warn').mockImplementation(() => {});
-    vi.useFakeTimers();
+    const authorization = `Bearer ${await stsBearer('PUT', '/admin/config')}`;
+    // The STS guard verifies with WebCrypto, a real async boundary: keep real macrotasks so the
+    // handler reaches its deadline timer, then advance that faked timer.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 
     try {
-      const pending = authedPut('/admin/config', TEST_CONFIG);
-      await vi.advanceTimersByTimeAsync(5_001);
-      const res = await pending;
+      const pending = request('/admin/config', {
+        method: 'PUT',
+        headers: { authorization, 'content-type': 'application/json' },
+        body: JSON.stringify(TEST_CONFIG),
+      });
+      let res: Response | undefined;
+      while (res === undefined) {
+        await new Promise(resolve => setImmediate(resolve));
+        await vi.advanceTimersByTimeAsync(5_001);
+        res = await Promise.race([pending, Promise.resolve(undefined)]);
+      }
 
       expect(res.status).toBe(200);
       const body = (await res.json()) as {
@@ -1523,7 +1554,7 @@ describe('POST /admin/runs', () => {
     const res = await request('/admin/runs', {
       method: 'POST',
       headers: {
-        authorization: 'Bearer bench-token',
+        authorization: `Bearer ${await stsBearer('POST', '/admin/runs')}`,
         'content-type': 'application/json',
       },
       body: '<<<',
@@ -1943,6 +1974,133 @@ describe('POST /admin/debug-cli', () => {
       expect(runBody.kiloToken).toBe('unsplit-token');
     } finally {
       delete runnerEnv.BENCH_RUNNER;
+    }
+  });
+
+  it('refuses split debug activation until the benchmark bot source is UTS', async () => {
+    vi.mocked(getConfigRows).mockResolvedValue(TEST_CONFIG_ROWS);
+    const runnerEnv = env as unknown as Record<string, unknown>;
+    runnerEnv.BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER = 'uts';
+    try {
+      const response = await authedPost('/admin/debug-cli', { model: 'a/b', prompt: 'hello' });
+      expect(response.status).toBe(503);
+      await expect(response.json()).resolves.toEqual({
+        error: 'Split debug CLI requires BENCHMARK_BOT_TOKEN_SOURCE=uts',
+      });
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      delete runnerEnv.BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER;
+    }
+  });
+
+  it('mints separate inference, router list, gateway catalog and organization catalog grants', async () => {
+    vi.mocked(getConfigRows).mockResolvedValue(TEST_CONFIG_ROWS);
+    const runnerFetch = vi.fn(async (_request: Request) =>
+      Response.json({ exitCode: 0, durationMs: 1, stdoutLines: [], stderrTail: '' })
+    );
+    const runnerEnv = env as unknown as Record<string, unknown>;
+    runnerEnv.BENCH_RUNNER = {
+      idFromName: (name: string) => name,
+      get: () => ({ fetch: runnerFetch }),
+    };
+    const originalSts = runnerEnv.STS;
+    runnerEnv.BENCHMARK_BOT_TOKEN_SOURCE = 'uts';
+    runnerEnv.BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER = 'uts';
+    runnerEnv.KILO_CLI_API_URL = 'http://localhost:3000';
+    const expiresAt = Math.floor(Date.now() / 1000) + 300;
+    runnerEnv.STS = {
+      mintTokens: vi.fn(async () => ({
+        status: 'ok',
+        tokens: [
+          {
+            audience: 'uts',
+            scope: UTS_BOT_TOKEN_MINT_SCOPE,
+            status: 'issued',
+            jti: 'fixture',
+            token: 'sts-fixture',
+            expiresAt,
+          },
+        ],
+      })),
+    };
+    const answer = (audience: string, scope: string) => {
+      const payload = Buffer.from(
+        JSON.stringify({
+          iss: 'http://localhost:8800',
+          aud: audience,
+          scope,
+          sub: DEFAULT_BENCHMARK_USER_ID,
+          org: DEFAULT_BENCHMARK_ORG_ID,
+          client_id: 'auto-routing-benchmark',
+          req: 'auto-routing-benchmark',
+          bot_user: true,
+        })
+      ).toString('base64url');
+      return {
+        access_token: `fixture.${payload}.fixture`,
+        token_type: 'Bearer',
+        expires_in: 600,
+        audience,
+        scope,
+      };
+    };
+    const gateway = answer(KILO_GATEWAY_AUDIENCE, KILO_GATEWAY_INFERENCE_SCOPE);
+    const api = answer(KILO_API_AUDIENCE, KILO_API_AUTO_ROUTING_READ_SCOPE);
+    const catalog = answer(KILO_GATEWAY_AUDIENCE, KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE);
+    const organizationCatalog = answer(KILO_API_AUDIENCE, KILO_API_BENCHMARK_CATALOG_SCOPE);
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(Response.json(gateway))
+        .mockResolvedValueOnce(Response.json(api))
+        .mockResolvedValueOnce(Response.json(catalog))
+        .mockResolvedValueOnce(Response.json(organizationCatalog))
+    );
+    try {
+      const res = await authedPost('/admin/debug-cli', { model: 'a/b', prompt: 'hello' });
+
+      expect(res.status).toBe(200);
+      expect(
+        vi.mocked(fetch).mock.calls.map(([, init]) => JSON.parse(init?.body as string))
+      ).toEqual([
+        {
+          account: DEFAULT_BENCHMARK_USER_ID,
+          audience: KILO_GATEWAY_AUDIENCE,
+          scope: KILO_GATEWAY_INFERENCE_SCOPE,
+        },
+        {
+          account: DEFAULT_BENCHMARK_USER_ID,
+          audience: KILO_API_AUDIENCE,
+          scope: KILO_API_AUTO_ROUTING_READ_SCOPE,
+        },
+        {
+          account: DEFAULT_BENCHMARK_USER_ID,
+          audience: KILO_GATEWAY_AUDIENCE,
+          scope: KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
+        },
+        {
+          account: DEFAULT_BENCHMARK_USER_ID,
+          audience: KILO_API_AUDIENCE,
+          scope: KILO_API_BENCHMARK_CATALOG_SCOPE,
+        },
+      ]);
+      const runBody = JSON.parse(await runnerFetch.mock.calls[0]![0].text()) as {
+        kiloToken: string;
+        kiloApiToken?: string;
+        debugCatalogToken?: string;
+        debugOrganizationCatalogToken?: string;
+      };
+      expect(runBody.kiloToken).toBe(gateway.access_token);
+      expect(runBody.kiloApiToken).toBe(api.access_token);
+      expect(runBody.debugCatalogToken).toBe(catalog.access_token);
+      expect(runBody.debugOrganizationCatalogToken).toBe(organizationCatalog.access_token);
+    } finally {
+      delete runnerEnv.BENCH_RUNNER;
+      delete runnerEnv.BENCHMARK_BOT_TOKEN_SOURCE;
+      delete runnerEnv.BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER;
+      delete runnerEnv.KILO_CLI_API_URL;
+      runnerEnv.STS = originalSts;
     }
   });
 });

@@ -2,7 +2,13 @@ import { timingSafeEqual } from '@kilocode/encryption';
 import { NextResponse } from 'next/server';
 import { waitUntil } from '@vercel/functions';
 import {
+  STS_WEB_BOT_SESSION_CALLBACK,
+  STS_WEB_SECURITY_ANALYSIS_CALLBACK,
+  STS_WEB_CODE_REVIEW_AGENT_CALLBACK,
+  STS_WEB_CODE_REVIEW_STATUS_CALLBACK,
   STS_WEB_BENCHMARK_BOT_TOKEN_MINT,
+  STS_WEB_MCP_CATALOG_TOKEN_MINT,
+  STS_WEB_MODELS_HEALTH_READ,
   STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH,
   STS_WEB_WATCH_BOT_TOKEN_MINT,
   type StsEnvironment,
@@ -143,8 +149,8 @@ function log(event: string, fields: Record<string, string | number>): void {
 }
 
 /**
- * One scope a route accepts and the one workload STS policy grants it to. `caller` is the fixed
- * observation label of that workload (an `INTERNAL_CALLERS` name), never a value from the request.
+ * One scope a route accepts and a workload STS policy grants it to. `caller` is the fixed
+ * observation label of that workload, never a value from the request.
  */
 export type ServiceGrant = { scope: string; workload: string; caller: string };
 
@@ -182,9 +188,9 @@ export type ServiceTokenCheck<G extends ServiceGrant = ServiceGrant> =
 /**
  * Verifies the request's STS bearer for one of `grants`, tried in order: audience `web`, the
  * deployment's issuer and `env`, a registered scope equal to the grant's, then the grant's
- * workload. Only a scope that names another grant moves to the next one; every other refusal is
- * final, and nothing here ever falls back to another credential. A warm check is a memory read
- * plus one Ed25519 verification per grant tried. `resourceMetadataUrl` is the document the
+ * workload. Each distinct scope is checked once, even if several workloads may use it. Only a
+ * scope mismatch moves to the next scope; every other refusal is final, and nothing here ever
+ * falls back to another credential. `resourceMetadataUrl` is the document the
  * refusal's challenge names.
  */
 export async function verifyServiceToken<G extends ServiceGrant>(
@@ -196,16 +202,22 @@ export async function verifyServiceToken<G extends ServiceGrant>(
   const instance = verifierFor(deployment);
   // The refusal reported when every grant names another scope is the first grant's.
   let failure: VerifyFailure | null = null;
-  for (const grant of grants) {
+  for (let index = 0; index < grants.length; index++) {
+    const grant = grants[index];
+    if (grants.findIndex(candidate => candidate.scope === grant.scope) !== index) continue;
     const result = await instance.verify(
       request,
       { issuer: 'sts', scope: grant.scope },
       { waitUntil }
     );
     if (result.ok) {
-      if (result.caller.kind === 'service' && result.caller.workload === grant.workload) {
-        return { ok: true, grant };
-      }
+      const caller = result.caller;
+      const matched =
+        caller.kind === 'service' &&
+        grants.find(
+          candidate => candidate.scope === grant.scope && candidate.workload === caller.workload
+        );
+      if (matched) return { ok: true, grant: matched };
       return {
         ok: false,
         response: insufficientScope(grant.scope, resourceMetadataUrl),
@@ -256,20 +268,16 @@ type ReceiverMode = 'legacy' | 'dual' | 'sts';
 /**
  * One receiving edge: its switch, how its legacy credential travels and the grants STS policy
  * gives its senders.
- * - `switch`: the Vercel variable. Absent, empty or `legacy` keeps only the route's legacy check,
- *   exactly as before, with no STS work; `dual` also accepts an STS token; `sts` accepts only
- *   the token. Any other value refuses every request with 503.
+ * - `switch`: when omitted the edge requires an STS token. If defined, an unset variable, an
+ *   empty value or `legacy` keeps only the route's legacy check; `dual` also accepts an STS
+ *   token; `sts` accepts only the token. Any other value refuses every request with 503.
  * - `legacyHeaders`: every header the route's legacy check reads.
  * - `bearerSecret`: the legacy secret travels as `Authorization: Bearer <secret>`, the header an
  *   STS token uses too. Under `dual` the route's legacy check runs first on every bearer and an
  *   exact match is legacy; under `sts` every bearer is an STS token and the secret is never read.
- *
- * The code review status callback (`/api/internal/code-review-status/{reviewId}`) is not an edge:
- * its derived token binds the review and attempt, and a scope-only token would not. It moves with
- * the per-resource callback capability (M190).
  */
 type ReceiverEdge = {
-  switch: string;
+  switch?: string;
   legacyHeaders: readonly string[];
   bearerSecret?: true;
   grants: readonly [ServiceGrant, ...ServiceGrant[]];
@@ -291,14 +299,57 @@ const BENCHMARK = { workload: 'auto-routing-benchmark', caller: 'auto-routing-be
 const CLOUD_AGENT_NEXT = { workload: 'cloud-agent-next', caller: 'cloud-agent-next' } as const;
 
 const RECEIVER_EDGES = {
+  bot_session_callback: {
+    switch: 'BOT_SESSION_CALLBACK_RECEIVER_AUTH',
+    legacyHeaders: ['x-bot-callback-token'],
+    grants: [{ scope: STS_WEB_BOT_SESSION_CALLBACK.scope, ...CLOUD_AGENT_NEXT }],
+  },
+  security_analysis_callback: {
+    switch: 'SECURITY_ANALYSIS_CALLBACK_RECEIVER_AUTH',
+    legacyHeaders: ['x-callback-token'],
+    grants: [{ scope: STS_WEB_SECURITY_ANALYSIS_CALLBACK.scope, ...CLOUD_AGENT_NEXT }],
+  },
+  code_review_status: {
+    switch: 'CODE_REVIEW_STATUS_RECEIVER_AUTH',
+    legacyHeaders: ['x-callback-token'],
+    grants: [
+      {
+        scope: STS_WEB_CODE_REVIEW_STATUS_CALLBACK.scope,
+        workload: 'kilo-code-review-worker',
+        caller: 'kilo-code-review-worker',
+      },
+      { scope: STS_WEB_CODE_REVIEW_AGENT_CALLBACK.scope, ...CLOUD_AGENT_NEXT },
+    ],
+  },
   bouncer_watch_bot_mint: {
-    switch: 'WATCH_BOT_MINT_RECEIVER_AUTH',
     legacyHeaders: [],
     grants: [
       {
         scope: STS_WEB_WATCH_BOT_TOKEN_MINT.scope,
         workload: 'bouncer-watch',
         caller: 'bouncer-watch',
+      },
+    ],
+  },
+  mcp_catalog_token: {
+    switch: 'MCP_CATALOG_TOKEN_RECEIVER_AUTH',
+    legacyHeaders: ['authorization'],
+    bearerSecret: true,
+    grants: [
+      {
+        scope: STS_WEB_MCP_CATALOG_TOKEN_MINT.scope,
+        workload: 'ci-cloud-catalog-merge',
+        caller: 'ci-cloud-catalog-merge',
+      },
+      {
+        scope: STS_WEB_MCP_CATALOG_TOKEN_MINT.scope,
+        workload: 'ci-kilo-app-release-notes',
+        caller: 'ci-kilo-app-release-notes',
+      },
+      {
+        scope: STS_WEB_MCP_CATALOG_TOKEN_MINT.scope,
+        workload: 'ci-kilo-app-changelog-history',
+        caller: 'ci-kilo-app-changelog-history',
       },
     ],
   },
@@ -324,8 +375,7 @@ const RECEIVER_EDGES = {
     grants: [{ scope: WEB_USAGE_RECEIPTS_READ, ...BENCHMARK }],
   },
   claude_billing_payer_state: {
-    switch: 'CLAUDE_BILLING_PAYER_STATE_RECEIVER_AUTH',
-    legacyHeaders: SECRET_HEADERS,
+    legacyHeaders: [],
     grants: [
       { scope: WEB_CLAUDE_BILLING_PAYER_STATE_READ, workload: 'ai-gateway', caller: 'ai-gateway' },
     ],
@@ -379,6 +429,18 @@ const RECEIVER_EDGES = {
       },
     ],
   },
+  models_health: {
+    switch: 'MODELS_HEALTH_RECEIVER_AUTH',
+    legacyHeaders: ['authorization'],
+    bearerSecret: true,
+    grants: [
+      {
+        scope: STS_WEB_MODELS_HEALTH_READ.scope,
+        workload: 'models-health-check',
+        caller: 'models-health-check',
+      },
+    ],
+  },
   security_notifications: {
     switch: 'SECURITY_NOTIFICATIONS_RECEIVER_AUTH',
     legacyHeaders: SECRET_HEADERS,
@@ -409,6 +471,7 @@ export const SECURITY_NOTIFICATIONS_SCOPES = {
 export type InternalServiceCaller = { credential: 'legacy' } | { credential: 'sts'; scope: string };
 
 function receiverMode(edge: ReceiverEdge): ReceiverMode | null {
+  if (edge.switch === undefined) return 'sts';
   const value = process.env[edge.switch];
   if (value === undefined || value === '' || value === 'legacy') return 'legacy';
   return value === 'dual' || value === 'sts' ? value : null;
@@ -452,7 +515,15 @@ export async function authorizeInternalServiceRequest(
 ): Promise<NextResponse | InternalServiceCaller> {
   const config: ReceiverEdge = RECEIVER_EDGES[edge];
   const mode = receiverMode(config);
-  if (mode === 'legacy') return legacyResult(legacy);
+  if (mode === 'legacy') {
+    if (
+      (edge === 'bot_session_callback' || edge === 'security_analysis_callback') &&
+      request.headers.has('authorization')
+    ) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+    return legacyResult(legacy);
+  }
   if (mode === null) {
     log('internal_service_auth_misconfigured', { route });
     return serviceUnavailable();
@@ -546,9 +617,9 @@ export function authorizeInternalRouteRequest(
 
 /**
  * The RFC 9728 metadata of `<origin>/api/internal`, the document every receiver edge's challenge
- * names: this deployment's STS issuer and the scopes of the edges whose switch is `dual` or `sts`.
- * A plain 404 while no edge accepts STS tokens or the deployment has no STS environment, issuer and
- * canonical origin. It reads configuration only: no request value, secret or key set.
+ * names: this deployment's STS issuer and the scopes the receiver admits. A plain 404 when
+ * the deployment has no STS environment, issuer and canonical origin. It reads configuration
+ * only: no request value, secret or key set.
  */
 export async function internalServiceResourceMetadata(): Promise<Response> {
   const notFound = new Response(null, { status: 404 });
@@ -557,7 +628,6 @@ export async function internalServiceResourceMetadata(): Promise<Response> {
     const mode = receiverMode(edge);
     if (mode === 'dual' || mode === 'sts') for (const grant of edge.grants) scopes.add(grant.scope);
   }
-  if (scopes.size === 0) return notFound;
   const deployment = await webStsDeployment();
   if (deployment === null) return notFound;
   return Response.json(

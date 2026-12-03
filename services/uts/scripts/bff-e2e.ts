@@ -42,6 +42,7 @@ import {
   BrowserSessionTokenSchema,
   DeviceRevokeSchema,
   LegacyBridgeGrantSchema,
+  UTS_BROWSER_SESSION_DEADLINE_PARAM,
   UTS_CLIENT_ASSERTION_TYPE,
   UTS_ENDPOINTS,
   UTS_JWT_TOKEN_TYPE,
@@ -474,6 +475,7 @@ async function run(admin: pg.Client) {
   const readBody = BrowserSessionReadSchema.parse(read.body);
   const unknownRead = await sessionCall('read', keep(randomBytes(32).toString('base64url')));
   const minted = await sessionCall('token', grant.session_handle, {
+    [UTS_BROWSER_SESSION_DEADLINE_PARAM]: 'true',
     scope: BOOTSTRAP,
     resource: issuer,
   });

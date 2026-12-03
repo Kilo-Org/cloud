@@ -1,8 +1,8 @@
 import { TRPCError } from '@trpc/server';
 import {
-  RuntimeAuthorizationExpiredError,
-  RuntimeAuthorizationRevokedError,
-} from '@kilocode/worker-utils/runtime-authorization';
+  runtimeProxyAuthorizationDenial,
+  type RuntimeProxyAuthorizationDenial,
+} from '../../runtime-credential-proxy-rpc.js';
 import { withDORetry } from '../../utils/do-retry.js';
 import { logger } from '../../logger.js';
 import type {
@@ -12,6 +12,7 @@ import type {
 } from '../sandbox/sandbox-do.js';
 import type { ScopeGrantView } from '../sandbox/scope-view.js';
 import { RuntimeTokenDestinationRequiredError } from '../../session/runtime-authorization-persistence.js';
+import { SessionIngestRuntimeDeniedError } from '../../session-ingest-runtime-token.js';
 
 /** Stable searchable tag for one failed runtime credential proxy fence read. */
 export const RUNTIME_PROXY_FENCE_LOG_TAG = 'runtime_proxy_fence_failed';
@@ -80,42 +81,21 @@ export class RuntimeProxyFenceTransportError extends TRPCError {
  *   requires, so neither the scope view nor a shared-scope fallback is served.
  * - `retry`: rethrow, and the facade answers its retryable 503
  *   `Credential unavailable`.
- * - `fallback`: only a revoked or expired local runtime authorization, which a
+ * - A typed denial: only a revoked or expired local runtime authorization, which a
  *   surviving member of the canonical scope may still serve with its own
  *   backing credential.
  */
-export type RuntimeProxyFenceErrorOutcome = 'deny' | 'retry' | 'fallback';
+export type RuntimeProxyFenceErrorOutcome = 'deny' | 'retry' | RuntimeProxyAuthorizationDenial;
 
-/**
- * Classifies a failure from the local grant resolution. The exact contract:
- *
- * - `RuntimeProxyScopeViewDenialError` or `RuntimeTokenDestinationRequiredError` -> `deny`.
- * - `RuntimeProxyFenceTransportError` -> `retry`.
- * - `RuntimeAuthorizationRevokedError` or `RuntimeAuthorizationExpiredError` ->
- *   `fallback`.
- * - Every other value, including `null` and non-`Error` throws -> `retry`.
- *
- * The classification is exhaustive and the default is retryable. A storage or
- * database fault is not evidence about the credential, so it keeps the
- * retryable 503 `Credential unavailable` answer and is not reported as a
- * denial. Only the two authorization outcomes above use the scope fallback.
- *
- * Matching is by `instanceof`, so a value that merely carries one of these
- * names is not treated as an authorization failure.
- */
 export function classifyRuntimeProxyFenceError(error: unknown): RuntimeProxyFenceErrorOutcome {
   if (
     isRuntimeProxyScopeViewDenialError(error) ||
-    error instanceof RuntimeTokenDestinationRequiredError
+    error instanceof RuntimeTokenDestinationRequiredError ||
+    // A runtime lease's refused parent: terminal, never served through another scope member.
+    error instanceof SessionIngestRuntimeDeniedError
   )
     return 'deny';
-  if (error instanceof RuntimeProxyFenceTransportError) return 'retry';
-  if (
-    error instanceof RuntimeAuthorizationRevokedError ||
-    error instanceof RuntimeAuthorizationExpiredError
-  )
-    return 'fallback';
-  return 'retry';
+  return runtimeProxyAuthorizationDenial(error) ?? 'retry';
 }
 
 export function logRuntimeProxyFenceFailure(

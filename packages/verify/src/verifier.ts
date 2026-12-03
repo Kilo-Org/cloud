@@ -31,6 +31,7 @@ import {
   verifyEd25519,
   type InspectedJws,
 } from './jws';
+import { MAX_AUTHORIZATION_LENGTH } from './limits';
 import { hashPat, hasPatPrefix, parsePat } from './pat-format';
 import {
   createPatResolver,
@@ -65,7 +66,19 @@ export type AcceptedEnvironment = z.infer<typeof AcceptedEnvironmentSchema>;
  */
 const VerifiedAccessTokenClaimsSchema = AccessTokenClaimsSchema.extend({
   env: AcceptedEnvironmentSchema,
-});
+  workflow_grant: z.literal(true).optional(),
+  workflow_root: z.uuid().optional(),
+  bot_purpose: z.string().optional(),
+  bot_provider: z.string().optional(),
+  sandbox_grant: z.literal(true).optional(),
+  target: z.string().min(1).max(512).optional(),
+}).refine(
+  claims =>
+    claims.workflow_root === undefined ||
+    (claims.workflow_grant === true &&
+      claims.sid !== undefined &&
+      claims.sid !== claims.workflow_root)
+);
 export type VerifiedAccessTokenClaims = z.infer<typeof VerifiedAccessTokenClaimsSchema>;
 
 /** What the UTS scope registry says about one scope of one audience (phase 3 supplies it). */
@@ -189,10 +202,10 @@ export type UtsTokenRecord = BrowserSessionRecord & { kid: string };
 
 /**
  * What a record check answers. `ok: true` only says the feed revokes nothing about the record; it
- * grants nothing. `reason` is for the caller's logs and tests.
+ * grants nothing. A required refresh also reports the verified signed head time in milliseconds.
  */
 export type RecordCheckResult =
-  | { ok: true }
+  | { ok: true; feedHeadAt?: number }
   | {
       ok: false;
       status: 401;
@@ -204,6 +217,11 @@ export type RecordCheckResult =
         | 'account_blocked';
     }
   | { ok: false; status: 503; reason: 'revocation_unavailable'; retryAfterSeconds?: number };
+
+export type BrowserSessionCheckContext = {
+  waitUntil: WaitUntil;
+  feed?: 'refresh' | 'held-only';
+};
 
 export type Verifier<RequireAddress extends boolean = true> = {
   /**
@@ -224,12 +242,12 @@ export type Verifier<RequireAddress extends boolean = true> = {
    */
   warm(ctx: { waitUntil: WaitUntil }): void;
   /**
-   * Checks a browser session record against the held revocation feed, with the 60 s head-age limit
-   * of a long-lived credential. Rejects only when the verifier has no UTS issuer.
+   * Checks a browser session against the revocation feed. A caller can require a refresh or
+   * inspect only the held verified list without touching the network.
    */
   checkBrowserSession(
     record: BrowserSessionRecord,
-    ctx: { waitUntil: WaitUntil }
+    ctx: BrowserSessionCheckContext
   ): Promise<RecordCheckResult>;
   /**
    * Checks a UTS token record, as `checkBrowserSession` does, plus its signing key. Never feed it a
@@ -258,11 +276,7 @@ const ConfigSchema = z.object({
   uts: z.object({ issuer: IssuerUrlSchema }).optional(),
 });
 
-/**
- * The longest `Authorization` value the verifier parses. A longer one is refused before any
- * split, base64 decode or JSON parse; every Kilo credential is far shorter.
- */
-export const MAX_AUTHORIZATION_LENGTH = 8_192;
+export { MAX_AUTHORIZATION_LENGTH } from './limits';
 
 const BEARER = /^Bearer +([^\s]+) *$/i;
 
@@ -555,7 +569,13 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     }
 
     // Rows 10, 11 and 13 against the feed, with the head-age limit for this token's lifetime.
-    const read = await issuer.feed.read(maxHeadAgeForLifetime(claims.exp - claims.iat), scope);
+    const lifetimeHeadAge = maxHeadAgeForLifetime(claims.exp - claims.iat);
+    const read = await issuer.feed.read(
+      claims.workflow_grant || claims.sandbox_grant
+        ? Math.min(lifetimeHeadAge, FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS)
+        : lifetimeHeadAge,
+      scope
+    );
     if (read.status === 'unavailable') {
       return failures.unavailable('feed_unavailable', read.retryAfterSeconds);
     }
@@ -564,7 +584,10 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     if (revokedBefore !== undefined && claims.iat <= revokedBefore) {
       return failures.invalidToken('revoked_subject');
     }
-    if (claims.sid !== undefined && list.revokedSids.has(claims.sid)) {
+    if (
+      (claims.sid !== undefined && list.revokedSids.has(claims.sid)) ||
+      (claims.workflow_root !== undefined && list.revokedSids.has(claims.workflow_root))
+    ) {
       return failures.invalidToken('revoked_session');
     }
     if (list.revokedKids.has(signed.kid)) return failures.invalidToken('revoked_kid');
@@ -684,7 +707,12 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
    * The held feed list, loaded as on the PAT path (bootstrap when cold, then the key set its head
    * verifies under), with the 60 s head-age limit.
    */
-  async function recordFeed(issuer: UtsIssuer, scope: CallScope): Promise<FeedRead> {
+  async function recordFeed(
+    issuer: UtsIssuer,
+    scope: CallScope,
+    requireFresh = false
+  ): Promise<FeedRead> {
+    const wasCold = requireFresh && issuer.feed.cold();
     if (issuer.bootstrap !== null) {
       const loaded = await issuer.bootstrap.load(scope);
       if (loaded.status !== 'ready') {
@@ -693,7 +721,36 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     }
     const keys = await issuer.keySet.ready(scope);
     if (keys.status === 'unavailable') return keys;
-    return await issuer.feed.read(FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS, scope);
+    return await issuer.feed.read(
+      FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS,
+      scope,
+      requireFresh && !wasCold
+    );
+  }
+
+  function checkRecordAgainstFeed(
+    read: FeedRead,
+    record: BrowserSessionRecord,
+    kid: string | null,
+    reportHead = false
+  ): RecordCheckResult {
+    if (read.status === 'unavailable') {
+      return {
+        ok: false,
+        status: 503,
+        reason: 'revocation_unavailable',
+        retryAfterSeconds: read.retryAfterSeconds,
+      };
+    }
+    const list = read.list;
+    if (kid !== null && list.revokedKids.has(kid)) return refused('revoked_key');
+    if (list.revokedSids.has(record.sid)) return refused('revoked_session');
+    const revokedBefore = list.revokedBefore.get(record.sub);
+    if (revokedBefore !== undefined && revokedBefore >= record.issuedAt) {
+      return refused('revoked_session');
+    }
+    if (list.blockedAccounts.has(record.sub)) return refused('account_blocked');
+    return reportHead ? { ok: true, feedHeadAt: read.headAt } : { ok: true };
   }
 
   /** A validated record against the feed: its key when it has one, then the session rule. */
@@ -701,28 +758,28 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     issuer: UtsIssuer,
     record: BrowserSessionRecord,
     kid: string | null,
-    ctx: { waitUntil: WaitUntil }
+    ctx: BrowserSessionCheckContext
   ): Promise<RecordCheckResult> {
+    if (ctx.feed === 'held-only') {
+      return checkRecordAgainstFeed(
+        issuer.feed.held(FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS),
+        record,
+        kid
+      );
+    }
+    const requireFresh = ctx.feed === 'refresh';
     const scope = newCallScope();
     try {
-      const read = await recordFeed(issuer, scope);
+      const read = await recordFeed(issuer, scope, requireFresh);
       if (read.status === 'unavailable') {
-        return {
-          ok: false,
-          status: 503,
-          reason: 'revocation_unavailable',
-          retryAfterSeconds: read.retryAfterSeconds,
-        };
+        const held = checkRecordAgainstFeed(
+          issuer.feed.held(FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS),
+          record,
+          kid
+        );
+        if (!held.ok && held.status === 401) return held;
       }
-      const list = read.list;
-      if (kid !== null && list.revokedKids.has(kid)) return refused('revoked_key');
-      if (list.revokedSids.has(record.sid)) return refused('revoked_session');
-      const revokedBefore = list.revokedBefore.get(record.sub);
-      if (revokedBefore !== undefined && revokedBefore >= record.issuedAt) {
-        return refused('revoked_session');
-      }
-      if (list.blockedAccounts.has(record.sub)) return refused('account_blocked');
-      return { ok: true };
+      return checkRecordAgainstFeed(read, record, kid, requireFresh);
     } finally {
       handOff(scope, ctx.waitUntil);
     }

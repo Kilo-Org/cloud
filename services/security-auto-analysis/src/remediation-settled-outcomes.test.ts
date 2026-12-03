@@ -25,6 +25,7 @@ import {
   type SecurityRemediationCallbackPayload,
 } from './remediation.js';
 import { DEFAULT_SECURITY_AGENT_CONFIG } from './types.js';
+import { mintPrepareToken } from './sts-token.test-fixture.js';
 
 vi.mock('@kilocode/db/operation-ledger', () => ({
   admitOperation: vi.fn(),
@@ -485,6 +486,89 @@ describe('security remediation callback settle wiring', () => {
     expect(settleOperation).toHaveBeenCalledWith(expect.anything(), settleCallMatcher('completed'));
   });
 
+  it.each([
+    ['an open PR under the current name', 'kilo/new-name', 'open'],
+    ['a merged PR whose URL has the old name', 'kilo/old-name', 'closed'],
+  ])('verifies %s by the finding repository ID', async (_label, urlRepo, prState) => {
+    vi.mocked(getSecurityFindingById).mockResolvedValue(personalFinding as never);
+    vi.mocked(getAnalysisActorById).mockResolvedValue({ id: 'user-1' } as never);
+    vi.mocked(settleOperation).mockResolvedValue({
+      settled: true,
+      row: { id: 'ledger-row-1' },
+    } as never);
+    const getTokenForRepo = vi.fn();
+    const getTokenForRepositoryId = vi.fn().mockResolvedValue({ success: true, token: 'gh-token' });
+    const fetchSpy = vi.fn(async (input: unknown) => {
+      const url = String(input);
+      if (url === 'https://api.github.com/repositories/4242') {
+        return Response.json({ id: 4242, full_name: 'kilo/new-name' });
+      }
+      if (url === 'https://api.github.com/repositories/4242/pulls/123') {
+        return Response.json({
+          number: 123,
+          html_url: 'https://github.com/kilo/new-name/pull/123',
+          state: prState,
+          merged: prState === 'closed',
+          draft: false,
+          base: { ref: 'main' },
+          head: {
+            ref: 'security-remediation/test-1',
+            repo: { id: 4242, full_name: 'kilo/new-name' },
+          },
+        });
+      }
+      return new Response('Not Found', { status: 404 });
+    });
+    vi.stubGlobal('fetch', fetchSpy);
+    vi.mocked(getWorkerDb).mockReturnValue(
+      callbackDb({
+        attempts: [await callbackAttempt({ repo_full_name: 'kilo/old-name' })],
+        ledgerRows: [{ id: 'ledger-row-1' }],
+        userRows: [{ email: 'owner@example.com' }],
+        findingRows: [{ platformIntegrationId: 'integration-a', providerRepositoryId: '4242' }],
+      })
+    );
+
+    const result = await finalizeRemediationCallbackFromEnv({
+      env: {
+        HYPERDRIVE: { connectionString: 'postgres://worker' },
+        GIT_TOKEN_SERVICE: { getTokenForRepo, getTokenForRepositoryId },
+      } as unknown as CloudflareEnv,
+      attemptId: ATTEMPT_ID,
+      attemptToken: ATTEMPT_TOKEN,
+      payload: callbackPayload({
+        status: 'completed',
+        lastAssistantMessageText: [
+          'SECURITY_REMEDIATION_RESULT',
+          JSON.stringify({
+            status: 'pr_opened',
+            prUrl: `https://github.com/${urlRepo}/pull/123`,
+            prNumber: 123,
+            draft: false,
+            headBranch: 'security-remediation/test-1',
+            baseBranch: 'main',
+            summary: 'Opened PR',
+            validation: [],
+            riskNotes: null,
+            draftReason: null,
+            errorReason: null,
+          }),
+          'END_SECURITY_REMEDIATION_RESULT',
+        ].join('\n'),
+      }),
+    });
+
+    expect(result).toEqual({ status: 'pr_opened-finalized' });
+    expect(getTokenForRepositoryId).toHaveBeenCalledWith(
+      expect.objectContaining({ repositoryId: 4242, expectedIntegrationId: 'integration-a' })
+    );
+    expect(getTokenForRepo).not.toHaveBeenCalled();
+    expect(fetchSpy).toHaveBeenCalledWith(
+      'https://api.github.com/repositories/4242/pulls/123',
+      expect.anything()
+    );
+  });
+
   it('settles the admitted row as failed on a failed callback', async () => {
     vi.mocked(getSecurityFindingById).mockResolvedValue(personalFinding as never);
     vi.mocked(settleOperation).mockResolvedValue({
@@ -923,6 +1007,7 @@ function ledgerCapturingDb(params: {
   return {
     select,
     transaction,
+    update: tx.update,
     execute,
     insert,
     getCapturedLedgerWhere: () => capturedLedgerWhere,
@@ -1148,6 +1233,7 @@ describe('processRemediationAttempt pre-initiation cancellation settle', () => {
         HYPERDRIVE: { connectionString: 'postgres://worker' },
         NEXTAUTH_SECRET: { get: async () => 'next-auth-secret' },
         INTERNAL_API_SECRET: { get: async () => 'internal-api-secret' },
+        STS: { mintTokens: mintPrepareToken },
         CALLBACK_TOKEN_SECRET: { get: async () => 'callback-token-secret' },
         ENVIRONMENT: 'development',
         SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE: 'web',

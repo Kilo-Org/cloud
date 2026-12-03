@@ -11,6 +11,10 @@ import {
 
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import {
+  webAuthorityEnabled,
+  withWebAuthorityWriter,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { and, asc, eq, isNull, sql } from 'drizzle-orm';
 
 import { KILO_PASS_TIER_CONFIG } from '@kilocode/web-shared/lib/kilo-pass/constants';
@@ -534,6 +538,7 @@ export async function handleKiloPassInvoicePaid(params: {
   let shouldTrackPurchase = false;
 
   let duplicateCardEnforcement: DuplicateCardEnforcement | null = null;
+  const needsAuthorityFence = webAuthorityEnabled();
 
   try {
     duplicateCardEnforcement = await db.transaction(async tx => {
@@ -747,12 +752,9 @@ export async function handleKiloPassInvoicePaid(params: {
           .set({ status: 'canceled', ended_at: duplicateCardEndedAt })
           .where(eq(kilo_pass_subscriptions.id, kiloPassSubscriptionId));
         await closePauseEvent(tx, { kiloPassSubscriptionId, resumedAt: duplicateCardEndedAt });
-
-        await blockUser({
-          kiloUserId,
-          reason: 'kilo_pass_duplicate_card',
-          dbOrTx: tx,
-        });
+        if (!needsAuthorityFence) {
+          await blockUser({ kiloUserId, reason: 'kilo_pass_duplicate_card', dbOrTx: tx });
+        }
 
         affiliateSaleState.context = null;
         kiloUserIdForCache = null;
@@ -959,6 +961,13 @@ export async function handleKiloPassInvoicePaid(params: {
 
       return null;
     });
+    if (duplicateCardEnforcement && needsAuthorityFence) {
+      // The committed decision can be replayed if the block has to wait for readiness.
+      const { kiloUserId } = duplicateCardEnforcement;
+      await withWebAuthorityWriter(tx =>
+        blockUser({ kiloUserId, reason: 'kilo_pass_duplicate_card', dbOrTx: tx })
+      );
+    }
   } catch (error) {
     // Write failure audit log outside the transaction (non-transactional)
     // so it persists even when the transaction rolls back. Omit

@@ -1,8 +1,13 @@
+import {
+  legacyCredentialIssuanceRefusal,
+  retiredLegacyCredentialIssuanceResponse,
+} from '@/lib/auth/legacy-credential-issuance';
 import { NextResponse } from 'next/server';
 import {
   approveDeviceAuthRequest,
   DEVICE_AUTH_REFUSAL_CODES,
   DeviceAuthRefusalError,
+  LegacyDeviceApprovalRetiredError,
   refusalCopyFor,
   type ApprovedDeviceAuthRequest,
   type DeviceAuthRefusalCode,
@@ -53,6 +58,7 @@ const APPROVAL_REFUSAL_STATUS: Partial<Record<DeviceAuthRefusalCode, number>> = 
   [DEVICE_AUTH_REFUSAL_CODES.requestNotFound]: 404,
   [DEVICE_AUTH_REFUSAL_CODES.requestExpired]: 410,
   [DEVICE_AUTH_REFUSAL_CODES.requestNotPending]: 409,
+  [DEVICE_AUTH_REFUSAL_CODES.approverUnavailable]: 403,
   [DEVICE_AUTH_REFUSAL_CODES.clientConfirmationMismatch]: 409,
   [DEVICE_AUTH_REFUSAL_CODES.pendingLinkChoiceRequired]: 409,
   [DEVICE_AUTH_REFUSAL_CODES.pendingLinkCodeInvalid]: 400,
@@ -87,6 +93,9 @@ export const POST = withRestTiming('/api/device-auth/tokens', async (request: Re
 });
 
 async function approve(request: Request, attempt: AuthAuditAttempt): Promise<Response> {
+  const refusal = legacyCredentialIssuanceRefusal();
+  if (refusal) return refusal;
+
   const origin = request.headers.get('origin');
   if (origin !== new URL(APP_URL).origin) {
     attempt.failureReason = 'invalid_origin';
@@ -137,6 +146,9 @@ async function approve(request: Request, attempt: AuthAuditAttempt): Promise<Res
     });
     attempt.metadata = { deviceAuthRequestId: approved.id };
   } catch (error) {
+    if (error instanceof LegacyDeviceApprovalRetiredError) {
+      return retiredLegacyCredentialIssuanceResponse();
+    }
     if (error instanceof DeviceAuthRefusalError) {
       if (error.requestId) attempt.metadata = { deviceAuthRequestId: error.requestId };
       if (isAuthAuditLockout(error)) attempt.lockout = true;

@@ -42,15 +42,22 @@
     // WebAuthn related origin that the app host lists (design 5.14).
     "WEBAUTHN_RP_ID": "app.kilo.ai",
     "WEBAUTHN_ORIGINS": "https://uts.kiloapps.io",
-    // The identity-store login rotation (src/rotation/config.ts) ships off; turning it on here
-    // belongs to the later rotation phase, after STS delivers UTS_HYPERDRIVE_SWITCH_TOKEN, the login
-    // seeds sit in /db-switch/uts and the origins are pinned (README, "Login rotation").
+    // Login rotation remains off until its STS bundle is provisioned and the origins are pinned.
     "LOGIN_ROTATION": "off",
     // The authority gate of the single-account canary: until it is on, the import and authority
     // routes answer 503 (src/subjects/routes.ts). The import stays pinned to the separate
     // production UTS_ACCOUNT_IMPORT_CANARY_ID pin, unset here, so this admits at most that one
     // account (README, "Single-account canary"). Staging sets no mode.
     "UTS_AUTHORITY_SYNC_MODE": "on",
+    // The D206 readiness arm's removal and hold legs, each independently revertible. Credential
+    // removals and durable subject authority holds stay paused unless their gate is on, and the arm
+    // also requires UTS_WEB_AUTHORITY_CALLERS, so both stay dormant until the Web gate is enabled.
+    "UTS_CREDENTIAL_REMOVAL_SYNC_MODE": "on",
+    "UTS_AUTHORITY_HOLD_MODE": "on",
+    // Benchmark keeps its pinned catalog and inference access. Release smoke may only mint
+    // inference for its separate, capped fixture organization.
+    "RELEASE_SMOKE_PAYER_ORGANIZATION_ID": "94947e28-8963-4217-9d15-da7c0531023a",
+    "BOT_TOKEN_POLICIES": "[{\"workload\":\"auto-routing-benchmark\",\"account\":\"bot-internal-benchmark\",\"org\":\"9d278969-5453-4ae3-a51f-a8d2274a7b56\",\"scopes\":[\"kilo-gateway:inference\",\"kilo-gateway:benchmark-catalog.read\",\"kilo-api:benchmark-catalog.read\",\"kilo-api:auto-routing.read\"],\"lifetimeSeconds\":600},{\"workload\":\"ci-kilocode-release-smoke\",\"account\":\"bot-ci-94947e28-8963-4217-9d15-da7c0531023a\",\"org\":\"94947e28-8963-4217-9d15-da7c0531023a\",\"scopes\":[\"kilo-gateway:inference\"],\"lifetimeSeconds\":1800}]",
     // GitHub, Google, GitLab, Discord and LinkedIn sign-in. Their SIGNIN_<PROVIDER>_CLIENT_SECRET
     // values sit in production's /workloads/uts bundle, the only source of runtime secrets; a
     // rollback removes a provider's client id (README, "Production sign-in providers").
@@ -63,6 +70,10 @@
     "SIGNIN_APPLE_CLIENT_ID": "ai.kilo.web",
     "SIGNIN_APPLE_TEAM_ID": "X96D76J65Z",
     "SIGNIN_APPLE_KEY_ID": "H8XABLNQ68",
+    "ATTEST_APPLE_TEAM_ID": "X96D76J65Z",
+    "ATTEST_APPLE_BUNDLE_ID": "com.kilocode.kiloapp",
+    "ATTEST_PLAY_INTEGRITY_PACKAGE_NAME": "com.kilocode.kiloapp",
+    "ATTEST_PLAY_INTEGRITY_CERT_DIGESTS": "89:8E:D2:CA:DA:01:0D:76:D1:CE:B4:98:A1:40:0D:E4:51:42:D3:E0:47:07:0C:CE:B6:0E:CB:E7:73:38:9D:6B",
     // The public half of the `kilo-web` client key (src/bff/client-auth.ts): the web app signs its
     // private-key JWTs with the private half, UTS_KILO_WEB_CLIENT_KEY in the web workload's STS
     // bundle. Each environment has its own key pair; test/repo refuses one key in two environments
@@ -100,15 +111,19 @@
   // services/audit-relay consumes; only UTS produces to it, so the consumer accepts only UTS
   // streams from it (design 8.1).
   "queues": { "producers": [{ "binding": "AUDIT_QUEUE", "queue": "kilo-audit-uts" }] },
-  // The STS secrets broker as caller `uts` (policy services/sts/policy/uts.yaml): the UTS bundle
-  // from /workloads/uts, the only source of the runtime secrets and of the rotation job's switch
-  // token (README, "Runtime secrets" and "Login rotation").
+  // Runtime secrets and the login rotation job use separate STS callers and bundles.
   "services": [
     {
       "binding": "STS",
       "service": "sts",
       "entrypoint": "SecretsBroker",
       "props": { "caller": "uts" },
+    },
+    {
+      "binding": "STS_ROTATION",
+      "service": "sts",
+      "entrypoint": "SecretsBroker",
+      "props": { "caller": "uts-login-rotation" },
     },
   ],
   // Every minute: keep the 8 audit shard relays running, maintain audit partitions, OAuth rows and

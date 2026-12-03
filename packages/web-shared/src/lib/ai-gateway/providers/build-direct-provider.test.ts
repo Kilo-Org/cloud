@@ -518,7 +518,6 @@ describe('buildDirectProvider authentication', () => {
         type: 'secure_proxy',
         credentials: {
           type: 'secure_proxy',
-          proxy_secret: 'proxy-secret',
           config: {
             url: 'https://llm.example.com/invoke',
             extra_headers: { authorization: 'Bearer upstream-key' },
@@ -530,7 +529,6 @@ describe('buildDirectProvider authentication', () => {
     expect(provider).toMatchObject({
       apiUrl: 'https://llm.example.com/invoke',
       disableUrlSuffix: true,
-      apiKey: 'proxy-secret',
       apiKeyHeader: null,
       secureProxy: {
         url: 'https://secure-proxy.example.com/api/proxy',

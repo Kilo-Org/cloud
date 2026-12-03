@@ -61,11 +61,11 @@ export const UTS_FEED_READ_SCOPE = 'uts-feed:revocation.read';
  * The STS workloads whose tokens the HTTPS feed admits, per environment: the web app (`web`, the
  * `kilocode-app` Vercel project) and the AI gateway (`ai-gateway`, the `kilocode-ai-gateway`
  * project). The names are the STS policy's workload names (decision Q84): the gateway's workload
- * is `ai-gateway`, while its user audience stays `kilo-gateway`. Production admits only the
- * gateway. A valid token of any other workload is refused with 403.
+ * is `ai-gateway`, while its user audience stays `kilo-gateway`. A valid token of any other
+ * workload is refused with 403.
  */
 export const UTS_FEED_HTTPS_WORKLOADS: Readonly<Record<UtsEnvironment, readonly string[]>> = {
-  production: ['ai-gateway'],
+  production: ['web', 'ai-gateway'],
   staging: ['web', 'ai-gateway'],
   development: ['web', 'ai-gateway'],
 };
@@ -114,6 +114,9 @@ export const UTS_FEED_READER_ENTRYPOINT = 'FeedReader';
  * Only the mint Worker binds the feed objects, so only it writes to them (design 5.7).
  */
 export const UTS_FEED_READS_ENTRYPOINT = 'FeedReads';
+
+/** The mint Worker's named entrypoint that answers widget-grant liveness for the feed Worker. */
+export const UTS_WIDGET_GRANT_READS_ENTRYPOINT = 'WidgetGrantReads';
 
 const Bytes = z.instanceof(Uint8Array);
 
@@ -196,12 +199,30 @@ export type FeedReaderList = z.infer<typeof FeedReaderListSchema>;
 export type FeedReaderBootstrap = z.infer<typeof FeedReaderBootstrapSchema>;
 export type FeedReaderJwks = z.infer<typeof FeedReaderJwksSchema>;
 
+/** The widget-grant revocation answer from the UTS identity store, never the shared feed. */
+export const WidgetGrantRevocationsSchema = z.discriminatedUnion('status', [
+  z.strictObject({ status: z.literal('ok'), revoked: z.array(z.uuid()).max(200) }),
+  Unavailable,
+  Refused,
+]);
+export type WidgetGrantRevocations = z.infer<typeof WidgetGrantRevocationsSchema>;
+
+/** The `WidgetGrantReads` entrypoint as the feed Worker's binding exposes it. */
+export type WidgetGrantReadsBinding = {
+  status(sids: readonly string[]): Promise<unknown>;
+};
+
 /** The `FeedReader` entrypoint as a verifier's binding exposes it; results are validated. */
 export type FeedReaderBinding = {
   head(): Promise<unknown>;
   list(listHash: string): Promise<unknown>;
   bootstrap(): Promise<unknown>;
   jwks(): Promise<unknown>;
+  /**
+   * Which of these widget grants the identity store no longer holds as active. It reads the
+   * grant rows, not the shared revocation feed, so a long-lived widget needs no feed entry.
+   */
+  widgetRevocations?(sids: readonly string[]): Promise<unknown>;
 };
 
 /**

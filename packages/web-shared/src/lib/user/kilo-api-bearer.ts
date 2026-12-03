@@ -1,5 +1,7 @@
 import 'server-only';
+import type { KILO_API_MCP_READ_SCOPE } from '@kilocode/uts-contracts';
 import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import type { KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE } from '@kilocode/uts-contracts';
 import type { UtsEnvironmentTransport } from '@kilocode/web-shared/lib/user/uts-environment-transport';
 
 /**
@@ -14,24 +16,38 @@ import type { UtsEnvironmentTransport } from '@kilocode/web-shared/lib/user/uts-
  * did not opt in runs the legacy path whatever the mode. On an opted-in route, a mode that refuses
  * a family refuses it on every request, a request that needs more than one scope included:
  * `uts-only` and `disabled` refuse a legacy bearer there too.
+ * Both dual modes admit UTS. Only `legacy-and-uts` restricts legacy tokens to one audience;
+ * `legacy-and-uts-additive` keeps the `legacy-only` behavior for legacy tokens.
  */
 export const KILO_API_BEARER_ACCEPT_MODES = [
   'disabled',
   'legacy-only',
   'legacy-and-uts',
+  'legacy-and-uts-additive',
   'uts-only',
 ] as const;
 export type KiloApiBearerAcceptMode = (typeof KILO_API_BEARER_ACCEPT_MODES)[number];
 
 export const KILO_API_BEARER_ACCEPT_ENV = 'KILO_API_BEARER_ACCEPT';
 
-export type KiloApiBearerAcceptance = { legacy: boolean; uts: boolean };
+export const PERMISSION_POLICY_UTS_AUTH_ENV = 'PERMISSION_POLICY_UTS_AUTH';
+
+export function permissionPolicyUtsAuthEnabled(): boolean {
+  return process.env[PERMISSION_POLICY_UTS_AUTH_ENV] === 'true';
+}
+
+export type KiloApiBearerAcceptance = {
+  legacy: boolean;
+  singleLegacyAudience: boolean;
+  uts: boolean;
+};
 
 const ACCEPTANCE: Readonly<Record<KiloApiBearerAcceptMode, KiloApiBearerAcceptance>> = {
-  disabled: { legacy: false, uts: false },
-  'legacy-only': { legacy: true, uts: false },
-  'legacy-and-uts': { legacy: true, uts: true },
-  'uts-only': { legacy: false, uts: true },
+  disabled: { legacy: false, singleLegacyAudience: false, uts: false },
+  'legacy-only': { legacy: true, singleLegacyAudience: false, uts: false },
+  'legacy-and-uts': { legacy: true, singleLegacyAudience: true, uts: true },
+  'legacy-and-uts-additive': { legacy: true, singleLegacyAudience: false, uts: true },
+  'uts-only': { legacy: false, singleLegacyAudience: false, uts: true },
 };
 
 function isAcceptMode(value: string): value is KiloApiBearerAcceptMode {
@@ -55,10 +71,13 @@ export const KILO_API_UTS_SCOPES = {
   profileRead: `${KILO_API_AUDIENCE}:profile.read`,
   /** `GET /api/users/notifications`. */
   notificationsRead: `${KILO_API_AUDIENCE}:notifications.read`,
+  /** This mobile session's push and Live Activity registrations. */
+  deliveryManage: `${KILO_API_AUDIENCE}:delivery.manage`,
   /** `GET /api/organizations` and the organization settings reads under `/api/organizations/[id]`. */
   organizationsRead: `${KILO_API_AUDIENCE}:organizations.read`,
   /** `POST /api/organizations/[id]/guardrails/mcp-connections`. */
   organizationsWrite: `${KILO_API_AUDIENCE}:organizations.write`,
+  permissionPolicyRead: `${KILO_API_AUDIENCE}:permission-policy.read`,
   /** `GET /api/auto-routing/mode`. */
   autoRoutingRead: `${KILO_API_AUDIENCE}:auto-routing.read`,
   /** `PUT /api/auto-routing/mode`. */
@@ -71,8 +90,32 @@ export const KILO_API_UTS_SCOPES = {
   feedbackWrite: `${KILO_API_AUDIENCE}:feedback.write`,
   /** `POST /api/profile/redeem-promocode`; the route also requires a UTS session, so no PAT. */
   creditsRedeem: `${KILO_API_AUDIENCE}:credits.redeem`,
+  /**
+   * The Cloud Agent session reads: the active-session list and instances, the CLI session lists
+   * and transcripts, the Cloud Agent session reads and the worktree-change reads, and the stream
+   * ticket, plus the mobile app's personal history. The extension and mobile hold it; a request
+   * mints its Worker control token from it.
+   */
+  cloudAgentSessionsRead: `${KILO_API_AUDIENCE}:cloud-agent.sessions.read`,
+  /**
+   * The Cloud Agent session actions: prepare, initiate, send a message, answer a question or a
+   * permission, interrupt, reject. The extension holds it.
+   */
+  cloudAgentSessionsWrite: `${KILO_API_AUDIENCE}:cloud-agent.sessions.write`,
+  /** `modelPreferences.get`. */
+  modelPreferencesRead: `${KILO_API_AUDIENCE}:model-preferences.read`,
+  /** `modelPreferences.setLastSelected`, `clearLastSelected`, `addFavorite`, `removeFavorite`, `setFavorites`. */
+  modelPreferencesWrite: `${KILO_API_AUDIENCE}:model-preferences.write`,
+  /** `POST /api/exa/[...path]`, the Web app's Exa proxy. */
+  exaSearch: `${KILO_API_AUDIENCE}:exa.search`,
+  hostedRepositoriesRead: `${KILO_API_AUDIENCE}:cloud-agent.repositories.read`,
+  /** The mobile app's personal Cloud Agent history hydration (effectful first page). */
+  cloudAgentSessionHistoryHydrate: `${KILO_API_AUDIENCE}:cloud-agent.session-history.hydrate`,
 } as const;
-export type KiloApiUtsScope = (typeof KILO_API_UTS_SCOPES)[keyof typeof KILO_API_UTS_SCOPES];
+export type KiloApiUtsScope =
+  | (typeof KILO_API_UTS_SCOPES)[keyof typeof KILO_API_UTS_SCOPES]
+  | typeof KILO_API_MCP_READ_SCOPE
+  | typeof KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE;
 
 /**
  * The environment transport plus this app's RFC 9728 resource: the exact origin UTS maps to
@@ -94,13 +137,31 @@ export type KiloApiUtsRoute = {
   organizationId?: string;
   /** The route needs a live UTS session (`sid`); a PAT never has one. */
   requiresSession?: boolean;
+  /** Add only the dedicated benchmark grant; leave legacy and session admission unchanged. */
+  benchmarkBotOnly?: true;
+  /**
+   * The client ids this receiver admits, enforced here after the UTS verification. The shared
+   * verifier must not enforce a registry client list itself: the Gateway applies its own CI
+   * policy after verification, so a scope's registry clients do not bound every receiver.
+   */
+  allowedClients?: readonly string[];
+  /**
+   * The one workload whose delegated runtime token this route admits, and only that token: a
+   * route that names it refuses a user's own token, and every other route refuses any actor.
+   */
+  runtimeActor?: 'cloud-agent-next';
+  /**
+   * The request names no procedure the presented token's scope covers: a token that verifies gets
+   * 403 and the request never runs, while an invalid, expired or revoked one keeps its 401.
+   */
+  refuseVerified?: true;
 };
 
 /**
  * A request whose parts need different scopes, such as a tRPC batch of procedures under two
  * scopes. A UTS token carries one scope, so it gets 403 while the mode admits UTS. A legacy bearer
- * follows the mode as on any opted-in request: it runs as before while the mode admits legacy
- * (`legacy-only`, `legacy-and-uts`) and is refused under `uts-only` and `disabled`.
+ * follows the mode as on any opted-in request: it runs the legacy path while the mode admits
+ * legacy and is refused under `uts-only` and `disabled`.
  */
 export const KILO_API_UTS_MIXED_SCOPES = { refusal: 'mixed_scopes' } as const;
 

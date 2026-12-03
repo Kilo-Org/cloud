@@ -1,4 +1,5 @@
 import { describe, test, expect, afterEach, jest } from '@jest/globals';
+import { randomUUID } from 'node:crypto';
 import { db, sql } from '@kilocode/web-shared/lib/drizzle';
 import {
   agent_briefing_context_preferences,
@@ -635,6 +636,36 @@ describe('Organizations', () => {
   });
 
   describe('addSsoUserToOrganization', () => {
+    test('an SSO re-login with an existing membership does not wait for readiness', async () => {
+      const member = await insertTestUser();
+      const organization = await createOrganization('SSO Org', member.id);
+      const flags = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        UTS_WEB_AUTHORITY_OUTBOX: 'on',
+        UTS_WEB_AUTHORITY_SCRUB: 'on',
+      });
+      const renewalId = randomUUID();
+      try {
+        await db.execute(sql`
+          INSERT INTO web_uts_authority.uts_web_authority_sender_fences (renewal_id, held_until)
+          VALUES (${renewalId}::uuid, clock_timestamp() + interval '10 seconds')
+        `);
+        await expect(addSsoUserToOrganization(organization.id, member.id)).resolves.toBe(false);
+        const { rows } = await db.execute<{ live: boolean }>(sql`
+          SELECT held_until > clock_timestamp() AS live
+          FROM web_uts_authority.uts_web_authority_sender_fences WHERE renewal_id = ${renewalId}::uuid
+        `);
+        expect(rows).toEqual([{ live: true }]);
+        expect(await isOrganizationMember(db, organization.id, member.id)).toBe(true);
+      } finally {
+        flags.restore();
+        await db.execute(sql`
+          DELETE FROM web_uts_authority.uts_web_authority_sender_fences
+          WHERE renewal_id = ${renewalId}::uuid
+        `);
+      }
+    }, 15_000);
+
     test('disables the personal account for a brand-new user provisioned via SSO', async () => {
       const owner = await insertTestUser();
       const member = await insertTestUser();

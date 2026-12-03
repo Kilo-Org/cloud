@@ -5,15 +5,9 @@ import { SignJWT } from 'jose';
 import type { Env } from '../src/env';
 import { toHex } from '../src/hex';
 import type { BatchRequest, Change, Principal } from '../src/protocol';
+import { sessionSyncTestSecrets } from './sts-secrets';
 
 export const testEnv = env as Env;
-
-async function secret(): Promise<string> {
-  const binding = testEnv.SESSION_SYNC_SECRET;
-  const value = typeof binding === 'string' ? binding : await binding?.get();
-  if (!value) throw new Error('SESSION_SYNC_SECRET is not configured for tests');
-  return value;
-}
 
 /** Mints a sync grant in the exact format that `authorize` accepts. */
 export async function grant(principal: Principal): Promise<string> {
@@ -25,7 +19,7 @@ export async function grant(principal: Principal): Promise<string> {
     .setSubject(principal.userID)
     .setIssuedAt(now)
     .setExpirationTime(now + 60)
-    .sign(new TextEncoder().encode(await secret()));
+    .sign(new TextEncoder().encode(sessionSyncTestSecrets.SESSION_SYNC_SECRET));
 }
 
 export function personal(userID: string): Principal {

@@ -7,6 +7,7 @@ import {
   writeClassifierUsage,
   type ClassifierUsageIdentity,
 } from './classifier-usage';
+import { stsBinding } from './test-support/sts-bundle';
 
 const payload: MirrorPayload = {
   userId: 'user-1',
@@ -194,6 +195,60 @@ describe('classifier usage identity', () => {
       http_user_agent: 'client1',
     });
   });
+
+  it('copies the gateway product and the parent session onto the classifier row', async () => {
+    const parsed = MirrorPayloadSchema.parse({
+      ...payload,
+      feature: 'code-review',
+      parentSessionId: 'ses_parent',
+    });
+    const usage = await buildClassifierUsage(parsed, identity, costUsd, createdAt);
+    expect(usage.metadata).toMatchObject({
+      feature: 'code-review',
+      parent_session_id: 'ses_parent',
+      session_id: payload.sessionId,
+    });
+    // A classifier row never carries the answer's routing fields.
+    expect(usage.metadata).toMatchObject({
+      task_type: null,
+      classification_source: null,
+      routing_outcome: null,
+      picked_model: null,
+    });
+  });
+
+  it('leaves product and parent unknown for an older gateway or a malformed value', async () => {
+    const legacy = await buildClassifierUsage(payload, identity, costUsd, createdAt);
+    expect(legacy.metadata).toMatchObject({ feature: null, parent_session_id: null });
+
+    const parsed = MirrorPayloadSchema.parse({ ...payload, feature: '  ', parentSessionId: 7 });
+    expect(parsed.feature).toBeNull();
+    expect(parsed.parentSessionId).toBeNull();
+    const malformed = await buildClassifierUsage(parsed, identity, costUsd, createdAt);
+    expect(malformed.metadata).toMatchObject({ feature: null, parent_session_id: null });
+    expect(malformed.core.cost).toBe(13);
+  });
+
+  it.each([
+    ['an oversized feature', { feature: 'a'.repeat(65) }],
+    ['a feature outside the product-name alphabet', { feature: 'Code Review' }],
+    ['an oversized parent session', { parentSessionId: 's'.repeat(501) }],
+    ['a parent session with a lone surrogate', { parentSessionId: 'ses_\ud800' }],
+    ['a parent session with a NUL byte', { parentSessionId: 'ses_\u0000x' }],
+  ])('keeps the decision and the bill but drops %s', async (_, attribution) => {
+    // Parsing succeeds: the malformed key never rejects the decide payload.
+    const parsed = MirrorPayloadSchema.parse({ ...payload, ...attribution });
+    const usage = await buildClassifierUsage(parsed, identity, costUsd, createdAt);
+    expect(usage.metadata).toMatchObject({ feature: null, parent_session_id: null });
+    expect(usage.core.cost).toBe(13);
+  });
+
+  it('accepts a parent session at the gateway header bound', async () => {
+    const parentSessionId = 's'.repeat(500);
+    const parsed = MirrorPayloadSchema.parse({ ...payload, parentSessionId });
+    const usage = await buildClassifierUsage(parsed, identity, costUsd, createdAt);
+    expect(usage.metadata.parent_session_id).toBe(parentSessionId);
+  });
 });
 
 describe('classifier usage delivery', () => {
@@ -281,7 +336,8 @@ describe('classifier usage delivery', () => {
     const outcome = await writeClassifierUsage(
       {
         KILO_WEB_API_BASE_URL: 'https://web.example.test' as Env['KILO_WEB_API_BASE_URL'],
-        INTERNAL_API_SECRET_PROD: { get: async () => 'test-internal-secret' } as SecretsStoreSecret,
+        INTERNAL_API_SECRET_PROD: { get: async () => 'legacy-only-fixture' } as SecretsStoreSecret,
+        STS: stsBinding({ INTERNAL_API_SECRET: 'test-internal-secret' }),
       },
       usage
     );
@@ -306,10 +362,9 @@ describe('classifier usage delivery', () => {
         {
           KILO_WEB_API_BASE_URL: 'https://web.example.test' as Env['KILO_WEB_API_BASE_URL'],
           INTERNAL_API_SECRET_PROD: {
-            get: async () => {
-              throw new Error('secrets unavailable');
-            },
+            get: async () => 'legacy-only-fixture',
           } as SecretsStoreSecret,
+          STS: stsBinding({}),
         },
         usage
       )

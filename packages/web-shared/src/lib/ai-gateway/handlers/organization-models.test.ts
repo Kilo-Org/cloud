@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, test } from '@jest/globals';
 import { NextRequest, NextResponse } from 'next/server';
 import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import { handleTRPCRequest } from '@kilocode/web-shared/lib/organizations/organization-settings-route-handler';
+import { KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE } from '@kilocode/uts-contracts';
 import { handleOrganizationModelsRequest } from './organization-models';
 
 jest.mock('@kilocode/web-shared/lib/organizations/organization-settings-route-handler', () => ({
@@ -137,5 +138,27 @@ describe('GET /api/organizations/[id]/models', () => {
 
     expect(response.status).toBe(400);
     expect(listAvailableModels).not.toHaveBeenCalled();
+  });
+
+  test('a runtime credential cannot use the legacy catalog when the selector is off', async () => {
+    const selector = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      KILO_API_RUNTIME_CATALOG_ACCEPT: 'false',
+    });
+    try {
+      const header = Buffer.from('{"alg":"EdDSA","typ":"at+jwt"}').toString('base64url');
+      const payload = Buffer.from(
+        JSON.stringify({ scope: KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE })
+      ).toString('base64url');
+      const response = await handleOrganizationModelsRequest(
+        request({ authorization: `Bearer ${header}.${payload}.signature` }),
+        { params: Promise.resolve({ id: 'org-1' }) }
+      );
+      expect(response.status).toBe(404);
+      expect(response.headers.get('cache-control')).toBe('private, no-store');
+      expect(mockedHandleTRPCRequest).not.toHaveBeenCalled();
+    } finally {
+      selector.restore();
+    }
   });
 });

@@ -1,4 +1,4 @@
-import { KILO_GATEWAY_INFERENCE_SCOPE, utsScopeEntry } from '@kilocode/uts-contracts';
+import { GATEWAY_CI_INFERENCE, utsScopeEntry } from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
 import { CI_LEGACY_SUBJECT_REPOSITORY, ciPolicies, ciSubject } from '../../src/ci/policy';
 
@@ -14,7 +14,7 @@ const policy = {
   jobWorkflowRefs: ['Example-Org/example/.github/workflows/smoke.yml@refs/heads/main'],
   events: ['push', 'workflow_dispatch'],
   subject: 'ci/example-bot',
-  scopes: [KILO_GATEWAY_INFERENCE_SCOPE],
+  scopes: ['kilo-api:profile.read'],
   lifetimeSeconds: 3600,
 };
 
@@ -24,6 +24,18 @@ const load = (value: unknown, environment: 'production' | 'staging' | 'developme
     environment,
     utsScopeEntry
   );
+
+const gatewayPolicy = {
+  name: 'ci-kilocode-docs-sync',
+  ...CI_LEGACY_SUBJECT_REPOSITORY,
+  environment: 'agent',
+  refs: ['refs/heads/main'],
+  jobWorkflowRefs: [GATEWAY_CI_INFERENCE.policies['ci-kilocode-docs-sync'].workflowRef],
+  events: ['schedule', 'workflow_dispatch'],
+  subject: 'ci/local-docs',
+  scopes: ['kilo-gateway:inference'],
+  lifetimeSeconds: 600,
+};
 
 describe('CI trust policies', () => {
   it('stay off without the var, with an empty var and with an empty list', () => {
@@ -122,5 +134,31 @@ describe('CI trust policies', () => {
     };
     expect(load([kilocode]).status).toBe('on');
     expect(load([{ ...kilocode, repositoryId: '1' }]).status).toBe('misconfigured');
+  });
+
+  it('requires exact workflow, scope and lifetime pins for Gateway inference in every environment', () => {
+    expect(load([{ ...gatewayPolicy, legacySubject: true }]).status).toBe('on');
+    for (const override of [
+      { name: 'ci-unlisted' },
+      { repositoryOwnerId: '123' },
+      { repositoryId: '123' },
+      { environment: 'other' },
+      { lifecycleSeconds: 600 },
+      { lifetimeSeconds: 601 },
+      { refs: ['refs/heads/main', 'refs/heads/next'] },
+      {
+        jobWorkflowRefs: [GATEWAY_CI_INFERENCE.policies['ci-kilocode-v2-port-tracker'].workflowRef],
+      },
+      { events: ['push', 'workflow_dispatch'] },
+      { events: ['workflow_run'] },
+      { scopes: ['kilo-gateway:inference', 'kilo-api:profile.read'] },
+      { scopes: ['kilo-api:profile.read'] },
+    ]) {
+      expect(load([{ ...gatewayPolicy, ...override }], 'development').status).toBe('misconfigured');
+    }
+    expect(load([policy, { ...gatewayPolicy, subject: policy.subject }]).status).toBe(
+      'misconfigured'
+    );
+    expect(load([{ ...policy, scopes: gatewayPolicy.scopes }]).status).toBe('misconfigured');
   });
 });

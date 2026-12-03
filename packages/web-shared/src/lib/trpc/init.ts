@@ -3,7 +3,10 @@ import { headers } from 'next/headers';
 import type { NextResponse } from 'next/server';
 import { accountBlockedRefusalReason, isSelfCleanupProcedureCall } from '@kilocode/app-shared/auth';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import type { KiloApiUtsPolicy } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
+import type {
+  KiloApiUtsPolicy,
+  KiloApiUtsScope,
+} from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { SessionCheckUnavailableError } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { initTRPC, TRPCError } from '@trpc/server';
 import type { ProcedureType } from '@trpc/server';
@@ -24,6 +27,7 @@ import {
 } from '@kilocode/web-shared/lib/admin/admin-access-log';
 import {
   deriveCredentialKind,
+  isBrowserSessionCredential,
   type AdminStepUpDecision,
   type AdminStepUpState,
   type PrivilegedActionClass,
@@ -134,12 +138,27 @@ export type TRPCContext = {
   /** `uts` when a UTS browser session (`kilo-web`) authenticated the request. */
   browserSessionFamily?: 'uts';
   scopedUtsBrowserSession?: true;
+  /** Set by the Web HTTP adapter only, after authenticating a scoped UTS browser session. */
+  interactiveUtsBrowser?: true;
   /**
    * `uts` when a verified UTS user bearer (`kilo-api`) authenticated the request. Request
    * telemetry (the Sentry `userId` tag and the timing line) then carries no raw account id;
    * procedures, rate limits and business records still act for `user`.
    */
   userBearerFamily?: 'uts';
+  /** The verified grant behind that UTS user bearer, for a receiver that rechecks it later. */
+  utsGrant?: { sid: string; issuedAt: number; expiresAt: number };
+  utsVerifiedScope?: KiloApiUtsScope;
+  /**
+   * The canonical organization a signed UTS credential names, for a target-bound Cloud Agent
+   * procedure. Its input target must equal it before any membership check.
+   */
+  utsSignedOrganizationId?: string;
+  /**
+   * The verified UTS user bearer's signed `sid`: the UTS grant it was minted from. Set only with
+   * `userBearerFamily`, and only when the token carries one.
+   */
+  userBearerSid?: string;
   /**
    * Step-up state measured by `adminProcedure` for a request proof, so a
    * specialized guard chained on it can reuse the result instead of
@@ -383,6 +402,8 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     browserSessionFamily,
     scopedUtsBrowserSession,
     userBearerFamily,
+    userBearerSid,
+    utsGrant,
     authFailedResponse,
     utsRefusal,
     utsBrowserRefusal,
@@ -438,6 +459,16 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     browserSessionFamily,
     ...(scopedUtsBrowserSession === true && { scopedUtsBrowserSession }),
     userBearerFamily,
+    ...(userBearerSid !== undefined && { userBearerSid }),
+    ...(userBearerFamily === 'uts' && utsGrant !== undefined && { utsGrant }),
+    ...(userBearerFamily === 'uts' &&
+      opts?.uts &&
+      'scope' in opts.uts && { utsVerifiedScope: opts.uts.scope }),
+    ...(opts?.uts !== undefined &&
+      'scope' in opts.uts &&
+      opts.uts.organizationId !== undefined && {
+        utsSignedOrganizationId: opts.uts.organizationId,
+      }),
     ip: clientIpFromHeaders(headersList),
     headersList,
     controlPlaneStartedAt: isMobileClient(headersList?.get(APP_CLIENT_HEADER))
@@ -836,7 +867,7 @@ type AdminGuardFn = Parameters<typeof t.middleware>[0];
 const adminGuardFn = markPrivilegedGuard<AdminGuardFn>(
   async ({ ctx, meta, path, type, getRawInput, next }) => {
     const attribution = resolveAdminAttribution(ctx, path, type);
-    const isBearer = attribution.credential !== 'session';
+    const isBearer = !isBrowserSessionCredential(attribution.credential);
     const emitDenied = (ip: string | null = ctx.ip ?? null) =>
       emitPrivilegedAccessEvent({
         surface: 'trpc',

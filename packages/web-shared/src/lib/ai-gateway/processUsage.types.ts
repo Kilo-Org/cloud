@@ -3,6 +3,7 @@ import type { ProviderType } from '@kilocode/web-shared/lib/ai-gateway/providers
 import type { FraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
 import type { MicrodollarUsage, Organization } from '@kilocode/db';
 import type { CustomPricingTiers } from '@kilocode/db/schema-types';
+import type { RoutingUsageMetadata } from '@kilocode/usage-contracts';
 import type { GatewayApiKind } from '@kilocode/usage-contracts';
 import type { SystemPromptKind } from '@kilocode/web-shared/lib/ai-gateway/system-prompt-kind';
 import type { OpenAI } from 'openai';
@@ -196,7 +197,17 @@ export type MicrodollarUsageContext = SharedUsageRecordFields & {
    */
   usageId?: string;
   providerMetadataCapture?: AiProviderMetadataCapture;
+  /** Client parent session id from `X-KiloCode-Parent-TaskId`; null for root sessions. */
+  parent_session_id?: string | null;
+  /**
+   * The Auto Efficient or Frontier decision behind this answer and the route that served it. Set
+   * only on the answer's usage, never on classifier rows; each field is validated on its own.
+   */
+  routing_usage?: AnswerRoutingUsage | null;
 };
+
+/** Routing usage fields for one answer: every routing field except the client parent session. */
+export type AnswerRoutingUsage = Omit<RoutingUsageMetadata, 'parent_session_id'>;
 
 /**
  * Bouncer telemetry for the usage event. The decide verdict can reject a request before upstream;
@@ -273,37 +284,38 @@ export type UsageAccountingResult = {
   createdAt: string;
 };
 
-export type UsageMetaData = SharedUsageRecordFields & {
-  id: string;
-  message_id: string;
-  created_at: string;
-  http_x_forwarded_for: string | null;
-  http_x_vercel_ip_city: string | null;
-  http_x_vercel_ip_country: string | null;
-  http_x_vercel_ja4_digest: string | null;
-  system_prompt_length: number | null;
-  http_user_agent: string | null;
-  finish_reason: string | null;
-  latency: number | null;
-  generation_time: number | null;
-  is_byok: boolean | null;
-  /** Carries the context's `user_byok`. */
-  is_user_byok: boolean;
-  /** Carries the context's `isStreaming`. */
-  streamed: boolean | null;
-  cancelled: boolean | null;
-  /** Widened row column: the context always knows the value, the column is nullable. */
-  api_kind: GatewayApiKind | null;
-  /** Widened row column: the context always decides this, the column is nullable for older senders. */
-  has_tools: boolean | null;
-  /** Widened row column: the context carries the validated value, the column is plain text. */
-  feature: string | null;
-  /** The same microdollar value the stats carry as `market_cost`. */
-  market_cost: number | null;
-  /** The same microdollar value the stats carry as `nonInferenceCost_mUsd`. */
-  non_inference_cost: number | null;
-  /** Widened row column: the context always knows the value, the column is nullable. */
-  is_free: boolean | null;
-  /** Widened row column: the context carries a known kind, the column is plain text. */
-  system_prompt_kind: string | null;
-};
+export type UsageMetaData = SharedUsageRecordFields &
+  RoutingUsageMetadata & {
+    id: string;
+    message_id: string;
+    created_at: string;
+    http_x_forwarded_for: string | null;
+    http_x_vercel_ip_city: string | null;
+    http_x_vercel_ip_country: string | null;
+    http_x_vercel_ja4_digest: string | null;
+    system_prompt_length: number | null;
+    http_user_agent: string | null;
+    finish_reason: string | null;
+    latency: number | null;
+    generation_time: number | null;
+    is_byok: boolean | null;
+    /** Carries the context's `user_byok`. */
+    is_user_byok: boolean;
+    /** Carries the context's `isStreaming`. */
+    streamed: boolean | null;
+    cancelled: boolean | null;
+    /** Widened row column: the context always knows the value, the column is nullable. */
+    api_kind: GatewayApiKind | null;
+    /** Widened row column: the context always decides this, the column is nullable for older senders. */
+    has_tools: boolean | null;
+    /** Widened row column: the context carries the validated value, the column is plain text. */
+    feature: string | null;
+    /** The same microdollar value the stats carry as `market_cost`. */
+    market_cost: number | null;
+    /** The same microdollar value the stats carry as `nonInferenceCost_mUsd`. */
+    non_inference_cost: number | null;
+    /** Widened row column: the context always knows the value, the column is nullable. */
+    is_free: boolean | null;
+    /** Widened row column: the context carries a known kind, the column is plain text. */
+    system_prompt_kind: string | null;
+  };

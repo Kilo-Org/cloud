@@ -258,10 +258,10 @@ describe('createManualCodeReviewJob connected GitLab source', () => {
       sha: 'sha-7',
       web_url: MR_URL,
       author: { username: 'gl-user' },
-      // The provider's ids differ from the cached repository id (501) so the
-      // assertion pins which id the review row stores.
+      // The fork source differs from the cached target, so the assertion pins
+      // that the immutable target (501), not the fork source, is stored.
       project_id: 999,
-      target_project_id: 999,
+      target_project_id: 501,
       ...overrides,
     };
   }
@@ -299,6 +299,7 @@ describe('createManualCodeReviewJob connected GitLab source', () => {
         platformIntegrationId: 'gitlab-integration-1',
         repoFullName: PROJECT_PATH,
         platformProjectId: 501,
+        providerRepositoryId: `${INSTANCE_URL}/-/projects/501`,
         prNumber: 7,
         prUrl: MR_URL,
         prAuthor: 'gl-user',
@@ -308,6 +309,59 @@ describe('createManualCodeReviewJob connected GitLab source', () => {
       })
     );
     expect(mockTryDispatchPendingReviews).toHaveBeenCalledWith(OWNER);
+  });
+
+  it('persists the provider target for a same-project merge request', async () => {
+    mockFetchGitLabMergeRequest.mockResolvedValue(
+      mergeRequest({ project_id: 501, target_project_id: 501 })
+    );
+
+    await expect(
+      createManualCodeReviewJob({ owner: OWNER, input: gitlabJob(MR_URL) })
+    ).resolves.toEqual({ reviewId: 'review-gitlab', outputMode: 'provider' });
+
+    expect(mockCreateCodeReview).toHaveBeenCalledWith(
+      expect.objectContaining({
+        platformProjectId: 501,
+        providerRepositoryId: `${INSTANCE_URL}/-/projects/501`,
+      })
+    );
+  });
+
+  it('does not create a review when GitLab resolves the request to a different project path', async () => {
+    mockFetchGitLabMergeRequest.mockResolvedValueOnce(
+      mergeRequest({ web_url: `${INSTANCE_URL}/group/renamed/-/merge_requests/7` })
+    );
+
+    await expect(
+      createManualCodeReviewJob({ owner: OWNER, input: gitlabJob(MR_URL) })
+    ).rejects.toMatchObject({ code: 'BAD_GATEWAY' });
+    expect(mockCreateCodeReview).not.toHaveBeenCalled();
+  });
+
+  it('leaves the provider repository id null when the provider omits the target project', async () => {
+    mockFetchGitLabMergeRequest.mockResolvedValue(mergeRequest({ target_project_id: undefined }));
+
+    await expect(
+      createManualCodeReviewJob({ owner: OWNER, input: gitlabJob(MR_URL) })
+    ).resolves.toEqual({ reviewId: 'review-gitlab', outputMode: 'provider' });
+
+    const created = mockCreateCodeReview.mock.calls.at(-1)?.[0] as Record<string, unknown>;
+    expect(created.platformProjectId).toBe(501);
+    expect(created.providerRepositoryId).toBeUndefined();
+  });
+
+  it('refuses a provider target project that differs from the authorized cached project', async () => {
+    mockFetchGitLabMergeRequest.mockResolvedValue(mergeRequest({ target_project_id: 999 }));
+
+    const error = await captureError(gitlabJob(MR_URL));
+
+    expect(error).toBeInstanceOf(TRPCError);
+    expect((error as TRPCError).code).toBe('BAD_GATEWAY');
+    // No row and no dispatch when the provider's target cannot be trusted as
+    // the authorized project.
+    expect(mockCreateCodeReview).not.toHaveBeenCalled();
+    expect(mockTryDispatchPendingReviews).not.toHaveBeenCalled();
   });
 
   it('refuses a project outside the connection repository scope before any credential or provider call', async () => {
@@ -424,7 +478,7 @@ describe('createManualCodeReviewJob operation key', () => {
         state: 'open',
         draft: false,
         user: { login: 'octocat', id: 1 },
-        base: { ref: 'main', repo: { full_name: 'owner/repo' } },
+        base: { ref: 'main', repo: { id: 101, full_name: 'owner/repo' } },
         head: { ref: 'feature', sha: 'abc123' },
       })
     );
@@ -552,7 +606,7 @@ describe('createManualCodeReviewJob happy path', () => {
         state: 'open',
         draft: false,
         user: { login: 'octocat', id: 1 },
-        base: { ref: 'main', repo: { full_name: 'owner/repo' } },
+        base: { ref: 'main', repo: { id: 101, full_name: 'owner/repo' } },
         head: { ref: 'feature', sha: 'abc123' },
       })
     );
@@ -562,7 +616,43 @@ describe('createManualCodeReviewJob happy path', () => {
       reviewId: 'review-1',
       outputMode: 'kilo',
     });
+    expect(mockCreateCodeReview).toHaveBeenCalledWith(
+      expect.objectContaining({ providerRepositoryId: '101' })
+    );
     expect(mockTryDispatchPendingReviews).toHaveBeenCalledWith(OWNER);
+  });
+
+  it('creates the job even when the stored config excludes the source branch', async () => {
+    jest.spyOn(global, 'fetch').mockResolvedValue(
+      providerResponse(200, {
+        number: 123,
+        html_url: GITHUB_PR_URL,
+        title: 'Fix the thing',
+        state: 'open',
+        draft: false,
+        user: { login: 'octocat', id: 1 },
+        base: { ref: 'main', repo: { id: 1, full_name: 'owner/repo' } },
+        head: { ref: 'feature', sha: 'abc123' },
+      })
+    );
+    mockGetAgentConfigForOwner.mockResolvedValue({
+      is_enabled: true,
+      config: {
+        review_style: 'balanced',
+        focus_areas: [],
+        model_slug: 'kilo/test',
+        excluded_base_branches: ['feature'],
+        repository_excluded_base_branches: [
+          { repository_id: 1, repo_full_name: 'o/r', branches: ['feature'] },
+        ],
+      },
+    });
+    mockCreateCodeReview.mockResolvedValue('review-excluded');
+
+    await expect(createManualCodeReviewJob({ owner: OWNER, input: taskInput() })).resolves.toEqual({
+      reviewId: 'review-excluded',
+      outputMode: 'kilo',
+    });
   });
 
   it('reads the provider and creates the job from a pull request link copied from a sub-page', async () => {
@@ -574,7 +664,7 @@ describe('createManualCodeReviewJob happy path', () => {
         state: 'open',
         draft: false,
         user: { login: 'octocat', id: 1 },
-        base: { ref: 'main', repo: { full_name: 'owner/repo' } },
+        base: { ref: 'main', repo: { id: 101, full_name: 'owner/repo' } },
         head: { ref: 'feature', sha: 'abc123' },
       })
     );

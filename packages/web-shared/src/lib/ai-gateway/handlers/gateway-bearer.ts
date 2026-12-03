@@ -11,8 +11,19 @@ import { failureResult, type FailureResult } from '@kilocode/web-shared/lib/mayb
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
-import { kiloApiBearerAcceptance } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
+import { kiloApiBearerFamily } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
+import {
+  kiloApiBearerAcceptance,
+  type KiloApiBearerAcceptance,
+} from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
+import {
+  RUNTIME_PROXY_ATTESTATION_HEADER,
+  verifyRuntimeProxyAttestation,
+} from '@kilocode/worker-utils/runtime-proxy-attestation';
+import { validateGatewayBotLink, type GatewayBotLink } from './gateway-bot-link';
+import type { GatewayChatContext } from './gateway-uts-access';
 
 const LEGACY_AUTH = { adminOnly: false, expectedAudience: KILO_GATEWAY_AUDIENCE };
 
@@ -26,7 +37,20 @@ type RefusedAuth = {
 export type GatewayBearer =
   | { kind: 'legacy' }
   | { kind: 'legacy-in-dual' }
-  | { kind: 'uts'; subject: string }
+  | { kind: 'uts'; subject: string; boundOrganizationId?: string }
+  | { kind: 'uts-ci'; subject: string; organizationId: string }
+  | { kind: 'uts-watch'; subject: string; organizationId: string }
+  | { kind: 'uts-ci-bot'; subject: string; organizationId: string }
+  | ({ kind: 'uts-bot' } & GatewayBotLink)
+  | {
+      kind: 'uts-bot-runtime';
+      subject: string;
+      organizationId: string | null;
+      leaseId: string;
+      target: string;
+      purpose?: 'slack-bot' | 'github-bot' | 'discord-bot';
+    }
+  | { kind: 'uts-benchmark'; subject: string; organizationId: string }
   | { kind: 'refused'; auth: RefusedAuth };
 
 const LEGACY = { kind: 'legacy' } as const;
@@ -74,7 +98,10 @@ function invalidToken(reason: string): GatewayBearer {
 }
 
 /** The signature/feed decision is request-scoped and can also key the inference account cap. */
-export function resolveGatewayBearer(headers: Headers): GatewayBearer | Promise<GatewayBearer> {
+export function resolveGatewayBearer(
+  headers: Headers,
+  route?: 'ci-chat' | 'bot-chat' | 'messages' | 'responses' | 'other-chat'
+): GatewayBearer | Promise<GatewayBearer> {
   const acceptance = kiloApiBearerAcceptance(process.env.KILO_GATEWAY_BEARER_ACCEPT ?? '');
   if (acceptance?.legacy && !acceptance.uts) return LEGACY;
   const authorization = headers.get('authorization');
@@ -88,20 +115,36 @@ export function resolveGatewayBearer(headers: Headers): GatewayBearer | Promise<
     };
   }
   if (!acceptance.uts) return invalidToken('family_not_accepted');
-  if (token === null) return invalidToken('malformed_bearer');
-  return resolveDualBearer(authorization, token, acceptance.legacy);
+  if (token === null) {
+    return acceptance.legacy && !acceptance.singleLegacyAudience
+      ? LEGACY
+      : invalidToken('malformed_bearer');
+  }
+  return resolveDualBearer(
+    authorization,
+    token,
+    acceptance,
+    route && {
+      requestedOrganizationId: headers.get(ORGANIZATION_ID_HEADER),
+      allowBot: route === 'bot-chat' && process.env.KILO_GATEWAY_BOT_INFERENCE === 'true',
+      allowBotRuntime: process.env.KILO_GATEWAY_BOT_INFERENCE === 'true',
+      allowCi: route === 'ci-chat' || route === 'bot-chat',
+      allowReleaseSmokeMessages: route === 'messages',
+      watch: route === 'ci-chat' || route === 'responses',
+    }
+  );
 }
 
 async function resolveDualBearer(
   authorization: string,
   token: string,
-  acceptLegacy: boolean
+  acceptance: KiloApiBearerAcceptance,
+  chat?: GatewayChatContext
 ): Promise<GatewayBearer> {
   // Keep the verifier and STS/feed transport unloaded until an enabled route has a bearer.
-  const { kiloApiBearerFamily } =
-    await import('@kilocode/web-shared/lib/user/kilo-api-uts-transport');
   if (kiloApiBearerFamily(token) === 'legacy') {
-    if (!acceptLegacy) return invalidToken('family_not_accepted');
+    if (!acceptance.legacy) return invalidToken('family_not_accepted');
+    if (!acceptance.singleLegacyAudience) return LEGACY;
     // This unverified read can only refuse. Legacy authentication still verifies the signature,
     // audience and pepper, and continues to admit the legacy format with no audience.
     try {
@@ -114,17 +157,23 @@ async function resolveDualBearer(
     return LEGACY_IN_DUAL;
   }
   const { verifyGatewayUtsBearer } = await import('./gateway-uts-verifier');
-  const result = await verifyGatewayUtsBearer(authorization);
+  const result = await verifyGatewayUtsBearer(authorization, chat);
   return result.kind === 'refused' ? { kind: 'refused', auth: refuse(result) } : result;
 }
 
-async function getGatewayUtsAccount(subject: string, headers: Headers) {
-  // This scope carries no organization authority. Like a legacy personal bearer, it can select
-  // an organization only through the app's current effective membership for this account.
-  const organizationId = headers.get(ORGANIZATION_ID_HEADER) ?? undefined;
+const CI_BOT_REFUSAL = { error: 'insufficient_scope', reason: 'ci_bot_account' } as const;
+const BENCHMARK_BOT_REFUSAL = { error: 'access_denied', reason: 'benchmark_account' } as const;
+const WATCH_BOT_REFUSAL = { error: 'access_denied', reason: 'bot_account' } as const;
+
+async function getGatewayUtsAccount(
+  subject: string,
+  organizationId: string | undefined,
+  botRefusal?: { error: string; reason: string }
+) {
   try {
     const user = await findUserById(subject, readDb);
     if (!user) return refuse({ status: 401, error: 'invalid_token', reason: 'user_missing' });
+    if (botRefusal && !user.is_bot) return refuse({ status: 403, ...botRefusal });
     if (await isUserBlacklistedByDomain(user, readDb)) {
       return refuse({
         status: 403,
@@ -179,7 +228,83 @@ async function authorizePresentedBearer(
   headers: Headers
 ) {
   if (bearer.kind === 'refused') return bearer.auth;
-  if (bearer.kind === 'uts') return getGatewayUtsAccount(bearer.subject, headers);
+  if (bearer.kind === 'uts-ci') return getGatewayUtsAccount(bearer.subject, bearer.organizationId);
+  if (bearer.kind === 'uts-watch') {
+    return getGatewayUtsAccount(bearer.subject, bearer.organizationId, WATCH_BOT_REFUSAL);
+  }
+  if (bearer.kind === 'uts-ci-bot') {
+    return getGatewayUtsAccount(bearer.subject, bearer.organizationId, CI_BOT_REFUSAL);
+  }
+  if (bearer.kind === 'uts-bot') {
+    const live = await validateGatewayBotLink(bearer);
+    if (live === null) {
+      return refuse({
+        status: 503,
+        error: 'temporarily_unavailable',
+        reason: 'bot_link_unavailable',
+        retryAfter: '60',
+      });
+    }
+    if (!live) return refuse({ status: 403, error: 'access_denied', reason: 'bot_link_inactive' });
+    return getGatewayUtsAccount(bearer.subject, bearer.organizationId ?? undefined);
+  }
+  if (bearer.kind === 'uts-bot-runtime') {
+    // A lease serves only through the runtime proxy of its own workspace: the proxy's
+    // attestation binds this exact bearer to the signed subject, the lease (its
+    // authorization id is the lease sid), and the workspace target. A bare lease
+    // presented from anywhere else is refused.
+    const token = extractBearerToken(headers.get('authorization'));
+    let secret: string;
+    try {
+      secret = await readNextAuthSecret();
+    } catch {
+      return refuse({
+        status: 503,
+        error: 'temporarily_unavailable',
+        reason: 'bot_runtime_attestation_unavailable',
+        retryAfter: '60',
+      });
+    }
+    const attested =
+      token !== null &&
+      (await verifyRuntimeProxyAttestation({
+        value: headers.get(RUNTIME_PROXY_ATTESTATION_HEADER),
+        secret,
+        audience: 'kilo-gateway',
+        userId: bearer.subject,
+        authorizationId: bearer.leaseId,
+        resourceId: bearer.target,
+        bearer: token,
+      }));
+    if (!attested) {
+      return refuse({ status: 403, error: 'access_denied', reason: 'bot_runtime_attestation' });
+    }
+    const account = await getGatewayUtsAccount(bearer.subject, bearer.organizationId ?? undefined);
+    // The attestation just verified this request came through the Cloud Agent
+    // runtime proxy, so its streams get the proxy's first-byte keep-alive and
+    // cancellation behavior.
+    return account.user
+      ? {
+          ...account,
+          cloudAgentRuntimeProxied: true,
+          // The Discord service identity comes only from the lease's signed,
+          // attested discord purpose; every other lease keeps plain account
+          // behavior.
+          ...(bearer.purpose === 'discord-bot' ? { botId: 'discord-bot' } : {}),
+        }
+      : account;
+  }
+  if (bearer.kind === 'uts-benchmark') {
+    return getGatewayUtsAccount(bearer.subject, bearer.organizationId, BENCHMARK_BOT_REFUSAL);
+  }
+  if (bearer.kind === 'uts') {
+    const requested = headers.get(ORGANIZATION_ID_HEADER) ?? undefined;
+    const bound = bearer.boundOrganizationId?.toLowerCase();
+    if (bound !== undefined && requested?.toLowerCase() !== bound) {
+      return refuse({ status: 403, error: 'org_mismatch', reason: 'org_in_token' });
+    }
+    return getGatewayUtsAccount(bearer.subject, bound ?? requested);
+  }
   const auth = await getUserFromAuth({ ...LEGACY_AUTH, requestHeaders: headers });
   if (!auth.user) {
     auth.authFailedResponse.headers.set('cache-control', 'no-store');
@@ -194,7 +319,7 @@ export async function getGatewayUserFromAuth(headers: Headers, bearer?: GatewayB
   return authorizePresentedBearer(decision, headers);
 }
 
-/** On public catalog routes only the flag-off/no-credential path may fall back to public data. */
+/** Public catalog routes preserve the legacy fallback only for the legacy path. */
 export async function getGatewayCatalogAuth(headers: Headers) {
   const bearer = await resolveGatewayBearer(headers);
   if (bearer.kind !== 'legacy') return authorizePresentedBearer(bearer, headers);

@@ -90,7 +90,6 @@ const CREDENTIAL_FORMATS: { title: string; description: ReactNode; example: stri
     ),
     example: `{
   "type": "secure_proxy",
-  "proxy_secret": "KILO_AI_GATEWAY_SECURE_PROXY_SECRET value",
   "config": {
     "url": "https://upstream.example.com/v1",
     "extra_headers": { "Authorization": "Bearer YOUR_API_KEY" }
@@ -735,6 +734,11 @@ export function CustomLlmsContent() {
                     </code>{' '}
                     to offer it to everyone, subject to organization provider allow lists. Without
                     any of these, nobody can use the model.
+                  </li>
+                  <li>
+                    A free public model also serves anonymous callers; add{' '}
+                    <code>&quot;require_authentication&quot;: true</code> to <code>public</code> to
+                    require sign-in. This also keeps it out of <code>kilo-auto/free</code>.
                   </li>
                   <li>
                     <code>&quot;is_enabled&quot;: false</code> treats the custom LLM as deleted

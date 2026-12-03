@@ -1411,7 +1411,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Installeer de Kilo GitHub-app om Dependabot-waarschuwingen automatisch te synchroniseren en beveiligingsbevindingen in je repositories te beheren.",
-      "connectOwnerOnly": "Vraag een organisatie-eigenaar of beheerder om {{platform}} te koppelen.",
       "connectTitle": "Koppel GitHub om te beginnen",
       "couldNotLoad": "De Beveiligingsagent kon niet worden geladen.",
       "installApp": "GitHub-app installeren",

@@ -15,7 +15,23 @@ import {
   enqueueSsoAuthority,
   enqueueUserAuthority,
   primaryEmailAuthorityEvent,
+  withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import { AUTHORITY_HOLD_MAX_EFFECTS } from '@kilocode/uts-contracts';
+import {
+  requiresWebAuthorityHold,
+  runHeldWebAuthorityMutation,
+  WebAuthorityHoldUnavailable,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
+import {
+  assertNoHeldOrganizationAuthority,
+  lockOrganizationAuthorityBinding,
+  readOrganizationAuthorityBinding,
+  requiresWebOrganizationAuthorityHold,
+  WebOrganizationAuthorityHoldUnavailable,
+} from '@kilocode/web-shared/lib/uts-bff/web-organization-authority-hold';
+import { lookupSso } from '@/lib/organizations/workos-authority';
+import { lockAndFindConflictingPrimaryMailbox } from '@kilocode/web-shared/lib/mailbox-claim';
 import { getLowerDomainFromEmail, normalizeEmail } from '@kilocode/web-shared/lib/email-address';
 import { randomUUID } from 'node:crypto';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
@@ -30,8 +46,10 @@ import {
 import {
   addUserToOrganization,
   createOrganization,
+  lockOrganizationMembershipMutation,
   markOrganizationAsDeleted,
 } from '@kilocode/web-shared/lib/organizations/organizations';
+import type { OrganizationAuthorityEffect } from '@kilocode/web-shared/lib/uts-bff/web-organization-authority-hold';
 import { and, eq, inArray, isNotNull, isNull, type SQL } from 'drizzle-orm';
 
 import { createChildOrganization } from '@/lib/organizations/organization-hierarchy';
@@ -44,7 +62,7 @@ import { cleanupRemovedClaudeProfilesForUser } from '@/lib/claude-billing/delete
 import { extractEmailDomain } from '@/lib/email-domain';
 import { createOrUpdateUser, findUserByNormalizedEmail } from '@/lib/user';
 import {
-  listDnsVerifiedDomains,
+  listVerifiedDomains,
   VerifiedDomainLookupError,
   VerifiedDomainOwnerMissingError,
 } from '@/lib/scim/directory-verified-domains';
@@ -246,6 +264,13 @@ export async function upsertDirectoryOrganization(
  *
  * Replaying an unchanged binding does not rewrite or re-audit an existing domain.
  */
+type DirectoryAuthorityChoice = {
+  domain: string | null;
+  captured: boolean;
+  directoryId: string | null;
+  providerId: string | null;
+};
+
 async function captureDirectoryDomain(
   expected: { id: string; directoryId: string | null; externalId: string | null },
   directoryId: string,
@@ -255,10 +280,15 @@ async function captureDirectoryDomain(
     .map(candidate => candidate.trim().toLowerCase())
     .filter(candidate => candidate !== '');
 
-  await db.transaction(async tx => {
+  const organizationId = expected.id;
+  const bindDirectoryId = expected.directoryId !== directoryId ? directoryId : null;
+  const select = async (tx: DrizzleTransaction): Promise<DirectoryAuthorityChoice | null> => {
     await lockOrganizationHierarchyMutations(tx, [expected.id]);
     const [organization] = await tx
-      .select({ ...directoryBindingColumns, ssoDomain: organizations.sso_domain })
+      .select({
+        ...directoryBindingColumns,
+        ssoDomain: organizations.sso_domain,
+      })
       .from(organizations)
       .where(
         and(
@@ -276,12 +306,12 @@ async function captureDirectoryDomain(
       throw directoryNotFound(directoryId);
     }
 
-    if (organization.directoryId !== directoryId) {
-      await tx
-        .update(organizations)
-        .set({ directory_id: directoryId })
-        .where(eq(organizations.id, organization.id));
-    }
+    // An unchanged binding that already records a domain writes nothing. It
+    // must return before taking any domain key: a default-off activation
+    // replay would otherwise contend with unrelated domain writers.
+    if (!bindDirectoryId && organization.ssoDomain !== null) return null;
+
+    await lockSsoDomainAuthorities(tx, [organization.ssoDomain, ...candidates]);
 
     // An organization that already has a domain keeps it, whether or not the
     // event still lists it. `sso_domain` decides who must sign in through SSO
@@ -289,14 +319,16 @@ async function captureDirectoryDomain(
     // no promise — a reordered or extended `data.domains[]` would otherwise
     // move authority between activations. Replacing a domain stays a
     // deliberate administrative action.
-    if (organization.ssoDomain !== null || candidates.length === 0) return;
-
-    // Every candidate is fenced before the first authority read: the capture
-    // stops claiming nothing and starts claiming one of them, and the lock set
-    // must not depend on the candidate the loop happens to pick. The helper
-    // normalizes, de-duplicates and sorts, so two captures of overlapping
-    // candidate lists acquire the keys in the same order.
-    await lockSsoDomainAuthorities(tx, candidates);
+    if (organization.ssoDomain !== null) {
+      return bindDirectoryId
+        ? {
+            domain: organization.ssoDomain,
+            captured: false,
+            directoryId: organization.directoryId,
+            providerId: organization.externalId,
+          }
+        : null;
+    }
 
     for (const domain of candidates) {
       const authority = await resolveSsoAuthorityForDomain(domain, tx);
@@ -304,31 +336,102 @@ async function captureDirectoryDomain(
         continue;
       }
       if (authority.status === 'misconfigured') continue;
+      return {
+        domain,
+        captured: true,
+        directoryId: organization.directoryId,
+        providerId: organization.externalId,
+      };
+    }
+    return bindDirectoryId
+      ? {
+          domain: null,
+          captured: false,
+          directoryId: organization.directoryId,
+          providerId: organization.externalId,
+        }
+      : null;
+  };
 
+  const apply = async (
+    tx: DrizzleTransaction,
+    choice: DirectoryAuthorityChoice,
+    capture: boolean
+  ) => {
+    const { domain } = choice;
+    if (bindDirectoryId) {
       await tx
         .update(organizations)
-        .set({ sso_domain: domain })
-        .where(eq(organizations.id, organization.id));
+        .set({ directory_id: bindDirectoryId })
+        .where(eq(organizations.id, organizationId));
+    }
+    if (!choice.captured || domain === null) return;
+    await tx
+      .update(organizations)
+      .set({ sso_domain: domain })
+      .where(eq(organizations.id, organizationId));
 
-      // The same action a human capture writes, with a null actor, which is how
-      // this repo records a system-initiated organization change.
-      await createAuditLog({
-        action: 'organization.sso.set_domain',
-        actor_email: null,
-        actor_id: null,
-        actor_name: null,
-        details: { id: 'sso.domainSet', domain },
-        message: `Set SSO domain to ${domain} from WorkOS directory sync`,
-        organization_id: organization.id,
-        tx,
-      });
-      await enqueueSsoAuthority(tx, organization.id, {
+    // The same action a human capture writes, with a null actor, which is how
+    // this repo records a system-initiated organization change.
+    await createAuditLog({
+      action: 'organization.sso.set_domain',
+      actor_email: null,
+      actor_id: null,
+      actor_name: null,
+      details: { id: 'sso.domainSet', domain },
+      message: `Set SSO domain to ${domain} from WorkOS directory sync`,
+      organization_id: organizationId,
+      tx,
+    });
+    if (capture)
+      await enqueueSsoAuthority(tx, organizationId, {
         actor: 'system:scim-domain-capture',
         domain,
         released: false,
       });
-      return;
-    }
+  };
+  if (!(await requiresWebOrganizationAuthorityHold(organizationId))) {
+    await withWebAuthorityWriter(async tx => {
+      const choice = await select(tx);
+      if (choice) await apply(tx, choice, true);
+    });
+    return;
+  }
+  const authority = await lookupSso(organizationId);
+  if (!authority) throw new WebAuthorityHoldUnavailable();
+  let planned: { choice: DirectoryAuthorityChoice; effect: OrganizationAuthorityEffect } | null =
+    null;
+  await runHeldWebAuthorityMutation({
+    organizationId,
+    async plan(tx) {
+      const choice = await select(tx);
+      if (!choice) return null;
+      const { domain, directoryId, providerId } = choice;
+      if (providerId !== authority.id || (domain && !authority.verifiedDomains.includes(domain))) {
+        throw new WebAuthorityHoldUnavailable();
+      }
+      planned = {
+        choice,
+        effect: {
+          kind: 'sync',
+          actor: 'system:scim-domain-capture',
+          workos_organization_id: authority.id,
+          workos_connection_ids: authority.connectionIds,
+          verified_domains: domain ? [domain] : [],
+          enforcement: domain ? 'required' : 'optional',
+        },
+      };
+      return {
+        domains: domain ? [domain] : [],
+        effect: planned.effect,
+        mutation: ['scim-domain', directoryId, bindDirectoryId ?? null, domain, authority.id],
+      };
+    },
+    async apply(tx) {
+      if (!planned) throw new WebAuthorityHoldUnavailable();
+      await apply(tx, planned.choice, false);
+      return { value: undefined, effect: planned.effect, workosOrganizationId: authority.id };
+    },
   });
 }
 
@@ -385,6 +488,8 @@ export async function upsertDirectorySubOrganization(
           sso_domain: organizations.sso_domain,
           parent_organization_id: organizations.parent_organization_id,
           deleted_at: organizations.deleted_at,
+          directory_id: organizations.directory_id,
+          directory_idp_id: organizations.directory_idp_id,
         })
         .from(organizations)
         .where(inArray(organizations.id, candidateOrganizationIds))
@@ -414,6 +519,21 @@ export async function upsertDirectorySubOrganization(
         oldParent?.sso_domain,
         newParent.sso_domain,
       ]);
+      if (
+        child.parent_organization_id !== newParent.id ||
+        child.directory_id !== input.directoryId ||
+        child.directory_idp_id !== input.directoryIdpId
+      ) {
+        try {
+          await assertNoHeldOrganizationAuthority(tx, candidateOrganizationIds);
+        } catch (error) {
+          if (!(error instanceof WebOrganizationAuthorityHoldUnavailable)) throw error;
+          throw new DirectorySyncConflictError(
+            'held_organization_rebind_unsupported',
+            'Cannot rebind a directory group with enrolled SSO authority; an operator must resolve the binding'
+          );
+        }
+      }
 
       const { rowCount } = await tx
         .update(organizations)
@@ -526,6 +646,7 @@ export async function upsertDirectoryUser(
         `A Kilo account for this address is already bound to directory user ${existing.external_id}`
       );
     }
+    if (await requiresWebAuthorityHold(existing.id)) throw new WebAuthorityHoldUnavailable();
   }
 
   const displayName = [input.firstName, input.lastName].filter(Boolean).join(' ').trim();
@@ -631,6 +752,8 @@ async function applyDirectoryUserChanges(
   const displayName = [input.firstName, input.lastName].filter(Boolean).join(' ').trim();
   const changes: Partial<typeof kilocode_users.$inferInsert> = {};
   let movedMailbox = false;
+  let held = false;
+  let proof: DirectoryMailboxProof | undefined;
 
   if (displayName !== '' && displayName !== bound.name) {
     changes.google_user_name = displayName;
@@ -639,15 +762,8 @@ async function applyDirectoryUserChanges(
   // Case-insensitive: the stored spelling is authoritative, so a change that
   // only differs in case is not a move to a different mailbox.
   if (input.email.toLowerCase() !== bound.email.toLowerCase()) {
-    await assertDirectoryOwnsEmailDomain(input.directoryId, input.email);
-
-    const holder = await findUserByNormalizedEmail(input.email);
-    if (holder && holder.id !== bound.id) {
-      throw new DirectorySyncConflictError(
-        'address_held_by_another_account',
-        `Cannot move directory user ${externalId} to an address another Kilo account already holds`
-      );
-    }
+    held = await requiresWebAuthorityHold(bound.id);
+    proof = await assertDirectoryOwnsEmailDomain(input.directoryId, input.email, held);
 
     movedMailbox = true;
     changes.google_user_email = input.email;
@@ -658,10 +774,16 @@ async function applyDirectoryUserChanges(
 
   if (Object.keys(changes).length === 0) return;
 
-  await db.transaction(async tx => {
-    await tx.update(kilocode_users).set(changes).where(eq(kilocode_users.id, bound.id));
+  const effect = movedMailbox
+    ? primaryEmailAuthorityEvent(input.email, 'system:scim-mailbox-move')
+    : undefined;
+  const apply = async (tx: DrizzleTransaction, capture = true) => {
+    const updated = await tx
+      .update(kilocode_users)
+      .set(changes)
+      .where(eq(kilocode_users.id, bound.id));
 
-    if (movedMailbox) {
+    if (effect && updated.rowCount === 1) {
       await tx
         .update(user_auth_provider)
         .set({ email: input.email })
@@ -671,13 +793,71 @@ async function applyDirectoryUserChanges(
             eq(user_auth_provider.provider, 'workos')
           )
         );
-      await enqueueUserAuthority(
-        tx,
-        bound.id,
-        primaryEmailAuthorityEvent(input.email, 'system:scim-mailbox-move')
-      );
+      if (capture) await enqueueUserAuthority(tx, bound.id, effect);
     }
+    return updated.rowCount === 1;
+  };
+  if (!effect) {
+    await db.transaction(apply);
+    return;
+  }
+  if (!held) {
+    await withWebAuthorityWriter(async tx => {
+      await assertPrimaryMailboxAvailable(tx, bound.id, input.email);
+      return apply(tx);
+    });
+    return;
+  }
+
+  const result = await runHeldWebAuthorityMutation({
+    subject: bound.id,
+    async plan(tx) {
+      const [owner] = await tx
+        .select({
+          id: organizations.id,
+          domain: organizations.sso_domain,
+          externalOrgId: organizations.external_org_id,
+        })
+        .from(organizations)
+        .where(directoryOwner(input.directoryId))
+        .for('update');
+      if (!owner || !proof) throw new WebAuthorityHoldUnavailable();
+      await lockSsoDomainAuthorities(tx, [
+        owner.domain,
+        getLowerDomainFromEmail(bound.email),
+        getLowerDomainFromEmail(input.email),
+      ]);
+      // Bind the owner, provider mapping, domain proof and destination
+      // conflict to the plan, so a domain cleared or rebound after the proof
+      // was accepted cannot authorize this move.
+      await assertDirectoryMailboxProof(tx, proof, owner, bound.id, input.email);
+      const [current] = await tx
+        .select({ email: kilocode_users.google_user_email })
+        .from(kilocode_users)
+        .where(and(eq(kilocode_users.id, bound.id), eq(kilocode_users.external_id, externalId)))
+        .for('update');
+      if (!current || current.email !== bound.email) throw new WebAuthorityHoldUnavailable();
+      return {
+        mutation: [
+          'scim-mailbox-move',
+          owner.id,
+          owner.domain,
+          owner.externalOrgId,
+          proof.sourceVersion ?? null,
+          externalId,
+          bound.email,
+          input.email,
+          displayName,
+        ],
+        effects: [effect],
+      };
+    },
+    async apply(tx) {
+      const changed = await apply(tx, false);
+      return { value: changed, effects: changed ? [effect] : [] };
+    },
   });
+  if (!result) throw new WebAuthorityHoldUnavailable();
 }
 
 /**
@@ -691,13 +871,12 @@ async function applyDirectoryUserChanges(
  * Two domains satisfy it. The organization's own `sso_domain`, which is the
  * Effective SSO policy domain and is checked first because it needs no
  * network call. Failing that, any domain the WorkOS organization has verified
- * **through DNS** — an enterprise commonly runs several mail domains through
- * one directory, and only one of them can be the SSO authority under Policy
- * Resolution rules 4 and 6, so the single column cannot express the set.
+ * — an enterprise commonly runs several mail domains through one directory,
+ * and only one of them can be the SSO authority under Policy Resolution rules
+ * 4 and 6, so the single column cannot express the set.
  *
- * DNS is the bar rather than `state === 'verified'`: WorkOS also reaches that
- * state by a `manual` tick in the dashboard, which is an assertion by whoever
- * had access rather than evidence of control. See
+ * A verified domain is the bar: WorkOS marks a domain `verified` whether it
+ * was proven by a DNS record or by a dashboard tick. See
  * `directory-verified-domains.ts`.
  *
  * The policy is read from the directory's organization rather than the
@@ -716,7 +895,11 @@ async function applyDirectoryUserChanges(
  * domain is a real refusal only an administrator clears. An unreachable
  * WorkOS is neither, and holds the cursor instead.
  */
-async function assertDirectoryOwnsEmailDomain(directoryId: string, email: string): Promise<void> {
+async function assertDirectoryOwnsEmailDomain(
+  directoryId: string,
+  email: string,
+  requireStable = false
+): Promise<DirectoryMailboxProof> {
   const emailDomain = getLowerDomainFromEmail(email);
 
   const refuse = (code: DirectorySyncConflictCode, reason: string): never => {
@@ -760,9 +943,12 @@ async function assertDirectoryOwnsEmailDomain(directoryId: string, email: string
     );
   }
 
+  const sourceVersion = requireStable
+    ? ((await readOrganizationAuthorityBinding(owner.id))?.sourceVersion ?? null)
+    : undefined;
   const policy = await resolveEffectiveOrganizationSsoPolicy(owner.id);
   if (policy.status === 'misconfigured') {
-    // Fails closed even though a DNS-verified domain might match: an ambiguous
+    // Fails closed even though a verified domain might match: an ambiguous
     // or nested policy means we cannot say which authority owns the address.
     return refuse(
       'domain_not_captured',
@@ -771,11 +957,25 @@ async function assertDirectoryOwnsEmailDomain(directoryId: string, email: string
   }
 
   // The SSO domain, when there is one, needs no network call.
-  if (policy.status === 'required' && emailDomain === policy.domain) return;
+  if (policy.status === 'required' && emailDomain === policy.domain) {
+    return {
+      ownerId: owner.id,
+      ownerDomain: policy.domain,
+      sourceVersion,
+      externalOrgId: owner.externalOrgId,
+      verifiedDomains: [],
+      emailDomain,
+    };
+  }
+  if (requireStable) {
+    throw new DirectorySyncConflictError(
+      'held_mailbox_requires_captured_domain',
+      `Directory ${directoryId} must capture ${emailDomain} before moving an enrolled mailbox`
+    );
+  }
 
-  // Otherwise the address is allowed only by a DNS-verified organization
-  // domain, and without `external_org_id` there is nothing to ask WorkOS
-  // about.
+  // Otherwise the address is allowed only by a verified organization domain,
+  // and without `external_org_id` there is nothing to ask WorkOS about.
   //
   // Terminal, not retryable: the organization is already bound to this
   // directory, and `upsertDirectoryOrganization` returns an already-bound
@@ -793,7 +993,7 @@ async function assertDirectoryOwnsEmailDomain(directoryId: string, email: string
 
   let verified: string[];
   try {
-    verified = await listDnsVerifiedDomains(owner.externalOrgId);
+    verified = await listVerifiedDomains(owner.externalOrgId);
   } catch (error) {
     // A WorkOS organization that does not exist is a completed answer, so it
     // refuses terminally and the event parks. Retrying cannot conjure one, and
@@ -814,14 +1014,79 @@ async function assertDirectoryOwnsEmailDomain(directoryId: string, email: string
       : new VerifiedDomainLookupError(String(error));
   }
 
-  if (verified.includes(emailDomain)) return;
+  if (verified.includes(emailDomain)) {
+    return {
+      ownerId: owner.id,
+      ownerDomain: policy.status === 'required' ? policy.domain : null,
+      externalOrgId: owner.externalOrgId,
+      verifiedDomains: verified,
+      emailDomain,
+    };
+  }
 
   return refuse(
     'domain_not_captured',
     verified.length === 0
-      ? 'the organization has no DNS-verified domain, and a domain verified only by hand does not authorize a bind'
-      : `the organization's DNS-verified domains are ${verified.join(', ')}`
+      ? 'the organization has no verified domain'
+      : `the organization's verified domains are ${verified.join(', ')}`
   );
+}
+
+/**
+ * The exact evidence a directory mailbox bind was authorized by: the live
+ * directory root, the provider mapping, and the domain proof that admitted the
+ * address. The held plan revalidates it under the writer locks before applying.
+ */
+export type DirectoryMailboxProof = {
+  ownerId: string;
+  ownerDomain: string | null;
+  externalOrgId: string | null;
+  verifiedDomains: readonly string[];
+  sourceVersion?: number | null;
+  emailDomain: string;
+};
+
+/**
+ * Revalidates a proof against the owner row the plan has locked, and rechecks
+ * the destination mailbox conflict under that lock. A domain cleared, rebound,
+ * or provider mapping replaced after the proof was accepted refuses the move
+ * instead of binding the stale authorization to the new state.
+ */
+export async function assertDirectoryMailboxProof(
+  tx: DrizzleTransaction,
+  proof: DirectoryMailboxProof,
+  lockedOwner: { id: string; domain: string | null; externalOrgId: string | null },
+  subject: string,
+  email: string
+): Promise<void> {
+  if (
+    lockedOwner.id !== proof.ownerId ||
+    lockedOwner.domain !== proof.ownerDomain ||
+    lockedOwner.externalOrgId !== proof.externalOrgId ||
+    getLowerDomainFromEmail(email) !== proof.emailDomain ||
+    !(proof.verifiedDomains.includes(proof.emailDomain) || proof.ownerDomain === proof.emailDomain)
+  ) {
+    throw new WebAuthorityHoldUnavailable();
+  }
+  if (proof.sourceVersion !== undefined) {
+    const source = await lockOrganizationAuthorityBinding(tx, lockedOwner.id);
+    if ((source?.sourceVersion ?? null) !== proof.sourceVersion)
+      throw new WebAuthorityHoldUnavailable();
+  }
+  await assertPrimaryMailboxAvailable(tx, subject, email);
+}
+
+async function assertPrimaryMailboxAvailable(
+  tx: DrizzleTransaction,
+  subject: string,
+  email: string
+) {
+  if (await lockAndFindConflictingPrimaryMailbox(tx, email, normalizeEmail(email), subject)) {
+    throw new DirectorySyncConflictError(
+      'address_held_by_another_account',
+      `Cannot move directory user ${subject} to an address another Kilo account already holds`
+    );
+  }
 }
 
 /**
@@ -986,29 +1251,14 @@ export async function removeDirectoryMembership(
  * the same parent is not the identity provider's statement about enterprise
  * membership, so a membership there does not keep the parent access alive.
  *
- * `directoryId`, when given, also requires the remaining sibling to belong to
- * that directory. It changes nothing today — a sub-organization inherits its
- * parent's `directory_id`, so every live sibling under a directory's parent
- * carries the same one — but it states the invariant the revoke-all caller
- * relies on: that call is scoped to one directory, and a sibling from another
- * directory must never be what keeps a membership alive. The single-removal
- * path passes nothing and is unchanged.
- *
- * `txn` lets a caller revoking many memberships do the row work in one
- * transaction; `removeUserFromOrganization` then skips its outbound session
- * invalidation and the caller performs it after commit.
- *
  * Idempotent: with the membership already gone `removeUserFromOrganization`
  * reports no rows and this answers false.
  */
 async function revokeParentWhenLastGroupLeft(
   parentOrganizationId: string,
-  kiloUserId: string,
-  options: { directoryId?: string; txn?: DrizzleTransaction } = {}
+  kiloUserId: string
 ): Promise<boolean> {
-  // Reads through the transaction when one is given, so the sibling test sees
-  // the group memberships this call already deleted inside it.
-  const remaining = await (options.txn ?? db)
+  const remaining = await db
     .select({ id: organizations.id })
     .from(organizations)
     .innerJoin(
@@ -1019,9 +1269,6 @@ async function revokeParentWhenLastGroupLeft(
       and(
         eq(organizations.parent_organization_id, parentOrganizationId),
         isNotNull(organizations.directory_group_id),
-        options.directoryId === undefined
-          ? undefined
-          : eq(organizations.directory_id, options.directoryId),
         liveOrganization,
         eq(organization_memberships.kilo_user_id, kiloUserId)
       )
@@ -1030,12 +1277,7 @@ async function revokeParentWhenLastGroupLeft(
 
   if (remaining.length > 0) return false;
 
-  const { rowCount } = await removeUserFromOrganization(
-    parentOrganizationId,
-    kiloUserId,
-    undefined,
-    options.txn
-  );
+  const { rowCount } = await removeUserFromOrganization(parentOrganizationId, kiloUserId);
   return (rowCount ?? 0) > 0;
 }
 
@@ -1066,8 +1308,7 @@ async function revokeParentWhenLastGroupLeft(
  * budget rather than paying a transaction and a session-invalidation round trip
  * per group; the invalidation runs once per organization after commit.
  *
- * The rule-4 parent test then runs over two sets of candidate parents, both
- * within this directory:
+ * The rule-4 parent test then runs over two sets of candidate parents:
  *
  * - the parents of the groups just left, and
  * - this directory's own organization — its live unparented row — when the user
@@ -1104,48 +1345,95 @@ export async function revokeAllDirectoryMemberships(
     return { kiloUserId: null, revokedOrganizationIds: [] };
   }
 
-  // Both candidate sets are confined to the event's directory. An account bound
-  // to this directory can hold memberships under another one — an administrator
-  // add, a seat assignment, and an invitation all write a membership without
-  // consulting `directory_id` — and those are not this directory's to revoke.
-  const memberships = await db
-    .select({
-      id: organizations.id,
-      parent: organizations.parent_organization_id,
-      directoryGroupId: organizations.directory_group_id,
-    })
-    .from(organizations)
-    .innerJoin(
-      organization_memberships,
-      eq(organization_memberships.organization_id, organizations.id)
-    )
-    .where(
-      and(
-        eq(organizations.directory_id, input.directoryId),
-        liveOrganization,
-        eq(organization_memberships.kilo_user_id, user.id)
+  // Select group memberships from the event's directory. A group's parent is a
+  // candidate through that relationship even when its own directory ID differs.
+  const readMemberships = (executor: typeof db | DrizzleTransaction) =>
+    executor
+      .select({
+        id: organizations.id,
+        parent: organizations.parent_organization_id,
+        directoryGroupId: organizations.directory_group_id,
+      })
+      .from(organizations)
+      .innerJoin(
+        organization_memberships,
+        eq(organization_memberships.organization_id, organizations.id)
       )
-    );
+      .where(
+        and(
+          eq(organizations.directory_id, input.directoryId),
+          liveOrganization,
+          eq(organization_memberships.kilo_user_id, user.id)
+        )
+      );
+  const lockAndRead = async (tx: DrizzleTransaction, held = false) => {
+    const [bound] = await tx
+      .select({ externalId: kilocode_users.external_id })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, user.id))
+      .for('update');
+    if (bound?.externalId !== externalId) return { current: [], groups: [], parents: [] };
 
-  const groups = memberships.filter(row => row.directoryGroupId !== null);
+    const candidates = await readMemberships(tx);
+    if (
+      held &&
+      candidates.filter(row => row.directoryGroupId !== null || row.parent === null).length >
+        AUTHORITY_HOLD_MAX_EFFECTS
+    ) {
+      throw new DirectorySyncConflictError(
+        'held_membership_removal_limit_exceeded',
+        'Directory membership removal exceeds the supported hold size; an operator must resolve the memberships'
+      );
+    }
+    const ids = [
+      ...new Set(candidates.flatMap(row => (row.parent ? [row.id, row.parent] : [row.id]))),
+    ].sort();
+    if (ids.length === 0) return { current: [], groups: [], parents: [] };
+    await lockOrganizationHierarchyMutations(tx, ids);
+    await tx
+      .select({ id: organizations.id })
+      .from(organizations)
+      .where(inArray(organizations.id, ids))
+      .orderBy(organizations.id)
+      .for('update');
+    for (const id of ids) await lockOrganizationMembershipMutation(tx, id, user.id);
 
-  // Parents of the groups being left, plus this directory's own organization
-  // when the user is directly a member of it — the latter is the only candidate
-  // left once the groups themselves are gone. `parent_organization_id IS NULL`
-  // is what identifies the owner: a sub-organization inherits the same
-  // `directory_id`, so the column alone does not.
-  const candidateParents = new Set<string>();
-  for (const group of groups) {
-    if (group.parent !== null) candidateParents.add(group.parent);
-  }
-  for (const row of memberships) {
-    if (row.parent === null) candidateParents.add(row.id);
-  }
+    const current = await readMemberships(tx);
+    const locked = new Set(ids);
+    if (current.some(row => !locked.has(row.id) || (row.parent && !locked.has(row.parent)))) {
+      throw new WebAuthorityHoldUnavailable();
+    }
+    const groups = new Set<string>();
+    const candidateParents = new Set<string>();
+    for (const row of current) {
+      if (row.directoryGroupId !== null) {
+        groups.add(row.id);
+        if (row.parent !== null) candidateParents.add(row.parent);
+      }
+      if (row.parent === null) candidateParents.add(row.id);
+    }
 
-  // Sorted so the work, the log, and the response are the same on every run;
-  // the order itself carries no meaning.
-  const groupIds = groups.map(row => row.id).toSorted();
-  const parentIds = [...candidateParents].toSorted();
+    // Every remaining live directory-bound group in this directory is in
+    // `groups` and will be removed. Plan parent effects only for memberships
+    // that exist, and never declare the same organization twice.
+    const parentIds = [...candidateParents].filter(id => !groups.has(id));
+    const parentMemberships = parentIds.length
+      ? await tx
+          .select({ id: organization_memberships.organization_id })
+          .from(organization_memberships)
+          .where(
+            and(
+              eq(organization_memberships.kilo_user_id, user.id),
+              inArray(organization_memberships.organization_id, parentIds)
+            )
+          )
+      : [];
+    return {
+      current,
+      groups: [...groups].sort(),
+      parents: parentMemberships.map(row => row.id).sort(),
+    };
+  };
 
   // One transaction for every row deletion. Each removal in its own
   // transaction, with no `txn`, also awaits an outbound session-invalidation
@@ -1153,33 +1441,66 @@ export async function revokeAllDirectoryMemberships(
   // request budget — which it reads as `unavailable` and retries, re-walking
   // the groups that remain. Sharing the transaction keeps the network work out
   // of the loop; it runs once per organization after commit.
-  const revokedOrganizationIds = await db.transaction(async txn => {
+  const revoke = async (
+    txn: DrizzleTransaction,
+    { groups, parents }: { groups: readonly string[]; parents: readonly string[] },
+    captureAuthority: boolean
+  ) => {
     const revoked: string[] = [];
 
-    for (const group of groupIds) {
-      const { rowCount } = await removeUserFromOrganization(group, user.id, undefined, txn);
-      if ((rowCount ?? 0) > 0) revoked.push(group);
-    }
-
-    // After the groups, so the sibling test sees the memberships this call
-    // removed. A sibling group the user remains in — one under a different
-    // parent, or one whose membership this call did not touch — still keeps its
-    // parent membership alive. A sub-organization with no directory binding
-    // does not: `revokeParentWhenLastGroupLeft` counts only rows carrying a
-    // `directory_group_id`, which is what rule 4 requires.
-    for (const parent of parentIds) {
-      if (
-        await revokeParentWhenLastGroupLeft(parent, user.id, {
-          directoryId: input.directoryId,
-          txn,
-        })
-      ) {
-        revoked.push(parent);
-      }
+    for (const organizationId of [...groups, ...parents]) {
+      const { rowCount } = await removeUserFromOrganization(
+        organizationId,
+        user.id,
+        undefined,
+        txn,
+        captureAuthority
+      );
+      if ((rowCount ?? 0) > 0) revoked.push(organizationId);
     }
 
     return revoked;
-  });
+  };
+  const effects = (ids: readonly string[]) =>
+    ids.map(id => ({
+      kind: 'membership' as const,
+      body: { app_organization_id: id, role: null, actor: 'system:membership-removed' },
+    }));
+  let heldPlan: { groups: readonly string[]; parents: readonly string[] } | undefined;
+  const revokedOrganizationIds = (await requiresWebAuthorityHold(user.id))
+    ? ((await runHeldWebAuthorityMutation({
+        subject: user.id,
+        async plan(tx) {
+          const plan = await lockAndRead(tx, true);
+          const ids = [...plan.groups, ...plan.parents];
+          if (ids.length > AUTHORITY_HOLD_MAX_EFFECTS) {
+            throw new DirectorySyncConflictError(
+              'held_membership_removal_limit_exceeded',
+              'Directory membership removal exceeds the supported hold size; an operator must resolve the memberships'
+            );
+          }
+          heldPlan = plan;
+          return ids.length
+            ? {
+                mutation: [
+                  'scim-revoke-all',
+                  externalId,
+                  input.directoryId,
+                  ...plan.current
+                    .toSorted((a, b) => a.id.localeCompare(b.id))
+                    .flatMap(row => [row.id, row.parent, row.directoryGroupId]),
+                ],
+                effects: effects(ids),
+              }
+            : null;
+        },
+        async apply(tx) {
+          if (!heldPlan) throw new WebAuthorityHoldUnavailable();
+          const value = await revoke(tx, heldPlan, false);
+          return { value, effects: effects(value) };
+        },
+      })) ?? [])
+    : await withWebAuthorityWriter(async tx => revoke(tx, await lockAndRead(tx), true));
 
   // Best-effort, after commit: a network call must not run inside the
   // transaction, and `removeUserFromOrganization` skipped it for every removal
@@ -1240,7 +1561,7 @@ export async function deleteDirectoryOrganization(
 async function retireDirectoryOrganization(
   directoryId: string
 ): Promise<DirectorySyncDeleteResult | null> {
-  return db.transaction(async tx => {
+  return withWebAuthorityWriter(async tx => {
     const ownerRows = await tx
       .select({ id: organizations.id })
       .from(organizations)

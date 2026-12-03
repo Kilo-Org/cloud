@@ -11,6 +11,7 @@ import {
   dataCollectionPolicyRejection,
   freeModelRateLimitRejection,
   gatewayAccountRateLimitRejection,
+  gatewayValidatedBotRateLimitRejection,
   gatewayUsageContextBase,
   gatewaySettingsRejection,
   organizationProviderPreferences,
@@ -579,6 +580,34 @@ describe('gatewayAccountRateLimitRejection', () => {
       error_type: ProxyErrorType.rate_limit_exceeded,
       message: 'Too many requests. Please try again later.',
     });
+  });
+
+  it('caps a bot bearer by source address before validation and by account only after it', async () => {
+    jest.mocked(isGatewayAccountRateLimited).mockResolvedValue(false);
+    const bot = {
+      kind: 'uts-bot',
+      subject: 'linked-user',
+      purpose: 'github-bot',
+      target: `installation:${crypto.randomUUID()}`,
+      organizationId: null,
+      grantId: crypto.randomUUID(),
+    } as const;
+
+    await expect(gatewayAccountRateLimitRejection(request, '192.0.2.1', bot)).resolves.toBeNull();
+    expect(isGatewayAccountRateLimited).toHaveBeenCalledWith(request, 'anon:192.0.2.1');
+    expect(isGatewayAccountRateLimited).not.toHaveBeenCalledWith(request, 'linked-user');
+    expect(gatewayRateLimitKey).not.toHaveBeenCalled();
+
+    jest.mocked(isGatewayAccountRateLimited).mockClear().mockResolvedValue(true);
+    const response = await gatewayValidatedBotRateLimitRejection(request, bot);
+    expect(response?.status).toBe(429);
+    expect(isGatewayAccountRateLimited).toHaveBeenCalledWith(request, 'linked-user');
+
+    jest.mocked(isGatewayAccountRateLimited).mockClear();
+    await expect(
+      gatewayValidatedBotRateLimitRejection(request, { kind: 'uts', subject: 'linked-user' })
+    ).resolves.toBeNull();
+    expect(isGatewayAccountRateLimited).not.toHaveBeenCalled();
   });
 });
 

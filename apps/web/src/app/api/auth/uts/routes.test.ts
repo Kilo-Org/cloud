@@ -150,11 +150,7 @@ async function startWithBinding() {
 }
 
 /** The start route, a fake UTS sign-in, and the callback; the browser's cookies afterwards. */
-async function signIn(
-  userId: string,
-  signInMethod?: FakeSignIn,
-  ...priorCookies: string[]
-) {
+async function signIn(userId: string, signInMethod?: FakeSignIn, ...priorCookies: string[]) {
   const { started, binding } = await startWithBinding();
   const transaction = firstPair(started.headers.getSetCookie()[0]);
   const { verifier } = JSON.parse(

@@ -163,12 +163,9 @@ import {
   KILO_CLI_CLIENT_ID,
   KILO_EXTENSION_CLIENT_ID,
   KILO_MOBILE_CLIENT_ID,
-  UTS_TOKEN_EXCHANGE_ACTOR,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
-import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import type * as WebDb from '@kilocode/web-shared/lib/drizzle';
 import {
   cli_sessions_v2,
   organization_memberships,
@@ -189,7 +186,6 @@ import { platform_integrations, type User } from '@kilocode/db/schema';
 import type * as DbSchema from '@kilocode/db/schema';
 import type * as DrizzleOrm from 'drizzle-orm';
 import type * as EventService from '@kilocode/event-service';
-import type * as WebDb from '@kilocode/web-shared/lib/drizzle';
 import type * as FindUserById from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';

@@ -37,11 +37,10 @@ vi.mock('./secrets', async importOriginal => {
 
 function benchmarkEnv() {
   const fetch = vi.fn(async () => new Response('{"ok":true}', { status: 200 }));
-  const secret = { get: async () => 'legacy-internal' };
   return {
     env: {
       BENCHMARK_SERVICE: { fetch } as unknown as Fetcher,
-      INTERNAL_API_SECRET_PROD: secret,
+      STS: stsBinding(),
     },
     fetch,
   };
@@ -79,10 +78,23 @@ describe('forwardClientEval', () => {
   });
 });
 
-/** A fake `STS` binding: it issues a fresh token per mint, or answers `answer`. */
+/**
+ * A fake `STS` binding: it issues a fresh token per mint, or answers `answer`, and serves the one
+ * bundle secret the legacy bearer reads.
+ */
 function stsBinding(answer?: () => MintResult) {
   let minted = 0;
   return {
+    getBundle: async () => ({
+      status: 'ok' as const,
+      workload: 'auto-routing',
+      environment: 'production' as const,
+      etag: '"auto-routing-fixture"',
+      stale: false,
+      fetchedAt: '2026-12-02T00:00:00.000Z',
+      secrets: { INTERNAL_API_SECRET: { value: 'legacy-internal', version: 1 } },
+      missing: [],
+    }),
     mintTokens: vi.fn(async (request: MintRequest): Promise<MintResult> => {
       if (answer) return answer();
       minted += 1;
@@ -108,7 +120,6 @@ function routingTablesEnv(auth: string | undefined, sts = stsBinding()) {
   return {
     env: {
       BENCHMARK_SERVICE: { fetch } as unknown as Fetcher,
-      INTERNAL_API_SECRET_PROD: { get: async () => 'legacy-internal' },
       BENCHMARK_ROUTING_TABLES_SENDER_AUTH: auth,
       STS: sts,
     },

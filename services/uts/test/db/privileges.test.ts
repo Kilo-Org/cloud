@@ -40,6 +40,7 @@ const FUNCTION_WRITTEN_TABLES = [
   'device_codes',
   'tickets',
   'webauthn_challenges',
+  'workflow_grants',
   'sign_in_methods',
   'email_codes',
   'email_code_limits',
@@ -88,7 +89,10 @@ const FUNCTION_ONLY_TABLES = [
   'code_attestations',
   'runtime_handles',
   'preview_sessions',
+  // Migration 0047: only the sandbox grant end and issue functions reach it.
   'retired_sandbox_sessions',
+  // Only the runtime Session Ingest functions reach it.
+  'session_ingest_runtime_parents',
 ];
 
 /** A column each table has, for the refused UPDATE; `status` unless named here. */
@@ -704,6 +708,7 @@ describe('functions', () => {
       { routine: 'ack_app_account_events', grantee: 'uts_app' },
       { routine: 'advance_audit_watermark', grantee: 'uts_app' },
       { routine: 'apply_subject_operation', grantee: 'uts_app' },
+      { routine: 'begin_bound_guided_provider_attempt', grantee: 'uts_app' },
       { routine: 'begin_guided_provider_attempt', grantee: 'uts_app' },
       { routine: 'bridge_legacy_session', grantee: 'uts_app' },
       { routine: 'bulk_import_ready', grantee: 'uts_app' },
@@ -720,6 +725,7 @@ describe('functions', () => {
       { routine: 'create_device_code', grantee: 'uts_app' },
       { routine: 'create_pat', grantee: 'uts_app' },
       { routine: 'create_webauthn_challenge', grantee: 'uts_app' },
+      { routine: 'create_workflow_grant', grantee: 'uts_app' },
       { routine: 'decide_device_code', grantee: 'uts_app' },
       { routine: 'end_all_web_sessions', grantee: 'uts_app' },
       { routine: 'end_issuer_browser_session', grantee: 'uts_app' },
@@ -741,6 +747,7 @@ describe('functions', () => {
       { routine: 'import_account', grantee: 'uts_app' },
       { routine: 'import_account_attested', grantee: 'uts_app' },
       { routine: 'import_account_guarded', grantee: 'uts_app' },
+      { routine: 'import_bound_guided_account', grantee: 'uts_app' },
       { routine: 'import_bulk_account', grantee: 'uts_app' },
       { routine: 'inspect_preview_entry', grantee: 'uts_app' },
       { routine: 'introspect_refresh_token', grantee: 'uts_app' },
@@ -773,7 +780,9 @@ describe('functions', () => {
       { routine: 'maintain_third_party_client_rows', grantee: 'uts_app' },
       { routine: 'mint_bot_token', grantee: 'uts_app' },
       { routine: 'mint_sandbox_token', grantee: 'uts_app' },
+      { routine: 'mint_session_ingest_runtime_token', grantee: 'uts_app' },
       { routine: 'mint_web_session_token', grantee: 'uts_app' },
+      { routine: 'mint_workflow_token', grantee: 'uts_app' },
       { routine: 'open_browser_tier_a_gate_pass', grantee: 'uts_app' },
       { routine: 'open_tier_a_gate_pass', grantee: 'uts_app' },
       { routine: 'organization_authority_hold', grantee: 'uts_app' },

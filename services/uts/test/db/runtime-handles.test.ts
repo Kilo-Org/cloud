@@ -40,7 +40,7 @@ async function grant() {
     exp: iat + 3_600,
   } satisfies RuntimeHandleBinding;
   const issued = await app.query<{ grant_id: string }>(
-    'SELECT grant_id FROM uts.issue_sandbox_grant($1, NULL, $2, $3, $4, $5, 1800)',
+    'SELECT grant_id FROM uts.issue_sandbox_grant($1, NULL, $2, $3, $4, $5, 1800, now())',
     [
       accountId,
       binding.sandboxSessionKey,

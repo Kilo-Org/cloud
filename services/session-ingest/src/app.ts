@@ -12,6 +12,8 @@ import {
   kiloJwtAuthMiddleware,
   rejectUnscopedUtsBearer,
   rejectUtsBearerOnInvalidation,
+  selectRuntimeIngestRoute,
+  selectUtsCliRoute,
   selectUtsUserRoute,
   userBearerMetadata,
   type KiloJwtAuthVariables,
@@ -104,11 +106,10 @@ const requireCloudAgentCaller = createMiddleware<AppEnv>(async (c, next) => {
 });
 
 /**
- * The invalidation route's guard: the shared secret, or under
- * `SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT` web's STS token
+ * The invalidation route's guard: web's STS token
  * (`session-access-invalidate-auth.ts`). The other internal routes keep the shared secret.
  */
-const requireSessionAccessInvalidate = createInvalidateAuth<AppEnv>(requireValidInternalSecret);
+const requireSessionAccessInvalidate = createInvalidateAuth<AppEnv>();
 
 export const app = new Hono<AppEnv>();
 
@@ -121,7 +122,7 @@ const resourceMetadataSchema = z.object({
 
 app.get(RESOURCE_METADATA_PATH, async (c, next) => {
   const sts = protectedResourceMetadata(c.env);
-  const uts = userBearerMetadata(c.env);
+  const uts = await userBearerMetadata(c.env);
   if (!sts || !uts) return sts ?? uts ?? (await next());
 
   const legacy = resourceMetadataSchema.parse(await sts.clone().json());
@@ -147,7 +148,7 @@ app.get(webRouteCredentialMetadataPath, async (c, next) => {
 // Opt in by method and path. Unlisted endpoints keep accepting only their existing credentials.
 app.on('POST', '/api/session', selectUtsUserRoute('write'));
 app.on('POST', '/api/session/:sessionId/ingest', selectUtsUserRoute('ingest'));
-app.on('GET', '/api/user/cli', selectUtsUserRoute('dev-cli'));
+app.on('GET', '/api/user/cli', selectUtsCliRoute());
 app.on(
   'GET',
   [
@@ -162,6 +163,10 @@ app.on(
   ['/api/session/:sessionId/share', '/api/session/:sessionId/unshare'],
   selectUtsUserRoute('share')
 );
+app.on('DELETE', '/api/session/:sessionId', selectUtsUserRoute('delete'));
+app.on('POST', '/api/session/:sessionId/title', selectUtsUserRoute('title'));
+// The account-wide relay ticket mint: a UTS `live.connect` grant, personal by construction.
+app.on('POST', '/api/user/web-ticket', selectUtsUserRoute('connect'));
 app.on('GET', '/api/sessions/active', requireWebRouteCredential('active', 'GET'));
 app.on('GET', '/api/instances/active', selectUtsUserRoute('instances'));
 app.on(
@@ -169,6 +174,14 @@ app.on(
   '/api/session/:sessionId/rename-notify',
   requireWebRouteCredential('rename', 'POST')
 );
+// After the user routes above, so a runtime Session Ingest token replaces their choice on its four
+// routes (src/runtime-ingest.ts).
+app.on(
+  'POST',
+  ['/api/session', '/api/session/:sessionId/ingest', '/api/session/:sessionId/title'],
+  selectRuntimeIngestRoute('POST')
+);
+app.on('GET', '/api/session/:sessionId/export', selectRuntimeIngestRoute('GET'));
 app.use('/api/*', rejectUnscopedUtsBearer, kiloJwtAuthMiddleware);
 app.route('/api', api);
 app.route('/', accountErasureApi);

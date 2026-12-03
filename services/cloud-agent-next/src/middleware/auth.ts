@@ -25,6 +25,11 @@ import {
   PERSONAL_ENVIRONMENT_BUILD_READ_SCOPE,
 } from '../environment-build/personal-read.js';
 import { kiloApiWriteSessionKey } from '../uts-write-procedures.js';
+import {
+  admitPersonalRuntimeControl,
+  personalRuntimeControlRoutes,
+} from '../personal-runtime-control.js';
+import { hostedCliAuth } from './hosted-cli-auth.js';
 
 /** The organization a request names, the same header the Web API reads. */
 const ORGANIZATION_ID_HEADER = 'x-kilocode-organizationid';
@@ -108,10 +113,35 @@ const pendingInteractionsRead = {
   org: 'forbidden',
 } as const;
 
+const previewOptionsRead = {
+  scope: 'cloud-agent-next:preview-options.read',
+  requiresSession: true,
+  org: 'forbidden',
+} as const;
+
+const orgMessageResultRead = {
+  scope: 'cloud-agent-next:org-message-result.read',
+  requiresSession: true,
+  org: 'required',
+} as const;
+
 const allocationOffersRead = {
   scope: 'cloud-agent-next:allocation-offers.read',
   requiresSession: true,
   org: 'required',
+} as const;
+
+const personalMessageResultRead = {
+  scope: 'cloud-agent-next:message-result.read',
+  requiresSession: true,
+  org: 'forbidden',
+} as const;
+
+/** Effectful: a first page imports the session's stored history before it is read. */
+const personalSessionHistoryHydrate = {
+  scope: 'cloud-agent-next:session-history.hydrate',
+  requiresSession: true,
+  org: 'forbidden',
 } as const;
 
 const soleWorktreeDelete = {
@@ -119,6 +149,32 @@ const soleWorktreeDelete = {
   requiresSession: true,
   org: 'forbidden',
 } as const;
+
+const personalDeleteRoutes = {
+  deleteSession: cloudAgentOperationRoutes['sessions.delete'],
+  deleteHostedWorkspaceSession: {
+    scope: 'cloud-agent-next:hosted-workspace-sessions.delete-personal',
+    requiresSession: true,
+    org: 'forbidden',
+  },
+} as const satisfies Record<string, UtsUserRoute>;
+
+const personalDeleteGate = createUtsUserGate({
+  audience: 'cloud-agent-next',
+  routes: personalDeleteRoutes,
+});
+
+function personalDeleteRouteEnabled(
+  env: HonoContext['Bindings'],
+  route: keyof typeof personalDeleteRoutes
+) {
+  return (
+    env.USER_BEARER_ACCEPT === 'legacy-and-uts' &&
+    (route === 'deleteSession'
+      ? env.UTS_SESSION_DELETE_ACCEPT === 'true'
+      : env.UTS_HOSTED_WORKSPACE_DELETE_ACCEPT === 'true')
+  );
+}
 
 const personalEnvironmentBuildRead = {
   scope: PERSONAL_ENVIRONMENT_BUILD_READ_SCOPE,
@@ -163,9 +219,27 @@ const pendingInteractionsReaderGate = createUtsUserGate({
   routes: { getPendingInteractions: pendingInteractionsRead },
 });
 
+const previewOptionsReaderGate = createUtsUserGate({
+  audience: 'cloud-agent-next',
+  routes: { getPreviewOptions: previewOptionsRead },
+});
+
+const orgMessageResultReaderGate = createUtsUserGate({
+  audience: 'cloud-agent-next',
+  routes: { getMessageResult: orgMessageResultRead },
+});
+
 const allocationOffersReaderGate = createUtsUserGate({
   audience: 'cloud-agent-next',
   routes: { getSandboxSelectionOptions: allocationOffersRead },
+});
+
+const personalMessageResultReaderGate = createUtsUserGate({
+  audience: 'cloud-agent-next',
+  routes: {
+    getMessageResult: personalMessageResultRead,
+    getSessionMessagesPage: personalSessionHistoryHydrate,
+  },
 });
 
 const soleWorktreeDeleteReaderGate = createUtsUserGate({
@@ -188,14 +262,32 @@ function readerMetadataGate(env: HonoContext['Bindings']) {
   if (env.UTS_PENDING_INTERACTIONS_READ_ACCEPT === 'true') {
     routes.getPendingInteractions = pendingInteractionsRead;
   }
+  if (env.UTS_PREVIEW_OPTIONS_READ_ACCEPT === 'true') {
+    routes.getPreviewOptions = previewOptionsRead;
+  }
+  if (env.UTS_ORG_MESSAGE_RESULT_READ_ACCEPT === 'true') {
+    routes.getMessageResult = orgMessageResultRead;
+  }
   if (env.UTS_ENVIRONMENT_BUILD_READ_ACCEPT === 'true') {
     Object.assign(routes, environmentBuildReaderRoutes);
   }
   if (env.UTS_ALLOCATION_OFFERS_READ_ACCEPT === 'true') {
     routes.getSandboxSelectionOptions = allocationOffersRead;
   }
+  if (env.UTS_MESSAGE_RESULT_READ_ACCEPT === 'true') {
+    routes.personalMessageResult = personalMessageResultRead;
+  }
+  if (env.UTS_SESSION_HISTORY_HYDRATE_ACCEPT === 'true') {
+    routes.getSessionMessagesPage = personalSessionHistoryHydrate;
+  }
   if (acceptsSoleWorktreeDelete(env)) {
     routes.deleteWorktree = soleWorktreeDelete;
+  }
+  if (env.UTS_PERSONAL_RUNTIME_CONTROL_ACCEPT === 'true') {
+    Object.assign(routes, personalRuntimeControlRoutes);
+  }
+  for (const route of ['deleteSession', 'deleteHostedWorkspaceSession'] as const) {
+    if (personalDeleteRouteEnabled(env, route)) routes[route] = personalDeleteRoutes[route];
   }
   return createUtsUserGate({ audience: 'cloud-agent-next', routes });
 }
@@ -239,6 +331,15 @@ export const authMiddleware = createMiddleware<HonoContext>(
       (procedureName !== null && isCloudAgentManagementPath(procedureName));
     let result: Awaited<ReturnType<typeof validateKiloToken>>;
     try {
+      const hosted = await hostedCliAuth(c, url);
+      if (hosted instanceof Response)
+        return sessionReaderRefusal(hosted, procedureName ?? undefined);
+      if (hosted) {
+        c.set('userId', hosted.userId);
+        c.set('authToken', hosted.token);
+        c.set('hostedTenant', hosted.tenant);
+        return next();
+      }
       const mode = c.env.USER_BEARER_ACCEPT;
       const acceptance = userBearerAcceptance(mode);
       const utsEnabled = acceptance !== null && acceptance.uts;
@@ -256,10 +357,53 @@ export const authMiddleware = createMiddleware<HonoContext>(
       if (utsEnabled && rawRequestOrg !== undefined && requestOrg === null && family === 'uts') {
         return buildTrpcErrorResponse(400, 'Invalid organization id', procedureName ?? undefined);
       }
+      if (
+        c.env.UTS_PERSONAL_RUNTIME_CONTROL_ACCEPT === 'true' &&
+        family === 'uts' &&
+        token !== null &&
+        readRoutingClaims(token)?.audience === 'cloud-agent-next'
+      ) {
+        const admission = await admitPersonalRuntimeControl(c, token, url, executionCtx);
+        if (admission instanceof Response) return admission;
+        if (admission !== null) {
+          c.set('userId', admission.userId);
+          c.set('personalRuntimeControl', admission);
+          return next();
+        }
+      }
       const readRoute = readRouteOf(pathname, c.env, requestOrg ?? undefined);
       const pendingInteractionsReadRoute =
         pathname === '/trpc/getPendingInteractions' &&
         c.env.UTS_PENDING_INTERACTIONS_READ_ACCEPT === 'true';
+      const previewOptionsReadRoute =
+        pathname === '/trpc/getPreviewOptions' && c.env.UTS_PREVIEW_OPTIONS_READ_ACCEPT === 'true';
+      const messageResultReadRoute =
+        pathname === '/trpc/getMessageResult' &&
+        c.env.UTS_ORG_MESSAGE_RESULT_READ_ACCEPT === 'true';
+      const personalMessageResultReadRoute =
+        pathname === '/trpc/getMessageResult' && c.env.UTS_MESSAGE_RESULT_READ_ACCEPT === 'true';
+      // With both switches on, an organization-bearing token takes the organization route and
+      // any other token the personal one; neither route falls back to the other's scope.
+      const messageResultTokenOrg =
+        family === 'uts' &&
+        token !== null &&
+        messageResultReadRoute &&
+        personalMessageResultReadRoute
+          ? readRoutingClaims(token)?.org
+          : undefined;
+      const messageResultRead =
+        messageResultReadRoute &&
+        (!personalMessageResultReadRoute || messageResultTokenOrg !== undefined);
+      const personalMessageResultRead = personalMessageResultReadRoute && !messageResultRead;
+      const personalHistoryHydrate =
+        pathname === '/trpc/getSessionMessagesPage' &&
+        c.env.UTS_SESSION_HISTORY_HYDRATE_ACCEPT === 'true';
+      // Each personal route decides under its own scope only.
+      const personalRoute = personalMessageResultRead
+        ? 'getMessageResult'
+        : personalHistoryHydrate
+          ? 'getSessionMessagesPage'
+          : null;
       const environmentBuildRead =
         c.env.UTS_ENVIRONMENT_BUILD_READ_ACCEPT === 'true'
           ? PERSONAL_ENVIRONMENT_BUILD_READ_PATHS[pathname]
@@ -280,11 +424,17 @@ export const authMiddleware = createMiddleware<HonoContext>(
         kiloApiWriteSessionKey(procedureName) !== undefined
           ? 'sessions.write'
           : null;
+      const unbatchedPost = c.req.method === 'POST' && url.search === '';
+      const personalDelete = !unbatchedPost
+        ? null
+        : pathname === '/trpc/deleteSession' && personalDeleteRouteEnabled(c.env, 'deleteSession')
+          ? 'deleteSession'
+          : pathname === '/trpc/deleteHostedWorkspaceSession' &&
+              personalDeleteRouteEnabled(c.env, 'deleteHostedWorkspaceSession')
+            ? 'deleteHostedWorkspaceSession'
+            : null;
       const scopedDelete =
-        c.req.method === 'POST' &&
-        pathname === '/trpc/deleteWorktree' &&
-        url.search === '' &&
-        acceptsSoleWorktreeDelete(c.env);
+        unbatchedPost && pathname === '/trpc/deleteWorktree' && acceptsSoleWorktreeDelete(c.env);
       const claims =
         family === 'uts' && token !== null && (kiloApiWriteOperation || kiloApiReadOperation)
           ? readRoutingClaims(token)
@@ -318,54 +468,81 @@ export const authMiddleware = createMiddleware<HonoContext>(
       if (
         (acceptance === null || acceptance.uts) &&
         (kiloApiRoute !== null ||
+          personalDelete !== null ||
           scopedDelete ||
           (c.req.method === 'GET' &&
             (readRoute !== null ||
               pendingInteractionsReadRoute ||
+              previewOptionsReadRoute ||
               offersRead ||
+              messageResultRead ||
+              personalRoute !== null ||
               environmentBuildRead !== undefined)))
       ) {
         const env = sessionReaderEnv(c.env);
         const waitUntil = (promise: Promise<unknown>) => executionCtx?.waitUntil(promise);
         const decision =
-          kiloApiRoute !== null
-            ? await kiloApiOperationGate.decide(
-                token,
-                env,
-                kiloApiRoute,
-                waitUntil,
-                kiloApiRequestOrg
-              )
-            : scopedDelete
-              ? await soleWorktreeDeleteReaderGate.decide(token, env, 'deleteWorktree', waitUntil)
-              : offersRead
-                ? await allocationOffersReaderGate.decide(
-                    token,
-                    env,
-                    'getSandboxSelectionOptions',
-                    waitUntil
-                  )
-                : readRoute !== null
-                  ? await cloudAgentOperationGate.decide(
+          personalDelete !== null
+            ? await personalDeleteGate.decide(token, env, personalDelete, waitUntil)
+            : kiloApiRoute !== null
+              ? await kiloApiOperationGate.decide(
+                  token,
+                  env,
+                  kiloApiRoute,
+                  waitUntil,
+                  kiloApiRequestOrg
+                )
+              : scopedDelete
+                ? await soleWorktreeDeleteReaderGate.decide(token, env, 'deleteWorktree', waitUntil)
+                : messageResultRead
+                  ? await orgMessageResultReaderGate.decide(
                       token,
                       env,
-                      readRoute.route,
-                      waitUntil,
-                      readRoute.requestOrg
+                      'getMessageResult',
+                      waitUntil
                     )
-                  : environmentBuildRead !== undefined
-                    ? await environmentBuildReaderGate.decide(
+                  : personalRoute !== null
+                    ? await personalMessageResultReaderGate.decide(
                         token,
                         env,
-                        environmentBuildRead,
+                        personalRoute,
                         waitUntil
                       )
-                    : await pendingInteractionsReaderGate.decide(
-                        token,
-                        env,
-                        'getPendingInteractions',
-                        waitUntil
-                      );
+                    : offersRead
+                      ? await allocationOffersReaderGate.decide(
+                          token,
+                          env,
+                          'getSandboxSelectionOptions',
+                          waitUntil
+                        )
+                      : readRoute !== null
+                        ? await cloudAgentOperationGate.decide(
+                            token,
+                            env,
+                            readRoute.route,
+                            waitUntil,
+                            readRoute.requestOrg
+                          )
+                        : previewOptionsReadRoute
+                          ? await previewOptionsReaderGate.decide(
+                              token,
+                              env,
+                              'getPreviewOptions',
+                              waitUntil
+                            )
+                          : environmentBuildRead !== undefined
+                            ? await environmentBuildReaderGate.decide(
+                                token,
+                                env,
+                                environmentBuildRead,
+                                waitUntil
+                              )
+                            : await pendingInteractionsReaderGate.decide(
+                                token,
+                                env,
+                                'getPendingInteractions',
+                                waitUntil
+                              );
         if (decision.kind === 'refused') {
           logger
             .withFields({ reason: decision.reason })
@@ -395,8 +572,23 @@ export const authMiddleware = createMiddleware<HonoContext>(
             c.set('utsAllocationOffersOrganizationId', org);
           } else if (scopedDelete) {
             c.set('utsSoleWorktreeDeleteUserId', userId);
+          } else if (personalDelete === 'deleteSession') {
+            c.set('utsSessionDeleteUserId', userId);
+          } else if (personalDelete === 'deleteHostedWorkspaceSession') {
+            c.set('utsHostedWorkspaceDeleteUserId', userId);
           } else if (environmentBuildRead !== undefined) {
             c.set('utsEnvironmentBuildReadUserId', userId);
+          } else if (personalRoute !== null) {
+            // A personal read names no organization; a request that names one is refused.
+            if (org !== null || requestOrg !== undefined) {
+              return buildTrpcErrorResponse(
+                403,
+                'Session access denied',
+                procedureName ?? undefined
+              );
+            }
+            c.set('userId', userId);
+            c.set('utsSessionReaderUserId', userId);
           } else {
             // The handlers act for this user. The UTS token is never ctx.authToken: it is not a
             // Kilo credential, and code that verifies one must not receive it.
@@ -455,6 +647,9 @@ export const authMiddleware = createMiddleware<HonoContext>(
 
     c.set('userId', result.userId);
     c.set('authToken', result.token);
+    if (result.organizationId !== undefined) {
+      c.set('legacyTokenOrganizationId', result.organizationId);
+    }
     if (result.cloudAgentAuthority) c.set('cloudAgentAuthority', result.cloudAgentAuthority);
     if (result.botId) {
       c.set('botId', result.botId);

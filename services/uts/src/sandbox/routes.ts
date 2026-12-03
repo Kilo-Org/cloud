@@ -34,10 +34,19 @@ export type SandboxRouteDeps = {
   /** Null until the identity store's primary config is bound; every call then answers 503. */
   grants: SandboxGrantAccess | null;
   publish: FeedPublish;
+  /** Epoch milliseconds. */
+  now: () => number;
 };
 
 /** The env switch, read once by the Worker's handler. */
 export type SandboxRoutes = { status: 'off' } | { status: 'on'; deps: SandboxRouteDeps };
+
+/**
+ * The clock skew allowed between this Worker and the identity store. The request start is moved
+ * back by it, so a reset the store dates up to this much "before" the Worker's arrival time still
+ * refuses the launch; a launch within this window after a genuine reset is refused and retried.
+ */
+const ISSUE_CLOCK_SKEW_MS = 10_000;
 
 function refused(event: string, reason: string, workload: string | null) {
   console.warn(JSON.stringify({ event, reason, workload }));
@@ -78,6 +87,9 @@ async function callerOf(
 }
 
 async function answerIssue(request: Request, deps: SandboxRouteDeps): Promise<Response> {
+  // A subject reset at or after this instant refuses the launch, including one that lands while
+  // the caller's STS token or the body is still being read.
+  const requestedAt = new Date(deps.now() - ISSUE_CLOCK_SKEW_MS);
   const caller = await callerOf(request, deps, UTS_SANDBOX_GRANT_ISSUE_SCOPE);
   if (caller instanceof Response) return caller;
   if (deps.grants === null) {
@@ -108,6 +120,7 @@ async function answerIssue(request: Request, deps: SandboxRouteDeps): Promise<Re
         allocationId: allocation_id,
         scopes,
         ttlSeconds: ttl,
+        requestedAt,
       })
     );
   } catch (error) {
@@ -152,6 +165,13 @@ async function answerMint(request: Request, deps: SandboxRouteDeps): Promise<Res
     return oauthError('access_denied', 403, stored.outcome);
   }
 
+  // The grant can expire between the statement and the answer: a token past its absolute expiry is
+  // the grant's end, never a signer fault or a success.
+  const ended = () => {
+    refused('uts.sandbox_token.refused', 'grant_ended', caller.workload);
+    return oauthError('access_denied', 403, 'grant_ended');
+  };
+  if (stored.expiresAt <= Math.floor(deps.now() / 1000)) return ended();
   const lifetimeSeconds = stored.expiresAt - stored.issuedAt;
   const claims = UtsAccessTokenClaimsSchema.parse({
     iss: deps.config.endpoints.issuer,
@@ -171,7 +191,10 @@ async function answerMint(request: Request, deps: SandboxRouteDeps): Promise<Res
   });
   const signed = await deps.sign(stored.tokenId, [claims]);
   if (signed.status === 'unavailable') return temporarilyUnavailable();
-  if (signed.status === 'misconfigured') return oauthError('server_error', 500);
+  if (signed.status === 'misconfigured') {
+    return signed.reason === 'already_expired' ? ended() : oauthError('server_error', 500);
+  }
+  if (stored.expiresAt <= Math.floor(deps.now() / 1000)) return ended();
   const answer: SandboxTokenResponse = {
     access_token: signed.tokens[0],
     token_type: 'Bearer',

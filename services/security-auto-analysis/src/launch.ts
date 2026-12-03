@@ -115,6 +115,8 @@ type StartSecurityAnalysisParams = {
     api_token_pepper: string | null;
   };
   githubToken?: string;
+  /** Current repository name, resolved from the finding's immutable repository ID. */
+  githubRepo?: string;
   triageModel: string;
   analysisModel: string;
   analysisMode: AnalysisMode;
@@ -257,11 +259,25 @@ export async function startSecurityAnalysis(
 
     // The pending write follows admission, and the caller's start-failed
     // transition releases the reservation this write records.
-    await setFindingPending(
+    const selector = params.env.SECURITY_ANALYSIS_RESULT_READ_AUTH;
+    const pending = await setFindingPending(
       params.db,
-      params.findingId,
-      skipTriage ? (finding.analysis ?? null) : null
+      params.lifecycleClaim,
+      skipTriage ? (finding.analysis ?? null) : null,
+      { phase: 'reserve', selector }
     );
+    if (pending === 'stale') {
+      await clearSupersededAnalysisStatus(params.db, params.lifecycleClaim);
+      return { started: false, error: 'Finding was superseded during analysis' };
+    }
+    if (pending === 'invalid-selector') {
+      return {
+        started: false,
+        error: 'Invalid security analysis result credential selection',
+        failureNeedsLifecycleTransition: true,
+        failureCode: 'PERMISSION_DENIED_PERMANENT',
+      };
+    }
 
     const triageToken = await generateTriageToken(
       params.actorUser,
@@ -326,15 +342,17 @@ export async function startSecurityAnalysis(
       triageModel: params.triageModel,
       analysisModel: params.analysisModel,
       triggeredByUserId: params.actorUser.id,
-      resultReadAuth:
-        params.env.SECURITY_ANALYSIS_RESULT_READ_AUTH === 'sts' &&
-        z.uuidv4().safeParse(params.lifecycleClaim.claimToken).success
-          ? 'sts'
-          : undefined,
       correlationId,
     };
 
-    await setFindingPending(params.db, params.findingId, partialAnalysis);
+    if (
+      (await setFindingPending(params.db, params.lifecycleClaim, partialAnalysis, {
+        phase: 'prepare',
+      })) !== 'written'
+    ) {
+      await clearSupersededAnalysisStatus(params.db, params.lifecycleClaim);
+      return { started: false, error: 'Finding was superseded during analysis' };
+    }
 
     const attemptToken = params.lifecycleClaim.claimToken;
     const callbackTarget =
@@ -354,11 +372,19 @@ export async function startSecurityAnalysis(
       prompt: buildAnalysisPrompt(finding),
       mode: 'code',
       model: params.analysisModel,
-      githubRepo: finding.repo_full_name,
+      githubRepo: params.githubRepo ?? finding.repo_full_name,
       githubToken: params.githubToken,
       kilocodeOrganizationId: finding.owned_by_organization_id ?? undefined,
       createdOnPlatform: 'security-agent',
       callbackTarget,
+      // A finding with a repository ID binds the sandbox credentials to that ID for the whole
+      // session, so a later rename or reused name cannot redirect them.
+      ...(finding.provider_repository_id && finding.platform_integration_id
+        ? {
+            githubIntegrationId: finding.platform_integration_id,
+            githubRepositoryId: Number(finding.provider_repository_id),
+          }
+        : {}),
     };
 
     const prepareResponse = await params.env.CLOUD_AGENT_NEXT.fetch(

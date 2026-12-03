@@ -1,3 +1,7 @@
+import { createCliLiveTransport } from './cli-live-transport';
+import { kiloSessionIdSchema } from './schemas';
+import { stubTextPart, stubUserMessage } from './test-helpers';
+import type { ChatEvent } from './normalizer';
 import { configureCloudAgentSdkRuntime, resetCloudAgentSdkRuntime } from './runtime';
 import {
   CommandDeliveredError,
@@ -84,6 +88,66 @@ function createDeferred<T>() {
 }
 
 describe('createUserWebConnection', () => {
+  it('decodes a child transcript invalidation on the parent socket and refreshes the open child', async () => {
+    jest.useFakeTimers();
+    const parent = kiloSessionIdSchema.parse(`ses_${'1'.repeat(26)}`);
+    const child = kiloSessionIdSchema.parse(`ses_${'2'.repeat(26)}`);
+    const client = createUserWebConnection({ websocketUrl: WS_URL, getAuthToken: () => 'token' });
+    const events: ChatEvent[] = [];
+    const childPart = stubTextPart({ id: 'omitted', sessionID: child, messageID: 'child-message' });
+    const fetchSnapshotPage = jest.fn(async (id: typeof parent) => ({
+      kind: 'success' as const,
+      info: { id },
+      messages:
+        id === child
+          ? [
+              {
+                info: stubUserMessage({ id: childPart.messageID, sessionID: child }),
+                parts: [childPart],
+              },
+            ]
+          : [],
+      nextCursor: null,
+      omittedItemCount: 0,
+    }));
+    const transport = createCliLiveTransport({
+      kiloSessionId: parent,
+      userWebConnection: client,
+      fetchSnapshotPage,
+    })({ onChatEvent: event => events.push(event), onServiceEvent: jest.fn() });
+    try {
+      transport.connect();
+      open();
+      await Promise.resolve();
+      const childFrame = { type: 'event', sessionId: child, parentSessionId: parent };
+      inbound({
+        ...childFrame,
+        event: 'message.updated',
+        data: { info: stubUserMessage({ id: childPart.messageID, sessionID: child }) },
+      });
+      expect(events.map(event => event.type)).toEqual(['message.updated']);
+      inbound({ ...childFrame, event: 'session.transcript.invalidate', data: null });
+      await jest.advanceTimersByTimeAsync(5000);
+      expect(fetchSnapshotPage.mock.calls.map(([id]) => id)).toEqual([parent, child]);
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: 'message.part.updated',
+          part: expect.objectContaining({ id: childPart.id }),
+        })
+      );
+      const socket = sockets[0];
+      expect(sockets).toHaveLength(1);
+      const subscriptions = socket.send.mock.calls
+        .map(([raw]: [string]) => JSON.parse(raw))
+        .filter(message => message.type === 'subscribe');
+      expect(subscriptions).toEqual([{ type: 'subscribe', sessionId: parent }]);
+    } finally {
+      transport.destroy();
+      client.destroy();
+      jest.useRealTimers();
+    }
+  });
+
   it('retains a global connection until its final release and can be retained again', () => {
     const client = createUserWebConnection({ websocketUrl: WS_URL, getAuthToken: () => 'token' });
 

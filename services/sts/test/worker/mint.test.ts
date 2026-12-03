@@ -14,7 +14,6 @@ import {
   STS_AUTO_ROUTING_DECIDE,
   STS_BOUNCER_DECIDE,
   STS_BOUNCER_SIGNUP_DECIDE,
-  STS_BOUNCER_SIGNUP_HISTORY,
   STS_BOUNCER_USAGE_WRITE,
   STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS,
   STS_CLOUD_AGENT_NEXT_BYOC_ENROLLMENT_READ,
@@ -214,6 +213,45 @@ const waitUntil = (promise: Promise<unknown>) => {
 function mint(caller: string, request: unknown): Promise<MintResult> {
   return serveWorkerMint(env, config, caller, request, waitUntil, authority);
 }
+
+it('issues a workflow-mint token only under an explicit STS workload policy', async () => {
+  const entry = { audience: 'uts', scope: 'uts:workflow-token.mint' };
+  const workflowAuthority: MintAuthority = {
+    scopes: defaultMintAuthority.scopes,
+    policies: loadPolicies({
+      'workflow-fixture.yaml': `
+workload: workflow-fixture
+environments: [staging]
+identity:
+  kind: worker-binding
+secrets: []
+audiences: [uts]
+scopes: ['uts:workflow-token.mint']
+`,
+    }),
+  };
+  const request = { tokens: [entry] };
+  const minted = await serveWorkerMint(
+    env,
+    config,
+    'workflow-fixture',
+    request,
+    waitUntil,
+    workflowAuthority
+  );
+  if (minted.status !== 'ok' || minted.tokens[0].status !== 'issued') {
+    throw new Error(`expected an issued workflow mint credential: ${minted.status}`);
+  }
+  expect(decodeJwt(minted.tokens[0].token)).toMatchObject({
+    aud: entry.audience,
+    scope: entry.scope,
+    sub: 'service:workflow-fixture',
+  });
+  expect(await mintAsShipped('production', 'web', entry)).toMatchObject({
+    status: 'ok',
+    tokens: [{ ...entry, status: 'denied', reason: 'scope_not_allowed' }],
+  });
+});
 
 beforeEach(async () => {
   pending = [];
@@ -929,6 +967,71 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
   });
 });
 
+describe('UTS sandbox scopes of a policy that grants them', () => {
+  const SANDBOX_SCOPES = [STS_UTS_SANDBOX_GRANT_ISSUE, STS_UTS_SANDBOX_TOKEN_MINT];
+  const SANDBOX_POLICY = `
+workload: cloud-agent-next
+environments: [staging]
+identity:
+  kind: worker-binding
+secrets: []
+audiences: [uts]
+scopes: ['uts:sandbox-grant.issue', 'uts:sandbox-token.mint']
+`;
+  const OTHER_POLICY = `
+workload: web
+environments: [staging]
+identity:
+  kind: worker-binding
+secrets: []
+audiences: [uts]
+scopes: ['uts:accounts.read']
+`;
+  /**
+   * The real policy loader and checked scope registry, with a test policy. No shipped policy
+   * grants either scope, so a deployed mint refuses them until a grant is added.
+   */
+  const authority: MintAuthority = {
+    scopes: STS_SCOPE_REGISTRY,
+    policies: loadPolicies(
+      { 'cloud-agent-next.yaml': SANDBOX_POLICY, 'web.yaml': OTHER_POLICY },
+      { scopeRegistry: STS_SCOPE_REGISTRY }
+    ),
+  };
+  const caller: MintCaller = {
+    channel: 'http',
+    workload: 'cloud-agent-next',
+    identity: 'worker-binding',
+    attestationExp: null,
+    claims: {},
+  };
+
+  it.each(SANDBOX_SCOPES)('mints $scope for the workload its policy grants', async entry => {
+    const result = await serveMint(
+      env,
+      { ...config, environment: 'staging' },
+      { caller, request: { tokens: [entry] }, waitUntil, authority }
+    );
+    if (result.status !== 'ok') throw new Error(`expected ok, got ${result.status}`);
+    const token = result.tokens[0];
+    if (token.status !== 'issued') throw new Error(`expected issued, got ${token.status}`);
+    expect(decodeJwt(token.token)).toMatchObject({ aud: 'uts', scope: entry.scope });
+  });
+
+  it('denies both scopes to another workload', async () => {
+    const other: MintCaller = { ...caller, workload: 'web' };
+    for (const entry of SANDBOX_SCOPES) {
+      const result = await serveMint(
+        env,
+        { ...config, environment: 'staging' },
+        { caller: other, request: { tokens: [entry] }, waitUntil, authority }
+      );
+      if (result.status !== 'ok') throw new Error(`expected ok, got ${result.status}`);
+      expect(result.tokens[0]).toMatchObject({ status: 'denied', reason: 'scope_not_allowed' });
+    }
+  });
+});
+
 describe('AI Attribution admin grants of the shipped web policy', () => {
   const ADMIN_GRANTS = [STS_AI_ATTRIBUTION_ADMIN_READ, STS_AI_ATTRIBUTION_ADMIN_WRITE];
   const web: MintCaller = {
@@ -1024,71 +1127,6 @@ describe('AI Attribution admin grants of the shipped web policy', () => {
       });
     }
   );
-});
-
-describe('UTS sandbox scopes of a policy that grants them', () => {
-  const SANDBOX_SCOPES = [STS_UTS_SANDBOX_GRANT_ISSUE, STS_UTS_SANDBOX_TOKEN_MINT];
-  const SANDBOX_POLICY = `
-workload: cloud-agent-next
-environments: [staging]
-identity:
-  kind: worker-binding
-secrets: []
-audiences: [uts]
-scopes: ['uts:sandbox-grant.issue', 'uts:sandbox-token.mint']
-`;
-  const OTHER_POLICY = `
-workload: web
-environments: [staging]
-identity:
-  kind: worker-binding
-secrets: []
-audiences: [uts]
-scopes: ['uts:accounts.read']
-`;
-  /**
-   * The real policy loader and checked scope registry, with a test policy. No shipped policy
-   * grants either scope, so a deployed mint refuses them until a grant is added.
-   */
-  const authority: MintAuthority = {
-    scopes: STS_SCOPE_REGISTRY,
-    policies: loadPolicies(
-      { 'cloud-agent-next.yaml': SANDBOX_POLICY, 'web.yaml': OTHER_POLICY },
-      { scopeRegistry: STS_SCOPE_REGISTRY }
-    ),
-  };
-  const caller: MintCaller = {
-    channel: 'http',
-    workload: 'cloud-agent-next',
-    identity: 'worker-binding',
-    attestationExp: null,
-    claims: {},
-  };
-
-  it.each(SANDBOX_SCOPES)('mints $scope for the workload its policy grants', async entry => {
-    const result = await serveMint(
-      env,
-      { ...config, environment: 'staging' },
-      { caller, request: { tokens: [entry] }, waitUntil, authority }
-    );
-    if (result.status !== 'ok') throw new Error(`expected ok, got ${result.status}`);
-    const token = result.tokens[0];
-    if (token.status !== 'issued') throw new Error(`expected issued, got ${token.status}`);
-    expect(decodeJwt(token.token)).toMatchObject({ aud: 'uts', scope: entry.scope });
-  });
-
-  it('denies both scopes to another workload', async () => {
-    const other: MintCaller = { ...caller, workload: 'web' };
-    for (const entry of SANDBOX_SCOPES) {
-      const result = await serveMint(
-        env,
-        { ...config, environment: 'staging' },
-        { caller: other, request: { tokens: [entry] }, waitUntil, authority }
-      );
-      if (result.status !== 'ok') throw new Error(`expected ok, got ${result.status}`);
-      expect(result.tokens[0]).toMatchObject({ status: 'denied', reason: 'scope_not_allowed' });
-    }
-  });
 });
 
 describe('UTS feed grants of the shipped Web and AI Gateway policies', () => {
@@ -1188,7 +1226,6 @@ describe('UTS feed grants of the shipped Web and AI Gateway policies', () => {
 describe('Bouncer grants of the shipped web and ai-gateway policies', () => {
   const WEB_SCOPES = [STS_BOUNCER_DECIDE, STS_BOUNCER_USAGE_WRITE, STS_BOUNCER_SIGNUP_DECIDE];
   const GATEWAY_SCOPES = [STS_BOUNCER_DECIDE, STS_BOUNCER_USAGE_WRITE];
-  const BOUNCER_SCOPES = [...WEB_SCOPES, STS_BOUNCER_SIGNUP_HISTORY];
 
   function caller(workload: 'web' | 'ai-gateway'): MintCaller {
     return {
@@ -1232,25 +1269,14 @@ describe('Bouncer grants of the shipped web and ai-gateway policies', () => {
     expect(await flushedDenials()).toEqual([]);
   });
 
-  it.each([STS_BOUNCER_SIGNUP_DECIDE, STS_BOUNCER_SIGNUP_HISTORY])(
-    'refuses ai-gateway %o in production, since the gateway sends no signup call',
-    async entry => {
-      expect(await mintIn('production', 'ai-gateway', entry)).toEqual({
-        status: 'ok',
-        tokens: [{ status: 'denied', ...entry, reason: 'scope_not_allowed' }],
-      });
-    }
-  );
-
-  it('refuses web bouncer:signup.history in production, since the web app sends no signup-history call', async () => {
-    expect(await mintIn('production', 'web', STS_BOUNCER_SIGNUP_HISTORY)).toEqual({
+  it('refuses the production signup scope to ai-gateway', async () => {
+    expect(await mintIn('production', 'ai-gateway', STS_BOUNCER_SIGNUP_DECIDE)).toEqual({
       status: 'ok',
-      tokens: [{ status: 'denied', ...STS_BOUNCER_SIGNUP_HISTORY, reason: 'scope_not_allowed' }],
+      tokens: [{ status: 'denied', ...STS_BOUNCER_SIGNUP_DECIDE, reason: 'scope_not_allowed' }],
     });
-    expect(await issuedRows()).toEqual([]);
   });
 
-  it.each(BOUNCER_SCOPES)(
+  it.each(WEB_SCOPES)(
     'refuses web and ai-gateway %o outside production, where no Bouncer accepts it',
     async entry => {
       for (const environment of ['staging'] as const) {

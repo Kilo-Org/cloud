@@ -32,6 +32,7 @@ export type GatewayBearer =
   | { kind: 'legacy-in-dual' }
   | { kind: 'uts'; subject: string; boundOrganizationId?: string }
   | { kind: 'uts-ci'; subject: string; organizationId: string }
+  | { kind: 'uts-benchmark'; subject: string; organizationId: string }
   | { kind: 'refused'; auth: RefusedAuth };
 
 const LEGACY = { kind: 'legacy' } as const;
@@ -81,7 +82,7 @@ function invalidToken(reason: string): GatewayBearer {
 /** The signature/feed decision is request-scoped and can also key the inference account cap. */
 export function resolveGatewayBearer(
   headers: Headers,
-  route?: 'ci-chat'
+  route?: 'ci-chat' | 'other-chat'
 ): GatewayBearer | Promise<GatewayBearer> {
   const acceptance = kiloApiBearerAcceptance(process.env.KILO_GATEWAY_BEARER_ACCEPT ?? '');
   if (acceptance?.legacy && !acceptance.uts) return LEGACY;
@@ -105,8 +106,8 @@ export function resolveGatewayBearer(
     authorization,
     token,
     acceptance,
-    route === 'ci-chat'
-      ? { requestedOrganizationId: headers.get(ORGANIZATION_ID_HEADER) }
+    route !== undefined
+      ? { ci: route === 'ci-chat', requestedOrganizationId: headers.get(ORGANIZATION_ID_HEADER) }
       : undefined
   );
 }
@@ -115,7 +116,7 @@ async function resolveDualBearer(
   authorization: string,
   token: string,
   acceptance: KiloApiBearerAcceptance,
-  ci?: { requestedOrganizationId: string | null }
+  chat?: { ci: boolean; requestedOrganizationId: string | null }
 ): Promise<GatewayBearer> {
   // Keep the verifier and STS/feed transport unloaded until an enabled route has a bearer.
   if (kiloApiBearerFamily(token) === 'legacy') {
@@ -133,14 +134,21 @@ async function resolveDualBearer(
     return LEGACY_IN_DUAL;
   }
   const { verifyGatewayUtsBearer } = await import('./gateway-uts-verifier');
-  const result = await verifyGatewayUtsBearer(authorization, ci);
+  const result = await verifyGatewayUtsBearer(authorization, chat);
   return result.kind === 'refused' ? { kind: 'refused', auth: refuse(result) } : result;
 }
 
-async function getGatewayUtsAccount(subject: string, organizationId: string | undefined) {
+async function getGatewayUtsAccount(
+  subject: string,
+  organizationId: string | undefined,
+  requireBot = false
+) {
   try {
     const user = await findUserById(subject, readDb);
     if (!user) return refuse({ status: 401, error: 'invalid_token', reason: 'user_missing' });
+    if (requireBot && !user.is_bot) {
+      return refuse({ status: 403, error: 'access_denied', reason: 'benchmark_account' });
+    }
     if (await isUserBlacklistedByDomain(user, readDb)) {
       return refuse({
         status: 403,
@@ -196,6 +204,9 @@ async function authorizePresentedBearer(
 ) {
   if (bearer.kind === 'refused') return bearer.auth;
   if (bearer.kind === 'uts-ci') return getGatewayUtsAccount(bearer.subject, bearer.organizationId);
+  if (bearer.kind === 'uts-benchmark') {
+    return getGatewayUtsAccount(bearer.subject, bearer.organizationId, true);
+  }
   if (bearer.kind === 'uts') {
     const requested = headers.get(ORGANIZATION_ID_HEADER) ?? undefined;
     const bound = bearer.boundOrganizationId?.toLowerCase();

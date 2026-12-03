@@ -233,6 +233,28 @@ describe('heads from the future (design 5.6 clock skew)', () => {
 });
 
 describe('head-age limits while the feed is down', () => {
+  it.each(['workflow_grant', 'sandbox_grant'])(
+    'fails closed for %s after an unseen revocation without changing direct bearers',
+    async marker => {
+      const token = await sign(h.uts, {
+        ...utsClaims({ exp: nowSeconds() + 300, client_id: 'kilo-web', sid: 'durable-grant-1' }),
+        [marker]: true,
+        act: { sub: 'web' },
+        req: 'web',
+      });
+      const use = () => h.verifier.verify(bearer(token), { issuer: 'uts', scope: SCOPE }, h.ctx);
+      expect(await use()).toMatchObject({ ok: true });
+      h.feed.list = { ...emptyList(), revokedSids: new Set(['durable-grant-1']) };
+      h.feed.mode = 'fail';
+      advance(FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS + 1);
+      expect(await use()).toMatchObject(unavailable);
+      expect(await verify(300)).toMatchObject({ ok: true });
+      h.feed.mode = 'ok';
+      advance(FEED_MAX_RETRY_MS + 1);
+      expect(await use()).toMatchObject({ ok: false, status: 401, reason: 'revoked_session' });
+    }
+  );
+
   it.each([
     [
       'a 10-minute token accepts a head just under 10 minutes old',

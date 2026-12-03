@@ -1091,4 +1091,55 @@ describe('remediation launch claim contention', () => {
 
     expect(state.statements).toHaveLength(1);
   });
+
+  it('launches in the repository named by the finding ID, not its stored name', async () => {
+    const state = createRecordingDb({
+      attempts: [launchAttemptRow()],
+      remediations: [{ id: REMEDIATION_ID, status: 'queued' }],
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(state.db as never);
+    // The stored name `example/repo` is stale; the ID now names `example/new-name`.
+    vi.mocked(getSecurityFindingById).mockReset();
+    vi.mocked(getSecurityFindingById).mockResolvedValue({
+      ...eligibleFinding(),
+      provider_repository_id: '4242',
+    } as never);
+    const getTokenForRepositoryId = vi.fn().mockResolvedValue({ success: true, token: 'gh-token' });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: unknown) =>
+        String(input) === 'https://api.github.com/repositories/4242'
+          ? Response.json({ id: 4242, full_name: 'example/new-name' })
+          : new Response('Not Found', { status: 404 })
+      )
+    );
+    const cloudFetch = cloudAgentFetch();
+
+    try {
+      await expect(
+        processRemediationAttempt({
+          env: {
+            ...processEnv(cloudFetch),
+            GIT_TOKEN_SERVICE: { getTokenForRepositoryId },
+          } as unknown as CloudflareEnv,
+          attemptId: ATTEMPT_ID,
+          dispatchId: 'dispatch-1',
+        })
+      ).resolves.toBe('launched');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    expect(getTokenForRepositoryId).toHaveBeenCalledWith(
+      expect.objectContaining({ repositoryId: 4242, expectedIntegrationId: 'integration-1' })
+    );
+    const [prepareRequest] = cloudFetch.mock.calls[0] ?? [];
+    expect(prepareRequest).toBeInstanceOf(Request);
+    const prepareBody: unknown = await (prepareRequest as Request).json();
+    expect(prepareBody).toMatchObject({
+      githubRepo: 'example/new-name',
+      githubRepositoryId: 4242,
+      githubIntegrationId: 'integration-1',
+    });
+  });
 });

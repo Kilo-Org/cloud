@@ -1,3 +1,9 @@
+import {
+  SANDBOX_GRANT_DENIALS,
+  SANDBOX_TOKEN_DENIALS,
+  type SandboxGrantDenial,
+  type SandboxTokenDenial,
+} from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
 import { type FeedEntry, StatementFeedEntriesSchema } from '../revocation/entries';
@@ -11,11 +17,13 @@ export type SandboxGrantInput = {
   /** A canonical scope set: strictly ascending, no repeats. */
   scopes: readonly string[];
   ttlSeconds: number;
+  /** When the issue request arrived, before its caller was verified. */
+  requestedAt: Date;
 };
 
 export type SandboxGrantResult =
   | { outcome: 'issued' | 'existing'; grantId: string; expiresAt: number }
-  | { outcome: 'account_inactive' | 'membership_denied' | 'session_conflict' | 'scope_denied' };
+  | { outcome: SandboxGrantDenial | 'scope_denied' };
 
 export type SandboxTokenInput = { grantId: string; scope: string };
 
@@ -29,15 +37,7 @@ export type SandboxTokenResult =
       issuedAt: number;
       expiresAt: number;
     }
-  | {
-      outcome:
-        | 'unknown_grant'
-        | 'grant_ended'
-        | 'scope_not_granted'
-        | 'account_inactive'
-        | 'membership_denied'
-        | 'reset_pending';
-    };
+  | { outcome: SandboxTokenDenial | 'reset_pending' };
 
 type SandboxEndInput = Pick<SandboxGrantInput, 'sessionId' | 'authorizationId' | 'allocationId'> & {
   environment: string;
@@ -61,7 +61,7 @@ const IssueRowSchema = z.discriminatedUnion('outcome', [
     expires_at: z.number().int().positive(),
   }),
   z.object({
-    outcome: z.enum(['account_inactive', 'membership_denied', 'session_conflict', 'scope_denied']),
+    outcome: z.enum([...SANDBOX_GRANT_DENIALS, 'scope_denied']),
     grant_id: z.null(),
     expires_at: z.null(),
   }),
@@ -78,14 +78,7 @@ const TokenRowSchema = z.discriminatedUnion('outcome', [
     expires_at: z.number().int().positive(),
   }),
   z.object({
-    outcome: z.enum([
-      'unknown_grant',
-      'grant_ended',
-      'scope_not_granted',
-      'account_inactive',
-      'membership_denied',
-      'reset_pending',
-    ]),
+    outcome: z.enum([...SANDBOX_TOKEN_DENIALS, 'reset_pending']),
     token_id: z.null(),
     account_id: z.null(),
     org_id: z.null(),
@@ -100,7 +93,7 @@ export function identityStoreSandboxGrants(store: IdentityStore): SandboxGrantSt
     async issue(input) {
       const row = await store.maybeOne(
         {
-          text: 'SELECT * FROM uts.issue_sandbox_grant($1, $2, $3, $4, $5, $6, $7)',
+          text: 'SELECT * FROM uts.issue_sandbox_grant($1, $2, $3, $4, $5, $6, $7, $8)',
           values: [
             input.accountId,
             input.orgId,
@@ -109,6 +102,7 @@ export function identityStoreSandboxGrants(store: IdentityStore): SandboxGrantSt
             input.allocationId,
             [...input.scopes],
             input.ttlSeconds,
+            input.requestedAt,
           ],
         },
         IssueRowSchema

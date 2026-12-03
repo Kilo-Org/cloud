@@ -13,6 +13,9 @@ import {
   UTS_CLIENT_ASSERTION_TYPE,
   UTS_JWT_TOKEN_TYPE,
   type UtsScopeEntry,
+  PERSONAL_RUNTIME_CONTROL_SCOPES,
+  resourceOriginOf,
+  utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
 import {
@@ -882,8 +885,9 @@ describe('browser-session API', () => {
   });
 
   it('mints one ticket for the scope’s fixed purpose and audience, with its typed resource', async () => {
+    const mintedAt = Date.now();
     const sessions = fakeSessions({
-      issueTicket: async () => ({ outcome: 'issued', expiresAt: new Date(Date.now() + 60_000) }),
+      issueTicket: async () => ({ outcome: 'issued', expiresAt: new Date(mintedAt + 60_000) }),
     });
     const ok = await call(
       formRequest(
@@ -895,7 +899,7 @@ describe('browser-session API', () => {
           resource_id: 'stream:session-1',
         })
       ),
-      webDeps(sessions)
+      webDeps(sessions, { now: () => mintedAt })
     );
     expect(ok.status).toBe(200);
     const body = BrowserSessionTicketSchema.parse(await ok.json());
@@ -1011,6 +1015,93 @@ describe('browser-session API', () => {
     expect(sessions.calls).toEqual([]);
   });
 
+  it('mints every ticket scope under the production scope registry, which admits none as a bearer', async () => {
+    const sessions = fakeSessions({
+      issueTicket: async () => ({ outcome: 'issued', expiresAt: new Date(Date.now() + 60_000) }),
+    });
+    const production = webDeps(sessions, { scopes: utsScopeEntry });
+    const previewTarget = 'preview/workspace_6b1d2c3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e/3000';
+    for (const [scope, purpose, audience, extra] of [
+      ['cloud-agent-next:stream', 'stream', 'cloud-agent-stream', {}],
+      ['cloud-agent-next:terminal', 'terminal', 'cloud-agent-terminal', {}],
+      [
+        'cloud-agent-next:preview',
+        'preview',
+        'cloud-agent-preview',
+        { resource_id: previewTarget },
+      ],
+    ] as const) {
+      const ok = await call(
+        formRequest(
+          path('tickets'),
+          await fields('tickets', { scope, purpose, resource: audience, ...extra })
+        ),
+        production
+      );
+      expect(ok.status).toBe(200);
+      expect(BrowserSessionTicketSchema.parse(await ok.json())).toMatchObject({
+        purpose,
+        audience,
+      });
+      const bearer = await call(
+        formRequest(
+          path('token'),
+          await fields('token', { scope, resource: 'http://localhost:8794' })
+        ),
+        production
+      );
+      expect(await errorOf(bearer)).toBe('invalid_scope');
+    }
+    // A registered bearer scope of the same service mints no ticket.
+    const registered = await call(
+      formRequest(
+        path('tickets'),
+        await fields('tickets', {
+          scope: 'cloud-agent-next:sessions.terminal',
+          purpose: 'terminal',
+          resource: 'cloud-agent-terminal',
+        })
+      ),
+      production
+    );
+    expect(await errorOf(registered)).toBe('invalid_scope');
+    expect(sessions.calls.map(recorded => recorded.method)).toEqual([
+      'issueTicket',
+      'issueTicket',
+      'issueTicket',
+    ]);
+  });
+
+  it('mints a preview ticket only for one well-formed preview target and port', async () => {
+    const sessions = fakeSessions({
+      issueTicket: async () => ({ outcome: 'issued', expiresAt: new Date(Date.now() + 60_000) }),
+    });
+    const production = webDeps(sessions, { scopes: utsScopeEntry });
+    const target = 'workspace_6b1d2c3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e';
+    const extras: Record<string, string>[] = [
+      {},
+      { resource_id: `stream:${target}` },
+      { resource_id: `preview/${target}/80` },
+      { resource_id: `preview/${target}/03000` },
+    ];
+    for (const extra of extras) {
+      const refused = await call(
+        formRequest(
+          path('tickets'),
+          await fields('tickets', {
+            scope: 'cloud-agent-next:preview',
+            purpose: 'preview',
+            resource: 'cloud-agent-preview',
+            ...extra,
+          })
+        ),
+        production
+      );
+      expect(await errorOf(refused)).toBe('invalid_request');
+    }
+    expect(sessions.calls).toEqual([]);
+  });
+
   it('passes the organization and maps a ticket statement’s refusals', async () => {
     const org = '6b1d2c3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e';
     const sessions = fakeSessions({
@@ -1111,25 +1202,28 @@ describe('browser-session API', () => {
     expect(sessions.calls).toHaveLength(1);
   });
 
-  it('refuses an organization on an account-only scope before minting', async () => {
-    const org = '6b1d2c3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e';
-    const sessions = fakeSessions({ mint: async () => ({ outcome: 'org_denied' }) });
-    const response = await call(
-      formRequest(
-        path('token'),
-        await fields('token', {
-          scope: 'session-ingest:instances.read',
-          resource: 'http://localhost:8821',
-          org,
-          include_session_deadline: 'true',
-        })
-      ),
-      webDeps(sessions)
-    );
-    expect(response.status).toBe(400);
-    expect(await errorOf(response)).toBe('invalid_scope');
-    expect(sessions.calls).toHaveLength(0);
-  });
+  it.each(['session-ingest:instances.read', 'session-ingest:live.connect'])(
+    'refuses an organization on %s before minting',
+    async scope => {
+      const org = '6b1d2c3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e';
+      const sessions = fakeSessions({ mint: async () => ({ outcome: 'org_denied' }) });
+      const response = await call(
+        formRequest(
+          path('token'),
+          await fields('token', {
+            scope,
+            resource: 'http://localhost:8821',
+            org,
+            include_session_deadline: 'true',
+          })
+        ),
+        webDeps(sessions)
+      );
+      expect(response.status).toBe(400);
+      expect(await errorOf(response)).toBe('invalid_scope');
+      expect(sessions.calls).toHaveLength(0);
+    }
+  );
 
   it('answers 403 access_denied when the statement finds no membership that allows the scope', async () => {
     const sessions = fakeSessions({ mint: async () => ({ outcome: 'org_denied' }) });
@@ -1549,4 +1643,63 @@ describe('end with a handle that names no stored session', () => {
     expect(await errorOf(response)).toBe('invalid_session');
     expect(published.batches).toEqual([]);
   });
+});
+
+describe('personal runtime control mint', () => {
+  const path = '/account/browser-sessions/token';
+  const scope = PERSONAL_RUNTIME_CONTROL_SCOPES.cancelQueuedMessage;
+  const target = 'workspace_11111111-1111-4111-8111-111111111111';
+  const resource = resourceOriginOf(config.environment, 'cloud-agent-next');
+
+  async function mintControl(amr: string[], cloudSession: string | undefined) {
+    if (!resource) throw new Error('test environment needs a Cloud Agent resource');
+    const sessions = fakeSessions({
+      mint: async () => ({
+        outcome: 'issued',
+        ...minted([scope], { amr }),
+        sessionId: SESSION_ID,
+        sessionDeadline: new Date(Date.now() + 300_000),
+      }),
+    });
+    const response = await call(
+      formRequest(path, {
+        ...(await assertionFields(`${ISSUER}${path}`)),
+        session_handle: randomCredential(),
+        scope,
+        include_session_deadline: 'true',
+        resource,
+        ...(cloudSession === undefined ? {} : { cloud_session: cloudSession }),
+      }),
+      webDeps(sessions, { scopes: utsScopeEntry })
+    );
+    return { response, calls: sessions.calls };
+  }
+
+  it('signs the resource and operation into the short-lived browser credential', async () => {
+    const { response } = await mintControl(['passkey'], target);
+    expect(response.status).toBe(200);
+    const { access_token } = BrowserSessionTokenSchema.parse(await response.json());
+    const claims = decodeJwt(access_token);
+    expect(claims).toMatchObject({
+      cloud_session: target,
+      scope,
+      sid: SESSION_ID,
+      aud: 'cloud-agent-next',
+    });
+    expect(Number(claims.exp) - Number(claims.iat)).toBe(60);
+  });
+
+  it('refuses an unbound mint before touching the browser session', async () => {
+    const { response, calls } = await mintControl(['passkey'], undefined);
+    expect(await errorOf(response)).toBe('invalid_request');
+    expect(calls).toEqual([]);
+  });
+
+  it.each([['legacy_session'], ['legacy_session', 'sso'], ['native']].map(amr => ({ amr })))(
+    'does not sign from non-interactive browser AMR $amr',
+    async ({ amr }) => {
+      const { response } = await mintControl(amr, target);
+      expect(await errorOf(response)).toBe('invalid_grant');
+    }
+  );
 });

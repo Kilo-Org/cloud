@@ -1,7 +1,14 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import type pg from 'pg';
+import {
+  UTS_ENDPOINTS,
+  UTS_SANDBOX_GRANT_ISSUE_SCOPE,
+  UTS_SANDBOX_GRANT_PATH,
+} from '@kilocode/uts-contracts';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { IdentityStore } from '../../src/db/client';
+import { handleSandboxRequest } from '../../src/sandbox/routes';
 import {
   type SandboxGrantInput,
   type SandboxGrantStore,
@@ -10,7 +17,7 @@ import {
 import { TestDatabase } from './harness';
 
 /**
- * The sandbox grant statements (migration 0046, `uts.issue_sandbox_grant` and
+ * The sandbox grant statements (migration 0047, `uts.issue_sandbox_grant` and
  * `uts.mint_sandbox_token`) through the Worker's own store, run as the app login: the binding,
  * the retry, the membership and account rules, the scope and lifetime checks, and the revocation
  * entry an ended grant writes.
@@ -51,8 +58,43 @@ function input(overrides: Partial<SandboxGrantInput> = {}): SandboxGrantInput {
     allocationId: `alloc-${randomUUID()}`,
     scopes: SCOPES,
     ttlSeconds: 3600,
+    requestedAt: new Date(),
     ...overrides,
   };
+}
+
+async function freshAccount(): Promise<string> {
+  const accountId = `user-${randomBytes(6).toString('hex')}`;
+  await owner.query('INSERT INTO uts.accounts (id, primary_email) VALUES ($1, $2)', [
+    accountId,
+    `${accountId}@example.com`,
+  ]);
+  return accountId;
+}
+
+/** Lock requests of this database's backends that wait for another holder. */
+async function waitingLocks(): Promise<number> {
+  const { rows } = await owner.query<{ waiting: number }>(
+    `SELECT count(*)::int AS waiting FROM pg_locks AS lock
+     JOIN pg_stat_activity AS activity USING (pid)
+     WHERE NOT lock.granted AND activity.datname = current_database()`
+  );
+  return rows[0].waiting;
+}
+
+/**
+ * Returns once `count` lock requests wait, or once `pending` settled without waiting. Postgres
+ * signals no lock wait to a client, so this polls `pg_locks`.
+ */
+async function untilBlocked(count: number, pending?: Promise<unknown>): Promise<void> {
+  let settled = false;
+  pending?.then(
+    () => (settled = true),
+    () => (settled = true)
+  );
+  while (!settled && (await waitingLocks()) < count) {
+    await delay(10);
+  }
 }
 
 describe('uts.issue_sandbox_grant', () => {
@@ -399,6 +441,29 @@ describe('uts.mint_sandbox_token', () => {
     expect(rows).toHaveLength(1);
   });
 
+  it('makes a mint wait for an explicit end that holds the grant row, then refuses it', async () => {
+    const binding = input();
+    const issued = await store.issue(binding);
+    if (issued.outcome !== 'issued') throw new Error('expected issued');
+    const ender = await db.connect('uts_app_a');
+    try {
+      await ender.query('BEGIN');
+      await ender.query('SELECT uts.end_sandbox_grant($1, $2, $3, $4)', [
+        'development',
+        binding.sessionId,
+        binding.authorizationId,
+        binding.allocationId,
+      ]);
+      const other = identityStoreSandboxGrants(new IdentityStore(await db.connect('uts_app_a')));
+      const minted = other.mint({ grantId: issued.grantId, scope: SCOPES[0] });
+      await untilBlocked(1, minted);
+      await ender.query('COMMIT');
+      expect(await minted).toEqual({ outcome: 'grant_ended' });
+    } finally {
+      await ender.end();
+    }
+  });
+
   it('retires a key before its first issue commits, so a late issue is refused', async () => {
     const binding = input();
     const end = { ...binding, environment: 'development' };
@@ -439,48 +504,188 @@ describe('uts.mint_sandbox_token', () => {
     expect(await store.issue(binding)).toEqual({ outcome: 'session_conflict' });
   });
 
-  /** Whether another backend comes to wait on a lock the backend of `connection` holds. */
-  async function blockedBehind(connection: pg.Client): Promise<boolean> {
-    const { rows } = await connection.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
-    for (let attempt = 0; attempt < 200; attempt += 1) {
-      const blocked = await owner.query(
-        `SELECT 1 FROM pg_stat_activity
-         WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid))`,
-        [rows[0].pid]
-      );
-      if (blocked.rowCount === 1) return true;
-    }
-    return false;
-  }
-
   it('serializes a delayed first issue behind an uncommitted retirement of its key', async () => {
     const binding = input();
     const connection = await db.connect('uts_app_a');
-    const retiring = identityStoreSandboxGrants(new IdentityStore(connection));
-    await connection.query('BEGIN');
-    expect(await retiring.end({ ...binding, environment: 'development' })).toEqual([]);
-    const late = store.issue(binding);
-    expect(await blockedBehind(connection)).toBe(true);
-    await connection.query('COMMIT');
-    expect(await late).toEqual({ outcome: 'session_conflict' });
+    try {
+      const retiring = identityStoreSandboxGrants(new IdentityStore(connection));
+      await connection.query('BEGIN');
+      expect(await retiring.end({ ...binding, environment: 'development' })).toEqual([]);
+      const late = store.issue(binding);
+      await untilBlocked(1, late);
+      await connection.query('COMMIT');
+      expect(await late).toEqual({ outcome: 'session_conflict' });
+    } finally {
+      await connection.end();
+    }
   });
 
   it('ends a grant whose issue was still uncommitted when the retirement arrived', async () => {
     const binding = input();
     const connection = await db.connect('uts_app_a');
-    const issuing = identityStoreSandboxGrants(new IdentityStore(connection));
-    await connection.query('BEGIN');
-    const issued = await issuing.issue(binding);
+    try {
+      const issuing = identityStoreSandboxGrants(new IdentityStore(connection));
+      await connection.query('BEGIN');
+      const issued = await issuing.issue(binding);
+      if (issued.outcome !== 'issued') throw new Error('expected issued');
+      const ending = store.end({ ...binding, environment: 'development' });
+      await untilBlocked(1, ending);
+      await connection.query('COMMIT');
+      expect(await ending).toEqual([
+        expect.objectContaining({ kind: 'sandbox_grant', id: issued.grantId }),
+      ]);
+      const row = await owner.query('SELECT status FROM uts.sandbox_grants WHERE id = $1', [
+        issued.grantId,
+      ]);
+      expect(row.rows).toEqual([{ status: 'ended' }]);
+    } finally {
+      await connection.end();
+    }
+  });
+
+  it('dates a reset cutoff after a mint that committed while the reset waited', async () => {
+    const accountId = await freshAccount();
+    const issued = await store.issue(input({ accountId }));
     if (issued.outcome !== 'issued') throw new Error('expected issued');
-    const ending = store.end({ ...binding, environment: 'development' });
-    expect(await blockedBehind(connection)).toBe(true);
-    await connection.query('COMMIT');
-    expect(await ending).toEqual([
-      expect.objectContaining({ kind: 'sandbox_grant', id: issued.grantId }),
+    const reset = await db.connectAsOwner();
+    try {
+      await reset.query('BEGIN');
+      const token = await store.mint({ grantId: issued.grantId, scope: SCOPES[0] });
+      if (token.outcome !== 'issued') throw new Error(`expected issued, got ${token.outcome}`);
+      await reset.query(
+        "SELECT uts.revoke_everything_of($1, 'account_reset', interval '70 minutes')",
+        [accountId]
+      );
+      // The cutoff is taken once the reset holds the subject lock, after the mint above committed,
+      // never at the reset transaction's earlier start.
+      const cutoffs = await reset.query<{
+        after_start: boolean;
+        same_cutoff: boolean;
+        cutoff_second: number;
+      }>(
+        `SELECT account.revoked_before > now() AS after_start,
+                account.revoked_before = entry.revoked_before AS same_cutoff,
+                floor(extract(epoch FROM entry.revoked_before))::int AS cutoff_second
+         FROM uts.accounts AS account
+         JOIN uts.revocations AS entry ON entry.kind = 'subject' AND entry.subject_id = account.id
+         WHERE account.id = $1`,
+        [accountId]
+      );
+      expect(cutoffs.rows[0]).toMatchObject({ after_start: true, same_cutoff: true });
+      expect(cutoffs.rows[0].cutoff_second).toBeGreaterThanOrEqual(token.issuedAt);
+      const statement = await reset.query<{ entries: { kind: string; id: string }[] }>(
+        'SELECT uts.feed_entries_of_statement() AS entries'
+      );
+      expect(statement.rows[0].entries).toContainEqual(
+        expect.objectContaining({ kind: 'subject', id: accountId })
+      );
+      await reset.query('COMMIT');
+    } finally {
+      await reset.end();
+    }
+  });
+
+  it('refuses an issue that waited while a reset took the subject lock first', async () => {
+    const accountId = await freshAccount();
+    const holder = await db.connectAsOwner();
+    const reset = await db.connectAsOwner();
+    try {
+      await holder.query('BEGIN');
+      await holder.query('SELECT uts.lock_subject($1)', [accountId]);
+      await reset.query('BEGIN');
+      const resetLocked = reset.query('SELECT uts.lock_subject($1)', [accountId]);
+      await untilBlocked(1);
+      const waiting = identityStoreSandboxGrants(new IdentityStore(await db.connect('uts_app_a')));
+      const issued = waiting.issue(input({ accountId }));
+      await untilBlocked(2, issued);
+      await holder.query('COMMIT');
+      await resetLocked;
+      await reset.query(
+        "SELECT uts.revoke_everything_of($1, 'account_reset', interval '70 minutes')",
+        [accountId]
+      );
+      await reset.query('COMMIT');
+      expect(await issued).toEqual({ outcome: 'subject_reset' });
+    } finally {
+      await holder.end();
+      await reset.end();
+    }
+  });
+
+  // A Worker clock ahead of the store, within the 10-second bound, must not let the launch through.
+  it.each([0, 9_000])(
+    'refuses an issue whose request arrived before a reset that landed while its caller was verified (Worker clock %i ms ahead)',
+    async workerAheadMs => {
+      const accountId = await freshAccount();
+      const sessionId = `session-${randomUUID()}:0`;
+      const response = await handleSandboxRequest(
+        new Request(`${UTS_ENDPOINTS.development.issuer}${UTS_SANDBOX_GRANT_PATH}`, {
+          method: 'POST',
+          body: JSON.stringify({
+            sub: accountId,
+            session_id: sessionId,
+            authorization_id: `auth-${randomUUID()}`,
+            allocation_id: `alloc-${randomUUID()}`,
+            scopes: SCOPES,
+            ttl: 600,
+          }),
+        }),
+        UTS_SANDBOX_GRANT_PATH,
+        {
+          status: 'on',
+          deps: {
+            config: {
+              environment: 'development',
+              endpoints: UTS_ENDPOINTS.development,
+              jurisdiction: 'none',
+              relyingParty: { rpId: 'localhost', origins: ['http://localhost:3000'] },
+              extensionReleaseClient: false,
+              managerBaseUrl: null,
+              loginRotation: { status: 'off' },
+            },
+            // The reset commits while the route is still verifying the caller, before any statement.
+            callers: async (_authorization, scope) => {
+              await owner.query(
+                "SELECT uts.revoke_everything_of($1, 'account_reset', interval '70 minutes')",
+                [accountId]
+              );
+              return scope === UTS_SANDBOX_GRANT_ISSUE_SCOPE
+                ? { status: 'verified', workload: 'cloud-agent-next' }
+                : { status: 'insufficient_scope' };
+            },
+            sign: async () => ({ status: 'unavailable' }),
+            grants: async work => await work(store),
+            publish: async () => 'published',
+            now: () => Date.now() + workerAheadMs,
+          },
+        }
+      );
+      expect(response?.status).toBe(403);
+      expect(await response?.json()).toEqual({
+        error: 'access_denied',
+        error_description: 'subject_reset',
+      });
+      const rows = await owner.query(
+        'SELECT count(*)::int AS count FROM uts.sandbox_grants WHERE sandbox_session_id = $1',
+        [sessionId]
+      );
+      expect(rows.rows).toEqual([{ count: 0 }]);
+    }
+  );
+
+  it('grants EXECUTE on exactly the issue signature that takes the request start', async () => {
+    const { rows } = await owner.query(
+      `SELECT pg_get_function_identity_arguments(p.oid) AS arguments,
+              has_function_privilege('uts_app', p.oid, 'EXECUTE') AS app_executes
+       FROM pg_proc AS p
+       WHERE p.pronamespace = 'uts'::regnamespace AND p.proname = 'issue_sandbox_grant'`
+    );
+    expect(rows).toEqual([
+      {
+        arguments:
+          'p_account_id text, p_org_id uuid, p_session_id text, p_authorization_id text, p_allocation_id text, p_scopes text[], p_ttl_seconds integer, p_requested_at timestamp with time zone',
+        app_executes: true,
+      },
     ]);
-    const row = await owner.query('SELECT status FROM uts.sandbox_grants WHERE id = $1', [
-      issued.grantId,
-    ]);
-    expect(row.rows).toEqual([{ status: 'ended' }]);
   });
 });

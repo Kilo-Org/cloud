@@ -39,7 +39,8 @@ public class HomeWidgetRefreshModule: Module {
         try? HomeWidgetRefreshStore.retireLocked(defaults, config)
         pendingClearEpoch = nil
       }
-      return (config, defaults.string(forKey: "homeWidgetPushToken"), detached)
+      return (config, defaults.string(forKey: "homeWidgetPushToken"), detached,
+              HomeWidgetRefreshStore.nextPushSequenceLocked(defaults))
     } ?? (nil, nil, false, 0)
   }
 

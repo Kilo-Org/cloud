@@ -6,6 +6,7 @@ const mockReadBrowserSession = jest.fn();
 const mockSsoDecision = jest.fn();
 const mockSetTag = jest.fn();
 const mockWidgetPrincipal = jest.fn<Promise<HomeWidgetPrincipal>, []>();
+const mockGrantLiveness = jest.fn();
 let mockDeadlineMs: number | undefined;
 /** Account ids whose read runs a real query that fails in the database. */
 const mockFailingAccountReads = new Set<string>();
@@ -46,6 +47,12 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
 jest.mock('@/lib/auth/home-widget-credential', () => ({
   ...jest.requireActual<Record<string, unknown>>('@/lib/auth/home-widget-credential'),
   authenticateHomeWidget: () => mockWidgetPrincipal(),
+}));
+
+// UTS's grant liveness answer; a test decides it. Nothing here reaches UTS.
+jest.mock('@kilocode/web-shared/lib/uts-bff/grant-liveness', () => ({
+  ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/uts-bff/grant-liveness'),
+  utsGrantLiveness: (...args: unknown[]) => mockGrantLiveness(...args),
 }));
 
 // A test may shorten request deadlines; the deadline logic itself is real.
@@ -93,6 +100,7 @@ import { GET as organizationGet } from '@/app/api/organizations/[id]/route';
 import { GET as notificationsGet } from '@/app/api/users/notifications/route';
 import { POST as widgetPushToken } from '@/app/api/mobile/widgets/push-token/route';
 import { lockActivityToken } from '@/lib/activity-token-lock';
+import { GRANT_LIVENESS_DEADLINE_MS, lockPushToken } from '@/lib/delivery-registration-owners';
 import type { HomeWidgetPrincipal } from '@/lib/auth/home-widget-uts-receiver';
 import {
   KILO_API_BEARER_ACCEPT_ENV,
@@ -116,7 +124,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { cli_sessions_v2, user_activity_tokens, user_push_tokens } from '@kilocode/db/schema';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   browserSessionCookieNames,
@@ -1311,7 +1319,11 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
     );
   }
 
-  beforeEach(() => useRegisteredPolicy());
+  beforeEach(() => {
+    useRegisteredPolicy();
+    mockGrantLiveness.mockReset();
+    mockGrantLiveness.mockResolvedValue(null);
+  });
 
   test('a live mobile session looks up, registers and retires its own registrations', async () => {
     const user = await insertTestUser();
@@ -1705,6 +1717,500 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
       expect((await widgetRegister(second.id, widgetToken)).status).toBe(200);
 
       expect(await ownerIds(widgetToken)).toEqual([second.id]);
+    });
+  });
+
+  describe('stamped with the verified grant', () => {
+    const SID_A = 'a1a1a1a1-0000-4000-8000-000000000001';
+    const SID_A2 = 'a1a1a1a1-0000-4000-8000-000000000002';
+    const SID_B = 'b2b2b2b2-0000-4000-8000-000000000001';
+
+    type Registration = { id: string; updatedAt: string };
+    const pushRow = (token: string) =>
+      db
+        .select({ userId: user_push_tokens.user_id, utsSid: user_push_tokens.uts_sid })
+        .from(user_push_tokens)
+        .where(eq(user_push_tokens.token, token));
+    const activityRowsOf = (token: string) =>
+      db
+        .select({
+          userId: user_activity_tokens.user_id,
+          utsSid: user_activity_tokens.uts_sid,
+          sessionId: user_activity_tokens.session_id,
+        })
+        .from(user_activity_tokens)
+        .where(eq(user_activity_tokens.token, token));
+    const pushInput = (token: string) => ({ token, platform: 'android' });
+    async function registration(response: Response): Promise<Registration> {
+      const body = (await data(response)) as { success: boolean; registration: Registration };
+      expect(body.success).toBe(true);
+      return body.registration;
+    }
+    async function errorCode(response: Response): Promise<string | undefined> {
+      const [item] = (await response.json()) as BatchItem[];
+      return item?.error?.data?.code;
+    }
+
+    test('a scoped write records its own sid and returns the version a guarded retire takes', async () => {
+      const user = await insertTestUser();
+      const token = await mobileToken(user.id, { sid: SID_A });
+      const push = `push-${crypto.randomUUID()}`;
+      const activity = `activity-${crypto.randomUUID()}`;
+
+      const pushVersion = await registration(
+        await mutate('user.registerPushToken', pushInput(push), token)
+      );
+      const activityVersion = await registration(
+        await mutate('user.registerActivityToken', deviceCard(activity), token)
+      );
+
+      expect(await pushRow(push)).toEqual([{ userId: user.id, utsSid: SID_A }]);
+      expect(await activityRowsOf(activity)).toEqual([
+        { userId: user.id, utsSid: SID_A, sessionId: null },
+      ]);
+      expect(
+        await data(
+          await mutate('user.unregisterActivityToken', { registrations: [activityVersion] }, token)
+        )
+      ).toEqual({ success: true, pendingRegistrationIds: [] });
+      expect(
+        await data(await mutate('user.unregisterPushToken', { registration: pushVersion }, token))
+      ).toEqual({ success: true, pendingRegistrationIds: [] });
+      expect(await pushRow(push)).toEqual([]);
+      expect(await activityRowsOf(activity)).toEqual([]);
+      expect(mockGrantLiveness).not.toHaveBeenCalled();
+    });
+
+    test('records the sid lowercased, as UTS answers it', async () => {
+      const user = await insertTestUser();
+      const push = `push-${crypto.randomUUID()}`;
+
+      await registration(
+        await mutate(
+          'user.registerPushToken',
+          pushInput(push),
+          await mobileToken(user.id, { sid: SID_A.toUpperCase() })
+        )
+      );
+
+      expect(await pushRow(push)).toEqual([{ userId: user.id, utsSid: SID_A }]);
+    });
+
+    test('a legacy write records no sid, and a newer grant of the same account replaces the sid', async () => {
+      const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
+      const legacy = await generateApiToken(user, undefined, {
+        expiresIn: TOKEN_EXPIRY.thirtyDays,
+      });
+      const push = `push-${crypto.randomUUID()}`;
+
+      await data(await mutate('user.registerPushToken', pushInput(push), legacy));
+      expect(await pushRow(push)).toEqual([{ userId: user.id, utsSid: null }]);
+      await data(
+        await mutate(
+          'user.registerPushToken',
+          pushInput(push),
+          await mobileToken(user.id, { sid: SID_A })
+        )
+      );
+      expect(await pushRow(push)).toEqual([{ userId: user.id, utsSid: SID_A }]);
+      await data(
+        await mutate(
+          'user.registerPushToken',
+          pushInput(push),
+          await mobileToken(user.id, { sid: SID_A2 })
+        )
+      );
+      expect(await pushRow(push)).toEqual([{ userId: user.id, utsSid: SID_A2 }]);
+      expect(mockGrantLiveness).not.toHaveBeenCalled();
+    });
+
+    test('after the old account signs out, a new account takes over exactly its own registrations', async () => {
+      const first = await insertTestUser();
+      const second = await insertTestUser();
+      const firstToken = await mobileToken(first.id, { sid: SID_A });
+      const secondToken = await mobileToken(second.id, { sid: SID_B });
+      const push = `push-${crypto.randomUUID()}`;
+      const activity = `activity-${crypto.randomUUID()}`;
+      const firstSession = await ownSession(first.id);
+      await data(await mutate('user.registerPushToken', pushInput(push), firstToken));
+      await data(await mutate('user.registerActivityToken', deviceCard(activity), firstToken));
+      await data(
+        await mutate('user.registerActivityToken', sessionCard(activity, firstSession), firstToken)
+      );
+      // The first account's grant ended: UTS answers none of its pairs live.
+      mockGrantLiveness.mockResolvedValue(new Set());
+
+      await registration(await mutate('user.registerPushToken', pushInput(push), secondToken));
+      await registration(
+        await mutate('user.registerActivityToken', deviceCard(activity), secondToken)
+      );
+
+      expect(mockGrantLiveness).toHaveBeenCalledWith(
+        [{ user_id: first.id, sid: SID_A }],
+        expect.any(AbortSignal)
+      );
+      expect(await pushRow(push)).toEqual([{ userId: second.id, utsSid: SID_B }]);
+      const rows = await activityRowsOf(activity);
+      expect(rows).toHaveLength(2);
+      expect(rows).toEqual(
+        expect.arrayContaining([
+          { userId: second.id, utsSid: SID_B, sessionId: null },
+          // The old account's followed session stays its own: never handed to the new account.
+          { userId: first.id, utsSid: SID_A, sessionId: firstSession },
+        ])
+      );
+    });
+
+    test.each([
+      ['while the old grant is live', 'live', 'CONFLICT'],
+      ['while UTS cannot answer', 'outage', 'SERVICE_UNAVAILABLE'],
+    ] as const)('refuses a takeover %s and changes nothing', async (_label, answer, code) => {
+      const first = await insertTestUser();
+      const second = await insertTestUser();
+      const push = `push-${crypto.randomUUID()}`;
+      const activity = `activity-${crypto.randomUUID()}`;
+      const firstToken = await mobileToken(first.id, { sid: SID_A });
+      await data(await mutate('user.registerPushToken', pushInput(push), firstToken));
+      await data(await mutate('user.registerActivityToken', deviceCard(activity), firstToken));
+      mockGrantLiveness.mockResolvedValue(
+        answer === 'live' ? new Set([`${first.id}\u0000${SID_A}`]) : null
+      );
+      const secondToken = await mobileToken(second.id, { sid: SID_B });
+
+      expect(
+        await errorCode(await mutate('user.registerPushToken', pushInput(push), secondToken))
+      ).toBe(code);
+      expect(
+        await errorCode(
+          await mutate('user.registerActivityToken', deviceCard(activity), secondToken)
+        )
+      ).toBe(code);
+
+      expect(await pushRow(push)).toEqual([{ userId: first.id, utsSid: SID_A }]);
+      expect(await activityRowsOf(activity)).toEqual([
+        { userId: first.id, utsSid: SID_A, sessionId: null },
+      ]);
+    });
+
+    test('refuses a takeover of a legacy or widget row without asking UTS', async () => {
+      const legacyOwner = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
+      const widgetOwner = await insertTestUser();
+      const second = await insertTestUser();
+      const push = `push-${crypto.randomUUID()}`;
+      const widgetToken = crypto.randomUUID().replaceAll('-', '');
+      await data(
+        await mutate(
+          'user.registerPushToken',
+          pushInput(push),
+          await generateApiToken(legacyOwner, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })
+        )
+      );
+      mockWidgetPrincipal.mockResolvedValue({
+        userId: widgetOwner.id,
+        organizationId: null,
+        grantId: null,
+        grantRevision: null,
+        grantExpiresAt: null,
+      });
+      const widget = await widgetPushToken(
+        new NextRequest('http://localhost:3000/api/mobile/widgets/push-token', {
+          method: 'POST',
+          headers: { authorization: 'Bearer synthetic-widget-credential' },
+          body: JSON.stringify({ token: widgetToken, enabled: true }),
+        })
+      );
+      expect(widget.status).toBe(200);
+      const secondToken = await mobileToken(second.id, { sid: SID_B });
+
+      expect(
+        await errorCode(await mutate('user.registerPushToken', pushInput(push), secondToken))
+      ).toBe('CONFLICT');
+      expect(
+        await errorCode(
+          await mutate(
+            'user.registerActivityToken',
+            sessionCard(widgetToken, await ownSession(second.id)),
+            secondToken
+          )
+        )
+      ).toBe('CONFLICT');
+      expect(mockGrantLiveness).not.toHaveBeenCalled();
+      expect(await pushRow(push)).toEqual([{ userId: legacyOwner.id, utsSid: null }]);
+    });
+
+    test('a grant-bound widget row keeps its widget grant, never takes a delivery SID, and is never taken over', async () => {
+      const widgetOwner = await insertTestUser();
+      const second = await insertTestUser();
+      const widgetToken = crypto.randomUUID().replaceAll('-', '');
+      const widgetGrant = crypto.randomUUID();
+      const widgetExpiry = Math.floor(Date.now() / 1000) + 3600;
+      mockWidgetPrincipal.mockResolvedValue({
+        userId: widgetOwner.id,
+        organizationId: null,
+        grantId: widgetGrant,
+        grantRevision: 3,
+        grantExpiresAt: widgetExpiry,
+      });
+      const widget = await widgetPushToken(
+        new NextRequest('http://localhost:3000/api/mobile/widgets/push-token', {
+          method: 'POST',
+          headers: { authorization: 'Bearer synthetic-widget-credential' },
+          body: JSON.stringify({ token: widgetToken, enabled: true, sequence: 1 }),
+        })
+      );
+      expect(widget.status).toBe(200);
+      const widgetRow = () =>
+        db
+          .select({
+            userId: user_activity_tokens.user_id,
+            kind: user_activity_tokens.kind,
+            grantId: user_activity_tokens.grant_id,
+            grantRevision: user_activity_tokens.grant_revision,
+            grantExpiresAt: user_activity_tokens.grant_expires_at,
+            utsSid: user_activity_tokens.uts_sid,
+          })
+          .from(user_activity_tokens)
+          .where(eq(user_activity_tokens.token, widgetToken));
+      const bound = [
+        {
+          userId: widgetOwner.id,
+          kind: 'ios_widget',
+          grantId: widgetGrant,
+          grantRevision: 3,
+          grantExpiresAt: expect.any(String),
+          utsSid: null,
+        },
+      ];
+      expect(await widgetRow()).toEqual(bound);
+
+      expect(
+        await errorCode(
+          await mutate(
+            'user.registerActivityToken',
+            sessionCard(widgetToken, await ownSession(second.id)),
+            await mobileToken(second.id, { sid: SID_B })
+          )
+        )
+      ).toBe('CONFLICT');
+      expect(mockGrantLiveness).not.toHaveBeenCalled();
+      expect(await widgetRow()).toEqual(bound);
+    });
+
+    test('refuses a takeover when the old row changed after UTS was asked', async () => {
+      const first = await insertTestUser();
+      const second = await insertTestUser();
+      const push = `push-${crypto.randomUUID()}`;
+      await data(
+        await mutate(
+          'user.registerPushToken',
+          pushInput(push),
+          await mobileToken(first.id, { sid: SID_A })
+        )
+      );
+      // The old owner renews its row between the check and the write.
+      mockGrantLiveness.mockImplementation(async () => {
+        await db
+          .update(user_push_tokens)
+          .set({ updated_at: sql`now() + interval '1 second'` })
+          .where(eq(user_push_tokens.token, push));
+        return new Set();
+      });
+
+      const response = await mutate(
+        'user.registerPushToken',
+        pushInput(push),
+        await mobileToken(second.id, { sid: SID_B })
+      );
+
+      expect(await errorCode(response)).toBe('CONFLICT');
+      expect(await pushRow(push)).toEqual([{ userId: first.id, utsSid: SID_A }]);
+    });
+
+    describe('decided inside the token lock', () => {
+      const lockKey = (kind: 'push' | 'activity', token: string) =>
+        `${kind === 'push' ? 'user-push-token' : 'user-activity-token'}:${token}`;
+      const lockToken = (
+        kind: 'push' | 'activity',
+        tx: Parameters<typeof lockPushToken>[0],
+        token: string
+      ) => (kind === 'push' ? lockPushToken(tx, token) : lockActivityToken(tx, token));
+      /** Whether a transaction other than the caller's holds the token lock right now. */
+      async function tokenLockHeld(kind: 'push' | 'activity', token: string): Promise<boolean> {
+        const { rows } = await db.transaction(tx =>
+          tx.execute<{ free: boolean }>(
+            sql`SELECT pg_try_advisory_xact_lock(hashtextextended(${lockKey(kind, token)}, 0)) AS free`
+          )
+        );
+        return rows[0]?.free === false;
+      }
+      /** Whether a request is queued behind the token lock. */
+      async function tokenLockAwaited(kind: 'push' | 'activity', token: string): Promise<boolean> {
+        const { rows } = await db.execute<{ waiting: boolean }>(
+          sql`SELECT EXISTS (
+            SELECT 1 FROM pg_locks
+            WHERE locktype = 'advisory' AND NOT granted
+              AND ((classid::bigint << 32) | objid::bigint) = hashtextextended(${lockKey(kind, token)}, 0)
+          ) AS waiting`
+        );
+        return rows[0]?.waiting === true;
+      }
+      /**
+       * Holds the token lock in another transaction, runs `during(tx)` inside it, starts `request`,
+       * waits until that request is queued behind the lock (or already answered without it), runs
+       * `whileQueued`, then releases the lock.
+       */
+      async function behindHeldLock(
+        kind: 'push' | 'activity',
+        token: string,
+        request: () => Promise<Response>,
+        whileQueued: () => void,
+        during?: (tx: Parameters<typeof lockPushToken>[0]) => Promise<unknown>
+      ): Promise<Response> {
+        const release = Promise.withResolvers<void>();
+        const holding = Promise.withResolvers<void>();
+        const holder = db.transaction(async tx => {
+          await lockToken(kind, tx, token);
+          await during?.(tx);
+          holding.resolve();
+          await release.promise;
+        });
+        await holding.promise;
+        let answered = false;
+        const pending = request().finally(() => {
+          answered = true;
+        });
+        while (!answered && !(await tokenLockAwaited(kind, token))) {
+          await new Promise(resolve => setTimeout(resolve, 20));
+        }
+        whileQueued();
+        release.resolve();
+        await holder;
+        return pending;
+      }
+
+      test.each(['push', 'activity'] as const)(
+        'a %s takeover asks UTS once the lock is held, so a sign-out that lands while it waits is honored',
+        async kind => {
+          const first = await insertTestUser();
+          const second = await insertTestUser();
+          const token = `${kind}-${crypto.randomUUID()}`;
+          const input = kind === 'push' ? pushInput(token) : deviceCard(token);
+          const procedure =
+            kind === 'push' ? 'user.registerPushToken' : 'user.registerActivityToken';
+          await data(await mutate(procedure, input, await mobileToken(first.id, { sid: SID_A })));
+          const secondToken = await mobileToken(second.id, { sid: SID_B });
+          // The old grant is live until the old account signs out.
+          let signedOut = false;
+          const lockHeldWhenAsked: boolean[] = [];
+          mockGrantLiveness.mockImplementation(async () => {
+            lockHeldWhenAsked.push(await tokenLockHeld(kind, token));
+            return signedOut ? new Set() : new Set([`${first.id}\u0000${SID_A}`]);
+          });
+
+          const response = await behindHeldLock(
+            kind,
+            token,
+            () => mutate(procedure, input, secondToken),
+            () => {
+              // The sign-out lands after any read made before the lock, and before the lock.
+              signedOut = true;
+            }
+          );
+
+          await registration(response);
+          expect(lockHeldWhenAsked).toEqual([true]);
+          const owners =
+            kind === 'push'
+              ? await pushRow(token)
+              : (await activityRowsOf(token)).map(({ userId, utsSid }) => ({ userId, utsSid }));
+          expect(owners).toEqual([{ userId: second.id, utsSid: SID_B }]);
+        }
+      );
+
+      test('a takeover never applies a not-live answer about a grant the row no longer holds', async () => {
+        const first = await insertTestUser();
+        const second = await insertTestUser();
+        const push = `push-${crypto.randomUUID()}`;
+        await data(
+          await mutate(
+            'user.registerPushToken',
+            pushInput(push),
+            await mobileToken(first.id, { sid: SID_A })
+          )
+        );
+        // SID_A has ended; the old account's newer grant SID_A2 is live.
+        mockGrantLiveness.mockImplementation(
+          async (pairs: { user_id: string; sid: string }[]) =>
+            new Set(
+              pairs
+                .filter(pair => pair.sid === SID_A2)
+                .map(pair => `${pair.user_id}\u0000${pair.sid}`)
+            )
+        );
+
+        const response = await behindHeldLock(
+          'push',
+          push,
+          async () =>
+            mutate(
+              'user.registerPushToken',
+              pushInput(push),
+              await mobileToken(second.id, { sid: SID_B })
+            ),
+          () => {},
+          // The old account re-registers under its newer grant while the takeover waits.
+          tx =>
+            tx
+              .update(user_push_tokens)
+              .set({ uts_sid: SID_A2, updated_at: sql`now()` })
+              .where(eq(user_push_tokens.token, push))
+        );
+
+        expect(await errorCode(response)).toBe('CONFLICT');
+        expect(mockGrantLiveness.mock.calls.map(([pairs]) => pairs)).toEqual([
+          [{ user_id: first.id, sid: SID_A2 }],
+        ]);
+        expect(await pushRow(push)).toEqual([{ userId: first.id, utsSid: SID_A2 }]);
+      });
+
+      test(
+        'a takeover UTS does not answer within the deadline is refused, changes nothing and frees the lock',
+        async () => {
+          const first = await insertTestUser();
+          const second = await insertTestUser();
+          const push = `push-${crypto.randomUUID()}`;
+          await data(
+            await mutate(
+              'user.registerPushToken',
+              pushInput(push),
+              await mobileToken(first.id, { sid: SID_A })
+            )
+          );
+          let aborted = false;
+          mockGrantLiveness.mockImplementation(
+            (_pairs: unknown, signal: AbortSignal) =>
+              new Promise(resolve =>
+                signal.addEventListener('abort', () => {
+                  aborted = true;
+                  // An answer after the deadline is never applied.
+                  resolve(new Set());
+                })
+              )
+          );
+
+          const response = await mutate(
+            'user.registerPushToken',
+            pushInput(push),
+            await mobileToken(second.id, { sid: SID_B })
+          );
+
+          expect(await errorCode(response)).toBe('SERVICE_UNAVAILABLE');
+          expect(aborted).toBe(true);
+          expect(await pushRow(push)).toEqual([{ userId: first.id, utsSid: SID_A }]);
+          expect(await tokenLockHeld('push', push)).toBe(false);
+        },
+        GRANT_LIVENESS_DEADLINE_MS + 10_000
+      );
     });
   });
 

@@ -49,6 +49,8 @@ const EnvVarsSchema = z
       .optional(),
     /** Registers the released extension builds' callbacks (design 5.5). Off unless `on`. */
     UTS_EXTENSION_RELEASE_CLIENT: z.enum(['on', 'off']).optional(),
+    /** Admits the extension's selected-organization Cloud Agent grant. Off unless `on`. */
+    UTS_EXTENSION_SELECTED_ORG: z.enum(['on', 'off']).optional(),
     DO_JURISDICTION: z.enum(['eu', 'none']),
     PAT_LOOKUP_CONNECTIONS: z
       .string()
@@ -128,6 +130,8 @@ export type UtsConfig = {
   extensionRedirectUris?: readonly string[];
   /** Admits the released Chrome and Firefox extension callbacks; only production can set it. */
   extensionReleaseClient: boolean;
+  /** Admits the extension's selected-organization Cloud Agent grant; absent is personal only. */
+  extensionSelectedOrg?: true;
   /**
    * The Web browser sign-in cutover (`UTS_BROWSER_SESSIONS=on`, the switch Web reads under the same
    * name): the `kilo-web` authorization is served, and an unknown subject cannot attach or create.
@@ -155,6 +159,8 @@ export type Env = {
   UTS_EXTENSION_REDIRECT_URIS?: string;
   /** `on` registers the released extension builds' callbacks; absent is off. */
   UTS_EXTENSION_RELEASE_CLIENT?: string;
+  /** `on` admits the extension's selected-organization Cloud Agent grant; absent is off. */
+  UTS_EXTENSION_SELECTED_ORG?: string;
   /** Required in staging and production (`EnvVarsSchema`). */
   PAT_LOOKUP_CONNECTIONS?: string;
   UTS_SIGNER_DO: DurableObjectNamespace<UtsSignerDO>;
@@ -185,6 +191,7 @@ export type Env = {
   UTS_ORGANIZATION_AUTHORITY_HOLD_MODE?: string;
   /** `on` admits the Web lifecycle scopes at UTS; STS grants remain independent. */
   UTS_WEB_AUTHORITY_CALLERS?: string;
+  UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE?: string;
   UTS_WORK_SOURCES?: string;
   UTS_SECURITY_WORK_GRANTS?: string;
   UTS_BOT_RUNTIME_DELEGATIONS?: string;
@@ -319,6 +326,7 @@ export function readConfig(env: Env): UtsConfig {
       ? {}
       : { extensionRedirectUris: vars.UTS_EXTENSION_REDIRECT_URIS }),
     extensionReleaseClient: vars.UTS_EXTENSION_RELEASE_CLIENT === 'on',
+    ...(vars.UTS_EXTENSION_SELECTED_ORG === 'on' ? { extensionSelectedOrg: true as const } : {}),
     managerBaseUrl: vars.MANAGER_BASE_URL ?? null,
     loginRotation:
       vars.LOGIN_ROTATION === 'on'

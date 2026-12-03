@@ -135,6 +135,8 @@ environmentGrants:
       - user-data-export:internal.download
       - session-ingest:session-access.invalidate
       - session-ingest:account-erasure.delete-leaf
+      - session-ingest:active-sessions.read
+      - session-ingest:session-rename.notify
       - security-sync:manual-sync.enqueue
       - security-sync:dismiss-finding.enqueue
       - security-auto-analysis:internal.call

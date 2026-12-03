@@ -144,6 +144,11 @@ export type TRPCContext = {
    */
   userBearerFamily?: 'uts';
   /**
+   * The verified UTS user bearer's signed `sid`: the UTS grant it was minted from. Set only with
+   * `userBearerFamily`, and only when the token carries one.
+   */
+  userBearerSid?: string;
+  /**
    * Step-up state measured by `adminProcedure` for a request proof, so a
    * specialized guard chained on it can reuse the result instead of
    * evaluating twice.
@@ -386,6 +391,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     browserSessionFamily,
     scopedUtsBrowserSession,
     userBearerFamily,
+    userBearerSid,
     authFailedResponse,
     utsRefusal,
     utsBrowserRefusal,
@@ -441,6 +447,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     browserSessionFamily,
     ...(scopedUtsBrowserSession === true && { scopedUtsBrowserSession }),
     userBearerFamily,
+    ...(userBearerSid !== undefined && { userBearerSid }),
     ip: clientIpFromHeaders(headersList),
     headersList,
     controlPlaneStartedAt: isMobileClient(headersList?.get(APP_CLIENT_HEADER))

@@ -1046,6 +1046,38 @@ scopes: ['uts:accounts.read']
   });
 });
 
+/**
+ * The test Worker's signer objects belong to staging and refuse a production request.
+ * Stand in for production shards while exercising the shipped policy and mint handler.
+ */
+function productionSigner(): { requests: TokenSignRequest[]; lookups: string[] } {
+  const requests: TokenSignRequest[] = [];
+  const lookups: string[] = [];
+  const shardNames = new Set(SHARDS.map(shard => `production:${shard}`));
+  vi.spyOn(env.STS_TOKEN_SIGNER_DO, 'getByName').mockImplementation(name => {
+    if (!shardNames.has(name)) throw new Error(`signer addressed as ${name}`);
+    lookups.push(name);
+    return {
+      id: env.STS_TOKEN_SIGNER_DO.idFromName(name),
+      mint: async (request: TokenSignRequest): Promise<TokenSignResult> => {
+        requests.push(request);
+        return {
+          status: 'signed',
+          tokens: request.request.tokens.map(({ audience, scope }) => ({
+            status: 'issued',
+            audience,
+            scope,
+            token: `issued.${scope}`,
+            jti: `jti.${scope}`,
+            expiresAt: 1_800_000_000,
+          })),
+        };
+      },
+    } as unknown as DurableObjectStub<TokenSignerDO>;
+  });
+  return { requests, lookups };
+}
+
 describe('AI Attribution admin grants of the shipped web policy', () => {
   const ADMIN_GRANTS = [STS_AI_ATTRIBUTION_ADMIN_READ, STS_AI_ATTRIBUTION_ADMIN_WRITE];
   const web: MintCaller = {
@@ -1055,40 +1087,6 @@ describe('AI Attribution admin grants of the shipped web policy', () => {
     attestationExp: null,
     claims: { provider: 'vercel' },
   };
-
-  /**
-   * An isolated production signer. The test Worker's signer objects belong to staging and refuse a
-   * production request, so this one stands in for the production shards: it answers only a
-   * production shard name, records the lookups and the routed requests, and answers one issued
-   * token per requested entry.
-   */
-  function productionSigner(): { requests: TokenSignRequest[]; lookups: string[] } {
-    const requests: TokenSignRequest[] = [];
-    const lookups: string[] = [];
-    const shardNames = new Set(SHARDS.map(shard => `production:${shard}`));
-    vi.spyOn(env.STS_TOKEN_SIGNER_DO, 'getByName').mockImplementation(name => {
-      if (!shardNames.has(name)) throw new Error(`signer addressed as ${name}`);
-      lookups.push(name);
-      return {
-        id: env.STS_TOKEN_SIGNER_DO.idFromName(name),
-        mint: async (request: TokenSignRequest): Promise<TokenSignResult> => {
-          requests.push(request);
-          return {
-            status: 'signed',
-            tokens: request.request.tokens.map(({ audience, scope }) => ({
-              status: 'issued',
-              audience,
-              scope,
-              token: `issued.${scope}`,
-              jti: `jti.${scope}`,
-              expiresAt: 1_800_000_000,
-            })),
-          };
-        },
-      } as unknown as DurableObjectStub<TokenSignerDO>;
-    });
-    return { requests, lookups };
-  }
 
   it.each(ADMIN_GRANTS)('issues web $scope in production', async entry => {
     const { requests, lookups } = productionSigner();
@@ -1338,25 +1336,24 @@ function refusalReason(
 }
 
 describe('scoped session rename notify issuance under the effective policies', () => {
-  it('denies the scope under the shipped web policy until its separate grant lands', async () => {
+  it('issues the scope only to production Web', async () => {
     const entry = STS_SESSION_INGEST_SESSION_RENAME_NOTIFY;
-    // The web policy already names the session-ingest audience, so the denial is the scope the
-    // activation step adds — never a bundled grant.
-    expect(refusalReason('production', 'web', entry.audience)).toBe('scope_not_allowed');
-    expect(await mintAsShipped('production', 'web', entry)).toEqual({
+    const { requests } = productionSigner();
+    expect(await mintAsShipped('production', 'web', entry)).toMatchObject({
       status: 'ok',
-      tokens: [{ status: 'denied', ...entry, reason: 'scope_not_allowed' }],
+      tokens: [{ status: 'issued', ...entry }],
     });
-    // No other shipped workload may mint it, including after the intended web grant, because
-    // the grant lives only in the web policy file.
+    expect(await mintAsShipped('staging', 'web', entry)).toMatchObject({
+      status: 'ok',
+      tokens: [{ status: 'denied', ...entry }],
+    });
     for (const workload of ['ai-gateway', 'o11y', 'session-ingest']) {
       expect(await mintAsShipped('production', workload, entry)).toMatchObject({
         status: 'ok',
-        tokens: [{ status: 'denied' }],
+        tokens: [{ status: 'denied', ...entry }],
       });
     }
-    expect(await issuedRows()).toEqual([]);
-    expect(await flushedDenials()).toEqual([]);
+    expect(requests.map(({ workload }) => workload)).toEqual(['web']);
   });
 });
 

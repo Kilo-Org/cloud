@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
-import type { MintRequest, MintResult } from '@kilocode/sts-contracts';
+import { LOCAL_STS_ISSUER, type MintRequest, type MintResult } from '@kilocode/sts-contracts';
 import type * as ServiceTokenClient from '@kilocode/service-token-client';
 import type { UserDeletionRequest, UserDeletionStep } from '@kilocode/db/schema';
 import type { InternalDispatchSpendAlertRequest } from '@kilocode/notifications/schemas';
@@ -32,8 +32,9 @@ jest.mock('@kilocode/service-token-client', () => {
       actual.createServiceTokens(request => mockMint(request), { attemptTimeoutMs: 60_000 }),
   };
 });
+const mockAssertion = jest.fn(async () => 'bounded-token');
 jest.mock('@/lib/auth/kilo-token-signing', () => ({
-  generateBoundedInternalServiceToken: jest.fn(async () => 'bounded-token'),
+  generateBoundedInternalServiceToken: mockAssertion,
 }));
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: {} }));
 
@@ -41,13 +42,13 @@ const SECRET = 'legacy-internal-secret';
 const PRODUCTION = { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' };
 const URLS = {
   SECURITY_SYNC_WORKER_URL: 'https://security-sync.kilosessions.ai',
-  SECURITY_AUTO_ANALYSIS_WORKER_URL: 'https://security-auto-analysis.test.example.com',
+  SECURITY_AUTO_ANALYSIS_WORKER_URL: 'https://security-auto-analysis.kilosessions.ai',
   MODEL_EVAL_INGEST_URL: 'https://model-eval-ingest.test.example.com',
   WEBHOOK_AGENT_URL: 'https://hooks.test.example.com',
-  NOTIFICATIONS_WORKER_URL: 'https://notifications.test.example.com',
+  NOTIFICATIONS_WORKER_URL: 'https://notifications.kiloapps.io',
   SESSION_INGEST_WORKER_URL: 'https://session-ingest.test.example.com',
+  SESSION_SYNC_WORKER_URL: 'https://session-sync.kiloapps.io',
 };
-const SESSION_SYNC_WORKER_URL = 'https://session-sync.test.example.com';
 const OWNER = { organizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' };
 const USER_ID = 'usr_erase';
 
@@ -326,7 +327,7 @@ const EDGES: Edge[] = [
   {
     name: 'session-sync user erase',
     variable: 'SESSION_SYNC_SENDER_AUTH',
-    url: `${SESSION_SYNC_WORKER_URL}/internal/users/${USER_ID}/erase`,
+    url: `${URLS.SESSION_SYNC_WORKER_URL}/internal/users/${USER_ID}/erase`,
     legacyHeader: 'x-internal-secret',
     target: { audience: 'session-sync', scope: 'session-sync:internal.call' },
     // Not 202: the handler stops after the erase call, before any database work.
@@ -417,7 +418,9 @@ async function load(
     ...urls,
     ...switches,
   }));
-  jest.doMock('@/lib/web-config.server', () => ({ SESSION_SYNC_WORKER_URL }));
+  jest.doMock('@/lib/web-config.server', () => ({
+    SESSION_SYNC_WORKER_URL: urls.SESSION_SYNC_WORKER_URL ?? URLS.SESSION_SYNC_WORKER_URL,
+  }));
   const call = await edge.load();
   jest.dontMock('@kilocode/web-shared/lib/config.server');
   jest.dontMock('@/lib/web-config.server');
@@ -443,6 +446,7 @@ let consoleError: jest.SpyInstance;
 
 beforeEach(() => {
   mockMint.mockReset();
+  mockAssertion.mockClear();
   mockMint.mockImplementation(async request => issued(request));
   globalThis.__kilocodeServerSecretRead = undefined;
   setRuntime(PRODUCTION);
@@ -601,6 +605,94 @@ describe.each(EDGES.filter(edge => edge.variable === 'SECURITY_SYNC_SENDER_AUTH'
       mockFetch.mockImplementation(async () => edge.answer());
       const call = await load(edge, 'sts', SECRET, {
         SECURITY_SYNC_WORKER_URL: `${URLS.SECURITY_SYNC_WORKER_URL}/`,
+      });
+      await call();
+
+      expect(mockMint).toHaveBeenCalledTimes(1);
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      expect(String(mockFetch.mock.calls[0]?.[0])).toBe(edge.url);
+    });
+  }
+);
+
+describe.each(
+  EDGES.filter(edge =>
+    ['SECURITY_AUTO_ANALYSIS_SENDER_AUTH', 'SESSION_SYNC_SENDER_AUTH'].includes(edge.variable)
+  )
+)('$name production origin', edge => {
+  const variable =
+    edge.variable === 'SESSION_SYNC_SENDER_AUTH'
+      ? 'SESSION_SYNC_WORKER_URL'
+      : 'SECURITY_AUTO_ANALYSIS_WORKER_URL';
+  const origin = URLS[variable];
+
+  test.each([
+    ['an unexpected host', 'https://other.example.test'],
+    ['a nondefault port', `${origin}:8443`],
+    ['URL userinfo', origin.replace('://', '://fixture@')],
+  ])('refuses %s before mint or fetch', async (_kind, url) => {
+    const call = await load(edge, 'sts', SECRET, { [variable]: url });
+    await edge.expectFailure(call(), 'refused');
+
+    expect(mockMint).not.toHaveBeenCalled();
+    expect(mockAssertion).not.toHaveBeenCalled();
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(consoleError).toHaveBeenCalledWith(
+      expect.stringContaining('invalid sender configuration; request refused'),
+      { reason: 'insecure_url' }
+    );
+  });
+
+  test('a trailing slash still sends to the canonical command path', async () => {
+    mockFetch.mockImplementation(async () => edge.answer());
+    const call = await load(edge, 'sts', SECRET, { [variable]: `${origin}/` });
+    await call();
+
+    expect(mockMint).toHaveBeenCalledTimes(1);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(String(mockFetch.mock.calls[0]?.[0])).toBe(edge.url);
+  });
+
+  test('local sts mints from the loopback issuer at the configured loopback origin', async () => {
+    const loopback = 'http://127.0.0.1:8787';
+    setRuntime({});
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      NODE_ENV: 'development',
+      VERCEL: undefined,
+      STS_URL: LOCAL_STS_ISSUER,
+    });
+    mockFetch.mockImplementation(async () => edge.answer());
+    const call = await load(edge, 'sts', SECRET, { [variable]: loopback });
+    await call();
+
+    expect(mockMint).toHaveBeenCalledWith({ tokens: [edge.target] });
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    const [url, init] = mockFetch.mock.calls[0] ?? [];
+    expect(String(url)).toBe(edge.url.replace(origin, loopback));
+    expect(init?.redirect).toBe('error');
+  });
+
+  test('explicit legacy rollback still works at the configured origin', async () => {
+    mockFetch.mockImplementation(async () => edge.answer());
+    const call = await load(edge, 'legacy', SECRET, { [variable]: 'https://other.example.test' });
+    await call();
+
+    expect(mockMint).not.toHaveBeenCalled();
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    const [url, init] = mockFetch.mock.calls[0] ?? [];
+    expect(String(url)).toBe(edge.url.replace(origin, 'https://other.example.test'));
+    expect(new Headers(init?.headers).get(edge.legacyHeader)).toBe(SECRET);
+  });
+});
+
+describe.each(EDGES.filter(edge => edge.variable === 'NOTIFICATIONS_SENDER_AUTH'))(
+  '$name URL compatibility',
+  edge => {
+    test('continues to accept an explicitly specified HTTPS default port', async () => {
+      mockFetch.mockImplementation(async () => edge.answer());
+      const call = await load(edge, 'sts', SECRET, {
+        NOTIFICATIONS_WORKER_URL: `${URLS.NOTIFICATIONS_WORKER_URL}:443`,
       });
       await call();
 

@@ -219,6 +219,28 @@ describe('bot runtime lease routes', () => {
     }
     expect((await fetchMint(post(UTS_BOT_RUNTIME_ISSUE_PATH), all)).status).toBe(401);
   });
+
+  it('does not expose automation issuance when any automation prerequisite is off', async () => {
+    const automation = {
+      ...env,
+      UTS_RUNTIME_DELEGATION_MODE: 'on',
+      UTS_WORK_SOURCES: 'on',
+      UTS_AUTOMATION_RUNTIME_DELEGATIONS: 'on',
+    };
+    for (const selector of [
+      'UTS_RUNTIME_DELEGATION_MODE',
+      'UTS_WORK_SOURCES',
+      'UTS_AUTOMATION_RUNTIME_DELEGATIONS',
+    ] as const) {
+      const requestEnv = { ...automation, [selector]: 'off' };
+      const response = await fetchMint(post(UTS_BOT_RUNTIME_ISSUE_PATH), requestEnv);
+      expect(response.status).toBe(404);
+      expect(await response.json()).toEqual({ error: 'not_found' });
+    }
+    const admitted = await fetchMint(post(UTS_BOT_RUNTIME_ISSUE_PATH), automation);
+    expect(admitted.status).toBe(401);
+    expect(await admitted.json()).toEqual({ error: 'invalid_client' });
+  });
 });
 
 describe('work grant revoke route', () => {

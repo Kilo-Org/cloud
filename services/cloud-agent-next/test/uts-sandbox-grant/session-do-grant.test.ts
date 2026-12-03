@@ -991,7 +991,7 @@ describe('C5 sandbox grant through the Session DO', () => {
   });
 
   it('mints for a restarted attempt only after its announcement, even on a second reconnect', async () => {
-    const { session, sandbox, sessionId, sandboxId, allocationId, credential } =
+    const { sandbox, sessionId, sandboxId, allocationId, credential } =
       await launchThroughSandbox();
     const first = await FakeWrapper.connect({ sandboxId, credential });
     await first.hello({ wrapperId: 'wr_c5', allocationId });

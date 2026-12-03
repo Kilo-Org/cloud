@@ -39,6 +39,7 @@ import { ORGANIZATION_PARENT_ACCESS_ROLES } from '@kilocode/app-shared/organizat
 import { getSessionIngestDO, SHARE_INFO_TOO_LARGE_ERROR } from '../dos/SessionIngestDO';
 import { getSessionAccessCacheDO } from '../dos/SessionAccessCacheDO';
 import { getUserConnectionDO } from '../dos/UserConnectionDO';
+import { CLI_RELAY_GRANT_HEADER } from '../dos/cli-relay-grant';
 import { createConnectionTicket } from '../dos/connection-ticket';
 import { getSessionExport } from '../services/session-export';
 import { mapSessionEventRow, notifyUserSessionEvent } from '../session-events';
@@ -1431,13 +1432,14 @@ api.get('/user/cli', async c => {
 
   const kiloUserId = c.get('user_id');
   const stub = getUserConnectionDO(c.env, { kiloUserId });
-  const wsUrl = new URL(c.req.url);
-  wsUrl.pathname = '/cli';
-  // The DO can't recover the user from its idFromName-derived id; it needs the
-  // authenticated user for the session-ready push.
-  wsUrl.searchParams.set('kiloUserId', kiloUserId);
-
-  return stub.fetch(new Request(wsUrl.toString(), c.req.raw));
+  const url = new URL('https://internal/cli');
+  const connectionId = c.req.query('connectionId');
+  if (connectionId !== undefined) url.searchParams.set('connectionId', connectionId);
+  url.searchParams.set('kiloUserId', kiloUserId);
+  const headers = new Headers({ Upgrade: 'websocket' });
+  const grant = c.get('cliRelayGrant');
+  if (grant) headers.set(CLI_RELAY_GRANT_HEADER, JSON.stringify(grant));
+  return stub.fetch(new Request(url, { headers }));
 });
 
 // Web UI connects to /api/user/web without userId in the path — the websocket upgrade takes userId from the consumed ticket.

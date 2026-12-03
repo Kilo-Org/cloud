@@ -4,6 +4,8 @@ import {
   buildOpaqueScopeKey,
 } from '../../../../packages/app-shared/src/glanceable-agents-snapshot';
 import { getWorkerDb } from '@kilocode/db/client';
+import { createUtsFixture, FIXTURE_REVOKED_SESSION, FIXTURE_SESSION } from '@kilocode/worker-uts-auth/testing';
+import { decodeProtectedHeader } from 'jose';
 import { MAX_GIT_BRANCH_LENGTH } from '@kilocode/session-ingest-contracts';
 import { drizzle } from 'drizzle-orm/pg-proxy';
 import { NotificationChannelDO, NotificationsService } from '../../../notifications/src/index';
@@ -258,6 +260,60 @@ function setup(env: Partial<Env> = {}) {
   const doInstance = new UserConnectionDO(ctx as never, env as Env);
   return { doInstance, ctx, mockCtx };
 }
+
+describe('UTS CLI relay authorization', () => {
+  it('only claims persisted personal sessions and stops routing at expiry', async () => {
+    const fixture = await createUtsFixture();
+    const issuedAt = Math.floor(Date.now() / 1000);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(issuedAt * 1000);
+    const { kid } = decodeProtectedHeader(await fixture.mint({ aud: 'session-ingest', scope: 'session-ingest:live.connect' }));
+    const { doInstance, mockCtx } = setup({ ...databaseEnv(), WORKER_ENV: 'development', USER_BEARER_ACCEPT: 'legacy-and-uts', UTS_FEED: fixture.feed });
+    vi.mocked(getWorkerDb).mockReturnValue(drizzle(async (sql, params) => {
+      if (!sql.includes('"parent_session_id"')) return { rows: [] };
+      const rows = [
+        { id: 'personal', user: 'fixture-user', org: null },
+        { id: 'organization', user: 'fixture-user', org: 'fixture-org' },
+        { id: 'foreign', user: 'another-user', org: null },
+      ];
+      return { rows: rows.filter(row => params.includes(row.id) &&
+        (!sql.includes('"kilo_user_id" =') || row.user === params[0]) &&
+        (!sql.includes('"organization_id" is null') || row.org === null)).map(row => [row.id, null]) };
+    }) as never);
+    addCliSocket(mockCtx, 'legacy', [makeSession('organization')]);
+    const cli = createMockWs(['cli', 'uts-cli'], {
+      role: 'cli', connectionId: 'personal-cli', kiloUserId: 'fixture-user', sessions: [],
+      grant: { kid, sid: FIXTURE_SESSION, issuedAt, expiresAt: (issuedAt + 5) * 1000, personal: true },
+    });
+    mockCtx.addSocket(cli);
+    const heartbeat = JSON.stringify({ type: 'heartbeat', sessions: ['personal', 'organization', 'foreign', 'unknown'].map(id => makeSession(id)) });
+    try {
+      await doInstance.webSocketMessage(cli as never, heartbeat);
+      expect(doInstance.getActiveSessions().map(row => [row.id, row.connectionId]).sort()).toEqual([
+        ['organization', 'legacy'], ['personal', 'personal-cli'],
+      ]);
+      expect(allSent(cli)).toContainEqual({ type: 'heartbeat_ack' });
+
+      clock.mockReturnValue((issuedAt + 5) * 1000);
+      cli.send.mockClear();
+      await doInstance.webSocketMessage(cli as never, heartbeat);
+      expect(cli.send).not.toHaveBeenCalled();
+      expect(cli.close).toHaveBeenCalledWith(4001, 'renew relay token');
+      expect(doInstance.getActiveSessions().map(row => row.id)).toEqual(['organization']);
+
+      const revoked = createMockWs(['cli', 'uts-cli'], {
+        role: 'cli', connectionId: 'revoked-cli', kiloUserId: 'fixture-user', sessions: [],
+        grant: { kid, sid: FIXTURE_REVOKED_SESSION, issuedAt, expiresAt: (issuedAt + 10) * 1000, personal: true },
+      });
+      mockCtx.addSocket(revoked);
+      await doInstance.webSocketMessage(revoked as never, heartbeat);
+      expect(revoked.close).toHaveBeenCalledWith(4401, 'relay authorization failed');
+      expect(revoked.send).not.toHaveBeenCalled();
+    } finally {
+      clock.mockRestore();
+      vi.mocked(getWorkerDb).mockReset();
+    }
+  });
+});
 
 /** Route the `create_session` organization check to a member or a non-member. */
 function setupOrganizationMembership(isMember: boolean) {

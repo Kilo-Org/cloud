@@ -33,6 +33,7 @@ import type { Env } from '../env';
 import { readSessionIngestSecret } from '../secrets';
 import { requestContext } from '../request-context';
 import { resolveConnectionTicket } from '../dos/connection-ticket';
+import type { CliRelayGrant } from '../dos/cli-relay-grant';
 import {
   isActiveSessionsRead,
   observeActiveSessionsAuthRefusal,
@@ -44,6 +45,7 @@ export type KiloJwtAuthVariables = {
   utsRoute?: SessionIngestUserRoute | 'dev-cli';
   userBearer?: 'uts';
   utsUploadOrganizationId?: string | null;
+  cliRelayGrant?: CliRelayGrant;
 };
 
 type KiloJwtAuthEnv = { Bindings: Env; Variables: KiloJwtAuthVariables };
@@ -86,6 +88,10 @@ function userBearerEnv(env: Env) {
   return { mode: env.USER_BEARER_ACCEPT, environment: env.WORKER_ENV, feed: env.UTS_FEED };
 }
 
+export function checkCliRelayGrant(env: Env, sub: string, grant: CliRelayGrant, waitUntil: (p: Promise<unknown>) => void) {
+  return userGate.checkTokenRecord({ sub, sid: grant.sid, kid: grant.kid, issuedAt: grant.issuedAt }, userBearerEnv(env), waitUntil);
+}
+
 export function userBearerMetadata(env: Env): Response | null {
   if (userBearerAcceptance(env.USER_BEARER_ACCEPT)?.uts !== true) return null;
   const gate = env.WORKER_ENV === 'development' ? developmentUserGate : userGate;
@@ -104,10 +110,8 @@ export function selectUtsUserRoute(route: NonNullable<SessionIngestUserRoute>) {
 }
 
 /**
- * The CLI relay socket's verifier route. A WebSocket cannot set an Authorization header, so the
- * CLI sends its UTS bearer as `?token=`. The unverified scope only picks which route verifies the
- * token: in development a fixture grant keeps its dedicated route, every other grant uses the
- * deployed `live.connect` scope. Both routes below verify only their own exact scope.
+ * Select the exact verifier route for CLI upgrades. The unverified scope can only select
+ * the separate development fixture route, which still verifies its own scope and environment.
  */
 export function selectUtsCliRoute() {
   return createMiddleware<KiloJwtAuthEnv>((c, next) => {
@@ -239,7 +243,7 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
 
   let token = extractBearerToken(c.req.header('Authorization'));
   const route = c.get('utsRoute');
-  // The CLI relay socket cannot send an Authorization header: its UTS bearer is the query token.
+  // Local fixtures and older clients can still use the query bearer.
   if (token === null && websocketUpgrade && (route === 'connect' || route === 'dev-cli')) {
     token = c.req.query('token') ?? null;
   }
@@ -274,6 +278,7 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
         });
       }
       if (!account || account.blocked) {
+        if (route === 'connect' || route === 'dev-cli') return rejectCliWebsocket('invalid-token');
         return c.json({ success: false, error: 'Invalid or expired token' }, 401, {
           'cache-control': 'no-store',
         });
@@ -281,6 +286,17 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
       c.set('user_id', userId);
       c.set('userBearer', 'uts');
       if (route === 'ingest') c.set('utsUploadOrganizationId', decision.caller.org);
+      if (route === 'connect' || route === 'dev-cli') {
+        const kid = token === null ? undefined : decodeProtectedHeader(token).kid;
+        if (kid === undefined) return rejectCliWebsocket('invalid-token');
+        c.set('cliRelayGrant', {
+          sid: decision.caller.sessionId,
+          kid,
+          issuedAt: decision.claims.iat,
+          expiresAt: decision.claims.exp * 1000,
+          personal: route === 'connect',
+        });
+      }
       return next();
     }
   }

@@ -1692,7 +1692,6 @@ async function resolveKiloApiBearer(
       can_export_api_request_logs: false,
     },
     userBearerFamily: 'uts',
-    userBearerFamily: 'uts',
     ...(sessionId !== null && { userBearerSid: sessionId }),
     ...(typeof verified.claims.sid === 'string' && {
       utsGrant: {

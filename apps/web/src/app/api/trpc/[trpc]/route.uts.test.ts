@@ -1349,7 +1349,9 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
       )
     );
     await data(await mutate('user.unregisterPushToken', { registration: owned.expo }, otherToken));
-    expect((await mutate('user.unregisterPushToken', { token: push }, otherToken)).status).toBe(400);
+    expect((await mutate('user.unregisterPushToken', { token: push }, otherToken)).status).toBe(
+      400
+    );
     expect(
       (await mutate('user.unregisterActivityToken', { token: activity }, otherToken)).status
     ).toBe(400);
@@ -1385,7 +1387,9 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
     expect(await pushOwners(push)).toEqual([{ userId: first.id }]);
     expect(await activityOwners(activity)).toEqual([{ userId: first.id }]);
 
-    expect((await mutate('user.unregisterPushToken', { token: push }, firstToken)).status).toBe(400);
+    expect((await mutate('user.unregisterPushToken', { token: push }, firstToken)).status).toBe(
+      400
+    );
     expect(
       (await mutate('user.unregisterActivityToken', { token: activity }, firstToken)).status
     ).toBe(400);
@@ -1453,11 +1457,16 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
     expect(await pushOwners(push)).toEqual([]);
   });
 
-  test('a legacy bearer still takes over another account\'s activity token', async () => {
+  test("a legacy bearer still takes over another account's activity token", async () => {
     const first = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
     const second = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
     const activity = `activity-${crypto.randomUUID()}`;
-    const input = { token: activity, kind: 'android_ongoing', platform: 'android', organizationId: null };
+    const input = {
+      token: activity,
+      kind: 'android_ongoing',
+      platform: 'android',
+      organizationId: null,
+    };
     const legacy = (user: typeof first) =>
       generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
 

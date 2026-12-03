@@ -97,12 +97,12 @@ const CLIENT_ACCESSORS: ReadonlySet<string> = new Set([
   'mutateAsync',
 ]);
 
-interface ClientEntries {
+type ClientEntries = {
   /** Every name the file calls the router through, with the path prefix it stands for. */
   readonly prefix: ReadonlyMap<string, string>;
   /** Assignments from a client handle the scanner cannot turn into a path prefix. */
   readonly unresolved: readonly string[];
-}
+};
 
 function sourceFiles(directory: string): string[] {
   const files: string[] = [];
@@ -155,13 +155,16 @@ function clientEntries(source: string): ClientEntries {
       return false;
     }
     const chain = (segments.at(1) ?? '').replace(/^\./, '');
-    const full = base === '' ? chain : chain === '' ? base : `${base}.${chain}`;
+    let full = chain;
+    if (base !== '') {
+      full = chain === '' ? base : `${base}.${chain}`;
+    }
     if (binding.startsWith('{')) {
       for (const part of binding.slice(1, -1).split(',')) {
         const fields = part.split(':').map(field => field.trim());
         const key = fields.at(0);
         if (key !== undefined && key !== '') {
-          prefix.set(fields.at(1) || key, full === '' ? key : `${full}.${key}`);
+          prefix.set(fields.at(1) ?? key, full === '' ? key : `${full}.${key}`);
         }
       }
     } else {

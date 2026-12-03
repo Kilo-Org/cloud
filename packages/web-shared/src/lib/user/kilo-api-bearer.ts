@@ -1,9 +1,10 @@
 import 'server-only';
-import type { KILO_API_MCP_CALL_SCOPE, KILO_API_MCP_READ_SCOPE } from '@kilocode/uts-contracts';
-import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
-import type { KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE } from '@kilocode/uts-contracts';
+import { KILO_API_UTS_SCOPES, type KiloApiUtsScope } from '@kilocode/uts-contracts';
 import type { UtsEnvironmentTransport } from '@kilocode/web-shared/lib/user/uts-environment-transport';
-import type { OrgPendingInteractionsScope } from '@kilocode/uts-contracts';
+
+/** The scope table is shared with the mobile client (`packages/uts-contracts/src/scopes.ts`). */
+export { KILO_API_UTS_SCOPES };
+export type { KiloApiUtsScope };
 
 /**
  * The bearer policy of the `kilo-api` routes that opted in to UTS (design 9.1, 9.5). It loads no
@@ -62,63 +63,6 @@ export function kiloApiBearerAcceptance(
   if (value === undefined || value === '') return ACCEPTANCE['legacy-only'];
   return isAcceptMode(value) ? ACCEPTANCE[value] : null;
 }
-
-/**
- * The UTS scope each opted-in route requires. A route names one of these in code; no request
- * value selects it. Phase 3 registers each scope in `UTS_SCOPE_REGISTRY` before UTS mints it.
- */
-export const KILO_API_UTS_SCOPES = {
-  /** `GET /api/profile`, `/api/profile/balance`, `/api/profile/usage`. */
-  profileRead: `${KILO_API_AUDIENCE}:profile.read`,
-  /** `GET /api/users/notifications`. */
-  notificationsRead: `${KILO_API_AUDIENCE}:notifications.read`,
-  /** This mobile session's push and Live Activity registrations. */
-  deliveryManage: `${KILO_API_AUDIENCE}:delivery.manage`,
-  /** `GET /api/organizations` and the organization settings reads under `/api/organizations/[id]`. */
-  organizationsRead: `${KILO_API_AUDIENCE}:organizations.read`,
-  /** `POST /api/organizations/[id]/guardrails/mcp-connections`. */
-  organizationsWrite: `${KILO_API_AUDIENCE}:organizations.write`,
-  permissionPolicyRead: `${KILO_API_AUDIENCE}:permission-policy.read`,
-  /** `GET /api/auto-routing/mode`. */
-  autoRoutingRead: `${KILO_API_AUDIENCE}:auto-routing.read`,
-  /** `PUT /api/auto-routing/mode`. */
-  autoRoutingWrite: `${KILO_API_AUDIENCE}:auto-routing.write`,
-  /** `POST /api/upload-cli-session-blob-v2`. */
-  sessionsWrite: `${KILO_API_AUDIENCE}:sessions.write`,
-  /** `POST /api/shell-security/analyze`. */
-  shellSecurityAnalyze: `${KILO_API_AUDIENCE}:shell-security.analyze`,
-  /** `POST /feedback`. */
-  feedbackWrite: `${KILO_API_AUDIENCE}:feedback.write`,
-  /** `POST /api/profile/redeem-promocode`; the route also requires a UTS session, so no PAT. */
-  creditsRedeem: `${KILO_API_AUDIENCE}:credits.redeem`,
-  /**
-   * The Cloud Agent session reads: the active-session list and instances, the CLI session lists
-   * and transcripts, the Cloud Agent session reads and the worktree-change reads, and the stream
-   * ticket, plus the mobile app's personal history. The extension and mobile hold it; a request
-   * mints its Worker control token from it.
-   */
-  cloudAgentSessionsRead: `${KILO_API_AUDIENCE}:cloud-agent.sessions.read`,
-  /**
-   * The Cloud Agent session actions: prepare, initiate, send a message, answer a question or a
-   * permission, interrupt, reject. The extension holds it.
-   */
-  cloudAgentSessionsWrite: `${KILO_API_AUDIENCE}:cloud-agent.sessions.write`,
-  /** `modelPreferences.get`. */
-  modelPreferencesRead: `${KILO_API_AUDIENCE}:model-preferences.read`,
-  /** `modelPreferences.setLastSelected`, `clearLastSelected`, `addFavorite`, `removeFavorite`, `setFavorites`. */
-  modelPreferencesWrite: `${KILO_API_AUDIENCE}:model-preferences.write`,
-  /** `POST /api/exa/[...path]`, the Web app's Exa proxy. */
-  exaSearch: `${KILO_API_AUDIENCE}:exa.search`,
-  hostedRepositoriesRead: `${KILO_API_AUDIENCE}:cloud-agent.repositories.read`,
-  /** The mobile app's personal Cloud Agent history hydration (effectful first page). */
-  cloudAgentSessionHistoryHydrate: `${KILO_API_AUDIENCE}:cloud-agent.session-history.hydrate`,
-} as const;
-export type KiloApiUtsScope =
-  | (typeof KILO_API_UTS_SCOPES)[keyof typeof KILO_API_UTS_SCOPES]
-  | typeof KILO_API_MCP_READ_SCOPE
-  | typeof KILO_API_MCP_CALL_SCOPE
-  | OrgPendingInteractionsScope
-  | typeof KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE;
 
 /**
  * The environment transport plus this app's RFC 9728 resource: the exact origin UTS maps to

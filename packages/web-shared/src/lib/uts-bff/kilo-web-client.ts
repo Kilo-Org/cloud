@@ -119,6 +119,10 @@ export const USER_DATA_EXPORT_DOWNLOAD_SCOPE =
 export const USER_DATA_EXPORT_DISPATCH_SCOPE =
   `${USER_DATA_EXPORT_AUDIENCE}:exports.dispatch` as const;
 
+/** The one interactive git-token-service read: an organization's Bitbucket repositories. */
+export const BITBUCKET_REPOSITORIES_READ_SCOPE =
+  'git-token-service:bitbucket.repositories.read' as const;
+
 /** The Cloud Agent Next control scopes one operation each; a call names an organization only to
  * mint an organization-bound token. */
 export type CloudAgentControlScope =
@@ -172,6 +176,8 @@ type AccountTokenTarget =
   /** The account-wide live instance roster, on the Session Ingest origin. */
   | { scope: typeof SESSION_INGEST_INSTANCES_READ_SCOPE; org?: never }
   | { scope: 'git-token-service:github-user-authorizations.disconnect'; org?: never }
+  /** The exact organization the repository listing acts in; the scope is bound to it. */
+  | { scope: typeof BITBUCKET_REPOSITORIES_READ_SCOPE; org: string }
   /**
    * One tenant's live session roster, on the Session Ingest origin: personal
    * when `org` is absent, exactly that organization when it is named.
@@ -516,6 +522,9 @@ export function createKiloWebClient(config: {
           resource = resourceOriginOf(config.environment, SESSION_INGEST_AUDIENCE);
           break;
         case 'git-token-service:github-user-authorizations.disconnect':
+          resource = resourceOriginOf(config.environment, 'git-token-service');
+          break;
+        case BITBUCKET_REPOSITORIES_READ_SCOPE:
           resource = resourceOriginOf(config.environment, 'git-token-service');
           break;
       }

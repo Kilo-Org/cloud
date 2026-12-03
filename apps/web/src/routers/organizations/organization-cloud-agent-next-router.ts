@@ -1835,10 +1835,23 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     .input(ListBitbucketRepositoriesInput)
     .output(BitbucketOrganizationRepositoryListResultSchema)
     .query(async ({ ctx, input }) => {
+      // Only a browser request through a UTS session carries the mint context; a bearer or
+      // legacy session call keeps today's bounded-token arm.
+      const mint =
+        ctx.scopedUtsBrowserSession === true && ctx.headersList
+          ? {
+              userId: ctx.user.id,
+              headersList: ctx.headersList,
+              scopedUtsBrowserSession: true,
+              webSessionId: ctx.webSessionId,
+              webSessionPepper: ctx.webSessionPepper,
+            }
+          : undefined;
       const result = await fetchBitbucketRepositoriesForOrganization(
         input.organizationId,
         ctx.user.id,
-        input.forceRefresh
+        input.forceRefresh,
+        ...(mint === undefined ? [] : ([mint] as const))
       );
       if (result.status !== 'available') {
         return result;

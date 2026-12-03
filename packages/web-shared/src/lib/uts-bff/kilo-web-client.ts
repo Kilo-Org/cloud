@@ -124,6 +124,7 @@ type AccountTokenTarget =
   | { scope: typeof KILO_CHAT_USE_SCOPE; org?: never }
   | { scope: CloudAgentControlScope; org?: string }
   | { scope: 'cloud-agent-next:pending-interactions.read'; org?: never }
+  | { scope: 'cloud-agent-next:message-result.read'; org?: never }
   | { scope: 'cloud-agent-next:preview-options.read'; org?: never }
   | {
       scope:
@@ -427,6 +428,7 @@ export function createKiloWebClient(config: {
         case 'cloud-agent-next:sessions.preview':
         case 'cloud-agent-next:sessions.delete':
         case 'cloud-agent-next:pending-interactions.read':
+        case 'cloud-agent-next:message-result.read':
         case 'cloud-agent-next:preview-options.read':
         case 'cloud-agent-next:worktrees.delete-sole-session':
         case 'cloud-agent-next:hosted-workspace-sessions.delete-personal':

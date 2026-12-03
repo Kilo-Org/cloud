@@ -854,7 +854,22 @@ export function createSessionManagementHandlers() {
           const sessionId = input.cloudAgentSessionId as SessionId;
           const { env, utsSessionReaderUserId, utsSessionReaderOrganizationId } = ctx;
           const userId = utsSessionReaderUserId ?? ctx.userId;
-          if (utsSessionReaderUserId !== undefined) {
+          if (
+            utsSessionReaderUserId !== undefined &&
+            utsSessionReaderOrganizationId === undefined
+          ) {
+            // A personal scoped read names no organization: the session must belong to the
+            // verified subject and carry no organization.
+            if (input.organizationId !== undefined) {
+              throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+            }
+            await requireCurrentSessionAccess({
+              env,
+              kiloUserId: userId,
+              cloudAgentSessionId: sessionId,
+              expectedOrganizationId: null,
+            });
+          } else if (utsSessionReaderUserId !== undefined) {
             const org = utsSessionReaderOrganizationId;
             if (org === undefined || input.organizationId !== org || !input.expectedWorktreeId) {
               throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });

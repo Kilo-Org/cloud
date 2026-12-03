@@ -2164,16 +2164,16 @@ describe('SandboxContainers native start confirmation', () => {
     container.identityAfterStart = 'sleep';
 
     const pending = launch(instance, REF_A);
-    const outcome = pending.then(
-      () => 'resolved' as const,
-      () => 'rejected' as const
-    );
+    const outcome = expect(pending).resolves.toMatchObject({
+      started: false,
+      startupFailure: 'native_startup_probe_timeout',
+    });
     await vi.advanceTimersByTimeAsync(89_000);
     expect(container.startCalls).toHaveLength(1);
     expect(container.execCalls.filter(call => call.cmd[0] === '/bin/sh')).toHaveLength(0);
 
     await vi.advanceTimersByTimeAsync(1_000);
-    await expect(outcome).resolves.toBe('rejected');
+    await outcome;
     expect(container.execCalls.filter(call => call.cmd[0] === '/bin/sh')).toHaveLength(0);
     expect(readRecord()).toMatchObject({
       state: 'launching',
@@ -2213,14 +2213,23 @@ describe('SandboxContainers native start confirmation', () => {
     // flight at the deadline is cut off and must not hide what was last seen.
     const exec = container.exec.bind(container);
     let reads = 0;
-    vi.spyOn(container, 'exec').mockImplementation((cmd, options) => {
+    const stalledExec = vi.spyOn(container, 'exec').mockImplementation((cmd, options) => {
       if (cmd[0] === 'cat' && (reads += 1) > 1) return new Promise<ExecProcess>(() => {});
       return exec(cmd, options);
     });
 
-    const failed = expect(launch(instance, REF_A)).rejects.toThrow('wrapper exec timed out');
+    const failed = expect(launch(instance, REF_A)).resolves.toEqual({
+      started: false,
+      startSource: 'image',
+      startupFailure: 'native_startup_probe_timeout',
+    });
     await vi.advanceTimersByTimeAsync(90_000);
     await failed;
+
+    expect(await instance.stop(REF_A)).toBe('terminal');
+    stalledExec.mockRestore();
+    container.identityAfterStart = 'supervisor';
+    await expect(launch(instance, REF_B)).resolves.toEqual({ started: true, startSource: 'image' });
 
     const lines = diagnostics('supervisor_confirm');
     expect(lines.map(line => [line.level, line.fields])).toEqual([
@@ -2239,6 +2248,7 @@ describe('SandboxContainers native start confirmation', () => {
           lastCmdlineBytes: 14,
         }),
       ],
+      ['info', expect.objectContaining({ result: 'ready', source: 'image', checks: 1 })],
     ]);
   });
 
@@ -2251,7 +2261,9 @@ describe('SandboxContainers native start confirmation', () => {
     const process = makeExecProcess();
     const output = vi.spyOn(process, 'output').mockReturnValue(new Promise(() => {}));
 
-    const failed = expect(launch(instance, REF_A)).rejects.toThrow('wrapper exec timed out');
+    const failed = expect(launch(instance, REF_A)).resolves.toMatchObject({
+      startupFailure: 'native_startup_probe_timeout',
+    });
     await vi.advanceTimersByTimeAsync(89_000);
     expect(exec.mock.calls.map(([cmd]) => cmd)).toEqual([['cat', '/proc/1/cmdline']]);
     admission.resolve(process);
@@ -2292,7 +2304,7 @@ describe('SandboxContainers native start confirmation', () => {
         instance: 'standard-4',
         deadlineAt,
       })
-    ).rejects.toThrow('wrapper exec timed out');
+    ).resolves.toMatchObject({ startupFailure: 'native_startup_probe_timeout' });
 
     await vi.advanceTimersByTimeAsync(499);
     expect(exec).toHaveBeenCalledTimes(1);
@@ -2324,7 +2336,9 @@ describe('SandboxContainers native start confirmation', () => {
       setTimeout(() => resolve(process), 90_000);
     });
     vi.spyOn(container, 'exec').mockReturnValue(admission);
-    const failed = expect(launch(instance, REF_A)).rejects.toThrow('wrapper exec timed out');
+    const failed = expect(launch(instance, REF_A)).resolves.toMatchObject({
+      startupFailure: 'native_startup_probe_timeout',
+    });
 
     await vi.advanceTimersByTimeAsync(89_999);
     expect(output).not.toHaveBeenCalled();
@@ -2411,7 +2425,7 @@ describe('SandboxContainers native start confirmation', () => {
         instance: 'standard-4',
         deadlineAt: Date.now() + 5_000,
       })
-    ).rejects.toThrow('wrapper exec timed out');
+    ).resolves.toMatchObject({ startupFailure: 'native_startup_probe_timeout' });
     await vi.advanceTimersByTimeAsync(5_000);
     await failed;
     expect(container.startCalls).toHaveLength(1);
@@ -3222,7 +3236,9 @@ describe('SandboxContainers environment snapshot starts', () => {
       const failed =
         source === 'repository'
           ? expect(started).resolves.toMatchObject({ snapshotFailed: true })
-          : expect(started).rejects.toThrow('wrapper exec timed out');
+          : expect(started).resolves.toMatchObject({
+              startupFailure: 'native_startup_probe_timeout',
+            });
       await vi.waitFor(() => expect(container.startCalls).toHaveLength(1));
       const budget = source === 'repository' ? 300_000 : 90_000;
       await vi.advanceTimersByTimeAsync(budget - 1_000);

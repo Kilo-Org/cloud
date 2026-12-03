@@ -32,6 +32,15 @@ import { ProviderCreationError, ProviderSnapshotCreationError } from './provider
 
 const LOG_MAX_BYTES = 1024 * 1024;
 
+export class NativeStartupProbeTimeoutError extends Error {
+  readonly code = 'native_startup_probe_timeout';
+
+  constructor() {
+    super('wrapper exec timed out');
+    this.name = 'NativeStartupProbeTimeoutError';
+  }
+}
+
 function mapObservation(
   observation: ContainersObservation,
   providerRef: string,
@@ -173,7 +182,7 @@ export function createCloudflareContainersProviderAdapter(deps: {
       // One launch selection (amendment "cold session without a snapshot"): a
       // trusted descriptor installs the verified runtime before the supervisor,
       // also on a snapshot start; no descriptor runs the baked supervisor.
-      const { startSource, snapshotFailed, snapshotFailureReason } = await container.launchWrapper({
+      const result = await container.launchWrapper({
         allocationRef: ref,
         command,
         instance,
@@ -202,6 +211,9 @@ export function createCloudflareContainersProviderAdapter(deps: {
           WRAPPER_LOG_PATH: CONTROL_WRAPPER_LOG_PATH,
         },
       });
+      const { startSource, snapshotFailed, snapshotFailureReason, startupFailure } = result;
+      if (startupFailure === 'native_startup_probe_timeout')
+        throw new NativeStartupProbeTimeoutError();
       if (snapshotFailed)
         return {
           startSource,

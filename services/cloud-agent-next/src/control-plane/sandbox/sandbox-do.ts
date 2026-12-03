@@ -539,6 +539,7 @@ import {
   type ProviderHelloDecision,
 } from './provider-lifecycle.js';
 import { providerFailureReason } from '../../sandbox-control/provider-failure.js';
+import { NativeStartupProbeTimeoutError } from '../../sandbox-control/cloudflare-containers-provider.js';
 import {
   egressRequestSupported,
   providerSupports,
@@ -3779,6 +3780,21 @@ export class SandboxControlV2 extends DurableObject<Env> {
     // Fail the routes before the stopped sweep: a failed route has no attempt
     // time left, so nothing else retries a create that just spent its budget.
     if (routeFailure !== undefined) {
+      if (
+        event.type === 'create-failed' &&
+        event.launchFailure === 'native_startup_probe_timeout'
+      ) {
+        logControlDiagnostic(
+          'native_startup_probe_exhausted',
+          {
+            sandboxId: this.sandboxId,
+            allocationId: event.allocationId,
+            attempt: previous.createAttempt,
+            reason: event.launchFailure,
+          },
+          'error'
+        );
+      }
       await this.failPreparingRoutesNow(
         routeFailure,
         event.type === 'provider-failed' ? 'provider_failed' : 'create_exhausted'
@@ -6860,7 +6876,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
           allocationId,
           error instanceof ProviderCreationError && error.code === 'meter_unavailable'
             ? billingAdmissionDeadlineAt
-            : undefined
+            : undefined,
+          error instanceof NativeStartupProbeTimeoutError ? error.code : undefined
         );
       } finally {
         logSnapshotCreateFailure?.(willRetrySnapshotCreate);
@@ -7873,7 +7890,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
 
   private async dispatchCreateFailed(
     allocationId: string,
-    retryDeadlineAt?: number
+    retryDeadlineAt?: number,
+    launchFailure?: Extract<AllocationEvent, { type: 'create-failed' }>['launchFailure']
   ): Promise<boolean> {
     const nextAllocationId = crypto.randomUUID();
     const event = {
@@ -7883,6 +7901,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       nextAllocationId,
       retryAllowed: await this.retryAllowed(),
       retryDeadlineAt,
+      launchFailure,
     };
     const next = await this.enqueue(() => this.applyEvent(event));
     return next.kind === 'creating' && next.allocationId === nextAllocationId;

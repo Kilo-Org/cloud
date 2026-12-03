@@ -476,7 +476,9 @@ describe('C5 sandbox grant through the Session DO', () => {
     expect(refused?.current).toBeNull();
     expect(refused?.generation).toBe(1);
 
-    // A legitimate newer attempt on that same allocation and connection gets a grant.
+    // A legitimate newer attempt on that same allocation and connection, once its prepare makes
+    // it current, gets a grant.
+    await becomeCurrent(session, `${attemptId}_newer`);
     const newer = await session.issueRuntimeCredentialProxyGrant(sharedFence, {
       attemptId: `${attemptId}_newer`,
     });

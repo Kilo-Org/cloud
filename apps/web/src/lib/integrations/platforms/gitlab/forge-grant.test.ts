@@ -8,7 +8,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { eq } from 'drizzle-orm';
 import type { createGitForgeGrant, mintGitForgeToken } from '../git-forge-grants';
-import type { upsertAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
+import { upsertAgentConfigForOwner as upsertAgentConfig } from '@/lib/agent-config/db/agent-configs';
 import type {
   enrollGitLabForgeGrant as EnrollGitLabForgeGrant,
   gitLabForgeBearer as GitLabForgeBearer,
@@ -18,7 +18,6 @@ let enrollGitLabForgeGrant: typeof EnrollGitLabForgeGrant;
 let gitLabForgeBearer: typeof GitLabForgeBearer;
 let mockCreateGitForgeGrant: jest.MockedFunction<typeof createGitForgeGrant>;
 let mockMintGitForgeToken: jest.MockedFunction<typeof mintGitForgeToken>;
-let upsertAgentConfig: typeof upsertAgentConfigForOwner;
 let fetchSpy: jest.SpyInstance;
 jest.mock('../git-forge-grants', () => ({
   createGitForgeGrant: jest.fn(),
@@ -33,9 +32,6 @@ beforeAll(async () => {
   mockCreateGitForgeGrant = jest.mocked(grants.createGitForgeGrant);
   mockMintGitForgeToken = jest.mocked(grants.mintGitForgeToken);
   ({ enrollGitLabForgeGrant, gitLabForgeBearer } = await import('./forge-grant'));
-  ({ upsertAgentConfigForOwner: upsertAgentConfig } = await import(
-    '@/lib/agent-config/db/agent-configs'
-  ));
 });
 
 const grantId = randomUUID();

@@ -10,6 +10,7 @@ jest.mock('@/lib/integrations/platforms/gitlab/webhook-sync', () => ({
 jest.mock('@/lib/integrations/gitlab-service', () => ({
   getValidGitLabToken: (...args: unknown[]) => mockGetValidGitLabToken(...args),
   isGitLabCredentialConnected: (...args: unknown[]) => mockIsGitLabCredentialConnected(...args),
+  enrollSelectedGitLabProjects: jest.fn(),
 }));
 
 jest.mock('@/lib/integrations/platforms/bitbucket/workspace-access-token-repository-cache', () => ({

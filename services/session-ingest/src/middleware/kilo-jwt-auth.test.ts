@@ -24,6 +24,7 @@ import {
 
 import {
   kiloJwtAuthMiddleware,
+  selectUtsCliRoute,
   selectUtsUserRoute,
   type KiloJwtAuthVariables,
 } from './kilo-jwt-auth';
@@ -146,7 +147,7 @@ function makeApp() {
     selectUtsUserRoute('connect')
   );
   app.on('GET', '/api/instances/active', selectUtsUserRoute('instances'));
-  app.on('GET', '/api/user/cli', selectUtsUserRoute('dev-cli'));
+  app.on('GET', '/api/user/cli', selectUtsCliRoute());
   app.use('/api/*', kiloJwtAuthMiddleware);
   app.get('/api/me', c => {
     dbState.downstreamCalls++;
@@ -379,17 +380,20 @@ describe('kiloJwtAuthMiddleware', () => {
     // The roster read is one more user-pepper lookup; the two refusals stop at the gate.
     expect(dbState.queries).toBe(3);
 
-    // Account-wide fixture connections require the dedicated development scope.
+    // The relay socket admits the deployed CLI scope, and the local fixture scope beside it.
     const cliPath = '/api/user/cli';
-    expect((await request(liveConnect, { env, path: cliPath }).response).status).toBe(403);
-    expect(dbState.downstreamCalls).toBe(3);
+    const relay = await request(liveConnect, { env, path: cliPath, websocket: true }).response;
+    expect(relay.status).toBe(200);
+    expect(await relay.json()).toEqual({ user_id: 'usr_123' });
     const fixtureConnection = await fixture.mint({
       ...claims,
       scope: 'session-ingest:dev-connections.manage',
     });
-    const connected = await request(fixtureConnection, { env, path: cliPath }).response;
+    const connected = await request(fixtureConnection, { env, path: cliPath, websocket: true })
+      .response;
     expect(connected.status).toBe(200);
     expect(await connected.json()).toEqual({ user_id: 'usr_123' });
+    expect(dbState.downstreamCalls).toBe(5);
 
     userRowByUserId.set('usr_123', { blockedReason: 'disabled' });
     expect((await request(token, { env }).response).status).toBe(401);
@@ -397,14 +401,14 @@ describe('kiloJwtAuthMiddleware', () => {
     const unavailable = await request(token, { env }).response;
     expect(unavailable.status).toBe(503);
     expect(unavailable.headers.get('Retry-After')).toBe('5');
-    expect(dbState.downstreamCalls).toBe(4);
+    expect(dbState.downstreamCalls).toBe(5);
     expect(legacySecret).not.toHaveBeenCalled();
   });
 
   // The Worker's gate holds the first feed it reads for the isolate, so both mints share one.
   let connectFixture: Promise<UtsFixture> | undefined;
   it.each(['/api/user/web-ticket', '/api/user/web-subscription-ticket'])(
-    'admits only a live.connect grant on the %s relay ticket mint, and the legacy arm beside it',
+    'admits the right live.connect client at the %s relay ticket mint and preserves legacy tickets',
     async path => {
       const fixture = await (connectFixture ??= createUtsFixture('production'));
       const env = {
@@ -437,6 +441,15 @@ describe('kiloJwtAuthMiddleware', () => {
         sub: 'usr_123',
         scope: 'session-ingest:live.connect',
       });
+      const cliSocket = await request(null, {
+        env,
+        path: '/api/user/cli',
+        websocket: true,
+        query: `?token=${cliConnect}`,
+      }).response;
+      expect(cliSocket.status).toBe(200);
+      expect(await cliSocket.json()).toEqual({ user_id: 'usr_123' });
+
       const cliTicket = await request(cliConnect, {
         env,
         path,

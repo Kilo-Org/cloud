@@ -2,6 +2,7 @@ import type { O11YBinding } from './o11y-binding.js';
 import type { NotificationsBinding } from './notifications-binding.js';
 import type { UtsFeedBinding } from '@kilocode/worker-uts-auth';
 import type { BundleBinding } from '@kilocode/secrets-client';
+import type { TenantConnectionDO } from './dos/TenantConnectionDO';
 
 export type Env = Omit<
   Cloudflare.Env,
@@ -12,6 +13,7 @@ export type Env = Omit<
   | 'SESSION_SHARE_TOKEN_MIN_IAT'
   | 'STS'
 > & {
+  TENANT_CONNECTION_DO: DurableObjectNamespace<TenantConnectionDO>;
   STS?: BundleBinding;
   O11Y: O11YBinding;
   NOTIFICATIONS: NotificationsBinding;
@@ -22,7 +24,29 @@ export type Env = Omit<
   SESSION_INGEST_RPC_CALLER_ACCEPT?: string;
   /** The scoped personal user API defaults to `legacy-only`. */
   USER_BEARER_ACCEPT?: string;
+  /**
+   * Opts the personal browser session-deletion route into UTS independently:
+   * `legacy-and-uts` accepts the scoped bearer alongside the existing
+   * credentials. Unset or any other value leaves the route on them.
+   */
+  SESSION_INGEST_UTS_DELETE?: string;
   SESSION_INGEST_UTS_INGEST?: string;
+  SESSION_INGEST_UTS_RENAME_NOTIFY?: string;
+  /**
+   * Dormant writer-owned live-roster registration. Unset, `off` or any unknown
+   * value leaves the legacy heartbeat path without session-row claims; only `on`
+   * claims a verified tenant socket's sessions.
+   */
+  SESSION_INGEST_LIVE_ROSTER?: string;
+  /**
+   * `on` admits the runtime Session Ingest token (`src/runtime-ingest.ts`) on its four routes,
+   * when `USER_BEARER_ACCEPT` also admits UTS; anything else refuses it.
+   */
+  SESSION_INGEST_RUNTIME_WRITE?: string;
+
+  /** `legacy-and-uts` admits the CLI's scoped `sessions.write` bearer on the title report. Unset: legacy only. */
+  SESSION_INGEST_UTS_TITLE?: string;
+
   WORKER_ENV?: string;
   UTS_FEED?: UtsFeedBinding;
   /**

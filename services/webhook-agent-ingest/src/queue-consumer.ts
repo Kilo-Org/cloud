@@ -13,6 +13,10 @@ import { getKiloChat } from './kilo-chat-binding';
 import type { PostMessageAsUserResult } from '@kilocode/kilo-chat';
 import { deriveCallbackToken } from '@kilocode/worker-utils';
 import {
+  readUnconfirmedSessionRegistration,
+  UnconfirmedSessionRegistrationError,
+} from '@kilocode/worker-utils/cloud-agent-next-client';
+import {
   GITHUB_INSTALLATION_LOGIN_REPAIR_COOLDOWN_SECONDS,
   GITHUB_INSTALLATION_LOGIN_REPAIR_ERROR_MESSAGE,
 } from '@kilocode/worker-utils/github-authorization';
@@ -581,6 +585,8 @@ async function processWebhookMessage(
 
       if (!prepareResponse.ok) {
         const errorBody = await prepareResponse.text();
+        const unconfirmed = readUnconfirmedSessionRegistration(prepareResponse.status, errorBody);
+        if (unconfirmed) throw unconfirmed;
         const errorMessage = (() => {
           try {
             const parsed = JSON.parse(errorBody) as { error?: { message?: string } };
@@ -761,6 +767,7 @@ async function processWebhookMessage(
 
     if (
       !(error instanceof CreatorExecutionAuthorizationError) &&
+      !(error instanceof UnconfirmedSessionRegistrationError) &&
       (!(error instanceof ExistingChatDeliveryError) || error.retryable) &&
       (!sessionCreated || canRetryInitiate) &&
       message.attempts < MAX_RETRY_ATTEMPTS

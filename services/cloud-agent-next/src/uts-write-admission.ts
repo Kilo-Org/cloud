@@ -18,6 +18,8 @@ export async function validateUtsWriteAdmission(params: {
     '/api/cloud-agent-next/write-admission',
     params.env.KILOCODE_BACKEND_BASE_URL || DEFAULT_BACKEND_URL
   );
+  // Workerd rejects `redirect: 'error'` ("Invalid redirect value"), so a redirect is
+  // surfaced as a 3xx response and refused below like any other non-success.
   const response = await fetch(url, {
     method: 'POST',
     redirect: 'manual',
@@ -32,6 +34,10 @@ export async function validateUtsWriteAdmission(params: {
       modelId: dispatchedKilocodeModelId(params.modelId) || undefined,
     }),
   }).catch(() => null);
+
+  if (response !== null && response.status >= 300 && response.status < 400) {
+    return { success: false, status: 503, message: 'Cloud Agent write admission is unavailable' };
+  }
 
   switch (response?.status) {
     case 204:

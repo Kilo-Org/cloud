@@ -8,6 +8,7 @@ import {
   UTS_EXCHANGED_TOKEN_MAX_LIFETIME_SECONDS,
   UTS_EXCHANGE_MIN_SUBJECT_SECONDS,
   UTS_EXCHANGE_POLICY,
+  UTS_RUNTIME_DELEGATION_MAX_SECONDS,
   UTS_TOKEN_EXCHANGE_STS_SCOPE,
   UtsAccessTokenClaimsSchema,
   UtsTokenKidSchema,
@@ -192,6 +193,10 @@ export async function handleTokenExchange(
   const actor = checked.caller.workload;
   const policy = Object.hasOwn(UTS_EXCHANGE_POLICY, actor) ? UTS_EXCHANGE_POLICY[actor] : undefined;
   if (policy === undefined) return invalidClient('the STS token does not allow this exchange');
+  // Cloud Agent delegation stays off until `UTS_RUNTIME_DELEGATION_MODE` supplies its store.
+  if (policy.renewable && exchange.runtime === undefined) {
+    return oauthError('unsupported_grant_type', 400);
+  }
   const callerWait = exchangeRetryAfter(exchange.windows, 'caller', actor, exchange.now());
   if (callerWait !== null) return slowDown('caller', callerWait);
 
@@ -235,7 +240,7 @@ export async function handleTokenExchange(
     if (!parsed.success || parsed.data <= nowSeconds) {
       return oauthError('invalid_request', 400, 'session_deadline must be a future Unix timestamp');
     }
-    deadline = parsed.data;
+    deadline = Math.min(parsed.data, nowSeconds + UTS_RUNTIME_DELEGATION_MAX_SECONDS);
   }
   const verified = await verifySubject(
     subjectToken,
@@ -279,6 +284,8 @@ export async function handleTokenExchange(
     remaining,
     (deadline ?? claims.exp) - nowSeconds
   );
+  // The one `exp` of the issued token: stored-deadline check and signer both use it.
+  const expiresAt = nowSeconds + lifetime;
 
   // 6. The statement.
   const input: DelegatedExchangeInput = {
@@ -303,7 +310,7 @@ export async function handleTokenExchange(
       stored = await deps.grants(grants => grants.exchangeDelegated(input));
     } else {
       const runtime = exchange.runtime;
-      if (runtime === undefined) return temporarilyUnavailable();
+      if (runtime === undefined) return oauthError('unsupported_grant_type', 400);
       delegationId = crypto.randomUUID();
       const pepper = await runtime.pepper(delegationId);
       if (pepper === null) return temporarilyUnavailable();
@@ -312,6 +319,7 @@ export async function handleTokenExchange(
         id: delegationId,
         deadline: new Date(deadline * 1000),
         pepper,
+        tokenExpiresAt: new Date(expiresAt * 1000),
       });
     }
   } catch (error) {
@@ -327,7 +335,7 @@ export async function handleTokenExchange(
   // 7. The signer call.
   const issued = UtsAccessTokenClaimsSchema.parse({
     iss: config.endpoints.issuer,
-    exp: nowSeconds + lifetime,
+    exp: expiresAt,
     aud: audienceOfScope(scope),
     sub: claims.sub,
     client_id: claims.client_id,

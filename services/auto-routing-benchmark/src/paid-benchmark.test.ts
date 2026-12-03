@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { stsBinding } from './test-support/sts-bundle';
 import {
   BENCHMARK_PLATFORM_PROJECT_ID,
   CustomRouterPoolPinsRequestSchema,
@@ -133,6 +134,7 @@ const paidBindings = (database: D1Database = db) =>
     BENCH_DB: database,
     KILO_WEB_API_BASE_URL: 'https://web.test',
     INTERNAL_API_SECRET_PROD: { get: async () => 'secret' },
+    STS: stsBinding({ INTERNAL_API_SECRET: 'secret' }),
   }) as unknown as Env;
 
 function env(): Env {
@@ -1387,14 +1389,15 @@ describe('receipt reconciliation', () => {
     it('sends a web:usage.receipts.read STS token under sts, never the secret', async () => {
       seedOne();
       const seen: Headers[] = [];
-      const secret = vi.fn(async () => 'secret');
+      const readBundle = vi.fn();
       const minted: unknown[] = [];
       const summary = await reconcilePaidUsageReceipts(
         {
           ...paidBindings(db),
-          INTERNAL_API_SECRET_PROD: { get: secret } as unknown as SecretsStoreSecret,
           WEB_INTERNAL_AUTH: 'sts',
           STS: {
+            ...stsBinding({ INTERNAL_API_SECRET: 'secret' }),
+            getBundle: readBundle,
             async mintTokens(request) {
               minted.push(request);
               return {
@@ -1417,7 +1420,7 @@ describe('receipt reconciliation', () => {
       expect(seen).toHaveLength(1);
       expect(seen[0]?.get('authorization')).toBe('Bearer sts-receipts-token');
       expect(seen[0]?.has('x-internal-api-key')).toBe(false);
-      expect(secret).not.toHaveBeenCalled();
+      expect(readBundle).not.toHaveBeenCalled();
       expect(minted).toEqual([{ tokens: [{ audience: 'web', scope: 'web:usage.receipts.read' }] }]);
     });
 
@@ -2939,6 +2942,7 @@ describe('paid request staging liveness', () => {
       BENCH_DB: faulty,
       KILO_WEB_API_BASE_URL: 'https://web.test',
       INTERNAL_API_SECRET_PROD: { get: async () => 'secret' },
+      STS: stsBinding({ INTERNAL_API_SECRET: 'secret' }),
     } as never);
     // The fault is infrastructure: neither request is closed, failed or charged…
     expect(faults.planRead).toBeGreaterThan(0);

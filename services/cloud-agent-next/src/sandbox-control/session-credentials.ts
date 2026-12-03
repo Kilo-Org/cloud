@@ -152,6 +152,8 @@ const repositorySchema = z.discriminatedUnion('type', [
       authentication: z.enum(['managed', 'explicit']),
       expectedIntegrationId: z.string().uuid().optional(),
       hostedRepositoryId: hostedGitHubRepositoryIdentitySchema.shape.id.optional(),
+      /** Immutable repository ID from the Security Agent; every credential is minted for it. */
+      githubRepositoryId: z.number().int().positive().safe().optional(),
       accessPurpose: z.enum(['workflow', 'agent']).optional(),
       allowUserAuthorization: z.boolean(),
     })
@@ -746,6 +748,9 @@ function repositoryFromSource(
       ...(repository.githubIntegrationId
         ? { expectedIntegrationId: repository.githubIntegrationId }
         : {}),
+      ...(repository.githubRepositoryId === undefined
+        ? {}
+        : { githubRepositoryId: repository.githubRepositoryId }),
       ...(repository.hostedRepositoryId === undefined
         ? {}
         : { hostedRepositoryId: repository.hostedRepositoryId }),
@@ -902,7 +907,9 @@ async function refreshScmCapability(
   if (
     repository.type === 'github' &&
     repository.expectedIntegrationId &&
-    repository.hostedRepositoryId === undefined
+    repository.hostedRepositoryId === undefined &&
+    // A repository-ID session is authorized by that ID when the capability is issued and redeemed.
+    repository.githubRepositoryId === undefined
   ) {
     // Cached capabilities still require current association authorization; older brokers fail closed.
     const authorized = await authorizeCloudAgentGitHubRepo(env, {
@@ -939,6 +946,11 @@ async function refreshScmCapability(
       allowUserAuthorization: repository.allowUserAuthorization,
       ...(repository.expectedIntegrationId
         ? { expectedIntegrationId: repository.expectedIntegrationId }
+        : {}),
+      // A Security Agent session is bound to its repository ID on every re-issue, so a rename or
+      // a reused name during the session can never redirect the credential to another repository.
+      ...(repository.githubRepositoryId !== undefined
+        ? { repositoryId: repository.githubRepositoryId }
         : {}),
     });
     if (
@@ -1593,6 +1605,9 @@ function credentialRepositoryFromMetadata(
         ...(repository.token ? { token: repository.token } : {}),
         ...(repository.githubIntegrationId
           ? { githubIntegrationId: repository.githubIntegrationId }
+          : {}),
+        ...(repository.githubRepositoryId !== undefined
+          ? { githubRepositoryId: repository.githubRepositoryId }
           : {}),
         ...(repository.githubAccessPurpose
           ? { githubAccessPurpose: repository.githubAccessPurpose }

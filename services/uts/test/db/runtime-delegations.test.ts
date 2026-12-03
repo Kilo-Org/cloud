@@ -8,6 +8,7 @@ import {
   UTS_RUNTIME_DELEGATION_ACTOR,
   RuntimeDelegationSlowDownSchema,
   UTS_RUNTIME_DELEGATION_LIMITS,
+  UTS_RUNTIME_DELEGATION_MAX_SECONDS,
   UTS_RUNTIME_DELEGATION_PATHS,
   UTS_RUNTIME_DELEGATION_STS_SCOPE,
   UTS_TOKEN_EXCHANGE_STS_SCOPE,
@@ -19,6 +20,8 @@ import {
 import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair, jwtVerify } from 'jose';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { runMaintenance } from '../../src/audit/maintenance';
+import { withIdentityStore } from '../../src/db/client';
 import { handleRuntimeDelegation } from '../../src/exchange/delegation-route';
 import {
   delegationPepper,
@@ -115,6 +118,8 @@ async function exchange(
   orgId?: string,
   subjectKid = kid,
   bundle = cachedBundle,
+  enabled = true,
+  overrides: { sessionDeadline?: number; grantExpiresIn?: string } = {},
   provenance = true
 ) {
   const accountId = await insertAccount(owner);
@@ -128,8 +133,18 @@ async function exchange(
        allowed_scopes, org_id, idle_expires_at, expires_at,
        selected_sso_connection, selected_sso_organization, selected_sso_activation
      ) VALUES ($1, $2, $3, 'kilo-extension', 'desktop', $4, $5, $6, $7,
-       now() + interval '1 day', now() + interval '2 days', $8, $9, $10)`,
-    [grantId, accountId, sessionId, randomHash(), randomHash(), [scope], orgId ?? null, ...sso]
+       least(now() + interval '1 day', now() + $8::interval), now() + $8::interval, $9, $10, $11)`,
+    [
+      grantId,
+      accountId,
+      sessionId,
+      randomHash(),
+      randomHash(),
+      [scope],
+      orgId ?? null,
+      overrides.grantExpiresIn ?? '2 days',
+      ...sso,
+    ]
   );
   const subject = await new SignJWT({
     iss: config.endpoints.issuer,
@@ -149,6 +164,8 @@ async function exchange(
   const resource = resourceOriginOf(environment, KILO_GATEWAY_AUDIENCE);
   if (resource === undefined || resource === null)
     throw new Error('missing gateway fixture origin');
+  let grantCalls = 0;
+  const grants = grantsAccess(db.url('uts_app_a'), context);
   const response = await handleTokenExchange(
     new Request(`${config.endpoints.issuer}/token`, {
       headers: { Authorization: 'Bearer exchange.fixture' },
@@ -159,12 +176,15 @@ async function exchange(
         subject_token_type: UTS_ACCESS_TOKEN_TYPE_URN,
         resource,
         scope: KILO_GATEWAY_INFERENCE_SCOPE,
-        session_deadline: String(deadline),
+        session_deadline: String(overrides.sessionDeadline ?? deadline),
       })
     ),
     {
       config,
-      grants: grantsAccess(db.url('uts_app_a'), context),
+      grants: work => {
+        grantCalls += 1;
+        return grants(work);
+      },
       sign,
       scopes: utsScopeEntry,
       exchange: {
@@ -175,11 +195,11 @@ async function exchange(
         keys: async () => ({ status: 'found', key }),
         windows: newExchangeWindows(),
         now: () => now * 1000,
-        runtime: { store, pepper: id => pepper(id, bundle) },
+        ...(enabled ? { runtime: { store, pepper: (id: string) => pepper(id, bundle) } } : {}),
       },
     }
   );
-  return { accountId, grantId, response };
+  return { accountId, grantId, response, grantCalls };
 }
 
 async function issue(orgId?: string, subjectKid = kid, bundle = cachedBundle) {
@@ -199,6 +219,7 @@ async function act(
     windows?: ExchangeWindows;
     store?: RuntimeDelegations;
     operation?: 'renew' | 'revoke';
+    disabled?: boolean;
   } = {}
 ) {
   const operation = options.operation ?? 'renew';
@@ -215,7 +236,9 @@ async function act(
         header === 'Bearer renew.fixture' && scope === UTS_RUNTIME_DELEGATION_STS_SCOPE
           ? { status: 'verified', workload: options.workload ?? actor }
           : { status: 'invalid' },
-      runtime: { store: options.store ?? store, pepper: id => pepper(id, options.bundle) },
+      runtime: options.disabled
+        ? undefined
+        : { store: options.store ?? store, pepper: id => pepper(id, options.bundle) },
       sign,
       now: () => (options.time ?? now + 90) * 1000,
       windows: options.windows ?? newExchangeWindows(),
@@ -287,7 +310,7 @@ describe('Cloud Agent runtime delegation', () => {
 
   it('refuses an organization-bound grant without selected-organization SSO', async () => {
     const orgId = randomUUID();
-    const { response } = await exchange(subjectScope, orgId, kid, cachedBundle, false);
+    const { response } = await exchange(subjectScope, orgId, kid, cachedBundle, true, {}, false);
     expect(response.status).toBe(400);
     expect(await response.json()).toMatchObject({ error: 'invalid_grant' });
     const row = await owner.query('SELECT 1 FROM uts.runtime_delegations WHERE org_id = $1', [
@@ -435,5 +458,185 @@ describe('Cloud Agent runtime delegation', () => {
     const { id, accountId } = await issue();
     await owner.query(sql, [accountId]);
     await invalidGrant(await act(id));
+  });
+
+  it.each([
+    ['absent', false],
+    ['on', true],
+  ] as const)(
+    'maintains expired delegations only when the selector is %s',
+    async (_selector, runtimeDelegations) => {
+      const { id } = await issue();
+      await owner.query(
+        "UPDATE uts.runtime_delegations SET deadline = now() - interval '1 second' WHERE id = $1",
+        [id]
+      );
+      const proof = randomHash();
+      await owner.query(
+        "INSERT INTO uts.dpop_proofs (jkt, jti, expires_at) VALUES ($1, $2, now() - interval '1 second')",
+        [proof, id]
+      );
+      const statements: string[] = [];
+      await withIdentityStore(db.url('uts_app_a'), context, async store => {
+        const rows = store.rows.bind(store);
+        vi.spyOn(store, 'rows').mockImplementation((query, schema) => {
+          statements.push(query.text);
+          return rows(query, schema);
+        });
+        await runMaintenance(store, { runtimeDelegations });
+      });
+      expect(statements.some(text => text.includes('maintain_runtime_delegations'))).toBe(
+        runtimeDelegations
+      );
+      expect(statements.some(text => text.includes('maintain_oauth_rows'))).toBe(true);
+      const left = await owner.query('SELECT 1 FROM uts.runtime_delegations WHERE id = $1', [id]);
+      expect(left.rowCount).toBe(runtimeDelegations ? 0 : 1);
+      const proofs = await owner.query('SELECT 1 FROM uts.dpop_proofs WHERE jti = $1', [id]);
+      expect(proofs.rowCount).toBe(0);
+    }
+  );
+
+  it('serves no Cloud Agent delegation surface and runs no SQL while the selector is off', async () => {
+    const off = await exchange(subjectScope, undefined, kid, cachedBundle, false);
+    expect(off.response.status).toBe(400);
+    expect(await off.response.json()).toEqual({ error: 'unsupported_grant_type' });
+    expect(off.grantCalls).toBe(0);
+    const offRows = await owner.query(
+      'SELECT 1 FROM uts.runtime_delegations WHERE account_id = $1',
+      [off.accountId]
+    );
+    expect(offRows.rowCount).toBe(0);
+
+    const { id } = await issue();
+    const spied: RuntimeDelegations = {
+      create: vi.fn(store.create),
+      renew: vi.fn(store.renew),
+      revoke: vi.fn(store.revoke),
+    };
+    for (const operation of ['renew', 'revoke'] as const) {
+      const response = await act(id, { operation, store: spied, disabled: true });
+      expect(response.status).toBe(404);
+      expect(await response.json()).toEqual({ error: 'not_found' });
+    }
+    expect(spied.renew).not.toHaveBeenCalled();
+    expect(spied.revoke).not.toHaveBeenCalled();
+    const kept = await owner.query('SELECT 1 FROM uts.runtime_delegations WHERE id = $1', [id]);
+    expect(kept.rowCount).toBe(1);
+
+    expect((await act(id, { store: spied })).status).toBe(200);
+    expect((await act(id, { operation: 'revoke', store: spied })).status).toBe(204);
+    expect(spied.renew).toHaveBeenCalledTimes(1);
+    expect(spied.revoke).toHaveBeenCalledTimes(1);
+    const gone = await owner.query('SELECT 1 FROM uts.runtime_delegations WHERE id = $1', [id]);
+    expect(gone.rowCount).toBe(0);
+  });
+
+  describe('stored deadline', () => {
+    const storedDeadline = async (accountId: string) =>
+      (
+        await owner.query<{ deadline: Date }>(
+          'SELECT deadline FROM uts.runtime_delegations WHERE account_id = $1',
+          [accountId]
+        )
+      ).rows.map(row => row.deadline.getTime() / 1000);
+
+    it('caps a far-future session_deadline at 24 hours', async () => {
+      const far = await exchange(subjectScope, undefined, kid, cachedBundle, true, {
+        sessionDeadline: now + 30 * 24 * 60 * 60,
+      });
+      expect(far.response.status).toBe(200);
+      expect(await storedDeadline(far.accountId)).toEqual([
+        now + UTS_RUNTIME_DELEGATION_MAX_SECONDS,
+      ]);
+    });
+
+    it('caps a far-future session_deadline at the live refresh grant expiry', async () => {
+      const bound = await exchange(subjectScope, undefined, kid, cachedBundle, true, {
+        sessionDeadline: now + 30 * 24 * 60 * 60,
+        grantExpiresIn: '1 hour',
+      });
+      expect(bound.response.status).toBe(200);
+      const expiry = await owner.query<{ expires_at: Date }>(
+        'SELECT expires_at FROM uts.refresh_grants WHERE id = $1',
+        [bound.grantId]
+      );
+      expect(await storedDeadline(bound.accountId)).toEqual([
+        expiry.rows[0].expires_at.getTime() / 1000,
+      ]);
+    });
+
+    it('accepts a session_deadline exactly equal to the first token exp', async () => {
+      const exact = await exchange(subjectScope, undefined, kid, cachedBundle, true, {
+        sessionDeadline: now + 60,
+      });
+      expect(exact.response.status).toBe(200);
+      const issued = TokenExchangeResponseSchema.parse(await exact.response.json());
+      expect((await verify(issued.access_token, now)).exp).toBe(now + 60);
+      expect(await storedDeadline(exact.accountId)).toEqual([now + 60]);
+    });
+
+    it.each([
+      ['ends before the first token would', "now() + interval '5 seconds'", 'active', 'active'],
+      ['has expired', "now() - interval '1 second'", 'active', 'active'],
+      ['was revoked', "now() + interval '1 hour'", 'revoked', 'active'],
+      ['has a revoked device session', "now() + interval '1 hour'", 'active', 'revoked'],
+    ])('refuses a refresh grant that %s', async (_case, expiresAt, grantStatus, sessionStatus) => {
+      const accountId = await insertAccount(owner);
+      const sessionId = await insertDeviceSession(owner, accountId, 'desktop');
+      if (sessionStatus === 'revoked') {
+        await owner.query(
+          `UPDATE uts.device_sessions SET status = 'revoked', revoked_at = now(),
+             revoke_reason = 'user_revoke' WHERE id = $1`,
+          [sessionId]
+        );
+      }
+      const grantId = randomUUID();
+      await owner.query(
+        `INSERT INTO uts.refresh_grants (
+           id, account_id, device_session_id, client_id, client_class, token_hash, dpop_jkt,
+           allowed_scopes, created_at, last_used_at, idle_expires_at, expires_at, status,
+           revoked_at, revoke_reason
+         ) VALUES ($1, $2, $3, 'kilo-extension', 'desktop', $4, $5, $6,
+           now() - interval '1 hour', now() - interval '1 hour', ${expiresAt}, ${expiresAt},
+           $7::uts.grant_status,
+           CASE WHEN $7 = 'revoked' THEN now() END,
+           CASE WHEN $7 = 'revoked' THEN 'user_revoke'::uts.revoke_reason END)`,
+        [grantId, accountId, sessionId, randomHash(), randomHash(), [subjectScope], grantStatus]
+      );
+      const proof = await pepper(randomUUID());
+      if (proof === null) throw new Error('missing test pepper');
+      expect(
+        await store.create({
+          environment,
+          clientKind: 'first_party',
+          accountId,
+          clientId: 'kilo-extension',
+          grantId,
+          orgId: null,
+          subjectScope,
+          subjectIssuedAt: new Date(),
+          subjectTokenId: randomUUID(),
+          subjectKid: kid,
+          scope: KILO_GATEWAY_INFERENCE_SCOPE,
+          actor,
+          lifetimeSeconds: 60,
+          id: randomUUID(),
+          deadline: new Date((now + 3600) * 1000),
+          pepper: proof,
+          tokenExpiresAt: new Date(Date.now() + 60_000),
+        })
+      ).toEqual({ outcome: 'invalid_grant' });
+      expect(await storedDeadline(accountId)).toEqual([]);
+    });
+
+    it('refuses a past session_deadline before any SQL', async () => {
+      const past = await exchange(subjectScope, undefined, kid, cachedBundle, true, {
+        sessionDeadline: now - 1,
+      });
+      expect(past.response.status).toBe(400);
+      expect(await past.response.json()).toMatchObject({ error: 'invalid_request' });
+      expect(past.grantCalls).toBe(0);
+      expect(await storedDeadline(past.accountId)).toEqual([]);
+    });
   });
 });

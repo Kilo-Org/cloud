@@ -1025,6 +1025,27 @@ describe('CloudAgentNextClient sandbox selection', () => {
     await new CloudAgentNextClient('auth-token').prepareSession(input);
     expect(mutate).toHaveBeenCalledWith(input);
   });
+
+  it('relays unconfirmed split registration as unavailable without resubmitting prepare', async () => {
+    const message = 'Session registration could not be confirmed.';
+    const error = new TRPCClientError(message, {
+      result: {
+        error: { message, code: -32003, data: { code: 'SERVICE_UNAVAILABLE', httpStatus: 503 } },
+      },
+    });
+    const mutate = jest.fn(async () => {
+      throw error;
+    });
+    mockCreateTRPCClient.mockReturnValueOnce({ prepareSession: { mutate } });
+    const client = new CloudAgentNextClient('auth-token');
+
+    await expect(
+      client
+        .prepareSession({ prompt: 'Initial prompt', mode: 'code', model: 'test/model' })
+        .catch(realCloudAgentClientModule.rethrowCloudAgentError)
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE', message });
+    expect(mutate).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('CloudAgentNextClient sensitive error reporting', () => {
@@ -1223,6 +1244,7 @@ describe('CloudAgentNextClient.deleteSession visible failures', () => {
     'UNAUTHORIZED',
     'PRECONDITION_FAILED',
     'BAD_REQUEST',
+    'SERVICE_UNAVAILABLE',
   ])('rethrows the worker %s code so the caller can report it', async code => {
     const error = failure({ code });
     await expect(new CloudAgentNextClient('auth-token').deleteSession(sessionId)).rejects.toBe(
@@ -1239,7 +1261,7 @@ describe('CloudAgentNextClient.deleteSession visible failures', () => {
     expect(mockCaptureException).not.toHaveBeenCalled();
   });
 
-  it.each(['PAYMENT_REQUIRED', 'SERVICE_UNAVAILABLE', 'TOO_MANY_REQUESTS'])(
+  it.each(['PAYMENT_REQUIRED', 'TOO_MANY_REQUESTS'])(
     'swallows the worker %s code into an unsuccessful result',
     async code => {
       failure({ code });

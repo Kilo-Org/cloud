@@ -8,6 +8,11 @@ import {
   verifyOrgOwnsSessionV2ByCloudAgentId,
 } from '@/lib/cloud-agent/session-ownership';
 import { signStreamTicket } from '@/lib/cloud-agent/stream-ticket';
+import {
+  cloudAgentEntryTicketIssuer,
+  EntryTicketRefusal,
+  mintUtsEntryTicket,
+} from '@/lib/cloud-agent/uts-entry-ticket';
 import { TRPCError } from '@trpc/server';
 import { captureException } from '@sentry/nextjs';
 import * as z from 'zod';
@@ -65,7 +70,7 @@ async function postStreamTicketHandler(request: Request) {
     const signedOrganizationId = await utsSignedOrganizationId(
       request.headers.get('authorization')
     );
-    const { user, authFailedResponse, userBearerFamily } = await getUserFromAuth({
+    const auth = await getUserFromAuth({
       adminOnly: false,
       requestHeaders: request.headers,
       uts: {
@@ -73,6 +78,7 @@ async function postStreamTicketHandler(request: Request) {
         ...(signedOrganizationId === undefined ? {} : { organizationId: signedOrganizationId }),
       },
     });
+    const { user, authFailedResponse, userBearerFamily } = auth;
 
     if (authFailedResponse) {
       return authFailedResponse;
@@ -128,6 +134,35 @@ async function postStreamTicketHandler(request: Request) {
 
     if (!sessionOwnership) {
       return NextResponse.json({ error: sessionAccess.refusal }, { status: 403 });
+    }
+
+    if (cloudAgentEntryTicketIssuer() === 'uts') {
+      try {
+        return NextResponse.json(
+          await mintUtsEntryTicket({
+            headers: request.headers,
+            userId: user.id,
+            organizationId,
+            target: { purpose: 'stream', cloudAgentSessionId },
+            auth,
+          }),
+          { headers: { 'Cache-Control': 'no-store' } }
+        );
+      } catch (error) {
+        if (!(error instanceof EntryTicketRefusal)) throw error;
+        return NextResponse.json(
+          { error: error.message },
+          {
+            status: error.status,
+            headers: {
+              'Cache-Control': 'no-store',
+              ...(error.retryAfterSeconds === null
+                ? {}
+                : { 'Retry-After': String(error.retryAfterSeconds) }),
+            },
+          }
+        );
+      }
     }
 
     return NextResponse.json(

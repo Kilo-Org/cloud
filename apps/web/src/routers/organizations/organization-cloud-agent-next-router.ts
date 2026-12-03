@@ -122,10 +122,11 @@ async function createCloudAgentControlToken(
     })
   ).token;
 }
-import { signPreviewTicket, signStreamTicket } from '@/lib/cloud-agent/stream-ticket';
-import { buildPreviewOpenUrl } from '@/lib/cloud-agent/preview-open-url';
+import { mintTerminalTicket } from '@/lib/cloud-agent/uts-entry-ticket';
+import { issuePreviewOpen } from '@/lib/cloud-agent/preview-open-url';
 import { verifyOrgOwnsPreviewWorktree } from '@/lib/cloud-agent-next/preview-worktree-access';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { verifyOrgOwnsSessionV2ByCloudAgentId } from '@/lib/cloud-agent/session-ownership';
 import { TRPCError } from '@trpc/server';
 import { TRPCClientError } from '@trpc/client';
@@ -177,18 +178,13 @@ function buildTerminalUrl(params: {
 }
 
 async function createTerminalTicket(params: {
+  headers: Headers | undefined;
   userId: string;
   organizationId: string;
   cloudAgentSessionId: string;
   ptyId: string;
 }) {
-  const signed = await signStreamTicket({
-    purpose: 'terminal',
-    userId: params.userId,
-    cloudAgentSessionId: params.cloudAgentSessionId,
-    organizationId: params.organizationId,
-    ptyId: params.ptyId,
-  });
+  const signed = await mintTerminalTicket(params);
 
   return {
     wsUrl: buildTerminalUrl({
@@ -1083,11 +1079,20 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
           cols: input.cols,
           rows: input.rows,
         });
+        // The ticket names the PTY, so it is minted after the create. A PTY nobody can open is
+        // closed before the error returns, so it does not keep the sandbox busy and a retry
+        // does not leave a second shell running.
         const terminalTicket = await createTerminalTicket({
+          headers: ctx.headersList,
           userId: ctx.user.id,
           organizationId: input.organizationId,
           cloudAgentSessionId: input.cloudAgentSessionId,
           ptyId: result.pty.id,
+        }).catch(async (error: unknown) => {
+          await client
+            .closeTerminal({ cloudAgentSessionId: input.cloudAgentSessionId, ptyId: result.pty.id })
+            .catch(() => undefined);
+          throw error;
         });
 
         return {
@@ -1130,13 +1135,15 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         });
       }
 
-      const { ticket, expiresAt } = await signPreviewTicket({
-        userId: ctx.user.id,
-        port: input.port,
-        organizationId: input.organizationId,
-        ...target,
-      });
-      return { url: buildPreviewOpenUrl(ticket, input.path), expiresAt };
+      return issuePreviewOpen(
+        {
+          userId: ctx.user.id,
+          port: input.port,
+          organizationId: input.organizationId,
+          ...target,
+        },
+        input.path
+      );
     }),
 
   listPreviewServices: organizationMemberProcedure
@@ -1189,6 +1196,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
       });
 
       return await createTerminalTicket({
+        headers: ctx.headersList,
         userId: ctx.user.id,
         organizationId: input.organizationId,
         cloudAgentSessionId: input.cloudAgentSessionId,
@@ -1697,7 +1705,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
   /**
    * List GitHub repositories available for cloud agent sessions (organization context).
    */
-  listGitHubRepositories: organizationMemberProcedure
+  listGitHubRepositories: baseProcedure
     .input(ListGitHubRepositoriesInput)
     .output(
       z.object({
@@ -1723,14 +1731,25 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
       })
     )
     .query(async ({ ctx, input }) => {
+      // A Cloud Agent session grant must be bound to this organization. The CLI's account-wide
+      // repository grant is personal by design and relies on the membership check below.
       if (
         ctx.utsVerifiedScope !== undefined &&
+        ctx.utsVerifiedScope !== KILO_API_UTS_SCOPES.hostedRepositoriesRead &&
         ctx.utsSignedOrganizationId !== input.organizationId
       ) {
         throw new TRPCError({
           code: 'FORBIDDEN',
           message: 'Organization does not match the credential',
         });
+      }
+      try {
+        await ensureOrganizationAccess(ctx, input.organizationId);
+      } catch (error) {
+        if (error instanceof TRPCError && error.code === 'UNAUTHORIZED') {
+          throw new TRPCError({ code: 'FORBIDDEN', message: error.message });
+        }
+        throw error;
       }
       const result = await fetchAllGitHubRepositoriesForOrganization(
         input.organizationId,

@@ -21,6 +21,7 @@ export async function validateKiloToken(
       userId: string;
       token: string;
       botId?: string;
+      organizationId?: string;
       cloudAgentAuthority?: CloudAgentAuthority;
     }
   | { success: false; error: string }
@@ -60,6 +61,7 @@ export async function validateKiloToken(
       userId: auth.userId,
       token,
       botId: auth.botId,
+      ...(verified.organizationId === undefined ? {} : { organizationId: verified.organizationId }),
       ...(verified.cloudAgentAuthority
         ? { cloudAgentAuthority: CloudAgentAuthoritySchema.parse(verified.cloudAgentAuthority) }
         : {}),

@@ -4,7 +4,7 @@ import {
 } from '@kilocode/session-ingest-contracts';
 import type { SessionCredentialGrant } from '../../sandbox-control/session-credentials.js';
 import type {
-  RuntimeProxyAuthorizationDenial,
+  RuntimeProxyGrantDenial,
   RuntimeProxyGrantIssuance,
 } from '../../runtime-credential-proxy-rpc.js';
 
@@ -233,7 +233,7 @@ export class CanonicalHandleMinter<TPeer, TFence> {
   async direct(
     peer: TPeer,
     fence: TFence
-  ): Promise<CanonicalHandleMint | RuntimeProxyAuthorizationDenial | null> {
+  ): Promise<CanonicalHandleMint | RuntimeProxyGrantDenial | null> {
     const handle = await this.mint(peer, fence);
     if (typeof handle !== 'string') return handle;
     const claims = await this.claimsFor(handle);

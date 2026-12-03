@@ -2,11 +2,13 @@ import { randomUUID } from 'crypto';
 import { z } from 'zod';
 import type { WorkerDb } from '@kilocode/db/client';
 import { deriveCallbackToken } from '@kilocode/worker-utils';
+import { readUnconfirmedSessionRegistration } from '@kilocode/worker-utils/cloud-agent-next-client';
 import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
 import { buildSecurityFindingAnalysisInput } from '@kilocode/worker-utils/security-remediation-policy';
 import {
   clearSupersededAnalysisStatus,
   getSecurityFindingById,
+  markScheduledAnalysisRegistrationUnconfirmed,
   setFindingPending,
   tryAcquireAnalysisStartLease,
   type SecurityFindingRecord,
@@ -115,6 +117,8 @@ type StartSecurityAnalysisParams = {
     api_token_pepper: string | null;
   };
   githubToken?: string;
+  /** Current repository name, resolved from the finding's immutable repository ID. */
+  githubRepo?: string;
   triageModel: string;
   analysisModel: string;
   analysisMode: AnalysisMode;
@@ -174,6 +178,7 @@ export type StartSecurityAnalysisResult = {
   error?: string;
   triageOnly?: boolean;
   failureNeedsLifecycleTransition?: boolean;
+  registrationUnconfirmed?: true;
   /**
    * Declared classification of a failed start. Callers must use it instead of
    * classifying `error` text when it is present.
@@ -370,13 +375,27 @@ export async function startSecurityAnalysis(
       prompt: buildAnalysisPrompt(finding),
       mode: 'code',
       model: params.analysisModel,
-      githubRepo: finding.repo_full_name,
+      githubRepo: params.githubRepo ?? finding.repo_full_name,
       githubToken: params.githubToken,
       kilocodeOrganizationId: finding.owned_by_organization_id ?? undefined,
       createdOnPlatform: 'security-agent',
       callbackTarget,
+      // A finding with a repository ID binds the sandbox credentials to that ID for the whole
+      // session, so a later rename or reused name cannot redirect them.
+      ...(finding.provider_repository_id && finding.platform_integration_id
+        ? {
+            githubIntegrationId: finding.platform_integration_id,
+            githubRepositoryId: Number(finding.provider_repository_id),
+          }
+        : {}),
     };
 
+    if (
+      params.lifecycleClaim.source === 'scheduled' &&
+      !(await markScheduledAnalysisRegistrationUnconfirmed(params.db, params.lifecycleClaim))
+    ) {
+      return { started: false, error: 'Finding was superseded during analysis' };
+    }
     const prepareResponse = await params.env.CLOUD_AGENT_NEXT.fetch(
       new Request('https://cloud-agent-next/trpc/prepareSession', {
         method: 'POST',
@@ -390,10 +409,19 @@ export async function startSecurityAnalysis(
     );
 
     if (!prepareResponse.ok) {
-      const errorText = (await prepareResponse.text()).replaceAll(attemptToken, '[redacted]');
+      const body = await prepareResponse.text();
+      const unconfirmed = readUnconfirmedSessionRegistration(prepareResponse.status, body);
+      if (unconfirmed) {
+        return {
+          started: false,
+          error: unconfirmed.message,
+          registrationUnconfirmed: true,
+          failureNeedsLifecycleTransition: true,
+        };
+      }
       return {
         started: false,
-        error: errorText,
+        error: body.replaceAll(attemptToken, '[redacted]'),
         failureNeedsLifecycleTransition: true,
       };
     }

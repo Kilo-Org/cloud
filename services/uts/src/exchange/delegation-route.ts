@@ -41,6 +41,9 @@ export async function handleRuntimeDelegation(
   operation: 'renew' | 'revoke',
   deps: RuntimeDelegationDeps
 ): Promise<Response> {
+  // Absent unless `UTS_RUNTIME_DELEGATION_MODE` is `on`: the routes do not exist yet.
+  const runtime = deps.runtime;
+  if (runtime === undefined) return jsonResponse({ error: 'not_found' }, 404);
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
   }
@@ -75,7 +78,6 @@ export async function handleRuntimeDelegation(
     }
     const parsed = RuntimeDelegationRequestSchema.safeParse(body);
     if (!parsed.success) return oauthError('invalid_request', 400);
-    if (deps.runtime === undefined) return temporarilyUnavailable();
     const id = parsed.data.delegation_id.toLowerCase();
     const delegationWait = windowRetryAfter(
       deps.windows.subject,
@@ -86,13 +88,13 @@ export async function handleRuntimeDelegation(
     if (delegationWait !== null) return slowDown('delegation', delegationWait);
     const input = { id, actor: caller.workload, environment: deps.config.environment };
     if (operation === 'revoke') {
-      await deps.runtime.store.revoke(input);
+      await runtime.store.revoke(input);
       return new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } });
     }
-    const pepper = await deps.runtime.pepper(id);
+    const pepper = await runtime.pepper(id);
     if (pepper === null) return temporarilyUnavailable();
     const now = Math.floor(deps.now() / 1000);
-    const authorized = await deps.runtime.store.renew({
+    const authorized = await runtime.store.renew({
       ...input,
       pepper,
       issuedAt: new Date(now * 1000),

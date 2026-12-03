@@ -1511,6 +1511,9 @@ importers:
       '@jest/globals':
         specifier: 30.3.0
         version: 30.3.0
+      '@kilocode/worker-uts-auth':
+        specifier: workspace:*
+        version: link:../../packages/worker-uts-auth
       '@octokit/graphql-schema':
         specifier: 15.26.1
         version: 15.26.1
@@ -3076,9 +3079,15 @@ importers:
       '@kilocode/session-ingest-contracts':
         specifier: workspace:*
         version: link:../../packages/session-ingest-contracts
+      '@kilocode/sts-contracts':
+        specifier: workspace:*
+        version: link:../../packages/sts-contracts
       '@kilocode/worker-utils':
         specifier: workspace:*
         version: link:../../packages/worker-utils
+      '@kilocode/worker-uts-auth':
+        specifier: workspace:*
+        version: link:../../packages/worker-uts-auth
       '@octokit/auth-app':
         specifier: 'catalog:'
         version: 8.2.0
@@ -3623,12 +3632,6 @@ importers:
       '@kilocode/db':
         specifier: workspace:*
         version: link:../../packages/db
-      '@kilocode/encryption':
-        specifier: workspace:*
-        version: link:../../packages/encryption
-      '@kilocode/secrets-client':
-        specifier: workspace:*
-        version: link:../../packages/secrets-client
       '@kilocode/sts-contracts':
         specifier: workspace:*
         version: link:../../packages/sts-contracts
@@ -3706,6 +3709,9 @@ importers:
       '@kilocode/sts-contracts':
         specifier: workspace:*
         version: link:../../packages/sts-contracts
+      '@kilocode/uts-contracts':
+        specifier: workspace:*
+        version: link:../../packages/uts-contracts
       '@kilocode/worker-utils':
         specifier: workspace:*
         version: link:../../packages/worker-utils

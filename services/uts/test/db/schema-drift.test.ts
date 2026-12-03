@@ -38,6 +38,9 @@ const SAMPLE_OVERRIDES: Record<string, unknown> = {
   'runtime_delegation_pepper_generations.environment': 'development',
   'runtime_delegations.actor': 'cloud-agent-next',
   'runtime_delegations.scope': 'kilo-gateway:inference',
+  'session_ingest_runtime_parents.kind': 'bot_lease',
+  'session_ingest_runtime_parents.environment': 'development',
+  'session_ingest_runtime_parents.root_session_id': 'ses_00000000000000000000000000',
 };
 
 const SCALAR_SAMPLES: Record<string, string> = {

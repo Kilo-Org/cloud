@@ -257,6 +257,71 @@ describe('prepared Vercel capability grants', () => {
   });
 });
 
+describe('Security Agent repository-ID grants', () => {
+  it('mints every credential for the repository ID, also after the repository is renamed', async () => {
+    const integrationId = '123e4567-e89b-42d3-a456-426614174099';
+    const input = localPreparation();
+    input.source.createdOnPlatform = 'security-remediation';
+    input.source.repository = {
+      type: 'github',
+      repo: 'acme/widgets',
+      githubIntegrationId: integrationId,
+      githubRepositoryId: 4242,
+    };
+    const authorize = vi.fn();
+    const issue = vi.fn<(...args: unknown[]) => Promise<Record<string, unknown>>>(async () => ({
+      success: true,
+      capability: 'kgh2.repository-id',
+      source: 'installation',
+      installationId: '123',
+      appType: 'standard',
+      gitAuthor: { name: 'Kilo', email: 'bot@example.com' },
+    }));
+    Object.assign(input.env, {
+      GIT_TOKEN_SERVICE: {
+        authorizeCloudAgentGitHubRepo: authorize,
+        issueGitHubSessionCapability: issue,
+      },
+    });
+    const { grant } = await prepareCredentialGrant(input);
+
+    // The repository is renamed mid-session: the re-issue must still bind to the same ID.
+    const resolved = await resolveSessionCredential({
+      env: input.env,
+      grant,
+      credential: grant.scm!.alias!,
+      url: 'https://github.com/acme/widgets.git',
+      method: 'GET',
+      outboundContainerId: 'allocation-binding',
+      now: grant.scm!.capability!.expiresAt + 1,
+    });
+
+    expect(resolved?.credential).toBe('kgh2.repository-id');
+    expect(issue).toHaveBeenCalledTimes(2);
+    for (const call of issue.mock.calls) {
+      expect(call[0]).toMatchObject({ repositoryId: 4242, expectedIntegrationId: integrationId });
+    }
+    expect(authorize).not.toHaveBeenCalled();
+  });
+
+  it('leaves sessions without a repository ID unchanged', async () => {
+    const input = localPreparation();
+    input.source.createdOnPlatform = 'automation';
+    input.source.repository = { type: 'github', repo: 'acme/widgets' };
+    const issue = vi.fn<(...args: unknown[]) => Promise<Record<string, unknown>>>(async () => ({
+      success: true,
+      capability: 'kgh2.name',
+      source: 'installation',
+      installationId: '123',
+      appType: 'standard',
+      gitAuthor: { name: 'Kilo', email: 'bot@example.com' },
+    }));
+    Object.assign(input.env, { GIT_TOKEN_SERVICE: { issueGitHubSessionCapability: issue } });
+    await prepareCredentialGrant(input);
+    expect(issue.mock.calls[0]?.[0]).not.toHaveProperty('repositoryId');
+  });
+});
+
 describe('mandatory credential containment', () => {
   it('rejects direct credential preparation', async () => {
     const input = localPreparation();

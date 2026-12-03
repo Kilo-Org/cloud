@@ -269,7 +269,7 @@ describe('Worker GitHub auth-invalid sync', () => {
     });
     stubFetch(new Response(JSON.stringify([alert]), { status: 200 }));
 
-    await expect(fetchAllDependabotAlerts('github-token', 'acme', 'widgets')).resolves.toEqual({
+    await expect(fetchAllDependabotAlerts('github-token', 23)).resolves.toEqual({
       status: 'success',
       alerts: [alert],
     });
@@ -278,7 +278,7 @@ describe('Worker GitHub auth-invalid sync', () => {
   it('classifies a direct GitHub 401 as auth_invalid', async () => {
     stubFetch(new Response('Bad credentials', { status: 401 }));
 
-    await expect(fetchAllDependabotAlerts('github-token', 'acme', 'widgets')).resolves.toEqual({
+    await expect(fetchAllDependabotAlerts('github-token', 23)).resolves.toEqual({
       status: 'auth_invalid',
     });
   });
@@ -524,7 +524,7 @@ describe('Worker GitHub auth-invalid sync', () => {
       thrown = error;
     }
 
-    expect(thrown).toEqual(new Error('GitHub API error 500 for acme/widgets'));
+    expect(thrown).toEqual(new Error('GitHub API error 500 for repository 1'));
     expect(thrown).not.toHaveProperty('message', expect.stringContaining('Service unavailable'));
   });
 
@@ -546,10 +546,14 @@ describe('Worker GitHub auth-invalid sync', () => {
 
     mutableDb.execute = async () => {
       executeCount++;
-      if (executeCount === 1) {
+      if (executeCount === 1)
+        return { rows: [{ adopted: false, eligible: true, legacyPresent: false }] };
+      if (executeCount === 2) {
         return {
           rows: [
             {
+              eligible: true,
+              matched: false,
               findingId,
               wasInserted: true,
               previousStatus: null,
@@ -639,10 +643,14 @@ describe('Worker GitHub auth-invalid sync', () => {
 
     mutableDb.execute = async () => {
       executeCount++;
-      if (executeCount === 1) {
+      if (executeCount === 1)
+        return { rows: [{ adopted: false, eligible: true, legacyPresent: false }] };
+      if (executeCount === 2) {
         return {
           rows: [
             {
+              eligible: true,
+              matched: false,
               findingId,
               wasInserted: true,
               previousStatus: null,
@@ -1215,7 +1223,7 @@ describe('owner sync lease', () => {
         owner: { userId: 'user-1' },
         runId,
       })
-    ).rejects.toThrow('GitHub API error 500 for acme/widgets');
+    ).rejects.toThrow('GitHub API error 500 for repository 1');
 
     // A snapshot cursor would skip acme/widgets and fetch once; a skeleton fetches both.
     expect(fetchStub).toHaveBeenCalledTimes(2);

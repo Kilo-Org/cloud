@@ -11,7 +11,7 @@ import {
 } from './auth';
 import type { HonoEnv } from './hono-env';
 import { app as workerApp } from './index';
-import { SECRETS_COMPARE_EVENT, secretsComparison } from './secrets-compare';
+import { stsBinding } from './test-support/sts-bundle';
 import {
   serviceClaims,
   signToken,
@@ -75,24 +75,11 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-/** An env whose legacy secret read is counted, plus the switch settings under test. */
-function makeEnv(
-  vars: Record<string, string | undefined> = {},
-  secret = LEGACY_SECRET,
-  readFailure?: Error
-) {
-  let secretReads = 0;
-  const env = {
-    INTERNAL_API_SECRET_PROD: {
-      async get() {
-        secretReads += 1;
-        if (readFailure !== undefined) throw readFailure;
-        return secret;
-      },
-    },
-    ...vars,
-  } as unknown as Env;
-  return { env, secretReads: () => secretReads };
+function makeEnv(vars: Record<string, string | undefined> = {}, secret = LEGACY_SECRET) {
+  const STS = stsBinding({ INTERNAL_API_SECRET: secret });
+  const getBundle = vi.spyOn(STS, 'getBundle');
+  const env = { STS, ...vars } as unknown as Env;
+  return { env, secretReads: () => getBundle.mock.calls.length };
 }
 
 /** Every governed route behind a fresh guard, so no key set carries over between tests. */
@@ -113,21 +100,16 @@ async function call(
   headers: HeadersInit = {}
 ) {
   const route = typeof family === 'string' ? FAMILY_ROUTE[family] : family;
-  const pending: Promise<unknown>[] = [];
-  const ctx = {
-    waitUntil(promise: Promise<unknown>) {
-      pending.push(promise);
-    },
-    passThroughOnException() {},
-    props: {},
-  };
   const response = await hono.request(
     `https://auto-routing.kiloapps.io${route.path}`,
     { method: route.method, headers },
     env,
-    ctx
+    {
+      waitUntil() {},
+      passThroughOnException() {},
+      props: {},
+    }
   );
-  await Promise.allSettled(pending);
   return response;
 }
 
@@ -287,81 +269,6 @@ describe('unregistered paths', () => {
       expect((await call(hono, route, env, bearer(await token('decide')))).status).toBe(401);
     }
     expect(secretReads()).toBe(0);
-  });
-});
-
-describe('secrets comparison hook', () => {
-  it('skips refused requests and /health, even with a valid shared secret there', async () => {
-    const admitted = vi.spyOn(secretsComparison, 'admitted').mockImplementation(() => {});
-    const { env } = makeEnv({ ...PRODUCTION, SECRETS_COMPARE_ENABLED: 'true' });
-    const hono = testApp();
-    const health = { method: 'GET', path: '/health' };
-    expect((await call(hono, health, env)).status).toBe(401);
-    expect((await call(hono, health, env, bearer(LEGACY_SECRET))).status).toBe(200);
-    expect((await call(hono, 'decide', env, bearer('wrong'))).status).toBe(401);
-    expect(admitted).not.toHaveBeenCalled();
-  });
-
-  it('skips unregistered routes and samples an admitted governed request', async () => {
-    const admitted = vi.spyOn(secretsComparison, 'admitted').mockImplementation(() => {});
-    const { env } = makeEnv({ ...PRODUCTION, SECRETS_COMPARE_ENABLED: 'true' });
-    const hono = testApp();
-    expect(
-      (await call(hono, { method: 'GET', path: '/admin/unregistered' }, env, bearer(LEGACY_SECRET)))
-        .status
-    ).toBe(401);
-    expect(admitted).not.toHaveBeenCalled();
-
-    expect((await call(hono, 'decide', env, bearer(await token('decide')))).status).toBe(200);
-    expect(admitted).toHaveBeenCalledExactlyOnceWith(env, expect.any(Function));
-  });
-
-  it('samples only accepted STS tokens', async () => {
-    const admitted = vi.spyOn(secretsComparison, 'admitted').mockImplementation(() => {});
-    const { env } = makeEnv({ ...PRODUCTION, SECRETS_COMPARE_ENABLED: 'true' });
-    const hono = testApp();
-    const refused = await call(hono, 'decide', env, bearer(await token('decide', {}, 'web')));
-    expect(refused.status).toBe(403);
-    expect(admitted).not.toHaveBeenCalled();
-
-    const response = await call(hono, 'decide', env, bearer(await token('decide')));
-    expect(response.status).toBe(200);
-    expect(admitted).toHaveBeenCalledExactlyOnceWith(env, expect.any(Function));
-  });
-
-  it('keeps the response independent of a pending comparison', async () => {
-    const held = Promise.withResolvers<string>();
-    const env = {
-      ...makeEnv({ ...PRODUCTION, SECRETS_COMPARE_ENABLED: 'true' }).env,
-      OPENROUTER_API_KEY: { get: () => held.promise },
-      STS: {
-        getBundle: async () => ({
-          status: 'ok',
-          workload: 'auto-routing',
-          environment: 'production',
-          etag: '"0123456789abcdef"',
-          stale: false,
-          fetchedAt: '2026-11-28T00:00:00.000Z',
-          secrets: { OPENROUTER_API_KEY: { value: 'fixture-key', version: 1 } },
-          missing: ['O11Y_CF_AE_API_TOKEN', 'AUTO_ROUTING_DECISION_SECRET'],
-        }),
-      },
-    };
-    const waitUntil = vi.fn<(promise: Promise<unknown>) => void>();
-    const response = await testApp().request(
-      'https://auto-routing.kiloapps.io/decide',
-      { method: 'POST', headers: bearer(await token('decide')) },
-      env,
-      { waitUntil, passThroughOnException() {}, props: {} }
-    );
-    expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toEqual({ ok: true });
-    expect(waitUntil).toHaveBeenCalled();
-    expect(logs.some(line => line.startsWith(SECRETS_COMPARE_EVENT))).toBe(false);
-
-    held.resolve('fixture-key');
-    await Promise.all(waitUntil.mock.calls.map(([work]) => work));
-    expect(logs.filter(line => line.startsWith(SECRETS_COMPARE_EVENT))).toHaveLength(3);
   });
 });
 

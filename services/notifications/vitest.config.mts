@@ -61,6 +61,17 @@ export default defineConfig({
                 async getBundle() {
                   return { status: 'denied', reason: 'unknown_workload' };
                 }
+                async mintTokens(request) {
+                  return {
+                    status: 'ok',
+                    tokens: request.tokens.map(({ audience, scope }) => ({
+                      status: 'denied',
+                      audience,
+                      scope,
+                      reason: 'unknown_scope',
+                    })),
+                  };
+                }
               }
             `,
           },

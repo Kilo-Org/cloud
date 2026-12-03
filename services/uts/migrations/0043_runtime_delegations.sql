@@ -6,7 +6,6 @@ SET search_path = pg_catalog, pg_temp
 AS $$
   SELECT CASE $1
     WHEN 'kilo-mcp:catalog.read' THEN ARRAY['kilo-api:mcp.read']
-    WHEN 'kilo-api:cloud-agent.sessions.read' THEN ARRAY['kilo-gateway:inference']
     WHEN 'kilo-api:cloud-agent.sessions.write' THEN ARRAY['kilo-gateway:inference']
     ELSE '{}'::text[]
   END

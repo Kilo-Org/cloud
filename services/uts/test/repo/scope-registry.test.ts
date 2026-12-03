@@ -191,9 +191,10 @@ describe('the UTS scope registry', () => {
         requiresOrgClaim: false,
         delegable: false,
         issuance: 'grant',
-        delegatesTo: scope.startsWith('kilo-api:cloud-agent.sessions.')
-          ? [KILO_GATEWAY_INFERENCE_SCOPE]
-          : [],
+        delegatesTo:
+          scope === 'kilo-api:cloud-agent.sessions.write'
+            ? [KILO_GATEWAY_INFERENCE_SCOPE]
+            : [],
         consentText: null,
       });
       expect(credentialScopeCheck(scope, null)).toEqual({ status: 'not_pat_eligible' });
@@ -357,9 +358,10 @@ describe('the UTS scope registry', () => {
         requiresOrgClaim: orgClaim,
         delegable: false,
         issuance: 'grant',
-        delegatesTo: scope.startsWith('kilo-api:cloud-agent.sessions.')
-          ? [KILO_GATEWAY_INFERENCE_SCOPE]
-          : [],
+        delegatesTo:
+          scope === 'kilo-api:cloud-agent.sessions.write'
+            ? [KILO_GATEWAY_INFERENCE_SCOPE]
+            : [],
         consentText: null,
       });
       expect(credentialScopeCheck(scope, null)).toEqual({ status: 'not_pat_eligible' });
@@ -486,7 +488,6 @@ describe('the UTS scope registry', () => {
         .filter(([, entry]) => entry.delegatesTo.length > 0)
         .map(([scope, entry]) => [scope, entry.delegatesTo])
     ).toEqual([
-      ['kilo-api:cloud-agent.sessions.read', ['kilo-gateway:inference']],
       ['kilo-api:cloud-agent.sessions.write', ['kilo-gateway:inference']],
       [KILO_MCP_CATALOG_READ_SCOPE, [KILO_API_MCP_READ_SCOPE]],
     ]);

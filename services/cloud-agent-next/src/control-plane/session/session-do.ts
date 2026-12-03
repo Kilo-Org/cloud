@@ -1479,6 +1479,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           bot.reservation.binding.purpose !== 'discord-bot' ||
           !sameBotGrant(bot.reservation.binding, binding) ||
           bot.reservation.initialMessageId !== initialMessageId ||
+          !this.messages.some(message => message.messageId === initialMessageId) ||
           bot.reservation.kiloSessionId !== this.metadata.auth.kiloSessionId ||
           bot.reservation.deadline <= Date.now() / 1000) throw botGrantDenied();
       return registerDiscordRunStream(this.env, bot.reservation);
@@ -1491,6 +1492,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     return !!this.metadata?.auth.botRuntime && bot !== null && bot.lease.state === 'active' &&
       bot.reservation.binding.purpose === 'discord-bot' &&
       bot.reservation.kiloSessionId === kiloSessionId &&
+      this.metadata.auth.kiloSessionId === kiloSessionId &&
       bot.reservation.binding.organizationId === organizationId &&
       bot.reservation.deadline > Date.now() / 1000;
   }

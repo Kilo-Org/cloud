@@ -1,6 +1,6 @@
-import { DISCORD_RUN_STREAM_PATHS } from '@kilocode/uts-contracts';
 import { STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
 import {
+  DISCORD_RUN_STREAM_PATHS,
   UTS_ACCOUNT_AUDIENCE,
   UTS_ACCOUNT_CHECK_SCOPE,
   UTS_ACCOUNT_IMPORT_SCOPE,
@@ -59,6 +59,7 @@ const WEB_AUTHORITY_SCOPES: ReadonlySet<string> = new Set([
   UTS_AUTHORITY_SCOPE,
   ...Object.values(UTS_SUBJECT_OPERATIONS).map(operation => operation.scope),
 ]);
+const discordStreamScopes = Object.values(DISCORD_RUN_STREAM_PATHS);
 
 /** Work-source revocation and guided sign-in require their exact caller and scope. */
 function internalAdmission(
@@ -68,7 +69,7 @@ function internalAdmission(
   tokenScope: string,
   webAuthorityEnabled: boolean
 ): boolean {
-  if (Object.values(DISCORD_RUN_STREAM_PATHS).some(scope => scope === routeScope)) {
+  if (discordStreamScopes.some(scope => scope === routeScope)) {
     return environment !== 'staging' && tokenScope === routeScope &&
       workload === (routeScope === 'uts:discord-stream.issue' ? 'web' : 'cloud-agent-next');
   }
@@ -135,7 +136,7 @@ const UTS_STS_SCOPES = [
     UTS_APP_EVENTS_SCOPE,
     UTS_BOT_TOKEN_MINT_SCOPE,
     UTS_BOT_RUNTIME_ISSUE_SCOPE,
-    ...Object.values(DISCORD_RUN_STREAM_PATHS),
+    ...discordStreamScopes,
     UTS_WORKFLOW_TOKEN_MINT_SCOPE,
     UTS_WORK_GRANT_DERIVE_SCOPE,
     UTS_WORK_GRANT_REVOKE_SCOPE,

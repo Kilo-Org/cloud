@@ -452,13 +452,13 @@ it('binds Discord tickets to the admitted run and never extends its authority', 
     iat: launchTime, exp: launchTime + 60, env: environment,
   }).setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid }).sign(keyPair.privateKey);
   const stsKid = 'discord-stream-fixture';
-  const { serviceTokens } = deployedStsCallers(config, { ...context, passThroughOnException() {} }, () => async () => ({
+  const { serviceTokens } = deployedStsCallers(config, { ...context, props: undefined, passThroughOnException() {} }, () => async () => ({
     body: { keys: [{ ...publicJwk, kid: stsKid, alg: 'EdDSA', use: 'sig' }] }, age: null, oldestAge: null,
   }));
   async function request(path: string, stsScope: string, workload: string, body: object) {
-    const authorization = await new SignJWT({ client_id: workload, req: workload, scope: stsScope, env: 'development' })
+    const authorization = await new SignJWT({ client_id: workload, req: workload, scope: stsScope, env: 'staging' })
       .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid: stsKid })
-      .setIssuer(STS_ISSUERS.development).setAudience('uts').setSubject(`service:${workload}`)
+      .setIssuer(STS_ISSUERS.staging).setAudience('uts').setSubject(`service:${workload}`)
       .setJti(randomUUID()).setIssuedAt().setExpirationTime('1m').sign(keyPair.privateKey);
     return new Request(new URL(path, config.endpoints.issuer), {
       method: 'POST', headers: { Authorization: `Bearer ${authorization}` }, body: JSON.stringify(body),
@@ -482,6 +482,7 @@ it('binds Discord tickets to the admitted run and never extends its authority', 
   const binding = { runId, kiloSessionId: 'ses_discord_fixture', subject, organizationId: null, payerId: subject, payerOrganizationId: null, rootId: grant, deadline: absoluteDeadline };
   expect((await call(issueTicket, { reference: runId }, 'web')).status).toBe(403);
   expect((await call(register, { ...binding, payerId: 'another-payer' })).status).toBe(403);
+  expect((await call(register, { ...binding, subject: 'different-owner' })).status).toBe(403);
   expect((await call(register, { ...binding, organizationId: randomUUID() })).status).toBe(403);
   const registered = await call(register, binding);
   expect(registered.status).toBe(200);
@@ -491,14 +492,20 @@ it('binds Discord tickets to the admitted run and never extends its authority', 
   expect((await call(register, { ...binding, deadline: absoluteDeadline + 1 })).status).toBe(403);
   expect((await call(issueTicket, { reference })).status).toBe(401);
   const first = discordStreamTicket.parse(await (await call(issueTicket, { reference }, 'web')).json());
+  expect((await call(redeem, { ...first, runId, purpose: 'terminal' })).status).toBe(400);
   expect((await call(redeem, { ...first, runId: randomUUID() })).status).toBe(403);
   const redemptions = await Promise.all([call(redeem, { ...first, runId }), call(redeem, { ...first, runId })]);
   expect(redemptions.map(result => result.status).sort()).toEqual([200, 403]);
   expect(await redemptions.find(result => result.ok)?.json()).toEqual({ runId, kiloSessionId: binding.kiloSessionId, subject, organizationId: null });
   const renewed = discordStreamTicket.parse(await (await call(issueTicket, { reference }, 'web')).json());
   expect(renewed.ticket).not.toBe(first.ticket);
+  expect((await call(redeem, { ...renewed, runId })).status).toBe(200);
+  const expiring = discordStreamTicket.parse(await (await call(issueTicket, { reference }, 'web')).json());
+  await owner.query(`UPDATE uts.discord_run_stream_tickets SET expires_at = clock_timestamp() WHERE run_id = $1`, [runId]);
+  expect((await call(redeem, { ...expiring, runId })).status).toBe(403);
+  const outstanding = discordStreamTicket.parse(await (await call(issueTicket, { reference }, 'web')).json());
   await runtime.revoke({ environment, id: runId });
-  expect((await call(redeem, { ...renewed, runId })).status).toBe(403);
+  expect((await call(redeem, { ...outstanding, runId })).status).toBe(403);
   expect((await call(issueTicket, { reference }, 'web')).status).toBe(403);
 });
 

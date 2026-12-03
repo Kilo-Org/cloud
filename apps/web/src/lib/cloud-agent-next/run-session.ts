@@ -263,7 +263,8 @@ export async function runSessionToCompletion(input: RunSessionInput): Promise<Ru
   let ticket: string;
   try {
     ticket = await issueTicket();
-  } catch {
+  } catch (error) {
+    if (!useDiscordRunStream) throw error;
     return { response: 'Session stream authorization is unavailable.', sessionId, hasError: true, statusMessages: [...log.entries()] };
   }
 

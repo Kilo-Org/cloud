@@ -3,6 +3,7 @@ import jwt from 'jsonwebtoken';
 import { TRPCError } from '@trpc/server';
 import type { Env } from './types.js';
 import { authMiddleware } from './middleware/auth.js';
+import type { MintBinding } from '@kilocode/service-token-client';
 import {
   mintControlLogUploadGrant,
   mintSandboxTransferGrant,
@@ -183,6 +184,12 @@ type MockEnv = {
   STS_ISSUER?: Env['STS_ISSUER'];
 };
 
+type DiscordTestEnv = MockEnv & {
+  UTS_DISCORD_RUN_STREAM_ACCEPT: string;
+  ENVIRONMENT: string;
+  STS: MintBinding;
+};
+
 function createEnv(): MockEnv {
   return {
     NEXTAUTH_SECRET: secret,
@@ -334,6 +341,46 @@ describe('server /stream', () => {
     await expect(response.text()).resolves.toBe('Session access denied');
     expect(env.SANDBOX_SESSION.idFromName).not.toHaveBeenCalled();
     expect(env.SANDBOX_SESSION.get).not.toHaveBeenCalled();
+  });
+
+  it('upgrades only the redeemed Discord run and never tries the legacy nonce lane on refusal', async () => {
+    const runId = 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa';
+    const cloudAgentSessionId = `workspace_${runId}`;
+    const target = { runId, kiloSessionId: 'ses_fixture', subject: 'owner', organizationId: null };
+    const ticket = `ds1.${'a'.repeat(43)}`;
+    const fixture: DiscordTestEnv = {
+      ...createEnv(),
+      ENVIRONMENT: 'development',
+      UTS_DISCORD_RUN_STREAM_ACCEPT: 'false',
+      STS: {
+        async mintTokens({ tokens }) {
+          return { status: 'ok', tokens: tokens.map(entry => ({ ...entry, status: 'issued', token: 'fixture', jti: 'fixture-id', expiresAt: Math.floor(Date.now() / 1000) + 300 })) };
+        },
+      },
+    };
+    const upgrade = vi.fn(async () => new Response('fixture WebSocket handler'));
+    fixture.SANDBOX_SESSION.get.mockReturnValue({ isDiscordRunStreamLive: async () => true, fetch: upgrade });
+    requireCurrentSessionAccessMock.mockResolvedValue(target);
+    const requested = vi.fn(async (_url: URL, options?: RequestInit) => {
+      if (options?.body !== JSON.stringify({ runId, ticket })) return new Response(null, { status: 403 });
+      return requested.mock.calls.length === 1 ? Response.json(target) : new Response(null, { status: 403 });
+    });
+    vi.stubGlobal('fetch', requested);
+    const connect = () => fetchWorker(new Request(`http://worker.test/stream?cloudAgentSessionId=${cloudAgentSessionId}&ticket=${ticket}`, { headers: { Upgrade: 'websocket' } }), fixture);
+    try {
+      expect((await connect()).status).toBe(401);
+      expect(requested).not.toHaveBeenCalled();
+      fixture.UTS_DISCORD_RUN_STREAM_ACCEPT = 'true';
+      expect(await (await connect()).text()).toBe('fixture WebSocket handler');
+      expect((await connect()).status).toBe(401);
+      expect(upgrade).toHaveBeenCalledTimes(1);
+      expect(requireCurrentSessionAccessMock).toHaveBeenCalledWith(expect.objectContaining({
+        cloudAgentSessionId, kiloUserId: target.subject, expectedOrganizationId: null, expectedKiloSessionId: target.kiloSessionId,
+      }));
+      expect(fixture.STREAM_TICKET_NONCE_DO.get).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 

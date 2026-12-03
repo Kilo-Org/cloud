@@ -1,6 +1,6 @@
-import { DISCORD_RUN_STREAM_PATHS } from '@kilocode/uts-contracts';
 import { handleDiscordStream } from './tickets/discord-stream';
 import {
+  DISCORD_RUN_STREAM_PATHS,
   UTS_ACCOUNT_IMPORT_PATH,
   UTS_AUTHORIZATION_SERVER_METADATA_PATH,
   UTS_BOT_RUNTIME_ISSUE_PATH,
@@ -289,7 +289,7 @@ export async function handleRequest(
   if (discordStreamPath) {
     if (env.UTS_DISCORD_RUN_STREAMS !== 'on') return new Response(null, { status: 404 });
     const binding = identityStoreBinding(env);
-    if (!binding) return temporarilyUnavailable();
+    if (binding.kind !== 'ready') return temporarilyUnavailable();
     return handleDiscordStream(request, discordStreamPath, config, binding.connectionString, ctx, mint.serviceTokens);
   }
 

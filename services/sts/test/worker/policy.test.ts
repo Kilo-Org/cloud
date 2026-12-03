@@ -229,6 +229,7 @@ const WEB_PRODUCTION_SCOPES = [
   'uts:accounts.import',
   'uts:accounts.read',
   'uts:work-grant.revoke',
+  'uts:discord-stream.issue',
   'ai-attribution:admin.read',
   'ai-attribution:admin.write',
   'uts-feed:revocation.read',
@@ -1630,6 +1631,9 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'uts:work-grant.revoke': 'UTS',
     'uts:work-grant.derive': 'UTS',
     'uts:work-grant.runtime': 'UTS bot runtime delegation',
+    'uts:discord-stream.register': 'UTS Discord stream registration',
+    'uts:discord-stream.issue': 'UTS Discord stream issuance',
+    'uts:discord-stream.redeem': 'UTS Discord stream redemption',
     'web:security-analysis.principal.resolve': 'UTS',
     'web:work-grant-link.validate': 'UTS',
     'web:bot-link.validate': 'UTS bot enrollment verification',
@@ -1744,7 +1748,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
         own.push('uts:work-grant.derive');
       }
       if (workload === 'cloud-agent-next')
-        own.push('uts:token-exchange', 'uts:delegation-renew', 'uts:work-grant.runtime');
+        own.push('uts:token-exchange', 'uts:delegation-renew', 'uts:work-grant.runtime', 'uts:discord-stream.register', 'uts:discord-stream.redeem');
       expect(policyFor('production', workload)?.scopes).toEqual(own);
     }
   });
@@ -1864,12 +1868,13 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
     expect(STS_SCOPE_REGISTRY.uts.scopes).toEqual(expect.arrayContaining(ACCOUNT_SCOPES));
   });
 
-  it('grants only account import, account read and root revocation to Web under uts', () => {
+  it('grants Web only its exact UTS scopes', () => {
     const production = policyFor('production', 'web');
     expect(production?.audiences).toContain('uts');
     expect(production?.scopes.filter(scope => scope.startsWith('uts:'))).toEqual([
       ...ACCOUNT_SCOPES,
       'uts:work-grant.revoke',
+      'uts:discord-stream.issue',
     ]);
   });
 

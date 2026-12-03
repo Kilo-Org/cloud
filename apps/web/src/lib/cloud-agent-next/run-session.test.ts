@@ -20,6 +20,8 @@ jest.mock('@/lib/cloud-agent/stream-ticket', () => ({
   signStreamTicket: jest.fn(async () => ({ ticket: 'stream-ticket' })),
 }));
 
+jest.mock('./discord-run-stream', () => ({ issueDiscordRunStreamTicket: jest.fn() }));
+
 jest.mock('./websocket-manager', () => ({
   createWebSocketManager: jest.fn((config: { onEvent: (event: CloudAgentEvent) => void }) => ({
     connect: () => {
@@ -33,6 +35,10 @@ jest.mock('./websocket-manager', () => ({
 
 import { runSessionToCompletion, INSUFFICIENT_CREDITS_RESPONSE } from './run-session';
 import { STATUS_LOG_MAX_ENTRIES, STATUS_LOG_MAX_TOTAL_LENGTH } from './bounded-status-log';
+import { createWebSocketManager } from './websocket-manager';
+import { issueDiscordRunStreamTicket } from './discord-run-stream';
+import { signStreamTicket } from '@/lib/cloud-agent/stream-ticket';
+import { CloudAgentNextClient as SessionClient } from './cloud-agent-client';
 
 const originalInternalApiSecret = process.env.INTERNAL_API_SECRET;
 
@@ -50,6 +56,57 @@ describe('runSessionToCompletion', () => {
     mockDisconnect.mockClear();
     mockEventToEmit = undefined;
     mockEventsToEmit = undefined;
+  });
+
+  it('uses the same admitted reference for start and renewal without downgrading', async () => {
+    const settings = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      DISCORD_RUN_STREAM_TICKET_ISSUER: 'uts',
+      DISCORD_BOT_CLOUD_AGENT_TOKEN_ISSUER: 'uts',
+    });
+    const issue = jest.mocked(issueDiscordRunStreamTicket);
+    const socket = jest.mocked(createWebSocketManager);
+    const legacy = jest.mocked(signStreamTicket);
+    legacy.mockClear();
+    socket.mockClear();
+    const reference = '11111111-1111-4111-8111-111111111111';
+    const client = new SessionClient('synthetic-fixture');
+    const prepare = jest.spyOn(client, 'prepareSession').mockImplementation(async () => ({
+      cloudAgentSessionId: 'agent-discord', kiloSessionId: 'ses_discord',
+    }));
+    const initiate = jest.spyOn(client, 'initiateFromPreparedSession').mockResolvedValue({
+      cloudAgentSessionId: 'agent-discord', status: 'started', streamUrl: '/stream',
+      messageId: 'msg_discord', executionId: 'msg_discord', delivery: 'queued',
+      discordRunStreamReference: reference,
+    });
+    issue.mockResolvedValueOnce('first-ticket').mockResolvedValueOnce('renewed-ticket').mockRejectedValue(new Error('refused'));
+    mockEventToEmit = {
+      eventId: 1, sessionId: 'agent-discord', streamEventType: 'error',
+      timestamp: new Date().toISOString(), data: { error: 'Fixture completed' },
+    };
+    try {
+      await runSessionToCompletion({
+        client, prepareInput: { prompt: 'Fixture', mode: 'code', model: 'fixture/model' }, ticketPayload: { userId: 'fixture-owner' },
+      });
+      expect(prepare).toHaveBeenCalledTimes(1);
+      expect(initiate).toHaveBeenCalledWith({ cloudAgentSessionId: 'agent-discord', discordRunStream: true });
+      const subscription = socket.mock.calls[0]?.[0];
+      expect(subscription?.ticket).toBe('first-ticket');
+      await expect(subscription?.onRefreshTicket?.()).resolves.toBe('renewed-ticket');
+      await expect(subscription?.onRefreshTicket?.()).rejects.toThrow('refused');
+      expect(issue.mock.calls).toEqual([[reference], [reference], [reference]]);
+      expect(legacy).not.toHaveBeenCalled();
+      socket.mockClear();
+      const refused = await runSessionToCompletion({
+        client, prepareInput: { prompt: 'Fixture', mode: 'code', model: 'fixture/model' }, ticketPayload: { userId: 'fixture-owner' },
+      });
+      expect(refused).toMatchObject({ hasError: true, sessionId: 'agent-discord' });
+      expect(socket).not.toHaveBeenCalled();
+      expect(legacy).not.toHaveBeenCalled();
+    } finally {
+      issue.mockReset();
+      settings.restore();
+    }
   });
 
   it('resolves queued-delivery failures without waiting for the stream timeout', async () => {

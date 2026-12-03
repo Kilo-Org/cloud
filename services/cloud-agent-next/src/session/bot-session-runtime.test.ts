@@ -12,7 +12,7 @@ import { balanceMiddleware } from '../middleware/balance.js';
 import { createSessionPrepareHandlers } from '../router/handlers/session-prepare.js';
 import { createSessionExecutionV2Handlers } from '../router/handlers/session-execution.js';
 import { router } from '../router/auth.js';
-import { BOT_SESSION_ID, type BotGrantBinding } from '../bot-work-grant.js';
+import { BOT_SESSION_ID, registerDiscordRunStream, type BotGrantBinding } from '../bot-work-grant.js';
 import type { SessionMetadata } from '../persistence/session-metadata.js';
 import { createBotSessionRuntime } from './bot-session-runtime.js';
 import { sessionDoName } from '../session-identity.js';
@@ -22,6 +22,8 @@ const session = vi.hoisted(() => ({
   reserve: vi.fn(),
   live: vi.fn(),
   send: vi.fn(),
+  getMessageResult: vi.fn(),
+  admitDiscordRunStream: vi.fn(),
 }));
 
 vi.mock(import('../internal-service-auth.js'), async importOriginal => ({
@@ -69,7 +71,8 @@ vi.mock('../sandbox-session/session-stub.js', () => ({
     },
     hasLiveBotRuntime: session.live,
     getMetadata: async () => session.metadata,
-    getMessageResult: async () => ({ type: 'not-found' }),
+    getMessageResult: session.getMessageResult,
+    admitDiscordRunStream: session.admitDiscordRunStream,
     send: session.send,
   }),
 }));
@@ -140,7 +143,7 @@ function launchToken(overrides: Record<string, unknown> = {}) {
     jti: launchId,
     req: 'web',
     client_id: 'kilo-web',
-    workflow_grant: true,
+    workflow_grant: true as const,
     ...overrides,
   };
   return fixture.mint(claims);
@@ -177,6 +180,8 @@ const active = {
   revokes: 0,
   revokeStatus: 204,
 };
+const streamReference = '53814ec0-4315-4b05-ad4c-0478f0b2c422';
+let admittedPurpose: BotGrantBinding['purpose'] = 'slack-bot';
 const stored = new Map<string, unknown>();
 const doCtx = {
   id: { name: sessionDoName(subject, sessionId) },
@@ -199,6 +204,9 @@ function resetRuntime() {
   stored.clear();
   session.metadata = null;
   session.send.mockReset().mockResolvedValue({ type: 'queued' });
+  session.getMessageResult.mockReset().mockResolvedValue({ type: 'message-not-found' });
+  session.admitDiscordRunStream.mockReset();
+  admittedPurpose = 'slack-bot';
   active.current = true;
   active.wrongRuntimeTarget = false;
   active.renewals = 0;
@@ -232,12 +240,22 @@ beforeAll(() => {
         subject,
         target: installation,
         organizationId: org,
-        purpose: 'slack-bot',
+        purpose: admittedPurpose,
         modelId: 'test/model',
       });
       return new Response(null, { status: active.current ? 204 : 403 });
     }
     if (url.origin !== fixture.issuer) throw new Error('Unexpected destination');
+    if (url.pathname === '/internal/discord-stream/register') {
+      expect(authorization).toBe('Bearer fixture-uts:discord-stream.register');
+      const reservation = await createBotSessionRuntime(doCtx, env, sessionId).read();
+      expect(body).toEqual({
+        runId: launchId, kiloSessionId: reservation?.reservation.kiloSessionId,
+        subject, organizationId: org, payerId: subject, payerOrganizationId: org,
+        rootId: grantId, deadline: reservation?.reservation.deadline,
+      });
+      return Response.json({ reference: streamReference });
+    }
     if (url.pathname === '/internal/delegations/revoke') {
       expect(init.method).toBe('POST');
       expect(authorization).toBe('Bearer fixture-uts:delegation-renew');
@@ -274,7 +292,7 @@ beforeAll(() => {
       client_id: 'kilo-web',
       sid: delegationId,
       workflow_root: grantId,
-      workflow_grant: true,
+      workflow_grant: true as const,
       target: active.wrongRuntimeTarget ? otherSessionId : sessionId,
       exp: Math.floor(Date.now() / 1000) + (issue ? 30 : 270),
     };
@@ -318,6 +336,35 @@ describe('installation grants at the Cloud Agent Worker boundary', () => {
       result: { data: { streamUrl: `/stream?cloudAgentSessionId=${sessionId}` } },
     });
     expect(active.renewals).toBe(1);
+  });
+
+  it('returns a stream receipt only for an admitted signed Discord launch and replays it', async () => {
+    const runtime = resetRuntime();
+    admittedPurpose = 'discord-bot';
+    session.admitDiscordRunStream.mockImplementation(async (messageId: string, binding: BotGrantBinding) => {
+      const bot = await runtime.read();
+      if (!bot || !(await runtime.matches(binding))) throw new Error('Missing live reservation');
+      expect(messageId).toBe(bot.reservation.initialMessageId);
+      expect(session.send).toHaveBeenCalledTimes(1);
+      return registerDiscordRunStream(env, bot.reservation);
+    });
+    const token = await launchToken({ scope: 'cloud-agent-next:discord.session.launch' });
+    const args = { cloudAgentSessionId: sessionId, discordRunStream: true };
+    const enabled = { ...env, UTS_DISCORD_RUN_STREAM_ACCEPT: 'true' };
+    expect((await request('prepareSession', token, { ...prepareBody, createdOnPlatform: 'discord' }, enabled)).status).toBe(200);
+    expect(session.admitDiscordRunStream).not.toHaveBeenCalled();
+    expect((await request('initiateFromKilocodeSessionV2', token, args)).status).toBe(403);
+    expect(session.send).not.toHaveBeenCalled();
+    const started = await request('initiateFromKilocodeSessionV2', token, args, enabled);
+    expect(started.status).toBe(200);
+    await expect(started.json()).resolves.toMatchObject({ result: { data: { discordRunStreamReference: streamReference } } });
+    session.getMessageResult.mockImplementation(async (messageId: string) => ({
+      type: 'found', result: { messageId, cloudAgentSessionId: sessionId, status: 'queued', createdAt: Date.now() },
+    }));
+    const retry = await request('initiateFromKilocodeSessionV2', token, args, enabled);
+    expect(retry.status).toBe(200);
+    await expect(retry.json()).resolves.toMatchObject({ result: { data: { discordRunStreamReference: streamReference } } });
+    expect(session.send).toHaveBeenCalledTimes(1);
   });
 
   it('retries the same launch against the reserved workspace, deadline, and session IDs', async () => {

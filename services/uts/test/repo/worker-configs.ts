@@ -455,23 +455,30 @@ function ticketRedeemerProblems(path: string, block: Block, binding: ServiceBind
   return problems;
 }
 
-/** Each block `TICKET_REDEEMER_BINDINGS` lists binds the redeemer exactly once, by its name. */
+/**
+ * Each block `TICKET_REDEEMER_BINDINGS` lists binds `TICKET_REDEEMER_BINDING` exactly once, and to
+ * the UTS mint Worker: `mintBindingProblems` then holds it to the listed deployment, the
+ * `TicketRedeemer` entrypoint and the exact props. A binding of that name to any other service
+ * (a feed Worker or an unrelated one) is refused here, since no other rule reads it.
+ */
 function ticketRedeemerPresenceProblems(worker: WorkerConfig): string[] {
   const listed = TICKET_REDEEMER_BINDINGS.get(worker.path);
   if (listed === undefined) return [];
   const blocks = blocksOf(worker).filter(block => !block.preview);
-  return [...listed.keys()].flatMap(env => {
+  return [...listed].flatMap(([env, expected]) => {
     const where = `${worker.path} (${env === null ? 'top level' : `env.${env}`})`;
     const block = blocks.find(candidate => candidate.env === env);
     const bound = (block?.bindings.services ?? []).filter(
-      binding =>
-        binding.binding === TICKET_REDEEMER_BINDING &&
-        binding.entrypoint === TICKET_REDEEMER_ENTRYPOINT
+      binding => binding.binding === TICKET_REDEEMER_BINDING
     );
-    return bound.length === 1
+    const [binding] = bound;
+    if (bound.length !== 1 || binding === undefined) {
+      return [`${where}: binds ${TICKET_REDEEMER_BINDING} ${bound.length} times; expected once`];
+    }
+    return isMintName(binding.service)
       ? []
       : [
-          `${where}: binds ${TICKET_REDEEMER_BINDING} at TicketRedeemer ${bound.length} times; expected once`,
+          `${where}: ${TICKET_REDEEMER_BINDING} binds ${binding.service}; bind ${expected.service} at ${TICKET_REDEEMER_ENTRYPOINT}`,
         ];
   });
 }

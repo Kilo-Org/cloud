@@ -150,6 +150,7 @@ export function runtimeTokenFitsDestination(
 
 export function hasModernRuntimeAuthorization(metadata: SessionMetadata): boolean {
   const token = metadata.auth.kilocodeToken;
+  if (metadata.auth.botRuntime) return true;
   if (!token) return false;
   const decoded = jwt.decode(token);
   return (

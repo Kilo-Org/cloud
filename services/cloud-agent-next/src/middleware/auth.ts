@@ -2,6 +2,7 @@ import { createMiddleware } from 'hono/factory';
 import type { Context, Next } from 'hono';
 import { decodeJwt } from 'jose';
 import { z } from 'zod';
+import { TRPCError } from '@trpc/server';
 import { extractBearerToken } from '@kilocode/worker-utils';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify';
@@ -20,6 +21,7 @@ import { logger } from '../logger.js';
 import { buildTrpcErrorResponse } from '../trpc-error.js';
 import { extractProcedureName } from '../balance-validation.js';
 import { isCloudAgentManagementPath } from '../cloud-agent-child-management.js';
+import { verifyBotWorkGrant, type BotWorkGrant } from '../bot-work-grant.js';
 import {
   PERSONAL_ENVIRONMENT_BUILD_READ_PATHS,
   PERSONAL_ENVIRONMENT_BUILD_READ_SCOPE,
@@ -94,13 +96,13 @@ const routingClaims = z.object({
 
 function readRoutingClaims(token: string) {
   try {
-    const parsed = routingClaims.safeParse(decodeJwt(token));
-    if (!parsed.success) return undefined;
-    const { aud, org, scope } = parsed.data;
+    const payload = decodeJwt(token);
+    const { aud } = payload;
+    const parsed = routingClaims.safeParse(payload);
     return {
-      audience: typeof aud === 'string' ? aud : aud?.length === 1 ? aud[0] : undefined,
-      org,
-      scope,
+      audienceHint:
+        typeof aud === 'string' ? aud : Array.isArray(aud) && aud.length === 1 ? aud[0] : undefined,
+      claims: parsed.success ? parsed.data : undefined,
     };
   } catch {
     return undefined;
@@ -326,6 +328,45 @@ export const authMiddleware = createMiddleware<HonoContext>(
     const url = new URL(c.req.url);
     const { pathname } = url;
     const procedureName = extractProcedureName(pathname);
+    const botOperation =
+      pathname === '/trpc/sendMessageV2'
+        ? 'session.continue'
+        : pathname === '/trpc/prepareSession' || pathname === '/trpc/initiateFromKilocodeSessionV2'
+          ? 'session.launch'
+          : null;
+    const botBearer =
+      botOperation &&
+      c.env.UTS_BOT_WORK_GRANT_ACCEPT === 'true' &&
+      c.req.method === 'POST' &&
+      url.search === ''
+        ? extractBearerToken(authHeader ?? null)
+        : null;
+    const isBotRouteUtsBearer = botBearer !== null && userBearerFamily(botBearer) === 'uts';
+    const botRoute =
+      isBotRouteUtsBearer &&
+      botBearer.length <= MAX_AUTHORIZATION_LENGTH &&
+      c.env.UTS_KILO_API_WRITE_ACCEPT === 'true' &&
+      procedureName !== null &&
+      kiloApiWriteSessionKey(procedureName) !== undefined
+        ? readRoutingClaims(botBearer)
+        : undefined;
+    // On shared routes the audience chooses a verifier; a refusal never retries the other one.
+    if (botOperation && isBotRouteUtsBearer && botRoute?.audienceHint !== 'kilo-api') {
+      let grant: BotWorkGrant;
+      try {
+        grant = await verifyBotWorkGrant(c.env, botBearer, botOperation, executionCtx);
+      } catch (error) {
+        const denied = error instanceof TRPCError && error.code === 'FORBIDDEN';
+        return buildTrpcErrorResponse(
+          denied ? 403 : 503,
+          denied ? 'Bot work grant denied' : 'Bot authorization unavailable',
+          procedureName ?? undefined
+        );
+      }
+      c.set('userId', grant.binding.subject);
+      c.set('botWorkGrant', grant);
+      return next();
+    }
     const cloudAgentAuthorityAllowed =
       procedureName === 'prepareSession' ||
       (procedureName !== null && isCloudAgentManagementPath(procedureName));
@@ -361,7 +402,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
         c.env.UTS_PERSONAL_RUNTIME_CONTROL_ACCEPT === 'true' &&
         family === 'uts' &&
         token !== null &&
-        readRoutingClaims(token)?.audience === 'cloud-agent-next'
+        readRoutingClaims(token)?.audienceHint === 'cloud-agent-next'
       ) {
         const admission = await admitPersonalRuntimeControl(c, token, url, executionCtx);
         if (admission instanceof Response) return admission;
@@ -389,7 +430,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
         token !== null &&
         messageResultReadRoute &&
         personalMessageResultReadRoute
-          ? readRoutingClaims(token)?.org
+          ? readRoutingClaims(token)?.claims?.org
           : undefined;
       const messageResultRead =
         messageResultReadRoute &&
@@ -435,11 +476,12 @@ export const authMiddleware = createMiddleware<HonoContext>(
             : null;
       const scopedDelete =
         unbatchedPost && pathname === '/trpc/deleteWorktree' && acceptsSoleWorktreeDelete(c.env);
-      const claims =
+      const routing =
         family === 'uts' && token !== null && (kiloApiWriteOperation || kiloApiReadOperation)
-          ? readRoutingClaims(token)
+          ? (botRoute ?? readRoutingClaims(token))
           : undefined;
-      const audience = claims?.audience;
+      const claims = routing?.claims;
+      const audience = claims === undefined ? undefined : routing?.audienceHint;
       const signedOrg = claims?.org;
       const kiloApiOperation =
         audience === 'kilo-api' ? (kiloApiWriteOperation ?? kiloApiReadOperation) : null;

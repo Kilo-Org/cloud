@@ -103,6 +103,7 @@ const MetadataAuthSchema = z
     kilocodeToken: z.string().optional(),
     /** One runtime token per destination; absent while the issuer mints combined tokens. */
     runtimeTokens: RuntimeTokensSchema.optional(),
+    botRuntime: z.literal(true).optional(),
   })
   .strip();
 

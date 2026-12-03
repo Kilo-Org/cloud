@@ -94,7 +94,9 @@ afterAll(async () => {
   if (!client) return;
   await client.db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.kilo_user_id, owner));
   await client.db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.kilo_user_id, peer));
-  await client.db.execute(sql`DELETE FROM organizations WHERE id IN (${organizationA}, ${organizationB})`);
+  await client.db.execute(
+    sql`DELETE FROM organizations WHERE id IN (${organizationA}, ${organizationB})`
+  );
   await client.db.execute(sql`DELETE FROM kilocode_users WHERE id IN (${owner}, ${peer})`);
   await client.pool.end();
 });
@@ -192,9 +194,7 @@ describe('live roster invalidation', () => {
   });
 
   it('a deleted and recreated session cannot satisfy the old claim', async () => {
-    await client.db
-      .delete(cli_sessions_v2)
-      .where(eq(cli_sessions_v2.session_id, personalSession));
+    await client.db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, personalSession));
     await client.db.insert(cli_sessions_v2).values({
       session_id: personalSession,
       kilo_user_id: owner,
@@ -286,7 +286,9 @@ describe('live roster correctness invariants', () => {
         live_roster_claim_fence: null,
         live_roster_lease_expires_at: sql`now() + interval '30 seconds'`,
       })
-      .where(and(eq(cli_sessions_v2.session_id, orgBSession), eq(cli_sessions_v2.kilo_user_id, owner)));
+      .where(
+        and(eq(cli_sessions_v2.session_id, orgBSession), eq(cli_sessions_v2.kilo_user_id, owner))
+      );
     expect(await read(organizationB)).toEqual([]);
   });
 });

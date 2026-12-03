@@ -992,7 +992,62 @@ describe('active-sessions-router', () => {
     afterEach(() => {
       delete process.env.LIVE_INSTANCES_READ_ISSUER;
       delete process.env.LIVE_RELAY_TICKET_ISSUER;
+      delete process.env.SESSION_INGEST_LIVE_ROSTER;
       mockWorkerUrl = 'http://localhost:8821';
+    });
+
+    it('uses the selected tenant roster and never falls back when it is unavailable', async () => {
+      process.env.SESSION_INGEST_LIVE_ROSTER = 'on';
+      const organizationId = testOrganization.id;
+      const token = await instancesToken({
+        scope: 'session-ingest:active-sessions.read',
+        org: organizationId,
+      });
+      mockMintAccountToken.mockResolvedValue({
+        kind: 'ok',
+        value: { token, sessionDeadline: nowSeconds() + 600 },
+      });
+      const row = {
+        sessionId: 'ses_scoped',
+        organizationId,
+        title: 'Scoped CLI',
+        status: 'busy',
+        worktreeId: null,
+        connectionId: randomUUID(),
+        leaseExpiresAt: new Date().toISOString(),
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        lastActivityAt: null,
+        createdOnPlatform: 'cli',
+        parentSessionId: null,
+      };
+      const fetchSpy = jest
+        .spyOn(global, 'fetch')
+        .mockResolvedValueOnce(Response.json({ sessions: [row] }))
+        .mockResolvedValueOnce(new Response(null, { status: 503 }));
+      const caller = await utsCaller();
+      await expect(caller.activeSessions.list({ organizationId })).resolves.toMatchObject({
+        sessions: [
+          {
+            id: row.sessionId,
+            organizationId,
+            connectionId: row.connectionId,
+            scopedRosterWorktreeId: null,
+          },
+        ],
+      });
+      await expect(caller.activeSessions.list({ organizationId })).rejects.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+      });
+      expect(mockMintAccountToken).toHaveBeenCalledWith(
+        HANDLE,
+        { scope: 'session-ingest:active-sessions.read', org: organizationId },
+        expect.any(AbortSignal)
+      );
+      expect(fetchSpy.mock.calls.map(([url]) => url)).toEqual([
+        `http://localhost:8821/api/sessions/active/scoped?organizationId=${organizationId}`,
+        `http://localhost:8821/api/sessions/active/scoped?organizationId=${organizationId}`,
+      ]);
     });
 
     it('keeps the HS256 token for a UTS browser session while the switch is off', async () => {

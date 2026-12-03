@@ -335,11 +335,16 @@ type SessionIngestBrowserContext = {
   webSessionPepper?: string | null;
 };
 
-/** Mints one account-only scope from the current revocable browser session. */
+/** Mints a relay or tenant-roster scope from the current revocable browser session. */
 async function mintSessionIngestBrowserToken(
   ctx: SessionIngestBrowserContext,
-  scope: typeof SESSION_INGEST_INSTANCES_READ_SCOPE | typeof SESSION_INGEST_LIVE_CONNECT_SCOPE,
-  signal: AbortSignal
+  scope:
+    | typeof SESSION_INGEST_INSTANCES_READ_SCOPE
+    | typeof SESSION_INGEST_LIVE_CONNECT_SCOPE
+    | typeof SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE
+    | typeof SESSION_INGEST_LIVE_COMMAND_SCOPE,
+  signal: AbortSignal,
+  organizationId: string | null = null
 ): Promise<{ token: string; sid: string; exp: number }> {
   // `existing`: a live session can still be served, and minted for, while new issuance is off.
   const setup = browserSessionSetup(undefined, undefined, 'existing');
@@ -379,7 +384,10 @@ async function mintSessionIngestBrowserToken(
 
   const mint = await setup.client.mintAccountTokenWithDeadline(
     credential.handle,
-    { scope },
+    scope === SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE ||
+      scope === SESSION_INGEST_LIVE_COMMAND_SCOPE
+      ? { scope, ...(organizationId === null ? {} : { org: organizationId }) }
+      : { scope },
     signal
   );
   if (mint.kind === 'invalid_session') throw staleBrowserSession();
@@ -408,7 +416,7 @@ async function mintSessionIngestBrowserToken(
     claims.scope !== scope ||
     claims.sid !== ctx.webSessionId ||
     claims.sub !== ctx.user.id ||
-    claims.org !== undefined ||
+    claims.org !== (organizationId ?? undefined) ||
     claims.act !== undefined ||
     claims.req !== undefined ||
     claims.bot_user !== undefined ||
@@ -443,105 +451,6 @@ const scopedRosterSessionSchema = z.object({
 const scopedRosterResponseSchema = z.object({ sessions: z.array(scopedRosterSessionSchema) });
 
 /**
- * Mints one exact tenant's `active-sessions.read` bearer from the caller's live
- * UTS browser session: personal when `organizationId` is null, otherwise that
- * organization. The token names the minting browser session in `sid`, which is
- * what makes the read revocable. Any refusal is final and never falls back to
- * the account-wide legacy read.
- */
-async function mintScopedRosterToken(
-  ctx: {
-    user: { id: string };
-    headersList?: Headers;
-    webSessionId?: string;
-    webSessionPepper?: string | null;
-  },
-  organizationId: string | null,
-  signal: AbortSignal,
-  scope: typeof SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE | typeof SESSION_INGEST_LIVE_COMMAND_SCOPE =
-    SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE
-): Promise<string> {
-  const setup = browserSessionSetup(undefined, undefined, 'existing');
-  if (
-    setup === null ||
-    SESSION_INGEST_WORKER_URL !== resourceOriginOf(setup.environment, SESSION_INGEST_AUDIENCE)
-  ) {
-    throw instancesReadUnavailable();
-  }
-  if (
-    !ctx.headersList ||
-    ctx.headersList.has('authorization') ||
-    ctx.webSessionId === undefined ||
-    ctx.webSessionPepper === undefined
-  ) {
-    throw staleBrowserSession();
-  }
-
-  const authority = await untilAborted(
-    readBrowserAuthority(ctx.headersList.get('cookie'), SECURE_BROWSER),
-    signal,
-    instancesReadUnavailable
-  );
-  if (authority.kind === 'unavailable') throw instancesReadUnavailable();
-  if (
-    authority.kind !== 'current' ||
-    authority.authority.family !== 'uts' ||
-    authority.authority.user_id !== ctx.user.id
-  ) {
-    throw staleBrowserSession();
-  }
-  const credential = decodeBrowserSessionCookie(authority.credential);
-  if (!credential || !isBrowserSessionBindingCurrent(credential.binding, ctx.webSessionPepper)) {
-    throw staleBrowserSession();
-  }
-
-  const mint = await setup.client.mintAccountTokenWithDeadline(
-    credential.handle,
-    {
-      scope,
-      ...(organizationId === null ? {} : { org: organizationId }),
-    },
-    signal
-  );
-  if (mint.kind === 'invalid_session') throw staleBrowserSession();
-  if (mint.kind === 'retryable') throw instancesReadUnavailable();
-  if (mint.kind !== 'ok') {
-    if (mint.httpStatus === 403) {
-      throw new TRPCError({ code: 'FORBIDDEN', message: 'Scoped roster read denied' });
-    }
-    if (
-      mint.httpStatus === 400 ||
-      mint.reason === 'malformed_response' ||
-      mint.reason === 'refused'
-    ) {
-      throw new TRPCError({ code: 'BAD_GATEWAY', message: 'Scoped roster read refused' });
-    }
-    throw instancesReadUnavailable();
-  }
-
-  const claims = accessTokenClaims(mint.value.token);
-  if (
-    claims?.iss !== setup.issuer ||
-    claims.env !== setup.environment ||
-    claims.client_id !== KILO_WEB_CLIENT_ID ||
-    claims.aud !== audienceOfScope(scope) ||
-    claims.scope !== scope ||
-    claims.sid !== ctx.webSessionId ||
-    claims.sub !== ctx.user.id ||
-    claims.org !== (organizationId ?? undefined) ||
-    claims.act !== undefined ||
-    claims.req !== undefined ||
-    claims.bot_user !== undefined
-  ) {
-    throw invalidInstanceReadToken();
-  }
-  if (mint.value.sessionDeadline === null || claims.exp > mint.value.sessionDeadline) {
-    throw invalidInstanceReadToken();
-  }
-  return mint.value.token;
-}
-
-/**
  * Read one exact tenant's live roster. Requires an interactive UTS browser
  * session: there is no legacy or account-wide fallback once the scoped read is
  * selected, so a personal or organization answer can never silently widen.
@@ -563,7 +472,12 @@ async function listScopedRoster(
       message: 'The scoped roster requires a browser session',
     });
   }
-  const token = await mintScopedRosterToken(ctx, organizationId, signal);
+  const { token } = await mintSessionIngestBrowserToken(
+    ctx,
+    SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE,
+    signal,
+    organizationId
+  );
   const url = new URL(`${SESSION_INGEST_WORKER_URL}/api/sessions/active/scoped`);
   if (organizationId !== null) url.searchParams.set('organizationId', organizationId);
 
@@ -639,44 +553,48 @@ export const activeSessionsRouter = createTRPCRouter({
    */
   getToken: baseProcedure.query(({ ctx }) => mintRelayTicket(ctx)),
 
-  list: baseProcedure.input(listInputSchema).query(async ({ ctx, input }): Promise<{ sessions: ActiveSession[] }> => {
-    const organizationId = input?.organizationId;
-    const includeCloudAgentSessions = input?.includeCloudAgentSessions === true;
-    if (
-      organizationId !== undefined &&
-      ctx.interactiveUtsBrowser === true &&
-      process.env.SESSION_INGEST_LIVE_ROSTER === 'on'
-    ) {
-      if (organizationId !== null) await ensureMemberOrganizationAccess(ctx.user, organizationId);
-      const { sessions } = await listScopedRoster(
-        ctx,
+  list: baseProcedure
+    .input(listInputSchema)
+    .query(async ({ ctx, input }): Promise<{ sessions: ActiveSession[] }> => {
+      const organizationId = input?.organizationId;
+      const includeCloudAgentSessions = input?.includeCloudAgentSessions === true;
+      if (
+        organizationId !== undefined &&
+        ctx.interactiveUtsBrowser === true &&
+        process.env.SESSION_INGEST_LIVE_ROSTER === 'on'
+      ) {
+        if (organizationId !== null) await ensureMemberOrganizationAccess(ctx.user, organizationId);
+        const { sessions } = await listScopedRoster(
+          ctx,
+          organizationId,
+          AbortSignal.timeout(CONTROL_PLANE_UPSTREAM_BUDGET_MS)
+        );
+        return {
+          sessions: sessions
+            .filter(row => row.parentSessionId === null)
+            .map(row => ({
+              id: row.sessionId,
+              organizationId: row.organizationId,
+              title: row.title ?? 'Untitled session',
+              status: row.status ?? 'idle',
+              connectionId: row.connectionId,
+              scopedRosterWorktreeId: row.worktreeId,
+              createdOnPlatform: row.createdOnPlatform ?? undefined,
+              lastActivityAt: row.lastActivityAt ?? undefined,
+              createdAt: row.createdAt,
+              updatedAt: row.updatedAt,
+            })),
+        };
+      }
+      if (typeof organizationId === 'string') {
+        await ensureOrganizationAccess(ctx, organizationId);
+      }
+      return listActiveSessions({
+        userId: ctx.user.id,
         organizationId,
-        AbortSignal.timeout(CONTROL_PLANE_UPSTREAM_BUDGET_MS)
-      );
-      return {
-        sessions: sessions.filter(row => row.parentSessionId === null).map(row => ({
-          id: row.sessionId,
-          organizationId: row.organizationId,
-          title: row.title ?? 'Untitled session',
-          status: row.status ?? 'idle',
-          connectionId: row.connectionId,
-          scopedRosterWorktreeId: row.worktreeId,
-          createdOnPlatform: row.createdOnPlatform ?? undefined,
-          lastActivityAt: row.lastActivityAt ?? undefined,
-          createdAt: row.createdAt,
-          updatedAt: row.updatedAt,
-        })),
-      };
-    }
-    if (typeof organizationId === 'string') {
-      await ensureOrganizationAccess(ctx, organizationId);
-    }
-    return listActiveSessions({
-      userId: ctx.user.id,
-      organizationId,
-      includeCloudAgentSessions,
-    });
-  }),
+        includeCloudAgentSessions,
+      });
+    }),
 
   /** Foreground JS consumers use normal user auth; native background reads use the dedicated widget route. */
   widgetSnapshot: baseProcedure
@@ -858,28 +776,43 @@ export const activeSessionsRouter = createTRPCRouter({
     }),
 
   interruptScopedSession: baseProcedure
-    .input(z.strictObject({
-      organizationId: z.uuid().nullable(),
-      sessionId: z.string().min(1).max(255),
-      worktreeId: z.string().min(1).max(255).nullable(),
-      connectionId: z.uuid(),
-    }))
+    .input(
+      z.strictObject({
+        organizationId: z.uuid().nullable(),
+        sessionId: z.string().min(1).max(255),
+        worktreeId: z.string().min(1).max(255).nullable(),
+        connectionId: z.uuid(),
+      })
+    )
     .mutation(async ({ ctx, input }) => {
       if (process.env.SESSION_INGEST_LIVE_ROSTER !== 'on' || ctx.interactiveUtsBrowser !== true) {
-        throw new TRPCError({ code: 'PRECONDITION_FAILED', message: 'Scoped roster is unavailable' });
+        throw new TRPCError({
+          code: 'PRECONDITION_FAILED',
+          message: 'Scoped roster is unavailable',
+        });
       }
-      if (input.organizationId !== null) await ensureMemberOrganizationAccess(ctx.user, input.organizationId);
+      if (input.organizationId !== null)
+        await ensureMemberOrganizationAccess(ctx.user, input.organizationId);
       const signal = AbortSignal.timeout(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
-      const token = await mintScopedRosterToken(ctx, input.organizationId, signal, SESSION_INGEST_LIVE_COMMAND_SCOPE);
+      const { token } = await mintSessionIngestBrowserToken(
+        ctx,
+        SESSION_INGEST_LIVE_COMMAND_SCOPE,
+        signal,
+        input.organizationId
+      );
       const root = `${sessionIngestWorkerUrl()}/api/sessions/active/scoped`;
       async function post(path: string, input: unknown, status: number) {
-        const response = await fetchWithinBudget(`${root}/${path}`, {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify(input),
-          signal,
-          redirect: 'error',
-        }, { budgetMs: CONTROL_PLANE_UPSTREAM_BUDGET_MS });
+        const response = await fetchWithinBudget(
+          `${root}/${path}`,
+          {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify(input),
+            signal,
+            redirect: 'error',
+          },
+          { budgetMs: CONTROL_PLANE_UPSTREAM_BUDGET_MS }
+        );
         if (response.status === status) return response;
         await response.body?.cancel().catch(() => undefined);
         if (response.status === 409) {
@@ -889,15 +822,28 @@ export const activeSessionsRouter = createTRPCRouter({
           throw new TRPCError({ code: 'FORBIDDEN', message: 'Interrupt was not authorized' });
         }
         if (response.status === 504) {
-          throw new TRPCError({ code: 'TIMEOUT', message: 'The CLI did not confirm the interrupt' });
+          throw new TRPCError({
+            code: 'TIMEOUT',
+            message: 'The CLI did not confirm the interrupt',
+          });
         }
-        throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'Could not reach the live CLI session' });
+        throw new TRPCError({
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Could not reach the live CLI session',
+        });
       }
       const minted = await post('interrupt-ticket', { ...input, command: 'interrupt' }, 201);
-      const ticket = z.object({ ticket: z.string().min(1).max(128) }).safeParse(
-        await readJsonWithinBudget(minted, CONTROL_PLANE_UPSTREAM_BUDGET_MS, CONTROL_PLANE_UPSTREAM_BUDGET_MS)
-      );
-      if (!ticket.success) throw new TRPCError({ code: 'BAD_GATEWAY', message: 'Invalid interrupt ticket' });
+      const ticket = z
+        .object({ ticket: z.string().min(1).max(128) })
+        .safeParse(
+          await readJsonWithinBudget(
+            minted,
+            CONTROL_PLANE_UPSTREAM_BUDGET_MS,
+            CONTROL_PLANE_UPSTREAM_BUDGET_MS
+          )
+        );
+      if (!ticket.success)
+        throw new TRPCError({ code: 'BAD_GATEWAY', message: 'Invalid interrupt ticket' });
       await post('interrupt', ticket.data, 204);
       return { interrupted: true };
     }),

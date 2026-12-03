@@ -10,14 +10,19 @@ import {
   readInterruptFence,
   releaseLiveRoster,
 } from '../services/live-roster';
-import { rosterGrantSchema, type InterruptTicket, type RosterSelection } from '../types/tenant-roster';
+import {
+  rosterGrantSchema,
+  type InterruptTicket,
+  type RosterSelection,
+} from '../types/tenant-roster';
 import { checkUtsSession } from '../uts-user-gate';
 
-type Attachment = z.infer<typeof rosterGrantSchema> & {
-  incarnation: string;
-  sessionIds: string[];
-  instanceId?: string;
-};
+const attachmentSchema = rosterGrantSchema.extend({
+  incarnation: z.uuid(),
+  sessionIds: z.array(sessionIdSchema).max(256),
+  instanceId: z.uuid().optional(),
+});
+type Attachment = z.infer<typeof attachmentSchema>;
 
 const messageSchema = z.discriminatedUnion('type', [
   z.strictObject({
@@ -41,7 +46,11 @@ export function getTenantConnection(env: Env, userId: string, organizationId: st
 }
 
 export class TenantConnectionDO extends DurableObject<Env> {
-  private readonly pending = new Map<string, { socket: WebSocket; finish: (ok: boolean) => void }>();
+  private readonly pending = new Map<
+    string,
+    { socket: WebSocket; finish: (ok: boolean) => void }
+  >();
+  private readonly heartbeats = new WeakMap<WebSocket, Promise<void>>();
 
   async fetch(request: Request): Promise<Response> {
     const grant = rosterGrantSchema.parse(await request.json());
@@ -56,7 +65,7 @@ export class TenantConnectionDO extends DurableObject<Env> {
   private selectedSocket(sub: string, target: RosterSelection) {
     for (const ws of this.ctx.getWebSockets(target.connectionId)) {
       if (ws.readyState !== WebSocket.OPEN) continue;
-      const grant: Attachment = ws.deserializeAttachment();
+      const grant = attachmentSchema.parse(ws.deserializeAttachment());
       if (
         grant.sub === sub &&
         grant.organizationId === target.organizationId &&
@@ -110,7 +119,15 @@ export class TenantConnectionDO extends DurableObject<Env> {
     this.pending.set(id, { socket: current.ws, finish: reply.resolve });
     const timeout = setTimeout(() => reply.resolve(false), 3_000);
     try {
-      current.ws.send(JSON.stringify({ type: 'command', id, command: 'interrupt', sessionId: target.sessionId, data: {} }));
+      current.ws.send(
+        JSON.stringify({
+          type: 'command',
+          id,
+          command: 'interrupt',
+          sessionId: target.sessionId,
+          data: {},
+        })
+      );
       return (await reply.promise) ? 'interrupted' : 'unconfirmed';
     } finally {
       clearTimeout(timeout);
@@ -138,12 +155,14 @@ export class TenantConnectionDO extends DurableObject<Env> {
     const frame = parsed.data;
     if (frame.type === 'response') {
       const pending = this.pending.get(frame.id);
-      if (pending?.socket === ws) pending.finish(frame.error === undefined && frame.result !== undefined);
+      if (pending?.socket === ws)
+        pending.finish(frame.error === undefined && frame.result !== undefined);
       return;
     }
 
-    await this.ctx.blockConcurrencyWhile(async () => {
-      const grant: Attachment = ws.deserializeAttachment();
+    if (this.heartbeats.has(ws) || ws.readyState !== WebSocket.OPEN) return;
+    const heartbeat = (async () => {
+      const grant = attachmentSchema.parse(ws.deserializeAttachment());
       if (!liveRosterEnabled(this.env)) {
         ws.close(4401, 'Roster disabled');
         return;
@@ -157,14 +176,20 @@ export class TenantConnectionDO extends DurableObject<Env> {
         return;
       }
       try {
-        const check = await checkUtsSession(this.env, grant, promise => this.ctx.waitUntil(promise));
+        const check = await checkUtsSession(this.env, grant, promise =>
+          this.ctx.waitUntil(promise)
+        );
         if (!check.ok) {
           ws.close(check.status === 401 ? 4401 : 1013, 'Grant check refused');
           return;
         }
         if (ws.readyState !== WebSocket.OPEN) return;
         const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
-        const target = { kiloUserId: grant.sub, organizationId: grant.organizationId, incarnation: grant.incarnation };
+        const target = {
+          kiloUserId: grant.sub,
+          organizationId: grant.organizationId,
+          incarnation: grant.incarnation,
+        };
         const advertised = new Set(frame.sessionIds);
         await releaseLiveRoster(db, {
           ...target,
@@ -184,11 +209,18 @@ export class TenantConnectionDO extends DurableObject<Env> {
       } catch {
         ws.close(1013, 'Roster unavailable');
       }
-    });
+    })();
+    this.heartbeats.set(ws, heartbeat);
+    try {
+      await heartbeat;
+    } finally {
+      this.heartbeats.delete(ws);
+    }
   }
 
   async webSocketClose(ws: WebSocket): Promise<void> {
-    const grant: Attachment = ws.deserializeAttachment();
+    await this.heartbeats.get(ws);
+    const grant = attachmentSchema.parse(ws.deserializeAttachment());
     await releaseLiveRoster(getWorkerDb(this.env.HYPERDRIVE.connectionString), {
       kiloUserId: grant.sub,
       organizationId: grant.organizationId,

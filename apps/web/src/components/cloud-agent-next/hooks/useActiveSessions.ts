@@ -183,7 +183,10 @@ type ActiveSessionsQueryData = {
   sessions: ActiveSession[];
 };
 
-export function useActiveSessions(organizationId: string | null | undefined, paused: boolean): {
+export function useActiveSessions(
+  organizationId: string | null | undefined,
+  paused: boolean
+): {
   activeSessions: ActiveSession[];
   isLoading: boolean;
 } {
@@ -191,7 +194,9 @@ export function useActiveSessions(organizationId: string | null | undefined, pau
   const queryClient = useQueryClient();
   const sharedConnection = useUserWebConnection();
   const scoped = organizationId !== undefined;
-  const queryOptions = trpc.activeSessions.list.queryOptions(scoped ? { organizationId } : undefined);
+  const queryOptions = trpc.activeSessions.list.queryOptions(
+    scoped ? { organizationId } : undefined
+  );
   const activeSessionsQueryKey = useMemo(() => trpc.activeSessions.list.queryKey(), [trpc]);
   const { data, isLoading, refetch } = useQuery({
     ...queryOptions,

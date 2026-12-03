@@ -489,25 +489,32 @@ function CloudSidebarLayoutContent({
     );
   }, [currentSessionId, foregroundSessionStatus, sessions]);
   const browser = useUtsBrowserStatus();
-  const rosterTenant = tenantRosterEnabled && browser?.family === 'uts' ? (organizationId ?? null) : undefined;
-  const { activeSessions } = useActiveSessions(rosterTenant, tenantRosterEnabled && browser?.status === 'loading');
+  const rosterTenant =
+    tenantRosterEnabled && browser?.family === 'uts' ? (organizationId ?? null) : undefined;
+  const { activeSessions } = useActiveSessions(
+    rosterTenant,
+    tenantRosterEnabled && browser?.status === 'loading'
+  );
   const { mutate: interruptRosterSession, isPending: interruptingRosterSession } = useMutation(
     useTRPC().activeSessions.interruptScopedSession.mutationOptions({
       onSuccess: () => toast.success('Interrupted session'),
       onError: error => toast.error(error.message),
     })
   );
-  const handleRosterInterrupt = useCallback((sessionId: string) => {
-    if (rosterTenant === undefined) return;
-    const row = activeSessions.find(session => session.id === sessionId);
-    if (row?.scopedRosterWorktreeId === undefined || row.organizationId !== rosterTenant) return;
-    interruptRosterSession({
-      organizationId: rosterTenant,
-      sessionId: row.id,
-      connectionId: row.connectionId,
-      worktreeId: row.scopedRosterWorktreeId,
-    });
-  }, [activeSessions, interruptRosterSession, rosterTenant]);
+  const handleRosterInterrupt = useCallback(
+    (sessionId: string) => {
+      if (rosterTenant === undefined) return;
+      const row = activeSessions.find(session => session.id === sessionId);
+      if (row?.scopedRosterWorktreeId === undefined || row.organizationId !== rosterTenant) return;
+      interruptRosterSession({
+        organizationId: rosterTenant,
+        sessionId: row.id,
+        connectionId: row.connectionId,
+        worktreeId: row.scopedRosterWorktreeId,
+      });
+    },
+    [activeSessions, interruptRosterSession, rosterTenant]
+  );
 
   // Session deletion (lightweight - no stream cleanup, container handles that on unmount)
   const trpc = useTRPC();

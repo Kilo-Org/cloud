@@ -1656,7 +1656,9 @@ export function ChatSidebar({
           session={session}
           isActive={session.sessionId === currentSessionId}
           isLive={activeSessionIds.has(session.sessionId)}
-          onInterruptSession={activeSessionIds.has(session.sessionId) ? onInterruptSession : undefined}
+          onInterruptSession={
+            activeSessionIds.has(session.sessionId) ? onInterruptSession : undefined
+          }
           isInterruptingSession={isInterruptingSession}
           onDeleteSession={onDeleteSession}
           onStartRename={onRenameSession ? onStartRenameSession : undefined}

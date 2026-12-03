@@ -296,10 +296,10 @@ app.post(
     // A removed member's live-roster claims for this organization stop being
     // evidence now, not when the lease would have expired, so a later re-add
     // inside the lease window cannot revive the pre-removal claim.
-    await clearLiveRosterOrganizationClaims(
-      getWorkerDb(c.env.HYPERDRIVE.connectionString),
-      { kiloUserId: parsed.data.kiloUserId, organizationId: parsed.data.organizationId }
-    );
+    await clearLiveRosterOrganizationClaims(getWorkerDb(c.env.HYPERDRIVE.connectionString), {
+      kiloUserId: parsed.data.kiloUserId,
+      organizationId: parsed.data.organizationId,
+    });
 
     await getUserConnectionDO(c.env, { kiloUserId: parsed.data.kiloUserId }).closeViewerSockets();
 

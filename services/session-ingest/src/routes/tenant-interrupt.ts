@@ -10,8 +10,12 @@ import { rosterSelectionSchema } from '../types/tenant-roster';
 
 const ticketPath = '/sessions/active/scoped/interrupt-ticket';
 const dispatchPath = '/sessions/active/scoped/interrupt';
-const interruptTicketRequestSchema = rosterSelectionSchema.extend({ command: z.literal('interrupt') });
-const interruptRequestSchema = z.strictObject({ ticket: z.string().regex(/^[\da-f]{64}\.[\da-f-]{36}$/u) });
+const interruptTicketRequestSchema = rosterSelectionSchema.extend({
+  command: z.literal('interrupt'),
+});
+const interruptRequestSchema = z.strictObject({
+  ticket: z.string().regex(/^[\da-f]{64}\.[\da-f-]{36}$/u),
+});
 
 export const tenantInterruptApi = new Hono<{ Bindings: Env; Variables: KiloJwtAuthVariables }>();
 
@@ -31,8 +35,11 @@ tenantInterruptApi.post(ticketPath, async c => {
     const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
     const row = await readInterruptFence(db, userId, selection);
     if (!row) return c.json({ error: 'Roster selection is stale' }, 409);
-    const instanceId = await getTenantConnection(c.env, userId, selection.organizationId)
-      .instanceForSelection(userId, selection);
+    const instanceId = await getTenantConnection(
+      c.env,
+      userId,
+      selection.organizationId
+    ).instanceForSelection(userId, selection);
     const now = Date.now();
     const expiresAt = Math.min(now + 5_000, row.leaseExpiresAt, session.expiresAt * 1000);
     if (!instanceId || expiresAt <= now) return c.json({ error: 'Roster selection is stale' }, 409);
@@ -60,19 +67,29 @@ tenantInterruptApi.post(dispatchPath, async c => {
     const resolved = resolveConnectionTicket(c.env.CONNECTION_TICKET_DO, parsed.data.ticket);
     const ticket = resolved ? await resolved.stub.consumeInterrupt(resolved.secret) : null;
     if (
-      !ticket || ticket.grant.sid !== session.sid || ticket.grant.sub !== c.get('user_id') ||
+      !ticket ||
+      ticket.grant.sid !== session.sid ||
+      ticket.grant.sub !== c.get('user_id') ||
       ticket.grant.organizationId !== c.get('utsOrganizationId')
     ) {
       return c.json({ error: 'Invalid or expired interrupt ticket' }, 403);
     }
-    const result = await getTenantConnection(c.env, ticket.grant.sub, ticket.target.organizationId)
-      .dispatchInterrupt(ticket);
+    const result = await getTenantConnection(
+      c.env,
+      ticket.grant.sub,
+      ticket.target.organizationId
+    ).dispatchInterrupt(ticket);
     switch (result) {
-      case 'interrupted': return c.body(null, 204);
-      case 'stale': return c.json({ error: 'Roster selection is stale' }, 409);
-      case 'denied': return c.json({ error: 'Unauthorized' }, 403);
-      case 'unconfirmed': return c.json({ error: 'CLI did not confirm the interrupt' }, 504);
-      case 'unavailable': return c.json({ error: 'Roster unavailable' }, 503);
+      case 'interrupted':
+        return c.body(null, 204);
+      case 'stale':
+        return c.json({ error: 'Roster selection is stale' }, 409);
+      case 'denied':
+        return c.json({ error: 'Unauthorized' }, 403);
+      case 'unconfirmed':
+        return c.json({ error: 'CLI did not confirm the interrupt' }, 504);
+      case 'unavailable':
+        return c.json({ error: 'Roster unavailable' }, 503);
     }
   } catch {
     return c.json({ error: 'Roster unavailable' }, 503);

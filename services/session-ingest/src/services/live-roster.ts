@@ -239,19 +239,22 @@ export async function readInterruptFence(
   kiloUserId: string,
   target: Pick<InterruptTarget, 'organizationId' | 'worktreeId' | 'sessionId' | 'connectionId'>
 ) {
-  const [row] = await db.select({
-    fence: cli_sessions_v2.live_roster_fence,
-    leaseExpiresAt: cli_sessions_v2.live_roster_lease_expires_at,
-  })
+  const [row] = await db
+    .select({
+      fence: cli_sessions_v2.live_roster_fence,
+      leaseExpiresAt: cli_sessions_v2.live_roster_lease_expires_at,
+    })
     .from(cli_sessions_v2)
-    .where(and(
-      liveClaim({ kiloUserId, organizationId: target.organizationId }),
-      eq(cli_sessions_v2.session_id, target.sessionId),
-      eq(cli_sessions_v2.live_roster_claim_incarnation, target.connectionId),
-      target.worktreeId === null
-        ? isNull(cli_sessions_v2.cloud_agent_worktree_id)
-        : eq(cli_sessions_v2.cloud_agent_worktree_id, target.worktreeId)
-    ))
+    .where(
+      and(
+        liveClaim({ kiloUserId, organizationId: target.organizationId }),
+        eq(cli_sessions_v2.session_id, target.sessionId),
+        eq(cli_sessions_v2.live_roster_claim_incarnation, target.connectionId),
+        target.worktreeId === null
+          ? isNull(cli_sessions_v2.cloud_agent_worktree_id)
+          : eq(cli_sessions_v2.cloud_agent_worktree_id, target.worktreeId)
+      )
+    )
     .limit(1);
   return row?.fence && row.leaseExpiresAt
     ? { fence: row.fence, leaseExpiresAt: Date.parse(row.leaseExpiresAt) }

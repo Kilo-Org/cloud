@@ -44,7 +44,8 @@ export async function callWorkspaceUtsGrant(
     response = await fetch(new URL(path, UTS_ENDPOINTS[environment.data].issuer), {
       method: 'POST',
       headers: { authorization: `Bearer ${caller.token}`, 'content-type': 'application/json' },
-      redirect: 'error',
+      // workerd rejects `redirect: 'error'`; a 3xx is not ok and fails closed below.
+      redirect: 'manual',
       signal: AbortSignal.timeout(5_000),
       body: JSON.stringify(body),
     });

@@ -266,9 +266,21 @@ export async function queryScopedMessageResult(
     unavailable,
     signal
   );
-  return baseGetMessageResultNextOutputSchema
-    .nullable()
-    .parse(await query('getMessageResult', input));
+  // As on the legacy client: only the Worker's "Message not found" means the send never landed.
+  let result: unknown;
+  try {
+    result = await query('getMessageResult', input);
+  } catch (error) {
+    if (
+      error instanceof TRPCClientError &&
+      error.data?.code === 'NOT_FOUND' &&
+      error.message === 'Message not found'
+    ) {
+      return null;
+    }
+    throw error;
+  }
+  return baseGetMessageResultNextOutputSchema.nullable().parse(result);
 }
 
 /**

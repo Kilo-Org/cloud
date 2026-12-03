@@ -98,6 +98,24 @@ it('sends one scoped getMessageResult GET without a browser or internal credenti
   expect(fetch).toHaveBeenCalledTimes(1);
 });
 
+it('answers null only for the Worker\'s "Message not found", once, with no second credential', async () => {
+  const notFound = (message: string) =>
+    Response.json(
+      { error: { message, code: -32004, data: { code: 'NOT_FOUND', httpStatus: 404 } } },
+      { status: 404 }
+    );
+  const fetch = jest
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(notFound('Message not found'))
+    .mockResolvedValueOnce(notFound('Session not found'));
+  await expect(queryScopedMessageResult(ctx, input, unavailable)).resolves.toBeNull();
+  await expect(queryScopedMessageResult(ctx, input, unavailable)).rejects.toThrow(
+    'Session not found'
+  );
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(mockMint).toHaveBeenCalledTimes(2);
+});
+
 it.each([
   ['scope', { scope: 'cloud-agent-next:sessions.read' }],
   ['browser session', { sid: randomUUID() }],

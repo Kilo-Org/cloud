@@ -1345,8 +1345,11 @@ describe('prepareReviewPayload', () => {
     });
   });
 
-  it('continues a completed GitLab review with a verified legacy instance identity', async () => {
+  it.each(['unbound', 'bound'])('continues %s GitLab history', async delivery => {
+    const bound = delivery === 'bound';
+    const verifiedRepositoryId = 'https://gitlab.example.com/-/projects/456';
     const prNumber = 1236;
+    const verifiedCheckoutRef = `refs/merge-requests/${prNumber}/head`;
     const prUrl = `https://gitlab.example.com/${REPO}/-/merge_requests/${prNumber}`;
     const completed = defineReview(testUser.id, gitlabIntegration.id, {
       platform: 'gitlab',
@@ -1360,6 +1363,15 @@ describe('prepareReviewPayload', () => {
       created_at: '2026-01-01T00:00:00Z',
     });
     await db.insert(cloud_agent_code_reviews).values([
+      {
+        ...completed,
+        gitlab_instance_url: 'https://gitlab.example.com',
+        provider_repository_id: verifiedRepositoryId,
+        head_ref: verifiedCheckoutRef,
+        head_sha: 'verified-previous-sha',
+        session_id: 'verified-gitlab-cloud-agent-session',
+        created_at: '2025-12-31T00:00:00Z',
+      },
       completed,
       {
         ...completed,
@@ -1386,6 +1398,9 @@ describe('prepareReviewPayload', () => {
           platform: 'gitlab',
           pr_number: prNumber,
           platform_project_id: 456,
+          ...(bound
+            ? { provider_repository_id: verifiedRepositoryId, head_ref: verifiedCheckoutRef }
+            : {}),
           pr_url: prUrl,
         })
       )
@@ -1412,9 +1427,13 @@ describe('prepareReviewPayload', () => {
       expect.any(Object),
       REPO,
       prNumber,
-      expect.objectContaining({ previousHeadSha: 'gitlab-previous-sha' })
+      expect.objectContaining({
+        previousHeadSha: bound ? 'verified-previous-sha' : 'gitlab-previous-sha',
+      })
     );
-    expect(payload.previousCloudAgentSessionId).toBe('previous-gitlab-cloud-agent-session');
+    expect(payload.previousCloudAgentSessionId).toBe(
+      bound ? 'verified-gitlab-cloud-agent-session' : 'previous-gitlab-cloud-agent-session'
+    );
   });
 
   it('prepares an organization review with the organization integration', async () => {

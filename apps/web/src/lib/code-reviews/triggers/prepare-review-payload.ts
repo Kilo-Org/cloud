@@ -565,7 +565,7 @@ export async function prepareReviewPayload(
               `Review ${reviewId} for ${review.repo_full_name} is missing this field.`
           );
         }
-        if (manualConfig === null) {
+        if (manualConfig === null && review.provider_repository_id === null) {
           gitLabLegacyReview = {
             platformIntegrationId: integration.id,
             platformProjectId: projectId,

@@ -689,6 +689,7 @@ describe('selected organization MCP delegation', () => {
       grantId,
       orgId,
       subjectScope: KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+      subjectKid: `uts-token-04-${randomBytes(32).toString('base64url')}`,
       scope,
     });
     const current = async () => {

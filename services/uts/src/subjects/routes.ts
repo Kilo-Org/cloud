@@ -276,6 +276,7 @@ type RoutedRoute = Exclude<
       | 'import_continuity'
       | 'readiness'
       | 'organization_hold'
+      | 'selected_org_mcp_current'
       | 'selected_org_mobile_current';
   }
 >;

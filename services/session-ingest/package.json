@@ -2,7 +2,7 @@
   "name": "cloudflare-session-ingest",
   "type": "module",
   "scripts": {
-    "dev": "wrangler dev --var KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED:false --var SECRETS_SOURCE:secrets-store --var USER_BEARER_ACCEPT:legacy-only",
+    "dev": "tsx ../../dev/local/auth/worker.ts",
     "deploy": "wrangler deploy --minify",
     "cf-typegen": "wrangler types --include-runtime=false --env-interface CloudflareBindings",
     "test": "vitest run",

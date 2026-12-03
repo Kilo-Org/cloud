@@ -103,6 +103,7 @@ const MetadataAuthSchema = z
     kilocodeToken: z.string().optional(),
     /** One runtime token per destination; absent while the issuer mints combined tokens. */
     runtimeTokens: RuntimeTokensSchema.optional(),
+    botRuntime: z.literal(true).optional(),
   })
   .strip();
 
@@ -166,6 +167,8 @@ const MetadataRepositorySchema = z.preprocess(
           repo: z.string(),
           platform: z.literal('github').optional(),
           githubIntegrationId: z.string().uuid().optional(),
+          // Internal: immutable repository ID from the Security Agent; credentials bind to it.
+          githubRepositoryId: z.number().int().positive().safe().optional(),
           githubAccessPurpose: z.enum(['workflow', 'agent']).optional(),
           allowUserAuthorization: z.boolean().optional(),
           githubInstallationId: z.string().optional(),
@@ -180,6 +183,8 @@ const MetadataRepositorySchema = z.preprocess(
           url: z.string(),
           platform: z.literal('gitlab').optional(),
           gitlabTokenManaged: z.boolean().optional(),
+          /** GitLab merge request IID a code review publishes its summary to. */
+          mergeRequestIid: z.number().int().positive().optional(),
           ...RepositoryCommonSchema,
         })
         .strip(),

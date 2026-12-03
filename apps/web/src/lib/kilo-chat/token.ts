@@ -26,16 +26,41 @@ const KILO_CHAT_TOKEN_TTL_SECONDS = 60 * 60;
 const SECURE_BROWSER = NEXTAUTH_URL.startsWith('https://');
 const EVENT_SUBSCRIBE_SCOPE = 'event-service:events.subscribe';
 
+/** What a deployment's Chat mint can always promise to issue (the page hint). */
 export type KiloChatTokenIssuer = 'legacy' | 'uts';
 
 /**
- * The one switch: only `uts` moves the token issuer; every other value, unset included, keeps the
- * legacy HS256 mint this endpoint has always served.
+ * The Chat token selector. `legacy-and-uts-additive` is the default-off additive mode, named like
+ * the Web and Gateway bearer selector: it adds UTS without changing legacy admission.
+ */
+export type KiloChatTokenMode = KiloChatTokenIssuer | 'legacy-and-uts-additive';
+
+/**
+ * The one switch. Only the exact `uts` and `legacy-and-uts-additive` literals move the issuer;
+ * unset, empty and every other value keep the legacy HS256 mint this endpoint has always served.
+ *
+ * `uts` is the strict merged mode: it sends every request to UTS, so an admitted legacy browser
+ * gets `401 uts_session_stale`. Never activate it. `legacy-and-uts-additive` is the M247-style
+ * additive mode: an admitted legacy browser stays legacy, and only a trusted, current, scoped UTS
+ * browser authority takes the existing UTS arm.
+ */
+export function kiloChatTokenMode(
+  runtime: Readonly<Record<string, string | undefined>> = process.env
+): KiloChatTokenMode {
+  const value = runtime.KILO_CHAT_TOKEN_ISSUER;
+  if (value === 'uts') return 'uts';
+  if (value === 'legacy-and-uts-additive') return 'legacy-and-uts-additive';
+  return 'legacy';
+}
+
+/**
+ * The issuer this deployment tells the page it can always issue. Additive mode keeps an admitted
+ * legacy browser on legacy, so it reports legacy.
  */
 export function kiloChatTokenIssuer(
   runtime: Readonly<Record<string, string | undefined>> = process.env
 ): KiloChatTokenIssuer {
-  return runtime.KILO_CHAT_TOKEN_ISSUER === 'uts' ? 'uts' : 'legacy';
+  return kiloChatTokenMode(runtime) === 'uts' ? 'uts' : 'legacy';
 }
 
 /**
@@ -62,6 +87,12 @@ export async function createKiloChatTokenResponse(user: User): Promise<KiloChatT
 export type KiloChatSession = {
   user: User;
   browserSessionFamily?: 'uts';
+  /**
+   * The auth boundary's marker for a *current, scoped* UTS browser authority. A verified
+   * standalone UTS session also reports `browserSessionFamily: 'uts'`, so additive mode needs
+   * this marker (`true`) and must not rely on the family alone; strict `uts` does not read it.
+   */
+  scopedUtsBrowserSession?: true;
   webSessionId?: string;
   webSessionPepper?: string | null;
   cookieHeader: string | null;
@@ -186,15 +217,24 @@ async function mintBrowserServiceToken(
 }
 
 /**
- * The one Kilo Chat token issuance: legacy while the switch is off, and otherwise a UTS token of
- * exactly `kilo-chat:chat.use` minted from the request's live browser session. The UTS arm never
- * falls back to the legacy token after a refusal.
+ * The one Kilo Chat token issuance: legacy while the switch is off; in strict `uts`, a UTS token
+ * of exactly `kilo-chat:chat.use` for every request; in additive mode, legacy for an admitted
+ * legacy browser and UTS only for a request the auth boundary resolved to the trusted, current,
+ * scoped UTS browser session. The UTS arm never falls back to the legacy token after a refusal,
+ * and additive mode never sends a legacy browser to UTS.
  */
 export async function issueKiloChatToken(session: KiloChatSession): Promise<KiloChatTokenIssuance> {
-  if (kiloChatTokenIssuer() === 'legacy') {
-    return { kind: 'issued', response: await createKiloChatTokenResponse(session.user) };
-  }
-  return mintBrowserServiceToken(session, KILO_CHAT_USE_SCOPE);
+  const mode = kiloChatTokenMode();
+  const useUts =
+    mode === 'uts' ||
+    // Additive mode: only a request the auth boundary resolved to the trusted, current, scoped
+    // UTS browser session takes UTS. `browserSessionFamily` alone is not enough: a verified
+    // standalone UTS session also reports `uts`, and it keeps today's legacy mint.
+    (mode === 'legacy-and-uts-additive' &&
+      session.browserSessionFamily === 'uts' &&
+      session.scopedUtsBrowserSession === true);
+  if (useUts) return mintBrowserServiceToken(session, KILO_CHAT_USE_SCOPE);
+  return { kind: 'issued', response: await createKiloChatTokenResponse(session.user) };
 }
 
 export async function issueKiloChatEventServiceToken(

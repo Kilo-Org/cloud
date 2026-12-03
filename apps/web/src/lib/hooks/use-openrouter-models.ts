@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useMemo } from 'react';
 import type {
   OpenRouterModelsResponse,
@@ -7,7 +7,7 @@ import type {
 import type { OpenRouterModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
 import * as z from 'zod';
 import { type OrganizationModelAudience } from '@kilocode/app-shared/organizations';
-import { useTRPC } from '@/lib/trpc/utils';
+import { useRawTRPCClient, useTRPC } from '@/lib/trpc/utils';
 
 interface OpenRouterProvider {
   name: string;
@@ -121,10 +121,43 @@ export function useModelSelectorList(
     ...trpc.models.selectorList.queryOptions({ organizationId, audience }, { enabled }),
   });
 
+  return { data: query.data, isLoading: query.isLoading, error: query.error };
+}
+
+export function useCloudAgentModelSelectorList({
+  organizationId,
+  enabled,
+  chatKey,
+  model,
+  cacheTime,
+}: {
+  organizationId?: string;
+  enabled: boolean;
+  chatKey: string | null;
+  model?: string;
+  cacheTime: number;
+}) {
+  const trpc = useTRPC();
+  const client = useRawTRPCClient();
+  const queryClient = useQueryClient();
+  const input = { organizationId, audience: 'member' as const, cloudAgentSelectedModel: model };
+  const selectorKey = trpc.models.selectorList.queryKey(input);
+  const queryKey = model ? [...selectorKey, chatKey] : selectorKey;
+  const query = useQuery({
+    enabled,
+    queryKey,
+    staleTime: model ? 0 : cacheTime,
+    gcTime: cacheTime,
+    queryFn: ({ signal }) => client.models.selectorList.query(input, { signal }),
+  });
+
   return {
     data: query.data,
     isLoading: query.isLoading,
+    isChecking: query.fetchStatus !== 'idle',
     error: query.error,
+    refetch: query.refetch,
+    invalidate: () => void queryClient.invalidateQueries({ queryKey, exact: true }),
   };
 }
 

@@ -1,0 +1,58 @@
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import type { MintBinding } from '@kilocode/service-token-client';
+import { UTS_ENDPOINTS, UtsEnvironmentSchema } from '@kilocode/uts-contracts';
+import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
+import { readStsToken } from '@kilocode/worker-utils/sts-sender';
+import type { CloudAgentNextSecretsEnv } from './secrets.js';
+
+export type UtsLocalCredentialsEnv = CloudAgentNextSecretsEnv & {
+  STS?: CloudAgentNextSecretsEnv['STS'] & Partial<MintBinding>;
+  RUNTIME_HANDLE_ISSUER?: string;
+  PREVIEW_SESSION_ISSUER?: string;
+};
+
+export function localCredentialIssuer(value: string | undefined): 'legacy' | 'uts' | null {
+  if (value === undefined || value === '' || value === 'legacy') return 'legacy';
+  return value === 'uts' ? 'uts' : null;
+}
+
+function canMint(binding: Partial<MintBinding> | undefined): binding is MintBinding {
+  return typeof binding?.mintTokens === 'function';
+}
+
+export async function requestUtsLocalCredential(
+  env: UtsLocalCredentialsEnv,
+  path: string,
+  scope: string,
+  body: unknown,
+  ctx?: SecretsExecutionContext
+): Promise<
+  | { status: 'ok'; body: unknown }
+  | { status: 'denied' }
+  | { status: 'unavailable'; dispatched?: true }
+> {
+  const environment = UtsEnvironmentSchema.safeParse(env.ENVIRONMENT);
+  if (!environment.success || !canMint(env.STS)) return { status: 'unavailable' };
+  const token = await readStsToken(env.STS, { audience: 'uts', scope }, ctx);
+  if (token.kind !== 'token') return { status: 'unavailable' };
+  try {
+    const response = await fetch(`${UTS_ENDPOINTS[environment.data].issuer}${path}`, {
+      method: 'POST',
+      redirect: 'manual',
+      signal: AbortSignal.timeout(3_000),
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token.token}`,
+      },
+      body: JSON.stringify(body),
+    });
+    if (response.status === 403) return { status: 'denied' };
+    if (!response.ok || !response.body) return { status: 'unavailable', dispatched: true };
+    const result = await readBoundedStream(response.body, 8192);
+    return result.ok
+      ? { status: 'ok', body: JSON.parse(new TextDecoder().decode(result.bytes)) }
+      : { status: 'unavailable', dispatched: true };
+  } catch {
+    return { status: 'unavailable', dispatched: true };
+  }
+}

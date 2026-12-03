@@ -18,19 +18,13 @@
       "new_sqlite_classes": ["CodeReviewOrchestrator"],
     },
   ],
-  // Synthetic-only control bucket for the prepared callback-secret copy: local, never remote, and
-  // empty at the start of every test.
-  "r2_buckets": [
-    {
-      "binding": "CALLBACK_COPY_CONTROL",
-      "bucket_name": "kilo-code-review-callback-copy-test",
-    },
-  ],
   "vars": {
     "API_URL": "https://api.example.test",
     "INTERNAL_API_SECRET": "test-internal-secret",
     "CALLBACK_TOKEN_SECRET": "test-callback-token-secret",
     "CLOUD_AGENT_NEXT_URL": "https://cloud-agent-next.example.test",
     "BACKEND_AUTH_TOKEN": "test-backend-token",
+    "STS_ENVIRONMENT": "staging",
+    "STS_ISSUER": "http://localhost:8825",
   },
 }

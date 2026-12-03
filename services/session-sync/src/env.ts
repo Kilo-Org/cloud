@@ -6,6 +6,8 @@ import type { SessionPresenceDO } from './dos/SessionPresenceDO';
 import type { SessionNotificationsDO } from './dos/SessionNotificationsDO';
 
 export type Env = AuthEnv & {
+  STS_ENVIRONMENT?: string;
+  STS_RESOURCE_ORIGIN?: string;
   SESSION_SYNC_DO: DurableObjectNamespace<SessionSyncDO>;
   SESSION_SYNC_TENANT_DO: DurableObjectNamespace<SessionSyncTenantDO>;
   SESSION_RELAY_DO: DurableObjectNamespace<SessionRelayDO>;

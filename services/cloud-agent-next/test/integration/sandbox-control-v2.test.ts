@@ -51,6 +51,10 @@ import { createFakeCredentialBroker, installFakeSandboxEnv } from './helpers/fak
 import { FakeSessionPeer, createRuntimeProxyMintingPeer } from './helpers/fake-session-peer.js';
 import { waitFor } from './wait-for.js';
 import { SandboxStatusSnapshotSchema } from '../../src/shared/sandbox-status.js';
+import {
+  readWorkspaceSnapshotAllocation,
+  writeWorkspaceSnapshotAllocation,
+} from '../../src/control-plane/sandbox/workspace-snapshot.js';
 
 const SANDBOX_ID = 'sbx__control_v2_smoke';
 const CUTOVER_SANDBOX_ID = 'sbx__control_v2_cutover';
@@ -3914,5 +3918,153 @@ describe('SandboxControlV2 previewTarget', () => {
     });
     expect(observed.result).toEqual({ services: [], status: 'not_running' });
     expect(observed.enqueueCalls).toBe(0);
+  });
+});
+
+describe('SandboxControlV2 commit-read timeout', () => {
+  const SESSION_ID = 'workspace_33333333-3333-4333-8333-333333333333';
+  const WORKSPACE_ID = 'worktree_00000000-0000-4000-8000-000000000001';
+
+  const diskAllocation = (allocationId: string) => ({
+    allocationId,
+    runtimeIdentity: JSON.stringify({ mode: 'downloaded', image: 'runtime-free' }),
+    owner: {
+      sandboxId: SANDBOX_ID,
+      workspaceId: WORKSPACE_ID,
+      directory: '/workspace/app',
+      userId: 'user-1',
+    },
+    restore: { sourceAllocationId: 'alloc-source', confirmed: true },
+  });
+
+  async function seedDiskAllocation(
+    stub: DurableObjectStub<SandboxControlV2>,
+    allocationId: string
+  ): Promise<void> {
+    await runInDurableObject(stub, (_instance, state) => {
+      writeWorkspaceSnapshotAllocation(
+        drizzle(state.storage, { logger: false }),
+        diskAllocation(allocationId)
+      );
+    });
+  }
+
+  function readDiskAllocation(stub: DurableObjectStub<SandboxControlV2>) {
+    return runInDurableObject(stub, (_instance, state) =>
+      readWorkspaceSnapshotAllocation(drizzle(state.storage, { logger: false }))
+    );
+  }
+
+  it('passes the gate to the launch env only when the Worker opts in', async () => {
+    const cases = [
+      { sandboxId: `${SANDBOX_ID}__commit_gate_absent`, gate: undefined, expected: undefined },
+      { sandboxId: `${SANDBOX_ID}__commit_gate_zero`, gate: '0', expected: undefined },
+      { sandboxId: `${SANDBOX_ID}__commit_gate_on`, gate: '1', expected: '1' },
+    ] as const;
+
+    for (const scenario of cases) {
+      const provider = createFakeProvider();
+      const stub = sandboxNamespace.getByName(scenario.sandboxId);
+      await runInDurableObject(stub, instance => {
+        delete (instance.env as Record<string, unknown>).CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE;
+        if (scenario.gate !== undefined) {
+          Object.assign(instance.env, {
+            CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE: scenario.gate,
+          });
+        }
+      });
+
+      await startAllocation(provider, {
+        sandboxId: scenario.sandboxId,
+        preparingRoute: `workspace_gate_${scenario.sandboxId}`,
+      });
+      await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
+      expect(provider.launchEnvs[0]?.CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE).toBe(
+        scenario.expected
+      );
+    }
+  });
+
+  it('preserves a commit-read timeout across the snapshot restore handler and the passive view', async () => {
+    const provider = createFakeProvider();
+    const stub = await startAllocation(provider, { preparingRoute: SESSION_ID });
+    await awaitStarting(provider, stub);
+    const { wrapper, allocationId } = await connectAndHello(provider, stub);
+    await seedDiskAllocation(stub, allocationId);
+
+    const frame = {
+      type: 'session.failed' as const,
+      sessionId: SESSION_ID,
+      step: 'restore' as const,
+      reason: 'workspace_setup_failed' as const,
+      subtype: 'commit_read_timeout' as const,
+    };
+    const { failures } = await captureRouteFailures(async () => {
+      wrapper.send(frame);
+      await waitFor(async () =>
+        expect((await stub.status({ sessionId: SESSION_ID })).view.state).toBe('failed')
+      );
+      // A retransmit of the same frame must not add a second canonical diagnostic.
+      wrapper.send(frame);
+      await new Promise(resolve => setTimeout(resolve, 50));
+    });
+
+    expect(failures).toEqual([
+      expect.objectContaining({
+        diagnosticEvent: 'route_failed',
+        stage: 'wrapper_reported',
+        reason: 'workspace_setup_failed',
+        subtype: 'commit_read_timeout',
+        attemptId: `${SESSION_ID}-a1`,
+      }),
+    ]);
+    // The passive failed view is read back from the persisted subtype column.
+    await expect(stub.status({ sessionId: SESSION_ID })).resolves.toMatchObject({
+      view: {
+        state: 'failed',
+        reason: 'workspace_setup_failed',
+        subtype: 'commit_read_timeout',
+      },
+    });
+    // Recovery record and the no-relaunch behavior are unchanged: the restore
+    // provenance is kept and the failure only adds the recovery entry.
+    const disk = await readDiskAllocation(stub);
+    expect(disk?.restore).toMatchObject({ sourceAllocationId: 'alloc-source', confirmed: true });
+    expect(disk?.recovery).toMatchObject({
+      allocationId,
+      reason: 'workspace_wrapper_failed',
+    });
+  });
+
+  it('keeps other restore failures on the snapshot-start subtype', async () => {
+    const provider = createFakeProvider();
+    const stub = await startAllocation(provider, { preparingRoute: SESSION_ID });
+    await awaitStarting(provider, stub);
+    const { wrapper, allocationId } = await connectAndHello(provider, stub);
+    await seedDiskAllocation(stub, allocationId);
+
+    const { failures } = await captureRouteFailures(async () => {
+      wrapper.send({
+        type: 'session.failed',
+        sessionId: SESSION_ID,
+        step: 'restore',
+        reason: 'workspace_setup_failed',
+        subtype: 'git_clone_timeout',
+      });
+      await waitFor(async () =>
+        expect((await stub.status({ sessionId: SESSION_ID })).view.state).toBe('failed')
+      );
+    });
+
+    expect(failures).toEqual([
+      expect.objectContaining({
+        diagnosticEvent: 'route_failed',
+        stage: 'wrapper_reported',
+        subtype: 'workspace_snapshot_start_failed',
+      }),
+    ]);
+    await expect(stub.status({ sessionId: SESSION_ID })).resolves.toMatchObject({
+      view: { state: 'failed', subtype: 'workspace_snapshot_start_failed' },
+    });
   });
 });

@@ -8,6 +8,7 @@ import {
   STS_SCOPE_REGISTRY,
   STS_UTS_ACCOUNTS_IMPORT,
   STS_UTS_ACCOUNTS_READ,
+  STS_UTS_GRANTS_LIVE_READ,
 } from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -16,10 +17,7 @@ import { resolveWorkloadSecrets } from '../../src/bundle/resolve';
 import { loadPolicies } from '../../src/policy/load';
 import { policyFor, policyIndex } from '../../src/policy';
 import { PolicySnapshotSchema, bundleFolder, vercelStsEnvironments } from '../../src/policy/schema';
-import {
-  WEB_CUSTOM_STAGING_SECRET_NAMES,
-  WEB_PRODUCTION_SECRET_NAMES,
-} from '../../../../apps/web/src/production-secret-names';
+import { WEB_PRODUCTION_SECRET_NAMES } from '../../../../apps/web/src/production-secret-names';
 
 const REGISTRY = {
   gateway: { scopes: ['gateway:models.read', 'gateway:usage.write'] },
@@ -69,7 +67,9 @@ const APP_SECRETS = ['INTERNAL_API_SECRET', ...DATABASE_URL_SECRETS];
 const WEB_CUSTOM_STAGING_SECRETS = [
   ...APP_SECRETS,
   'UTS_KILO_WEB_CLIENT_KEY',
-  ...WEB_CUSTOM_STAGING_SECRET_NAMES,
+  'UTS_BROWSER_COHORT_KEY',
+  'GITLAB_PROJECT_WEBHOOK_SIGNING_KEY',
+  'GITLAB_PROJECT_WEBHOOK_PREVIOUS_SIGNING_KEY',
 ];
 /** Staging STS serves the union of its Vercel targets; only the custom target grants the cohort key. */
 const WEB_STAGING_SECRETS = WEB_CUSTOM_STAGING_SECRETS;
@@ -118,6 +118,8 @@ const WEB_PRODUCTION_SECRETS = [
   'GITHUB_LITE_APP_PRIVATE_KEY',
   'GITHUB_LITE_APP_WEBHOOK_SECRET',
   'GITLAB_CLIENT_SECRET',
+  'GITLAB_PROJECT_WEBHOOK_SIGNING_KEY',
+  'GITLAB_PROJECT_WEBHOOK_PREVIOUS_SIGNING_KEY',
   'GOOGLE_CLIENT_SECRET',
   'GOOGLE_WEB_RISK_API_KEY',
   'GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET',
@@ -204,6 +206,7 @@ const WEB_PRODUCTION_SCOPES = [
   'user-data-export:internal.dispatch',
   'user-data-export:internal.download',
   'session-ingest:session-access.invalidate',
+  'session-ingest:account-erasure.delete-leaf',
   'security-sync:manual-sync.enqueue',
   'security-sync:dismiss-finding.enqueue',
   'security-auto-analysis:internal.call',
@@ -230,6 +233,7 @@ const WEB_PRODUCTION_SCOPES = [
   'cloud-agent-next:widget-approval-key.read',
   'uts:accounts.import',
   'uts:accounts.read',
+  'uts:grants.live.read',
   'ai-attribution:admin.read',
   'ai-attribution:admin.write',
   'uts-feed:revocation.read',
@@ -1527,6 +1531,22 @@ describe('database URL grants of the shipped policies (decision D67)', () => {
   );
 });
 
+const WORKFLOW_EXCHANGE_WORKERS = [
+  'cloudflare-webhook-agent-ingest',
+  'kilo-code-review-worker',
+  'security-auto-analysis',
+];
+
+/** The UTS local-credential scopes a Worker holds in production outside phase 2 C1. */
+const UTS_LOCAL_CREDENTIAL_SCOPES: Readonly<Record<string, readonly string[]>> = {
+  'cloud-agent-next': [
+    'uts:runtime-handle.issue',
+    'uts:runtime-handle.verify',
+    'uts:preview-session.issue',
+    'uts:preview-session.verify',
+  ],
+};
+
 describe('phase 2 C1 grants of the shipped policies', () => {
   /**
    * Each phase 2 C1 scope and its exact senders, as documented in scopes.ts.
@@ -1537,6 +1557,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'web:user-data-exports.ready': ['user-data-export'],
     'web:security-notifications.dispatch': ['cloudflare-security-sync'],
     'web:security-notifications.lifecycle': ['security-auto-analysis'],
+    'session-ingest:security-analysis.result.read': ['security-auto-analysis'],
     'web:auto-routing.pool-pins.write': ['auto-routing-benchmark'],
     'web:models-health.read': ['models-health-check'],
     'web:usage.receipts.read': ['auto-routing-benchmark'],
@@ -1575,6 +1596,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'user-data-export:internal.dispatch': ['web'],
     'user-data-export:internal.download': ['web'],
     'session-ingest:session-access.invalidate': ['web'],
+    'session-ingest:account-erasure.delete-leaf': ['web'],
     'security-sync:manual-sync.enqueue': ['web'],
     'security-sync:dismiss-finding.enqueue': ['web'],
     'security-auto-analysis:internal.call': ['web'],
@@ -1593,13 +1615,14 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'auto-routing-benchmark:case-inference': ['ai-gateway'],
     'auto-routing-benchmark:client-eval.execute': ['auto-routing'],
     'ai-gateway:auto-routing.denied-models.read': ['auto-routing'],
+    'ai-gateway:benchmark-case.inference': ['auto-routing-benchmark'],
     'web:bot-token.watch.mint': ['bouncer-watch'],
     'byok-kms:envelope.create': ['ai-gateway', 'web'],
     'byok-kms:envelope.decrypt': ['ai-gateway', 'web'],
     'ai-attribution:admin.read': ['web'],
     'ai-attribution:admin.write': ['web'],
   };
-  /** The Workers that send C1 tokens over a production-only worker binding and hold no other grant. */
+  /** The Workers that send C1 tokens over a production-only worker binding. */
   const ACTIVATED = [
     'container-usage-meter',
     'cloudflare-scim-sync',
@@ -1625,12 +1648,20 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'uts:browser-sessions.end': 'UTS',
     'uts:api-credentials.revoke': 'UTS',
     'uts:token-exchange': 'UTS',
+    'uts:delegation-renew': 'UTS Cloud Agent runtime renewal and revoke',
     'uts:bot-token.mint': 'UTS',
     'uts:accounts.import': 'UTS',
     'uts:accounts.read': 'UTS',
+    'uts:grants.live.read': 'UTS',
     'uts:accounts.guided.start': 'UTS guided reconnect; grant requires rollout approval',
     'uts:accounts.guided.claim': 'UTS guided reconnect; grant requires rollout approval',
     'uts:accounts.guided.resume': 'UTS guided reconnect; grant requires rollout approval',
+    'uts:sandbox-grant.issue': 'UTS sandbox grant; no shipped grant',
+    'uts:sandbox-token.mint': 'UTS sandbox broker mint; no shipped grant',
+    'uts:runtime-handle.issue': 'UTS sandbox-local handle',
+    'uts:runtime-handle.verify': 'UTS sandbox-local handle',
+    'uts:preview-session.issue': 'UTS preview-host session',
+    'uts:preview-session.verify': 'UTS preview-host session',
     'ai-gateway-secure-proxy:request.forward': 'phase 4',
     'usage-ingest:usage.publish': 'phase 4',
     'web:usage.record': 'phase 4',
@@ -1640,7 +1671,6 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'bouncer:decide': 'phase 4',
     'bouncer:usage.write': 'phase 4',
     'bouncer:signup.decide': 'phase 4',
-    'bouncer:signup.history': 'phase 4',
     'web:mcp-catalog-token.mint': 'CI',
     'community-contributions-dashboard:opencode.sync': 'CI',
     'github-relay:migration-proxy.read': 'staging-only relay',
@@ -1651,8 +1681,25 @@ describe('phase 2 C1 grants of the shipped policies', () => {
   /** Registered scopes that no shipped policy grants, with the reason for each omission. */
   const UNGRANTED: Readonly<Record<string, string>> = {
     'web:bot-token.benchmark.mint': 'benchmark Web mint; grant requires rollout approval',
+    'uts:workflow-token.mint': 'workflow grant mint; grant requires rollout approval',
     'session-ingest:active-sessions.read': 'receiver contract only; the Web grant is separate',
     'session-ingest:session-rename.notify': 'receiver contract only; the Web grant is separate',
+    'git-token-service:github-user-authorizations.disconnect':
+      'receiver contract only; the Web grant is separate',
+    'git-token-service:github-user-authorizations.token':
+      'receiver contract only; the Web grant is separate',
+    'git-token-service:gitlab-credentials.resolve':
+      'receiver contract only; the Web grant is separate',
+    'git-token-service:bitbucket.repositories.read':
+      'receiver contract only; the Web grant is separate',
+    'git-token-service:bitbucket.workspace-access-token':
+      'receiver contract only; the Web grant is separate',
+    'git-token-service:bitbucket.pull-request.read':
+      'receiver contract only; the Web grant is separate',
+    'git-token-service:bitbucket.webhooks.ensure':
+      'receiver contract only; the Web grant is separate',
+    'git-token-service:bitbucket.webhooks.delete':
+      'receiver contract only; the Web grant is separate',
   };
 
   it('addresses Security Sync notification dispatch only to Web', () => {
@@ -1724,11 +1771,15 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     expect(policyFor('staging', workload)).toBeNull();
   });
 
-  it('grants each activated Worker only its own C1 scopes', () => {
+  it('grants each activated Worker only its own C1 and Cloud Agent runtime scopes', () => {
     for (const workload of ACTIVATED) {
       const own = Object.entries(SENDERS)
         .filter(([, senders]) => senders.includes(workload))
         .map(([scope]) => scope);
+      if (WORKFLOW_EXCHANGE_WORKERS.includes(workload)) own.push('uts:token-exchange');
+      if (workload === 'auto-routing-benchmark') own.unshift('uts:bot-token.mint');
+      own.push(...(UTS_LOCAL_CREDENTIAL_SCOPES[workload] ?? []));
+      if (workload === 'cloud-agent-next') own.push('uts:token-exchange', 'uts:delegation-renew');
       expect(policyFor('production', workload)?.scopes).toEqual(own);
     }
   });
@@ -1767,13 +1818,17 @@ describe('Bouncer Watch credentials', () => {
       dynamic: [],
     });
     expect(policyFor('staging', 'bouncer-watch')).toBeNull();
+    const productionHolders: Readonly<Record<string, readonly string[]>> = {
+      'uts:bot-token.mint': ['auto-routing-benchmark', 'bouncer-watch'],
+      'web:bot-token.watch.mint': ['bouncer-watch'],
+    };
     for (const environment of STS_ENVIRONMENTS) {
       for (const scope of mintScopes) {
         const holders = policyIndex
           .forEnvironment(environment)
           .filter(policy => policy.scopes.includes(scope))
           .map(policy => policy.workload);
-        expect(holders).toEqual(environment === 'production' ? ['bouncer-watch'] : []);
+        expect(holders).toEqual(environment === 'production' ? productionHolders[scope] : []);
       }
     }
   });
@@ -1793,6 +1848,24 @@ describe('the shipped kilo-mcp policy', () => {
     });
     expect(policyFor('staging', 'kilo-mcp')).toBeNull();
   });
+
+  it.each(STS_ENVIRONMENTS)(
+    'limits STS exchange enrollment to the exact Workers in %s; UTS admission is separate',
+    environment => {
+      const exchangeCallers = policyIndex
+        .forEnvironment(environment)
+        .filter(policy => policy.scopes.includes('uts:token-exchange'));
+      expect(exchangeCallers.map(policy => policy.workload).sort()).toEqual(
+        environment === 'production'
+          ? [...WORKFLOW_EXCHANGE_WORKERS, 'cloud-agent-next', 'kilo-mcp'].sort()
+          : []
+      );
+      for (const policy of exchangeCallers) {
+        expect(policy.identity).toEqual({ kind: 'worker-binding' });
+        expect(policy.audiences).toContain('uts');
+      }
+    }
+  );
 });
 
 describe('UTS account grants of the shipped web policy (D151)', () => {
@@ -1808,7 +1881,10 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
   it('grants exactly the two account scopes to web under uts in production', () => {
     const production = policyFor('production', 'web');
     expect(production?.audiences).toContain('uts');
-    expect(production?.scopes.filter(scope => scope.startsWith('uts:'))).toEqual(ACCOUNT_SCOPES);
+    expect(production?.scopes.filter(scope => scope.startsWith('uts:'))).toEqual([
+      ...ACCOUNT_SCOPES,
+      STS_UTS_GRANTS_LIVE_READ.scope,
+    ]);
   });
 
   it.each(STS_ENVIRONMENTS)('grants them to web alone in %s', environment => {
@@ -1830,6 +1906,31 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
       .forEnvironment(environment)
       .filter(policy => policy.scopes.some(scope => guided.includes(scope)));
     expect(grants).toEqual([]);
+  });
+
+  it.each(STS_ENVIRONMENTS)('registers but does not grant sandbox authority in %s', environment => {
+    const sandbox = ['uts:sandbox-grant.issue', 'uts:sandbox-token.mint'];
+    expect(STS_SCOPE_REGISTRY.uts.scopes).toEqual(expect.arrayContaining(sandbox));
+    expect(
+      policyIndex
+        .forEnvironment(environment)
+        .filter(policy => policy.scopes.some(scope => sandbox.includes(scope)))
+    ).toEqual([]);
+  });
+
+  it.each([
+    'uts:runtime-handle.issue',
+    'uts:runtime-handle.verify',
+    'uts:preview-session.issue',
+    'uts:preview-session.verify',
+  ])('binds %s only to Cloud Agent in production', scope => {
+    for (const environment of STS_ENVIRONMENTS) {
+      const callers = policyIndex
+        .forEnvironment(environment)
+        .filter(policy => policy.scopes.includes(scope))
+        .map(policy => policy.workload);
+      expect(callers).toEqual(environment === 'production' ? ['cloud-agent-next'] : []);
+    }
   });
 
   it('keeps preview and the custom staging environment on staging, which grants neither', () => {
@@ -2304,5 +2405,28 @@ scopes: ['gateway:models.read']
     expect(JSON.stringify([audiences, scopes, secrets, dynamic])).toBe(
       JSON.stringify([WEB_PRODUCTION_AUDIENCES, WEB_PRODUCTION_SCOPES, WEB_PRODUCTION_SECRETS, []])
     );
+  });
+});
+
+describe('the UTS grant liveness grant of the shipped policies', () => {
+  it.each(STS_ENVIRONMENTS)(
+    'grants it to notifications and web, in production only (%s)',
+    environment => {
+      expect(STS_UTS_GRANTS_LIVE_READ).toEqual({ audience: 'uts', scope: 'uts:grants.live.read' });
+      expect(STS_SCOPE_REGISTRY.uts.scopes).toContain(STS_UTS_GRANTS_LIVE_READ.scope);
+      const holders = policyIndex
+        .forEnvironment(environment)
+        .filter(policy => policy.scopes.includes(STS_UTS_GRANTS_LIVE_READ.scope))
+        .map(policy => policy.workload)
+        .sort();
+      expect(holders).toEqual(environment === 'production' ? ['notifications', 'web'] : []);
+    }
+  );
+
+  it('adds no other uts scope to notifications', () => {
+    const production = policyFor('production', 'notifications');
+    expect(production?.scopes.filter(scope => scope.startsWith('uts:'))).toEqual([
+      STS_UTS_GRANTS_LIVE_READ.scope,
+    ]);
   });
 });

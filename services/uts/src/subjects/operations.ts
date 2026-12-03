@@ -9,6 +9,7 @@ import {
   AuthorityHoldReferenceSchema,
   type AuthorityKind,
   CredentialRemovalRequestSchema,
+  type GuidedImportEvidence,
   EmailSyncRequestSchema,
   type ImportReplayMode,
   MembershipSyncRequestSchema,
@@ -19,6 +20,7 @@ import {
   type UtsEnvironment,
   UTS_EXACT_IMPORT_REPLAY,
   UTS_EXACT_MAILBOX_REPLAY,
+  UTS_EXACT_PORTABLE_REPLAY,
   reasonAllowed,
 } from '@kilocode/uts-contracts';
 import { IdentityStoreError } from '../db/client';
@@ -134,7 +136,12 @@ export async function runAccountImport(
   {
     enforceSsoPolicy = false,
     replayMode,
-  }: { enforceSsoPolicy?: boolean; replayMode?: ImportReplayMode } = {}
+    guidedImport,
+  }: {
+    enforceSsoPolicy?: boolean;
+    replayMode?: ImportReplayMode;
+    guidedImport?: GuidedImportEvidence;
+  } = {}
 ): Promise<ImportResult> {
   try {
     const row = await deps.subjects(store =>
@@ -145,6 +152,7 @@ export async function runAccountImport(
         rpId: deps.rpId,
         enforceSsoPolicy,
         replayMode,
+        ...(guidedImport === undefined ? {} : { guidedImport }),
       })
     );
     switch (row.outcome) {
@@ -154,7 +162,7 @@ export async function runAccountImport(
       case 'already_imported':
         return { outcome: row.outcome, account_id: request.app_user_id };
       case 'replayed_exact':
-        return replayMode === UTS_EXACT_IMPORT_REPLAY
+        return replayMode === UTS_EXACT_IMPORT_REPLAY || replayMode === UTS_EXACT_PORTABLE_REPLAY
           ? {
               outcome: 'already_imported',
               account_id: request.app_user_id,

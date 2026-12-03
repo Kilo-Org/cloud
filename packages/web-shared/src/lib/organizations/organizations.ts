@@ -4,6 +4,7 @@ import type {
   OrganizationInvitation,
   OrganizationSeatsPurchase,
 } from '@kilocode/db/schema';
+import { webAccountCopyEnabled } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
 import {
   enqueueSsoAuthority,
   enqueueUserAuthorities,
@@ -647,7 +648,11 @@ export async function updateUserRoleInOrganization(
   success: boolean;
   updated: 'membership' | 'invitation' | 'none';
 }> {
-  const effect = membershipAuthorityEvent(userId, organizationId, role, 'system:membership-role');
+  const effect = {
+    ...membershipAuthorityEvent(userId, organizationId, role, 'system:membership-role'),
+    // Roles have different billing and administration rights, not just a single rank.
+    ...(webAccountCopyEnabled() ? { invalidates: true } : {}),
+  };
   const memberWhere = and(
     eq(organization_memberships.organization_id, organizationId),
     eq(organization_memberships.kilo_user_id, userId)

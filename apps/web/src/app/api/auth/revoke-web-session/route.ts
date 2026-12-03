@@ -95,7 +95,7 @@ export async function POST(request: Request) {
 
       if (user) {
         attempt.userId = user.id;
-        await revokeWebSessions(user.id);
+        await revokeWebSessions(user.id, undefined, true);
       } else {
         // The browser still signs out locally; the call had no session to end.
         attempt.failureReason = 'no_session';

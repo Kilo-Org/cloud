@@ -986,6 +986,36 @@ describe('User', () => {
       jest.restoreAllMocks();
     });
 
+    it('commits the first-link copy marker without calling an unavailable UTS', async () => {
+      jest.replaceProperty(process, 'env', { ...process.env, UTS_WEB_ACCOUNT_COPY: 'on' });
+      const fetch = jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('offline'));
+      const email = 'copy-new-account@example.test';
+      const created = await createOrUpdateUser(
+        {
+          google_user_email: email,
+          google_user_name: 'Copy Fixture',
+          google_user_image_url: '',
+          hosted_domain: null,
+          provider: 'email',
+          provider_account_id: email,
+        },
+        undefined,
+        true,
+        new Headers({ 'x-forwarded-for': '203.0.113.91' })
+      );
+      if (!created.success) throw new Error(created.error);
+      expect(created.isNew).toBe(true);
+      const link = await db.query.user_auth_provider.findFirst({
+        where: eq(user_auth_provider.kilo_user_id, created.user.id),
+      });
+      const marker = await db.query.uts_account_import_outbox.findFirst({
+        where: eq(uts_account_import_outbox.user_id, created.user.id),
+      });
+      expect(link?.provider_account_id).toBe(email);
+      expect(marker).toMatchObject({ status: 'pending', source_version: expect.any(Number) });
+      expect(fetch).not.toHaveBeenCalled();
+    });
+
     it('refuses a native signup without verified admission before creating a Stripe customer or user', async () => {
       const email = 'native-admission-refused@example.com';
       const verifyAdmission = jest.fn().mockResolvedValue(false);

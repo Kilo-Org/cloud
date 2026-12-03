@@ -22,6 +22,8 @@ import {
   storeBrowserSessionRetirement,
   type BrowserSessionRetirement,
 } from './web-browser-retirement';
+import { webAccountCopyEnabled } from './account-import-config';
+import { enqueueUserAuthority, withWebAuthorityWriter } from './web-authority-outbox';
 
 const COOKIE_LIFETIME_SECONDS = 30 * 24 * 60 * 60;
 const PROOF_LIFETIME_SECONDS = 120;
@@ -391,7 +393,8 @@ export async function endInitialBrowserSession(
   pepper: string | null,
   revokeAll: boolean
 ): Promise<boolean> {
-  return db.transaction(async tx => {
+  const copy = revokeAll && webAccountCopyEnabled();
+  const end = async (tx: DrizzleTransaction) => {
     // Publication takes the account lock before the authority lock. Recheck both
     // snapshots under those locks before rotating the account pepper.
     const [user] = await tx
@@ -425,9 +428,18 @@ export async function endInitialBrowserSession(
         .returning({ generation: web_browser_authorities.generation });
       if (cleared === undefined) return false;
     }
-    if (revokeAll) await revokeWebSessions(userId, tx);
+    if (revokeAll) {
+      await revokeWebSessions(userId, tx);
+      if (copy) {
+        await enqueueUserAuthority(tx, userId, {
+          kind: 'end-browser-sessions',
+          body: { actor: `user:${userId}`, reason: 'sign_out' },
+        });
+      }
+    }
     return true;
-  });
+  };
+  return copy ? withWebAuthorityWriter(end) : db.transaction(end);
 }
 
 export async function storeBrowserContinuation(

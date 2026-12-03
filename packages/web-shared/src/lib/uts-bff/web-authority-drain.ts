@@ -19,12 +19,13 @@ import {
 } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
+import { webAccountCopyEnabled } from './account-import-config';
 import {
   isSubjectOperation,
   webAuthorityEnabled,
   webAuthorityPayloads,
   ssoAuthorityIntentSchema,
-} from './web-authority-outbox';
+} from './web-authority-events';
 import { z } from 'zod';
 
 const batchSize = 16;
@@ -67,8 +68,8 @@ export function createWebAuthoritySender({
 }: {
   issuer: string;
   mint: (scope: WebAuthorityScope) => Promise<string>;
-}): (row: ClaimedRow) => Promise<Delivery> {
-  return async row => {
+}): (row: ClaimedRow, signal?: AbortSignal) => Promise<Delivery> {
+  return async (row, signal) => {
     const { kind, operation_id, source_version } = row;
     if (
       !knownKind(kind) ||
@@ -97,12 +98,13 @@ export function createWebAuthoritySender({
       : UTS_AUTHORITY_SCOPE;
     try {
       const token = await mint(scope);
+      signal?.throwIfAborted();
       const response = await fetch(new URL(path, issuer), {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({ ...payload.data, ...target, operation_id, source_version }),
         redirect: 'error',
-        signal: AbortSignal.timeout(8_000),
+        signal: signal ?? AbortSignal.timeout(8_000),
       });
       const retryHeader = response.headers.get('retry-after');
       const retryAfter =
@@ -134,7 +136,9 @@ export function createWebAuthoritySender({
         answer.outcome !== 'refused'
       ) {
         return kind === 'membership' && answer.outcome === 'no_subject'
-          ? { state: 'dead', reason: 'membership_reconciliation_required' }
+          ? webAccountCopyEnabled()
+            ? { state: 'retry' }
+            : { state: 'dead', reason: 'membership_reconciliation_required' }
           : { state: 'done' };
       }
       if (response.status === 409 && answer?.outcome === 'retry_later') {
@@ -329,7 +333,9 @@ function authorityCandidates(subjects: SQL) {
       AND NOT EXISTS (
         SELECT 1 FROM ${uts_web_authority_outbox} previous
         WHERE previous.stream = q.stream AND previous.subject = q.subject
-          AND previous.source_version < q.source_version AND previous.dead_reason IS NULL
+          AND previous.source_version < q.source_version
+          AND (previous.dead_reason IS NULL OR (${webAccountCopyEnabled()} AND q.kind = 'unblock'
+            AND previous.kind = 'revoke' AND previous.body->>'reason' = 'access_block'))
           AND CASE WHEN lane.urgent THEN
             previous.kind = 'revoke' AND previous.body->>'reason' IN ('account_deleted', 'access_block')
           WHEN lane.security_effect THEN NOT (
@@ -342,14 +348,23 @@ function authorityCandidates(subjects: SQL) {
   `;
 }
 
-async function claim(leaseId: string): Promise<ClaimedRow[]> {
+async function claim(leaseId: string, operationIds?: readonly string[]): Promise<ClaimedRow[]> {
+  const targetIds = operationIds
+    ? sql.join(operationIds.map(id => sql`${id}::uuid`), sql`, `)
+    : undefined;
+  const targets = targetIds ? sql`AND candidate.operation_id IN (${targetIds})` : sql``;
+  const subjects = targetIds
+    ? sql`(q.stream, q.subject) IN (SELECT stream, subject FROM ${uts_web_authority_outbox}
+        WHERE operation_id IN (${targetIds}))`
+    : sql`true`;
   return db.transaction(async tx => {
     // Two invocations can otherwise choose different rows of one subject using different snapshots.
     // Hold the version rows before rechecking eligibility in a fresh statement and taking leases.
     const locked = await tx.execute<{ operation_id: string }>(sql`
-      SELECT candidate.operation_id FROM (${authorityCandidates(sql`true`)}) candidate
+      SELECT candidate.operation_id FROM (${authorityCandidates(subjects)}) candidate
       JOIN ${uts_web_authority_versions} v USING (stream, subject)
       WHERE candidate.due_at <= now()
+      ${targets}
       ORDER BY candidate.urgent DESC, candidate.due_at, candidate.operation_id
       LIMIT ${batchSize} FOR UPDATE OF v SKIP LOCKED
     `);
@@ -366,6 +381,7 @@ async function claim(leaseId: string): Promise<ClaimedRow[]> {
           (q.stream, q.subject) IN (SELECT stream, subject FROM locked_subjects)
         `)}) candidate JOIN ${uts_web_authority_outbox} q USING (operation_id)
         WHERE q.due_at <= now() AND q.dead_reason IS NULL
+        ${targets}
         FOR UPDATE OF q SKIP LOCKED
       )
       -- A claim consumes the previous no-write proof. A reclaim or a retry without that proof
@@ -392,6 +408,28 @@ const sendProduction = createWebAuthoritySender({
   mint: scope => stsServiceToken('production', { audience: UTS_INTERNAL_AUDIENCE, scope }),
 });
 
+function isProductionSender() {
+  return process.env.VERCEL_ENV === 'production' && process.env.VERCEL_TARGET_ENV === 'production';
+}
+
+/** Attempts only committed effects; failures retain the same leased rows for the cron. */
+export async function pushCommittedWebAuthority(operationIds: readonly string[]): Promise<void> {
+  if (operationIds.length === 0 || !isProductionSender()) return;
+  const signal = AbortSignal.timeout(2_000);
+  const { promise: expired, resolve } = Promise.withResolvers<void>();
+  signal.addEventListener('abort', () => resolve(), { once: true });
+  const send = async (row: ClaimedRow) => sendProduction(row, signal);
+  await Promise.race([
+    expired,
+    (async () => {
+      while (!signal.aborted) {
+        const counts = await deliverAuthorityBatch(send, row => row, operationIds);
+        if (counts.claimed === 0) return;
+      }
+    })().catch(() => console.warn('[uts-web-authority] committed effects await retry')),
+  ]);
+}
+
 export async function drainWebAuthority({
   lookupSso,
   send = sendProduction,
@@ -400,18 +438,23 @@ export async function drainWebAuthority({
   send?: typeof sendProduction;
 }) {
   if (!webAuthorityEnabled()) return { enabled: false } as const;
-  if (
-    send === sendProduction &&
-    (process.env.VERCEL_ENV !== 'production' || process.env.VERCEL_TARGET_ENV !== 'production')
-  ) {
+  if (send === sendProduction && !isProductionSender()) {
     return { enabled: false } as const;
   }
+  return deliverAuthorityBatch(send, (row, leaseId) => materializeSso(row, leaseId, lookupSso));
+}
+
+async function deliverAuthorityBatch(
+  send: typeof sendProduction,
+  prepare: (row: ClaimedRow, leaseId: string) => ClaimedRow | Delivery | Promise<ClaimedRow | Delivery>,
+  operationIds?: readonly string[]
+) {
   const leaseId = randomUUID();
-  const rows = await claim(leaseId);
+  const rows = await claim(leaseId, operationIds);
   const counts = { enabled: true, claimed: rows.length, done: 0, dead: 0, retry: 0, expired: 0 };
   await Promise.all(
     rows.map(async row => {
-      const prepared = await materializeSso(row, leaseId, lookupSso);
+      const prepared = await prepare(row, leaseId);
       const result = 'state' in prepared ? prepared : await send(prepared);
       const retryDelay =
         result.state === 'retry'

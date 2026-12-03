@@ -45,9 +45,7 @@ export default async function AppShellGitHubAppPage({ searchParams }: PageProps)
   }
 
   const organizationId = readSearchParam(search, 'organizationId');
-  const organization = organizationId
-    ? await loadAppShellOrganization(user, organizationId)
-    : null;
+  const organization = organizationId ? await loadAppShellOrganization(user, organizationId) : null;
   if (organizationId && !organization) {
     return (
       <ShellOutcome

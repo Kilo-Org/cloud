@@ -30,9 +30,7 @@ jest.mock('@/lib/auth/auth-audit', () => ({
   recordAuthEvent: jest.fn(() => Promise.resolve()),
 }));
 jest.mock('@/components/integrations/GitHubIntegrationDetails', () => ({
-  GitHubIntegrationDetails: jest.fn(() =>
-    React.createElement('button', null, 'Open GitHub setup')
-  ),
+  GitHubIntegrationDetails: jest.fn(() => React.createElement('button', null, 'Open GitHub setup')),
 }));
 
 const { headers, cookies } = jest.requireMock<typeof NextHeaders>('next/headers');

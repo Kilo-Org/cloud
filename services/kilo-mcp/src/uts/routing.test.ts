@@ -410,6 +410,42 @@ describe('authorization server switch', () => {
       expect(store.getPendingAuthorization).toHaveBeenCalledWith('stored-legacy-flow');
       expect(web).not.toHaveBeenCalled();
     });
+
+    it.each([undefined, 'legacy'])(
+      'with the selector %s, a UTS invoke bearer is only checked as a legacy session and is refused',
+      async authorizationServer => {
+        // Web's legacy-only `/api/user` refuses every UTS token; no STS, UTS or procedure call follows.
+        const web = vi.fn<typeof fetch>(async () =>
+          Response.json({ error: 'no' }, { status: 401 })
+        );
+        vi.stubGlobal('fetch', web);
+        const segment = (value: object) =>
+          btoa(JSON.stringify(value)).replaceAll('=', '').replaceAll('+', '-').replaceAll('/', '_');
+        const bearer = `${segment({ alg: 'EdDSA', typ: 'at+jwt' })}.${segment({
+          aud: 'kilo-mcp',
+          scope: 'kilo-mcp:catalog.invoke',
+          sub: subject,
+        })}.signature`;
+        const response = await worker.fetch(
+          new Request(resource, {
+            method: 'POST',
+            headers: { ...headers, Authorization: `Bearer ${bearer}` },
+            body: JSON.stringify({
+              jsonrpc: '2.0',
+              id: 1,
+              method: 'tools/call',
+              params: { name: 'call', arguments: { path: 'user.getMe' } },
+            }),
+          }),
+          workerEnv({ getPendingAuthorization: vi.fn() }, authorizationServer),
+          ctx
+        );
+        expect(response.status).toBe(401);
+        expect(response.headers.get('www-authenticate')).not.toContain('kilo-mcp:catalog');
+        expect(web).toHaveBeenCalledOnce();
+        expect(web.mock.calls[0]?.[0]).toBe(`${webBaseUrl}/api/user`);
+      }
+    );
   });
 
   it('advertises only UTS, does not alias registration, and uses no service calls for discovery', async () => {

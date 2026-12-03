@@ -74,11 +74,11 @@ const NumericDateSchema = z.number().int().positive();
  * The claims of a UTS access token, exactly (design 5.3, RFC 9068): `iss exp aud sub client_id iat
  * jti scope org act req target sid auth_time amr env bot_user root_session_id`, one audience and
  * one scope of that audience. `org` names the one bound organization; `act` appears only on a
- * delegated token (RFC 8693) and `req` on a delegated token or a bot token; `target` appears only on
- * a delegated `kilo-api:mcp.call` token (the one exact procedure path); `sid`, `auth_time` and `amr`
- * appear on every token minted from a grant; `bot_user` is `true` on a bot token (`bot-token.ts`)
- * and absent on every other token; `root_session_id` appears exactly on a runtime Session Ingest
- * token (`session-ingest-runtime.ts`).
+ * delegated token (RFC 8693) and `req` on a delegated token or a bot token; `target` appears only
+ * on a short-lived work-grant token or a delegated `kilo-api:mcp.call` token (its one exact
+ * procedure path); `sid`, `auth_time` and `amr` appear on every token minted from a grant;
+ * `bot_user` is `true` on a bot token (`bot-token.ts`) and absent on every other token;
+ * `root_session_id` appears exactly on a runtime Session Ingest token (`session-ingest-runtime.ts`).
  *
  * Phase 2 owns the published claim contract (`AccessTokenClaimsSchema` in
  * `@kilocode/sts-contracts`). Until that package carries it on this branch, UTS declares its own

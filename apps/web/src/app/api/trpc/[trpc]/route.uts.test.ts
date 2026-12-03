@@ -131,6 +131,8 @@ import { GET as trpcGet, POST as trpcPost } from './route';
 import { GET as resourceMetadata } from '@/app/.well-known/oauth-protected-resource/route';
 import { GET as organizationGet } from '@/app/api/organizations/[id]/route';
 import { GET as notificationsGet } from '@/app/api/users/notifications/route';
+import { GET as userGet } from '@/app/api/user/route';
+import { getUserFromRuntimeUtsBearer } from '@kilocode/web-shared/lib/user/server';
 import { POST as widgetPushToken } from '@/app/api/mobile/widgets/push-token/route';
 import { lockActivityToken } from '@/lib/activity-token-lock';
 import { GRANT_LIVENESS_DEADLINE_MS, lockPushToken } from '@/lib/delivery-registration-owners';

@@ -139,7 +139,7 @@ export type KiloApiUtsRoute = {
    * The organization the route acts in, read by route code from its own path or query. It is the
    * only organization context of a UTS request: without it the route is personal, and neither a
    * signed `org` claim nor the organization header selects one.
-   * The two global MCP reads are the exception: their signed org is used only to recheck access.
+   * A Kilo MCP call instead acts in its signed org, checked by `acceptsOrganization`.
    */
   organizationId?: string;
   /** The route needs a live UTS session (`sid`); a PAT never has one. */

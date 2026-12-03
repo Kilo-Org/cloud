@@ -131,10 +131,6 @@ describe('kiloApiUtsProcedurePolicy', () => {
       calls('query', 'user.getMe', 'user.listDeviceSessions'),
     ],
     ['a global model read beside a listed one', calls('query', 'models.preferred', 'user.getMe')],
-    [
-      'a global model read beside an unlisted read',
-      calls('query', 'models.preferred', 'models.list'),
-    ],
   ])('%s is mixed', (_label, info) => {
     expect(kiloApiUtsProcedurePolicy(info)).toBe(KILO_API_UTS_MIXED_SCOPES);
   });
@@ -162,6 +158,15 @@ describe('kiloApiUtsProcedurePolicy', () => {
   });
 
   test.each([
+    ['unlisted procedures', calls('query', 'user.listDeviceSessions', 'admin.users.list')],
+    ['models.list, which reads the caller country', calls('query', 'models.list')],
+    ['no procedure', calls('query')],
+    ['no request info', undefined],
+  ])('%s keep the legacy bearer only', (_label, info) => {
+    expect(kiloApiUtsProcedurePolicy(info)).toBeUndefined();
+  });
+
+  test.each([
     ['a debug procedure', single('query', 'debug.badInputError')],
     ['an internal procedure', single('query', 'admin.users.list')],
     ['a native-only procedure', single('mutation', 'cloudEnvironments.setupRuns.publish', {})],
@@ -180,7 +185,7 @@ describe('kiloApiUtsProcedurePolicy', () => {
     ['user.listDeviceSessions, which no consent names', calls('query', 'user.listDeviceSessions')],
     ['no procedure', calls('query')],
     ['no request info', undefined],
-  ])('%s keep the legacy bearer only', (_label, info) => {
+  ])('a call token on %s keeps the legacy bearer only', (_label, info) => {
     expect(kiloApiUtsProcedurePolicy(info, KILO_API_MCP_CALL_SCOPE)).toBeUndefined();
   });
 
@@ -196,8 +201,8 @@ describe('kiloApiUtsProcedurePolicy', () => {
   });
 
   test('a path that only resembles an approved one is unlisted', () => {
-    expect(kiloApiUtsProcedurePolicy(single('query', 'toString'))).toBeUndefined();
-    expect(kiloApiUtsProcedurePolicy(single('query', 'user.getMe.extra'))).toBeUndefined();
+    expect(kiloApiUtsProcedurePolicy(calls('query', 'toString'))).toBeUndefined();
+    expect(kiloApiUtsProcedurePolicy(calls('query', 'user.getMe.extra'))).toBeUndefined();
   });
 
   test('a call token prefers its target even for a listed procedure', () => {

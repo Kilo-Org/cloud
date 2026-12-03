@@ -5,6 +5,7 @@ import {
   RuntimeDelegationDeadlineSchema,
   UTS_TOKEN_EXCHANGE_TARGET_PARAM,
   UtsProcedureTargetSchema,
+  type McpInvokeProcedure,
   type TokenExchangeResponse,
   type TokenExchangeSlowDown,
   type UtsAccessTokenClaims,
@@ -277,17 +278,20 @@ export async function handleTokenExchange(
   if (policy.source === 'access_token' && policy.renewable && exchange.runtime === undefined) {
     return oauthError('unsupported_grant_type', 400);
   }
-  if (scope === KILO_API_MCP_CALL_SCOPE) {
-    if (target === null || !UtsProcedureTargetSchema.safeParse(target).success) {
-      return oauthError('invalid_request', 400, 'the call scope requires one procedure target');
+  // Only a subject-token exchange takes the MCP call target; a work-grant source reads its own.
+  let procedure: McpInvokeProcedure | undefined;
+  if (policy.source === 'access_token') {
+    if (scope === KILO_API_MCP_CALL_SCOPE) {
+      if (target === null || !UtsProcedureTargetSchema.safeParse(target).success) {
+        return oauthError('invalid_request', 400, 'the call scope requires one procedure target');
+      }
+    } else if (targetParam.status !== 'absent') {
+      return oauthError('invalid_request', 400, 'only the call scope accepts a target');
     }
-  } else if (policy.source === 'access_token' && targetParam.status !== 'absent') {
-    return oauthError('invalid_request', 400, 'only the call scope accepts a target');
-  }
-  const procedure =
-    scope === KILO_API_MCP_CALL_SCOPE && target !== null ? mcpInvokeProcedureV1(target) : undefined;
-  if (scope === KILO_API_MCP_CALL_SCOPE && procedure === undefined) {
-    return oauthError('invalid_target', 400, 'the procedure is not in the consented catalog');
+    procedure = target === null ? undefined : mcpInvokeProcedureV1(target);
+    if (target !== null && procedure === undefined) {
+      return oauthError('invalid_target', 400, 'the procedure is not in the consented catalog');
+    }
   }
 
   // 3. The subject token.

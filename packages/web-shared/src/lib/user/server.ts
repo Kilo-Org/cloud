@@ -1674,15 +1674,16 @@ async function resolveKiloApiBearer(
   } else if (!actorAllowed) {
     return utsInsufficientScope('actor_not_allowed', verifierState.resource, uts.scope);
   }
-  // A call token names exactly the one procedure the policy resolved from this request; a read
-  // token names none. The issuer signs the target, so a batch, another path or a raw actor value
-  // can never substitute one.
+  // A call token names exactly the one procedure the policy resolved from this request; any other
+  // token names none. A runtime route's workflow grant always carries its own signed target and
+  // keeps that route's admission unchanged. The issuer signs the target, so a batch, another path
+  // or a raw actor value can never substitute one.
   if (
     mcpCall
       ? typeof verified.claims.target !== 'string' ||
         uts.target === undefined ||
         verified.claims.target !== uts.target
-      : verified.claims.target !== undefined
+      : uts.runtimeActor === undefined && verified.claims.target !== undefined
   ) {
     return utsInsufficientScope('target_not_allowed', verifierState.resource, uts.scope);
   }
@@ -1718,7 +1719,7 @@ async function resolveKiloApiBearer(
 
   // Default to checking membership on the replica. A route may instead authorize with its
   // own primary snapshot after this gate has verified the signed organization binding. The
-  // global Kilo MCP reads do not recheck organization access, so their membership is read from
+  // global MCP resolvers do not recheck organization access, so their membership is read from
   // the primary and a committed removal takes effect on the next request.
   let result: GetAuthResponse;
   try {

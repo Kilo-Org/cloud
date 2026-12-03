@@ -685,7 +685,6 @@ function buildServiceDefs(): ServiceDef[] {
           'AUTO_ROUTING_PRODUCTION_PROFILE_RECEIVER_AUTH=sts',
           'USAGE_RECEIPTS_RECEIVER_AUTH=sts',
           'STS_LOCAL_WORKLOAD=web',
-          'UTS_BROWSER_SESSIONS=on',
           'pnpm',
           'run',
           'dev',

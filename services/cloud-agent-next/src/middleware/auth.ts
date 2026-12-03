@@ -42,7 +42,7 @@ function operationRoute(scope: string, org: 'forbidden' | 'required'): UtsUserRo
 
 /** The personal or organization-bound route name for one forwarded operation. */
 function operationRouteName(
-  operation: 'sessions.read' | 'sessions.write' | 'sessions.history.hydrate',
+  operation: 'sessions.read' | 'sessions.write',
   organization: boolean
 ): keyof typeof kiloApiOperationRoutes {
   return organization ? `${operation}.org` : operation;
@@ -504,11 +504,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
           ? (kiloApiWriteOperation ?? kiloApiReadOperation ?? kiloApiHistoryHydrateOperation)
           : null;
       // sendMessage may look up the model through getSession before submitting a new turn.
-      const kiloApiBaseRoute:
-        | 'sessions.read'
-        | 'sessions.write'
-        | 'sessions.history.hydrate'
-        | null =
+      const kiloApiBaseRoute: 'sessions.read' | 'sessions.write' | null =
         kiloApiOperation === 'sessions.read' &&
         utsWriteEnabled &&
         pathname === '/trpc/getSession' &&
@@ -524,8 +520,19 @@ export const authMiddleware = createMiddleware<HonoContext>(
           );
         }
       }
-      const kiloApiRoute =
-        kiloApiBaseRoute === null
+      // Hydration is its own personal-only authority: it never joins the read/write selector and
+      // never derives an organization-bound route. Any organization on the credential or request
+      // is refused outright.
+      const kiloApiHistoryHydrateRoute = kiloApiOperation === 'sessions.history.hydrate';
+      if (
+        kiloApiHistoryHydrateRoute &&
+        (signedOrg !== undefined || requestOrg !== undefined)
+      ) {
+        return buildTrpcErrorResponse(403, 'Session access denied', procedureName ?? undefined);
+      }
+      const kiloApiRoute = kiloApiHistoryHydrateRoute
+        ? 'sessions.history.hydrate'
+        : kiloApiBaseRoute === null
           ? null
           : operationRouteName(kiloApiBaseRoute, signedOrg !== undefined);
       const kiloApiRequestOrg = kiloApiRoute?.endsWith('.org') ? signedOrg : undefined;

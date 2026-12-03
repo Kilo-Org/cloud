@@ -112,17 +112,26 @@ console.log('fixture import', imported.status);
 
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM });
 
-/** The UTS email sign-in pages, from the page `start` opens up to the redirect the flow ends at. */
+/** The newest sign-in code the development mailbox holds for the user, if any. */
+async function newestCode(): Promise<string | undefined> {
+  const r = await fetch(`${UTS}/__dev/mail?to=${encodeURIComponent(user.email)}`);
+  return r.status === 200 ? String((await r.json()).code) : undefined;
+}
+
+/**
+ * The UTS email sign-in pages, from the email form up to the redirect the flow ends at. Each
+ * sign-in waits for a code newer than the one an earlier sign-in used.
+ */
 async function emailSignIn(page: Page, until: () => Promise<unknown>) {
+  const previous = await newestCode();
   const emailInput = page.locator('input[name=email]').first();
   await emailInput.waitFor();
   await emailInput.fill(user.email);
   await Promise.all([page.waitForURL(`${UTS}/signin/email/start`), emailInput.press('Enter')]);
   let code: string | undefined;
-  for (let i = 0; i < 20 && code === undefined; i++) {
-    const r = await fetch(`${UTS}/__dev/mail?to=${encodeURIComponent(user.email)}`);
-    if (r.status === 200) code = String((await r.json()).code);
-    else await new Promise(res => setTimeout(res, 300));
+  for (let i = 0; i < 30 && (code === undefined || code === previous); i++) {
+    await new Promise(res => setTimeout(res, 300));
+    code = await newestCode();
   }
   const codeInput = page.locator('input[name=code]').first();
   await codeInput.fill(code ?? '');
@@ -166,8 +175,11 @@ async function mobileGrant(scopes: string[]): Promise<Grant> {
       await new Promise(res => setTimeout(res, 200));
     }
   });
+  const landed = new URL(page.url());
   await context.close();
-  if (callback?.searchParams.get('state') !== state) throw new Error('no mobile callback');
+  if (callback?.searchParams.get('state') !== state) {
+    throw new Error(`no mobile callback; the sign-in ended at ${landed.origin}${landed.pathname}`);
+  }
   const exchanged = await form('/token', key, {
     ...selection,
     grant_type: 'authorization_code',

@@ -121,6 +121,7 @@ jobs:
           MODE: ${{ inputs.mode }}
           EXPECT_TOP: ${{ inputs.expect_top }}
           UTS_MIGRATION_TARGET: services/uts/production-migration-target.json
-          UTS_MIGRATION_CA: services/uts/supabase-root-2021-ca.pem
+          # The Supabase Root 2021 CA alone; the target pins its SHA-256.
+          UTS_MIGRATION_CA: services/migration-proxy/container/ca-bundle.pem
           UTS_MIGRATION_DB_PASSWORD: ${{ steps.sts.outputs.UTS_MIGRATION_DB_PASSWORD }}
         run: services/uts/scripts/ci-migrate.sh "$MODE" ${EXPECT_TOP:+"$EXPECT_TOP"}

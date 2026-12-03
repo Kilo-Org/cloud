@@ -1964,7 +1964,7 @@ its Hyperdrive configs, and those configs run with caching disabled.
 | `migrations/` | Ordered SQL migrations, `NNNN_name.sql` |
 | `scripts/migrator.ts` | Applies the migrations and records each file's SHA-256 |
 | `scripts/migrate.sh` | Production migration launcher |
-| `scripts/ci-migrate.sh`, `production-migration-target.json`, `supabase-root-2021-ca.pem` | The production launcher run of the `UTS production migrations` workflow and its pinned target |
+| `scripts/ci-migrate.sh`, `production-migration-target.json` | The production launcher run of the `UTS production migrations` workflow and its pinned target |
 | `scripts/connection.ts` | Connection rules for the admin login: plaintext to loopback only, otherwise verified TLS |
 | `scripts/platform-access.ts`, `scripts/check-platform-access.ts` | Deploy-time check of the platform roles |
 | `scripts/local-db.sh` | Local Postgres 17 container for development and tests |
@@ -2543,8 +2543,9 @@ push workflow runs it.
 The `migrate` job runs in the GitHub environment `uts-production-migrations`. Its required
 reviewers approve each run, in place of the secret admin's approval of a manual break-glass read.
 The job installs the committed target (`production-migration-target.json`, pinning the project
-reference and the SHA-256 of `supabase-root-2021-ca.pem`) as the runner's operator policy and
-copies the pinned Node release to `/usr/local/libexec/kilo/uts-migration-node`.
+reference and the SHA-256 of the Supabase Root 2021 CA file
+`services/migration-proxy/container/ca-bundle.pem`) as the runner's operator policy and copies the
+pinned Node release to `/usr/local/libexec/kilo/uts-migration-node`.
 `scripts/ci-migrate.sh` builds the direct-host URL from the target and the password and runs
 `scripts/migrate.sh`; it never prints either.
 

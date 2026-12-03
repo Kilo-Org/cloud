@@ -49,8 +49,13 @@ async function authorizeLegacy(req: NextRequest): Promise<NextResponse | null> {
   return null;
 }
 
+type AccountBlockLookupFailure = 'account_block_lookup_failed';
+
 type SnapshotOutcome = { status: number } & (
-  | (ActiveSessionsReadFailure & { classification?: 'account_blocked' })
+  | (ActiveSessionsReadFailure & {
+      classification?: 'account_blocked';
+      failureCode?: AccountBlockLookupFailure;
+    })
   | {
       stage: 'authorization';
       reason: 'authorization_failed' | 'scope_denied' | 'scope_check_failed';
@@ -71,15 +76,17 @@ function logOutcome(outcome: SnapshotOutcome): void {
   else console.info(line);
 }
 
-async function isSnapshotAccountBlocked(userId: string): Promise<boolean> {
+async function readSnapshotAccountBlockStatus(
+  userId: string
+): Promise<'blocked' | 'not_blocked' | AccountBlockLookupFailure> {
   try {
     const user = await db.query.kilocode_users.findFirst({
       columns: { blocked_at: true, blocked_reason: true },
       where: eq(kilocode_users.id, userId),
     });
-    return user !== undefined && isBlockedAccount(user);
+    return user !== undefined && isBlockedAccount(user) ? 'blocked' : 'not_blocked';
   } catch {
-    return false;
+    return 'account_block_lookup_failed';
   }
 }
 
@@ -161,11 +168,17 @@ export async function POST(req: NextRequest) {
         failure.reason === 'upstream_non_ok' &&
         failure.stage === 'fetch_headers' &&
         failure.upstreamStatus === 401 &&
-        failure.refusalId &&
-        (await isSnapshotAccountBlocked(userId))
+        failure.refusalId
       ) {
-        logOutcome({ ...failure, classification: 'account_blocked', status: 500 });
-        return new Response(null, { status: 500 });
+        const blockStatus = await readSnapshotAccountBlockStatus(userId);
+        if (blockStatus === 'blocked') {
+          logOutcome({ ...failure, classification: 'account_blocked', status: 500 });
+          return new Response(null, { status: 500 });
+        }
+        if (blockStatus === 'account_block_lookup_failed') {
+          logOutcome({ ...failure, failureCode: blockStatus, status: 500 });
+          throw error;
+        }
       }
       logOutcome({ ...failure, status: 500 });
     } else {

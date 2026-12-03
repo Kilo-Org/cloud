@@ -193,22 +193,44 @@ describe('POST /api/internal/glanceable-agents-snapshot', () => {
     expect(console.error).not.toHaveBeenCalled();
   });
 
-  it.each(['missing', 'unblocked', 'lookup failure'])(
-    'rethrows the upstream 401 for a %s account result',
+  it.each(['missing', 'unblocked'])(
+    'rethrows the upstream 401 without a lookup failure code for a %s account',
     async result => {
       const refusalId = crypto.randomUUID();
       mockFetch.mockResolvedValue(ingestResponse(401, refusalId));
-      if (result === 'lookup failure')
-        mockAccountLookup.mockRejectedValue(new Error('read failed'));
-      else {
-        mockAccountLookup.mockResolvedValue(
-          result === 'missing' ? undefined : { blocked_at: null, blocked_reason: null }
-        );
-      }
+      mockAccountLookup.mockResolvedValue(
+        result === 'missing' ? undefined : { blocked_at: null, blocked_reason: null }
+      );
       await expectUpstreamError(401, refusalId);
       expect(mockAccountLookup).toHaveBeenCalledTimes(1);
     }
   );
+
+  it('counts a lookup failure without replacing the original upstream error', async () => {
+    const failure = {
+      reason: 'upstream_non_ok',
+      stage: 'fetch_headers',
+      upstreamStatus: 401,
+      refusalId: crypto.randomUUID(),
+    } as const;
+    const upstreamError = new ActiveSessionsReadError(failure);
+    mockedBuild.mockRejectedValueOnce(upstreamError);
+    mockAccountLookup.mockRejectedValueOnce(new Error('database read failed'));
+
+    await expect(POST(request())).rejects.toBe(upstreamError);
+
+    expect(mockAccountLookup).toHaveBeenCalledTimes(1);
+    expect(console.error).toHaveBeenCalledTimes(1);
+    expect(console.error).toHaveBeenCalledWith(
+      JSON.stringify({
+        event: 'glanceable_agents_snapshot_outcome',
+        ...failure,
+        failureCode: 'account_block_lookup_failed',
+        status: 500,
+      })
+    );
+    expect(console.warn).not.toHaveBeenCalled();
+  });
 
   it.each([
     { upstreamStatus: 401, header: 'missing', redirected: false },

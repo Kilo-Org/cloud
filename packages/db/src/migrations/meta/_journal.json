@@ -2913,6 +2913,13 @@
       "when": 1796267455230,
       "tag": "0415_legacy_device_auth_issuance",
       "breakpoints": true
+    },
+    {
+      "idx": 416,
+      "version": "7",
+      "when": 1796276234641,
+      "tag": "0416_live_roster_fence",
+      "breakpoints": true
     }
   ]
 }

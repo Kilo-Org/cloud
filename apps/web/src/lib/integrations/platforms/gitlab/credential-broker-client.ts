@@ -3,6 +3,7 @@ import 'server-only';
 import { z } from 'zod';
 import { GIT_TOKEN_SERVICE_API_URL } from '@kilocode/web-shared/lib/config.server';
 import { gitTokenServiceAuth } from '../git-token-service-auth';
+import { gitLabCredentialIssuer, gitLabForgeBearer } from './forge-grant';
 
 const GITLAB_CREDENTIAL_RESPONSE_MAX_BYTES = 16_384;
 const GITLAB_CREDENTIAL_REQUEST_TIMEOUT_MS = 30_000;
@@ -97,13 +98,34 @@ export async function fetchGitLabCredential(
   const parsedSelector = GitLabCredentialSelectorSchema.safeParse(selector);
   if (!parsedSelector.success) return { status: 'invalid_request' };
   if (!GIT_TOKEN_SERVICE_API_URL) return { status: 'temporarily_unavailable' };
-
   const path = '/internal/gitlab/credentials';
   const body = JSON.stringify(parsedSelector.data);
 
+  // The UTS issuer covers the project-exact read only, and never falls back to the legacy
+  // request: a refused or unavailable grant is the answer.
+  let sender = actor;
+  let utsBearer: string | undefined;
+  if (parsedSelector.data.credential === 'project-exact' && gitLabCredentialIssuer() === 'uts') {
+    const bearer = await gitLabForgeBearer(
+      actor,
+      parsedSelector.data.integrationId,
+      parsedSelector.data.projectId
+    );
+    if (bearer.kind === 'refused') return { status: 'reconnect_required' };
+    if (bearer.kind === 'unavailable') return { status: 'temporarily_unavailable' };
+    sender = bearer.actor;
+    utsBearer = bearer.token;
+  }
+
   let response: Response;
   try {
-    const { headers } = await gitTokenServiceAuth(path, actor.userId, actor.organizationId, body);
+    const { headers } = await gitTokenServiceAuth(
+      path,
+      sender.userId,
+      sender.organizationId,
+      body,
+      utsBearer
+    );
     response = await fetch(`${GIT_TOKEN_SERVICE_API_URL}${path}`, {
       method: 'POST',
       headers: {
@@ -117,6 +139,10 @@ export async function fetchGitLabCredential(
     });
   } catch {
     return { status: 'temporarily_unavailable' };
+  }
+  // A refused workflow token (revoked grant, wrong tenant, project or account) is final.
+  if (utsBearer !== undefined && (response.status === 401 || response.status === 403)) {
+    return { status: 'reconnect_required' };
   }
   if (!response.ok || response.redirected) return { status: 'temporarily_unavailable' };
 

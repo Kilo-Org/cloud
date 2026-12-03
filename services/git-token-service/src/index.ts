@@ -1897,6 +1897,12 @@ export default {
           { status: 400, headers: { 'Cache-Control': 'no-store' } }
         );
       }
+      if (admission.kind === 'uts' && admission.expiresAt <= Math.floor(Date.now() / 1000)) {
+        return Response.json(
+          { error: 'unauthorized' },
+          { status: 401, headers: { 'Cache-Control': 'no-store' } }
+        );
+      }
       try {
         const result = await handleGitLabCredentialBrokerRequest(
           env,
@@ -1905,7 +1911,8 @@ export default {
             ...(authorization.organizationId ? { orgId: authorization.organizationId } : {}),
           },
           parsed.data,
-          ctx
+          ctx,
+          admission.kind === 'uts' ? admission.grantId : undefined
         );
         return Response.json(result, { headers: { 'Cache-Control': 'no-store' } });
       } catch {

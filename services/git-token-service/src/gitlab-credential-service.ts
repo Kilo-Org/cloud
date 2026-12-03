@@ -10,6 +10,7 @@ import {
   buildGitLabProjectAccessTokenAad,
   type GitLabCredentialOwner,
   type GitLabOAuthCredentialRow,
+  type GitLabForgeGrantBinding,
 } from '@kilocode/worker-utils/gitlab-credential';
 import { normalizeGitLabInstanceUrl } from '@kilocode/worker-utils/gitlab-url';
 import type { GitLabCredentialCrypto } from './gitlab-credential-crypto.js';
@@ -30,6 +31,10 @@ export type GitLabCredentialParent = {
   providerBaseUrl: string | null;
   providerSubjectId?: string | null;
   providerSubjectLogin?: string | null;
+  /** The integration's stored `git-forge` workflow grant, read with the integration row. */
+  forgeGrant?: GitLabForgeGrantBinding | null;
+  /** The projects a forge grant reaches: those with a Kilo-configured webhook. */
+  enabledProjectIds?: ReadonlySet<string>;
 };
 
 export type GitLabCredentialFence = {
@@ -123,9 +128,15 @@ export class GitLabCredentialService {
     return this.store.hasProjectCredentialCandidates({ actor, integrationId });
   }
 
+  /**
+   * `workflowGrantId` is the `sid` of a verified workflow token. With it, the read succeeds only
+   * for a project-exact credential of an enabled project, when that grant is the one stored on
+   * the integration for this subject, tenant and the integration's live GitLab account.
+   */
   async getCredential(
     actor: GitLabCredentialActor,
-    selector: GitLabCredentialSelector
+    selector: GitLabCredentialSelector,
+    workflowGrantId?: string
   ): Promise<GitLabCredentialResult> {
     let loaded: Awaited<ReturnType<GitLabCredentialStore['findCredential']>>;
     try {
@@ -146,6 +157,22 @@ export class GitLabCredentialService {
       parent.integrationStatus !== 'active'
     ) {
       return { status: 'reconnect_required' };
+    }
+    if (workflowGrantId !== undefined) {
+      const grant = parent.forgeGrant;
+      if (
+        selector.credential !== 'project-exact' ||
+        !grant ||
+        grant.grant_id !== workflowGrantId ||
+        grant.subject_user_id !== actor.userId ||
+        grant.organization_id !== (actor.orgId ?? null) ||
+        parent.providerSubjectId === null ||
+        parent.providerSubjectId === undefined ||
+        grant.provider_account_id !== parent.providerSubjectId ||
+        !parent.enabledProjectIds?.has(selector.projectId)
+      ) {
+        return { status: 'reconnect_required' };
+      }
     }
     if (loaded.credential === null || loaded.credential === undefined) {
       return { status: 'credential_absent' };

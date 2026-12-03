@@ -80,6 +80,7 @@ import {
   type StoredProjectTokenRemoval,
 } from '@/lib/integrations/platforms/gitlab/project-token-handles';
 import {
+  GITLAB_FORGE_GRANT_METADATA_KEY,
   GitLabPersonalAccessTokenMetadataSchema,
   GitLabProjectAccessTokenMetadataSchema,
 } from '@kilocode/worker-utils/gitlab-credential';
@@ -815,6 +816,7 @@ export async function disconnectGitLabIntegration(owner: Owner, actingUserId: st
         'client_id',
         'client_secret',
         'auth_type',
+        GITLAB_FORGE_GRANT_METADATA_KEY,
       ],
     });
     await tx

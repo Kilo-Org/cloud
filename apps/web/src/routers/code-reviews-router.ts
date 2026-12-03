@@ -21,6 +21,7 @@ import {
   syncWebhooksForRepositories,
   type ConfiguredWebhook,
 } from '@/lib/integrations/platforms/gitlab/webhook-sync';
+import { enrollGitLabForgeGrant } from '@/lib/integrations/platforms/gitlab/forge-grant';
 import {
   getValidGitLabToken,
   isGitLabCredentialConnected,
@@ -471,6 +472,9 @@ export const personalReviewAgentRouter = createTRPCRouter({
                   integration.id
                 );
 
+                const forgeGrant = await enrollGitLabForgeGrant(ctx.user.id, integration.id);
+                logExceptInTest('[saveReviewConfig] GitLab forge grant', { outcome: forgeGrant });
+
                 webhookSyncResult = {
                   created: result.created.length,
                   updated: result.updated.length,
@@ -714,6 +718,9 @@ export const personalReviewAgentRouter = createTRPCRouter({
                   },
                   integration.id
                 );
+
+                const forgeGrant = await enrollGitLabForgeGrant(ctx.user.id, integration.id);
+                logExceptInTest('[patchReviewConfig] GitLab forge grant', { outcome: forgeGrant });
 
                 webhookSyncResult = {
                   created: result.created.length,

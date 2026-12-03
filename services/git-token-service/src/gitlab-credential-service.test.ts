@@ -443,3 +443,105 @@ describe('GitLabCredentialService', () => {
     ).resolves.toMatchObject({ status: 'available', token: 'glpat-project-secret' });
   });
 });
+
+describe('GitLabCredentialService workflow grant reads', () => {
+  const grantId = '0b6b2a43-4e55-4d9a-9d5e-9a0f4c7a1d11';
+  const otherOrg = '6f1c1c9e-3b7a-4f7e-8a3c-1f2b3c4d5e6f';
+  const grant = {
+    grant_id: grantId,
+    subject_user_id: 'user-1',
+    organization_id: null,
+    provider_account_id: '77',
+  };
+
+  function serviceFor(parent: Partial<Parameters<typeof parentWith>[0]> = {}) {
+    const fixture = encryptedProjectTokenFixture();
+    const store: GitLabCredentialStore = {
+      findCredential: async () => ({
+        parent: parentWith(parent),
+        credential: {
+          id: 'project-credential-1',
+          platform_integration_id: 'integration-1',
+          token_encrypted: fixture.tokenEncrypted,
+          expires_at: null,
+          provider_credential_type: 'project_access_token',
+          provider_resource_id: '42',
+          provider_base_url: 'https://gitlab.example.com',
+          authorized_by_user_id: null,
+          provider_metadata: {
+            providerCredentialId: '9',
+            expiresOn: '2027-07-13',
+            authorizedAccountId: '77',
+          },
+          provider_scopes: null,
+          provider_verified_at: null,
+          credential_version: 3,
+          last_validated_at: null,
+          last_used_at: null,
+          created_at: now,
+          updated_at: now,
+        },
+      }),
+      hasProjectCredentialCandidates: async () => true,
+      markUsed: async () => true,
+    };
+    return new GitLabCredentialService(store, fixture.crypto);
+  }
+
+  function parentWith(overrides: {
+    forgeGrant?: typeof grant | null;
+    enabledProjectIds?: ReadonlySet<string>;
+    providerSubjectId?: string | null;
+  }) {
+    return {
+      integrationId: 'integration-1',
+      platform: 'gitlab',
+      integrationType: 'oauth',
+      integrationStatus: 'active',
+      ownedByUserId: 'user-1',
+      ownedByOrganizationId: null,
+      providerBaseUrl: 'https://gitlab.example.com',
+      providerSubjectId: '77',
+      forgeGrant: grant,
+      enabledProjectIds: new Set(['42']),
+      ...overrides,
+    };
+  }
+
+  const project = { credential: 'project-exact', integrationId: 'integration-1', projectId: '42' } as const;
+
+  it('releases the enabled project credential for the stored grant', async () => {
+    await expect(
+      serviceFor().getCredential({ userId: 'user-1' }, project, grantId)
+    ).resolves.toMatchObject({ status: 'available', token: 'glpat-project-secret' });
+  });
+
+  it.each([
+    ['another grant', {}, { userId: 'user-1' }, project, '2c5e1c9a-6a77-4a55-9a43-5c1d1e0f9b22'],
+    ['no stored grant', { forgeGrant: null }, { userId: 'user-1' }, project, grantId],
+    ['a subject that is not the grant subject', {}, { userId: 'user-2' }, project, grantId],
+    ['another tenant', {}, { userId: 'user-1', orgId: otherOrg }, project, grantId],
+    ['a disabled project', { enabledProjectIds: new Set<string>() }, { userId: 'user-1' }, project, grantId],
+    ['a replaced GitLab account', { providerSubjectId: '78' }, { userId: 'user-1' }, project, grantId],
+    [
+      'the integration credential',
+      {},
+      { userId: 'user-1' },
+      { credential: 'integration', integrationId: 'integration-1' } as const,
+      grantId,
+    ],
+  ] as const)('refuses %s', async (_name, parent, actor, selector, presented) => {
+    await expect(
+      serviceFor(parent).getCredential(actor, selector, presented)
+    ).resolves.toEqual({ status: 'reconnect_required' });
+  });
+
+  it('keeps the legacy read unchanged without a grant', async () => {
+    await expect(
+      serviceFor({ forgeGrant: null, enabledProjectIds: new Set() }).getCredential(
+        { userId: 'user-1' },
+        project
+      )
+    ).resolves.toMatchObject({ status: 'available' });
+  });
+});

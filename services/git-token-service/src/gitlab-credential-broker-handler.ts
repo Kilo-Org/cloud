@@ -42,7 +42,8 @@ export function createGitLabCredentialBroker(
 ): GitLabCredentialBroker {
   const credentialService = createGitLabCredentialService(env, ctx);
   return new GitLabCredentialBroker({
-    getEncryptedCredential: (actor, selector) => credentialService.getCredential(actor, selector),
+    getEncryptedCredential: (actor, selector, workflowGrantId) =>
+      credentialService.getCredential(actor, selector, workflowGrantId),
     hasProjectCredentialCandidates: (actor, integrationId) =>
       credentialService.hasProjectCredentialCandidates(actor, integrationId),
   });
@@ -52,9 +53,14 @@ export async function handleGitLabCredentialBrokerRequest(
   env: CloudflareEnv,
   actor: GitLabCredentialActor,
   selector: GitLabCredentialBrokerRequest,
-  ctx?: SecretsExecutionContext
+  ctx?: SecretsExecutionContext,
+  workflowGrantId?: string
 ) {
-  const result = await createGitLabCredentialBroker(env, ctx).resolveCredential(actor, selector);
+  const result = await createGitLabCredentialBroker(env, ctx).resolveCredential(
+    actor,
+    selector,
+    workflowGrantId
+  );
   if (result.status !== 'available') return result;
   return {
     status: 'available',

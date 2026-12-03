@@ -564,6 +564,13 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     requiresSession: true,
     orgRoles: 'any',
   }),
+  // One GitLab project-exact credential read for an integration's unattended review work, minted
+  // only from the `git-forge` workflow grant its user gave while enabling GitLab projects. The
+  // token service rechecks the integration's stored grant, tenant, GitLab account and project.
+  'git-token-service:gitlab.credentials.read': firstPartyScope('git-token-service', [BFF], {
+    requiresSession: true,
+    lifetimeSeconds: SHORT_LIFETIME_SECONDS,
+  }),
   // Phase 4 Batch A (2026-11-26). The attribution Worker rechecks the exact role itself.
   'ai-attribution:identity.read': firstPartyScope('ai-attribution', [CLI], {
     requiresSession: true,

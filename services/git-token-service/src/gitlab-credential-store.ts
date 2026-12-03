@@ -84,6 +84,8 @@ export class DrizzleGitLabCredentialStore implements GitLabCredentialStore {
         providerBaseUrl,
         providerSubjectId: integration.accountId,
         providerSubjectLogin: integration.accountLogin,
+        forgeGrant: integration.forgeGrant,
+        enabledProjectIds: integration.enabledProjectIds,
       },
       credential,
     };

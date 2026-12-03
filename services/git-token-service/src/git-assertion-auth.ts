@@ -5,9 +5,11 @@ import {
 } from '@kilocode/sts-contracts';
 import {
   createUtsUserGate,
+  userBearerAcceptance,
   userBearerFamily,
   type UtsFeedBinding,
 } from '@kilocode/worker-uts-auth';
+import { GITLAB_CREDENTIALS_READ_SCOPE } from '@kilocode/worker-utils/gitlab-credential';
 import {
   GIT_TOKEN_REQUEST_MAX_BYTES,
   readGitAssertionVerifyingKeys,
@@ -31,6 +33,12 @@ import { readBoundedBytes } from './lib/bounded-read.js';
 export type GitAssertionEnv = InternalReceiverEnv & {
   GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS?: string;
   USER_BEARER_ACCEPT?: string;
+  /**
+   * The GitLab project-exact credential read's own user-bearer mode, with `USER_BEARER_ACCEPT`
+   * semantics: unset or `legacy-only` refuses a UTS workflow token; `uts-only` refuses the
+   * Web-signed assertion.
+   */
+  GITLAB_CREDENTIALS_BEARER_ACCEPT?: string;
   WORKER_ENV?: string;
   ENVIRONMENT?: string;
   UTS_FEED?: UtsFeedBinding;
@@ -39,8 +47,10 @@ export type GitAssertionEnv = InternalReceiverEnv & {
 type Admission =
   | { kind: 'legacy' }
   | { kind: 'sts'; actor: GitAssertionActor; bytes: Uint8Array<ArrayBuffer> }
-  | { kind: 'uts'; actor: GitAssertionActor; expiresAt: number }
+  | { kind: 'uts'; actor: GitAssertionActor; expiresAt: number; grantId: string }
   | { kind: 'refused'; response: Response };
+
+const GITLAB_CREDENTIALS_PATH = '/internal/gitlab/credentials';
 
 const routes = new Map(
   Object.entries(STS_GIT_TOKEN_SERVICE_ROUTES).map(([path, { scope }]) => [
@@ -65,6 +75,13 @@ const disconnectGate = createUtsUserGate({
       requiresSession: true,
       org: 'forbidden',
     },
+    // An integration's unattended project-exact read, from the `git-forge` grant its user gave.
+    'gitlab-credentials': {
+      scope: GITLAB_CREDENTIALS_READ_SCOPE,
+      requiresSession: true,
+      org: 'optional',
+      actorWorkloads: ['web'],
+    },
   },
 });
 
@@ -74,6 +91,10 @@ function disconnectGateEnv(env: GitAssertionEnv) {
     environment: env.WORKER_ENV ?? env.ENVIRONMENT,
     feed: env.UTS_FEED,
   };
+}
+
+function gitLabCredentialsGateEnv(env: GitAssertionEnv) {
+  return { ...disconnectGateEnv(env), mode: env.GITLAB_CREDENTIALS_BEARER_ACCEPT };
 }
 
 export function gitBrowserResourceMetadata(env: GitAssertionEnv): Response {
@@ -130,6 +151,33 @@ export async function admitGitAssertion(
   if (workload === undefined) return legacy;
   if (!assertion) return refused(401, 'unauthorized');
   if (assertion.length <= 2048 && userBearerFamily(assertion) === 'uts') {
+    if (path === GITLAB_CREDENTIALS_PATH) {
+      const decision = await disconnectGate.decide(
+        assertion,
+        gitLabCredentialsGateEnv(env),
+        'gitlab-credentials',
+        promise => ctx?.waitUntil(promise)
+      );
+      if (decision.kind === 'refused') return { kind: 'refused', response: decision.response };
+      if (
+        decision.kind !== 'uts' ||
+        decision.claims.scope !== GITLAB_CREDENTIALS_READ_SCOPE ||
+        decision.claims.workflow_grant !== true ||
+        decision.claims.req !== 'web' ||
+        decision.claims.bot_user !== undefined
+      )
+        return refused(401, 'unauthorized');
+      observeInternalAuth('git-token-service', route.label, 'sts', workload);
+      return {
+        kind: 'uts',
+        actor: {
+          kiloUserId: decision.caller.userId,
+          ...(decision.caller.org !== null ? { organizationId: decision.caller.org } : {}),
+        },
+        expiresAt: decision.claims.exp,
+        grantId: decision.caller.sessionId,
+      };
+    }
     if (path !== '/internal/github-user-authorizations/disconnect')
       return refused(401, 'unauthorized');
     const decision = await disconnectGate.decide(
@@ -151,8 +199,15 @@ export async function admitGitAssertion(
       kind: 'uts',
       actor: { kiloUserId: decision.caller.userId },
       expiresAt: decision.claims.exp,
+      grantId: decision.caller.sessionId,
     };
   }
+  // Once the GitLab read accepts UTS only, the Web-signed assertion no longer reaches it.
+  if (
+    path === GITLAB_CREDENTIALS_PATH &&
+    userBearerAcceptance(env.GITLAB_CREDENTIALS_BEARER_ACCEPT)?.legacy === false
+  )
+    return refused(401, 'unauthorized');
 
   const environment = StsEnvironmentSchema.safeParse(env.STS_ENVIRONMENT);
   const source = env.GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS;

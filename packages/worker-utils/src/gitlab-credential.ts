@@ -241,3 +241,53 @@ export function buildGitLabProjectAccessTokenAad(input: GitLabProjectAccessToken
     providerCredentialType: 'project_access_token',
   });
 }
+
+/** The UTS scope of one GitLab project-exact credential read through a durable workflow grant. */
+export const GITLAB_CREDENTIALS_READ_SCOPE = 'git-token-service:gitlab.credentials.read';
+
+/** The integration metadata key that holds the integration's durable `git-forge` grant. */
+export const GITLAB_FORGE_GRANT_METADATA_KEY = 'uts_forge_grant';
+
+/**
+ * The `git-forge` workflow grant a user gave while enabling GitLab projects, stored on the
+ * integration row. It binds the grant to its subject, the integration's tenant and the GitLab
+ * account the integration was connected with. The projects it covers are the integration's
+ * Kilo-configured project webhooks, so disabling a project ends the grant's reach there.
+ */
+export const GitLabForgeGrantBindingSchema = z
+  .object({
+    grant_id: z.uuid(),
+    subject_user_id: z.string().min(1),
+    organization_id: z.uuid().nullable(),
+    provider_account_id: GitLabPositiveDecimalIdSchema,
+  })
+  .strict();
+
+export type GitLabForgeGrantBinding = z.infer<typeof GitLabForgeGrantBindingSchema>;
+
+const GitLabForgeGrantMetadataSchema = z
+  .object({
+    [GITLAB_FORGE_GRANT_METADATA_KEY]: GitLabForgeGrantBindingSchema,
+  })
+  .loose();
+
+const GitLabConfiguredWebhooksMetadataSchema = z
+  .object({ configured_webhooks: z.record(z.string(), z.unknown()) })
+  .loose();
+
+/** The binding in integration metadata, or null when there is none or it is malformed. */
+export function readGitLabForgeGrantBinding(metadata: unknown): GitLabForgeGrantBinding | null {
+  const parsed = GitLabForgeGrantMetadataSchema.safeParse(metadata);
+  return parsed.success ? parsed.data[GITLAB_FORGE_GRANT_METADATA_KEY] : null;
+}
+
+/** The project ids that have a Kilo-configured webhook in integration metadata. */
+export function gitLabConfiguredWebhookProjectIds(metadata: unknown): ReadonlySet<string> {
+  const parsed = GitLabConfiguredWebhooksMetadataSchema.safeParse(metadata);
+  if (!parsed.success) return new Set();
+  return new Set(
+    Object.keys(parsed.data.configured_webhooks).filter(
+      id => GitLabPositiveDecimalIdSchema.safeParse(id).success
+    )
+  );
+}

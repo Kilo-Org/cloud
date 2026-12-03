@@ -142,7 +142,7 @@ function launchToken(overrides: Record<string, unknown> = {}) {
     jti: launchId,
     req: 'web',
     client_id: 'kilo-web',
-    workflow_grant: true,
+    workflow_grant: true as const,
     ...overrides,
   };
   return fixture.mint(claims);
@@ -276,7 +276,7 @@ beforeAll(() => {
       client_id: 'kilo-web',
       sid: delegationId,
       workflow_root: grantId,
-      workflow_grant: true,
+      workflow_grant: true as const,
       target: active.wrongRuntimeTarget ? otherSessionId : sessionId,
       exp: Math.floor(Date.now() / 1000) + (issue ? 30 : 270),
     };

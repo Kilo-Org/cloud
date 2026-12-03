@@ -1437,6 +1437,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     const { metadata, message, sandboxSelection, runtimeAuthorizationSeal } = parsed.data;
 
     if (this.metadata !== null && this.registration !== null) {
+      // A bot session is registered and driven only through the split registration.
+      if (this.metadata.auth.botRuntime || metadata.auth.botRuntime) {
+        return createFailure('BAD_REQUEST', 'Bot runtime reservation denied');
+      }
       if (!this.matchesExistingRegistration(metadata, message.messageId, sandboxSelection)) {
         return createFailure(
           'BAD_REQUEST',
@@ -1486,13 +1490,19 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       if (this.isRetiredRegistration(validated.data))
         return createFailure('NOT_FOUND', 'Session was deleted');
       if (this.metadata !== null && this.registration !== null) {
+        if (this.metadata.auth.botRuntime || metadata.auth.botRuntime) {
+          return createFailure('BAD_REQUEST', 'Bot runtime reservation denied');
+        }
         return this.matchesExistingRegistration(metadata, message.messageId, sandboxSelection)
           ? null
           : createFailure('BAD_REQUEST', 'Registration does not match the existing session intent');
       }
+      // A bot registers only through the split registration, which publishes its Session Ingest
+      // ownership first; this create refuses it before it stores or sends anything.
       const botRefusal = await this.botRegistrationRefusal(
         validated.data,
-        runtimeAuthorizationSeal !== undefined
+        runtimeAuthorizationSeal !== undefined,
+        false
       );
       if (botRefusal !== null) return botRefusal;
       if (validated.data.clone === undefined) markHistoryHydrated(this.ctx.storage);
@@ -1525,12 +1535,17 @@ export class SandboxSessionV2 extends DurableObject<Env> {
    * A session holding a stored bot reservation registers only as that bot: the flag, the matching
    * reservation and live lease, the lease's token and no user seal. A bot registration needs that
    * reservation. So the flag Stop and Delete read agrees with the stored authority handles read.
-   * Later metadata writes carry the registered auth forward unchanged.
+   * Only the split registration, which publishes the bot's Session Ingest ownership, may register
+   * a bot at all. Later metadata writes carry the registered auth forward unchanged.
    */
   private async botRegistrationRefusal(
     metadata: SessionMetadata,
-    userSealed: boolean
+    userSealed: boolean,
+    botRegistration: boolean
   ): Promise<ReturnType<typeof createFailure> | null> {
+    if (metadata.auth.botRuntime && !botRegistration) {
+      return createFailure('BAD_REQUEST', 'Bot runtime reservation denied');
+    }
     if (!metadata.auth.botRuntime) {
       return (await this.botRuntime.hasReservation())
         ? createFailure('BAD_REQUEST', 'Bot runtime reservation denied')
@@ -1735,7 +1750,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     const serialized = serializeSessionMetadata(metadata);
     const botRefusal = await this.botRegistrationRefusal(
       metadata,
-      runtimeAuthorizationSeal !== undefined
+      runtimeAuthorizationSeal !== undefined,
+      true
     );
     if (botRefusal !== null) return { ...botRefusal, rejectionReason: 'intent_mismatch' };
     if (metadata.auth.botRuntime) {

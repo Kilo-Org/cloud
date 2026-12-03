@@ -250,6 +250,8 @@ async function launchBot({
   )}.sig`;
   const stub = sessions.getByName(sessionDoName(GRANT_OWNER, sessionId));
   const peer = new FakeSandboxPeer();
+  let published = 0;
+  let initialInput: Parameters<SandboxSessionV2['createSessionWithInitialAdmission']>[0] | undefined;
   const registered = await runInDurableObject(stub, async (instance, state) => {
     Object.assign(instance.env, {
       NEXTAUTH_SECRET: SECRET,
@@ -259,6 +261,7 @@ async function launchBot({
       STS: sts,
       SESSION_INGEST: {
         async createSessionForCloudAgent() {
+          published += 1;
           return { status: 'ready', clone: { sessionId: kiloSessionId, copiedItemCount: 0 } };
         },
       },
@@ -317,16 +320,15 @@ async function launchBot({
       sandboxSelection: { provider: 'cloudflare-containers' as const },
       ...(seal ? { runtimeAuthorizationSeal: await userSeal(sessionId, authorizationId) } : {}),
     };
-    if (via === 'initial') {
-      return instance.createSessionWithInitialAdmission({
-        ...common,
-        message: {
-          messageId: initialMessageId,
-          turn: { type: 'prompt', prompt: 'Run' },
-          agent: { mode: 'code', model: 'test/model' },
-        },
-      });
-    }
+    initialInput = {
+      ...common,
+      message: {
+        messageId: initialMessageId,
+        turn: { type: 'prompt', prompt: 'Run' },
+        agent: { mode: 'code', model: 'test/model' },
+      },
+    };
+    if (via === 'initial') return instance.createSessionWithInitialAdmission(initialInput);
     return instance.registerSessionFromMetadata(common, {
       sessionId: kiloSessionId,
       cloudAgentSessionId: sessionId,
@@ -335,7 +337,8 @@ async function launchBot({
       createdOnPlatform: 'slack',
     });
   });
-  return { stub, peer, kiloToken, registered };
+  if (initialInput === undefined) throw new Error('expected the create input');
+  return { stub, peer, kiloToken, registered, published: () => published, initialInput };
 }
 
 /**
@@ -1335,7 +1338,7 @@ describe('C5 sandbox grant through the Session DO', () => {
       Object.assign(env, { RUNTIME_HANDLE_ISSUER: 'legacy' });
     });
 
-    it.each(['split', 'initial'] as const)(
+    it.each(['split'] as const)(
       'serves a reserved bot runtime its lease-backed handle until Stop and Delete (%s)',
       async via => {
         const { stub, peer, kiloToken, registered } = await launchBot({ via });
@@ -1399,7 +1402,6 @@ describe('C5 sandbox grant through the Session DO', () => {
     it.each([
       { via: 'split', firstStatus: 204 },
       { via: 'split', firstStatus: 503 },
-      { via: 'initial', firstStatus: 204 },
     ] as const)(
       'revokes a reserved bot on Delete with no Stop first ($via; UTS answers $firstStatus first)',
       async ({ via, firstStatus }) => {
@@ -1478,6 +1480,40 @@ describe('C5 sandbox grant through the Session DO', () => {
       await expect(
         stub.issueRuntimeCredentialProxyGrant(fence('alloc_bot'), ATTEMPT)
       ).resolves.not.toEqual(expect.any(String));
+    });
+
+    it('refuses a properly reserved bot at the create with initial admission, with no effects', async () => {
+      const { stub, peer, registered, published } = await launchBot({ via: 'initial' });
+      expect(registered).toMatchObject({ success: false });
+      expect(published()).toBe(0);
+      expect(peer.prepareCalls).toHaveLength(0);
+      expect(peer.deliverCalls).toHaveLength(0);
+      const stored = await runInDurableObject(stub, async (instance, state) => ({
+        metadata: await instance.getMetadata(),
+        reservation: await state.storage.get('bot_runtime_reservation'),
+        lease: await state.storage.get('bot_runtime_lease'),
+      }));
+      expect(stored.metadata).toBeNull();
+      expect(stored.reservation).toBeDefined();
+      expect(stored.lease).toBeDefined();
+      await expect(
+        stub.issueRuntimeCredentialProxyGrant(fence('alloc_bot'), ATTEMPT)
+      ).resolves.not.toEqual(expect.any(String));
+    });
+
+    it('refuses a replay of a registered bot through the create with initial admission', async () => {
+      const { stub, peer, registered, initialInput } = await launchBot();
+      expect(registered).toMatchObject({ success: true });
+      const messages = async () => {
+        const snapshot = await stub.getSession();
+        return 'messages' in snapshot ? snapshot.messages.length : 0;
+      };
+      const before = await messages();
+      await expect(stub.createSessionWithInitialAdmission(initialInput)).resolves.toMatchObject({
+        success: false,
+      });
+      expect(await messages()).toBe(before);
+      expect(peer.deliverCalls).toHaveLength(0);
     });
 
     it('refuses a user runtime a handle without its sandbox grant', async () => {

@@ -436,10 +436,13 @@ describe('authorization server switch', () => {
   it('offers the separate organization consent only with both selectors on', async () => {
     const request = new Request(`http://localhost:8815${metadataPath}`);
     const env = { ...fixture, KILO_MCP_ORG_PENDING_INTERACTIONS: 'on' };
-    expect(mcpAuthorizationRoute(request, { ...env, KILO_MCP_AUTHORIZATION_SERVER: 'legacy' })).toBe(
-      null
-    );
-    const response = mcpAuthorizationRoute(request, { ...env, KILO_MCP_AUTHORIZATION_SERVER: 'uts' });
+    expect(
+      mcpAuthorizationRoute(request, { ...env, KILO_MCP_AUTHORIZATION_SERVER: 'legacy' })
+    ).toBe(null);
+    const response = mcpAuthorizationRoute(request, {
+      ...env,
+      KILO_MCP_AUTHORIZATION_SERVER: 'uts',
+    });
     expect(await response?.json()).toMatchObject({
       scopes_supported: [
         KILO_MCP_CATALOG_READ_SCOPE,

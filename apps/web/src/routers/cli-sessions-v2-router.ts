@@ -3112,6 +3112,13 @@ export const cliSessionsV2Router = createTRPCRouter({
           throw new TRPCError({ code: 'CONFLICT', message, cause: err });
         }
         const code = sessionTrpcErrorCode(err);
+        if (code === 'SERVICE_UNAVAILABLE') {
+          throw new TRPCError({
+            code,
+            message: err instanceof Error ? err.message : 'Session deletion is retryable',
+            cause: err,
+          });
+        }
         if (
           code === 'FORBIDDEN' ||
           code === 'UNAUTHORIZED' ||
@@ -3124,7 +3131,7 @@ export const cliSessionsV2Router = createTRPCRouter({
             cause: err,
           });
         }
-        if (!isSessionNotFoundError(err)) {
+        if (code !== 'NOT_FOUND') {
           captureException(err, {
             tags: { source: 'cli-sessions-v2-router', endpoint: 'delete' },
             extra: {
@@ -3132,7 +3139,11 @@ export const cliSessionsV2Router = createTRPCRouter({
               cloud_agent_session_id: session.cloud_agent_session_id,
             },
           });
-          cleanup = 'pending';
+          throw new TRPCError({
+            code: 'SERVICE_UNAVAILABLE',
+            message: 'Cloud Agent could not confirm session deletion',
+            cause: err,
+          });
         }
         // Session not found in cloud-agent DO — already gone, continue with DB cleanup.
       }
@@ -3215,7 +3226,12 @@ export const cliSessionsV2Router = createTRPCRouter({
       .where(
         and(
           eq(cli_sessions_v2.session_id, session_id),
-          eq(cli_sessions_v2.kilo_user_id, ctx.user.id)
+          eq(cli_sessions_v2.kilo_user_id, ctx.user.id),
+          // Constrain the write to the tenant the access check authorized, so a session that
+          // moved tenants between the check and this update is not renamed across tenants.
+          session.organization_id === null
+            ? isNull(cli_sessions_v2.organization_id)
+            : eq(cli_sessions_v2.organization_id, session.organization_id)
         )
       )
       .returning({ title: cli_sessions_v2.title });
@@ -3228,12 +3244,20 @@ export const cliSessionsV2Router = createTRPCRouter({
     }
 
     // Input title is validated non-empty; DB column is nullable so prefer input for notify.
-    after(() =>
-      notifyCliSessionRenamed({
-        sessionId: session_id,
-        title,
-        userId: ctx.user.id,
-      }).catch(error => {
+    // The rename is already committed: a refused or failed notify is reported, never undone.
+    after(async () => {
+      try {
+        await notifyCliSessionRenamed({
+          sessionId: session_id,
+          title,
+          organizationId: session.organization_id,
+          credential: await sessionIngestUserCredential(
+            ctx,
+            session.organization_id,
+            'renameNotify'
+          ),
+        });
+      } catch (error) {
         captureException(error, {
           tags: {
             source: 'cli-sessions-v2-router',
@@ -3241,8 +3265,8 @@ export const cliSessionsV2Router = createTRPCRouter({
           },
           extra: { sessionId: session_id },
         });
-      })
-    );
+      }
+    });
 
     return { title: updated.title };
   }),

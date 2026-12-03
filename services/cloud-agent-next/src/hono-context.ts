@@ -1,5 +1,6 @@
 import type { Env, ValidatedSessionAccess } from './types.js';
 import type { CloudAgentAuthority } from '@kilocode/worker-utils/cloud-agent-authority';
+import type { BotWorkGrant } from './bot-work-grant.js';
 import type { PersonalRuntimeControlAuthority } from './personal-runtime-control.js';
 import type { HostedTenant } from './hosted-tenant.js';
 
@@ -7,6 +8,7 @@ export type HonoContext = {
   Bindings: Env;
   Variables: {
     cloudAgentAuthority?: CloudAgentAuthority;
+    botWorkGrant?: BotWorkGrant;
     utsSessionReaderUserId?: string;
     /** The token's organization, for a scoped read that named one. */
     utsSessionReaderOrganizationId?: string;

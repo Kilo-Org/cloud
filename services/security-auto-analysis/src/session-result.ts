@@ -117,7 +117,7 @@ async function fetchScopedAnalysisResult(
       method: 'POST',
       headers: { Authorization: `Bearer ${credential.token}`, 'Content-Type': 'application/json' },
       body: JSON.stringify(target),
-      redirect: 'error',
+      redirect: 'manual',
       signal: AbortSignal.timeout(10_000),
     }
   );

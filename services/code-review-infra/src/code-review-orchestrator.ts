@@ -882,7 +882,8 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
           ...credential.headers,
         },
         body: JSON.stringify(payload),
-        ...(credential.redirect === undefined ? {} : { redirect: credential.redirect }),
+        // A redirect must never carry the callback credential to another location.
+        redirect: 'manual',
       }
     );
 

@@ -161,7 +161,8 @@ export async function validatePersonalRuntimeControlBalance(
     new URL('/api/cloud-agent-next/balance', env.KILOCODE_BACKEND_BASE_URL || DEFAULT_BACKEND_URL),
     {
       method: 'POST',
-      redirect: 'error',
+      // Workerd rejects `redirect: 'error'`; a 3xx surfaces here and fails closed below.
+      redirect: 'manual',
       headers: {
         authorization: `Bearer ${authority.bearer}`,
         'content-type': 'application/json',
@@ -169,6 +170,13 @@ export async function validatePersonalRuntimeControlBalance(
       body: JSON.stringify({ operation: authority.operation, sessionId: authority.cloudSession }),
     }
   ).catch(() => null);
+  if (response !== null && response.status >= 300 && response.status < 400) {
+    return {
+      success: false,
+      status: 503,
+      message: 'Cloud Agent balance is temporarily unavailable',
+    };
+  }
   switch (response?.status) {
     case 204:
       return { success: true };

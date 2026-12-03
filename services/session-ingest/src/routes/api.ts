@@ -38,7 +38,7 @@ import {
 } from '@kilocode/session-ingest-contracts';
 
 import type { Env } from '../env';
-import type { KiloJwtAuthVariables } from '../middleware/kilo-jwt-auth';
+import { renameArm, type KiloJwtAuthVariables } from '../middleware/kilo-jwt-auth';
 import {
   activeOrganizationJoinCondition,
   organizationMembershipJoinCondition,
@@ -60,6 +60,7 @@ import { getUserConnectionDO } from '../dos/UserConnectionDO';
 import { CLI_RELAY_GRANT_HEADER } from '../dos/cli-relay-grant';
 import { createConnectionTicket } from '../dos/connection-ticket';
 import { getSessionExport } from '../services/session-export';
+import { liveRosterEnabled, readLiveRoster } from '../services/live-roster';
 import { mapSessionEventRow, notifyUserSessionEvent } from '../session-events';
 import { handleDirectIngestRequest } from '../ingest/direct-ingest';
 import { resolveAccessibleKiloSession } from '../services/session-access';
@@ -1577,33 +1578,134 @@ api.post('/session/:sessionId/unshare', async c => {
   return c.json({ success: true }, 200);
 });
 
-api.post('/session/:sessionId/rename-notify', bodyLimit({ maxSize: 1024 }), async c => {
-  const rawSessionId = c.req.param('sessionId');
-  const parsed = sessionIdSchema.safeParse(rawSessionId);
-  if (!parsed.success) {
-    return c.json({ success: false, error: 'Invalid sessionId', issues: parsed.error.issues }, 400);
-  }
+// A 200-UTF-16-unit title can serialize to 6 bytes per unit when every unit escapes, so the
+// cap covers that maximum plus the explicit committed-tenant field.
+const RENAME_NOTIFY_BODY_LIMIT_BYTES = 4096;
 
-  const bodyParse = z
-    .object({ title: sessionTitleSchema })
-    .safeParse(await c.req.json().catch(() => null));
-  if (!bodyParse.success) {
-    return c.json({ success: false, error: 'Invalid body', issues: bodyParse.error.issues }, 400);
-  }
+api.post(
+  '/session/:sessionId/rename-notify',
+  bodyLimit({ maxSize: RENAME_NOTIFY_BODY_LIMIT_BYTES }),
+  async c => {
+    const rawSessionId = c.req.param('sessionId');
+    const parsed = sessionIdSchema.safeParse(rawSessionId);
+    if (!parsed.success) {
+      return c.json(
+        { success: false, error: 'Invalid sessionId', issues: parsed.error.issues },
+        400
+      );
+    }
 
-  const kiloUserId = c.get('user_id');
-  const accessibleSession = await resolveAccessibleKiloSession(c.env, {
-    kiloUserId,
-    kiloSessionId: parsed.data,
-  });
-  if (!accessibleSession) {
-    return c.json({ success: false, error: 'session_not_found' }, 404);
-  }
+    const bodyParse = z
+      .object({
+        title: sessionTitleSchema,
+        // The tenant the rename committed under, as the sender observed it; null is personal.
+        organization_id: z.string().nullable().optional(),
+      })
+      .safeParse(await c.req.json().catch(() => null));
+    if (!bodyParse.success) {
+      return c.json({ success: false, error: 'Invalid body', issues: bodyParse.error.issues }, 400);
+    }
+    const declaredOrganizationId = bodyParse.data.organization_id;
+    // A cutover or scoped rename must name the tenant it committed under; an older sender that
+    // omits it is refused before any admission, never defaulted to the current row.
+    if (
+      (c.get('userBearer') === 'uts' || renameArm(c.env) !== 'off') &&
+      declaredOrganizationId === undefined
+    ) {
+      return c.json({ success: false, error: 'tenant_required' }, 400);
+    }
 
-  const stub = getUserConnectionDO(c.env, { kiloUserId });
-  const { delivered } = await stub.notifySessionRenamed(parsed.data, bodyParse.data.title);
-  return c.json({ delivered }, 200);
-});
+    const kiloUserId = c.get('user_id');
+    if (c.get('userBearer') === 'uts') {
+      // A scoped bearer names one personal session, so an explicit organization tenant can only
+      // describe a session that moved after commit: refuse it without touching the committed title.
+      if (declaredOrganizationId !== null) {
+        return c.json({ success: false, error: 'tenant_changed' }, 409);
+      }
+      // The DO re-checks the committed title and the personal owner under its lock before any
+      // delivery or catch-up.
+      const stub = getUserConnectionDO(c.env, { kiloUserId });
+      const result = await stub.notifyPersonalSessionRenamed(
+        kiloUserId,
+        parsed.data,
+        bodyParse.data.title
+      );
+      return result === null
+        ? c.json({ success: false, error: 'session_not_found' }, 404)
+        : c.json(result, 200);
+    }
+
+    const stub = getUserConnectionDO(c.env, { kiloUserId });
+    if (renameArm(c.env) !== 'off') {
+      // The tenant used for admission comes from the primary SQL row; authorization is then
+      // resolved for exactly that tenant, and the Durable Object holds the same decision under
+      // its lock through the pending write and the send. A cached organization answer can never
+      // authorize one tenant while another is delivered. The sender's explicit committed tenant
+      // must still match that row: a session that moved tenants after commit is refused here,
+      // and the already-committed title stays committed.
+      const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
+      const [tenant] = await db
+        .select({ organizationId: cli_sessions_v2.organization_id })
+        .from(cli_sessions_v2)
+        .where(
+          and(
+            eq(cli_sessions_v2.session_id, parsed.data),
+            eq(cli_sessions_v2.kilo_user_id, kiloUserId)
+          )
+        )
+        .limit(1);
+      if (tenant === undefined) {
+        return c.json({ success: false, error: 'session_not_found' }, 404);
+      }
+      if (declaredOrganizationId !== tenant.organizationId) {
+        return c.json({ success: false, error: 'tenant_changed' }, 409);
+      }
+      const accessible = await resolveAccessibleKiloSession(c.env, {
+        kiloUserId,
+        kiloSessionId: parsed.data,
+        expectedOrganizationId: tenant.organizationId,
+      });
+      if (!accessible) {
+        return c.json({ success: false, error: 'session_not_found' }, 404);
+      }
+      if (tenant.organizationId === null) {
+        // A personal rename after cutover carries the scoped workload proof. A grandfathered
+        // server-minted internal assertion may still deliver, but only with the committed title
+        // and owner; an ordinary user bearer is refused rather than downgrading the policy.
+        if (c.get('internalAssertion') !== true) {
+          return c.json({ success: false, error: 'scoped_rename_required' }, 403);
+        }
+        const result = await stub.notifyPersonalSessionRenamed(
+          kiloUserId,
+          parsed.data,
+          bodyParse.data.title
+        );
+        return result === null
+          ? c.json({ success: false, error: 'session_not_found' }, 404)
+          : c.json(result, 200);
+      }
+      const result = await stub.notifyOrganizationSessionRenamed(
+        kiloUserId,
+        tenant.organizationId,
+        parsed.data,
+        bodyParse.data.title
+      );
+      return result === null
+        ? c.json({ success: false, error: 'session_not_found' }, 404)
+        : c.json(result, 200);
+    }
+
+    const accessibleSession = await resolveAccessibleKiloSession(c.env, {
+      kiloUserId,
+      kiloSessionId: parsed.data,
+    });
+    if (!accessibleSession) {
+      return c.json({ success: false, error: 'session_not_found' }, 404);
+    }
+    const { delivered } = await stub.notifySessionRenamed(parsed.data, bodyParse.data.title);
+    return c.json({ delivered }, 200);
+  }
+);
 
 api.post('/session/:sessionId/title', bodyLimit({ maxSize: 1024 }), async c => {
   const rawSessionId = c.req.param('sessionId');
@@ -1763,6 +1865,38 @@ api.get('/sessions/active', async c => {
   }
 
   return c.json({ sessions }, 200);
+});
+
+/**
+ * One exact tenant's live roster, for the Web picker. A UTS user token names
+ * the tenant (personal, or the organization whose claim the middleware matched
+ * to `?organizationId=`). There is no fallback: a legacy bearer or the
+ * account-wide `/api/sessions/active` arm is never consulted after this route
+ * is selected, so a scoped selection cannot silently widen to the account.
+ */
+api.get('/sessions/active/scoped', async c => {
+  if (!liveRosterEnabled(c.env)) return c.notFound();
+  if (c.get('userBearer') !== 'uts') {
+    return c.json({ success: false, error: 'Scoped roster requires a UTS bearer' }, 403, {
+      'cache-control': 'no-store',
+    });
+  }
+  const kiloUserId = c.get('user_id');
+  const organizationId = c.get('utsOrganizationId') ?? null;
+  try {
+    const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
+    const sessions = await readLiveRoster(db, { kiloUserId, organizationId });
+    return c.json({ sessions }, 200, { 'cache-control': 'no-store' });
+  } catch (error) {
+    console.error('Scoped active-session roster read failed', {
+      organizationId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return c.json({ success: false, error: 'Service temporarily unavailable' }, 503, {
+      'cache-control': 'no-store',
+      'retry-after': '5',
+    });
+  }
 });
 
 api.get('/instances/active', async c => {

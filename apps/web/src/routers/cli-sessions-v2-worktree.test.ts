@@ -191,6 +191,10 @@ const ownershipRow = {
   live_summary: null,
   briefing_excerpt: null,
   briefing_excerpt_scope_changed_at: null,
+  live_roster_fence: null,
+  live_roster_claim_incarnation: null,
+  live_roster_claim_fence: null,
+  live_roster_lease_expires_at: null,
   created_at: INITIAL_TIME,
   updated_at: INITIAL_TIME,
 } satisfies CliSessionV2;
@@ -718,21 +722,22 @@ describe('cliSessionsV2 worktree projections and session deletion', () => {
         'a generic Worker failure',
         () => mockRuntimeDelete.mockRejectedValueOnce(new Error('Worker unavailable')),
       ],
-    ])('continues ingest cleanup with pending cleanup after %s', async (_label, arrangeFailure) => {
+    ])('retains ownership and skips ingest cleanup after %s', async (_label, arrangeFailure) => {
       await makeLegacySession();
       arrangeFailure();
 
-      await expect(createCaller({ user }).delete({ session_id: SESSION_ID })).resolves.toEqual({
-        success: true,
-        session_id: SESSION_ID,
-        cleanup: 'pending',
-      });
+      await expect(createCaller({ user }).delete({ session_id: SESSION_ID })).rejects.toMatchObject(
+        {
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Cloud Agent could not confirm session deletion',
+        }
+      );
 
       expect(mockHostedRuntimeDelete).not.toHaveBeenCalled();
       expect(mockRuntimeDelete).toHaveBeenCalledWith(WORKSPACE_ID);
-      expect(mockDeleteSessionIngest).toHaveBeenCalledWith(SESSION_ID, user.id);
+      expect(mockDeleteSessionIngest).not.toHaveBeenCalled();
       expect(mockCaptureException).toHaveBeenCalled();
-      expect(await readLegacySession()).toBeUndefined();
+      expect(await readLegacySession()).toBeDefined();
     });
 
     it('reports complete cleanup when legacy runtime deletion succeeds', async () => {

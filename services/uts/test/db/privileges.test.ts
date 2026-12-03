@@ -795,6 +795,7 @@ describe('functions', () => {
       { routine: 'read_app_account_events', grantee: 'uts_app' },
       { routine: 'read_browser_session', grantee: 'uts_app' },
       { routine: 'read_device_code', grantee: 'uts_app' },
+      { routine: 'read_guided_signin_return', grantee: 'uts_app' },
       { routine: 'read_passkey_assertion', grantee: 'uts_app' },
       { routine: 'read_web_session', grantee: 'uts_app' },
       { routine: 'record_passkey_failure', grantee: 'uts_app' },

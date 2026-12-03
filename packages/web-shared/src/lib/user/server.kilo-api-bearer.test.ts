@@ -131,7 +131,12 @@ function setMode(mode: string | undefined): void {
   else process.env[KILO_API_BEARER_ACCEPT_ENV] = mode;
 }
 
+const originalBrowserSessions = process.env.UTS_BROWSER_SESSIONS;
+
 beforeEach(() => {
+  // The NextAuth session cases here run where `UTS_BROWSER_SESSIONS` does not select UTS; a case
+  // that selects UTS sets the switch itself.
+  delete process.env.UTS_BROWSER_SESSIONS;
   mockHeaders.mockReset();
   mockGetServerSession.mockReset();
   feed = { list: emptyRevocationList(), available: true };
@@ -154,6 +159,8 @@ beforeEach(() => {
 
 afterEach(() => {
   setMode(originalMode);
+  if (originalBrowserSessions === undefined) delete process.env.UTS_BROWSER_SESSIONS;
+  else process.env.UTS_BROWSER_SESSIONS = originalBrowserSessions;
 });
 
 describe('kilo-api bearer acceptance: legacy-only (default)', () => {

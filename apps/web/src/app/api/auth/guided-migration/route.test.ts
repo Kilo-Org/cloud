@@ -25,7 +25,7 @@ beforeEach(() => {
     VERCEL: undefined,
     VERCEL_ENV: undefined,
     VERCEL_TARGET_ENV: undefined,
-    UTS_GUIDED_ACCOUNT_MIGRATION: 'on',
+    UTS_BROWSER_SESSIONS: 'on',
   });
   handleAction.mockReset().mockResolvedValue({ kind: 'view' });
 });

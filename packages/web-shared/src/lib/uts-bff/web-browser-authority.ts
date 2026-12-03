@@ -437,22 +437,12 @@ export async function storeBrowserContinuation(
   await storeContinuation(proof, authority, init, lifetimeSeconds);
 }
 
-export async function storeBrowserCohortStart(
-  state: string,
-  authority: Pick<BrowserAuthority, 'binding_hash' | 'generation'>,
-  facts: BrowserContinuation['facts'],
-  attempt: string
-): Promise<boolean> {
-  return storeContinuation(state, authority, { kind: 'uts_start', facts }, 600, attempt);
-}
-
 async function storeContinuation(
   proof: string,
   authority: Pick<BrowserAuthority, 'binding_hash' | 'generation'>,
   init: Pick<BrowserContinuation, 'kind'> &
     Partial<Pick<BrowserContinuation, 'user_id' | 'captcha_guid' | 'facts'>>,
-  lifetimeSeconds: number,
-  once?: string
+  lifetimeSeconds: number
 ): Promise<boolean> {
   return db.transaction(async tx => {
     if (
@@ -466,20 +456,6 @@ async function storeContinuation(
       generation: authority.generation,
       expires_at: deadline(lifetimeSeconds),
     };
-    if (once !== undefined) {
-      const [claimed] = await tx
-        .insert(web_browser_authorities)
-        .values({
-          binding_hash: `cohort-attempt:${hash(once)}`,
-          generation: randomUUID(),
-          state: 'ended',
-          expires_at: common.expires_at,
-          binding_expires_at: common.expires_at,
-        })
-        .onConflictDoNothing({ target: web_browser_authorities.binding_hash })
-        .returning({ binding: web_browser_authorities.binding_hash });
-      if (claimed === undefined) return false;
-    }
     await tx
       .insert(web_browser_continuations)
       .values({ ...init, ...common, proof_hash: hash(proof) });
@@ -592,6 +568,90 @@ async function lockContinuationAuthority(
   return matched !== undefined;
 }
 
+/**
+ * A guided account move proved the previous sign-in in the middle of this browser's own Web
+ * authorization. UTS names the exact authorization it will resume (`state`) from its guided
+ * continuation. Bind only that pending start, on this binding, to the proved account and move it
+ * to the binding's current generation, so the resumed sign-in can finish only as that account.
+ * Every other pending start keeps its generation and stays stale.
+ *
+ * The proved account is vouched for in one of two ways: an email or provider proof published the
+ * account's own legacy session on this binding (`session`), or a passkey proof left a signed proof
+ * bound to this exact binding and generation (`proof`), which the caller has verified.
+ */
+export async function carryGuidedWebSignIn(
+  cookieHeader: string | null,
+  secure: boolean,
+  state: string,
+  owner: {
+    userId: string;
+    proof?: { binding: string; generation: string };
+  }
+): Promise<'carried' | 'none' | 'unavailable'> {
+  const selected = await readBrowserAuthority(cookieHeader, secure);
+  if (selected.kind === 'unavailable') return 'unavailable';
+  if (selected.kind !== 'initial' && selected.kind !== 'current' && selected.kind !== 'ended') {
+    return 'none';
+  }
+  const { authority } = selected;
+  const vouched = owner.proof
+    ? authority.binding_hash === owner.proof.binding &&
+      authority.generation === owner.proof.generation
+    : selected.kind === 'current' &&
+      authority.family === 'nextauth' &&
+      authority.user_id === owner.userId;
+  if (!vouched) return 'none';
+  const facts = { expected_subject: owner.userId };
+  return db.transaction(async tx => {
+    if (!(await lockContinuationAuthority(tx, authority))) return 'none';
+    const carried = await tx
+      .update(web_browser_continuations)
+      .set({ generation: authority.generation, facts })
+      .where(
+        and(
+          eq(web_browser_continuations.proof_hash, hash(state)),
+          eq(web_browser_continuations.binding_hash, authority.binding_hash),
+          eq(web_browser_continuations.kind, 'uts_start'),
+          isNull(web_browser_continuations.user_id),
+          // A repeated resume of the same move finds the start it already bound.
+          or(
+            isNull(web_browser_continuations.facts),
+            sql`${web_browser_continuations.facts} = ${JSON.stringify(facts)}::jsonb`
+          ),
+          gt(web_browser_continuations.expires_at, sql`now()`)
+        )
+      )
+      .returning({ proof: web_browser_continuations.proof_hash });
+    return carried.length === 1 ? 'carried' : 'none';
+  });
+}
+
+export async function attachBrowserEnrollment(
+  tx: DrizzleTransaction,
+  proof: BrowserContinuation,
+  userId: string,
+  facts: BrowserContinuation['facts']
+): Promise<void> {
+  if (!(await lockContinuationAuthority(tx, proof))) {
+    throw new Error('Enrollment browser changed before account creation');
+  }
+  const [saved] = await tx
+    .update(web_browser_continuations)
+    .set({ user_id: userId, facts })
+    .where(
+      and(
+        eq(web_browser_continuations.proof_hash, proof.proof_hash),
+        eq(web_browser_continuations.binding_hash, proof.binding_hash),
+        eq(web_browser_continuations.generation, proof.generation),
+        eq(web_browser_continuations.kind, 'legacy_sign_in'),
+        isNull(web_browser_continuations.user_id),
+        gt(web_browser_continuations.expires_at, sql`now()`)
+      )
+    )
+    .returning({ id: web_browser_continuations.proof_hash });
+  if (!saved) throw new Error('Enrollment proof expired before account creation');
+}
+
 export async function replaceOAuthStartWithVerification(
   state: string,
   proof: string,
@@ -682,10 +742,7 @@ function claimableReservation(action: BrowserAuthorityAction) {
         : or(
             eq(web_browser_authorities.reservation_action, 'issue'),
             action === 'end_all'
-              ? and(
-                  eq(web_browser_authorities.reservation_action, 'end_all'),
-                  eq(web_browser_authorities.reservation_rotated, false)
-                )
+              ? eq(web_browser_authorities.reservation_action, 'end_all')
               : undefined
           )
     )
@@ -791,7 +848,11 @@ export async function reserveBrowserAuthority(
     .set({
       reservation_hash: hash(operation),
       reservation_action: action,
-      reservation_rotated: false,
+      // A new end-all that takes over an expired one which already rotated the pepper continues it.
+      reservation_rotated:
+        action === 'end_all'
+          ? sql`(${web_browser_authorities.reservation_action} is not distinct from 'end_all' and ${web_browser_authorities.reservation_rotated})`
+          : false,
       reservation_expires_at: expiresAt,
     })
     .where(

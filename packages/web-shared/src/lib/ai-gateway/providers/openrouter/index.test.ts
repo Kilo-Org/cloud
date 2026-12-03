@@ -876,10 +876,10 @@ describe('alias free class', () => {
     });
   });
 
-  it('marks configured expensive models and aliases that serve them', async () => {
+  it('marks configured expensive models and aliases that serve them, unless they are free', async () => {
     jest.mocked(getCustomPricingConfig).mockResolvedValue({
       free_models: [],
-      expensive_models: [paidTarget.id],
+      expensive_models: [paidTarget.id, freeTarget.id],
     });
     global.fetch = jest.fn(() =>
       Promise.resolve(

@@ -388,6 +388,7 @@ async function enrichCatalogModels(
       // The free class belongs to the model that is served and billed, which a `~` alias names by its target.
       const servedModelId = providerLookupId(model);
       const isFree = await isFreeModel(servedModelId);
+      const listedFree = model.isFree ?? isFree;
       const addPdf =
         !isPublicCustomLlmModel &&
         isPdfSupportingModel(model.id) &&
@@ -399,11 +400,16 @@ async function enrichCatalogModels(
       return {
         ...model,
         inference_provider_ids: inferenceProviderIds,
-        name: formatName(model, preferredIndex, expensiveModelIds.has(servedModelId.toLowerCase())),
+        name: formatName(
+          model,
+          preferredIndex,
+          // A free model is never marked expensive, whatever the config lists.
+          !listedFree && expensiveModelIds.has(servedModelId.toLowerCase())
+        ),
         retires_on: retirementDate(model, preferredIndex),
         description,
         preferredIndex: preferredIndex >= 0 ? preferredIndex : undefined,
-        isFree: model.isFree ?? isFree,
+        isFree: listedFree,
         mayTrainOnYourPrompts:
           model.mayTrainOnYourPrompts ??
           (isFree || dataCollectionRequiredModelIds.has(servedModelId)),

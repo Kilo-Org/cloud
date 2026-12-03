@@ -100,8 +100,8 @@ export function CustomPricingContent() {
             Exact model IDs in <code>free_models</code> are treated as free, in addition to the
             built-in free model ID rules such as a <code>:free</code> suffix. Kilo bills nothing for
             them. Exact model IDs in <code>expensive_models</code> get a <code>($$$$)</code> marker
-            in their model list name; their pricing is unchanged. Changes apply within about a
-            minute.
+            in their model list name unless they are free; their pricing is unchanged. Changes apply
+            within about a minute.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">

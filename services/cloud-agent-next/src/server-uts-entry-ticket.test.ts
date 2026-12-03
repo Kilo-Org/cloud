@@ -160,7 +160,7 @@ function fakeRedeemer() {
   return { binding: { redeem }, redeem, mint, tickets };
 }
 
-function createEnv(accept: string | undefined = 'true') {
+function createEnv(accept: string | null = 'true') {
   const redeemer = fakeRedeemer();
   const doFetch = vi.fn().mockResolvedValue(new Response('ok'));
   const env = {
@@ -174,7 +174,7 @@ function createEnv(accept: string | undefined = 'true') {
       idFromName: vi.fn().mockReturnValue('registered-session'),
       get: vi.fn().mockReturnValue({ fetch: doFetch }),
     },
-    UTS_ENTRY_TICKET_ACCEPT: accept,
+    ...(accept === null ? {} : { UTS_ENTRY_TICKET_ACCEPT: accept }),
     UTS_TICKET_REDEEMER: redeemer.binding,
   };
   return { env, redeemer, doFetch };
@@ -292,7 +292,7 @@ describe('UTS stream and terminal entry tickets', () => {
   });
 
   it('keeps UTS tickets on the legacy path while the selector is off', async () => {
-    const { env, redeemer, doFetch } = createEnv(undefined);
+    const { env, redeemer, doFetch } = createEnv(null);
     const response = await fetchWorker(streamRequest(redeemer.mint(streamTarget)), env);
     expect(response.status).toBe(401);
     expect(await response.text()).toBe('Invalid ticket signature');

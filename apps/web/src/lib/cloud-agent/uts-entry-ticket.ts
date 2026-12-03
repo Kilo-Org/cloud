@@ -1,4 +1,5 @@
 import 'server-only';
+import { headers } from 'next/headers';
 import { cloudAgentEntryTicketResource } from '@kilocode/uts-contracts';
 import { browserSessionSetup } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
@@ -110,7 +111,8 @@ const TRPC_CODE = {
  * never outlives the browser session it was minted from.
  */
 export async function mintTerminalTicket(params: {
-  headers: Headers;
+  /** The request's headers; the current request's when the caller has none. */
+  headers: Headers | undefined;
   userId: string;
   organizationId?: string;
   cloudAgentSessionId: string;
@@ -127,7 +129,7 @@ export async function mintTerminalTicket(params: {
   }
   try {
     return await mintUtsEntryTicket({
-      headers: params.headers,
+      headers: params.headers ?? new Headers(await headers()),
       userId: params.userId,
       organizationId: params.organizationId,
       target: {

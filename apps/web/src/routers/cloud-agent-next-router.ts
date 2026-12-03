@@ -160,7 +160,7 @@ function buildTerminalUrl(params: {
 }
 
 async function createTerminalTicket(params: {
-  headers: Headers;
+  headers: Headers | undefined;
   userId: string;
   cloudAgentSessionId: string;
   ptyId: string;

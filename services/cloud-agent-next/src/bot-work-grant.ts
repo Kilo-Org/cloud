@@ -189,7 +189,7 @@ async function post(
   if (auth.kind !== 'token') throw botDependencyUnavailable();
   return fetch(url, {
     method: 'POST',
-    redirect: 'error',
+    redirect: 'manual',
     signal: AbortSignal.timeout(4_000),
     headers: { authorization: `Bearer ${auth.token}`, 'content-type': 'application/json' },
     body: JSON.stringify(body),

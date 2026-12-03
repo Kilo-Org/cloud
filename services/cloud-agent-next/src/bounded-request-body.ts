@@ -13,8 +13,15 @@ export async function readBoundedRequestBodyBytes(
   maxBytes: number,
   deadlineMs = SANDBOX_OUTBOUND_BODY_READ_DEADLINE_MS
 ): Promise<Uint8Array | undefined> {
-  const body: ReadableStream<Uint8Array> | null = request.clone().body;
-  if (!body) return undefined;
+  const body = request.clone().body;
+  return body ? readBoundedBodyBytes(body, maxBytes, deadlineMs) : undefined;
+}
+
+export async function readBoundedBodyBytes(
+  body: ReadableStream<Uint8Array>,
+  maxBytes: number,
+  deadlineMs = SANDBOX_OUTBOUND_BODY_READ_DEADLINE_MS
+): Promise<Uint8Array | undefined> {
   const reader = body.getReader();
   let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<'timeout'>(resolve => {

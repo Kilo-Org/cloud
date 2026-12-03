@@ -180,6 +180,9 @@ const expected = { authorizationId: '55555555-5555-4555-8555-555555555555', cred
 const issuer = STS_ISSUERS.staging;
 const disconnect = '/internal/github-user-authorizations/disconnect';
 const ghToken = '/internal/github-user-authorizations/token';
+// The service's UTS gate keeps the first verifier it builds per environment, so every test of
+// this file signs with the one fixture that verifier trusts.
+const sharedUts = createUtsFixture();
 const gitlab = '/internal/gitlab/credentials';
 const bbList = '/internal/bitbucket/repositories';
 const bbToken = '/internal/bitbucket/workspace-access-token';
@@ -519,7 +522,7 @@ it('requires both scoped STS workload and a live UTS browser actor before discon
   process.env[senderFlag] = 'sts';
   process.env.GITHUB_DISCONNECT_TOKEN_ISSUER = 'uts';
   const { env, sent, mint, nextAuthGet } = await fixture('legacy-and-sts');
-  const uts = await createUtsFixture();
+  const uts = await sharedUts;
   const browserScope = 'git-token-service:github-user-authorizations.disconnect';
   const sid = crypto.randomUUID();
   const claims = {
@@ -771,7 +774,7 @@ it('releases the GitHub credential to a git-forge workflow token and never falls
   process.env[senderFlag] = 'sts';
   process.env.GITHUB_USER_TOKEN_ISSUER = 'uts';
   const { env, sent, nextAuthGet } = await fixture('legacy-and-sts');
-  const uts = await createUtsFixture();
+  const uts = await sharedUts;
   const scope = 'git-token-service:github-user-authorizations.read';
   const grant = crypto.randomUUID();
   const mintCredential = 'fixture-workflow-mint-sts-token';

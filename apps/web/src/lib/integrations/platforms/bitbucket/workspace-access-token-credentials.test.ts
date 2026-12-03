@@ -717,10 +717,7 @@ describe('Bitbucket Workspace Access Token credentials', () => {
       kilo_user_id: connector.id,
       role: 'billing_manager',
     });
-    const grants = [
-      'd4e1599e-4917-4290-8545-53eb8599f17f',
-      'e5e1599e-4917-4290-8545-53eb8599f17f',
-    ];
+    const grants = ['d4e1599e-4917-4290-8545-53eb8599f17f', 'e5e1599e-4917-4290-8545-53eb8599f17f'];
     const createWorkflowGrant = jest.fn(async () => {
       const grant = grants.shift();
       if (!grant) throw new Error('Unexpected extra grant creation');
@@ -740,10 +737,7 @@ describe('Bitbucket Workspace Access Token credentials', () => {
         .from(platform_access_token_credentials)
         .innerJoin(
           platform_integrations,
-          eq(
-            platform_access_token_credentials.platform_integration_id,
-            platform_integrations.id
-          )
+          eq(platform_access_token_credentials.platform_integration_id, platform_integrations.id)
         )
         .where(eq(platform_integrations.owned_by_organization_id, organization.id));
       return { integrations, credentials };

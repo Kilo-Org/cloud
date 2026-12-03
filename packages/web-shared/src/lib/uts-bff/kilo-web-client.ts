@@ -124,6 +124,7 @@ type AccountTokenTarget =
   | { scope: CloudAgentControlScope; org?: string }
   | { scope: 'cloud-agent-next:pending-interactions.read'; org?: never }
   | { scope: PersonalRuntimeControlScope; cloudSession: string; org?: never }
+  | { scope: 'cloud-agent-next:preview-options.read'; org?: never }
   | {
       scope:
         | 'cloud-agent-next:worktrees.delete-sole-session'
@@ -414,6 +415,7 @@ export function createKiloWebClient(config: {
         case PERSONAL_RUNTIME_CONTROL_SCOPES.answerQuestion:
         case PERSONAL_RUNTIME_CONTROL_SCOPES.rejectQuestion:
         case PERSONAL_RUNTIME_CONTROL_SCOPES.answerPermission:
+        case 'cloud-agent-next:preview-options.read':
         case 'cloud-agent-next:worktrees.delete-sole-session':
         case 'cloud-agent-next:allocation-offers.read':
         case 'cloud-agent-next:org-message-result.read':

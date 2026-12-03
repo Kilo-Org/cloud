@@ -201,9 +201,11 @@ describe('reapStaleCodeReviews against the database', () => {
       '../../packages/db/src/migrations/0412_gitlab_publisher_instance.sql',
       'utf8'
     );
-    const backfill = migration.split('--> statement-breakpoint').at(-1);
-    if (!backfill) throw new Error('GitLab instance backfill is missing');
-    await db.execute(sql.raw(backfill));
+    await db.transaction(async tx => {
+      for (const statement of migration.split('--> statement-breakpoint')) {
+        await tx.execute(sql.raw(statement));
+      }
+    });
     const stored = await db
       .select({
         id: cloud_agent_code_reviews.id,

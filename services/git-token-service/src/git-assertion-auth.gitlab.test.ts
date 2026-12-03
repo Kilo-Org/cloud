@@ -32,8 +32,11 @@ beforeAll(async () => {
   if (!('privateKey' in pair)) throw new Error('no key pair');
   stsKey = pair.privateKey;
   const exported = await crypto.subtle.exportKey('jwk', pair.publicKey);
+  if (!('x' in exported) || typeof exported.x !== 'string') throw new Error('no public key');
   stsKid = 'sts-test-key';
-  stsJwks = { keys: [{ kty: 'OKP', crv: 'Ed25519', x: exported.x, kid: stsKid, alg: 'EdDSA', use: 'sig' }] };
+  stsJwks = {
+    keys: [{ kty: 'OKP', crv: 'Ed25519', x: exported.x, kid: stsKid, alg: 'EdDSA', use: 'sig' }],
+  };
   uts = await createUtsFixture('development');
 });
 

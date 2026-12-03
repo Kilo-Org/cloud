@@ -1,5 +1,6 @@
 import { createWorkerServiceTokens, ServiceTokenError } from '@kilocode/service-token-client';
 import type { MintBinding, ServiceTokens } from '@kilocode/service-token-client';
+import { z } from 'zod';
 import {
   KILO_GATEWAY_INFERENCE_SCOPE,
   TokenExchangeResponseSchema,
@@ -12,10 +13,64 @@ import {
   UTS_TOKEN_PATH,
   RuntimeDelegationRequestSchema,
   resourceOriginOf,
+  UtsEnvironmentSchema,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import { runtimeAuthorizationMaximumLifetimeMs } from '@kilocode/worker-utils/runtime-authorization-contract';
 import { runtimeAuthorizationLifetime } from '../session/runtime-authorization-lifetime.js';
+import type { SessionMetadata } from '../persistence/session-metadata.js';
+
+export const RUNTIME_DELEGATION_KEY = 'uts_runtime_delegation';
+export const runtimeDelegationCustodySchema = RuntimeDelegationRequestSchema.extend({
+  proxyAuthorizationId: z.uuid(),
+  deadlineSeconds: z.int().positive(),
+  sessionId: z.string().min(1),
+  kiloSessionId: z.string().min(1),
+  sandboxId: z.string().min(1),
+  userId: z.string().min(1),
+  orgId: z.string().optional(),
+  revoked: z.boolean().optional(),
+});
+export type RuntimeDelegationCustody = z.infer<typeof runtimeDelegationCustodySchema>;
+
+export function runtimeDelegationIdentity(metadata: SessionMetadata) {
+  const { kiloSessionId } = metadata.auth;
+  const sandboxId = metadata.workspace?.sandboxId;
+  if (!kiloSessionId || !sandboxId) return null;
+  const { sessionId, userId, orgId } = metadata.identity;
+  return { sessionId, userId, orgId, kiloSessionId, sandboxId };
+}
+
+export function delegationMatchesMetadata(
+  custody: RuntimeDelegationCustody,
+  metadata: SessionMetadata | null
+): boolean {
+  const identity = metadata && runtimeDelegationIdentity(metadata);
+  return (
+    identity !== null &&
+    identity.sessionId === custody.sessionId &&
+    identity.userId === custody.userId &&
+    identity.orgId === custody.orgId &&
+    identity.kiloSessionId === custody.kiloSessionId &&
+    identity.sandboxId === custody.sandboxId
+  );
+}
+
+export function runtimeDelegationCall(
+  env: RuntimeDelegationEnv,
+  action: 'exchange' | 'lifecycle'
+): RuntimeDelegationCall {
+  const environment = UtsEnvironmentSchema.parse(env.ENVIRONMENT);
+  return {
+    environment,
+    callerToken:
+      action === 'exchange' ? exchangeCallerToken(env.STS) : delegationCallerToken(env.STS),
+  };
+}
+
+export function runtimeDelegationSignal(): AbortSignal {
+  return AbortSignal.timeout(5_000);
+}
 
 /** A token answer is far smaller; anything larger is not the issuer's contract. */
 const DELEGATION_RESPONSE_MAX_BYTES = 16_384;

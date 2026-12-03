@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import jwt from 'jsonwebtoken';
+import type { RuntimeDelegationCustody } from './uts/runtime-delegation.js';
 import type { RuntimeAuthorization } from '@kilocode/worker-utils/runtime-authorization-contract';
 import {
   RuntimeAuthorizationExpiredError,
@@ -109,6 +110,94 @@ function storage() {
     },
   };
 }
+
+async function utsRuntimeFixture() {
+  const sandboxId = 'sbx-proxy-fixture';
+  const currentMetadata: SessionMetadata = { ...metadata(), workspace: { sandboxId } };
+  const custody: RuntimeDelegationCustody = {
+    ...currentMetadata.identity,
+    sandboxId,
+    kiloSessionId: 'kilo_1',
+    delegation_id: '00000000-0000-4000-8000-000000000002',
+    proxyAuthorizationId: authorizationId,
+    deadlineSeconds: Math.floor(Date.now() / 1000) + 60,
+  };
+  const store = storage();
+  const currentFence = controlFence('connection_1');
+  const fixtureEnv = { ENVIRONMENT: 'development', NEXTAUTH_SECRET: secret };
+  const handle = await issuePersistedRuntimeProxyGrant({
+    env: fixtureEnv,
+    storage: store,
+    fence: currentFence,
+    metadata: currentMetadata,
+    authorization: null,
+    token: null,
+    mode: 'contained',
+    delegation: custody,
+  });
+  if (!handle) throw new Error('Expected a proxy handle');
+  return {
+    custody,
+    currentMetadata,
+    currentFence,
+    resolution: {
+      env: fixtureEnv,
+      storage: store,
+      handle,
+      allowUtsInference: true,
+      metadata: async () => currentMetadata,
+      delegation: async () => custody,
+      authorization: async () => null,
+      fence: async () => currentFence,
+      inferenceToken: vi.fn(async () => 'issued.inference.token'),
+      token: vi.fn(async () => {
+        throw new Error('Cannot read a legacy runtime token');
+      }),
+    },
+  };
+}
+
+describe('UTS runtime custody', () => {
+  it('does not renew outside inference or for a mismatched session binding', async () => {
+    const { resolution, currentMetadata, custody } = await utsRuntimeFixture();
+    await expect(
+      resolvePersistedRuntimeProxyCredential({ ...resolution, allowUtsInference: false })
+    ).resolves.toBeNull();
+    for (const mismatched of [
+      { ...custody, userId: 'different-user' },
+      { ...custody, sessionId: 'different-session' },
+      { ...custody, orgId: undefined },
+      { ...custody, sandboxId: 'sbx-other' },
+      { ...custody, kiloSessionId: 'different-kilo-session' },
+      { ...custody, revoked: true },
+    ]) {
+      await expect(
+        resolvePersistedRuntimeProxyCredential({
+          ...resolution,
+          metadata: async () => currentMetadata,
+          delegation: async () => mismatched,
+        })
+      ).resolves.toBeNull();
+    }
+    expect(resolution.inferenceToken).not.toHaveBeenCalled();
+  });
+
+  it('discards a renewed bearer when the binding changes during the issuer call', async () => {
+    const { resolution, currentFence } = await utsRuntimeFixture();
+    let liveFence = currentFence;
+    resolution.inferenceToken.mockImplementationOnce(async () => {
+      liveFence = { ...currentFence, connectionId: 'connection_2' };
+      return 'issued.inference.token';
+    });
+    await expect(
+      resolvePersistedRuntimeProxyCredential({
+        ...resolution,
+        fence: async () => liveFence,
+      })
+    ).resolves.toBeNull();
+    expect(resolution.inferenceToken).toHaveBeenCalledOnce();
+  });
+});
 
 async function issue(input: {
   store: ReturnType<typeof storage>;

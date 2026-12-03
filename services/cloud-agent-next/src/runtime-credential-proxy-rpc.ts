@@ -28,6 +28,10 @@ import {
   logRuntimeProxyRequestFailed,
   type RuntimeProxyRejectionStage,
 } from './runtime-credential-proxy-diagnostics.js';
+import {
+  delegationMatchesMetadata,
+  type RuntimeDelegationCustody,
+} from './uts/runtime-delegation.js';
 
 export type RuntimeProxyAuthorizationDenial = {
   type: 'denied';
@@ -41,6 +45,7 @@ export type RuntimeProxyCredential = {
   organizationId?: string;
   runtimeAuthorization: { userId: string; authorizationId: string; resourceId: string };
   scopeView?: ScopeGrantView;
+  utsInference?: true;
 };
 
 export type RuntimeProxyGrantResolution =
@@ -184,20 +189,23 @@ export async function issuePersistedRuntimeProxyGrant(input: {
   fence: RuntimeProxyFence | null;
   token: string | null;
   mode: RuntimeProxyGrant['mode'];
+  delegation?: RuntimeDelegationCustody;
   now?: number;
 }): Promise<string | null> {
   const now = input.now ?? Date.now();
   const current = input.metadata && input.fence ? context(input.metadata, input.fence) : null;
-  const tokenExpiresAt = input.token ? tokenExpiry(input.token) : null;
-  const delegationExpiresAt =
-    input.authorization === null ? null : Date.parse(input.authorization.delegationExpiresAt);
-  if (
-    !current ||
-    !tokenExpiresAt ||
-    tokenExpiresAt <= now ||
+  const custody = input.delegation;
+  const authorizationId = custody?.proxyAuthorizationId ?? input.authorization?.id;
+  const delegationExpiresAt = custody
+    ? custody.deadlineSeconds * 1000
+    : Date.parse(input.authorization?.delegationExpiresAt ?? '');
+  if (!current || !authorizationId || !(delegationExpiresAt > now)) return null;
+  if (custody) {
+    if (custody.revoked || !delegationMatchesMetadata(custody, input.metadata)) return null;
+  } else if (
     input.authorization?.state !== 'active' ||
-    !delegationExpiresAt ||
-    delegationExpiresAt <= now
+    !input.token ||
+    !((tokenExpiry(input.token) ?? 0) > now)
   )
     return null;
   const existing = await input.storage.get<unknown>(RUNTIME_PROXY_GRANT_KEY);
@@ -205,7 +213,7 @@ export async function issuePersistedRuntimeProxyGrant(input: {
   if (
     parsedExisting.success &&
     parsedExisting.data.issuedAt !== undefined &&
-    parsedExisting.data.authorizationId === input.authorization.id &&
+    parsedExisting.data.authorizationId === authorizationId &&
     parsedExisting.data.sessionId === current.sessionId &&
     parsedExisting.data.kiloSessionId === current.kiloSessionId &&
     parsedExisting.data.userId === current.userId &&
@@ -232,7 +240,7 @@ export async function issuePersistedRuntimeProxyGrant(input: {
   const issuedAt = now;
   const { fence, ...identity } = current;
   const grant = createRuntimeProxyGrant({
-    authorizationId: input.authorization.id,
+    authorizationId,
     ...identity,
     ...fence,
     mode: input.mode,
@@ -251,6 +259,9 @@ export async function resolvePersistedRuntimeProxyCredential(input: {
   handle: string;
   metadata: () => Promise<SessionMetadata | null>;
   authorization: () => Promise<RuntimeAuthorization | null>;
+  delegation?: () => Promise<RuntimeDelegationCustody | undefined>;
+  inferenceToken?: (custody: RuntimeDelegationCustody) => Promise<string | null>;
+  allowUtsInference?: boolean;
   fence: () => Promise<RuntimeProxyFence | null>;
   token: (secret: string, beforeRenew: () => Promise<boolean>) => Promise<string | null>;
   now?: number;
@@ -265,10 +276,11 @@ export async function resolvePersistedRuntimeProxyCredential(input: {
     logRuntimeProxyRequestFailed({ upstreamAttempted: false, rejectionStage: 'handle' });
     return null;
   }
-  const [metadata, authorization, grant] = await Promise.all([
+  const [metadata, authorization, grant, custody] = await Promise.all([
     input.metadata(),
     input.authorization(),
     input.storage.get<unknown>(RUNTIME_PROXY_GRANT_KEY),
+    input.delegation?.(),
   ]);
   const reject = (
     stage: RuntimeProxyRejectionStage,
@@ -290,10 +302,69 @@ export async function resolvePersistedRuntimeProxyCredential(input: {
     return null;
   };
   if (!metadata?.auth.kiloSessionId) return reject('context', { metadata, fence: null });
-  if (!authorization) return reject('authorization', { metadata, fence: null });
+  if (!custody && !authorization) return reject('authorization', { metadata, fence: null });
   const parsedGrant = runtimeProxyGrantSchema.safeParse(grant);
   if (!parsedGrant.success || !matchesRuntimeProxyGrantHandle(parsedGrant.data, claims))
     return reject('grant', { metadata, fence: null });
+  if (custody) {
+    if (
+      !input.allowUtsInference ||
+      !input.inferenceToken ||
+      custody.revoked ||
+      custody.deadlineSeconds * 1000 <= now ||
+      !delegationMatchesMetadata(custody, metadata)
+    )
+      return reject('authorization', { metadata, fence: null });
+    const readLiveFence = async () => {
+      const fence = await input.fence();
+      const [latestCustody, latestMetadata, latestGrant] = await Promise.all([
+        input.delegation?.(),
+        input.metadata(),
+        input.storage.get<unknown>(RUNTIME_PROXY_GRANT_KEY),
+      ]);
+      const timestamp = Date.now();
+      if (
+        !fence ||
+        latestCustody?.delegation_id !== custody.delegation_id ||
+        latestCustody.revoked ||
+        latestCustody.deadlineSeconds * 1000 <= timestamp ||
+        claims.exp * 1000 <= timestamp ||
+        !delegationMatchesMetadata(latestCustody, latestMetadata)
+      )
+        return null;
+      const bound = latestMetadata && context(latestMetadata, fence);
+      return bound &&
+        matchesRuntimeProxyGrant(latestGrant, claims, {
+          ...bound,
+          authorizationId: custody.proxyAuthorizationId,
+          now: timestamp,
+        })
+        ? fence
+        : null;
+    };
+    const fence = await readLiveFence();
+    if (!fence) return reject('fence', { metadata, fence });
+    const token = await input.inferenceToken(custody);
+    if (!token) return reject('token', { metadata, fence });
+    const latestFence = await readLiveFence();
+    if (
+      !latestFence ||
+      (fence.plane === 'control' &&
+        (latestFence.plane !== 'control' || latestFence.connectionId !== fence.connectionId))
+    )
+      return null;
+    return {
+      token,
+      organizationId: custody.orgId,
+      utsInference: true,
+      runtimeAuthorization: {
+        userId: custody.userId,
+        authorizationId: custody.proxyAuthorizationId,
+        resourceId: custody.sessionId,
+      },
+    };
+  }
+  if (!authorization) return null;
 
   const readGrantFence = async () => {
     const fence = await input.fence();

@@ -439,7 +439,10 @@ export const authMiddleware = createMiddleware<HonoContext>(
             // Kilo credential, and code that verifies one must not receive it.
             c.set('userId', userId);
             c.set('utsSessionReaderUserId', userId);
-            const authorizedOrganization = org ?? requestOrg ?? undefined;
+            const authorizedOrganization =
+              kiloApiBaseRoute === 'sessions.prepare'
+                ? (org ?? undefined)
+                : (org ?? requestOrg ?? undefined);
             if (authorizedOrganization !== undefined) {
               c.set('utsSessionReaderOrganizationId', authorizedOrganization);
             }

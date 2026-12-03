@@ -246,6 +246,7 @@ export type SessionRegistrationContext = {
   executionCtx?: SecretsExecutionContext;
   userId: string;
   authToken: string;
+  utsPrepareBearer?: string;
   botId?: string;
 };
 
@@ -1165,12 +1166,10 @@ async function allocateNewSession(
     ? cloudAgentWorktreeIdSchema.parse(`worktree_${cloudAgentSessionId.slice('workspace_'.length)}`)
     : undefined;
   const generatedBranch = `kilo/${await generateBranchSlugFromSeed(worktreeId ?? cloudAgentSessionId)}`;
-  const runtimeAuthorization = await issueSessionRuntimeAuthorization(
-    input,
-    ctx,
-    cloudAgentSessionId,
-    initialTurn
-  );
+  const runtimeAuthorization =
+    ctx.utsPrepareBearer === undefined
+      ? await issueSessionRuntimeAuthorization(input, ctx, cloudAgentSessionId, initialTurn)
+      : undefined;
   const builtinAgents = await filterUnavailableBuiltinAgentModels(
     input.profile?.resolved?.builtinAgents,
     input,
@@ -1193,7 +1192,10 @@ async function allocateNewSession(
         ...(initialTurn ? { initialMessageId: initialTurn.messageId } : {}),
         [SESSION_CREATE_WORKTREE_ENABLED_KEY]: worktreeId !== undefined,
         [SESSION_CREATE_FINALIZATION_VERSION_KEY]: ledger.finalizationVersion,
-        [SESSION_CREATE_INTENT_FINGERPRINT_KEY]: await sessionCreateIntentFingerprint(input),
+        [SESSION_CREATE_INTENT_FINGERPRINT_KEY]: await sessionCreateIntentFingerprint(
+          input,
+          ctx.utsPrepareBearer !== undefined
+        ),
         ...(isSelectableSandboxAllocation(input.savedSandboxAllocation ?? undefined)
           ? { [SESSION_CREATE_SAVED_ALLOCATION_KEY]: input.savedSandboxAllocation }
           : {}),
@@ -1635,7 +1637,9 @@ function buildSessionRegistrationCommand(
       kiloSessionId: allocation.kiloSessionId,
       ...(allocation.runtimeAuthorization
         ? issuedRuntimeTokenAuth(allocation.runtimeAuthorization)
-        : { kilocodeToken: ctx.authToken }),
+        : ctx.utsPrepareBearer === undefined
+          ? { kilocodeToken: ctx.authToken }
+          : {}),
     },
     ...(allocation.runtimeAuthorization
       ? { runtimeAuthorizationSeal: allocation.runtimeAuthorization.seal }
@@ -1735,7 +1739,10 @@ async function registerControlPlaneSession(
     { success: true } | { success: false; error: string }
   >(
     () => getSandboxSessionStub(ctx.env, ctx.userId, allocation.cloudAgentSessionId),
-    stub => stub.registerSessionFromMetadata(input),
+    stub =>
+      ctx.utsPrepareBearer === undefined
+        ? stub.registerSessionFromMetadata(input)
+        : stub.registerSessionFromMetadata(input, ctx.utsPrepareBearer),
     'registerSessionFromMetadata'
   );
   return result.success ? { success: true } : { success: false, error: result.error };
@@ -1845,7 +1852,10 @@ async function admitInitialTurn(
   }
   return await withDORetry<DurableObjectStub<SandboxSessionV2>, SessionMessageAdmissionResult>(
     () => getSandboxSessionStub(ctx.env, ctx.userId, allocation.cloudAgentSessionId),
-    stub => stub.createSessionWithInitialAdmission(v2Input),
+    stub =>
+      ctx.utsPrepareBearer === undefined
+        ? stub.createSessionWithInitialAdmission(v2Input)
+        : stub.createSessionWithInitialAdmission(v2Input, ctx.utsPrepareBearer),
     'createSessionWithInitialAdmission'
   );
 }
@@ -2245,7 +2255,8 @@ function profileCreateIntent(
  * and mutable continuation fields such as `callbackTarget`.
  */
 export async function sessionCreateIntentFingerprint(
-  input: SessionRegistrationInput
+  input: SessionRegistrationInput,
+  utsRuntime = false
 ): Promise<string> {
   const initialTurn =
     input.initialTurn === undefined
@@ -2264,6 +2275,7 @@ export async function sessionCreateIntentFingerprint(
           };
   return sha256Hex(
     canonicalJson({
+      ...(utsRuntime ? { utsRuntime: true } : {}),
       parentCloudAgentSessionId: input.parentCloudAgentSessionId,
       ...stackedOwnershipFields(input),
       initialTurn,
@@ -2383,9 +2395,11 @@ async function assertCreateIntentUnchanged(
     throw new TRPCError({ code: 'BAD_REQUEST', message: 'session_creation_failed' });
   }
   if (typeof stored !== 'string' || stored.length === 0) {
+    if (ctx.utsPrepareBearer !== undefined)
+      throw new TRPCError({ code: 'CONFLICT', message: 'session_create_intent_conflict' });
     return;
   }
-  const current = await sessionCreateIntentFingerprint(input);
+  const current = await sessionCreateIntentFingerprint(input, ctx.utsPrepareBearer !== undefined);
   if (current === stored) return;
   // Deployed scoped children used the forced origin's profile policy, without web defaults.
   const scopedChild =
@@ -2498,8 +2512,10 @@ export async function createSessionWithLedger(
     taxonomy: 'safe-retry',
     leaseSeconds: SESSION_CREATE_LEDGER_LEASE_SECONDS,
     initialCanonicalResult: {
-      [SESSION_CREATE_INTENT_FINGERPRINT_KEY]:
-        await sessionCreateIntentFingerprint(initialEffectiveInput),
+      [SESSION_CREATE_INTENT_FINGERPRINT_KEY]: await sessionCreateIntentFingerprint(
+        initialEffectiveInput,
+        ctx.utsPrepareBearer !== undefined
+      ),
       [SESSION_CREATE_WORKTREE_ENABLED_KEY]: initialWorktreeEnabled,
       [SESSION_CREATE_FINALIZATION_VERSION_KEY]: 2,
       // Match the replay comparison, which only considers explicit choices.
@@ -2931,12 +2947,14 @@ async function resumeAllocatedSession(
   allocation: NewSessionAllocation,
   hooks: SessionCreationLedgerHooks
 ): Promise<LedgerSessionCreateResult> {
-  allocation.runtimeAuthorization = await issueSessionRuntimeAuthorization(
-    input,
-    ctx,
-    allocation.cloudAgentSessionId,
-    allocation.initialTurn
-  );
+  if (ctx.utsPrepareBearer === undefined) {
+    allocation.runtimeAuthorization = await issueSessionRuntimeAuthorization(
+      input,
+      ctx,
+      allocation.cloudAgentSessionId,
+      allocation.initialTurn
+    );
+  }
   allocation.builtinAgents = await filterUnavailableBuiltinAgentModels(
     input.profile?.resolved?.builtinAgents,
     input,

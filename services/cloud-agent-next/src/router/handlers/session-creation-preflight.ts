@@ -582,7 +582,7 @@ type SessionCreationContext = Pick<
   | 'internalServiceWorkload'
   | 'codeReviewBindingAction'
 > &
-  Partial<Pick<TRPCContext, 'request'>>;
+  Partial<Pick<TRPCContext, 'request' | 'utsPrepareBearer'>>;
 type EndpointValidator = (request: SessionCreateRequest) => void | Promise<void>;
 
 /**
@@ -842,7 +842,11 @@ export async function preflightSessionCreation(
   // authorization exists. The AI gateway enforces the same requirement for the
   // session at inference time (`resolveProviderAndPolicy` ->
   // `getEffectiveModelDecision`).
-  if (resolvedRequest.initialTurn?.type === 'prompt' && !isPolicyBearingAuthToken(ctx.authToken)) {
+  if (
+    resolvedRequest.initialTurn?.type === 'prompt' &&
+    !ctx.utsPrepareBearer &&
+    !isPolicyBearingAuthToken(ctx.authToken)
+  ) {
     await assertKiloModelAvailable({
       env: ctx.env,
       ctx: ctx.executionCtx,

@@ -307,12 +307,14 @@ const prepareSessionHandler = internalApiProtectedProcedure
   .output(PrepareSessionOutput)
   .mutation(async ({ input, ctx }) => {
     return withLogTags({ source: 'prepareSession' }, async () => {
-      // The verified UTS grant is never stored as a Kilo credential; the session's renewable
-      // custody is not wired yet, so preparation refuses rather than creating a dead session.
-      if (ctx.utsPrepareBearer !== undefined) {
+      const utsPrepareBearer = ctx.utsPrepareBearer;
+      if (
+        utsPrepareBearer !== undefined &&
+        ctx.utsSessionReaderOrganizationId !== input.kilocodeOrganizationId
+      ) {
         throw new TRPCError({
-          code: 'SERVICE_UNAVAILABLE',
-          message: 'UTS runtime custody is not enabled',
+          code: 'FORBIDDEN',
+          message: 'Organization does not match the credential',
         });
       }
       const callbackTarget = await validateCallbackTarget(ctx, input.callbackTarget);
@@ -349,6 +351,7 @@ const prepareSessionHandler = internalApiProtectedProcedure
         authToken: ctx.authToken,
         botId: ctx.botId,
         cloudAgentAuthority: ctx.cloudAgentAuthority,
+        utsPrepareBearer,
       };
       const billingOrigin = {
         billingOrigin: ctx.cloudAgentAuthority

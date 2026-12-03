@@ -142,28 +142,37 @@ describe('POST /internal/v1/dispatch with the gateway switch dormant', () => {
       body: { resource: `${ORIGIN}/internal`, scopes_supported: [INTERNAL_CALL_SCOPE] },
     });
 
-    vi.spyOn(env.INTERNAL_API_SECRET, 'get').mockResolvedValue(LEGACY_SECRET);
-    for (const [workload, scope] of [
-      ['ai-gateway', LOW_BALANCE_SCOPE],
-      ['web', INTERNAL_CALL_SCOPE],
-    ] as const) {
-      expect(
-        await send(defaults, {
-          body: LOW_BALANCE_BODY,
-          credentials: { authorization: `Bearer ${await bearer(workload, scope)}` },
-        })
-      ).toMatchObject({ status: 401 });
-    }
-    expect(dispatchCore).not.toHaveBeenCalled();
-    expect(fetch).not.toHaveBeenCalled();
+    // The production Web profile admits the Web workload's own STS token and dispatches.
+    expect(
+      await send(defaults, {
+        body: LOW_BALANCE_BODY,
+        credentials: { authorization: `Bearer ${await bearer('web', INTERNAL_CALL_SCOPE)}` },
+      })
+    ).toMatchObject({ status: 200 });
+    expect(dispatchCore).toHaveBeenCalledOnce();
 
+    // The Gateway's own scope is not the Web route's contract: it is a wrong scope, not a 401.
+    expect(
+      await send(defaults, {
+        body: LOW_BALANCE_BODY,
+        credentials: { authorization: `Bearer ${await bearer('ai-gateway', LOW_BALANCE_SCOPE)}` },
+      })
+    ).toEqual({
+      status: 403,
+      body: { error: 'insufficient_scope', scope: INTERNAL_CALL_SCOPE },
+    });
+
+    // The shared secret is refused in the production Web profile.
+    vi.spyOn(env.INTERNAL_API_SECRET, 'get').mockResolvedValue(LEGACY_SECRET);
     expect(
       await send(defaults, {
         body: LOW_BALANCE_BODY,
         credentials: { 'X-Internal-Secret': LEGACY_SECRET },
       })
     ).toMatchObject({ status: 401 });
-    expect(dispatchCore).not.toHaveBeenCalled();
+    expect(dispatchCore).toHaveBeenCalledOnce();
+    // The accepted token's verification fetched the production key set once; refusals do not.
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 
   it("keeps the web app's every-kind STS dispatch and refuses its legacy secret", async () => {

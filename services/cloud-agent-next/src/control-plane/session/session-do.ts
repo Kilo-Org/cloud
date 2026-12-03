@@ -1547,13 +1547,6 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     botOwnership?: CreateSessionForCloudAgentParams
   ): Promise<ControlPlaneSessionRegisterResult> {
     await this.initialized;
-    return this.enqueue(() => this.registerSessionFromMetadataQueued(input, botOwnership));
-  }
-
-  private async registerSessionFromMetadataQueued(
-    input: ControlPlaneSessionRegisterInput,
-    botOwnership: CreateSessionForCloudAgentParams | undefined
-  ): Promise<ControlPlaneSessionRegisterResult> {
     const parsed = controlPlaneSessionRegisterInputSchema.safeParse(input);
     if (!parsed.success) {
       return {
@@ -1618,49 +1611,6 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       return { ...sealed.failure, rejectionReason: sealed.rejectionReason };
     }
     const serialized = serializeSessionMetadata(metadata);
-    if (metadata.auth.botRuntime) {
-      const bot = await this.botRuntime.read();
-      if (
-        !bot ||
-        metadata.identity.sessionId !== this.sessionId ||
-        bot.reservation.binding.subject !== metadata.identity.userId ||
-        bot.reservation.binding.organizationId !== (metadata.identity.orgId ?? null) ||
-        bot.reservation.kiloSessionId !== metadata.auth.kiloSessionId ||
-        bot.reservation.initialMessageId !== metadata.initialMessage?.id ||
-        bot.reservation.deadline <= Date.now() / 1000 ||
-        bot.lease.state !== 'active' ||
-        bot.lease.expiresAt <= Date.now() / 1000 ||
-        bot.lease.token !== metadata.auth.kilocodeToken ||
-        runtimeAuthorizationSeal !== undefined
-      ) {
-        return {
-          ...createFailure('BAD_REQUEST', 'Bot runtime reservation denied'),
-          rejectionReason: 'invalid_input',
-        };
-      }
-      const ownership = createSessionForCloudAgentSchema.safeParse(botOwnership);
-      if (
-        !ownership.success ||
-        ownership.data.sessionId !== metadata.auth.kiloSessionId ||
-        ownership.data.kiloUserId !== metadata.identity.userId ||
-        ownership.data.organizationId !== metadata.identity.orgId ||
-        ownership.data.cloudAgentSessionId !== this.sessionId ||
-        ownership.data.cloneFromKiloSessionId !== undefined ||
-        ownership.data.cloudAgentWorktreeId !== undefined
-      ) {
-        return {
-          ...createFailure('BAD_REQUEST', 'Invalid bot session ownership'),
-          rejectionReason: 'invalid_input',
-        };
-      }
-      const outcome = await this.env.SESSION_INGEST.createSessionForCloudAgent(ownership.data);
-      if (outcome.status !== 'ready') {
-        return {
-          ...createFailure('BAD_REQUEST', 'Bot session ownership was not accepted'),
-          rejectionReason: 'invalid_input',
-        };
-      }
-    }
     const registrationFailure = await this.enqueue(async () => {
       if (this.isRetiredRegistration(metadata))
         return createFailure('NOT_FOUND', 'Session was deleted');
@@ -1681,6 +1631,42 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           );
         }
         return null;
+      }
+      if (metadata.auth.botRuntime) {
+        const bot = await this.botRuntime.read();
+        if (
+          !bot ||
+          metadata.identity.sessionId !== this.sessionId ||
+          bot.reservation.binding.subject !== metadata.identity.userId ||
+          bot.reservation.binding.organizationId !== (metadata.identity.orgId ?? null) ||
+          bot.reservation.kiloSessionId !== metadata.auth.kiloSessionId ||
+          bot.reservation.initialMessageId !== metadata.initialMessage?.id ||
+          bot.reservation.deadline <= Date.now() / 1000 ||
+          bot.lease.state !== 'active' ||
+          bot.lease.expiresAt <= Date.now() / 1000 ||
+          bot.lease.token !== metadata.auth.kilocodeToken ||
+          runtimeAuthorizationSeal !== undefined
+        ) {
+          return createFailure('BAD_REQUEST', 'Bot runtime reservation denied');
+        }
+        const ownership = createSessionForCloudAgentSchema.safeParse(botOwnership);
+        if (
+          !ownership.success ||
+          ownership.data.sessionId !== metadata.auth.kiloSessionId ||
+          ownership.data.kiloUserId !== metadata.identity.userId ||
+          ownership.data.organizationId !== metadata.identity.orgId ||
+          ownership.data.cloudAgentSessionId !== this.sessionId ||
+          ownership.data.cloneFromKiloSessionId !== undefined ||
+          ownership.data.cloudAgentWorktreeId !== undefined
+        ) {
+          return createFailure('BAD_REQUEST', 'Invalid bot session ownership');
+        }
+        // The queue turn is the only place this session's ownership is
+        // published, so concurrent registrations cannot publish it twice.
+        const outcome = await this.env.SESSION_INGEST.createSessionForCloudAgent(ownership.data);
+        if (outcome.status !== 'ready') {
+          return createFailure('BAD_REQUEST', 'Bot session ownership was not accepted');
+        }
       }
       // Finish seeding before metadata can make a registration retry return success.
       if (initialCommands !== undefined) await this.cacheAvailableCommands(initialCommands);

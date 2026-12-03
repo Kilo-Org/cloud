@@ -854,6 +854,7 @@ type GetAuthResponse =
       utsBrowserRefusal?: true;
       userBearerFamily?: undefined;
       userBearerSid?: undefined;
+      utsGrant?: undefined;
     }
   | {
       user: User;
@@ -904,6 +905,8 @@ type GetAuthResponse =
       userBearerFamily?: 'uts';
       /** That bearer's signed `sid` (its UTS grant), when it carries one. */
       userBearerSid?: string;
+      /** The verified grant behind that UTS user bearer (`sid`, and its token's UTC seconds). */
+      utsGrant?: { sid: string; issuedAt: number; expiresAt: number };
     };
 
 export async function getUserFromAuth(opts: RequiredPermissions): Promise<GetAuthResponse> {
@@ -1756,6 +1759,13 @@ async function resolveKiloApiBearer(
     },
     userBearerFamily: 'uts',
     ...(sessionId !== null && { userBearerSid: sessionId }),
+    ...(typeof verified.claims.sid === 'string' && {
+      utsGrant: {
+        sid: verified.claims.sid,
+        issuedAt: verified.claims.iat,
+        expiresAt: verified.claims.exp,
+      },
+    }),
   };
 }
 

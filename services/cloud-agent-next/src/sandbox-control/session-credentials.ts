@@ -259,7 +259,8 @@ const sessionCredentialGrantShape = z
     kilo: z
       .object({
         alias: tokenSchema.optional(),
-        token: realTokenSchema,
+        token: realTokenSchema.optional(),
+        runtimeCredentialKind: z.literal('uts-inference').optional(),
         tokenSelectedAt: timestampSchema.optional(),
         targets: targetsSchema,
         runtimeProxy: runtimeProxySchema.optional(),
@@ -280,6 +281,9 @@ function refinePersistedSessionCredentialGrant(
 ): void {
   const reject = () => context.addIssue({ code: 'custom', message: 'Invalid credential grant' });
   if (
+    (grant.kilo.token === undefined) !== (grant.kilo.runtimeCredentialKind === 'uts-inference') ||
+    (grant.kilo.runtimeCredentialKind === 'uts-inference' &&
+      (grant.members.length !== 1 || Object.keys(grant.kilo.capabilities).length !== 0)) ||
     grant.expiresAt <= grant.preparedAt ||
     grant.expiresAt - grant.preparedAt > WORKTREE_LEASE_MS ||
     (grant.kilo.tokenSelectedAt !== undefined && grant.kilo.tokenSelectedAt > grant.preparedAt) ||
@@ -319,7 +323,7 @@ function refinePersistedSessionCredentialGrant(
       KILO_OPENROUTER_BASE: grant.kilo.targets.providerBaseUrl,
       KILO_SESSION_INGEST_URL: grant.kilo.targets.sessionIngestBaseUrl,
     },
-    grant.kilo.token
+    grant.kilo.token ?? ''
   );
   if (!targets.success || JSON.stringify(targets.targets) !== JSON.stringify(grant.kilo.targets)) {
     reject();
@@ -539,7 +543,8 @@ export function hasRuntimeCredentialProxy(grant: SessionCredentialGrant): boolea
   return (
     grant.containmentEnabled !== false &&
     grant.kilo.runtimeProxy !== undefined &&
-    kiloTokenHasRuntimeAuthorization(grant.kilo.token)
+    (grant.kilo.runtimeCredentialKind === 'uts-inference' ||
+      kiloTokenHasRuntimeAuthorization(grant.kilo.token))
   );
 }
 
@@ -1090,7 +1095,7 @@ function preparedPayload(input: {
   payload: SessionAttachPayload;
   grant: SessionCredentialGrant;
   existing: SessionCredentialGrant | undefined;
-  nativeKiloToken: string;
+  nativeKiloToken: string | undefined;
   nativeRepositoryToken: string | undefined;
   profileEnv: Record<string, string> | undefined;
   source: ControlPlaneCredentialSource;
@@ -1138,9 +1143,10 @@ function preparedPayload(input: {
       mergeRequestIid: reviewRepository.mergeRequestIid,
     };
   }
-  const replacements: Array<[string, string]> = [[grant.kilo.token, kiloToken]];
-  replacements.push([input.nativeKiloToken, kiloToken]);
-  if (existing) replacements.push([existing.kilo.token, kiloToken]);
+  const replacements: Array<[string, string]> = [];
+  for (const token of [grant.kilo.token, input.nativeKiloToken, existing?.kilo.token]) {
+    if (token) replacements.push([token, kiloToken]);
+  }
   if (grant.scm) {
     if (!scmToken) invalidCredentials();
     const repositoryToken = input.nativeRepositoryToken;
@@ -1256,7 +1262,8 @@ function repositoryTokenOf(
  * token, so the V2 Sandbox DO derives the same flag from the credential source
  * without needing session metadata.
  */
-export function kiloTokenHasRuntimeAuthorization(token: string): boolean {
+export function kiloTokenHasRuntimeAuthorization(token: string | undefined): boolean {
+  if (token === undefined) return false;
   const decoded = jwt.decode(token);
   return (
     typeof decoded === 'object' &&
@@ -1356,15 +1363,16 @@ export async function prepareCredentialGrant(
     sessionId: input.sessionId,
     kiloSessionId: source.kiloSessionId,
   });
-  const token = realTokenSchema.safeParse(source.kiloToken);
-  if (!member.success || !token.success) {
+  const utsInference = source.runtimeCredentialKind === 'uts-inference';
+  const token = realTokenSchema.optional().safeParse(source.kiloToken);
+  if (!member.success || !token.success || (token.data === undefined) !== utsInference) {
     diagnostic?.record({
       grantPhase: 'validation',
       grantFailureReason: member.success ? 'invalid_token' : 'invalid_member',
     });
     invalidCredentials();
   }
-  const modernRuntimeAuthorization = kiloTokenHasRuntimeAuthorization(token.data);
+  const modernRuntimeAuthorization = utsInference || kiloTokenHasRuntimeAuthorization(token.data);
   diagnostic?.fact({
     tokenClass: modernRuntimeAuthorization ? 'runtime_authorized' : 'legacy',
   });
@@ -1378,7 +1386,7 @@ export async function prepareCredentialGrant(
   if (!input.containmentEnabled) throw new SessionCredentialUpgradeRequiredError();
   // Upstream requests run in the control plane. The runtime uses the separately
   // validated runtime-proxy facade, including for Vercel.
-  const targets = deriveKiloSandboxTargets(env, token.data);
+  const targets = deriveKiloSandboxTargets(env, token.data ?? '');
   if (!targets.success) {
     diagnostic?.record({ grantPhase: 'configuration', grantFailureReason: 'invalid_target' });
     invalidCredentials();
@@ -1459,6 +1467,8 @@ export async function prepareCredentialGrant(
       existing.provider !== provider ||
       existing.outboundContainerId !== input.outboundContainerId ||
       existing.preparedAt > now ||
+      existing.kilo.runtimeCredentialKind !== source.runtimeCredentialKind ||
+      (utsInference && existing.members[0]?.sessionId !== input.sessionId) ||
       JSON.stringify(existing.kilo.targets) !== JSON.stringify(targets.targets) ||
       JSON.stringify(existing.repository) !== JSON.stringify(repository) ||
       JSON.stringify((existing.additionalRepositories ?? []).map(entry => entry.repository)) !==
@@ -1510,7 +1520,9 @@ export async function prepareCredentialGrant(
     ...(repository ? { repository } : {}),
     kilo: {
       alias: existing?.kilo.alias ?? createControlPlaneCredential(sandboxId, 'kilo'),
-      token: kiloToken,
+      ...(utsInference
+        ? { runtimeCredentialKind: 'uts-inference' as const }
+        : { token: kiloToken }),
       targets: targets.targets,
       runtimeProxy: {
         targets: modernRuntimeProxy,
@@ -1665,11 +1677,11 @@ function credentialRepositoryFromMetadata(
 export function credentialSourceFromMetadata(
   metadata: SessionMetadata
 ): ControlPlaneCredentialSource {
-  const kiloToken = metadata.auth.kilocodeToken;
+  const { kilocodeToken: kiloToken, runtimeCredentialKind } = metadata.auth;
   const kiloSessionId = metadata.auth.kiloSessionId;
   const userId = metadata.identity.userId;
   if (
-    typeof kiloToken !== 'string' ||
+    (kiloToken === undefined) !== (runtimeCredentialKind === 'uts-inference') ||
     typeof kiloSessionId !== 'string' ||
     typeof userId !== 'string'
   ) {
@@ -1686,7 +1698,7 @@ export function credentialSourceFromMetadata(
       ? {}
       : { workspaceId: metadata.workspace.worktreeId }),
     kiloSessionId,
-    kiloToken,
+    ...(runtimeCredentialKind === 'uts-inference' ? { runtimeCredentialKind } : { kiloToken }),
     ...(metadata.identity.orgId === undefined ? {} : { orgId: metadata.identity.orgId }),
     ...(metadata.identity.createdOnPlatform === undefined
       ? {}

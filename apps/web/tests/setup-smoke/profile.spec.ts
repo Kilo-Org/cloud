@@ -40,10 +40,9 @@ test.describe('local setup smoke', () => {
     }
 
     await page.goto(signInUrl);
-    // The local stack serves UTS browser sessions, so every sign-in confirms this browser.
-    await page.waitForURL(url => url.pathname === '/users/sign_in/finish', { timeout: 30_000 });
-    await page.getByRole('button', { name: 'Continue' }).click();
-    await page.waitForURL(url => url.pathname === '/profile', { timeout: 60_000 });
+    // The local stack signs in with the development fake login; it does not serve UTS browser
+    // sessions, so the NextAuth callback returns straight to the callback page.
+    await page.waitForURL(url => url.pathname === '/profile', { timeout: 30_000 });
 
     const profileCard = page.getByRole('region', { name: 'User profile' });
     await expect(profileCard).toBeVisible({ timeout: 30_000 });

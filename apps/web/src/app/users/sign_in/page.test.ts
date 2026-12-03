@@ -93,6 +93,17 @@ describe('SignInPage', () => {
     }
   );
 
+  it('keeps the development fake login when the fake login is available', async () => {
+    const html = renderToStaticMarkup(
+      await SignInPage({
+        searchParams: Promise.resolve({ fakeUser: 'fake@example.com', callbackPath: '/profile' }),
+      })
+    );
+    expect(html).toContain('<h1>Welcome.</h1>');
+    expect(html).not.toContain('/api/auth/uts/start');
+    expect(mockRedirect).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['the switch is off', { UTS_BROWSER_SESSIONS: undefined }],
     ['the switch has any other value', { UTS_BROWSER_SESSIONS: 'true' }],

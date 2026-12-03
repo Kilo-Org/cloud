@@ -9,6 +9,7 @@ import {
 } from '@/lib/auth/legacy-browser-attempt';
 import { legacyBrowserReturnPath } from '@/lib/auth/legacy-browser-attempt';
 import { guidedLegacyIntent } from '@/lib/auth/guided-migration-config';
+import { allow_fake_login } from '@kilocode/web-shared/lib/constants';
 import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
 import {
   browserSessionResponse,
@@ -226,6 +227,23 @@ async function handler(request: NextRequest, context: { params: Promise<{ nextau
     nextauth.length === 1 &&
     (action === 'providers' || action === 'csrf')
   ) {
+    // The development fake login signs in through the NextAuth form, whose credential callback
+    // completes the same legacy-to-UTS migration as any returning account. Its POST needs the
+    // browser binding the credential callback reserves, and CSRF is the only GET the form makes
+    // before it, so this one request mints that binding.
+    if (action === 'csrf' && allow_fake_login) {
+      return withWebSignInDevice(
+        request,
+        () =>
+          withLegacyBrowserAttempt(
+            request,
+            nextauth,
+            () => nextAuthHttpHandler(request, context),
+            'issue'
+          ),
+        issuesNextAuthSession
+      );
+    }
     return nextAuthHttpHandler(request, context);
   }
   const scoped =
@@ -271,7 +289,10 @@ async function handler(request: NextRequest, context: { params: Promise<{ nextau
   const link =
     provider !== undefined &&
     (action === 'signin' || (action === 'callback' && hasScopedOAuthAttempt(cookie)));
-  if (!scoped && !link && !migration && action === 'callback') {
+  // The development fake login is a credentials provider, not a link and not a guided move: it
+  // signs in from the NextAuth form and parks the same legacy confirmation as a returning account.
+  const fakeLogin = allow_fake_login && action === 'callback' && provider === 'fake-login';
+  if (!scoped && !link && !migration && !fakeLogin && action === 'callback') {
     return browserSessionResponse({
       status: 400,
       text: 'The sign-in moved. Start the sign-in again.',
@@ -289,7 +310,8 @@ async function handler(request: NextRequest, context: { params: Promise<{ nextau
   return withWebSignInDevice(
     request,
     async () => {
-      if (!scoped && !link && !migration) return nextAuthHttpHandler(authRequest, context);
+      if (!scoped && !link && !migration && !fakeLogin)
+        return nextAuthHttpHandler(authRequest, context);
       const response = await withLegacyBrowserAttempt(
         request,
         nextauth,
@@ -303,7 +325,7 @@ async function handler(request: NextRequest, context: { params: Promise<{ nextau
             legacyOAuthAttemptOptions(options, attempt, secure)
           );
         },
-        migration ? 'migration' : link ? 'link' : 'reauth'
+        migration ? 'migration' : link ? 'link' : scoped ? 'reauth' : 'issue'
       );
       return cookieValues(cookie, browserSessionCookieNames(environment).session).length === 0
         ? response

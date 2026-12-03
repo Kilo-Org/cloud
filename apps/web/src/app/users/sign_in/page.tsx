@@ -61,6 +61,11 @@ export default async function SignInPage({
   if (utsBrowserSessionEnvironment() === null) return NextAuthSignInPage({ searchParams });
   const params = await searchParams;
 
+  // The development fake login stays the development identity method: it starts from the
+  // NextAuth form, and its credential callback parks the same legacy confirmation as a
+  // returning account, which then mints the UTS browser session.
+  if (allow_fake_login && params.fakeUser !== undefined) return NextAuthSignInPage({ searchParams });
+
   const startPath = `/api/auth/uts/start?${new URLSearchParams({
     callbackPath: getSignInCallbackUrl(params),
   })}`;

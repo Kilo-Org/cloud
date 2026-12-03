@@ -2317,14 +2317,20 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     stopAt: number,
     retiredAttemptId?: string
   ): Promise<boolean> {
-    // The stop's C5 transition: its attempt closes and that attempt's grant becomes an owed end.
-    const sandbox = await sandboxStateAfterStop(this.ctx.storage, retiredAttemptId, Date.now());
     if (stopEpoch <= this.workspaceStop.epoch) {
-      // A replay, or a later notice naming the attempt, finishes whatever is still open.
-      if (sandbox !== null) await this.ctx.storage.put(sandbox.key, sandbox.value);
+      // A replay, or a later notice naming the attempt, finishes whatever is still open. Only a
+      // named attempt is closed here: an unnamed replay must not close a newer attempt.
+      const replayed =
+        retiredAttemptId === undefined
+          ? null
+          : await sandboxStateAfterStop(this.ctx.storage, retiredAttemptId, Date.now());
+      if (replayed !== null) await this.ctx.storage.put(replayed.key, replayed.value);
       await this.retireSandboxGrantsNow(false);
       return false;
     }
+    // The stop's C5 transition: its attempt (or, unnamed, the current one) closes, and that
+    // attempt's grant becomes an owed end.
+    const sandbox = await sandboxStateAfterStop(this.ctx.storage, retiredAttemptId, Date.now());
     const newerIntent = openMessages(this.messages).some(message => message.createdAt > stopAt);
     this.workspaceStop = {
       epoch: stopEpoch,

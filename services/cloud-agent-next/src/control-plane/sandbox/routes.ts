@@ -125,12 +125,10 @@ export type RouteContext = {
   applyPolicy: (candidate?: RouteGrant) => Promise<boolean>;
   publishGrant: (route: RouteRecord) => void;
   /**
-   * Makes a restarted route's new attempt current in its Session DO, replacing `lostAttemptId`,
-   * before that attempt's first prepare; it runs outside the Sandbox DO queue (see `defer`).
+   * Starts making a restarted route's new attempt current in its Session DO, replacing
+   * `lostAttemptId`. It returns at once; every handle mint for that attempt waits for it.
    */
-  announceRestart: (route: RouteRecord, lostAttemptId: string) => Promise<void>;
-  /** Runs `work` after the current queue task, never inside it. */
-  defer: (work: () => Promise<void>) => void;
+  announceRestart: (route: RouteRecord, lostAttemptId: string) => void;
 };
 
 type RouteRow = typeof routesTable.$inferSelect;
@@ -489,15 +487,9 @@ export async function startAttempt(
   );
   for (let attempt = 1; attempt <= ATTEMPT_POLICY_ATTEMPTS; attempt += 1) {
     if (await ctx.applyPolicy(issued.grant)) {
+      if (restartOf !== undefined) ctx.announceRestart(route, restartOf);
       ctx.publishGrant(route);
-      if (restartOf === undefined) {
-        ctx.sendPrepare(route);
-      } else {
-        ctx.defer(async () => {
-          await ctx.announceRestart(route, restartOf);
-          ctx.sendPrepare(route);
-        });
-      }
+      ctx.sendPrepare(route);
       return route;
     }
   }

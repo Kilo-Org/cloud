@@ -957,4 +957,92 @@ describe('C5 sandbox grant through the Session DO', () => {
     expect(await utsMints(grantB)).toBe(200);
     expect(await utsMints(grantA)).toBe(403);
   });
+
+  it('fails an unnamed stop closed onto the current attempt and its grant', async () => {
+    const { stub, peer, state } = await launch();
+    const handle = await stub.issueRuntimeCredentialProxyGrant(fence('alloc_1'), ATTEMPT);
+    if (typeof handle !== 'string') throw new Error('expected a handle');
+    const grantId = (await state())?.current?.grantId;
+    if (!grantId) throw new Error('expected a grant');
+    // Settled from status, with no attempt id.
+    await runInDurableObject(stub, instance =>
+      Reflect.apply(Reflect.get(instance, 'enqueue'), instance, [
+        () => Reflect.apply(Reflect.get(instance, 'settleWorkspaceStop'), instance, [1, Date.now()]),
+      ])
+    );
+    const after = await runInDurableObject(stub, (_instance, storage) =>
+      storage.storage.get<{ attempt: string | null } & GrantState>(UTS_SANDBOX_GRANT_KEY)
+    );
+    expect(after?.attempt).toBeNull();
+    expect(after?.current).toBeNull();
+    expect(await utsMints(grantId)).toBe(403);
+    // The old attempt mints nothing and reserves no grant.
+    peer.runtimeCredentialProxyFence = fence('alloc_1');
+    await expect(
+      stub.resolveRuntimeCredentialProxyGrant(handle, undefined, 'kilo-gateway')
+    ).resolves.toBeNull();
+    await expect(
+      stub.issueRuntimeCredentialProxyGrant(fence('alloc_1'), ATTEMPT)
+    ).resolves.toBeNull();
+    expect((await state())?.current ?? null).toBeNull();
+  });
+
+  it('mints for a restarted attempt only after its announcement, even on a second reconnect', async () => {
+    const { session, sandbox, sessionId, sandboxId, allocationId, credential } =
+      await launchThroughSandbox();
+    const first = await FakeWrapper.connect({ sandboxId, credential });
+    await first.hello({ wrapperId: 'wr_c5', allocationId });
+    if ((await first.next())?.type !== 'session.prepare') throw new Error('expected prepare');
+    first.send({ type: 'session.ready', sessionId });
+    await waitFor(async () =>
+      expect((await sandbox.status({ sessionId })).view.state).toBe('ready')
+    );
+    const attemptA = await (async () => {
+      const view = (await sandbox.status({ sessionId })).view;
+      return view.state === 'unknown' ? undefined : view.attemptId;
+    })();
+
+    // Hold the Session DO's announcement handling, and count the mints it is asked for.
+    const { promise: held, resolve: release } = Promise.withResolvers<void>();
+    const mints: string[] = [];
+    await runInDurableObject(session, instance => {
+      const announce = instance.onRestartedAttempt.bind(instance);
+      const issue = instance.issueRuntimeCredentialProxyGrant.bind(instance);
+      Object.defineProperty(instance, 'onRestartedAttempt', {
+        value: async (input: Parameters<typeof announce>[0]) => {
+          await held;
+          return announce(input);
+        },
+        configurable: true,
+      });
+      Object.defineProperty(instance, 'issueRuntimeCredentialProxyGrant', {
+        value: async (...args: Parameters<typeof issue>) => {
+          mints.push(args[1]?.attemptId ?? 'none');
+          return issue(...args);
+        },
+        configurable: true,
+      });
+    });
+
+    first.close();
+    const restarted = await FakeWrapper.connect({ sandboxId, credential });
+    await restarted.hello({ wrapperId: 'wr_c5_restarted', allocationId });
+    await waitFor(async () => {
+      const view = (await sandbox.status({ sessionId })).view;
+      expect(view.state === 'unknown' ? undefined : view.attemptId).not.toBe(attemptA);
+    });
+    // The replacement wrapper reconnects again; the Sandbox DO dispatches the attempt directly.
+    restarted.close();
+    const again = await FakeWrapper.connect({ sandboxId, credential });
+    await again.hello({ wrapperId: 'wr_c5_restarted', allocationId });
+    await new Promise(resolve => setTimeout(resolve, 500));
+    expect(mints.filter(attempt => attempt !== attemptA)).toEqual([]);
+
+    release();
+    let frame = await again.next();
+    while (frame !== undefined && frame?.type !== 'session.prepare') frame = await again.next();
+    if (frame?.type !== 'session.prepare') throw new Error('expected the restarted prepare');
+    expect(frame.credentials.proxy?.handle).toEqual(expect.any(String));
+    expect(mints.filter(attempt => attempt !== attemptA).length).toBeGreaterThan(0);
+  });
 });

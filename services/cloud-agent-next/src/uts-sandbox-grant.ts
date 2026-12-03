@@ -330,19 +330,21 @@ export async function currentSandboxAttempt(storage: Storage): Promise<string | 
 }
 
 /**
- * The C5 state after a Stop of `stoppedAttemptId`, for the caller to write in the same storage
- * write as its stop epoch, or null when nothing changes. The Stop closes that attempt if it is
- * current and moves the grant reserved for it into the ends still owed; any other attempt and
- * its grant, such as a newer one on the same allocation, stay live.
+ * The C5 state after a Stop, for the caller to write in the same storage write as its stop epoch,
+ * or null when nothing changes. A Stop that names its attempt closes that attempt if it is
+ * current and moves the grant reserved for it into the ends still owed; any other attempt and its
+ * grant, such as a newer one on the same allocation, stay live. A Stop that names none fails
+ * closed: it closes whatever attempt is current, with its grant.
  */
 export async function sandboxStateAfterStop(
   storage: Storage,
-  stoppedAttemptId: string | undefined,
+  namedAttemptId: string | undefined,
   now: number
 ): Promise<{ key: string; value: State } | null> {
-  if (stoppedAttemptId === undefined) return null;
   if ((await storage.get<unknown>(UTS_SANDBOX_GRANT_KEY)) === undefined) return null;
   const state = await readState(storage);
+  const stoppedAttemptId = namedAttemptId ?? state.attempt ?? state.current?.attemptId;
+  if (stoppedAttemptId === undefined) return null;
   const closes = state.attempt === stoppedAttemptId;
   const retires = state.current?.attemptId === stoppedAttemptId;
   if (!closes && !retires) return null;

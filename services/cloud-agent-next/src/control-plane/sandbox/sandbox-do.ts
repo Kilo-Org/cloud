@@ -1046,6 +1046,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
    * never prepared as a fresh workspace.
    */
   private launchInFlightAllocationId: string | null = null;
+  /** Restarted attempts whose Session DO announcement is still in flight, by attempt id. */
+  private readonly attemptAnnouncements = new Map<string, Promise<void>>();
   private readonly worktreeChanges = createSharedWorktreeChanges({
     storage: this.ctx.storage,
     capture: input => this.worktreeCapture(input),
@@ -3696,27 +3698,13 @@ export class SandboxControlV2 extends DurableObject<Env> {
           ? this.refreshVercelNetworkPolicy()
           : this.applyCandidateGrantPolicy(candidate),
       publishGrant: route => this.publishRouteGrant(route),
-      announceRestart: async (route, lostAttemptId) => {
-        const ownerId = await this.requireOwner();
-        const peer = ownerId === null ? null : this.sessionPeerFor(ownerId, route.sessionId);
-        if (peer === null) return;
-        try {
-          await withTimeout(
-            peer.onRestartedAttempt({
-              lostAttemptId,
-              view: await this.withContainer(
-                routeView(route, true, sandboxPreparationProgress(state)),
-                state
-              ),
-            }),
-            this.grantIssueTimeoutMs(),
-            'Restarted attempt announcement timed out'
-          );
-        } catch {
-          // Unannounced, the attempt admits no handle: its prepare fails and the route recovers.
-        }
+      announceRestart: (route, lostAttemptId) => {
+        const announcement = this.announceRestartedAttempt(route, lostAttemptId, state).finally(
+          () => this.attemptAnnouncements.delete(route.attemptId)
+        );
+        this.attemptAnnouncements.set(route.attemptId, announcement);
+        this.ctx.waitUntil(announcement);
       },
-      defer: work => this.ctx.waitUntil(work().catch(() => undefined)),
     };
   }
 
@@ -5958,12 +5946,43 @@ export class SandboxControlV2 extends DurableObject<Env> {
     }
   }
 
+  /**
+   * Makes a restarted attempt current in its Session DO. It never throws: an attempt that was not
+   * announced admits no handle there, so its prepare fails and the route recovers.
+   */
+  private async announceRestartedAttempt(
+    route: RouteRecord,
+    lostAttemptId: string,
+    state: AllocationState
+  ): Promise<void> {
+    try {
+      const ownerId = await this.requireOwner();
+      const peer = ownerId === null ? null : this.sessionPeerFor(ownerId, route.sessionId);
+      if (peer === null) return;
+      await withTimeout(
+        peer.onRestartedAttempt({
+          lostAttemptId,
+          view: await this.withContainer(
+            routeView(route, true, sandboxPreparationProgress(state)),
+            state
+          ),
+        }),
+        this.grantIssueTimeoutMs(),
+        'Restarted attempt announcement timed out'
+      );
+    } catch {
+      // Fail closed: see above.
+    }
+  }
+
   /** Mint one runtime proxy handle for `fence`, bounded by the grant timeout. */
   private async mintRuntimeProxyGrant(
     peer: ControlPlaneSessionPeer,
     fence: ControlRuntimeCredentialProxyFence,
     attemptId: string
   ): Promise<RuntimeProxyGrantIssuance> {
+    // A restarted attempt mints only after its Session DO made it current, on every dispatch path.
+    await this.attemptAnnouncements.get(attemptId);
     try {
       return await withTimeout(
         peer.issueRuntimeCredentialProxyGrant(fence, { attemptId }),

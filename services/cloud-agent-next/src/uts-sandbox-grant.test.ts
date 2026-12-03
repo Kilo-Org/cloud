@@ -290,8 +290,11 @@ describe('the current attempt and a stop', () => {
     request.mockResolvedValueOnce({ status: 'ok', body: { grant_id: GRANT, expires_at: EXPIRES } });
     await admit(storage, 'alloc-1');
     expect(await sandboxStateAfterStop(storage, 'attempt-0', NOW)).toBeNull();
-    expect(await sandboxStateAfterStop(storage, undefined, NOW)).toBeNull();
-    const after = await sandboxStateAfterStop(storage, 'attempt-1', NOW);
+    const named = await sandboxStateAfterStop(storage, 'attempt-1', NOW);
+    const unnamed = await sandboxStateAfterStop(storage, undefined, NOW);
+    // An unnamed stop fails closed onto the current attempt.
+    expect(unnamed).toEqual(named);
+    const after = named;
     expect(after?.value).toMatchObject({
       attempt: null,
       current: null,

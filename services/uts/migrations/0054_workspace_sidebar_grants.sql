@@ -68,17 +68,14 @@ $$;
 REVOKE ALL ON FUNCTION uts.workspace_sidebar_grant(text, text, jsonb, uuid, timestamptz, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION uts.workspace_sidebar_grant(text, text, jsonb, uuid, timestamptz, text) TO uts_app;
 
--- The workspace parent and worktree chat admissions live 5 minutes, and a runtime's organization
--- catalog read 2 minutes, as the scope registry says.
+-- The workspace parent and worktree chat admissions live 5 minutes, as the scope registry says.
 CREATE OR REPLACE FUNCTION uts.token_lifetimes(p_scopes text[]) RETURNS jsonb
 LANGUAGE sql
 IMMUTABLE PARALLEL SAFE
 SET search_path = pg_catalog, pg_temp
 AS $$
   SELECT to_jsonb(ARRAY(
-    SELECT CASE
-      WHEN item.scope = 'kilo-api:runtime-organization-models.read' THEN '120'
-      WHEN item.scope IN (
+    SELECT CASE WHEN item.scope IN (
         'user-data-export:exports.dispatch',
         'user-data-export:exports.download',
         'git-token-service:github-user-authorizations.disconnect',
@@ -102,9 +99,7 @@ AS $$
         'kilo-gateway:kiloclaw.runtime.inference',
         'cloud-agent-next:worktrees.chat.create',
         'cloud-agent-next:workspaces.parent.register'
-      ) THEN '300'
-      ELSE '600'
-    END
+    ) THEN '300' ELSE '600' END
     FROM unnest($1) WITH ORDINALITY AS item(scope, position)
     ORDER BY item.position
   ))

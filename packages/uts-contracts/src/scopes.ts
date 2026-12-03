@@ -80,8 +80,10 @@ export type UtsScopeEntry = {
    * grant. `token_exchange`: only by the RFC 8693 broker exchange at `/token`, as a delegated token
    * whose `act` names the calling workload (design 5.9); `/authorize` and every grant mint refuse
    * such a scope. `bot_mint`: only through the STS-authenticated bot policy, never OAuth.
+   * `runtime_lease`: only from a live runtime lease of the one runtime workload
+   * (`session-ingest-runtime.ts`), as a delegated token whose `act` names that workload.
    */
-  issuance: 'grant' | 'token_exchange' | 'bot_mint';
+  issuance: 'grant' | 'token_exchange' | 'bot_mint' | 'runtime_lease';
   /**
    * The `token_exchange` scopes that a token for this scope may be exchanged for. A consent to this
    * scope covers them: the consent row stores only this scope, and the exchange derives the
@@ -345,13 +347,25 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     requiresSession: true,
     delegatesTo: [KILO_GATEWAY_INFERENCE_SCOPE],
   }),
-  // A Cloud Agent runtime's read of its one organization's model catalog. Only UTS mints it,
-  // for a stored runtime parent; no client can request it.
-  [KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE]: firstPartyScope(KILO_API_AUDIENCE, [], {
+  // A Cloud Agent runtime's read of its one organization's model catalog: minted only by the
+  // worktree runtime exchange for a stored org-bound runtime parent, never by a grant or a PAT, so
+  // it lists no OAuth client. The receiver binds the route's organization and live membership.
+  [KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE]: {
+    audience: KILO_API_AUDIENCE,
+    maxLifetimeSeconds: 120,
+    allowedClients: [],
+    subjects: { kind: 'any_user' },
+    thirdPartySafe: false,
+    stepUp: false,
+    patEligible: false,
+    privileged: false,
     requiresSession: true,
-    orgRoles: 'any',
-    lifetimeSeconds: 120,
-  }),
+    requiresOrgClaim: false,
+    delegable: true,
+    issuance: 'runtime_lease',
+    delegatesTo: [],
+    consentText: null,
+  },
   'kilo-api:auto-routing.read': firstPartyScope(KILO_API_AUDIENCE, [CLI], {
     requiresSession: false,
   }),

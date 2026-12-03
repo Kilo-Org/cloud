@@ -19,7 +19,12 @@ const fakeDb = vi.hoisted(() => ({
 }));
 vi.mock('@kilocode/db/client', () => ({
   getWorkerDb: () => ({
-    select: () => ({ from: () => ({ where: async () => fakeDb.rows }) }),
+    select: () => ({
+      from: () => ({
+        where: () =>
+          Object.assign(Promise.resolve(fakeDb.rows), { orderBy: async () => fakeDb.rows }),
+      }),
+    }),
     delete: () => ({
       where: async () => {
         if (fakeDb.deleteError) throw fakeDb.deleteError;
@@ -136,6 +141,17 @@ describe('glanceableDeliveryDeps staging push gate', () => {
   it.each(OPEN_GATES)('keeps every provider send in %s', async (_label, vars) => {
     const { env, expoGet, apnsGet } = fakeEnv(vars);
     const deps = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });
+    // A target is sent to only after a list returned its row: here legacy rows, with no grant.
+    const row = { kind: 'ios_activity', updated_at: '2026-12-03T00:00:00.000Z', expired: false };
+    fakeDb.rows = [
+      { ...row, id: 'row-expo', token: String(EXPO_MESSAGE.to), locale: null },
+      { ...row, id: 'row-ios', token: IOS_TOKENS[0].token },
+      { ...row, id: 'row-session', token: IOS_SESSION_SEND.token, sessionId: 'ses_1' },
+    ];
+    await deps.listIosExpoTokens('user-1', null);
+    await deps.listIosActivityTokens('user-1', null);
+    await deps.listIosSessionActivityTokens?.('user-1', null);
+    fakeDb.rows = [];
 
     await deps.sendExpoPush([EXPO_MESSAGE]);
     await deps.sendIosLiveActivity(IOS_TOKENS, CONTENT, ALERT, APNS_TS);
@@ -150,7 +166,12 @@ describe('glanceableDeliveryDeps staging push gate', () => {
     };
     expect(iosSession).toBe(true);
     expect(expoGet).toHaveBeenCalledOnce();
-    expect(sendPushNotifications).toHaveBeenCalledWith([EXPO_MESSAGE], EXPO_TOKEN, undefined);
+    expect(sendPushNotifications).toHaveBeenCalledWith(
+      [EXPO_MESSAGE],
+      EXPO_TOKEN,
+      undefined,
+      expect.any(Function)
+    );
     expect(apnsGet).toHaveBeenCalledTimes(3);
     expect(sendLiveActivityApns).toHaveBeenCalledTimes(2);
     for (const [params] of vi.mocked(sendLiveActivityApns).mock.calls) {

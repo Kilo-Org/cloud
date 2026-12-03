@@ -13,6 +13,7 @@ import { StepUpRequiredError } from '@kilocode/web-shared/lib/admin/privileged-a
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
+  cli_session_retirements,
   cli_sessions_v2,
   github_branch_pull_requests,
   kilocode_users,
@@ -51,6 +52,7 @@ import {
   ServiceFetchTimeoutError,
 } from '@/lib/bounded-service-fetch';
 import { captureException } from '@sentry/nextjs';
+import { sessionIngestUserCredential } from '@/lib/auth/interactive-session-ingest';
 
 function enableSupportAccess(enabled: boolean) {
   if (enabled) process.env.SUPPORT_ACCESS_ENABLED = 'true';
@@ -2009,24 +2011,174 @@ describe('cli-sessions-v2-router', () => {
         'throws an operational failure',
         () => mockDeleteCloudAgentSession.mockRejectedValueOnce(new Error('Worker unavailable')),
       ],
-    ])(
-      'continues ingest cleanup with pending cleanup when the Worker %s',
-      async (_, failDeletion) => {
-        failDeletion();
-        const caller = await createCallerForUser(regularUser.id);
+      [
+        'returns an untyped 404',
+        () =>
+          mockDeleteCloudAgentSession.mockRejectedValueOnce(
+            Object.assign(new TRPCClientError('Worker route missing'), {
+              data: { httpStatus: 404 },
+            })
+          ),
+      ],
+    ])('retains ownership for retry when Cloud Agent %s', async (_, failDeletion) => {
+      failDeletion();
+      const caller = await createCallerForUser(regularUser.id);
 
-        await expect(caller.cliSessionsV2.delete({ session_id: sessionId })).resolves.toEqual({
-          success: true,
-          session_id: sessionId,
-          cleanup: 'pending',
+      await expect(caller.cliSessionsV2.delete({ session_id: sessionId })).rejects.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Cloud Agent could not confirm session deletion',
+      });
+
+      expect(mockDeleteCloudAgentSession).toHaveBeenCalledWith(cloudAgentSessionId);
+      expect(fetchSpy).not.toHaveBeenCalledWith(
+        `https://test-ingest.example.com/api/session/${encodeURIComponent(sessionId)}`,
+        expect.objectContaining({ method: 'DELETE' })
+      );
+      expect(jest.mocked(captureException)).toHaveBeenCalled();
+    });
+
+    it('retries deletion without removing ownership while bot revocation is pending', async () => {
+      const message = 'bot_runtime_revocation_pending';
+      mockDeleteCloudAgentSession.mockRejectedValueOnce(
+        Object.assign(new TRPCClientError(message), {
+          data: { code: 'SERVICE_UNAVAILABLE', httpStatus: 503 },
+        })
+      );
+      const caller = await createCallerForUser(regularUser.id);
+      const input = { session_id: sessionId };
+      const ingestUrl = `https://test-ingest.example.com/api/session/${encodeURIComponent(sessionId)}`;
+
+      await expect(caller.cliSessionsV2.delete(input)).rejects.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        message,
+      });
+      expect(fetchSpy).not.toHaveBeenCalledWith(
+        ingestUrl,
+        expect.objectContaining({ method: 'DELETE' })
+      );
+
+      await expect(caller.cliSessionsV2.delete(input)).resolves.toEqual({
+        success: true,
+        session_id: sessionId,
+        cleanup: 'complete',
+      });
+      expect(fetchSpy).toHaveBeenCalledWith(
+        ingestUrl,
+        expect.objectContaining({ method: 'DELETE' })
+      );
+    });
+
+    it('preserves committed ingest deletion with pending cleanup', async () => {
+      await db
+        .update(cli_sessions_v2)
+        .set({ cloud_agent_session_id: null })
+        .where(eq(cli_sessions_v2.session_id, sessionId));
+      fetchSpy.mockResolvedValueOnce(
+        Response.json({ success: true, cleanup: 'pending' }, { status: 202 })
+      );
+      const caller = await createCallerForUser(regularUser.id);
+      await expect(caller.cliSessionsV2.delete({ session_id: sessionId })).resolves.toEqual({
+        success: true,
+        session_id: sessionId,
+        cleanup: 'pending',
+      });
+    });
+
+    it.each([false, true])(
+      'checks root absence after a worker refusal (removed: %s)',
+      async removed => {
+        await db
+          .update(cli_sessions_v2)
+          .set({ cloud_agent_session_id: null })
+          .where(eq(cli_sessions_v2.session_id, sessionId));
+        fetchSpy.mockImplementationOnce(async () => {
+          if (removed)
+            await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, sessionId));
+          return Response.json({ success: false, error: 'session_not_found' }, { status: 404 });
         });
+        const caller = await createCallerForUser(regularUser.id);
+        const result = caller.cliSessionsV2.delete({ session_id: sessionId });
+        if (removed) {
+          await expect(result).resolves.toEqual({
+            success: true,
+            session_id: sessionId,
+            cleanup: 'pending',
+          });
+        } else {
+          await expect(result).rejects.toMatchObject({ code: 'NOT_FOUND' });
+        }
+      }
+    );
 
-        expect(mockDeleteCloudAgentSession).toHaveBeenCalledWith(cloudAgentSessionId);
-        expect(fetchSpy).toHaveBeenCalledWith(
-          `https://test-ingest.example.com/api/session/${encodeURIComponent(sessionId)}`,
-          expect.objectContaining({ method: 'DELETE' })
+    it.each([false, true])(
+      'rejects a scoped retry without an owner-bound retirement (another owner: %s)',
+      async foreign => {
+        await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, sessionId));
+        const other = foreign ? await insertTestUser() : null;
+        if (other) {
+          await db.insert(cli_session_retirements).values({
+            kilo_user_id: other.id,
+            session_id: sessionId,
+            erase_root_session_id: sessionId,
+          });
+        }
+        try {
+          fetchSpy.mockResolvedValueOnce(
+            Response.json({ success: false, error: 'session_not_found' }, { status: 404 })
+          );
+          await jest.mocked(sessionIngestUserCredential).withImplementation(
+            async () => ({ token: 'scoped-fixture' }),
+            async () => {
+              const caller = await createCallerForUser(regularUser.id);
+              await expect(
+                caller.cliSessionsV2.delete({ session_id: sessionId })
+              ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+            }
+          );
+          expect(fetchSpy).not.toHaveBeenCalled();
+        } finally {
+          if (other)
+            await db
+              .delete(cli_session_retirements)
+              .where(
+                and(
+                  eq(cli_session_retirements.kilo_user_id, other.id),
+                  eq(cli_session_retirements.session_id, sessionId)
+                )
+              );
+        }
+      }
+    );
+
+    it.each([false, true])(
+      'delegates a retry for an owned retired root (scoped: %s)',
+      async scoped => {
+        await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, sessionId));
+        const owner = and(
+          eq(cli_session_retirements.kilo_user_id, regularUser.id),
+          eq(cli_session_retirements.session_id, sessionId)
         );
-        expect(jest.mocked(captureException)).toHaveBeenCalled();
+        await db.insert(cli_session_retirements).values({
+          kilo_user_id: regularUser.id,
+          session_id: sessionId,
+          erase_root_session_id: sessionId,
+        });
+        try {
+          fetchSpy.mockResolvedValueOnce(
+            Response.json({ success: true, cleanup: 'pending' }, { status: 202 })
+          );
+          await jest.mocked(sessionIngestUserCredential).withImplementation(
+            async () => (scoped ? { token: 'scoped-fixture' } : regularUser.id),
+            async () => {
+              const caller = await createCallerForUser(regularUser.id);
+              await expect(caller.cliSessionsV2.delete({ session_id: sessionId })).resolves.toEqual(
+                { success: true, session_id: sessionId, cleanup: 'pending' }
+              );
+            }
+          );
+        } finally {
+          await db.delete(cli_session_retirements).where(owner);
+        }
       }
     );
 
@@ -5098,7 +5250,8 @@ describe('cli-sessions-v2-router', () => {
       expect(mockedNotifyCliSessionRenamed).toHaveBeenCalledWith({
         sessionId,
         title: 'web renamed title',
-        userId: regularUser.id,
+        organizationId: null,
+        credential: regularUser.id,
       });
     });
 
@@ -5119,7 +5272,8 @@ describe('cli-sessions-v2-router', () => {
       expect(mockedNotifyCliSessionRenamed).toHaveBeenCalledWith({
         sessionId,
         title: 'still renamed',
-        userId: regularUser.id,
+        organizationId: null,
+        credential: regularUser.id,
       });
       expect(mockedCaptureException).toHaveBeenCalledWith(
         notifyError,

@@ -101,6 +101,8 @@ const NATIVE_ONLY_PATHS: Record<string, true> = {
   // token is only useful with the browser that receives the shell cookie, so it is an
   // app-internal hand-off, not an API for agents.
   'appShell.mintHandoff': true,
+  // Native reconnect reconciles this installation's push and live activity registrations.
+  'user.lookupDeliveryRegistrations': true,
 };
 
 /**

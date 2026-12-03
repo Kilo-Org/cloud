@@ -24,6 +24,9 @@ const mockGetIntegrationForOwner = jest.fn() as jest.MockedFunction<
 const mockDismissDependabotAlert = jest.fn() as jest.MockedFunction<
   typeof dependabotApiModule.dismissDependabotAlert
 >;
+const mockDismissDependabotAlertByRepositoryId = jest.fn() as jest.MockedFunction<
+  typeof dependabotApiModule.dismissDependabotAlertByRepositoryId
+>;
 const mockTrackAutoDismiss = jest.fn() as jest.MockedFunction<
   typeof posthogModule.trackSecurityAgentAutoDismiss
 >;
@@ -50,6 +53,7 @@ jest.mock('@/lib/integrations/db/platform-integrations', () => ({
 
 jest.mock('@/lib/security-agent/github/dependabot-api', () => ({
   dismissDependabotAlert: mockDismissDependabotAlert,
+  dismissDependabotAlertByRepositoryId: mockDismissDependabotAlertByRepositoryId,
 }));
 
 jest.mock('@/lib/security-agent/posthog-tracking', () => ({
@@ -168,6 +172,7 @@ function makeFinding(overrides: Partial<SecurityFinding> = {}): SecurityFinding 
     owned_by_user_id: 'user-1',
     platform_integration_id: 'integration-1',
     repo_full_name: 'acme/repo',
+    provider_repository_id: null,
     source: 'dependabot',
     source_id: '42',
     severity: 'high',
@@ -239,6 +244,25 @@ describe('writebackDependabotDismissal', () => {
       'not_used',
       '[Kilo Code auto-dismiss] Not exploitable'
     );
+  });
+
+  it('dismisses a finding with a repository ID by that ID, not its stored name', async () => {
+    mockDismissDependabotAlertByRepositoryId.mockResolvedValue(undefined);
+
+    await writebackDependabotDismissal(
+      makeFinding({ repo_full_name: 'acme/old-name', provider_repository_id: '4242' }),
+      'inst-123',
+      'Not exploitable'
+    );
+
+    expect(mockDismissDependabotAlertByRepositoryId).toHaveBeenCalledWith(
+      'inst-123',
+      4242,
+      42,
+      'not_used',
+      '[Kilo Code auto-dismiss] Not exploitable'
+    );
+    expect(mockDismissDependabotAlert).not.toHaveBeenCalled();
   });
 
   it('skips non-dependabot findings', async () => {

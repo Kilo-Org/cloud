@@ -342,12 +342,37 @@ describe('invalidation credentials', () => {
         'session-ingest:sessions.read',
         'session-ingest:sessions.write',
         'session-ingest:sessions.share',
+        'session-ingest:live.connect',
         'session-ingest:instances.read',
       ],
     });
     expect(reads()).toBe(0);
     expect(fetches).toEqual([]);
     expect(fixture.calls).toEqual({ bootstrap: 0, jwks: 0, head: 0, list: 0 });
+  });
+
+  it('advertises scoped roster credentials when the receiver is on', async () => {
+    const fixture = await createUtsFixture('production');
+    const { env } = makeEnv(vars);
+    const metadata = await app.request(
+      METADATA_URL,
+      {},
+      {
+        ...env,
+        WORKER_ENV: 'production',
+        USER_BEARER_ACCEPT: 'legacy-and-uts',
+        SESSION_INGEST_LIVE_ROSTER: 'on',
+        UTS_FEED: fixture.feed,
+      }
+    );
+
+    expect(await metadata.json()).toMatchObject({
+      scopes_supported: expect.arrayContaining([
+        'session-ingest:active-sessions.read',
+        'session-ingest:live.register',
+        'session-ingest:live.command',
+      ]),
+    });
   });
 
   it('names the local origin and issuer when the deployment names the local STS', async () => {
@@ -396,6 +421,7 @@ describe('invalidation credentials', () => {
         'session-ingest:sessions.read',
         'session-ingest:sessions.write',
         'session-ingest:sessions.share',
+        'session-ingest:live.connect',
         'session-ingest:instances.read',
         'session-ingest:dev-connections.manage',
       ],

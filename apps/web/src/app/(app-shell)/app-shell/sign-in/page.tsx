@@ -5,7 +5,7 @@ import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { throwIfSessionCheckUnavailable } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { SignInForm } from '@/components/auth/SignInForm';
 import { validateReturnPath } from '@/lib/integrations/validate-return-path';
-import { APP_SHELL_PREFIX } from '@/lib/app-shell/shell-paths';
+import { isAllowedAppShellSignInCallbackPath } from '@/lib/app-shell/shell-paths';
 import { ShellOutcome } from '../components/shell-outcome';
 
 export const metadata: Metadata = {
@@ -17,20 +17,8 @@ export const metadata: Metadata = {
  * Device auth runs before the app has a session, so it cannot mint a hand-off
  * token. This is the one shell page that starts from an unauthenticated
  * browser: the SSO form, with no marketing aside and no link that leaves the
- * shell, and a callback path restricted to the device-auth page.
+ * shell, and a callback path restricted to the shell and device auth.
  */
-const ALLOWED_CALLBACK_ROOTS = [APP_SHELL_PREFIX, '/device-auth'];
-
-function isAllowedCallbackPath(callbackPath: string | null): callbackPath is string {
-  if (!callbackPath) return false;
-  return ALLOWED_CALLBACK_ROOTS.some(
-    root =>
-      callbackPath === root ||
-      callbackPath.startsWith(`${root}/`) ||
-      callbackPath.startsWith(`${root}?`)
-  );
-}
-
 type PageProps = {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 };
@@ -44,7 +32,7 @@ export default async function AppShellSignInPage({ searchParams }: PageProps) {
   }
 
   const callbackPath = validateReturnPath(params.callbackPath ?? '');
-  if (!isAllowedCallbackPath(callbackPath)) {
+  if (!isAllowedAppShellSignInCallbackPath(callbackPath)) {
     return (
       <ShellOutcome
         kind="failure"

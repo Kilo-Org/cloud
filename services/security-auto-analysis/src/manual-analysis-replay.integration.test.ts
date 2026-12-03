@@ -12,9 +12,15 @@ import {
   security_audit_log,
   security_findings,
 } from '@kilocode/db/schema';
-import { eq, inArray } from 'drizzle-orm';
-import { ensureManualAnalysisQueueRow, getSecurityFindingById } from './db/queries.js';
+import { eq, inArray, sql } from 'drizzle-orm';
+import {
+  ensureManualAnalysisQueueRow,
+  getSecurityFindingById,
+  prepareActiveAnalysisRestart,
+  setFindingPending,
+} from './db/queries.js';
 import { consumeManualAnalysisBatch, type ManualAnalysisStartCommand } from './manual-analysis.js';
+import { transitionAnalysisStartLifecycle } from './analysis-start-lifecycle.js';
 
 const connectionString =
   process.env.POSTGRES_URL ?? 'postgres://postgres:postgres@localhost:5432/postgres';
@@ -42,6 +48,7 @@ let platformIntegrationId: string;
 type PeerRequest = { path: string; body: unknown };
 const cloudAgentRequests: PeerRequest[] = [];
 let admissionOutcome: 'unavailable' | 'admitted' | 'refused' = 'unavailable';
+let beforePrepare: (() => Promise<void>) | undefined;
 
 /**
  * Cloud Agent peer. `unavailable` answers the admission query the way a peer
@@ -64,6 +71,7 @@ async function cloudAgentFetch(request: Request): Promise<Response> {
     return Response.json({ result: { data: { outcome: 'admitted' } } });
   }
   if (pathname === '/trpc/prepareSession') {
+    await beforePrepare?.();
     return Response.json({
       result: { data: { cloudAgentSessionId: 'agent-session-1', kiloSessionId: 'ses-1' } },
     });
@@ -80,6 +88,7 @@ async function cloudAgentFetch(request: Request): Promise<Response> {
 let backend: Server;
 let backendUrl = '';
 const triageRequests: { model: string }[] = [];
+let beforeTriage: (() => Promise<void>) | undefined;
 
 const TRIAGE_TOOL_ARGUMENTS = JSON.stringify({
   needsSandboxAnalysis: true,
@@ -115,9 +124,10 @@ beforeAll(async () => {
     request.on('data', chunk => {
       body += String(chunk);
     });
-    request.on('end', () => {
+    request.on('end', async () => {
       const parsed = JSON.parse(body || '{}') as { model?: string };
       triageRequests.push({ model: parsed.model ?? '' });
+      await beforeTriage?.();
       response.writeHead(200, { 'Content-Type': 'application/json' });
       response.end(
         JSON.stringify({
@@ -150,6 +160,8 @@ beforeEach(() => {
   cloudAgentRequests.length = 0;
   triageRequests.length = 0;
   admissionOutcome = 'unavailable';
+  beforePrepare = undefined;
+  beforeTriage = undefined;
 });
 
 afterEach(async () => {
@@ -265,9 +277,11 @@ function queueMessage(command: ManualAnalysisStartCommand, attempts: number) {
   return { body: command, attempts, ack: vi.fn(), retry: vi.fn() };
 }
 
-async function deliver(command: ManualAnalysisStartCommand, attempts: number) {
+async function deliver(command: ManualAnalysisStartCommand, attempts: number, selector?: string) {
   const message = queueMessage(command, attempts);
-  await consumeManualAnalysisBatch({ messages: [message] } as never, analysisEnv() as never);
+  const env = analysisEnv();
+  env.SECURITY_ANALYSIS_RESULT_READ_AUTH = selector;
+  await consumeManualAnalysisBatch({ messages: [message] } as never, env);
   return message;
 }
 
@@ -487,6 +501,143 @@ describe('manual analysis command replay', () => {
       status: 'running',
       claimToken: pending?.claimToken,
       failureCode: null,
+    });
+  });
+
+  it.each(['prepare', 'triage'] as const)(
+    'keeps the selected credential when a restart replays during %s',
+    async phase => {
+      const findingId = await insertFinding({ analysisStatus: 'running', sessionId: 'agent-old' });
+      await client.db.insert(security_analysis_queue).values({
+        finding_id: findingId,
+        owned_by_user_id: testUserId,
+        queue_status: 'running',
+        severity_rank: 1,
+        queued_at: new Date().toISOString(),
+        claim_token: randomUUID(),
+      });
+      const command = await insertCommand({ findingId, restartActive: true, forceSandbox: true });
+      admissionOutcome = 'admitted';
+      const entered = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      const pause = async () => {
+        beforePrepare = undefined;
+        beforeTriage = undefined;
+        entered.resolve();
+        await resume.promise;
+      };
+      if (phase === 'prepare') beforePrepare = pause;
+      else beforeTriage = pause;
+      const first = deliver(command, 1, 'sts');
+      try {
+        await Promise.race([
+          entered.promise,
+          first.then(() => {
+            throw new Error('First delivery did not reach prepareSession');
+          }),
+        ]);
+        const before = await readQueueRow(findingId);
+        await deliver(command, 2, phase === 'prepare' ? 'legacy' : 'typo');
+        expect(await readQueueRow(findingId)).toMatchObject({
+          status: 'running',
+          claimToken: before?.claimToken,
+        });
+        const [finding] = await client.db
+          .select({ analysis: security_findings.analysis })
+          .from(security_findings)
+          .where(eq(security_findings.id, findingId));
+        expect(finding?.analysis).toMatchObject({ resultReadAuth: 'sts' });
+      } finally {
+        resume.resolve();
+        await first;
+      }
+      expect(await readFinding(findingId)).toMatchObject({ analysisStatus: 'running' });
+    }
+  );
+
+  it.each(['restart', 'reserve', 'start'] as const)(
+    '%s waits for callback queue ownership without holding the finding lock',
+    async operation => {
+      const findingId = await insertFinding({
+        analysisStatus: operation === 'restart' ? 'running' : 'pending',
+        sessionId: operation === 'restart' ? 'agent-old' : undefined,
+      });
+      const claimToken = randomUUID();
+      await client.db.insert(security_analysis_queue).values({
+        finding_id: findingId,
+        owned_by_user_id: testUserId,
+        queue_status: operation === 'restart' ? 'running' : 'pending',
+        severity_rank: 1,
+        queued_at: new Date().toISOString(),
+        claim_token: claimToken,
+      });
+      let contender: Promise<unknown> | undefined;
+      try {
+        await client.db.transaction(async tx => {
+          await tx
+            .select({ id: security_analysis_queue.id })
+            .from(security_analysis_queue)
+            .where(eq(security_analysis_queue.finding_id, findingId))
+            .for('update');
+          const holder = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+          const claim = { source: 'manual', findingId, claimToken } as const;
+          if (operation === 'restart') {
+            contender = prepareActiveAnalysisRestart(client.db, {
+              findingId,
+              owner: { type: 'user', id: testUserId },
+              commandId: randomUUID(),
+            });
+          } else if (operation === 'reserve') {
+            contender = setFindingPending(client.db, claim, null, { phase: 'reserve' });
+          } else {
+            contender = transitionAnalysisStartLifecycle(client.db, {
+              claim,
+              outcome: {
+                type: 'sandbox-running',
+                cloudAgentSessionId: 'agent-new',
+                kiloSessionId: 'ses-new',
+              },
+            });
+          }
+          await vi.waitFor(async () => {
+            const blocked = await client.db.execute(sql`
+            SELECT 1 FROM pg_stat_activity
+            WHERE ${holder.rows[0].pid} = ANY(pg_blocking_pids(pid))
+          `);
+            expect(blocked.rows).toHaveLength(1);
+          });
+          await tx
+            .select({ id: security_findings.id })
+            .from(security_findings)
+            .where(eq(security_findings.id, findingId))
+            .for('update', { noWait: true });
+        });
+      } finally {
+        await contender;
+      }
+      await expect(contender).resolves.toEqual(
+        operation === 'restart'
+          ? expect.objectContaining({ status: 'ready' })
+          : operation === 'reserve'
+            ? 'written'
+            : { transitioned: true }
+      );
+    }
+  );
+
+  it('refuses an unknown credential selector on a new claim before starting paid work', async () => {
+    const findingId = await insertFinding({ analysisStatus: null });
+    const command = await insertCommand({ findingId, forceSandbox: true });
+    admissionOutcome = 'admitted';
+    const delivery = await deliver(command, 1, 'typo');
+    expect(delivery.ack).toHaveBeenCalledOnce();
+    expect(triageRequests).toHaveLength(0);
+    expect(cloudAgentRequests.map(request => request.path)).toEqual([
+      '/trpc/getAnalysisCreditAdmission',
+    ]);
+    expect(await readCommand(command.commandId)).toEqual({
+      status: 'failed',
+      resultCode: 'PERMISSION_DENIED_PERMANENT',
     });
   });
 });

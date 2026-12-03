@@ -6,6 +6,7 @@ import {
 } from '@kilocode/worker-utils/runtime-authorization';
 import { shouldCaptureCloudAgentException } from '../../sentry.js';
 import { RuntimeTokenDestinationRequiredError } from '../../session/runtime-authorization-persistence.js';
+import { SessionIngestRuntimeDeniedError } from '../../session-ingest-runtime-token.js';
 import {
   classifyRuntimeProxyFenceError,
   isRuntimeProxyScopeViewDenialError,
@@ -181,6 +182,10 @@ describe('classifyRuntimeProxyFenceError', () => {
     expect(classifyRuntimeProxyFenceError(plain)).toBe('retry');
     plain.name = 'RuntimeTokenDestinationRequiredError';
     expect(classifyRuntimeProxyFenceError(plain)).toBe('retry');
+  });
+
+  it('denies a refused runtime Session Ingest parent, never a retry or a scope fallback', () => {
+    expect(classifyRuntimeProxyFenceError(new SessionIngestRuntimeDeniedError())).toBe('deny');
   });
 
   it('retries a fence transport failure', () => {

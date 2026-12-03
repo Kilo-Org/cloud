@@ -2016,7 +2016,6 @@
     },
     "scopeEntry": {
       "connectDescription": "اپنی ریپوزٹریز میں Dependabot کی اطلاعات خود بخود ہم آہنگ کرنے اور سکیورٹی مسائل کا انتظام کرنے کے لیے Kilo کی GitHub ایپ انسٹال کریں۔",
-      "connectOwnerOnly": "تنظیم کے مالک یا منتظم سے کہیں کہ وہ {{platform}} منسلک کریں۔",
       "connectTitle": "شروع کرنے کے لیے GitHub منسلک کریں",
       "couldNotLoad": "سیکیورٹی ایجنٹ لوڈ نہیں ہو سکا۔",
       "installApp": "GitHub ایپ انسٹال کریں",

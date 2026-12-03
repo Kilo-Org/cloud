@@ -173,9 +173,10 @@ async function runReconciliation(
     return { kind: persisted ? 'expired-discarded' : 'expired-retained' };
   }
 
-  // Retire only as the signed-in account, fenced to its auth epoch.
+  // Retire only as the signed-in account (or, before an owner resolves, as the
+  // stored grant's account), fenced to its auth epoch.
   const managed = currentDeliveryOwner();
-  const owner = managed?.userId === userId ? managed : null;
+  const owner = managed?.userId === userId || managed?.userId === null ? managed : null;
   const outcomes = await Promise.all(
     owned.map(async record => {
       const reconciled = await reconcileRecord(record, owner);

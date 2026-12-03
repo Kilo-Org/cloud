@@ -744,6 +744,8 @@ describe('functions', () => {
       { routine: 'is_scope', grantee: 'uts_app' },
       { routine: 'is_scope_set', grantee: 'uts_app' },
       { routine: 'issue_authorization_code', grantee: 'uts_app' },
+      { routine: 'issue_preview_session', grantee: 'uts_app' },
+      { routine: 'issue_runtime_handle', grantee: 'uts_app' },
       { routine: 'issue_sandbox_grant', grantee: 'uts_app' },
       { routine: 'issue_ticket', grantee: 'uts_app' },
       { routine: 'issue_web_session_ticket', grantee: 'uts_app' },
@@ -805,6 +807,8 @@ describe('functions', () => {
       { routine: 'take_guided_provider_callback', grantee: 'uts_app' },
       { routine: 'take_guided_signin_continuation', grantee: 'uts_app' },
       { routine: 'verify_email_code', grantee: 'uts_app' },
+      { routine: 'verify_preview_session', grantee: 'uts_app' },
+      { routine: 'verify_runtime_handle', grantee: 'uts_app' },
       { routine: 'withdraw_third_party_consent', grantee: 'uts_app' },
     ]);
   });

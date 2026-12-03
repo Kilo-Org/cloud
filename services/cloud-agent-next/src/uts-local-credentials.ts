@@ -32,9 +32,9 @@ export async function requestUtsLocalCredential(
   const token = await readStsToken(env.STS, { audience: 'uts', scope }, ctx);
   if (token.kind !== 'token') return { status: 'unavailable' };
   try {
-    const response = await fetch(new URL(path, UTS_ENDPOINTS[environment.data].issuer), {
+    const response = await fetch(`${UTS_ENDPOINTS[environment.data].issuer}${path}`, {
       method: 'POST',
-      redirect: 'error',
+      redirect: 'manual',
       signal: AbortSignal.timeout(3_000),
       headers: {
         'Content-Type': 'application/json',

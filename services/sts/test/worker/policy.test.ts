@@ -1640,6 +1640,10 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'uts:accounts.guided.resume': 'UTS guided reconnect; grant requires rollout approval',
     'uts:sandbox-grant.issue': 'UTS sandbox grant; no shipped grant',
     'uts:sandbox-token.mint': 'UTS sandbox broker mint; no shipped grant',
+    'uts:runtime-handle.issue': 'UTS sandbox-local handle',
+    'uts:runtime-handle.verify': 'UTS sandbox-local handle',
+    'uts:preview-session.issue': 'UTS preview-host session',
+    'uts:preview-session.verify': 'UTS preview-host session',
     'ai-gateway-secure-proxy:request.forward': 'phase 4',
     'usage-ingest:usage.publish': 'phase 4',
     'web:usage.record': 'phase 4',
@@ -1867,6 +1871,19 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
         .forEnvironment(environment)
         .filter(policy => policy.scopes.some(scope => sandbox.includes(scope)))
     ).toEqual([]);
+  });
+
+  it.each([
+    'uts:runtime-handle.issue',
+    'uts:runtime-handle.verify',
+    'uts:preview-session.issue',
+    'uts:preview-session.verify',
+  ])('binds %s only to Cloud Agent in production', scope => {
+    for (const environment of STS_ENVIRONMENTS) {
+      const callers = policyIndex.forEnvironment(environment)
+        .filter(policy => policy.scopes.includes(scope)).map(policy => policy.workload);
+      expect(callers).toEqual(environment === 'production' ? ['cloud-agent-next'] : []);
+    }
   });
 
   it('keeps preview and the custom staging environment on staging, which grants neither', () => {

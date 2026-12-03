@@ -1071,7 +1071,11 @@ describe('authorization endpoint', () => {
       issueCode: async () => ({ outcome: 'issued', orgRole: 'member' }),
     });
     const { dpop_jkt: _dpopJkt, ...webBase } = base;
-    const deps = oauthDeps(grants.access, { handoff: inOrg });
+    // The kilo-web authorization is served with the Web sign-in cutover (`UTS_BROWSER_SESSIONS=on`).
+    const deps = oauthDeps(grants.access, {
+      config: { ...config, guidedMigration: { webOrigin: 'http://localhost:3000' } },
+      handoff: inOrg,
+    });
     deps.web = { ...deps.web, keys: async () => ({ status: 'ready', keys: new Map() }) };
     const response = await call(
       authorizeUrl({

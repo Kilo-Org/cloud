@@ -322,8 +322,8 @@ test.each(['lost claim', 'foreign origin', 'wrong original binding'])(
 );
 
 test('a parked guided proof is refused, not settled as a sign-in, once the move is paused', async () => {
-  const prior = process.env.UTS_GUIDED_ACCOUNT_MIGRATION;
-  process.env.UTS_GUIDED_ACCOUNT_MIGRATION = 'off';
+  const prior = process.env.UTS_BROWSER_SESSIONS;
+  process.env.UTS_BROWSER_SESSIONS = 'off';
   try {
     const guided = {
       ...proof,
@@ -339,8 +339,8 @@ test('a parked guided proof is refused, not settled as a sign-in, once the move 
     expect(createOrUpdateUser).not.toHaveBeenCalled();
     expect(publishBrowserAuthority).not.toHaveBeenCalled();
   } finally {
-    if (prior === undefined) delete process.env.UTS_GUIDED_ACCOUNT_MIGRATION;
-    else process.env.UTS_GUIDED_ACCOUNT_MIGRATION = prior;
+    if (prior === undefined) delete process.env.UTS_BROWSER_SESSIONS;
+    else process.env.UTS_BROWSER_SESSIONS = prior;
   }
 });
 

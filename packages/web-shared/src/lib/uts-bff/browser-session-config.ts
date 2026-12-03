@@ -35,6 +35,22 @@ export function utsBrowserSessionServingEnvironment(
 }
 
 /**
+ * Where this deployment starts a new UTS browser sign-in: the serving environment while
+ * `UTS_BROWSER_SESSIONS=on`, otherwise null. The UTS issuer reads the same switch name and serves
+ * the `kilo-web` authorization, with guided account migration in place of account creation, only
+ * while its own is on. Both sides fail closed: off here, sign-in is unavailable and never falls
+ * back to a legacy sign-in; off at the issuer, its `kilo-web` authorization answers unavailable.
+ * Sessions already issued are still read and ended.
+ */
+export function utsBrowserSignInEnvironment(
+  runtime: Readonly<Record<string, string | undefined>> = process.env
+): UtsEnvironment | null {
+  return runtime.UTS_BROWSER_SESSIONS === 'on'
+    ? utsBrowserSessionServingEnvironment(runtime)
+    : null;
+}
+
+/**
  * A UTS browser session that could not be checked (UTS, its client key or its answer unavailable).
  * The request is neither signed in nor signed out: a page shows the retry state of the global
  * error boundary, found by its digest (Next keeps a thrown error's own digest), instead of the

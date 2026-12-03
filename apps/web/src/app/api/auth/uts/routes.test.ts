@@ -255,6 +255,20 @@ describe('UTS browser session routes', () => {
     ).toBe(404);
   });
 
+  test('start is unavailable, never a legacy sign-in, until UTS_BROWSER_SESSIONS is on', async () => {
+    const prior = process.env.UTS_BROWSER_SESSIONS;
+    process.env.UTS_BROWSER_SESSIONS = 'off';
+    try {
+      const response = await start(navigation(`${APP}/api/auth/uts/start?callbackPath=/profile`));
+      expect(response.status).toBe(503);
+      expect(response.headers.get('location')).toBeNull();
+      expect(response.headers.getSetCookie()).toEqual([]);
+    } finally {
+      if (prior === undefined) delete process.env.UTS_BROWSER_SESSIONS;
+      else process.env.UTS_BROWSER_SESSIONS = prior;
+    }
+  });
+
   test('start begins a fresh UTS sign-in with no prior Web session', async () => {
     const url = `${APP}/api/auth/uts/start?callbackPath=/profile`;
     const bootstrap = await start(navigation(url));

@@ -364,6 +364,7 @@ export function isSupportAccessEnabled(): boolean {
  */
 export type SupportStepUpCredential =
   | 'session'
+  | 'uts_session'
   | 'human_bearer'
   | 'delegated_workload'
   | 'service_assertion';

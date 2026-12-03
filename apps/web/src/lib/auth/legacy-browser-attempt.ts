@@ -109,8 +109,10 @@ export const legacyBrowserFactsSchema = z.strictObject({
   utsImportHandoffId: z.unknown().optional(),
   returnPath: z.string(),
   scopedReauth: z.literal(true).optional(),
-  /** Parked by a guided move's previous-method proof; it authorizes nothing else. */
+  /** Parked by a guided move's proof (a previous method or a new account's email). */
   guidedProof: z.literal(true).optional(),
+  /** A new account's enrollment, attached in the transaction that created the account. */
+  enrollment: z.unknown().optional(),
   guidedWorkosProfile: guidedWorkosProfile.optional(),
 });
 export type LegacyBrowserFacts = z.infer<typeof legacyBrowserFactsSchema>;
@@ -190,6 +192,11 @@ export async function parkLegacyBrowserVerification(
     ...(attempt.mode === 'reauth' ? { scopedReauth: true as const } : {}),
     ...(attempt.mode === 'migration' ? { guidedProof: true as const } : {}),
   } satisfies LegacyBrowserFacts;
+  // A new account's receipt also carries its resume to the issuer after the account is created.
+  const lifetime =
+    attempt.mode === 'migration' && guidedLegacyIntent(verifiedFacts.returnPath)?.kind === 'enroll'
+      ? 600
+      : 120;
   if (attempt.savedStart !== null) {
     if (
       !(await replaceOAuthStartWithVerification(
@@ -204,15 +211,15 @@ export async function parkLegacyBrowserVerification(
       return null;
     }
   } else {
-    await storeBrowserContinuation(proof, original, {
-      kind: 'legacy_sign_in',
-      facts: verifiedFacts,
-      captcha_guid: captchaGuid,
-      user_id: userId,
-    });
+    await storeBrowserContinuation(
+      proof,
+      original,
+      { kind: 'legacy_sign_in', facts: verifiedFacts, captcha_guid: captchaGuid, user_id: userId },
+      lifetime
+    );
   }
   const name = `${attempt.secure ? '__Host-' : ''}${pendingCookie}-${original.generation}-${attemptId}`;
-  attempt.setProofCookie = `${name}=${proof}; Path=/; Max-Age=120; HttpOnly; SameSite=Lax${attempt.secure ? '; Secure' : ''}`;
+  attempt.setProofCookie = `${name}=${proof}; Path=/; Max-Age=${lifetime}; HttpOnly; SameSite=Lax${attempt.secure ? '; Secure' : ''}`;
   return `${LEGACY_BROWSER_CONFIRM_PATH}?attempt=${attemptId}`;
 }
 

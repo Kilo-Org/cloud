@@ -32,6 +32,9 @@
     // A run on another port names its origin with `--var WEBAUTHN_ORIGINS:<origin>`.
     "WEBAUTHN_RP_ID": "localhost",
     "WEBAUTHN_ORIGINS": "http://localhost:8800",
+    // The Web sign-in cutover, as the local Web app runs it (`UTS_BROWSER_SESSIONS=on` there too).
+    "UTS_BROWSER_SESSIONS": "on",
+    "UTS_GUIDED_WEB_ORIGIN": "http://localhost:3000",
   },
   "durable_objects": {
     "bindings": [

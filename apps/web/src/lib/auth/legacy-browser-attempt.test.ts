@@ -68,7 +68,7 @@ let stored: Map<string, BrowserContinuation>;
 beforeEach(() => {
   jest.resetAllMocks();
   stored = new Map();
-  process.env.UTS_GUIDED_ACCOUNT_MIGRATION = 'off';
+  process.env.UTS_BROWSER_SESSIONS = 'off';
   delete process.env.VERCEL;
   delete process.env.VERCEL_ENV;
   delete process.env.VERCEL_TARGET_ENV;
@@ -238,7 +238,7 @@ function finish(
 }
 
 test('an OAuth callback preserves the recorded migration intent instead of issuing a session', async () => {
-  process.env.UTS_GUIDED_ACCOUNT_MIGRATION = 'on';
+  process.env.UTS_BROWSER_SESSIONS = 'on';
   const state = 'previous-method-state';
   const path = '/users/move-account';
   const started = await start('github', state, path, 'migration');

@@ -19,6 +19,7 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { cookieValues } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import {
+  carryGuidedWebSignIn,
   ownsBrowserReservation,
   consumeBrowserContinuation,
   hasBrowserBinding,
@@ -46,10 +47,15 @@ import {
 } from '@/lib/auth/pending-link';
 import { createOrUpdateUser, findUserByEmail, findUserIdByAuthProvider } from '@/lib/user';
 import {
+  GUIDED_ENROLLMENT_RESUME_PATH,
+  guidedLegacyIntent,
   guidedMigrationEnvironment,
   guidedLegacyReturn,
+  guidedPagePath,
   guidedRefusalPath,
+  MOVE_ACCOUNT_PATH,
 } from '@/lib/auth/guided-migration-config';
+import { completeGuidedEnrollment } from '@/lib/auth/guided-enrollment';
 import { verifyGuidedWorkosAccount } from '@/lib/auth/guided-migration-workos';
 import { processSSOUserLogin } from '@/lib/user/sso';
 import {
@@ -121,6 +127,64 @@ export async function POST(request: NextRequest): Promise<Response> {
     const movingAccount = guidedLegacyReturn(location);
     handoffId = z.uuid().safeParse(facts.data.utsImportHandoffId).data;
     if (provider === 'openai' && reauth) return refused(409, 'fresh_sign_in_required');
+    const enrollment = facts.data.guidedProof === true ? guidedLegacyIntent(location) : null;
+    if (enrollment?.kind === 'enroll') {
+      // "Create an account" from the guided move: a verified email creates the account here and
+      // the issuer flow resumes as that account. It never settles as an ordinary sign-in.
+      const moveAccount = guidedPagePath(MOVE_ACCOUNT_PATH, enrollment.flow ?? undefined);
+      const domain = getLowerDomainFromEmail(account.google_user_email);
+      if (
+        attempt === undefined ||
+        reauth ||
+        selected.kind !== 'initial' ||
+        provider !== 'email' ||
+        !verifiedEmail ||
+        !domain ||
+        (await isEmailBlacklisted(account.google_user_email)) ||
+        (await isBlockedTLD(account.google_user_email))
+      ) {
+        return refused(409, 'fresh_sign_in_required', moveAccount);
+      }
+      const sso = await resolveSsoAuthorityForDomain(domain);
+      if (sso.status === 'misconfigured') return unavailable();
+      if (sso.status === 'required') return refused(409, 'fresh_sign_in_required', moveAccount);
+      const enrolled = await completeGuidedEnrollment({
+        receipt,
+        proof,
+        facts: facts.data,
+        headers: request.headers,
+        attempt,
+        flow: enrollment.flow,
+      });
+      if (enrolled.status === 'unavailable') return unavailable();
+      if (enrolled.status === 'refused') return refused(409, 'fresh_sign_in_required', moveAccount);
+      if (enrolled.webAuthorizationState !== undefined) {
+        // The resumed Web authorization may finish only as the new account: bind it to this
+        // receipt's own binding and generation, or do not resume.
+        const carried = await carryGuidedWebSignIn(
+          cookieHeader,
+          secure,
+          enrolled.webAuthorizationState,
+          {
+            userId: enrolled.userId,
+            proof: { binding: authority.binding_hash, generation: authority.generation },
+          }
+        );
+        if (carried === 'unavailable') return unavailable();
+        if (carried !== 'carried') return refused(409, 'fresh_sign_in_required', moveAccount);
+      }
+      const resume = new URLSearchParams({ attempt, flow: enrollment.flow ?? '' });
+      return browserSessionResponse({
+        status: 200,
+        json: {
+          outcome: 'guided_enrollment_completed',
+          location:
+            enrollment.flow === null
+              ? '/users/sign_in'
+              : `${GUIDED_ENROLLMENT_RESUME_PATH}?${resume}`,
+        },
+      });
+    }
     const existingId = await findUserIdByAuthProvider(provider, account.provider_account_id);
     if (proof.user_id !== null && proof.user_id !== existingId)
       return refused(409, 'fresh_sign_in_required');

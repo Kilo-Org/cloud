@@ -27,7 +27,13 @@ import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import { TRPCError } from '@trpc/server';
 import { eq } from 'drizzle-orm';
 import type { Session } from 'next-auth';
-import { kilocode_users, organizations, type User } from '@kilocode/db/schema';
+import {
+  kilocode_users,
+  organizations,
+  passkey_credentials,
+  session_step_up_proofs,
+  type User,
+} from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   createFakeUts,
@@ -40,6 +46,7 @@ import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organ
 import { revokeWebSessions } from '@kilocode/web-shared/lib/web-session-revocation';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { admitStaff } from '@kilocode/web-shared/lib/admin/admin-guard';
+import { hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
 import {
   SessionCheckUnavailableError,
   sessionCheckResponseHeaders,
@@ -59,7 +66,12 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { contextAuthRefusal, createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import { SESSION_CHECK_UNAVAILABLE_DIGEST } from '@kilocode/web-shared/lib/uts-bff/session-check';
-import { getBrowserSessionState, getUserFromAuth, getUserFromAuthOrRedirect } from './server';
+import {
+  getBrowserSessionState,
+  getUserFromAuth,
+  getUserFromAuthOrRedirect,
+  getUserFromSessionForStepUp,
+} from './server';
 
 const REDIRECT_URI = 'http://localhost:3000/api/auth/uts/callback';
 const SWITCH_VARIABLES = ['UTS_KILO_WEB_CLIENT_KEY'] as const;
@@ -492,47 +504,95 @@ describe('outage', () => {
 });
 
 describe('staff authority', () => {
-  test('an admin request with a UTS cookie is refused by name and never falls back', async () => {
+  const originalStepUp = process.env.ADMIN_STEP_UP_ENABLED;
+  afterEach(() => {
+    if (originalStepUp === undefined) delete process.env.ADMIN_STEP_UP_ENABLED;
+    else process.env.ADMIN_STEP_UP_ENABLED = originalStepUp;
+  });
+
+  test('a staff sign-in through UTS passes the existing staff checks and never reads NextAuth', async () => {
+    delete process.env.ADMIN_STEP_UP_ENABLED;
     const admin = await insertTestUser({ is_admin: true });
     const cookie = await signInThroughUts(admin);
+    const [session] = uts.sessions.values();
     requestWith(cookie);
-    legacySession(admin);
-    fetchSpy.mockClear();
+
+    const result = await getUserFromAuth({ adminOnly: true });
+    expect(result.user?.id).toBe(admin.id);
+    expect(result.credential).toBe('uts_session');
+    expect(result.webSessionId).toBe(session?.session_id);
+    expect(mockGetServerSession).not.toHaveBeenCalled();
+
+    // The step-up mint binds its proof to the same UTS session.
+    const stepUp = await getUserFromSessionForStepUp();
+    expect(stepUp.user?.id).toBe(admin.id);
+    expect(stepUp.credential).toBe('uts_session');
+    expect(stepUp.webSessionId).toBe(session?.session_id);
+  });
+
+  test('a UTS session of an account that is not staff is refused as before', async () => {
+    const user = await insertTestUser();
+    requestWith(await signInThroughUts(user));
 
     const result = await getUserFromAuth({ adminOnly: true });
     expect(result.user).toBeNull();
     expect(result.authFailedResponse?.status).toBe(403);
     expect(await result.authFailedResponse?.json()).toMatchObject({
-      error: 'Access denied (UTS browser session)',
+      error: 'Access denied (nonadmin)',
     });
-    expect(fetchSpy).not.toHaveBeenCalled();
-    expect(result.utsBrowserRefusal).toBe(true);
-    expect(mockGetServerSession).not.toHaveBeenCalled();
   });
 
-  test('tRPC staff admission refuses a UTS session by name', async () => {
+  test('step-up accepts only a proof bound to this UTS session', async () => {
+    process.env.ADMIN_STEP_UP_ENABLED = 'true';
     const admin = await insertTestUser({ is_admin: true });
     const cookie = await signInThroughUts(admin);
     requestWith(cookie);
-
     const ctx = await createTRPCContext({
       req: new Request('http://localhost:3000/api/trpc/admin.x', { headers: { cookie } }),
     });
     expect(ctx.credential).toBe('uts_session');
-    expect(ctx.browserSessionFamily).toBe('uts');
-    const admitted = await admitStaff({
-      user: ctx.user,
-      credential: ctx.credential,
-      webSessionId: ctx.webSessionId,
-      webSessionPepper: ctx.webSessionPepper,
-      headers: new Headers(),
-      surface: 'trpc',
-      route: 'admin.x',
-      method: 'query',
-      actionClass: 'platform_read',
-      proof: { kind: 'bootstrap' },
-    });
-    expect(admitted).toEqual({ ok: false, refusal: { kind: 'uts_session' } });
+    const [passkey] = await db
+      .insert(passkey_credentials)
+      .values({
+        kilo_user_id: admin.id,
+        credential_id: `uts-staff-${randomUUID()}`,
+        public_key: 'unused-public-key',
+      })
+      .returning();
+    const proveFor = async (sessionId: string) => {
+      const verifiedAt = new Date();
+      await db.insert(session_step_up_proofs).values({
+        kilo_user_id: admin.id,
+        session_id_hash: hashWebSessionId(sessionId),
+        method: 'webauthn_uv',
+        passkey_credential_id: passkey?.id,
+        purpose: 'session',
+        verified_at: verifiedAt.toISOString(),
+        expires_at: new Date(verifiedAt.getTime() + 5 * 60_000).toISOString(),
+      });
+    };
+    const admit = () =>
+      admitStaff({
+        user: ctx.user,
+        credential: ctx.credential,
+        webSessionId: ctx.webSessionId,
+        webSessionPepper: ctx.webSessionPepper,
+        headers: new Headers(),
+        surface: 'trpc',
+        route: 'admin.x',
+        method: 'query',
+        actionClass: 'platform_read',
+        proof: { kind: 'request', target: { kind: 'none', id: null } },
+      });
+
+    await proveFor(randomUUID());
+    const unproved = await admit();
+    expect(unproved.ok).toBe(false);
+    expect(!unproved.ok && unproved.refusal.kind).toBe('step_up');
+
+    await proveFor(ctx.webSessionId ?? '');
+    const proved = await admit();
+    expect(proved.ok && proved.admission.user.id).toBe(admin.id);
   });
 });
 

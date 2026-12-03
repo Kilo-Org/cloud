@@ -6,6 +6,7 @@ import {
   UtsAccessTokenClaimsSchema,
   UtsScopeSchema,
   UtsWorkflowPurposeSchema,
+  UtsWorkGrantTargetSchema,
   WorkflowGrantResponseSchema,
   WorkflowTokenRequestSchema,
   WorkflowTokenResponseSchema,
@@ -35,6 +36,8 @@ import { NO_VERIFIER_RETRY_SECONDS, type ServiceTokenVerifier } from '../subject
 import type { SignerAccess } from '../token/mint';
 import { sha256 } from '../token/credentials';
 import type { WorkflowGrantAccess } from './store';
+import { isWorkGrantScope, workSourceEnrollment } from './work-source';
+import type { WorkSources } from './work-source-store';
 import {
   type WorkflowTokenPolicies,
   workflowTokenLifetimeSeconds,
@@ -58,6 +61,7 @@ export type WorkflowGrantDeps = {
   config: UtsConfig;
   keys: () => Promise<WebClientKeys>;
   grants: WorkflowGrantAccess | null;
+  workSources?: WorkSources | null;
   scopes: ScopeRegistry;
   policies: WorkflowTokenPolicies;
   windows: HandleWindows;
@@ -104,6 +108,9 @@ async function createGrant(
     : null;
   const orgParam = params.one('org');
   const org = orgParam.status === 'present' ? OrgSchema.safeParse(orgParam.value) : null;
+  const targetParam = params.one('target');
+  const target =
+    targetParam.status === 'present' ? UtsWorkGrantTargetSchema.safeParse(targetParam.value) : null;
   if (
     purpose === null ||
     !purpose.success ||
@@ -112,7 +119,9 @@ async function createGrant(
     scopes.length > UTS_WORKFLOW_GRANT_MAX_SCOPES ||
     new Set(scopes).size !== scopes.length ||
     orgParam.status === 'repeated' ||
-    (org !== null && !org.success)
+    (org !== null && !org.success) ||
+    targetParam.status === 'repeated' ||
+    (target !== null && !target.success)
   ) {
     return oauthError(
       'invalid_request',
@@ -121,25 +130,49 @@ async function createGrant(
     );
   }
   const orgId = org?.data ?? null;
+  const binding =
+    target?.data === undefined
+      ? null
+      : workSourceEnrollment({
+          environment: deps.config.environment,
+          purpose: purpose.data,
+          scopes,
+          orgId,
+          target: target.data,
+        });
+  if (target?.data === undefined ? scopes.some(isWorkGrantScope) : binding === null) {
+    return oauthError('invalid_scope', 400, 'the target and scopes do not name one work source');
+  }
   const refusal = workflowGrantScopeRefusal(scopes, orgId, deps.scopes);
   if (refusal !== null) {
     return oauthError('invalid_scope', 400, 'a scope cannot be held by a workflow grant');
   }
-  if (deps.grants === null) return temporarilyUnavailable();
-  const requestingWorkload = UTS_WORKFLOW_PURPOSES[purpose.data];
+  const input = {
+    environment: deps.config.environment,
+    handleHash,
+    assertion,
+    purpose: purpose.data,
+    requestingWorkload: binding?.actor ?? UTS_WORKFLOW_PURPOSES[purpose.data],
+    scopes: [...scopes].sort(),
+    orgId,
+  };
   let result;
   try {
-    result = await deps.grants(store =>
-      store.create({
-        environment: deps.config.environment,
-        handleHash,
-        assertion,
-        purpose: purpose.data,
-        requestingWorkload,
-        scopes: [...scopes].sort(),
-        orgId,
-      })
-    );
+    if (binding !== null && target?.data !== undefined) {
+      if (deps.workSources === undefined) return jsonResponse({ error: 'not_found' }, 404);
+      if (deps.workSources === null) return temporarilyUnavailable();
+      const { source, subjectAudience, principal } = binding.rule;
+      result = await deps.workSources.create({
+        ...input,
+        source: binding.root ? 'root' : source,
+        subjectAudience,
+        principal,
+        target: target.data,
+      });
+    } else {
+      if (deps.grants === null) return temporarilyUnavailable();
+      result = await deps.grants(store => store.create(input));
+    }
   } catch (error) {
     return failureResponse(error, 'workflow_grants');
   }
@@ -164,13 +197,14 @@ export async function handleWorkflowGrantRequest(
   deps: WorkflowGrantDeps
 ): Promise<Response> {
   const off = policiesOff(deps.policies);
-  if (off !== null) return off;
+  if (off !== null && deps.workSources === undefined) return off;
   if (request.method !== 'POST') {
     return oauthError('invalid_request', 405, 'use POST', { Allow: 'POST' });
   }
   try {
     const form = await readForm(request);
     if (form.status === 'invalid') return oauthError('invalid_request', 400, form.description);
+    if (off !== null && form.params.one('target').status === 'absent') return off;
     const nowMs = deps.now();
     const keys = await deps.keys();
     const auth = await authenticateWebClient(

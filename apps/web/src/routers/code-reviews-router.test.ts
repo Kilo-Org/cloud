@@ -3803,7 +3803,7 @@ describe('review agent config repository model overrides', () => {
   });
 });
 
-describe('review agent config target branch exclusions', () => {
+describe('review agent config source branch exclusions', () => {
   let testUser: User;
 
   beforeAll(async () => {

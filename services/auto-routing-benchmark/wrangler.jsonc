@@ -29,11 +29,7 @@
     // Base URL for reaching apps/web's /api/internal/* routes. Other workers
     // that call apps/web internal endpoints use app.kilo.ai.
     "KILO_WEB_API_BASE_URL": "https://app.kilo.ai",
-    // `WEB_INTERNAL_AUTH` (decision D59) is unset, so the pool-pins, usage-receipts,
-    // production-profile and grader usage-record calls to the web app's `/api/internal/*` routes
-    // send `INTERNAL_API_SECRET_PROD` as before. `"sts"` sends an STS service token instead, one
-    // scope per route, over the `STS` binding; set it only once the Worker has that binding, STS
-    // grants the scopes and the routes accept STS. Removing it is the rollback.
+    "WEB_INTERNAL_AUTH": "sts",
     // BENCHMARK_BOT_TOKEN_SOURCE=uts switches the catalog mints and is required by
     // BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER=uts. Split debug runs also need the inference and
     // auto-routing read grants and corresponding UTS receivers. Restore Web minting before

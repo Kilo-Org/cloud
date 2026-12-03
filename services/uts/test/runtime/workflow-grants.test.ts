@@ -222,6 +222,28 @@ describe('POST /account/workflow-grants', () => {
     });
   });
 
+  it('requires a configuration or installation root instead of direct enrollment of an automated job', async () => {
+    await expect(
+      call({
+        scope: 'cloud-agent-next:review-session.start',
+        target: `review-attempt:${crypto.randomUUID()}`,
+      })
+    ).resolves.toMatchObject({ status: 400 });
+    await expect(
+      call({
+        purpose: 'security-auto-analysis',
+        scope: 'cloud-agent-next:security-analysis.control',
+        target: `finding:${crypto.randomUUID()}:${'a'.repeat(64)}`,
+      })
+    ).resolves.toMatchObject({ status: 400 });
+    await expect(
+      call({
+        scope: 'cloud-agent-next:review-session.start',
+        target: `review-installation:${crypto.randomUUID()}`,
+      })
+    ).resolves.toMatchObject({ status: 404 });
+  });
+
   it('answers 404 while no policy is configured', async () => {
     const response = await call({}, grantDeps({ policies: { status: 'off' } }));
     expect(response.status).toBe(404);

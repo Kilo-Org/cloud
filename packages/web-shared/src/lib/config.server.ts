@@ -400,6 +400,15 @@ export const MODEL_EVAL_INGEST_SENDER_AUTH = getEnvVariable('MODEL_EVAL_INGEST_S
 export const WEBHOOK_AGENT_INGEST_SENDER_AUTH = getEnvVariable('WEBHOOK_AGENT_INGEST_SENDER_AUTH');
 export const SESSION_SYNC_SENDER_AUTH = getEnvVariable('SESSION_SYNC_SENDER_AUTH');
 export const NOTIFICATIONS_SENDER_AUTH = getEnvVariable('NOTIFICATIONS_SENDER_AUTH');
+// The AI gateway's own edge to the same dispatch route: the low-balance push only, under its
+// registered `notifications:low-balance.dispatch` scope. Absent or empty keeps the existing
+// NOTIFICATIONS_SENDER_AUTH behavior; `sts` is only used in the ai-gateway build.
+export const NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH = getEnvVariable(
+  'NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH'
+);
+// The web app's post-as-user edge to Kilo Chat (kilo-chat-internal-client.ts): absent, empty or
+// `legacy` sends the internal API secret; `sts` only a `kilo-chat:messages.post-as-user` token.
+export const KILO_CHAT_SENDER_AUTH = getEnvVariable('KILO_CHAT_SENDER_AUTH');
 
 // Session ingest worker (public share proxy)
 export const SESSION_INGEST_WORKER_URL = getEnvVariable('SESSION_INGEST_WORKER_URL') || '';

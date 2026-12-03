@@ -30,6 +30,8 @@ const sessionClaimsSchema = z
     kiloSessionId: z.string().min(1),
     userId: z.string().min(1),
     nonce: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+    /** Signed into a bot runtime's handle: the session verified its stored reservation. */
+    runtime: z.literal('bot').optional(),
   })
   .extend({
     iat: z.number().int().positive(),
@@ -153,7 +155,8 @@ export async function issueRuntimeCredentialProxyHandle(
   env: CloudAgentNextSecretsEnv,
   input: RuntimeProxyGrant,
   issuedAt = Date.now(),
-  ctx?: SecretsExecutionContext
+  ctx?: SecretsExecutionContext,
+  botRuntime = false
 ): Promise<string> {
   const grant = runtimeProxyGrantSchema.parse(input);
   const secret = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null);
@@ -170,6 +173,7 @@ export async function issueRuntimeCredentialProxyHandle(
       kiloSessionId: grant.kiloSessionId,
       userId: grant.userId,
       nonce: grant.nonce,
+      ...(botRuntime ? { runtime: 'bot' } : {}),
       iat,
       exp,
     },
@@ -190,19 +194,35 @@ export function isUtsRuntimeHandle(value: string): boolean {
   }
 }
 
+/**
+ * The verifier a presented handle needs. With UTS handles selected, a UTS handle verifies at UTS;
+ * any other verifies with this Worker's key and serves only when it is signed as a bot runtime's.
+ * The owning session still admits a handle only from the issuer its own runtime kind uses.
+ */
+function handleVerifier(
+  env: UtsLocalCredentialsEnv,
+  value: string
+): 'legacy' | 'uts' | 'bot' | null {
+  const issuer = localCredentialIssuer(env.RUNTIME_HANDLE_ISSUER);
+  return issuer === 'uts' && !isUtsRuntimeHandle(value) ? 'bot' : issuer;
+}
+
 export async function verifyRuntimeCredentialProxyHandle(
   env: UtsLocalCredentialsEnv,
   value: string,
   ctx?: SecretsExecutionContext,
   onSecretReadStart?: () => void
 ): Promise<RuntimeProxyHandleClaims | null> {
-  const issuer = localCredentialIssuer(env.RUNTIME_HANDLE_ISSUER);
+  const issuer = handleVerifier(env, value);
   if (issuer === 'uts') return verifyUtsRuntimeHandle(env, value, ctx);
   if (issuer === null) return null;
-  return verifyRuntimeCredentialProxyHandleWithSecretReader(value, () => {
+  const claims = await verifyRuntimeCredentialProxyHandleWithSecretReader(value, () => {
     onSecretReadStart?.();
     return readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null);
   });
+  if (issuer === 'bot' && claims !== null && !('runtime' in claims && claims.runtime === 'bot'))
+    return null;
+  return claims;
 }
 
 async function verifyUtsRuntimeHandle(
@@ -269,7 +289,7 @@ export async function verifyRuntimeCredentialProxyHandleExpiresAt(
   value: string,
   ctx?: SecretsExecutionContext
 ): Promise<number | null> {
-  const issuer = localCredentialIssuer(env.RUNTIME_HANDLE_ISSUER);
+  const issuer = handleVerifier(env, value);
   if (issuer === 'uts') {
     const claims = await verifyUtsRuntimeHandle(env, value, ctx, true);
     return claims === null ? null : claims.exp * 1000;
@@ -280,6 +300,7 @@ export async function verifyRuntimeCredentialProxyHandleExpiresAt(
   try {
     const verified = jwt.verify(value, secret, { algorithms: ['HS256'], ignoreExpiration: true });
     const claims = sessionClaimsSchema.safeParse(verified);
+    if (issuer === 'bot' && claims.success && claims.data.runtime !== 'bot') return null;
     return claims.success ? claims.data.exp * 1000 : null;
   } catch {
     return null;

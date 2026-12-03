@@ -26,6 +26,9 @@ const token = 'ab'.repeat(32);
 const principal = {
   userId: 'oauth/widget-user',
   organizationId: '11111111-1111-4111-8111-111111111111',
+  grantId: null,
+  grantRevision: null,
+  grantExpiresAt: null,
 };
 const auth = jest.mocked(authenticateHomeWidget);
 const source = jest.mocked(buildHomeWidgetResponseForUser);
@@ -107,8 +110,12 @@ describe('dedicated native widget routes', () => {
       organization_id: principal.organizationId,
       kind: 'ios_widget',
       platform: 'ios',
+      uts_sid: null,
     });
-    expect(conflict.mock.calls[0]?.[0]).toMatchObject({ set: { user_id: principal.userId } });
+    // A widget row is never stamped with a delivery grant, on insert or on rebind.
+    expect(conflict.mock.calls[0]?.[0]).toMatchObject({
+      set: { user_id: principal.userId, uts_sid: null },
+    });
     expect((await response.json()).success).toBe(true);
     expect(response.headers.get('Cache-Control')).toContain('no-store');
     returning.mockResolvedValue([]);

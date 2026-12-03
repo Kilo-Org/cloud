@@ -11,6 +11,7 @@ import { NOTIFICATIONS_AUDIENCE } from '@kilocode/worker-utils/internal-service-
 import {
   RESOURCE_METADATA_PATH,
   createUtsUserGate,
+  readWidgetGrantRevocations,
   userBearerAcceptance,
   type UserBearerEnv,
   type UtsFeedBinding,
@@ -83,6 +84,14 @@ export type UserBearerBindings = Pick<Env, 'WORKER_ENV'> & {
 /** The deployment's user-bearer configuration, from its own bindings only, never the request. */
 export function userBearerEnv(env: UserBearerBindings): UserBearerEnv {
   return { mode: env.USER_BEARER_ACCEPT, environment: env.WORKER_ENV, feed: env.UTS_FEED };
+}
+
+/**
+ * Which stored widget grants the identity store no longer holds as active, read through the feed
+ * Worker's widget-specific lookup (never the shared short-lived revocation feed).
+ */
+export function checkWidgetGrantRevocations(env: UserBearerBindings, sids: readonly string[]) {
+  return readWidgetGrantRevocations(env.UTS_FEED, sids);
 }
 
 /**

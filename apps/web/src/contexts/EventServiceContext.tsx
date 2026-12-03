@@ -36,7 +36,7 @@ export function EventServiceProvider({ children, chatIssuer }: EventServiceProvi
     () =>
       new EventServiceClient({
         url: EVENT_SERVICE_URL,
-        getToken: () => getKiloChatEventServiceToken(chatIssuer ?? null),
+        getToken: getKiloChatEventServiceToken,
         // Event Service rejected our token as 401/403. Drop only the Event
         // credential so the bounded reconnect path refetches a fresh one and
         // the Chat client keeps its own token.
@@ -45,7 +45,7 @@ export function EventServiceProvider({ children, chatIssuer }: EventServiceProvi
           return 'retry';
         },
       }),
-    [chatIssuer]
+    []
   );
 
   const kiloChatClient = useMemo(
@@ -55,7 +55,7 @@ export function EventServiceProvider({ children, chatIssuer }: EventServiceProvi
         baseUrl: KILO_CHAT_URL,
         getToken: () => getKiloChatToken(chatIssuer ?? null),
         // The Chat service rejected its token: drop only the Chat credential, so
-        // the Event client keeps its legacy token.
+        // the Event client keeps its own token.
         onUnauthorized: () => {
           invalidateKiloChatToken();
           return 'retry';

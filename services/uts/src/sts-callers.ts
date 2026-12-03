@@ -7,12 +7,15 @@ import {
   UTS_APP_EVENTS_SCOPE,
   UTS_AUTHORITY_SCOPE,
   UTS_BOT_TOKEN_MINT_SCOPE,
+  UTS_BOT_RUNTIME_ISSUE_SCOPE,
   UTS_GUIDED_CLAIM_SCOPE,
   UTS_GUIDED_RESUME_SCOPE,
   UTS_GRANTS_LIVE_SCOPE,
   UTS_GRANTS_LIVE_WORKLOADS,
   UTS_GUIDED_START_SCOPE,
   UTS_INTERNAL_WORKLOADS,
+  UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT_SCOPE,
+  UTS_EXCHANGE_POLICY,
   UTS_PREVIEW_SESSION_ISSUE_SCOPE,
   UTS_PREVIEW_SESSION_VERIFY_SCOPE,
   UTS_RUNTIME_HANDLE_ISSUE_SCOPE,
@@ -21,9 +24,13 @@ import {
   UTS_SANDBOX_TOKEN_MINT_SCOPE,
   UTS_SANDBOX_WORKLOAD,
   UTS_SUBJECT_OPERATIONS,
-  UTS_TOKEN_EXCHANGE_ACTOR,
+  UTS_RUNTIME_DELEGATION_ACTOR,
+  UTS_RUNTIME_DELEGATION_STS_SCOPE,
   UTS_TOKEN_EXCHANGE_STS_SCOPE,
   UTS_WORKFLOW_TOKEN_MINT_SCOPE,
+  UTS_WORK_GRANT_DERIVE_SCOPE,
+  UTS_WORK_GRANT_REVOKE_SCOPE,
+  utsExchangeRules,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import {
@@ -38,25 +45,21 @@ import type { UtsConfig } from './env';
 import type { StsCallerVerifier } from './exchange/endpoint';
 import type { ServiceTokenVerifier } from './subjects/service-tokens';
 
-/**
- * The STS workloads each environment admits as callers of the mint Worker (design 6.1). Production
- * admits only the broker (Kilo MCP) on the exchange scope and no `/internal/` workload; a verified
- * token from any other workload is refused. Its two identity-import scopes admit the web app
- * through the narrow per-scope list below.
- */
+const exchangeActors = (environment: UtsEnvironment) =>
+  Object.entries(UTS_EXCHANGE_POLICY)
+    .filter(([, rules]) => rules?.some(rule => rule.environments.includes(environment)))
+    .map(([actor]) => actor);
+
+/** Internal routes are admitted separately; exchange admission is derived from the actor policy. */
 export const STS_CALLER_WORKLOADS: Readonly<
   Record<UtsEnvironment, { exchange: readonly string[]; internal: readonly string[] }>
 > = {
-  production: { exchange: [UTS_TOKEN_EXCHANGE_ACTOR], internal: [] },
-  staging: { exchange: [UTS_TOKEN_EXCHANGE_ACTOR], internal: [...UTS_INTERNAL_WORKLOADS] },
-  development: { exchange: [UTS_TOKEN_EXCHANGE_ACTOR], internal: [...UTS_INTERNAL_WORKLOADS] },
+  production: { exchange: exchangeActors('production'), internal: [] },
+  staging: { exchange: exchangeActors('staging'), internal: [...UTS_INTERNAL_WORKLOADS] },
+  development: { exchange: exchangeActors('development'), internal: [...UTS_INTERNAL_WORKLOADS] },
 };
 
-/**
- * The one workload production admits on a scope of its empty internal allow-list: the web app,
- * and only on the identity import and the read-only account check. Every other `/internal/` route
- * stays closed there; the broker exchange is the only other way in.
- */
+/** The narrow production admissions for the Web identity routes. */
 const PRODUCTION_WEB_WORKLOAD = 'web';
 const PRODUCTION_WEB_SCOPES: ReadonlySet<string> = new Set([
   UTS_ACCOUNT_IMPORT_SCOPE,
@@ -75,12 +78,7 @@ const SANDBOX_SCOPES: ReadonlySet<string> = new Set([
   UTS_RUNTIME_HANDLE_VERIFY_SCOPE,
 ]);
 
-/**
- * Whether an environment admits `workload` for a route: its internal allow-list, or in production
- * the web app on exactly one of the two identity-import scopes. Production also requires the
- * token's one scope to be exactly the route's (`verify` already enforces it), so a token minted
- * for another scope never opens these routes.
- */
+/** Work-source revocation and guided sign-in require their exact caller and scope. */
 function internalAdmission(
   environment: UtsEnvironment,
   workload: string,
@@ -89,6 +87,32 @@ function internalAdmission(
   webAuthorityEnabled: boolean,
   sandboxGrantsEnabled: boolean
 ): boolean {
+  if (routeScope === UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT_SCOPE) {
+    return workload === PRODUCTION_WEB_WORKLOAD && tokenScope === routeScope;
+  }
+  if (routeScope === UTS_BOT_RUNTIME_ISSUE_SCOPE) {
+    return (
+      tokenScope === routeScope &&
+      workload === UTS_RUNTIME_DELEGATION_ACTOR &&
+      environment !== 'staging'
+    );
+  }
+  if (routeScope === UTS_WORK_GRANT_DERIVE_SCOPE) {
+    return (
+      tokenScope === routeScope &&
+      (workload === 'security-auto-analysis' || workload === 'kilo-code-review-worker') &&
+      utsExchangeRules(workload).some(rule => rule.environments.includes(environment))
+    );
+  }
+  if (routeScope === UTS_WORK_GRANT_REVOKE_SCOPE) {
+    return (
+      tokenScope === routeScope &&
+      ((workload === PRODUCTION_WEB_WORKLOAD && environment === 'production') ||
+        utsExchangeRules(workload).some(
+          rule => rule.source !== 'access_token' && rule.environments.includes(environment)
+        ))
+    );
+  }
   // The grant liveness read admits exactly the notifications Worker and the web app, in every
   // environment.
   if (routeScope === UTS_GRANTS_LIVE_SCOPE) {
@@ -131,6 +155,7 @@ function stsEnvironmentOf(environment: UtsEnvironment): StsEnvironment {
 const UTS_STS_SCOPES = [
   ...new Set([
     UTS_TOKEN_EXCHANGE_STS_SCOPE,
+    UTS_RUNTIME_DELEGATION_STS_SCOPE,
     ...Object.values(UTS_SUBJECT_OPERATIONS).map(operation => operation.scope),
     UTS_ACCOUNT_IMPORT_SCOPE,
     UTS_ACCOUNT_CHECK_SCOPE,
@@ -140,6 +165,8 @@ const UTS_STS_SCOPES = [
     UTS_GUIDED_RESUME_SCOPE,
     UTS_APP_EVENTS_SCOPE,
     UTS_BOT_TOKEN_MINT_SCOPE,
+    UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT_SCOPE,
+    UTS_BOT_RUNTIME_ISSUE_SCOPE,
     UTS_GRANTS_LIVE_SCOPE,
     UTS_SANDBOX_GRANT_ISSUE_SCOPE,
     UTS_SANDBOX_TOKEN_MINT_SCOPE,
@@ -149,6 +176,8 @@ const UTS_STS_SCOPES = [
     UTS_PREVIEW_SESSION_VERIFY_SCOPE,
     SESSION_INGEST_RUNTIME_MINT_STS_SCOPE,
     UTS_WORKFLOW_TOKEN_MINT_SCOPE,
+    UTS_WORK_GRANT_DERIVE_SCOPE,
+    UTS_WORK_GRANT_REVOKE_SCOPE,
   ]),
 ];
 
@@ -233,6 +262,7 @@ export function deployedStsCallers(
 ): {
   serviceTokens: ServiceTokenVerifier;
   botTokenCallers: ServiceTokenVerifier;
+  runtimeDelegationCallers: ServiceTokenVerifier;
   stsCallers: StsCallerVerifier | null;
 } {
   const workloads = STS_CALLER_WORKLOADS[config.environment];
@@ -273,6 +303,12 @@ export function deployedStsCallers(
       )
     ),
     botTokenCallers: serviceTokenCheck(() => true),
+    runtimeDelegationCallers: serviceTokenCheck(
+      (workload, scope) =>
+        workload === UTS_RUNTIME_DELEGATION_ACTOR &&
+        scope === UTS_RUNTIME_DELEGATION_STS_SCOPE &&
+        workloads.exchange.includes(workload)
+    ),
     // An environment that admits no exchange caller does not offer the exchange
     // (`unsupported_grant_type`, and no `token-exchange` in its metadata).
     stsCallers:

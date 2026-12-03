@@ -143,6 +143,7 @@ import { newPepperRotation } from '@kilocode/web-shared/lib/auth/pepper-rotation
 import { revokeUserSessions } from '@/lib/user/session-revocation';
 import { refreshGlanceableScope } from '@kilocode/web-shared/lib/notifications-worker-client';
 import { lockActivityToken } from '@/lib/activity-token-lock';
+import { foreignRegistrationsToTakeOver, lockPushToken } from '@/lib/delivery-registration-owners';
 
 const ACCOUNT_DELETION_COOLDOWN_MS = 60 * 60 * 1000; // 1 hour
 const CREDIT_PURCHASE_HISTORY_PAGE_SIZE = 25;
@@ -152,6 +153,21 @@ const AUTO_TOP_UP_DESCRIPTION = 'Auto top-up via stripe';
 const PERSONAL_TOP_UP_DESCRIPTIONS = ['Top-up via stripe', AUTO_TOP_UP_DESCRIPTION];
 
 const registrationVersion = z.object({ id: z.uuid(), updatedAt: z.string().min(1).max(64) });
+
+/**
+ * The `sid` (UTS grant) a delivery registration is stamped with: the verified UTS bearer's own,
+ * lowercased as UTS answers it, or null for a legacy bearer. A UTS delivery grant always carries
+ * one (its scope requires a session).
+ */
+function deliveryGrantSid(
+  ctx: Pick<TRPCContext, 'userBearerFamily' | 'userBearerSid'>
+): string | null {
+  if (ctx.userBearerFamily !== 'uts') return null;
+  if (ctx.userBearerSid === undefined) {
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'A delivery grant must name its session.' });
+  }
+  return ctx.userBearerSid.toLowerCase();
+}
 
 /**
  * Resolve one of the user's passkey credential ids from the opaque row id the
@@ -2215,36 +2231,83 @@ export const userRouter = createTRPCRouter({
     )
     .mutation(async ({ ctx, input }) => {
       // A token belongs to the account that registered it. A device that
-      // switches accounts releases the token with unregisterPushToken first.
-      const registered = await db
-        .insert(user_push_tokens)
-        .values({
-          user_id: ctx.user.id,
-          token: input.token,
-          platform: input.platform,
-          app_version: input.appVersion ?? null,
-          locale: input.locale ?? null,
-        })
-        .onConflictDoUpdate({
-          target: [user_push_tokens.token],
-          set: {
+      // switches accounts releases the token with unregisterPushToken first. A
+      // UTS delivery grant may also take over a token whose other row was
+      // written by a grant UTS no longer answers live (that account signed out
+      // of this device), decided inside the token lock below; a legacy bearer
+      // never takes over another account's push token.
+      const utsSid = deliveryGrantSid(ctx);
+      const registered = await db.transaction(async tx => {
+        await lockPushToken(tx, input.token);
+        const ended =
+          utsSid === null
+            ? []
+            : await foreignRegistrationsToTakeOver(
+                await tx
+                  .select({
+                    id: user_push_tokens.id,
+                    userId: user_push_tokens.user_id,
+                    utsSid: user_push_tokens.uts_sid,
+                    updatedAt: user_push_tokens.updated_at,
+                  })
+                  .from(user_push_tokens)
+                  .where(
+                    and(
+                      eq(user_push_tokens.token, input.token),
+                      ne(user_push_tokens.user_id, ctx.user.id)
+                    )
+                  ),
+                'Push token'
+              );
+        return tx
+          .insert(user_push_tokens)
+          .values({
+            user_id: ctx.user.id,
+            token: input.token,
             platform: input.platform,
             app_version: input.appVersion ?? null,
             locale: input.locale ?? null,
-            updated_at: sql`now()`,
-          },
-          setWhere: eq(user_push_tokens.user_id, ctx.user.id),
-        })
-        .returning({ id: user_push_tokens.id });
+            uts_sid: utsSid,
+          })
+          .onConflictDoUpdate({
+            target: [user_push_tokens.token],
+            set: {
+              user_id: ctx.user.id,
+              platform: input.platform,
+              app_version: input.appVersion ?? null,
+              locale: input.locale ?? null,
+              uts_sid: utsSid,
+              updated_at: sql`now()`,
+            },
+            setWhere: or(
+              eq(user_push_tokens.user_id, ctx.user.id),
+              ...ended.map(row =>
+                and(
+                  eq(user_push_tokens.id, row.id),
+                  eq(user_push_tokens.user_id, row.userId),
+                  eq(user_push_tokens.updated_at, row.updatedAt),
+                  row.utsSid === null
+                    ? isNull(user_push_tokens.uts_sid)
+                    : eq(user_push_tokens.uts_sid, row.utsSid)
+                )
+              )
+            ),
+          })
+          .returning({
+            id: user_push_tokens.id,
+            updatedAt: sql<string>`extract(epoch from ${user_push_tokens.updated_at})::text`,
+          });
+      });
 
-      if (registered.length === 0) {
+      const [registration] = registered;
+      if (registration === undefined) {
         throw new TRPCError({
           code: 'CONFLICT',
           message: 'Push token is registered to another account.',
         });
       }
 
-      return { success: true };
+      return { success: true, registration };
     }),
 
   unregisterPushToken: baseProcedure
@@ -2359,34 +2422,38 @@ export const userRouter = createTRPCRouter({
         }
       }
 
-      const retiredTokens = await db.transaction(async tx => {
+      const utsSid = deliveryGrantSid(ctx);
+      const { retiredTokens, registration } = await db.transaction(async tx => {
         // Every registration of one token takes this lock before any row
         // changes, and before the scope lock below, so an owner check across
         // all of the token's sessions cannot race another first write.
         await lockActivityToken(tx, input.token);
         // A legacy bearer keeps reassigning another account's row to the caller
-        // until legacy retires. A UTS delivery grant never crosses accounts, in
-        // any session: the device releases the token with the old account's
-        // grant first.
-        const crossAccountRefused = ctx.userBearerFamily === 'uts';
-        if (crossAccountRefused) {
-          const [foreign] = await tx
-            .select({ id: user_activity_tokens.id })
-            .from(user_activity_tokens)
-            .where(
-              and(
-                eq(user_activity_tokens.token, input.token),
-                ne(user_activity_tokens.user_id, ctx.user.id)
-              )
-            )
-            .limit(1);
-          if (foreign) {
-            throw new TRPCError({
-              code: 'CONFLICT',
-              message: 'Activity token is registered to another account.',
-            });
-          }
-        }
+        // until legacy retires. A UTS delivery grant crosses accounts only when
+        // every other account's row of this token, in any session, as read
+        // here inside the lock, was written by a grant UTS no longer answers
+        // live. It takes over only the row of its own (token, session); the
+        // old account's other rows stay its own, and are never sent to.
+        const ended =
+          utsSid === null
+            ? []
+            : await foreignRegistrationsToTakeOver(
+                await tx
+                  .select({
+                    id: user_activity_tokens.id,
+                    userId: user_activity_tokens.user_id,
+                    utsSid: user_activity_tokens.uts_sid,
+                    updatedAt: user_activity_tokens.updated_at,
+                  })
+                  .from(user_activity_tokens)
+                  .where(
+                    and(
+                      eq(user_activity_tokens.token, input.token),
+                      ne(user_activity_tokens.user_id, ctx.user.id)
+                    )
+                  ),
+                'Activity token'
+              );
         // Registration is a replace. An `ios_activity` token is the app adopting
         // its Lock Screen card, and only one card may be live per (user,
         // organization) scope. Retire the scope's previous live row in the same
@@ -2434,11 +2501,13 @@ export const userRouter = createTRPCRouter({
             platform: input.platform,
             organization_id: input.organizationId,
             session_id: sessionId,
+            uts_sid: utsSid,
           })
           .onConflictDoUpdate({
             target: [user_activity_tokens.token, user_activity_tokens.session_id],
             set: {
               user_id: ctx.user.id,
+              uts_sid: utsSid,
               kind: input.kind,
               platform: input.platform,
               organization_id: input.organizationId,
@@ -2448,19 +2517,35 @@ export const userRouter = createTRPCRouter({
               superseded_at: null,
               updated_at: sql`now()`,
             },
-            ...(crossAccountRefused && {
-              setWhere: eq(user_activity_tokens.user_id, ctx.user.id),
+            ...(utsSid !== null && {
+              setWhere: or(
+                eq(user_activity_tokens.user_id, ctx.user.id),
+                ...ended.map(row =>
+                  and(
+                    eq(user_activity_tokens.id, row.id),
+                    eq(user_activity_tokens.user_id, row.userId),
+                    eq(user_activity_tokens.updated_at, row.updatedAt),
+                    row.utsSid === null
+                      ? isNull(user_activity_tokens.uts_sid)
+                      : eq(user_activity_tokens.uts_sid, row.utsSid)
+                  )
+                )
+              ),
             }),
           })
-          .returning({ id: user_activity_tokens.id });
-        if (registered.length === 0) {
+          .returning({
+            id: user_activity_tokens.id,
+            updatedAt: sql<string>`extract(epoch from ${user_activity_tokens.updated_at})::text`,
+          });
+        const [written] = registered;
+        if (written === undefined) {
           throw new TRPCError({
             code: 'CONFLICT',
             message: 'Activity token is registered to another account.',
           });
         }
 
-        return supersededTokens;
+        return { retiredTokens: supersededTokens, registration: written };
       });
 
       // Retiring the row is not enough on its own: the retired card stays
@@ -2483,7 +2568,7 @@ export const userRouter = createTRPCRouter({
         });
       }
 
-      return { success: true };
+      return { success: true, registration };
     }),
 
   unregisterActivityToken: baseProcedure

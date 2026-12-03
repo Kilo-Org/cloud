@@ -387,14 +387,36 @@ describe('scoped browser binding selection', () => {
         true
       )
     ).toEqual({ kind: 'unavailable' });
-    for (const marker of [valid, '__Host-kilo-web-authority-malformed']) {
-      const tagged = `${marker}; ${LEGACY}`;
-      expect(hasScopedBrowserAuthority(tagged)).toBe(true);
-      expect(await readBrowserAuthority(tagged, true)).toEqual({ kind: 'unavailable' });
-    }
+    const tagged = `__Host-kilo-web-authority-malformed; ${LEGACY}`;
+    expect(hasScopedBrowserAuthority(tagged)).toBe(true);
+    expect(await readBrowserAuthority(tagged, true)).toEqual({ kind: 'unavailable' });
     expect(hasBrowserBinding(LEGACY)).toBe(false);
     expect(hasScopedBrowserAuthority(LEGACY)).toBe(false);
     expect(mockLimit).toHaveBeenCalledTimes(3);
+  });
+
+  test('an authority cookie without its binding cookie reads as signed out and is expired', async () => {
+    const candidate = await bootstrap();
+    const binding = responsePair(candidate.result);
+    const live = await publish(candidate.row, NEW_GENERATION, binding);
+    const jar: Jar = new Map();
+    apply(jar, live.result);
+    // The browser keeps the authority cookie but loses its binding cookie.
+    expect(jar.delete(binding.slice(0, binding.indexOf('=')))).toBe(true);
+    const orphan = cookieHeader(jar);
+    expect(hasBrowserBinding(orphan)).toBe(false);
+    expect(hasScopedBrowserAuthority(orphan)).toBe(true);
+
+    const selected = await readBrowserAuthority(orphan, true);
+    expect(selected).toEqual({ kind: 'unbound' });
+    apply(jar, response(staleBrowserAuthorityCookies(selected, orphan, true)));
+    expect(cookieHeader(jar)).toBeNull();
+    expect(mockLimit).not.toHaveBeenCalled();
+
+    // Both cookies present but the authority store is unreachable: still a retryable state.
+    mockLimit.mockRejectedValueOnce(new Error('synthetic unavailable primary'));
+    const bound = `${binding}; ${responsePair(live.result)}`;
+    expect(await readBrowserAuthority(bound, true)).toEqual({ kind: 'unavailable' });
   });
 
   test('verified snapshots expire only the observed names other than the current generation', async () => {

@@ -1,4 +1,6 @@
+import type { UtsEnvironment } from './environment';
 import { UTS_ACCESS_TOKEN_LIFETIME_SECONDS, audienceOfScope } from './token';
+import { UTS_RUNTIME_DELEGATION_ACTOR, UTS_TOKEN_EXCHANGE_ACTOR } from './exchange';
 import {
   SESSION_INGEST_RUNTIME_TOKEN_MAX_LIFETIME_SECONDS,
   SESSION_INGEST_RUNTIME_WRITE_SCOPE,
@@ -138,6 +140,11 @@ export const UTS_SECURITY_READ_SCOPE = 'uts:security.read';
  * (status, sign-in time and methods, expiry), with no account change.
  */
 export const UTS_BROWSER_SESSION_READ_SCOPE = 'uts:browser-session.read';
+/** The exact scope pair of an extension grant for one selected organization's Cloud Agents. */
+export const KILO_EXTENSION_ORG_AGENT_SCOPES = [
+  'kilo-api:cloud-agent.sessions.read',
+  'kilo-api:cloud-agent.sessions.write',
+] as const;
 
 /** The audience of Kilo MCP (`services/kilo-mcp`), the resource server of MCP clients. */
 export const KILO_MCP_AUDIENCE = 'kilo-mcp';
@@ -149,6 +156,8 @@ export const KILO_MCP_CATALOG_READ_SCOPE = 'kilo-mcp:catalog.read';
  * or billing data. Minted only by the broker exchange, with `act` naming Kilo MCP.
  */
 export const KILO_API_MCP_READ_SCOPE = 'kilo-api:mcp.read';
+export const KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE =
+  'kilo-api:cloud-agent.pending-interactions.read';
 /**
  * The web app's Kilo Chat credential: the browser session mints it for the Kilo Chat service
  * origin, and that service takes it on every chat read and write.
@@ -254,6 +263,7 @@ function firstPartyScope(
     requiresSession: boolean;
     lifetimeSeconds?: number;
     orgRoles?: 'any' | readonly UtsOrgRole[];
+    delegatesTo?: readonly string[];
     accountOnly?: boolean;
   }
 ): UtsScopeEntry {
@@ -274,7 +284,7 @@ function firstPartyScope(
     ...(options.accountOnly === true ? { accountOnly: true } : {}),
     delegable: false,
     issuance: 'grant',
-    delegatesTo: [],
+    delegatesTo: options.delegatesTo ?? [],
     consentText: null,
   };
 }
@@ -283,6 +293,18 @@ function benchmarkCatalogScope(audience: string): UtsScopeEntry {
   return {
     ...firstPartyScope(audience, [], { requiresSession: false, orgRoles: ['owner', 'member'] }),
     issuance: 'bot_mint',
+  };
+}
+
+function workGrantScope(scope: string, orgRequired = false): UtsScopeEntry {
+  return {
+    ...firstPartyScope(audienceOfScope(scope), [BFF], {
+      requiresSession: true,
+      lifetimeSeconds: SHORT_LIFETIME_SECONDS,
+      ...(orgRequired ? { orgRoles: 'any' } : {}),
+    }),
+    delegable: true,
+    issuance: 'token_exchange',
   };
 }
 
@@ -388,6 +410,11 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   // The extension's Cloud Agent session actions: prepare, send, answer, interrupt, reject.
   'kilo-api:cloud-agent.sessions.write': firstPartyScope(KILO_API_AUDIENCE, [EXTENSION], {
     requiresSession: true,
+    delegatesTo: [KILO_GATEWAY_INFERENCE_SCOPE],
+  }),
+  [KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE]: firstPartyScope(KILO_API_AUDIENCE, [MOBILE], {
+    requiresSession: true,
+    orgRoles: 'any',
   }),
   'kilo-api:cloud-agent.repositories.read': firstPartyScope(KILO_API_AUDIENCE, [CLI], {
     requiresSession: true,
@@ -579,6 +606,9 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'session-sync:grants.exchange': firstPartyScope('session-sync', [CLI, MOBILE], {
     requiresSession: true,
   }),
+  'session-sync-live:connect': firstPartyScope('session-sync-live', [CLI, MOBILE], {
+    requiresSession: true,
+  }),
   'notifications:badges.read': firstPartyScope('notifications', [MOBILE], {
     requiresSession: true,
   }),
@@ -656,7 +686,207 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     delegatesTo: [],
     consentText: null,
   },
+  'cloud-agent-next:review-session.start': workGrantScope('cloud-agent-next:review-session.start'),
+  'cloud-agent-next:review-session.resume': workGrantScope(
+    'cloud-agent-next:review-session.resume'
+  ),
+  'cloud-agent-next:security-analysis.control': workGrantScope(
+    'cloud-agent-next:security-analysis.control'
+  ),
+  'kilo-gateway:security-analysis.inference': workGrantScope(
+    'kilo-gateway:security-analysis.inference'
+  ),
+  'cloud-agent-next:webhook.creator.execute': workGrantScope(
+    'cloud-agent-next:webhook.creator.execute',
+    true
+  ),
+  'cloud-agent-next:webhook.personal.execute': workGrantScope(
+    'cloud-agent-next:webhook.personal.execute'
+  ),
+  'cloud-agent-next:webhook.org-bot.execute': workGrantScope(
+    'cloud-agent-next:webhook.org-bot.execute',
+    true
+  ),
+  'kilo-gateway:slack.inference': workGrantScope('kilo-gateway:slack.inference'),
+  'kilo-gateway:github-bot.inference': workGrantScope('kilo-gateway:github-bot.inference'),
+  'cloud-agent-next:slack.session.launch': workGrantScope('cloud-agent-next:slack.session.launch'),
+  'cloud-agent-next:slack.session.continue': workGrantScope(
+    'cloud-agent-next:slack.session.continue'
+  ),
+  'cloud-agent-next:github-bot.session.launch': workGrantScope(
+    'cloud-agent-next:github-bot.session.launch'
+  ),
+  'cloud-agent-next:github-bot.session.continue': workGrantScope(
+    'cloud-agent-next:github-bot.session.continue'
+  ),
+  'cloud-agent-next:discord.session.launch': workGrantScope(
+    'cloud-agent-next:discord.session.launch'
+  ),
+  'cloud-agent-next:discord.session.continue': workGrantScope(
+    'cloud-agent-next:discord.session.continue'
+  ),
+  'kilo-gateway:kiloclaw.runtime.inference': workGrantScope(
+    'kilo-gateway:kiloclaw.runtime.inference'
+  ),
 };
+
+type AccessTokenExchangeRule = {
+  source: 'access_token';
+  subjectAudience: string;
+  targetScope: string;
+  environments: readonly UtsEnvironment[];
+  renewable: boolean;
+};
+
+export type WorkGrantExchangeRule = {
+  source: 'run' | 'installation' | 'sandbox';
+  purpose: string;
+  subjectAudience: string;
+  targetScope: string;
+  environments: readonly UtsEnvironment[];
+  organization: 'optional' | 'required' | 'personal';
+  principal: 'session' | 'security_actor' | 'webhook_bot';
+};
+
+type ExchangeRule = AccessTokenExchangeRule | WorkGrantExchangeRule;
+
+function workGrantRules(
+  input: Omit<WorkGrantExchangeRule, 'targetScope' | 'environments'>,
+  ...scopes: string[]
+): WorkGrantExchangeRule[] {
+  return scopes.map(targetScope => ({
+    ...input,
+    targetScope,
+    environments: ['production', 'development'],
+  }));
+}
+
+/** An authenticated actor may exchange only one of these exact sources for its named scope. */
+export const UTS_EXCHANGE_POLICY: Readonly<Partial<Record<string, readonly ExchangeRule[]>>> = {
+  [UTS_TOKEN_EXCHANGE_ACTOR]: [
+    {
+      source: 'access_token',
+      subjectAudience: KILO_MCP_AUDIENCE,
+      targetScope: KILO_API_MCP_READ_SCOPE,
+      renewable: false,
+      environments: ['production', 'staging', 'development'],
+    },
+  ],
+  [UTS_RUNTIME_DELEGATION_ACTOR]: [
+    {
+      source: 'access_token',
+      subjectAudience: KILO_API_AUDIENCE,
+      targetScope: KILO_GATEWAY_INFERENCE_SCOPE,
+      renewable: true,
+      environments: ['production', 'development'],
+    },
+  ],
+  'kilo-code-review-worker': workGrantRules(
+    {
+      source: 'installation',
+      purpose: 'code-review',
+      subjectAudience: 'code-review',
+      principal: 'session',
+      organization: 'optional',
+    },
+    'cloud-agent-next:review-session.start',
+    'cloud-agent-next:review-session.resume'
+  ),
+  'security-auto-analysis': workGrantRules(
+    {
+      source: 'run',
+      purpose: 'security-auto-analysis',
+      subjectAudience: 'security-auto-analysis',
+      principal: 'security_actor',
+      organization: 'optional',
+    },
+    'cloud-agent-next:security-analysis.control',
+    'kilo-gateway:security-analysis.inference'
+  ),
+  'cloudflare-webhook-agent-ingest': [
+    ...workGrantRules(
+      {
+        source: 'installation',
+        purpose: 'webhook-trigger',
+        subjectAudience: 'webhook-agent-ingest',
+        principal: 'session',
+        organization: 'required',
+      },
+      'cloud-agent-next:webhook.creator.execute'
+    ),
+    ...workGrantRules(
+      {
+        source: 'installation',
+        purpose: 'webhook-trigger',
+        subjectAudience: 'webhook-agent-ingest',
+        principal: 'session',
+        organization: 'personal',
+      },
+      'cloud-agent-next:webhook.personal.execute'
+    ),
+    ...workGrantRules(
+      {
+        source: 'installation',
+        purpose: 'webhook-trigger',
+        subjectAudience: 'webhook-agent-ingest',
+        principal: 'webhook_bot',
+        organization: 'required',
+      },
+      'cloud-agent-next:webhook.org-bot.execute'
+    ),
+  ],
+  web: [
+    ...workGrantRules(
+      {
+        source: 'installation',
+        purpose: 'slack-bot',
+        subjectAudience: KILO_API_AUDIENCE,
+        principal: 'session',
+        organization: 'optional',
+      },
+      'kilo-gateway:slack.inference',
+      'cloud-agent-next:slack.session.launch',
+      'cloud-agent-next:slack.session.continue'
+    ),
+    ...workGrantRules(
+      {
+        source: 'installation',
+        purpose: 'github-bot',
+        subjectAudience: KILO_API_AUDIENCE,
+        principal: 'session',
+        organization: 'optional',
+      },
+      'kilo-gateway:github-bot.inference',
+      'cloud-agent-next:github-bot.session.launch',
+      'cloud-agent-next:github-bot.session.continue'
+    ),
+    ...workGrantRules(
+      {
+        source: 'installation',
+        purpose: 'discord-bot',
+        subjectAudience: KILO_API_AUDIENCE,
+        principal: 'session',
+        organization: 'optional',
+      },
+      'cloud-agent-next:discord.session.launch',
+      'cloud-agent-next:discord.session.continue'
+    ),
+  ],
+  kiloclaw: workGrantRules(
+    {
+      source: 'sandbox',
+      purpose: 'kiloclaw-instance',
+      subjectAudience: 'kiloclaw',
+      principal: 'session',
+      organization: 'optional',
+    },
+    'kilo-gateway:kiloclaw.runtime.inference'
+  ),
+};
+
+export function utsExchangeRules(actor: string): readonly ExchangeRule[] {
+  return (Object.hasOwn(UTS_EXCHANGE_POLICY, actor) && UTS_EXCHANGE_POLICY[actor]) || [];
+}
 
 /** The registry entry of `scope`, or null when the registry does not list it. */
 export function utsScopeEntry(scope: string): UtsScopeEntry | null {

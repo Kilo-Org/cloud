@@ -207,6 +207,8 @@ const WEB_PRODUCTION_SCOPES = [
   'user-data-export:internal.download',
   'session-ingest:session-access.invalidate',
   'session-ingest:account-erasure.delete-leaf',
+  'session-ingest:active-sessions.read',
+  'session-ingest:session-rename.notify',
   'security-sync:manual-sync.enqueue',
   'security-sync:dismiss-finding.enqueue',
   'security-auto-analysis:internal.call',
@@ -233,6 +235,7 @@ const WEB_PRODUCTION_SCOPES = [
   'cloud-agent-next:widget-approval-key.read',
   'uts:accounts.import',
   'uts:accounts.read',
+  'uts:work-grant.revoke',
   'uts:grants.live.read',
   'ai-attribution:admin.read',
   'ai-attribution:admin.write',
@@ -1597,6 +1600,8 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'user-data-export:internal.download': ['web'],
     'session-ingest:session-access.invalidate': ['web'],
     'session-ingest:account-erasure.delete-leaf': ['web'],
+    'session-ingest:active-sessions.read': ['web'],
+    'session-ingest:session-rename.notify': ['web'],
     'security-sync:manual-sync.enqueue': ['web'],
     'security-sync:dismiss-finding.enqueue': ['web'],
     'security-auto-analysis:internal.call': ['web'],
@@ -1648,6 +1653,13 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'uts:browser-sessions.end': 'UTS',
     'uts:api-credentials.revoke': 'UTS',
     'uts:token-exchange': 'UTS',
+    'uts:delegation-renew': 'UTS Cloud Agent runtime renewal and revoke',
+    'uts:work-grant.revoke': 'UTS',
+    'uts:work-grant.derive': 'UTS',
+    'uts:work-grant.runtime': 'UTS bot runtime delegation',
+    'web:security-analysis.principal.resolve': 'UTS',
+    'web:work-grant-link.validate': 'UTS',
+    'web:bot-link.validate': 'UTS bot enrollment verification',
     'uts:bot-token.mint': 'UTS',
     'uts:accounts.import': 'UTS',
     'uts:accounts.read': 'UTS',
@@ -1681,8 +1693,6 @@ describe('phase 2 C1 grants of the shipped policies', () => {
   const UNGRANTED: Readonly<Record<string, string>> = {
     'web:bot-token.benchmark.mint': 'benchmark Web mint; grant requires rollout approval',
     'uts:workflow-token.mint': 'workflow grant mint; grant requires rollout approval',
-    'session-ingest:active-sessions.read': 'receiver contract only; the Web grant is separate',
-    'session-ingest:session-rename.notify': 'receiver contract only; the Web grant is separate',
     'git-token-service:github-user-authorizations.disconnect':
       'receiver contract only; the Web grant is separate',
     'git-token-service:github-user-authorizations.token':
@@ -1770,14 +1780,21 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     expect(policyFor('staging', workload)).toBeNull();
   });
 
-  it('grants each activated Worker only its own C1 scopes', () => {
+  it('grants each activated Worker only its own C1 and Cloud Agent runtime scopes', () => {
     for (const workload of ACTIVATED) {
       const own = Object.entries(SENDERS)
         .filter(([, senders]) => senders.includes(workload))
         .map(([scope]) => scope);
-      if (WORKFLOW_EXCHANGE_WORKERS.includes(workload)) own.push('uts:token-exchange');
+      if (WORKFLOW_EXCHANGE_WORKERS.includes(workload)) {
+        own.push('uts:token-exchange', 'uts:work-grant.revoke');
+      }
+      if (workload === 'kilo-code-review-worker' || workload === 'security-auto-analysis') {
+        own.push('uts:work-grant.derive');
+      }
       if (workload === 'auto-routing-benchmark') own.unshift('uts:bot-token.mint');
       own.push(...(UTS_LOCAL_CREDENTIAL_SCOPES[workload] ?? []));
+      if (workload === 'cloud-agent-next')
+        own.push('uts:token-exchange', 'uts:delegation-renew', 'uts:work-grant.runtime');
       expect(policyFor('production', workload)?.scopes).toEqual(own);
     }
   });
@@ -1854,12 +1871,39 @@ describe('the shipped kilo-mcp policy', () => {
         .forEnvironment(environment)
         .filter(policy => policy.scopes.includes('uts:token-exchange'));
       expect(exchangeCallers.map(policy => policy.workload).sort()).toEqual(
-        environment === 'production' ? [...WORKFLOW_EXCHANGE_WORKERS, 'kilo-mcp'].sort() : []
+        environment === 'production'
+          ? [...WORKFLOW_EXCHANGE_WORKERS, 'cloud-agent-next', 'kilo-mcp'].sort()
+          : []
       );
       for (const policy of exchangeCallers) {
         expect(policy.identity).toEqual({ kind: 'worker-binding' });
         expect(policy.audiences).toContain('uts');
       }
+    }
+  );
+
+  it.each(STS_ENVIRONMENTS)('allows exact configured work-grant revokers in %s', environment => {
+    expect(
+      policyIndex
+        .forEnvironment(environment)
+        .filter(policy => policy.scopes.includes('uts:work-grant.revoke'))
+        .map(policy => policy.workload)
+        .sort()
+    ).toEqual(environment === 'production' ? [...WORKFLOW_EXCHANGE_WORKERS, 'web'].sort() : []);
+  });
+
+  it.each(STS_ENVIRONMENTS)(
+    'admits only automatic review and security for derivation in %s',
+    environment => {
+      expect(
+        policyIndex
+          .forEnvironment(environment)
+          .filter(policy => policy.scopes.includes('uts:work-grant.derive'))
+          .map(policy => policy.workload)
+          .sort()
+      ).toEqual(
+        environment === 'production' ? ['kilo-code-review-worker', 'security-auto-analysis'] : []
+      );
     }
   );
 });
@@ -1874,11 +1918,12 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
     expect(STS_SCOPE_REGISTRY.uts.scopes).toEqual(expect.arrayContaining(ACCOUNT_SCOPES));
   });
 
-  it('grants exactly the two account scopes to web under uts in production', () => {
+  it('grants only account import, account read and root revocation to Web under uts', () => {
     const production = policyFor('production', 'web');
     expect(production?.audiences).toContain('uts');
     expect(production?.scopes.filter(scope => scope.startsWith('uts:'))).toEqual([
       ...ACCOUNT_SCOPES,
+      'uts:work-grant.revoke',
       STS_UTS_GRANTS_LIVE_READ.scope,
     ]);
   });

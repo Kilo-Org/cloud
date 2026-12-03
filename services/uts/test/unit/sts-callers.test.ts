@@ -1,5 +1,5 @@
 import { createExecutionContext } from 'cloudflare:test';
-import { STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
+import { LOCAL_STS_ISSUER, STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
 import {
   UTS_ACCOUNT_CHECK_SCOPE,
   UTS_GRANTS_LIVE_SCOPE,
@@ -11,8 +11,11 @@ import {
   UTS_GUIDED_CLAIM_SCOPE,
   UTS_GUIDED_RESUME_SCOPE,
   UTS_GUIDED_START_SCOPE,
+  UTS_RUNTIME_DELEGATION_ACTOR,
+  UTS_RUNTIME_DELEGATION_STS_SCOPE,
   UTS_TOKEN_EXCHANGE_ACTOR,
   UTS_TOKEN_EXCHANGE_STS_SCOPE,
+  UTS_WORK_GRANT_REVOKE_SCOPE,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import { JWKS_JITTER, JWKS_RETRY_MS, type JwksSource } from '@kilocode/verify';
@@ -20,11 +23,7 @@ import { SignJWT, exportJWK, generateKeyPair, type JWK } from 'jose';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { UtsConfig } from '../../src/env';
 import type { StsCallerVerifier } from '../../src/exchange/endpoint';
-import {
-  deployedStsCallers,
-  resetStsCallerVerifier,
-  STS_CALLER_WORKLOADS,
-} from '../../src/sts-callers';
+import { deployedStsCallers, resetStsCallerVerifier } from '../../src/sts-callers';
 
 const KID = 'sts-test-0';
 const pair = await generateKeyPair('EdDSA', { crv: 'Ed25519', extractable: true });
@@ -50,7 +49,12 @@ function configFor(environment: UtsEnvironment): UtsConfig {
 async function stsToken(
   workload: string,
   scope: string,
-  options: { environment?: StsEnvironment; audience?: string; foreignKey?: boolean } = {}
+  options: {
+    environment?: StsEnvironment;
+    audience?: string;
+    foreignKey?: boolean;
+    issuer?: string;
+  } = {}
 ): Promise<string> {
   const environment = options.environment ?? 'staging';
   const key = options.foreignKey
@@ -59,7 +63,7 @@ async function stsToken(
   const now = Math.floor(Date.now() / 1000);
   return await new SignJWT({ client_id: workload, req: workload, scope, env: environment })
     .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid: KID })
-    .setIssuer(STS_ISSUERS[environment])
+    .setIssuer(options.issuer ?? STS_ISSUERS[environment])
     .setAudience(options.audience ?? 'uts')
     .setSubject(`service:${workload}`)
     .setJti(crypto.randomUUID())
@@ -82,14 +86,6 @@ afterEach(() => {
 });
 
 describe('deployed STS callers', () => {
-  it('admits only the broker exchange in production and the web app plus the broker elsewhere', () => {
-    expect(STS_CALLER_WORKLOADS).toEqual({
-      production: { exchange: [UTS_TOKEN_EXCHANGE_ACTOR], internal: [] },
-      staging: { exchange: [UTS_TOKEN_EXCHANGE_ACTOR], internal: ['web'] },
-      development: { exchange: [UTS_TOKEN_EXCHANGE_ACTOR], internal: ['web'] },
-    });
-  });
-
   it('admits the web app on every internal route scope', async () => {
     for (const scope of [UTS_AUTHORITY_SCOPE, UTS_APP_EVENTS_SCOPE, 'uts:subjects.revoke']) {
       const token = await stsToken('web', scope);
@@ -117,8 +113,12 @@ describe('deployed STS callers', () => {
     });
   });
 
-  it('admits the web app in production on exactly the import and read scopes', async () => {
-    for (const scope of [UTS_ACCOUNT_IMPORT_SCOPE, UTS_ACCOUNT_CHECK_SCOPE]) {
+  it('admits Web for consent retirement and account import or read in production', async () => {
+    for (const scope of [
+      UTS_ACCOUNT_IMPORT_SCOPE,
+      UTS_ACCOUNT_CHECK_SCOPE,
+      UTS_WORK_GRANT_REVOKE_SCOPE,
+    ]) {
       const token = await stsToken('web', scope, { environment: 'production' });
       expect(await callers('production').serviceTokens(`Bearer ${token}`, scope)).toEqual({
         status: 'verified',
@@ -126,6 +126,20 @@ describe('deployed STS callers', () => {
       });
       resetStsCallerVerifier();
     }
+  });
+
+  it('admits only the exact Web revoke scope in the configured environment', async () => {
+    const mismatched = await stsToken('web', UTS_ACCOUNT_CHECK_SCOPE, {
+      environment: 'production',
+    });
+    expect(
+      await callers('production').serviceTokens(`Bearer ${mismatched}`, UTS_WORK_GRANT_REVOKE_SCOPE)
+    ).toMatchObject({ status: 'insufficient_scope' });
+    resetStsCallerVerifier();
+    const staging = await stsToken('web', UTS_WORK_GRANT_REVOKE_SCOPE);
+    expect(
+      await callers('staging').serviceTokens(`Bearer ${staging}`, UTS_WORK_GRANT_REVOKE_SCOPE)
+    ).toMatchObject({ status: 'workload_refused' });
   });
 
   it.each(['staging', 'production'] as const)(
@@ -241,7 +255,7 @@ describe('deployed STS callers', () => {
   });
 
   it.each(['production', 'staging'] as const)(
-    'admits the broker on the exchange scope only in %s',
+    'admits only the exchange actors and scopes configured for %s',
     async environment => {
       const stsCallers = exchangeOf(callers(environment));
       const broker = await stsToken(UTS_TOKEN_EXCHANGE_ACTOR, UTS_TOKEN_EXCHANGE_STS_SCOPE, {
@@ -256,7 +270,48 @@ describe('deployed STS callers', () => {
       });
       expect(await stsCallers(otherScope)).toEqual({ status: 'invalid' });
       const web = await stsToken('web', UTS_TOKEN_EXCHANGE_STS_SCOPE, { environment });
-      expect(await stsCallers(web)).toEqual({ status: 'invalid' });
+      expect(await stsCallers(web)).toEqual(
+        environment === 'production'
+          ? { status: 'verified', caller: { workload: 'web', scope: UTS_TOKEN_EXCHANGE_STS_SCOPE } }
+          : { status: 'invalid' }
+      );
+    }
+  );
+
+  it.each(['production', 'development'] as const)(
+    'admits Cloud Agent exchange and renewal without admitting its other internal calls in %s',
+    async environment => {
+      const stsEnv = environment === 'development' ? 'staging' : environment;
+      const stsIssuer = environment === 'development' ? LOCAL_STS_ISSUER : undefined;
+      const checks = callers(environment);
+      const exchange = await stsToken(UTS_RUNTIME_DELEGATION_ACTOR, UTS_TOKEN_EXCHANGE_STS_SCOPE, {
+        environment: stsEnv,
+        issuer: stsIssuer,
+      });
+      expect(await exchangeOf(checks)(exchange)).toEqual({
+        status: 'verified',
+        caller: { workload: UTS_RUNTIME_DELEGATION_ACTOR, scope: UTS_TOKEN_EXCHANGE_STS_SCOPE },
+      });
+      const renew = await stsToken(UTS_RUNTIME_DELEGATION_ACTOR, UTS_RUNTIME_DELEGATION_STS_SCOPE, {
+        environment: stsEnv,
+        issuer: stsIssuer,
+      });
+      expect(
+        await checks.runtimeDelegationCallers(`Bearer ${renew}`, UTS_RUNTIME_DELEGATION_STS_SCOPE)
+      ).toEqual({ status: 'verified', workload: UTS_RUNTIME_DELEGATION_ACTOR });
+      const broker = await stsToken(UTS_TOKEN_EXCHANGE_ACTOR, UTS_RUNTIME_DELEGATION_STS_SCOPE, {
+        environment: stsEnv,
+        issuer: stsIssuer,
+      });
+      expect(
+        await checks.runtimeDelegationCallers(`Bearer ${broker}`, UTS_RUNTIME_DELEGATION_STS_SCOPE)
+      ).toEqual({ status: 'workload_refused', workload: UTS_TOKEN_EXCHANGE_ACTOR });
+      expect(
+        await checks.serviceTokens(`Bearer ${renew}`, UTS_RUNTIME_DELEGATION_STS_SCOPE)
+      ).toEqual({
+        status: 'workload_refused',
+        workload: UTS_RUNTIME_DELEGATION_ACTOR,
+      });
     }
   );
 

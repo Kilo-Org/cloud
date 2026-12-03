@@ -1,7 +1,8 @@
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { agent_configs } from '@kilocode/db/schema';
-import { eq, and, sql } from 'drizzle-orm';
+import { eq, and, sql, type SQLWrapper } from 'drizzle-orm';
 import type { CodeReviewAgentConfig } from '@/lib/agent-config/core/types';
+import type { BranchExclusionConfig } from '@/lib/code-reviews/core/branch-exclusions';
 import { ensureBotUserForOrg } from '@/lib/bot-users/bot-user-service';
 import { logExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { captureException } from '@sentry/nextjs';
@@ -226,6 +227,31 @@ export async function getAgentConfigForOwner(
     .limit(1);
 
   return config || null;
+}
+
+export function gitLabReviewProjectSelected(projectId: number | SQLWrapper) {
+  return sql<boolean>`COALESCE(
+    (${agent_configs.config} -> 'selected_repository_ids') @> jsonb_build_array(${projectId}::numeric)
+    OR (${agent_configs.config} -> 'manually_added_repositories') @>
+      jsonb_build_array(jsonb_build_object('id', ${projectId}::numeric)),
+    false
+  )`;
+}
+
+export async function getGitLabReviewProjectConfig(owner: AgentConfigOwner, projectId: number) {
+  const [config] = await db
+    .select({
+      is_enabled: agent_configs.is_enabled,
+      projectSelected: gitLabReviewProjectSelected(projectId),
+      branchExclusions: sql<BranchExclusionConfig | null>`NULLIF(jsonb_strip_nulls(jsonb_build_object(
+        'excluded_base_branches', ${agent_configs.config} -> 'excluded_base_branches',
+        'repository_excluded_base_branches', ${agent_configs.config} -> 'repository_excluded_base_branches'
+      )), '{}'::jsonb)`,
+    })
+    .from(agent_configs)
+    .where(and(...agentConfigOwnerConditions(owner, 'code_review', 'gitlab')))
+    .limit(1);
+  return config ?? null;
 }
 
 /**

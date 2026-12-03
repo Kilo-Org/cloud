@@ -1090,6 +1090,13 @@ Persisted in-flight reservations become conservative `unsettledCostUsd` charges
 on resume because their actual spend may be unknown; they are not discarded.
 A report with indeterminate grader spend cannot resume safely.
 
+## Secret reader rollback
+
+The Worker reads its secrets from STS. If the reader needs to roll back, restore the Secrets
+Store reader from before this cutover and redeploy against the bindings listed in `src/secrets.ts`.
+The old reader selector no longer takes effect. Keep the scoped STS route authentication in
+`src/auth.ts`; rolling back the secret source does not roll back who can call these routes.
+
 ## Admin endpoints
 
 All `/admin` routes (including paid benchmark requests under `/admin/custom-router-benchmark`),

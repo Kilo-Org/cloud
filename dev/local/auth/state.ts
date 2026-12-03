@@ -1,6 +1,8 @@
 import { createHash, createPublicKey, generateKeyPairSync, randomBytes } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseEnv } from 'node:util';
 import { z } from 'zod';
 import { generateEnvelopeKeypair, LOCAL_ENVELOPE_KEY_SPECS } from '../envelope-keys';
 import { authDir } from './paths';
@@ -85,9 +87,24 @@ function syntheticValue(name: string): string {
   return randomBytes(32).toString('base64url');
 }
 
+function localAppSecrets(): Record<string, string | undefined> {
+  const root = fileURLToPath(new URL('../../../', import.meta.url));
+  const vars: Record<string, string> = {};
+  for (const name of ['.env.local', '.env.development.local']) {
+    const appFile = join(root, 'apps/web', name);
+    const file = existsSync(appFile) ? appFile : join(root, name);
+    if (existsSync(file)) Object.assign(vars, parseEnv(readFileSync(file, 'utf8')));
+  }
+  return {
+    INTERNAL_API_SECRET: process.env.INTERNAL_API_SECRET ?? vars.INTERNAL_API_SECRET,
+    BOT_TOKEN_MINT_SECRET: process.env.BOT_TOKEN_MINT_SECRET ?? vars.BOT_TOKEN_MINT_SECRET,
+  };
+}
+
 export function localFixtureValues(
   workloads: Record<string, { secrets: string[] }>
 ): Record<string, Record<string, string>> {
+  const shared = localAppSecrets();
   return Object.fromEntries(
     Object.entries(workloads).map(([workload, { secrets }]) => [
       workload,
@@ -96,10 +113,11 @@ export function localFixtureValues(
           name,
           name === 'UTS_KILO_WEB_CLIENT_KEY'
             ? JSON.stringify(localWebJwk())
-            : readFileSync(
+            : (shared[name] ??
+              readFileSync(
                 privateFile(`${workload}.${name}`, () => syntheticValue(name)),
                 'utf8'
-              ),
+              )),
         ])
       ),
     ])

@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import { SecretUnavailableError, type BundleBinding } from '@kilocode/secrets-client';
+import { BUNDLE_REVALIDATE_AFTER_SECONDS } from '@kilocode/sts-contracts';
+import { createSystemOneClient } from './openrouter';
 import { readAutoRoutingBenchmarkSecret, type AutoRoutingBenchmarkSecretName } from './secrets';
+import { stsBinding as makeStsBinding } from './test-support/sts-bundle';
 
 const NAMES: AutoRoutingBenchmarkSecretName[] = [
   'INTERNAL_API_SECRET',
@@ -62,4 +65,27 @@ describe('readAutoRoutingBenchmarkSecret', () => {
     );
     expect(sts.getBundle).toHaveBeenCalledOnce();
   });
+});
+
+it('honors a broker denial after a warm classifier key read', async () => {
+  const STS = makeStsBinding({ OPENROUTER_API_KEY: 'synthetic-key' });
+  const getBundle = vi.spyOn(STS, 'getBundle');
+  const env = { STS };
+  await expect(createSystemOneClient(env)).resolves.toMatchObject({ apiKey: 'synthetic-key' });
+
+  getBundle.mockResolvedValue({ status: 'denied', reason: 'environment_mismatch' });
+  const clock = vi
+    .spyOn(Date, 'now')
+    .mockReturnValue(Date.now() + BUNDLE_REVALIDATE_AFTER_SECONDS * 1000 + 1);
+  try {
+    const pending: Promise<unknown>[] = [];
+    await readAutoRoutingBenchmarkSecret(env, 'OPENROUTER_API_KEY', {
+      waitUntil: request => pending.push(request),
+    });
+    await Promise.all(pending);
+    expect(getBundle).toHaveBeenCalledTimes(2);
+    await expect(createSystemOneClient(env)).rejects.toMatchObject({ reason: 'denied' });
+  } finally {
+    clock.mockRestore();
+  }
 });

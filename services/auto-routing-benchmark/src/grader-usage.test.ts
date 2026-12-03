@@ -43,7 +43,7 @@ describe('writeGraderUsage', () => {
     const outcome = await writeGraderUsage(
       {
         KILO_WEB_API_BASE_URL: 'https://web.test',
-        INTERNAL_API_SECRET_PROD: { get: async () => 'secret' } as unknown as SecretsStoreSecret,
+        INTERNAL_API_SECRET_PROD: { get: async () => 'legacy-only-fixture' } as SecretsStoreSecret,
         STS: stsBinding({ INTERNAL_API_SECRET: 'secret' }),
       },
       usage
@@ -52,6 +52,28 @@ describe('writeGraderUsage', () => {
     expect(fetchMock.mock.calls[0]?.[0]).toBe('https://web.test/api/internal/usage/record');
     expect(headersOfCall(0).get('x-internal-api-key')).toBe('secret');
     expect(headersOfCall(0).has('authorization')).toBe(false);
+  });
+
+  it('does not send usage when STS refuses the secret and the old binding is usable', async () => {
+    const usage = await graderUsage();
+    const STS = stsBinding({});
+    vi.spyOn(STS, 'getBundle').mockResolvedValue({
+      status: 'denied',
+      reason: 'environment_mismatch',
+    });
+    await expect(
+      writeGraderUsage(
+        {
+          KILO_WEB_API_BASE_URL: 'https://web.test',
+          INTERNAL_API_SECRET_PROD: {
+            get: async () => 'legacy-only-fixture',
+          } as SecretsStoreSecret,
+          STS,
+        },
+        usage
+      )
+    ).rejects.toMatchObject({ reason: 'denied' });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('presents a web:usage.benchmark-grader.record STS token under sts, never the secret', async () => {

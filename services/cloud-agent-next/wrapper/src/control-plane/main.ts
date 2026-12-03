@@ -349,9 +349,7 @@ export function createControlPlaneFrameDispatcher(
         deps.wakeups?.result(frame);
         return;
       case 'wakeup.end':
-        void deps.wakeups
-          ?.end(frame.sessionId, frame.id)
-          .catch(() => deps.log('control-plane wakeup instruction cleanup failed'));
+        void deps.wakeups?.end(frame.sessionId, frame.id);
         return;
       case 'worktree.git':
         void deps.worktreeGit?.current?.handle(frame);
@@ -635,7 +633,8 @@ async function main(
   const harness = runtimeHarness(env);
   const kiloCliVersion = await readKiloCliVersion(harness.cli);
   const wakeups = createWrapperWakeups({
-    send: frame => connection.send(frame),
+    send: frame => connection.sendWakeupRequest(frame),
+    report: diagnostics.onDiagnostic,
     clear: spec =>
       liveRuntimeClient(runtimes.get(runtimeKey(spec)))?.clearWakeupInstruction?.(
         spec.kiloSessionId

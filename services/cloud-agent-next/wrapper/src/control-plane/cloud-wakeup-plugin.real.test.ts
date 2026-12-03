@@ -426,41 +426,38 @@ suite('pinned Kilo v2 Cloud wakeup plugin contract', () => {
     { repositoryRemoval: true }
   );
 
-  contract('records goal behavior after scheduling and after /goal clear', async f => {
-    let called = false;
-    let reviews = 0;
-    f.respond(request => {
-      if (JSON.stringify(request.messages).includes('No background shells are running.')) {
-        reviews++;
-        return JSON.stringify({ verdict: 'wait', reason: 'Wait for the Cloud wakeup' });
-      }
-      if (!called && request.tools?.some(tool => tool.function.name === 'schedule_wakeup')) {
-        called = true;
-        return schedule;
-      }
-      return undefined;
-    });
-    const sessionID = await f.session();
-    await f.command(sessionID, 'goal', 'Wait for a synthetic CI result');
-    await f.waitForIdle(sessionID);
-    const beforeClear = await f.records();
-    expect(
-      beforeClear.filter(record => record.kind === 'call').map(record => record.value)
-    ).toEqual([{ name: schedule.name, sessionID, args: schedule.arguments }]);
-    await f.command(sessionID, 'goal', 'clear');
-    await f.waitForIdle(sessionID);
-    const deadline = Date.now() + 1000;
-    const goalChanges = async () =>
-      (await f.records()).flatMap(record =>
-        record.kind === 'goal' && record.value.sessionID === sessionID
-          ? [{ status: record.value.status, reason: record.value.reason }]
-          : []
+  contract(
+    'rejects Cloud scheduling during a goal and allows it after /goal clear',
+    async f => {
+      let attempted = false;
+      f.respond(request => {
+        if (!attempted && request.tools?.some(tool => tool.function.name === schedule.name)) {
+          attempted = true;
+          return schedule;
+        }
+        return undefined;
+      });
+      const sessionID = await f.session();
+      await f.command(sessionID, 'goal', 'Wait for a synthetic CI result');
+      await f.waitForIdle(sessionID);
+      expect(attempted).toBe(true);
+      expect(f.productionRequests).toEqual([]);
+      expect(JSON.stringify(f.requests)).toContain(
+        'Cloud wakeups are not supported during an active goal.'
       );
-    let changes = await goalChanges();
-    while (changes.at(-1)?.status !== null && Date.now() < deadline) {
-      await Bun.sleep(20);
-      changes = await goalChanges();
-    }
-    console.info('Cloud wakeup goal contract:', { reviews, changes });
-  });
+
+      await f.command(sessionID, 'goal', 'clear');
+      await f.waitForIdle(sessionID);
+      attempted = false;
+      await f.prompt(sessionID, 'Schedule the Cloud wakeup');
+      await f.waitForIdle(sessionID);
+      expect(f.productionRequests).toEqual([
+        {
+          sessionID,
+          command: { action: 'schedule', callId: expect.any(String), ...schedule.arguments },
+        },
+      ]);
+    },
+    { production: true }
+  );
 });

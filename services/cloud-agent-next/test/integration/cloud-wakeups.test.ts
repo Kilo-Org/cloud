@@ -84,4 +84,29 @@ describe('Cloud wakeups in Session DO SQLite', () => {
       expect(await expire()).toMatchObject({ state: 'failed', failure: CLOUD_WAKEUP_EXPIRED });
     });
   });
+
+  it.each(['fired', 'failed'] as const)(
+    'reports the shorter replacement after it is %s',
+    async state => {
+      await runInDurableObject(sessions.get(sessions.newUniqueId()), async (instance, ctx) => {
+        await instance.getWakeup();
+        const store = createCloudWakeups(drizzle(ctx.storage));
+        const old = store.schedule({ ...schedule, delay: '20m' }, now, now + 3_600_000, 'snapshot');
+        if (!old.ok) throw new Error(old.error);
+        expect(store.cancel(old.wakeup.id).ok).toBe(true);
+        const next = store.schedule({ ...schedule, callId: 'two' }, now, now + 60_000, 'snapshot');
+        if (!next.ok) throw new Error(next.error);
+        const admit = async () => true;
+        expect(
+          await store.fire({
+            now: next.wakeup.dueAt,
+            expiresAt: state === 'failed' ? null : now + 60_000,
+            isAdmitted: () => false,
+            admit,
+          })
+        ).toMatchObject({ id: next.wakeup.id, state });
+        expect(store.latest()).toMatchObject({ id: next.wakeup.id, state });
+      });
+    }
+  );
 });

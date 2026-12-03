@@ -310,6 +310,7 @@ describe('control-plane wrapper crash capture', () => {
         supportsTransferGrants: () => false,
         start: () => {},
         send: () => {},
+        sendWakeupRequest: () => false,
         recycle: () => {},
         close: () => {},
       },

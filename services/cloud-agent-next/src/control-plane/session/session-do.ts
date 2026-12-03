@@ -3961,15 +3961,18 @@ export class SandboxSessionV2 extends DurableObject<Env> {
             .where(eq(controlPlaneMessages.message_id, messageId))
             .get() !== undefined,
         admit: async (messageId, prompt) => {
-          const agent = this.messages.findLast(message => message.intent.turn.type === 'prompt')
-            ?.intent.agent;
-          if (agent?.model === undefined) return false;
+          const intent = this.messages.findLast(
+            message => message.intent.turn.type === 'prompt'
+          )?.intent;
+          const agent = intent?.agent;
+          if (intent === undefined || agent?.model === undefined) return false;
           return (
             (await this.admitMessage(
               await this.withSessionCallbackContext({
                 messageId,
                 turn: { type: 'prompt', prompt },
                 agent: { ...agent, model: agent.model },
+                ...(intent.finalization === undefined ? {} : { finalization: intent.finalization }),
               })
             )) === 'ok'
           );

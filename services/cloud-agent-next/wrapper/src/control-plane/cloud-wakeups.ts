@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
+import type { ControlDiagnosticReporter } from '../../../src/shared/control-diagnostics.js';
 import {
   cloudWakeupCommandSchema,
   type CloudWakeupReply,
@@ -18,17 +19,21 @@ const requestSchema = z
   .object({ sessionID: z.string().min(1).max(128), command: cloudWakeupCommandSchema })
   .strict();
 const unavailable = { ok: false, error: 'Could not confirm the Cloud wakeup.' } as const;
+type RequestFailure = 'deadline_expired' | 'send_failed' | 'closed';
+type WakeupRequest = Extract<ControlPlaneWrapperFrame, { type: 'wakeup.request' }>;
 
 export function createWrapperWakeups(options: {
-  send(frame: ControlPlaneWrapperFrame): void;
+  send(frame: WakeupRequest): boolean;
   clear(spec: ControlPlaneRouteSpec): Promise<void> | undefined;
+  report: ControlDiagnosticReporter;
+  requestTimeoutMs?: number;
 }) {
   const credentials = new Map<string, string>();
   const routes = new Map<
     string,
     { spec: ControlPlaneRouteSpec; key: string; pendingId?: string }
   >();
-  const requests = new Map<string, (result: CloudWakeupReply) => void>();
+  const requests = new Map<string, (result: CloudWakeupReply, failure?: RequestFailure) => void>();
   let endpoint: ReturnType<typeof start> | undefined;
   let plugin: Promise<{ root: string; package: string }> | undefined;
 
@@ -38,8 +43,10 @@ export function createWrapperWakeups(options: {
       port: 0,
       maxRequestBodySize: 64 * 1024,
       async fetch(request) {
-        const reject = (error: string, status: number) =>
-          Response.json({ ok: false, error }, { status });
+        const reject = (error: string, status: number) => {
+          options.report('control.wakeup', { phase: 'wakeup_rejected', statusCode: status });
+          return Response.json({ ok: false, error }, { status });
+        };
         if (request.method !== 'POST' || new URL(request.url).pathname !== '/wakeups')
           return new Response(null, { status: 404 });
         const presented = request.headers.get('authorization');
@@ -62,16 +69,31 @@ export function createWrapperWakeups(options: {
         const requestId = crypto.randomUUID();
         const result = Promise.withResolvers<CloudWakeupReply>();
         if (requests.size >= 64) return reject('Too many wakeup requests.', 503);
-        requests.set(requestId, result.resolve);
-        const timer = setTimeout(() => result.resolve(unavailable), 10_000);
+        const settle = (reply: CloudWakeupReply, failure?: RequestFailure) => {
+          if (!requests.delete(requestId)) return;
+          if (failure)
+            options.report('control.wakeup', {
+              phase: failure,
+              wakeupAction: input.data.command.action,
+            });
+          result.resolve(reply);
+        };
+        requests.set(requestId, settle);
+        const timer = setTimeout(
+          () => settle(unavailable, 'deadline_expired'),
+          options.requestTimeoutMs ?? 10_000
+        );
         try {
-          options.send({
-            type: 'wakeup.request',
-            requestId,
-            sessionId: spec.sessionId,
-            kiloSessionId: spec.kiloSessionId,
-            command: input.data.command,
-          });
+          if (
+            !options.send({
+              type: 'wakeup.request',
+              requestId,
+              sessionId: spec.sessionId,
+              kiloSessionId: spec.kiloSessionId,
+              command: input.data.command,
+            })
+          )
+            settle(unavailable, 'send_failed');
           const reply = await result.promise;
           if (reply.ok && reply.wakeup.state === 'pending') entry.pendingId = reply.wakeup.id;
           return Response.json(reply);
@@ -98,8 +120,7 @@ export function createWrapperWakeups(options: {
   }
 
   function disconnected() {
-    for (const resolve of requests.values()) resolve(unavailable);
-    requests.clear();
+    for (const settle of requests.values()) settle(unavailable, 'closed');
   }
 
   return {
@@ -139,7 +160,11 @@ export function createWrapperWakeups(options: {
       for (const entry of routes.values()) {
         if (entry.spec.sessionId !== sessionId || entry.pendingId !== id) continue;
         delete entry.pendingId;
-        await options.clear(entry.spec);
+        try {
+          await options.clear(entry.spec);
+        } catch {
+          options.report('control.wakeup', { phase: 'wakeup_cleanup_failed' });
+        }
       }
     },
     disconnected,

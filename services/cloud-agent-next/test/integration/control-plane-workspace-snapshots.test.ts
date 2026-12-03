@@ -13,7 +13,10 @@ import { registerStartupFailureRoute } from '../../src/sandbox-control/startup-f
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { logger } from '../../src/logger.js';
 import type { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
-import type { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
+import type {
+  ControlPlaneSessionRegistration,
+  SandboxSessionV2,
+} from '../../src/control-plane/session/session-do.js';
 import { sessionDoName } from '../../src/session-identity.js';
 import { ProviderStoppedError } from '../../src/sandbox-control/provider.js';
 import { ProviderLifecycleError } from '../../src/sandbox-control/provider-failure.js';
@@ -45,14 +48,17 @@ import { installFakeRuntimeProxyPeer } from './helpers/fake-session-peer.js';
 import { FakeWrapper } from './helpers/fake-wrapper.js';
 import { seedRegistration } from './helpers/seed-registration.js';
 import { readRoute, writeRoute } from '../../src/control-plane/sandbox/routes.js';
-import { createSandboxWakeupPolicy } from '../../src/control-plane/sandbox/wakeup-policy.js';
 import { RUNTIME_AUTHORIZATION_KEY } from '../../src/session/runtime-authorization-persistence.js';
 import { cloudWakeups } from '../../src/control-plane/session/sqlite-schema.js';
 import { eq } from 'drizzle-orm';
 import { workspaceDiskSnapshots } from '../../src/control-plane/sandbox/sqlite-schema.js';
 import { DEADLINE_MS } from '../../src/sandbox-control/deadlines.js';
 import { CONTROL_PLANE_TIMERS } from '../../src/shared/control-plane-timers.js';
-import { cloudWakeupReplySchema } from '../../src/shared/cloud-wakeup.js';
+import {
+  CLOUD_WAKEUP_MIN_SLEEP_MS,
+  cloudWakeupReplySchema,
+  type CloudWakeupCommand,
+} from '../../src/shared/cloud-wakeup.js';
 import { waitFor } from './wait-for.js';
 import { parseSessionMetadata } from '../../src/persistence/session-metadata.js';
 import {
@@ -78,6 +84,65 @@ const prompt = (messageId: string) => ({
   turn: { type: 'prompt' as const, prompt: 'hello' },
   agent: { mode: 'code', model: 'test/model' },
 });
+
+type WakeupChat = {
+  session: DurableObjectStub<SandboxSessionV2>;
+  registration: ControlPlaneSessionRegistration;
+};
+
+async function authorizeWakeups({ session, registration }: WakeupChat) {
+  const { spec, credentials, sandboxId } = registration;
+  const issued = Date.now();
+  await runInDurableObject(session, async (instance, ctx) => {
+    instance['metadata'] = parseSessionMetadata({
+      metadataSchemaVersion: 2,
+      identity: { sessionId: spec.sessionId, userId: USER, orgId: credentials.orgId },
+      auth: {
+        kiloSessionId: spec.kiloSessionId,
+        kilocodeToken: FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN,
+      },
+      agent: { mode: 'code', model: 'test/model' },
+      workspace: { sandboxId, sandboxKind: 'isolated', sandboxProvider: 'cloudflare-containers' },
+      lifecycle: { version: 1, timestamp: issued },
+    });
+    await ctx.storage.put(RUNTIME_AUTHORIZATION_KEY, {
+      version: 1,
+      id: crypto.randomUUID(),
+      resourceKind: 'cloud-agent-next',
+      resourceId: spec.sessionId,
+      userId: USER,
+      authorizationUserId: USER,
+      organizationId: credentials.orgId,
+      issuedAt: new Date(issued).toISOString(),
+      delegationExpiresAt: new Date(issued + 3_600_000).toISOString(),
+      state: 'active',
+      bindings: { userPepperDigest: 'null', authorizationPepperDigest: 'null' },
+      source: { admissionSource: 'user' },
+    });
+  });
+}
+
+async function requestWakeup(wrapper: FakeWrapper, chat: WakeupChat, command: CloudWakeupCommand) {
+  const { sessionId, kiloSessionId } = chat.registration.spec;
+  const requestId = crypto.randomUUID();
+  wrapper.send({ type: 'wakeup.request', requestId, sessionId, kiloSessionId, command });
+  const frame = await wrapper.nextSkipping([
+    'session.abort',
+    'session.prompt',
+    'worktree.snapshot',
+    'worktree.summary',
+    'wakeup.end',
+  ]);
+  expect(frame).toMatchObject({ type: 'wakeup.result', requestId });
+  if (frame?.type !== 'wakeup.result') throw new Error('Missing wakeup reply');
+  const result = cloudWakeupReplySchema.parse(frame.result);
+  if (!result.ok) throw new Error(result.error);
+  return result.wakeup;
+}
+
+function scheduleWakeup(wrapper: FakeWrapper, chat: WakeupChat, callId: string, delay: string) {
+  return requestWakeup(wrapper, chat, { action: 'schedule', callId, delay, prompt: 'wake up' });
+}
 
 async function setup(
   options: {
@@ -1198,136 +1263,93 @@ describe('idle workspace disk checkpoint', () => {
     test.wrappers.forEach(wrapper => wrapper.close());
   });
 
-  it('keeps a wakeup through a follow-up, then admits its next wakeup only once', async () => {
-    const test = await setup({ cloudWakeups: true });
-    const wrapper = await test.start();
-    const issued = Date.now();
-    await runInDurableObject(test.session, async (instance, ctx) => {
-      instance['metadata'] = parseSessionMetadata({
-        metadataSchemaVersion: 2,
-        identity: {
-          sessionId: test.sessionId,
-          userId: USER,
-          orgId: test.registration.credentials.orgId,
-        },
-        auth: { kiloSessionId: KILO, kilocodeToken: FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN },
-        agent: { mode: 'code', model: 'test/model' },
-        workspace: {
-          sandboxId: test.sandboxId,
-          sandboxKind: 'isolated',
-          sandboxProvider: 'cloudflare-containers',
-        },
-        lifecycle: { version: 1, timestamp: issued },
-      });
-      await ctx.storage.put(RUNTIME_AUTHORIZATION_KEY, {
-        version: 1,
-        id: crypto.randomUUID(),
-        resourceKind: 'cloud-agent-next',
-        resourceId: test.sessionId,
-        userId: USER,
-        authorizationUserId: USER,
-        organizationId: test.registration.credentials.orgId,
-        issuedAt: new Date(issued).toISOString(),
-        delegationExpiresAt: new Date(issued + 60_000).toISOString(),
-        state: 'active',
-        bindings: { userPepperDigest: 'null', authorizationPepperDigest: 'null' },
-        source: { admissionSource: 'user' },
-      });
-    });
-    const received = vi.fn();
-    wrapper.onFrame(received);
-    const schedule = async (callId: string) => {
-      const requestId = crypto.randomUUID();
-      wrapper.send({
-        type: 'wakeup.request',
-        requestId,
-        sessionId: test.sessionId,
-        kiloSessionId: KILO,
-        command: { action: 'schedule', callId, delay: '20s', prompt: 'wake up' },
-      });
-      const frame = await wrapper.nextSkipping([
-        'session.abort',
-        'session.prompt',
-        'worktree.snapshot',
-        'worktree.summary',
-        'wakeup.end',
-      ]);
-      expect(frame).toMatchObject({ type: 'wakeup.result', requestId });
-      if (frame?.type !== 'wakeup.result') throw new Error('Missing wakeup reply');
-      const result = cloudWakeupReplySchema.parse(frame.result);
-      if (!result.ok) throw new Error(result.error);
-      return result.wakeup;
-    };
-    const scheduled = await schedule('first');
-    const sibling = await test.attachSibling(wrapper);
-    await sibling.session.stop();
-    await test.session.send(prompt('follow-up'));
-    await test.messageState('follow-up', 'accepted');
-    expect(received).toHaveBeenCalledWith(
-      expect.objectContaining({
-        type: 'session.prompt',
-        sessionId: test.sessionId,
-        payload: expect.objectContaining({
-          messageId: 'follow-up',
-          wakeup: { instruction: expect.stringContaining(scheduled.id) },
-        }),
-      })
-    );
-    expect(await test.session.getWakeup()).toMatchObject({
-      id: scheduled.id,
-      state: 'pending',
-    });
-    await test.session.changeWakeup({ action: 'cancel', id: scheduled.id });
-    expect(await test.session.getWakeup()).toMatchObject({
-      id: scheduled.id,
-      state: 'cancelled',
-    });
-    const next = await schedule('second');
-    await runInDurableObject(test.session, async instance => {
-      instance['db']
-        .update(cloudWakeups)
-        .set({ nextAttemptAt: Date.now() - 1 })
-        .where(eq(cloudWakeups.id, next.id))
-        .run();
-      await instance.alarm();
-      await instance.alarm();
-    });
-    expect(await test.session.getWakeup()).toMatchObject({ id: next.id, state: 'fired' });
-    await waitFor(() =>
+  it.each([
+    { autoCommit: true, condenseOnComplete: false },
+    { autoCommit: false, condenseOnComplete: true },
+  ])(
+    'keeps a wakeup through a follow-up and admits its replacement once (%j)',
+    async finalization => {
+      const test = await setup({ cloudWakeups: true });
+      const wrapper = await test.start();
+      await authorizeWakeups(test);
+      const received = vi.fn();
+      wrapper.onFrame(received);
+      const scheduled = await scheduleWakeup(wrapper, test, 'first', '20s');
+      const sibling = await test.attachSibling(wrapper);
+      await sibling.session.stop();
+      await test.session.send({ ...prompt('follow-up'), finalization });
+      await test.messageState('follow-up', 'accepted');
       expect(received).toHaveBeenCalledWith(
         expect.objectContaining({
           type: 'session.prompt',
           sessionId: test.sessionId,
           payload: expect.objectContaining({
-            turn: { type: 'prompt', prompt: 'wake up' },
-            wakeup: { firing: true, instruction: null },
+            messageId: 'follow-up',
+            wakeup: { instruction: expect.stringContaining(scheduled.id) },
           }),
         })
-      )
-    );
-    const state = await test.session.getSession();
-    if (state.type !== 'found') throw new Error('session missing');
-    expect(state.messages).toHaveLength(3);
-    test.wrappers.forEach(candidate => candidate.close());
-  });
+      );
+      expect(await test.session.getWakeup()).toMatchObject({
+        id: scheduled.id,
+        state: 'pending',
+      });
+      await test.session.changeWakeup({ action: 'cancel', id: scheduled.id });
+      expect(await test.session.getWakeup()).toMatchObject({
+        id: scheduled.id,
+        state: 'cancelled',
+      });
+      const next = await scheduleWakeup(wrapper, test, 'second', '20s');
+      await runInDurableObject(test.session, async instance => {
+        instance['db']
+          .update(cloudWakeups)
+          .set({ nextAttemptAt: Date.now() - 1 })
+          .where(eq(cloudWakeups.id, next.id))
+          .run();
+        await instance.alarm();
+        await instance.alarm();
+      });
+      expect(await test.session.getWakeup()).toMatchObject({ id: next.id, state: 'fired' });
+      await waitFor(() =>
+        expect(received).toHaveBeenCalledWith(
+          expect.objectContaining({
+            type: 'session.prompt',
+            sessionId: test.sessionId,
+            payload: expect.objectContaining({
+              turn: { type: 'prompt', prompt: 'wake up' },
+              wakeup: { firing: true, instruction: null },
+              finalization,
+            }),
+          })
+        )
+      );
+      const state = await test.session.getSession();
+      if (state.type !== 'found') throw new Error('session missing');
+      expect(state.messages).toHaveLength(3);
+      test.wrappers.forEach(candidate => candidate.close());
+    }
+  );
 
   it.each(['stored', 'failed', 'too-close'] as const)(
     'only stops before the normal idle deadline after a fresh wakeup capture (%s)',
     async outcome => {
-      const test = await setup();
+      const test = await setup({ cloudWakeups: true });
       const wrapper = await test.start();
       await test.attachSibling(wrapper);
-      await runInDurableObject(test.sandbox, (instance, ctx) => {
+      await authorizeWakeups(test);
+      await runInDurableObject(test.sandbox, instance => {
         instance.workspaceSnapshotIdleMs = 2 * CONTROL_PLANE_TIMERS.sandbox.unattendedIdleMs;
-        createSandboxWakeupPolicy(ctx.storage.kv).add(test.sessionId, {
-          id: 'wku_test',
-          dueAt: Date.now() + (outcome === 'too-close' ? 9 : 20) * 60_000,
-          mode: 'sleep',
-          state: 'pending',
-          prompt: 'Read the report.',
-          failure: null,
-        });
       });
+      const wakeup = await scheduleWakeup(
+        wrapper,
+        test,
+        'capture',
+        outcome === 'too-close' ? '10m' : '20m'
+      );
+      expect(wakeup.mode).toBe('sleep');
+      if (outcome === 'too-close')
+        await waitFor(() =>
+          expect(wakeup.dueAt - Date.now()).toBeLessThan(CLOUD_WAKEUP_MIN_SLEEP_MS)
+        );
       if (outcome === 'failed')
         test.controls.capture = async () => ({ status: 'failed', reason: 'snapshot_failed' });
       await test.idle(wrapper, CONTROL_PLANE_TIMERS.sandbox.unattendedIdleMs + 1_000);
@@ -1345,6 +1367,49 @@ describe('idle workspace disk checkpoint', () => {
       test.wrappers.forEach(candidate => candidate.close());
     }
   );
+
+  it('holds an idle workspace for a short wakeup until it is cancelled', async () => {
+    const test = await setup({ cloudWakeups: true });
+    const wrapper = await test.start();
+    try {
+      const sibling = await test.attachSibling(wrapper);
+      await authorizeWakeups(test);
+      await authorizeWakeups(sibling);
+      await runInDurableObject(test.sandbox, instance => {
+        instance.workspaceSnapshotIdleMs = 2 * CONTROL_PLANE_TIMERS.sandbox.unattendedIdleMs;
+      });
+      const long = await scheduleWakeup(wrapper, sibling, 'long', '20m');
+      const short = await scheduleWakeup(wrapper, test, 'short', '2m');
+      expect(long.mode).toBe('sleep');
+      expect(short.mode).toBe('stay-awake');
+      await test.idle(wrapper, CONTROL_PLANE_TIMERS.sandbox.unattendedIdleMs + 1_000);
+      await test.alarm();
+      expect(test.captures).toHaveLength(0);
+      expect((await test.sandbox.getAllocationState()).kind).toBe('connected');
+
+      const received = vi.fn();
+      wrapper.onFrame(received);
+      expect(await requestWakeup(wrapper, test, { action: 'cancel', id: short.id })).toMatchObject({
+        state: 'cancelled',
+      });
+      await waitFor(() =>
+        expect(received).toHaveBeenCalledWith({
+          type: 'wakeup.end',
+          sessionId: test.sessionId,
+          id: short.id,
+        })
+      );
+      expect(await sibling.session.getWakeup()).toMatchObject({ id: long.id, state: 'pending' });
+      await test.alarm();
+      await waitFor(async () =>
+        expect((await test.sandbox.getAllocationState()).kind).toBe('stopped')
+      );
+      expect(test.captures).toHaveLength(1);
+      expect(await test.snapshot()).toMatchObject({ snapshotId: 'session-snapshot' });
+    } finally {
+      test.wrappers.forEach(candidate => candidate.close());
+    }
+  });
 
   it('does not capture while a sibling remains active', async () => {
     const test = await setup();

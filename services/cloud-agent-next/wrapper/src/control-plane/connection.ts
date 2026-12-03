@@ -119,6 +119,7 @@ export type ControlPlaneConnection = {
   supportsTransferGrants(): boolean;
   start(): void;
   send(frame: ControlPlaneWrapperFrame): void;
+  sendWakeupRequest(frame: Extract<ControlPlaneWrapperFrame, { type: 'wakeup.request' }>): boolean;
   recycle(): void;
   close(): void;
 };
@@ -529,6 +530,12 @@ export function createControlPlaneConnection(
     enqueue(frame, serialized);
   }
 
+  function sendWakeupRequest(
+    frame: Extract<ControlPlaneWrapperFrame, { type: 'wakeup.request' }>
+  ): boolean {
+    return phase === 'connected' && socket !== null && writeRaw(socket, frame);
+  }
+
   function recycle(): void {
     if (phase === 'closed') return;
     if (reconnectTimer !== undefined) {
@@ -566,6 +573,7 @@ export function createControlPlaneConnection(
     supportsTransferGrants: () => transferGrantsSupported,
     start,
     send,
+    sendWakeupRequest,
     recycle,
     close,
   };

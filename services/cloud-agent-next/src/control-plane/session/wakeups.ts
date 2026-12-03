@@ -1,4 +1,4 @@
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, sql } from 'drizzle-orm';
 import type { DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
 import {
@@ -151,9 +151,13 @@ export function createCloudWakeups(db: DrizzleSqliteDODatabase) {
         .get() !== undefined,
     nextAt: () => pending()?.nextAttemptAt ?? null,
     latest: () => {
-      const row =
-        pending() ??
-        db.select().from(cloudWakeups).orderBy(desc(cloudWakeups.dueAt)).limit(1).get();
+      // Rows are not deleted individually, so rowid orders schedules even when due times cross.
+      const row = db
+        .select()
+        .from(cloudWakeups)
+        .orderBy(desc(sql`rowid`))
+        .limit(1)
+        .get();
       return row ? summary(row) : null;
     },
   };

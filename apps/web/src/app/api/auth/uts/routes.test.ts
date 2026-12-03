@@ -1057,28 +1057,38 @@ describe('UTS browser session routes', () => {
     );
   });
 
-  test('outside production a sign-out after a lost sign-out-everywhere reply completes for this browser', async () => {
+  test('outside production, after a lost end-all reply and reservation expiry, sign out everywhere answers 503 and a this-browser sign-out completes', async () => {
     const END_ALL_PATH = '/account/browser-sessions/end-all';
     const user = await insertTestUser();
     await signIn(user.id);
     const { cookie } = await signIn(user.id);
     mockHeaders.mockResolvedValue(new Headers({ cookie }));
+    const selected = await readBrowserAuthority(cookie, false);
+    if (selected.kind !== 'current') throw new Error('Expected the signed-in browser authority');
+    const expireReservation = () =>
+      db
+        .update(web_browser_authorities)
+        .set({ reservation_expires_at: sql`clock_timestamp() - interval '1 second'` })
+        .where(eq(web_browser_authorities.binding_hash, selected.authority.binding_hash));
 
     uts.failNext(END_ALL_PATH, 503, { error: 'temporarily_unavailable' });
     expect((await commitEnd(cookie, await prepareEnd(cookie, true))).status).toBe(503);
     // UTS had ended every session of the account; only its reply was lost.
     for (const value of uts.sessions.values()) value.ended = true;
-    const selected = await readBrowserAuthority(cookie, false);
-    if (selected.kind !== 'current') throw new Error('Expected the signed-in browser authority');
-    await db
-      .update(web_browser_authorities)
-      .set({ reservation_expires_at: sql`clock_timestamp() - interval '1 second'` })
-      .where(eq(web_browser_authorities.binding_hash, selected.authority.binding_hash));
+    await expireReservation();
+
+    // The handle now ends nothing, so nothing confirms the other browsers ended.
+    const everywhere = await commitEnd(cookie, await prepareEnd(cookie, true));
+    expect(everywhere.status).toBe(503);
+    expect(everywhere.headers.getSetCookie()).toEqual([]);
+    await expireReservation();
 
     const ended = await commitEnd(cookie, await prepareEnd(cookie, false));
     expect(ended.status).toBe(200);
     expect(await ended.json()).toEqual({ status: 'ended' });
-    expect(uts.calls.filter(call => call.path === END_ALL_PATH)).toHaveLength(1);
+    expect(uts.calls.filter(call => call.path === END_ALL_PATH).map(call => call.status)).toEqual([
+      503, 200,
+    ]);
     expect(uts.calls.some(call => call.path === '/internal/subjects/end-browser-sessions')).toBe(
       false
     );
@@ -1122,7 +1132,7 @@ describe('UTS browser session routes', () => {
   });
 
   test.each(['handle already ended', 'Web session expired'] as const)(
-    'a sign out everywhere retried after a failed end-all ends the other browsers by subject: %s',
+    'outside production a sign out everywhere retried after a failed end-all answers 503 when its handle cannot end the others: %s',
     async arm => {
       const user = await insertTestUser();
       // Browser Y, then browser X, both signed in through UTS to the same account.
@@ -1134,7 +1144,6 @@ describe('UTS browser session routes', () => {
       const receipt = await prepareEnd(cookie, true);
       uts.failNext('/account/browser-sessions/end-all', 503, { error: 'temporarily_unavailable' });
       expect((await commitEnd(cookie, receipt)).status).toBe(503);
-      expect(other.ended).toBe(false);
 
       if (arm === 'handle already ended') {
         // X's issuer session ended on its own; its end-all would now end nothing.
@@ -1151,9 +1160,9 @@ describe('UTS browser session routes', () => {
       }
 
       const retried = await commitEnd(cookie, receipt);
-      expect(retried.status).toBe(200);
-      expect(uts.subjectOperations).toHaveLength(1);
-      expect(other.ended).toBe(true);
+      expect(retried.status).toBe(503);
+      expect(uts.subjectOperations).toHaveLength(0);
+      expect(other.ended).toBe(false);
     }
   );
 

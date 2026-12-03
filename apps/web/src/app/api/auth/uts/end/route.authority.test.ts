@@ -402,23 +402,50 @@ test('in production a plain end receipt cannot take over an abandoned rotated si
   expect(retireBrowserAuthority).not.toHaveBeenCalled();
 });
 
-test('outside production a sign-out after a lost sign-out-everywhere reply completes for this browser', async () => {
+test('outside production an expired sign out everywhere whose handle can no longer end the others answers 503', async () => {
   const commit = await prepare();
   jest
     .mocked(endBrowserSession)
     .mockResolvedValueOnce({ kind: 'retry', reason: 'unavailable', retryAfterSeconds: null });
   expect((await call(commit)).status).toBe(503);
-  // UTS may have ended every session before the reply was lost; the reservation expires.
   authority = { ...authority, reservation_expires_at: '2000-01-01T00:00:00Z' };
 
+  // UTS ended the sessions before the reply was lost, so the handle now ends nothing.
+  jest
+    .mocked(endBrowserSession)
+    .mockResolvedValueOnce({ kind: 'ended', setCookies: [], othersEnded: false });
   const prepared = await call({ action: 'prepare', revokeAllBrowsers: true });
   expect(prepared.status).toBe(200);
   const { receipt } = await prepared.json();
   expect(storeBrowserContinuation).toHaveBeenLastCalledWith(
     receipt,
     authority,
-    expect.objectContaining({ facts: 'end' })
+    expect.objectContaining({ facts: 'end_all' })
   );
+  const unconfirmed = await call({ action: 'commit', receipt });
+  expect(unconfirmed.status).toBe(503);
+  expect(unconfirmed.headers.getSetCookie()).toEqual([]);
+  expect(endBrowserSession).toHaveBeenLastCalledWith(
+    expect.anything(),
+    expect.anything(),
+    true,
+    'all'
+  );
+  expect(retireBrowserAuthority).not.toHaveBeenCalled();
+  expect(endUtsBrowserSessionsOf).not.toHaveBeenCalled();
+  expect(revokeWebSessions).toHaveBeenCalledTimes(1);
+});
+
+test('outside production a this-browser sign-out after a failed sign out everywhere completes', async () => {
+  const commit = await prepare();
+  jest
+    .mocked(endBrowserSession)
+    .mockResolvedValueOnce({ kind: 'retry', reason: 'unavailable', retryAfterSeconds: null });
+  expect((await call(commit)).status).toBe(503);
+  authority = { ...authority, reservation_expires_at: '2000-01-01T00:00:00Z' };
+
+  const prepared = await call({ action: 'prepare', revokeAllBrowsers: false });
+  const { receipt } = await prepared.json();
   const ended = await call({ action: 'commit', receipt });
   expect(ended.status).toBe(200);
   expect(ended.headers.getSetCookie()).toEqual([clearedOld]);
@@ -429,6 +456,24 @@ test('outside production a sign-out after a lost sign-out-everywhere reply compl
     'this'
   );
   expect(endUtsBrowserSessionsOf).not.toHaveBeenCalled();
+});
+
+test('in production a bridge sign out everywhere prepared before a rollback answers 503 until UTS confirms', async () => {
+  mockEnvironment = 'production';
+  authority = { ...authority, family: 'nextauth' };
+  const commit = await prepare();
+  mockSwitchOff = true;
+  jest.mocked(endUtsBrowserSessionsOf).mockResolvedValueOnce(false);
+  const rolledBack = await call(commit);
+  expect(rolledBack.status).toBe(503);
+  expect(rolledBack.headers.getSetCookie()).toEqual([]);
+  expect(retireBrowserAuthority).not.toHaveBeenCalled();
+
+  expect((await call(commit)).status).toBe(200);
+  expect(jest.mocked(endUtsBrowserSessionsOf).mock.calls).toEqual([
+    ['production', oldUser.id, 'old-generation'],
+    ['production', oldUser.id, 'old-generation'],
+  ]);
   expect(revokeWebSessions).toHaveBeenCalledTimes(1);
 });
 

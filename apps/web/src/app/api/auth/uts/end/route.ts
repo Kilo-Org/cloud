@@ -184,13 +184,14 @@ export async function POST(request: Request): Promise<Response> {
     const { authority } = selected;
     originalBinding = authority.binding_hash;
     const reservation = browserReservation(authority);
-    // In production a sign-out everywhere that already rotated the account pepper has not been
-    // confirmed by UTS until it retires the browser, so any new sign-out here continues it as one.
-    // Outside production UTS cannot be asked by subject, so a new sign-out only ends this browser.
+    // A sign-out everywhere is never narrowed to this browser. In production one that already
+    // rotated the account pepper has not been confirmed by UTS until it retires the browser, so any
+    // new sign-out here continues it as one.
+    const production = setup.environment === 'production';
     const rotatedAll = reservation.kind === 'end_all' && reservation.phase === 'retire';
-    const pendingAll = setup.environment === 'production' && rotatedAll;
+    const pendingAll = production && rotatedAll;
     if (body.data.action === 'prepare') {
-      const revokeAll = pendingAll || (body.data.revokeAllBrowsers && !rotatedAll);
+      const revokeAll = pendingAll || body.data.revokeAllBrowsers;
       if (
         (selected.kind !== 'current' &&
           (selected.kind !== 'recoverable' || (revokeAll && !pendingAll))) ||
@@ -265,36 +266,40 @@ export async function POST(request: Request): Promise<Response> {
     }
 
     const audit = authAuditRequestFromHeaders(request.headers, '/api/auth/uts/end');
-    // Signing out everywhere ends the account's UTS browser sessions by subject, under one
-    // operation id for this authority generation, so a retry or a fresh sign-out everywhere
-    // replays the same UTS batch until UTS confirms it. Outside production the Web workload has
-    // no grant for that call, so a UTS browser ends the others through its own handle there.
-    // A bridge sign-out everywhere that already rotated the pepper still needs UTS to confirm
-    // it, even if UTS_BROWSER_SESSIONS was turned off since.
-    let bySubject =
+    // In production every sign-out everywhere ends the account's UTS browser sessions by subject,
+    // under one operation id for this authority generation, so a retry or a fresh sign-out
+    // everywhere replays the same UTS batch until UTS confirms it (a subject UTS does not hold, or
+    // one without browser sessions, confirms as a no-op). Outside production the Web workload has
+    // no grant for that call: a UTS browser ends the others only through its own handle, and
+    // succeeds only once that end-all ends them. A bridge browser there asks UTS by subject while
+    // UTS_BROWSER_SESSIONS is on, or once its sign-out everywhere has rotated the pepper.
+    const bySubject =
       action === 'end_all' &&
-      (authority.family === 'uts'
-        ? setup.environment === 'production' || selected.kind !== 'current'
-        : browserSessionSetup() !== null || rotatedAll);
-    if (authority.family === 'uts' && selected.kind === 'current' && !bySubject) {
-      const outcome = await endBrowserSession(
-        setup,
-        `${setup.cookies.session}=${selected.credential}`,
-        true,
-        action === 'end_all' ? 'all' : 'this'
-      );
-      if (outcome.kind === 'retry') {
-        const settled = await settledAfterLoss(() => retry(outcome.retryAfterSeconds));
-        if (settled.status === 200) return settled;
-        await recordAuthEvent(audit, {
-          action: 'auth.sign_out',
-          outcome: 'failure',
-          method: 'uts',
-          failureReason: outcome.reason,
-        });
-        return settled;
+      (production ||
+        (authority.family !== 'uts' && (browserSessionSetup() !== null || rotatedAll)));
+    if (authority.family === 'uts' && !bySubject) {
+      if (selected.kind !== 'current') {
+        if (action === 'end_all') return settledAfterLoss(retry);
+      } else {
+        const outcome = await endBrowserSession(
+          setup,
+          `${setup.cookies.session}=${selected.credential}`,
+          true,
+          action === 'end_all' ? 'all' : 'this'
+        );
+        if (outcome.kind === 'retry') {
+          const settled = await settledAfterLoss(() => retry(outcome.retryAfterSeconds));
+          if (settled.status === 200) return settled;
+          await recordAuthEvent(audit, {
+            action: 'auth.sign_out',
+            outcome: 'failure',
+            method: 'uts',
+            failureReason: outcome.reason,
+          });
+          return settled;
+        }
+        if (!outcome.othersEnded) return settledAfterLoss(retry);
       }
-      bySubject = action === 'end_all' && !outcome.othersEnded;
     }
     if (
       bySubject &&

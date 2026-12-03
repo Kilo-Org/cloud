@@ -741,6 +741,9 @@ describe('subject operation contracts', () => {
     expect(reasonAllowed('unblock', 'access_unblock')).toBe(true);
     expect(reasonAllowed('unblock', 'access_block')).toBe(false);
     expect(reasonAllowed('end-browser-sessions', 'apple_consent_revoked')).toBe(true);
+    expect(reasonAllowed('end-browser-sessions', 'sign_out')).toBe(true);
+    expect(reasonAllowed('end-browser-sessions', 'user_signout')).toBe(false);
+    expect(reasonAllowed('end-device-sessions', 'sign_out')).toBe(false);
     expect(reasonAllowed('end-device-sessions', 'staff_signout')).toBe(false);
     expect(reasonAllowed('revoke-api-credentials', 'staff_api_reset')).toBe(true);
     expect(UTS_SUBJECT_OPERATIONS.unblock.scope).toBe(UTS_SUBJECT_OPERATIONS.revoke.scope);

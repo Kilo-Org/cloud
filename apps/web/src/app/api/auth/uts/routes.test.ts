@@ -10,6 +10,16 @@ jest.mock('@/lib/user/next-auth-options', () => ({
   nextAuthHttpHandler: (...args: [NextRequest, unknown]) => mockNextAuthHttpHandler(...args),
 }));
 
+// The local STS mint behind `/internal/*` calls; the fake UTS checks only that a bearer arrives.
+jest.mock('@/lib/auth/uts-internal-connection', () => ({
+  utsInternalConnection: () => ({
+    issuer:
+      jest.requireActual<typeof UtsContracts>('@kilocode/uts-contracts').UTS_ENDPOINTS.development
+        .issuer,
+    mint: async () => 'fixture-sts-token',
+  }),
+}));
+
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => {
   const actual = jest.requireActual<{ publishBrowserAuthority: typeof publishBrowserAuthority }>(
     '@kilocode/web-shared/lib/uts-bff/web-browser-authority'
@@ -44,6 +54,8 @@ import {
   type FakeUts,
 } from '@kilocode/web-shared/tests/helpers/uts-kilo-web.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import type * as UtsContracts from '@kilocode/uts-contracts';
+import { scopedNextAuthSessionCookie } from '@/tests/helpers/scoped-nextauth-session.helper';
 import {
   readWebSessionPepper,
   revokeWebSessions,
@@ -1015,6 +1027,34 @@ describe('UTS browser session routes', () => {
     expect(ended.status).toBe(200);
     expect([...uts.sessions.values()].map(value => value.ended).sort()).toEqual([false, true]);
     expect(uts.calls.some(call => call.path === '/account/browser-sessions/end-all')).toBe(false);
+  });
+
+  test('a NextAuth-bridge sign out everywhere ends the account UTS sessions by subject, and only once UTS confirms', async () => {
+    const SUBJECT_END_PATH = '/internal/subjects/end-browser-sessions';
+    const subjectEnds = () => uts.calls.filter(call => call.path === SUBJECT_END_PATH);
+    const user = await insertTestUser();
+    // Browser Y: a UTS sign-in to the same account.
+    await signIn(user.id);
+    const cookie = await scopedNextAuthSessionCookie(user);
+    browserSends(cookie);
+
+    const receipt = await prepareEnd(cookie, true);
+    uts.failNext(SUBJECT_END_PATH, 503, { error: 'temporarily_unavailable' });
+    const unfinished = await commitEnd(cookie, receipt);
+    expect(unfinished.status).toBe(503);
+    expect(unfinished.headers.getSetCookie()).toEqual([]);
+    expect([...uts.sessions.values()].map(value => value.ended)).toEqual([false]);
+    expect(await readBrowserAuthority(cookie, false)).toMatchObject({ kind: 'current' });
+
+    const retried = await commitEnd(cookie, receipt);
+    expect(retried.status).toBe(200);
+    expect(await retried.json()).toEqual({ status: 'ended' });
+    expect(subjectEnds().map(call => call.status)).toEqual([503, 200]);
+    // Browser Y's issuer session ended, so its next authorization asks for credentials.
+    expect([...uts.sessions.values()].map(value => value.ended)).toEqual([true]);
+    expect(uts.calls.some(call => call.path.startsWith('/account/browser-sessions/end'))).toBe(
+      false
+    );
   });
 
   test('an end UTS committed but answered 503 is asked again after a status read reads it ended', async () => {

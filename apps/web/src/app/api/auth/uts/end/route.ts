@@ -36,6 +36,7 @@ import {
   type BrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { authAuditRequestFromHeaders, recordAuthEvent } from '@/lib/auth/auth-audit';
+import { endUtsBrowserSessionsOf } from '@/lib/auth/uts-sign-out-everywhere';
 
 const requestSchema = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('prepare'), revokeAllBrowsers: z.boolean() }),
@@ -165,11 +166,11 @@ export async function POST(request: Request): Promise<Response> {
           ))
         )
           return retry();
-      } else if (
-        body.data.revokeAllBrowsers &&
-        !(await revokeCurrentWebSessions(auth.user.id, auth.webSessionPepper))
-      ) {
-        return retry();
+      } else if (body.data.revokeAllBrowsers) {
+        // No UTS handle here: UTS ends the account's other browser sessions by subject, and
+        // only its confirmation lets the sign-out succeed. It repeats safely, so it goes first.
+        if (!(await endUtsBrowserSessionsOf(setup.environment, auth.user.id))) return retry();
+        if (!(await revokeCurrentWebSessions(auth.user.id, auth.webSessionPepper))) return retry();
       }
       await recordAuthEvent(authAuditRequestFromHeaders(request.headers, '/api/auth/uts/end'), {
         action: 'auth.sign_out',
@@ -247,6 +248,16 @@ export async function POST(request: Request): Promise<Response> {
       }
       if (!auth.user || auth.user.id !== authority.user_id || auth.webSessionPepper === undefined) {
         return settledAfterLoss(refused);
+      }
+      // A NextAuth-bridge browser holds no UTS handle to end the others with, so UTS ends the
+      // account's browser sessions by subject first; only its confirmation lets the end go on.
+      // With UTS_BROWSER_SESSIONS off the end stays as before.
+      if (
+        authority.family !== 'uts' &&
+        browserSessionSetup() !== null &&
+        !(await endUtsBrowserSessionsOf(setup.environment, authority.user_id))
+      ) {
+        return settledAfterLoss(retry);
       }
       if (
         !(await revokeCurrentWebSessions(authority.user_id, auth.webSessionPepper, {

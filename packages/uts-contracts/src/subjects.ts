@@ -91,7 +91,14 @@ export const UTS_SUBJECT_OPERATIONS = {
   'end-browser-sessions': {
     method: 'endBrowserSessions',
     scope: 'uts:browser-sessions.end',
-    reasons: ['staff_signout', 'workos_relink', 'scim_mailbox_move', 'apple_consent_revoked'],
+    // `sign_out`: the user's own sign out everywhere from a browser with no UTS session handle.
+    reasons: [
+      'staff_signout',
+      'workos_relink',
+      'scim_mailbox_move',
+      'apple_consent_revoked',
+      'sign_out',
+    ],
   },
   'end-device-sessions': {
     method: 'endDeviceSessions',

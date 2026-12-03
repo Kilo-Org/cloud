@@ -1,5 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
+  reasonAllowed,
+  SubjectOperationRequestSchema,
   UTS_BROWSER_RECOVERY_GRANT_TYPE,
   UTS_CLIENT_ASSERTION_TYPE,
   UTS_ENDPOINTS,
@@ -209,13 +211,49 @@ export function createFakeUts(key: KiloWebTestKey): FakeUts {
     return json(404, { error: 'not_found' });
   }
 
+  /**
+   * `POST /internal/subjects/end-browser-sessions` with an STS bearer: ends every browser session
+   * of the subject, with the contract's reason check and operation answer.
+   */
+  function endSubjectSessions(headers: Headers, rawBody: unknown): Response {
+    if (!headers.get('authorization')?.startsWith('Bearer ')) {
+      return json(401, { error: 'invalid_token' });
+    }
+    const request = SubjectOperationRequestSchema.safeParse(
+      typeof rawBody === 'string' ? JSON.parse(rawBody) : null
+    );
+    if (!request.success) return json(400, { error: 'invalid_request' });
+    const { operation_id, subject, reason } = request.data;
+    if (!reasonAllowed('end-browser-sessions', reason)) {
+      return json(409, { outcome: 'refused', error: 'reason_not_allowed', operation_id });
+    }
+    let ended = 0;
+    for (const session of sessions.values()) {
+      if (session.subject === subject && !session.ended) {
+        session.ended = true;
+        ended += 1;
+      }
+    }
+    return json(200, { outcome: ended > 0 ? 'applied' : 'already_applied', operation_id });
+  }
+
   const fetchImpl: typeof fetch = async (input, init) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
     if (!url.startsWith(`${issuer}/`)) throw new Error(`unexpected request to ${url}`);
+    const path = url.slice(issuer.length);
+    if (path === '/internal/subjects/end-browser-sessions') {
+      const override = forced.get(path);
+      forced.delete(path);
+      const response = override
+        ? json(override.status, override.body, override.headers)
+        : endSubjectSessions(new Headers(init?.headers), init?.body);
+      calls.push({ path, status: response.status });
+      return response;
+    }
     if (init?.redirect !== 'manual') throw new Error('redirects must not be followed');
     const body = init.body instanceof URLSearchParams ? init.body : new URLSearchParams();
     const response = await handle(url, body);
-    calls.push({ path: url.slice(issuer.length), status: response.status });
+    calls.push({ path, status: response.status });
     return response;
   };
 

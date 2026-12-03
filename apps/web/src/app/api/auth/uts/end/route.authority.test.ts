@@ -5,6 +5,7 @@ import type { User } from '@kilocode/db/schema';
 import { revokeWebSessions } from '@kilocode/web-shared/lib/web-session-revocation';
 import { endBrowserSession } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { recordAuthEvent } from '@/lib/auth/auth-audit';
+import { endUtsBrowserSessionsOf } from '@/lib/auth/uts-sign-out-everywhere';
 import {
   readBrowserAuthority,
   storeBrowserContinuation,
@@ -60,6 +61,7 @@ jest.mock('@/lib/auth/auth-audit', () => ({
   authAuditRequestFromHeaders: () => ({ ip: null, route: '/api/auth/uts/end' }),
   recordAuthEvent: jest.fn(),
 }));
+jest.mock('@/lib/auth/uts-sign-out-everywhere', () => ({ endUtsBrowserSessionsOf: jest.fn() }));
 
 const origin = 'https://app.example.test';
 const oldUser = { id: 'old-account-fixture' } as User;
@@ -110,6 +112,7 @@ function replaceBrowser() {
 beforeEach(() => {
   jest.resetAllMocks();
   jest.mocked(recordAuthEvent).mockResolvedValue(undefined);
+  jest.mocked(endUtsBrowserSessionsOf).mockResolvedValue(true);
   pending = new Map();
   completed = new Set();
   authority = {
@@ -230,6 +233,9 @@ test('flag-on sign-out retires a verified unscoped NextAuth session with or with
   expect(all.headers.getSetCookie()).toEqual(expectedCookies);
   expect(revokeWebSessions).toHaveBeenCalledTimes(1);
   expect(revokeWebSessions).toHaveBeenCalledWith(oldUser.id, expect.anything());
+  // That browser held no UTS handle, so UTS ended the account's sessions by subject first.
+  expect(endUtsBrowserSessionsOf).toHaveBeenCalledTimes(1);
+  expect(endUtsBrowserSessionsOf).toHaveBeenCalledWith('staging', oldUser.id);
   expect(endBrowserSession).not.toHaveBeenCalled();
   expect(storeBrowserContinuation).not.toHaveBeenCalled();
   expect(retireBrowserAuthority).not.toHaveBeenCalled();
@@ -533,3 +539,23 @@ test.each([true, false])(
     expect(endBrowserSession).not.toHaveBeenCalled();
   }
 );
+
+test('a NextAuth-bridge sign out everywhere ends the account UTS sessions first and never reports success without them', async () => {
+  authority = { ...authority, family: 'nextauth' };
+  const commit = await prepare();
+  jest.mocked(endUtsBrowserSessionsOf).mockResolvedValueOnce(false);
+  const unfinished = await call(commit);
+  expect(unfinished.status).toBe(503);
+  expect(await unfinished.json()).toEqual({ status: 'retry' });
+  expect(unfinished.headers.getSetCookie()).toEqual([]);
+  expect(revokeWebSessions).not.toHaveBeenCalled();
+  expect(retireBrowserAuthority).not.toHaveBeenCalled();
+
+  const finished = await call(commit);
+  expect(finished.status).toBe(200);
+  expect(finished.headers.getSetCookie()).toEqual([clearedOld]);
+  expect(endUtsBrowserSessionsOf).toHaveBeenCalledTimes(2);
+  expect(endUtsBrowserSessionsOf).toHaveBeenLastCalledWith('staging', oldUser.id);
+  expect(revokeWebSessions).toHaveBeenCalledTimes(1);
+  expect(endBrowserSession).not.toHaveBeenCalled();
+});

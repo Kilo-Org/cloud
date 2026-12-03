@@ -125,6 +125,8 @@ export type KiloApiUtsRoute = {
   organizationId?: string;
   /** The route needs a live UTS session (`sid`); a PAT never has one. */
   requiresSession?: boolean;
+  /** Add only the dedicated benchmark grant; leave legacy and session admission unchanged. */
+  benchmarkBotOnly?: true;
   /**
    * The one procedure path a target-bound MCP call token must name. Present only for the
    * exchange-only call scope; the resolver refuses a token whose signed `target` differs.

@@ -23,27 +23,15 @@ consumers may apply stricter reporting bounds of their own.
 
 ## Internal route authentication
 
-`/admin/*` and `POST /decide` are internal routes. Today they take
-`Authorization: Bearer <INTERNAL_API_SECRET>`, and they can also take an STS service token with the
-`auto-routing` audience. `/health` keeps the secret in every mode.
+`/admin/*` and `POST /decide` are internal routes. They take an STS service token with the
+`auto-routing` audience in `Authorization: Bearer` (`src/auth.ts`). `/health` keeps the shared
+secret.
 
-`INTERNAL_CREDENTIAL_ACCEPT` (`src/auth.ts`) chooses the credential of the internal routes:
-
-| Value | Internal routes accept |
-|---|---|
-| unset, empty or `legacy-only` | only the secret, exactly as before; no key set is fetched |
-| `legacy-and-sts` | the secret, or an STS token of the route's scope |
-| `sts-only` | only an STS token; the secret is never read |
-| `disabled` | nothing (401) |
-
-Any other value answers 500. An STS mode also needs `STS_ENVIRONMENT` (`production` in the
-production deployment), or an STS token answers 500. `wrangler.jsonc` sets neither, so production
-runs `legacy-only`. Rollback is a redeploy with the switch unset or `legacy-only`.
-
-While the switch admits STS, `GET /.well-known/oauth-protected-resource` serves the RFC 9728
-metadata that every STS challenge names. If UTS is also configured for the same origin, this
-document lists both servers and both sets of scopes. With neither configured the path stays
-behind the shared secret.
+`STS_ENVIRONMENT` (`production` in the production deployment) selects the issuer; unset or
+invalid, an STS token answers 500. `wrangler.jsonc` sets it, so production verifies STS tokens
+only. `GET /.well-known/oauth-protected-resource` serves the RFC 9728 metadata that every STS
+challenge names (if UTS is also configured for the same origin, the document lists both servers and
+both sets of scopes).
 
 Each route takes one scope, and the route also checks the token's workload:
 
@@ -54,15 +42,14 @@ Each route takes one scope, and the route also checks the token's workload:
 | `auto-routing:decide` | `POST /decide` | `ai-gateway` |
 
 `GOVERNED_ROUTES` in `src/auth.ts` maps each route; a new internal route needs its entry there.
-Both credentials travel in `Authorization`, so a repeated or comma-joined header is refused with
-400, and a refused STS token is never retried as the secret. Every admission writes the
-`kilo_internal_auth` line with `auth` `legacy_shared_secret` or `sts` and, for STS, the verified
-workload as `caller`.
+Every admission writes the `kilo_internal_auth` line with `auth` `sts` and the verified workload
+as `caller`.
 
-Before `legacy-and-sts`, confirm the secret contains no dots or commas: a bearer shaped like a
-compact JWS goes to STS, and a comma reads as two credentials. Before `sts-only`, every caller needs
-an STS sender first: the web admin clients and routing-mode API, the gateway's decide calls, and
-operator steps such as `scripts/decide-replay.ts`, which today hold only the secret.
+For `pnpm --filter auto-routing replay`, provide `AUTO_ROUTING_DECIDE_STS_TOKEN`: an STS service
+token issued to the `ai-gateway` workload for `auto-routing:decide`. Replay accepts only
+`https://auto-routing.kiloapps.io` or a numeric loopback origin (`127.0.0.1` or `[::1]`).
+For loopback, unset `NODE_USE_ENV_PROXY` and the HTTP, HTTPS, and all-proxy environment variables
+(including lowercase forms). A 401 or 403 stops the run and no report is written.
 
 The decision ID HMAC (`AUTO_ROUTING_DECISION_SECRET`) is separate and unchanged.
 
@@ -86,7 +73,7 @@ live role decides what they may do. Decisions use the request's payer; evals req
 editor and charge the router's owner. Legacy tokens keep their pepper and signed-organization
 checks, including the signed claim's precedence over the header.
 
-`USER_BEARER_ACCEPT` is independent of `INTERNAL_CREDENTIAL_ACCEPT`. Unset or `legacy-only`
+`USER_BEARER_ACCEPT` is independent of the internal STS receiver. Unset or `legacy-only`
 preserves the existing Kilo bearer path with no UTS feed reads. `legacy-and-uts` admits either
 family without fallback. `uts-only` refuses legacy; `disabled` refuses both.
 

@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import {
   CUSTOM_ROUTER_EVAL_RESULT_PATH,
   CustomRouterErrorResponseSchema,
@@ -29,6 +29,7 @@ import { saveBenchmarkConfig } from './config';
 import { DECIDER_CASES, type DeciderCase } from './datasets/decider-cases';
 import type { DeciderJudge } from './grading';
 import { app } from './index';
+import { STS_ENV, stsBearer, stsOnlyFetch, warmStsVerifier } from './test-support/sts-request-auth';
 import { computeEngineIdentity } from './run';
 
 const CONFIG: BenchmarkConfig = {
@@ -106,7 +107,13 @@ describe('client eval (real SQLite)', () => {
   let writeUsage: Mock<ClientEvalDeps['writeUsage']>;
   let deps: ClientEvalDeps;
 
-  beforeEach(() => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  beforeEach(async () => {
+    vi.stubGlobal('fetch', stsOnlyFetch);
+    await warmStsVerifier();
     sqlite = new DatabaseSync(':memory:');
     applyBenchmarkMigrations(sqlite);
     db = sqliteD1(sqlite);
@@ -410,10 +417,14 @@ describe('client eval (real SQLite)', () => {
       `https://bench.example.com${CUSTOM_ROUTER_EVAL_RESULT_PATH}`,
       {
         method: 'POST',
-        headers: { authorization: 'Bearer bench-token', 'content-type': 'application/json' },
+        headers: {
+          authorization: `Bearer ${await stsBearer('POST', CUSTOM_ROUTER_EVAL_RESULT_PATH)}`,
+          'content-type': 'application/json',
+        },
         body: JSON.stringify(upload({ engineIdentity: 'efficient:v0:old' })),
       },
       {
+        ...STS_ENV,
         BENCH_DB: db,
         INTERNAL_API_SECRET_PROD: { get: async () => 'bench-token' },
         KILO_WEB_API_BASE_URL: 'https://app.test',
@@ -429,7 +440,7 @@ describe('client eval (real SQLite)', () => {
     const response = await app.request(
       'https://bench.example.com/v1/eval/plan',
       { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' },
-      { INTERNAL_API_SECRET_PROD: { get: async () => 'bench-token' } } as unknown as Env
+      { ...STS_ENV, INTERNAL_API_SECRET_PROD: { get: async () => 'bench-token' } } as unknown as Env
     );
     expect(response.status).toBe(401);
   });

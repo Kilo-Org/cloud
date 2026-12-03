@@ -513,6 +513,7 @@ export type Env = {
   UTS_PREPARATION_READ_ACCEPT?: string;
   UTS_PENDING_INTERACTIONS_READ_ACCEPT?: string;
   UTS_ORG_PENDING_INTERACTIONS_READ_ACCEPT?: string;
+  UTS_PREVIEW_OPTIONS_READ_ACCEPT?: string;
   /** Opts only GET /trpc/getSandboxSelectionOptions into the organization-scoped offers read. */
   UTS_ALLOCATION_OFFERS_READ_ACCEPT?: string;
   UTS_ORG_MESSAGE_RESULT_READ_ACCEPT?: string;

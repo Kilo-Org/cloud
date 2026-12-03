@@ -982,7 +982,10 @@ describe('browser-session API', () => {
     expect(sessions.calls).toHaveLength(1);
   });
 
-  it.each(['cloud-agent-next:worktrees.chat.create', 'cloud-agent-next:workspaces.parent.register'])(
+  it.each([
+    'cloud-agent-next:worktrees.chat.create',
+    'cloud-agent-next:workspaces.parent.register',
+  ])(
     'mints %s for a personal workspace and leaves an organization to the statement',
     async scope => {
       const resource = 'http://localhost:8794';

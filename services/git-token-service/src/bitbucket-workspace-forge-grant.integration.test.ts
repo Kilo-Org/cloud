@@ -49,10 +49,13 @@ const base64Url = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64url'
 async function ed25519() {
   const pair = await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']);
   if (!('privateKey' in pair)) throw new Error('no key pair');
+  const exported = await crypto.subtle.exportKey('jwk', pair.privateKey);
+  if (!('x' in exported) || !('d' in exported)) throw new Error('no JWK');
+  const { x, d } = exported;
   return {
     pair,
-    publicJwk: await crypto.subtle.exportKey('jwk', pair.publicKey),
-    privateJwk: await crypto.subtle.exportKey('jwk', pair.privateKey),
+    publicJwk: { kty: 'OKP', crv: 'Ed25519', x },
+    privateJwk: { kty: 'OKP', crv: 'Ed25519', x, d },
   };
 }
 
@@ -245,7 +248,7 @@ describe.skipIf(!databaseUrl)('Bitbucket workspace token release to a git-forge 
       STS_ENVIRONMENT: 'staging',
       STS_RESOURCE_ORIGIN: `https://${randomUUID()}.git-token-verifier.test`,
       GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS: JSON.stringify({
-        keys: [{ kty: 'OKP', crv: 'Ed25519', x: webKey.publicJwk.x, kid: 'fixture-web-key' }],
+        keys: [{ ...webKey.publicJwk, kid: 'fixture-web-key' }],
       }),
       BITBUCKET_WORKSPACE_TOKEN_BEARER_ACCEPT: 'legacy-and-uts',
       STS: testSts({
@@ -256,9 +259,7 @@ describe.skipIf(!databaseUrl)('Bitbucket workspace token release to a git-forge 
       BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID: 'active',
       BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY: Buffer.from(rsa.publicKey).toString('base64'),
     };
-    const jwks = {
-      keys: [{ kty: 'OKP', crv: 'Ed25519', x: stsKey.publicJwk.x, kid: 'fixture-sts-key' }],
-    };
+    const jwks = { keys: [{ ...stsKey.publicJwk, kid: 'fixture-sts-key' }] };
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL) => {
@@ -384,13 +385,7 @@ describe.skipIf(!databaseUrl)('Bitbucket workspace token release to a git-forge 
     expect((await release(await workflowToken(connector, grantId))).status).toBe(401);
 
     const key = await readGitAssertionSigningKey(
-      JSON.stringify({
-        kty: webKey.privateJwk.kty,
-        crv: webKey.privateJwk.crv,
-        x: webKey.privateJwk.x,
-        d: webKey.privateJwk.d,
-        kid: 'fixture-web-key',
-      })
+      JSON.stringify({ ...webKey.privateJwk, kid: 'fixture-web-key' })
     );
     const body = { integrationId, workspaceUuid: workspace.uuid, workspaceSlug: workspace.slug };
     const sign = () =>

@@ -279,20 +279,33 @@ export async function createManualCodeReviewJob(params: {
     ? await resolveLocalPublicSource(platform, input.url)
     : await resolveConnectedProviderSource(params.owner, platform, input.url);
 
+  const publisherScope =
+    outputMode === 'provider' && source.integrationId
+      ? {
+          platformIntegrationId: source.integrationId,
+          repoFullName: source.repoFullName,
+          prNumber: source.prNumber,
+          gitLabInstanceUrl: source.gitLabInstanceUrl,
+          gitLabLegacyReview:
+            source.gitLabInstanceUrl !== undefined && source.platformProjectId !== undefined
+              ? {
+                  platformIntegrationId: source.integrationId,
+                  platformProjectId: source.platformProjectId,
+                  prUrl: source.prUrl,
+                }
+              : undefined,
+        }
+      : undefined;
+
   if (outputMode === 'provider') {
-    if (!source.integrationId) {
+    if (!publisherScope) {
       throw new TRPCError({
         code: 'PRECONDITION_FAILED',
         message: 'Connect the selected provider before starting a manual Code Reviewer job.',
       });
     }
 
-    const activePublisher = await findActiveProviderPublishingReview({
-      platformIntegrationId: source.integrationId,
-      repoFullName: source.repoFullName,
-      prNumber: source.prNumber,
-      gitLabInstanceUrl: source.gitLabInstanceUrl,
-    });
+    const activePublisher = await findActiveProviderPublishingReview(publisherScope);
     if (activePublisher) {
       throw new TRPCError({
         code: 'CONFLICT',
@@ -351,13 +364,8 @@ export async function createManualCodeReviewJob(params: {
           return { reviewId: replay.id, outputMode };
         }
       }
-      if (outputMode === 'provider' && source.integrationId) {
-        const activePublisher = await findActiveProviderPublishingReview({
-          platformIntegrationId: source.integrationId,
-          repoFullName: source.repoFullName,
-          prNumber: source.prNumber,
-          gitLabInstanceUrl: source.gitLabInstanceUrl,
-        });
+      if (publisherScope) {
+        const activePublisher = await findActiveProviderPublishingReview(publisherScope);
         if (activePublisher) {
           throw new TRPCError({
             code: 'CONFLICT',

@@ -16,6 +16,7 @@ import {
   type CancelledReviewRow,
   type ReviewScope,
 } from '@/lib/code-reviews/db/code-reviews';
+import type { GitLabLegacyReviewIdentity } from '@/lib/code-reviews/db/gitlab-review-identity';
 import { tryDispatchPendingReviews } from '@/lib/code-reviews/dispatch/dispatch-pending-reviews';
 import { getAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
 import type { PlatformIntegration } from '@kilocode/db/schema';
@@ -260,6 +261,11 @@ export async function handleMergeRequestCodeReview(
     const dedupScope = providerRepositoryId
       ? reviewScope
       : { ...reviewScope, gitLabInstanceUrl: undefined };
+    const gitLabLegacyReview = {
+      platformIntegrationId: integration.id,
+      platformProjectId: project.id,
+      prUrl: buildGitLabMergeRequestUrl(instanceUrl, project.path_with_namespace, mr.iid),
+    };
 
     // Target-branch exclusions skip automatic admission. Computed before the merge-commit
     // optimization so an excluded merge update cannot migrate a review to the new SHA or
@@ -302,16 +308,13 @@ export async function handleMergeRequestCodeReview(
         projectId: project.id,
         newHeadSha: headSha,
         reviewScope,
+        gitLabLegacyReview,
         credentialActor,
       });
 
       return NextResponse.json({ message: 'Skipped merge commit' }, { status: 200 });
     }
 
-    const gitLabLegacyReview = {
-      platformProjectId: project.id,
-      prUrl: buildGitLabMergeRequestUrl(instanceUrl, project.path_with_namespace, mr.iid),
-    };
     const cancelledReviews = await cancelSupersededReviewsForPR(
       reviewScope,
       headSha,
@@ -390,8 +393,9 @@ export async function handleMergeRequestCodeReview(
         platformIntegrationId: integration.id,
         repoFullName: project.path_with_namespace,
         prNumber: mr.iid,
-        gitLabInstanceUrl: providerRepositoryId ? null : instanceUrl,
+        gitLabInstanceUrl: instanceUrl,
         gitLabLegacyReview,
+        retiringGitLabWebhookOwner: providerRepositoryId ? owner : undefined,
       })
     ) {
       return NextResponse.json(
@@ -680,10 +684,15 @@ async function migrateInFlightReviewsToMergeCommitHead(args: {
   projectId: number;
   newHeadSha: string;
   reviewScope: ReviewScope;
+  gitLabLegacyReview: GitLabLegacyReviewIdentity;
   credentialActor: GitLabCredentialActor;
 }) {
   try {
-    const activeReviewIds = await findActiveReviewsForPR(args.reviewScope, args.newHeadSha);
+    const activeReviewIds = await findActiveReviewsForPR(
+      args.reviewScope,
+      args.newHeadSha,
+      args.gitLabLegacyReview
+    );
     if (activeReviewIds.length === 0) return;
     const [reviewIdToContinue, ...duplicateReviewIds] = activeReviewIds;
     if (!reviewIdToContinue) return;
@@ -699,7 +708,11 @@ async function migrateInFlightReviewsToMergeCommitHead(args: {
       // so there's nothing to clean up. If it succeeds but setCommitStatus
       // fails below, the eventual completion callback will still target the
       // correct (new) SHA — we just miss the transient pending badge.
-      await updateReviewHeadShaAndCheckRun(reviewIdToContinue, args.newHeadSha, null);
+      const moved = await updateReviewHeadShaAndCheckRun(reviewIdToContinue, args.newHeadSha, null, {
+        instanceUrl,
+        legacyReview: args.gitLabLegacyReview,
+      });
+      if (!moved) return;
     } catch (reviewMigrateError) {
       logExceptInTest('Failed to migrate in-flight review onto merge commit head:', {
         reviewId: reviewIdToContinue,

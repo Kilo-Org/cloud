@@ -33,6 +33,7 @@ import * as githubAppsService from '@/lib/integrations/github-apps-service';
 import { GITHUB_IP_ALLOW_LIST_ERROR } from '@/lib/cloud-agent/github-branch-errors';
 import { fetchGitHubBranchHead } from '@/lib/cloud-agent/github-branch-ops';
 import { isGitHubRateLimitError } from '@/lib/integrations/platforms/github/adapter';
+import { isGitHubIpAllowListDenial } from '@/lib/integrations/platforms/github/ip-allow-list';
 import {
   fetchGitLabBranchHead,
   fetchGitLabBranches,
@@ -245,14 +246,6 @@ function isRepositoryUnreachable(error: unknown): boolean {
   if (error instanceof TRPCError) return error.code === 'NOT_FOUND' || error.code === 'FORBIDDEN';
   const status = refusalStatus(error);
   return status === 404 || status === 403;
-}
-
-function isGitHubIpAllowListDenial(error: unknown): boolean {
-  return (
-    error instanceof Error &&
-    refusalStatus(error) === 403 &&
-    error.message.toLowerCase().includes('organization has an ip allow list enabled')
-  );
 }
 
 function githubIpAllowListTrpcError(): TRPCError {

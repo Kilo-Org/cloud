@@ -756,6 +756,23 @@ describe('cliSessionsV2.refreshAssociatedPullRequest', () => {
     expect(mockInsert).not.toHaveBeenCalled();
   });
 
+  it('explains a GitHub organization IP allow-list denial without reporting it to Sentry', async () => {
+    mockLimit.mockResolvedValueOnce([
+      makeCachedRow({ session: { pr_link_verified_at: VERIFIED_AT } }),
+    ]);
+    mockFetchPullRequestByNumber.mockRejectedValueOnce(
+      Object.assign(new Error('The organization has an IP allow list enabled.'), { status: 403 })
+    );
+
+    await expect(refresh()).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message:
+        'The GitHub organization IP allow list blocks Kilo from refreshing this pull request. Ask a GitHub organization administrator to review the allow list.',
+    });
+    expect(mockInsert).not.toHaveBeenCalled();
+    expect(mockCaptureException).not.toHaveBeenCalled();
+  });
+
   it.each<[string, AssociatedPullRequest | null]>([
     ['a fork head repository', makeFetched({ headRepoFullName: 'fork/widgets' })],
     ['a different base repository', makeFetched({ baseRepoFullName: 'other/widgets' })],

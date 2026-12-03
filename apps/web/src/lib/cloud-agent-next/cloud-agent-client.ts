@@ -87,6 +87,7 @@ import {
 import type { PreviewTarget } from '@cloud-agent-shared/preview-target';
 import {
   readCloudAgentErrorFields,
+  UNCONFIRMED_SESSION_REGISTRATION_MESSAGE,
   workspaceStopRetryMessage,
 } from '@kilocode/app-shared/cloud-agent-error';
 import { isTRPCErrorCode } from './cloud-agent-error';
@@ -1291,6 +1292,17 @@ export class CloudAgentNextClient {
     } catch (error) {
       const normalizedError = normalizeCloudAgentProtocolError(error);
       preserveBillingFailure(normalizedError);
+      if (
+        normalizedError instanceof TRPCClientError &&
+        readCloudAgentErrorFields(normalizedError).code === 'SERVICE_UNAVAILABLE' &&
+        normalizedError.message === UNCONFIRMED_SESSION_REGISTRATION_MESSAGE
+      ) {
+        throw new TRPCError({
+          code: 'SERVICE_UNAVAILABLE',
+          message: UNCONFIRMED_SESSION_REGISTRATION_MESSAGE,
+          cause: normalizedError,
+        });
+      }
 
       console.log('[CloudAgentNextClient.prepareSession] Request failed', {
         elapsed: Date.now() - startTime,

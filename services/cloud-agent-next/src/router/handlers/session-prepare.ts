@@ -376,7 +376,10 @@ const prepareSessionHandler = internalApiProtectedProcedure
             })
           : input.autoInitiate === true
             ? await startNewSession(requestWithProfile, registrationContext, billingOrigin)
-            : await registerNewSession(requestWithProfile, registrationContext, billingOrigin);
+            : await registerNewSession(requestWithProfile, registrationContext, {
+                ...billingOrigin,
+                signal: ctx.request.signal,
+              });
 
       const response = {
         cloudAgentSessionId: result.cloudAgentSessionId,

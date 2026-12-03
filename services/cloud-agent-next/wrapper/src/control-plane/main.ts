@@ -771,6 +771,7 @@ async function main(
     preparedRoute: sessionId => preparationRef.current?.preparedRoute(sessionId) ?? null,
     clientFor: key => liveRuntimeClient(runtimes.get(key))?.reads ?? null,
     log: logToFile,
+    onDiagnostic: diagnostics.onDiagnostic,
   });
   previewServicesRef.current = createControlPlanePreviewServices({
     emit: frame => connection.send(frame),

@@ -8,6 +8,7 @@ import {
   organization_memberships,
 } from '@kilocode/db/schema';
 import { and, asc, count, eq, inArray, isNull, lte, not, like, or, sql } from 'drizzle-orm';
+import { UNCONFIRMED_SESSION_REGISTRATION_MESSAGE } from '@kilocode/worker-utils/cloud-agent-next-client';
 import { z } from 'zod';
 import type { QueueOwner, SecurityAgentConfig, SecurityFindingAnalysis } from '../types.js';
 import {
@@ -363,6 +364,24 @@ export async function updateQueueFromPending(
     updated: updatedRow !== undefined,
     attemptCount: updatedRow?.attempt_count ?? null,
   };
+}
+
+export async function markScheduledAnalysisRegistrationUnconfirmed(
+  db: WorkerDb,
+  claim: { queueRowId: string; claimToken: string }
+): Promise<boolean> {
+  const result = await db.execute<{ id: string }>(sql`
+    UPDATE security_analysis_queue
+    SET
+      failure_code = 'START_CALL_AMBIGUOUS',
+      last_error_redacted = ${UNCONFIRMED_SESSION_REGISTRATION_MESSAGE},
+      updated_at = now()
+    WHERE id = ${claim.queueRowId}::uuid
+      AND queue_status = 'pending'
+      AND claim_token = ${claim.claimToken}
+    RETURNING id
+  `);
+  return result.rows.length > 0;
 }
 
 export async function ensureManualAnalysisQueueRow(
@@ -961,6 +980,31 @@ export async function reconcileStaleAnalysisQueueRows(db: WorkerDb): Promise<{
       AND security_findings.analysis_status IN ('completed', 'failed', 'running')
   `);
 
+  // A pending claim that reached prepare must be settled, not sent again.
+  await db.execute(sql`
+    WITH unconfirmed_rows AS (
+      UPDATE security_analysis_queue
+      SET
+        queue_status = 'failed',
+        attempt_count = attempt_count + 1,
+        next_retry_at = NULL,
+        updated_at = now()
+      WHERE queue_status = 'pending'
+        AND claimed_at <= now() - interval '15 minutes'
+        AND failure_code = 'START_CALL_AMBIGUOUS'
+        AND last_error_redacted = ${UNCONFIRMED_SESSION_REGISTRATION_MESSAGE}
+      RETURNING finding_id
+    )
+    UPDATE security_findings
+    SET
+      analysis_status = 'failed',
+      analysis_error = ${UNCONFIRMED_SESSION_REGISTRATION_MESSAGE},
+      analysis_completed_at = now(),
+      updated_at = now()
+    WHERE id IN (SELECT finding_id FROM unconfirmed_rows)
+      AND analysis_status = 'pending'
+  `);
+
   const requeuedPending = await db.execute<{ id: string }>(sql`
     WITH requeued_rows AS (
       UPDATE security_analysis_queue
@@ -975,6 +1019,10 @@ export async function reconcileStaleAnalysisQueueRows(db: WorkerDb): Promise<{
         updated_at = now()
       WHERE queue_status = 'pending'
         AND claimed_at <= now() - interval '15 minutes'
+        AND (
+          failure_code IS DISTINCT FROM 'START_CALL_AMBIGUOUS'
+          OR last_error_redacted IS DISTINCT FROM ${UNCONFIRMED_SESSION_REGISTRATION_MESSAGE}
+        )
       RETURNING finding_id
     )
     UPDATE security_findings

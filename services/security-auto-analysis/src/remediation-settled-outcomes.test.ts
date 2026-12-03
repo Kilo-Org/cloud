@@ -1006,6 +1006,7 @@ function ledgerCapturingDb(params: {
   return {
     select,
     transaction,
+    update: tx.update,
     execute,
     insert,
     getCapturedLedgerWhere: () => capturedLedgerWhere,

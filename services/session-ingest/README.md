@@ -54,7 +54,7 @@ These routes require separate user authorization. The STS service bearer goes in
 audience `session-ingest` and the exact route scope:
 
 | Route | STS scope |
-| --- | --- |
+|---|---|
 | `GET /api/sessions/active` | `session-ingest:active-sessions.read` |
 | `POST /api/session/:sessionId/rename-notify` | `session-ingest:session-rename.notify` |
 

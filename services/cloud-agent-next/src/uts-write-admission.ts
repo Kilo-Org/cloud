@@ -20,7 +20,7 @@ export async function validateUtsWriteAdmission(params: {
   );
   const response = await fetch(url, {
     method: 'POST',
-    redirect: 'error',
+    redirect: 'manual',
     headers: {
       Authorization: `Bearer ${params.bearer}`,
       'Content-Type': 'application/json',

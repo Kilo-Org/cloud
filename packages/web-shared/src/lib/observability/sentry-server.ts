@@ -9,6 +9,10 @@ import { TRPC_ERROR_CODES_BY_KEY } from '@trpc/server/rpc';
 import { RESTRICTED_DATA_COLLECTION } from '@kilocode/web-shared/lib/observability/sentry-data-collection';
 import { isAnswerBudgetError } from '@kilocode/web-shared/lib/observability/answer-budget-error';
 import {
+  SESSION_MESSAGES_PAGE_PROCEDURE,
+  isSessionMessagesPageTimeout,
+} from '@kilocode/web-shared/lib/trpc/session-messages-page-timeout';
+import {
   dropTraceTransactionName,
   scrubSentryBreadcrumb,
   scrubSentryEvent,
@@ -193,7 +197,11 @@ export function initServerSentry(): void {
         return null;
       }
 
-      if (isTRPC4xxError(hint.originalException)) {
+      if (
+        isTRPC4xxError(hint.originalException) ||
+        (event.contexts?.trpc?.procedure_path === SESSION_MESSAGES_PAGE_PROCEDURE &&
+          isSessionMessagesPageTimeout(hint.originalException))
+      ) {
         return null;
       }
 

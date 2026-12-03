@@ -17,6 +17,7 @@ import { initTRPC, TRPCError } from '@trpc/server';
 import { DrizzleQueryError } from 'drizzle-orm';
 import { z } from 'zod';
 import { initServerSentry } from '@kilocode/web-shared/lib/observability/sentry-server';
+import { ServiceFetchTimeoutError } from '@kilocode/web-shared/lib/service-fetch-timeout';
 import {
   captureUtsOrgMembershipDenial,
   getUtsOrgMembershipDenialTags,
@@ -429,6 +430,44 @@ describe('initServerSentry through the real SDK pipeline', () => {
       });
     });
     expect((await sentEventFor(message))?.fingerprint).toEqual(['existing-group']);
+  });
+
+  test('filters only the typed session messages page timeout', async () => {
+    const t = initTRPC.create();
+    const procedure = t.procedure.use(trpcMiddleware({ attachRpcInput: false }));
+    const unavailable = (cause: Error) => new TRPCError({ code: 'SERVICE_UNAVAILABLE', cause });
+    const pageUnavailable = new Error('Unexpected transcript failure');
+    const timeout = () => new ServiceFetchTimeoutError(8_000, 8_000, 'response_body');
+    let pageCause: Error = timeout();
+    const caller = t
+      .router({
+        cliSessionsV2: t.router({
+          getSessionMessagesPage: procedure.query(() => {
+            throw unavailable(pageCause);
+          }),
+          getSessionMessages: procedure.query(() => {
+            throw unavailable(timeout());
+          }),
+        }),
+      })
+      .createCaller({});
+
+    await expect(caller.cliSessionsV2.getSessionMessagesPage()).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+    });
+    expect(await sentEvents()).toHaveLength(0);
+
+    pageCause = pageUnavailable;
+    await expect(caller.cliSessionsV2.getSessionMessagesPage()).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+    });
+    await expect(caller.cliSessionsV2.getSessionMessages()).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+    });
+    expect((await sentEvents()).map(event => event.contexts?.trpc?.procedure_path).sort()).toEqual([
+      'cliSessionsV2.getSessionMessages',
+      'cliSessionsV2.getSessionMessagesPage',
+    ]);
   });
 
   test('removes bound values from formatted query errors in event text', async () => {

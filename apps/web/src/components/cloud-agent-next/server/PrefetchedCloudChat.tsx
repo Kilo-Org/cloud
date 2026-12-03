@@ -12,6 +12,7 @@ import {
 } from '@kilocode/cloud-agent-sdk';
 import { cloudSessionMessagesPageSchema } from '@kilocode/cloud-agent-sdk/schemas';
 import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
+import { isSessionMessagesPageTimeout } from '@kilocode/web-shared/lib/trpc/session-messages-page-timeout';
 import { rootRouter } from '@/routers/root-router';
 import { toFetchedSessionData } from '../fetched-session-data';
 import {
@@ -117,8 +118,11 @@ async function readFirstPage(
     },
     sessionId,
     {}
-  );
-  if (outcome.kind !== 'success') return null;
+  ).catch((error: unknown) => {
+    if (isSessionMessagesPageTimeout(error)) return null;
+    throw error;
+  });
+  if (outcome?.kind !== 'success') return null;
   const { kind: _kind, ...page } = outcome;
   return page;
 }

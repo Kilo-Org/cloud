@@ -12,7 +12,6 @@ secrets:
 audiences:
   - cloud-agent-next
   - uts
-  - cloud-agent-next
 scopes:
   - cloud-agent-next:session.prepare
   - cloud-agent-next:balance.bypass

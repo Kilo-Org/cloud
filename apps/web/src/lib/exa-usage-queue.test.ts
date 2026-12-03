@@ -67,6 +67,7 @@ const { handleFetch } = jest.requireActual<{
   handleFetch: (
     request: Request,
     env: {
+      STS_ENVIRONMENT: 'staging';
       USAGE_INGEST_PUBLISH_SECRET: string;
       USAGE_INGEST_ENKRYPT_QUEUE: { send: (message: unknown) => Promise<void> };
     }
@@ -93,6 +94,7 @@ async function routeFetch(input: string | URL | Request, init?: RequestInit): Pr
   }
   if (url === INGEST_URL) {
     return handleFetch(new Request(url, init), {
+      STS_ENVIRONMENT: 'staging',
       USAGE_INGEST_PUBLISH_SECRET: 'synthetic-publish-secret',
       USAGE_INGEST_ENKRYPT_QUEUE: {
         send: async message => {

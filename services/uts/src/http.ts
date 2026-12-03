@@ -5,7 +5,11 @@ import {
   UTS_BOT_TOKEN_PATH,
   UTS_PAT_PROBE_PATH,
   UTS_ORGANIZATION_AUTHORITY_HOLD_PATH,
+  UTS_PREVIEW_SESSION_PATH,
+  UTS_PREVIEW_SESSION_VERIFY_PATH,
   UTS_PROTECTED_RESOURCE_METADATA_PATH,
+  UTS_RUNTIME_HANDLE_PATH,
+  UTS_RUNTIME_HANDLE_VERIFY_PATH,
   UTS_SANDBOX_GRANT_PATH,
   UTS_SANDBOX_TOKEN_PATH,
   UTS_WORKFLOW_GRANTS_PATH,
@@ -72,6 +76,8 @@ import {
   handleWorkflowTokenRequest,
 } from './workflow-grants/routes';
 import { workflowGrantAccess } from './workflow-grants/store';
+import { handleRuntimeHandleRequest } from './local-credentials/runtime-handles';
+import { handlePreviewSessionRequest } from './local-credentials/preview-sessions';
 
 /**
  * What only the development entry adds: a choice of the synthetic sign-in hand-off, a failing
@@ -426,6 +432,26 @@ export async function handleRequest(
       sandboxRouteDeps(env, ctx, config, mint)
     );
     if (sandbox !== null) return sandbox;
+  }
+  if (pathname === UTS_RUNTIME_HANDLE_PATH || pathname === UTS_RUNTIME_HANDLE_VERIFY_PATH) {
+    if (env.UTS_SANDBOX_GRANT_ROUTES !== 'on') return jsonResponse({ error: 'not_found' }, 404);
+    const binding = identityStoreBinding(env);
+    return await handleRuntimeHandleRequest(request, {
+      config,
+      context: ctx,
+      callers: mint.serviceTokens,
+      connectionString: binding.kind === 'ready' ? binding.connectionString : null,
+    });
+  }
+  if (pathname === UTS_PREVIEW_SESSION_PATH || pathname === UTS_PREVIEW_SESSION_VERIFY_PATH) {
+    if (env.UTS_PREVIEW_SESSION_ROUTES !== 'on') return jsonResponse({ error: 'not_found' }, 404);
+    const binding = identityStoreBinding(env);
+    return await handlePreviewSessionRequest(request, {
+      config,
+      context: ctx,
+      callers: mint.serviceTokens,
+      connectionString: binding.kind === 'ready' ? binding.connectionString : null,
+    });
   }
   if (pathname === SESSION_INGEST_RUNTIME_TOKEN_PATH) {
     return await handleRuntimeTokenRequest(request, runtimeTokenDeps(env, ctx, config, mint));

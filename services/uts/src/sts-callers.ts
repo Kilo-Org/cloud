@@ -13,6 +13,10 @@ import {
   UTS_GRANTS_LIVE_WORKLOADS,
   UTS_GUIDED_START_SCOPE,
   UTS_INTERNAL_WORKLOADS,
+  UTS_PREVIEW_SESSION_ISSUE_SCOPE,
+  UTS_PREVIEW_SESSION_VERIFY_SCOPE,
+  UTS_RUNTIME_HANDLE_ISSUE_SCOPE,
+  UTS_RUNTIME_HANDLE_VERIFY_SCOPE,
   UTS_SANDBOX_GRANT_ISSUE_SCOPE,
   UTS_SANDBOX_TOKEN_MINT_SCOPE,
   UTS_SANDBOX_WORKLOAD,
@@ -63,10 +67,12 @@ const WEB_AUTHORITY_SCOPES: ReadonlySet<string> = new Set([
   ...Object.values(UTS_SUBJECT_OPERATIONS).map(operation => operation.scope),
 ]);
 
-/** The two sandbox route scopes, served only by the Cloud Agent workload and only while on. */
+/** The sandbox grant and runtime handle route scopes: Cloud Agent only, and only while on. */
 const SANDBOX_SCOPES: ReadonlySet<string> = new Set([
   UTS_SANDBOX_GRANT_ISSUE_SCOPE,
   UTS_SANDBOX_TOKEN_MINT_SCOPE,
+  UTS_RUNTIME_HANDLE_ISSUE_SCOPE,
+  UTS_RUNTIME_HANDLE_VERIFY_SCOPE,
 ]);
 
 /**
@@ -92,6 +98,12 @@ function internalAdmission(
   }
   if (SANDBOX_SCOPES.has(routeScope)) {
     return sandboxGrantsEnabled && workload === UTS_SANDBOX_WORKLOAD && tokenScope === routeScope;
+  }
+  if (
+    routeScope === UTS_PREVIEW_SESSION_ISSUE_SCOPE ||
+    routeScope === UTS_PREVIEW_SESSION_VERIFY_SCOPE
+  ) {
+    return workload === UTS_SANDBOX_WORKLOAD && tokenScope === routeScope;
   }
   if (
     routeScope === UTS_GUIDED_START_SCOPE ||
@@ -131,6 +143,10 @@ const UTS_STS_SCOPES = [
     UTS_GRANTS_LIVE_SCOPE,
     UTS_SANDBOX_GRANT_ISSUE_SCOPE,
     UTS_SANDBOX_TOKEN_MINT_SCOPE,
+    UTS_RUNTIME_HANDLE_ISSUE_SCOPE,
+    UTS_RUNTIME_HANDLE_VERIFY_SCOPE,
+    UTS_PREVIEW_SESSION_ISSUE_SCOPE,
+    UTS_PREVIEW_SESSION_VERIFY_SCOPE,
     SESSION_INGEST_RUNTIME_MINT_STS_SCOPE,
     UTS_WORKFLOW_TOKEN_MINT_SCOPE,
   ]),

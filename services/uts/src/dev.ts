@@ -214,7 +214,13 @@ async function localStackRequest(
   if (url.origin !== config.endpoints.issuer) return new Response(null, { status: 403 });
   if (url.pathname.startsWith('/__dev/')) return new Response(null, { status: 404 });
   return await handleRequest(request, env, ctx, {
-    ...deployedStsCallers(config, ctx),
+    ...deployedStsCallers(
+      config,
+      ctx,
+      undefined,
+      env.UTS_WEB_AUTHORITY_CALLERS === 'on',
+      env.UTS_SANDBOX_GRANT_ROUTES === 'on'
+    ),
     scopes: developmentScopes,
     signer: null,
     recordingMailer,

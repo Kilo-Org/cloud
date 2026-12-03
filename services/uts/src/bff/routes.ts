@@ -15,6 +15,7 @@ import {
   UtsScopeSchema,
   UtsTicketPurposeSchema,
   UtsTicketResourceSchema,
+  parsePreviewTicketResource,
   resourceOriginOf,
   ticketMappingOfScope,
 } from '@kilocode/uts-contracts';
@@ -235,6 +236,12 @@ async function mintSessionTicket(
       : null;
   if (resource !== null && !resource.success) {
     return oauthError('invalid_request', 400, 'resource_id is malformed');
+  }
+  if (
+    mapping.purpose === 'preview' &&
+    (!resource?.success || parsePreviewTicketResource(resource.data) === null)
+  ) {
+    return oauthError('invalid_request', 400, 'the preview target and port are required');
   }
   const ticket = randomCredential();
   const ticketHash = await sha256(ticket);

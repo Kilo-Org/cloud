@@ -24,6 +24,7 @@ audiences:
   - web
   - webhook-agent-ingest
   - security-auto-analysis
+  - uts
 scopes:
   - web:byoc-credentials.read
   - web:byoc-credentials.write
@@ -34,3 +35,7 @@ scopes:
   - webhook-agent-ingest:execution.callback
   - security-auto-analysis:analysis.callback
   - security-auto-analysis:remediation.callback
+  - uts:runtime-handle.issue
+  - uts:runtime-handle.verify
+  - uts:preview-session.issue
+  - uts:preview-session.verify

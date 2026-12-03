@@ -87,6 +87,8 @@ const FUNCTION_ONLY_TABLES = [
   // Migration 0017: only the attestation claim and settle functions reach them.
   'app_attest_keys',
   'code_attestations',
+  'runtime_handles',
+  'preview_sessions',
   // Migration 0047: only the sandbox grant end and issue functions reach it.
   'retired_sandbox_sessions',
   // Only the runtime Session Ingest functions reach it.
@@ -748,12 +750,15 @@ describe('functions', () => {
       { routine: 'import_bound_guided_account', grantee: 'uts_app' },
       { routine: 'import_bulk_account', grantee: 'uts_app' },
       { routine: 'import_portable_account_attested', grantee: 'uts_app' },
+      { routine: 'inspect_preview_entry', grantee: 'uts_app' },
       { routine: 'introspect_refresh_token', grantee: 'uts_app' },
       { routine: 'is_audit_event', grantee: 'uts_app' },
       { routine: 'is_scope', grantee: 'uts_app' },
       { routine: 'is_scope_set', grantee: 'uts_app' },
       { routine: 'issue_authorization_code', grantee: 'uts_app' },
       { routine: 'issue_grant_scope_ticket', grantee: 'uts_app' },
+      { routine: 'issue_preview_session', grantee: 'uts_app' },
+      { routine: 'issue_runtime_handle', grantee: 'uts_app' },
       { routine: 'issue_sandbox_grant', grantee: 'uts_app' },
       { routine: 'issue_ticket', grantee: 'uts_app' },
       { routine: 'issue_web_session_ticket', grantee: 'uts_app' },
@@ -818,6 +823,8 @@ describe('functions', () => {
       { routine: 'take_guided_provider_callback', grantee: 'uts_app' },
       { routine: 'take_guided_signin_continuation', grantee: 'uts_app' },
       { routine: 'verify_email_code', grantee: 'uts_app' },
+      { routine: 'verify_preview_session', grantee: 'uts_app' },
+      { routine: 'verify_runtime_handle', grantee: 'uts_app' },
       { routine: 'withdraw_third_party_consent', grantee: 'uts_app' },
     ]);
   });

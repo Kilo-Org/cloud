@@ -66,6 +66,11 @@ import {
   type SecurityFindingRecord,
 } from './db/queries.js';
 import { InsufficientCreditsError } from './launch.js';
+import {
+  readUnconfirmedSessionRegistration,
+  UNCONFIRMED_SESSION_REGISTRATION_MESSAGE,
+  UnconfirmedSessionRegistrationError,
+} from '@kilocode/worker-utils/cloud-agent-next-client';
 import { logger, sanitizedExceptionName } from './logger.js';
 import { readSecurityAutoAnalysisSecret } from './secrets';
 import { resolveFindingRepository } from './repository-identity.js';
@@ -78,6 +83,7 @@ const REMEDIATION_CONTENDED_DEFERRAL_SECONDS = 60;
 const REMEDIATION_PREPARE_SESSION_TIMEOUT_MS = 60_000;
 const REMEDIATION_PRELAUNCH_RECOVERY_LIMIT = 100;
 const REMEDIATION_PRELAUNCH_FAILURE_CODE = 'PRELAUNCH_TIMEOUT';
+const REMEDIATION_REGISTRATION_UNCONFIRMED_CODE = 'LAUNCH_REGISTRATION_UNCONFIRMED';
 const REMEDIATION_PRELAUNCH_READ_FAILURE_CODE = 'PRELAUNCH_READ_FAILED';
 const APPLY_AUTO_REMEDIATION_SCAN_LIMIT = 200;
 const ACTIVE_ATTEMPT_STATUSES = ['queued', 'launching', 'running'] as const;
@@ -1002,7 +1008,8 @@ async function transitionAttemptLaunchFailure(params: {
     ? and(
         ownedLaunchingClaimWhere(params.attempt),
         lte(security_remediation_attempts.claimed_at, params.recoverClaimedBefore.toISOString()),
-        isNull(security_remediation_attempts.cancellation_requested_at)
+        isNull(security_remediation_attempts.cancellation_requested_at),
+        sql`${security_remediation_attempts.failure_code} IS NOT DISTINCT FROM ${params.attempt.failure_code}`
       )
     : ownedActiveClaimWhere(params.attempt);
   const applied = await params.db.transaction(async tx => {
@@ -1170,7 +1177,10 @@ export async function recoverStaleRemediationLaunchAttempts(
         continue;
       }
 
-      const terminal = attempt.launch_attempt_count >= REMEDIATION_LAUNCH_MAX_ATTEMPTS;
+      const registrationUnconfirmed =
+        attempt.failure_code === REMEDIATION_REGISTRATION_UNCONFIRMED_CODE;
+      const terminal =
+        registrationUnconfirmed || attempt.launch_attempt_count >= REMEDIATION_LAUNCH_MAX_ATTEMPTS;
       let finding: SecurityFindingRecord | null = null;
       if (terminal) {
         finding = await getSecurityFindingById(db, attempt.finding_id);
@@ -1180,9 +1190,13 @@ export async function recoverStaleRemediationLaunchAttempts(
         db,
         attempt,
         finding: finding ?? undefined,
-        failureCode: REMEDIATION_PRELAUNCH_FAILURE_CODE,
-        errorMessage: 'Remediation launch did not start before the prelaunch timeout',
-        retryable: true,
+        failureCode: registrationUnconfirmed
+          ? REMEDIATION_REGISTRATION_UNCONFIRMED_CODE
+          : REMEDIATION_PRELAUNCH_FAILURE_CODE,
+        errorMessage: registrationUnconfirmed
+          ? UNCONFIRMED_SESSION_REGISTRATION_MESSAGE
+          : 'Remediation launch did not start before the prelaunch timeout',
+        retryable: !registrationUnconfirmed,
         recoverClaimedBefore: params.claimedBefore,
       });
       if (!transition.applied) continue;
@@ -1405,6 +1419,13 @@ async function launchAttempt(params: {
     findingUrl: buildFindingUrl(params.env, params.finding.id),
   });
 
+  const fenced = await params.db
+    .update(security_remediation_attempts)
+    .set({ failure_code: REMEDIATION_REGISTRATION_UNCONFIRMED_CODE, updated_at: sql`now()` })
+    .where(ownedLaunchingClaimWhere(params.attempt))
+    .returning({ id: security_remediation_attempts.id });
+  if (fenced.length === 0) return { status: 'claim-lost' };
+
   const prepare = params.env.CLOUD_AGENT_NEXT.fetch(
     new Request('https://cloud-agent-next/trpc/prepareSession', {
       method: 'POST',
@@ -1437,7 +1458,10 @@ async function launchAttempt(params: {
         })
       : await prepare;
   if (!prepareResponse.ok) {
-    const text = (await prepareResponse.text()).replaceAll(attemptToken, '[redacted]');
+    const body = await prepareResponse.text();
+    const unconfirmed = readUnconfirmedSessionRegistration(prepareResponse.status, body);
+    if (unconfirmed) throw unconfirmed;
+    const text = body.replaceAll(attemptToken, '[redacted]');
     throw new Error(text || `prepareSession failed with ${prepareResponse.status}`);
   }
   const parsedPrepare = PrepareSessionResponseSchema.safeParse(await prepareResponse.json());
@@ -1465,6 +1489,7 @@ async function launchAttempt(params: {
         cloud_agent_session_id: cloudAgentSessionId,
         kilo_session_id: kiloSessionId,
         callback_attempt_token_hash: await hashToken(attemptToken),
+        failure_code: null,
         launched_at: sql`now()`,
         updated_at: sql`now()`,
       })
@@ -1702,14 +1727,19 @@ export async function processRemediationAttempt(params: {
     }
     return 'launched';
   } catch (error) {
+    const registrationUnconfirmed = error instanceof UnconfirmedSessionRegistrationError;
+    const insufficientCredits = error instanceof InsufficientCreditsError;
     const transition = await transitionAttemptLaunchFailure({
       db,
       attempt,
       finding,
-      failureCode:
-        error instanceof InsufficientCreditsError ? 'INSUFFICIENT_CREDITS' : 'LAUNCH_UPSTREAM_5XX',
+      failureCode: registrationUnconfirmed
+        ? REMEDIATION_REGISTRATION_UNCONFIRMED_CODE
+        : insufficientCredits
+          ? 'INSUFFICIENT_CREDITS'
+          : 'LAUNCH_UPSTREAM_5XX',
       errorMessage: error instanceof Error ? error.message : String(error),
-      retryable: !(error instanceof InsufficientCreditsError),
+      retryable: !registrationUnconfirmed && !insufficientCredits,
     });
     if (transition.terminal) {
       await emitRemediationTerminalLifecycleEvent({

@@ -1537,6 +1537,16 @@ const WORKFLOW_EXCHANGE_WORKERS = [
   'security-auto-analysis',
 ];
 
+/** The UTS local-credential scopes a Worker holds in production outside phase 2 C1. */
+const UTS_LOCAL_CREDENTIAL_SCOPES: Readonly<Record<string, readonly string[]>> = {
+  'cloud-agent-next': [
+    'uts:runtime-handle.issue',
+    'uts:runtime-handle.verify',
+    'uts:preview-session.issue',
+    'uts:preview-session.verify',
+  ],
+};
+
 describe('phase 2 C1 grants of the shipped policies', () => {
   /**
    * Each phase 2 C1 scope and its exact senders, as documented in scopes.ts.
@@ -1647,6 +1657,10 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'uts:accounts.guided.resume': 'UTS guided reconnect; grant requires rollout approval',
     'uts:sandbox-grant.issue': 'UTS sandbox grant; no shipped grant',
     'uts:sandbox-token.mint': 'UTS sandbox broker mint; no shipped grant',
+    'uts:runtime-handle.issue': 'UTS sandbox-local handle',
+    'uts:runtime-handle.verify': 'UTS sandbox-local handle',
+    'uts:preview-session.issue': 'UTS preview-host session',
+    'uts:preview-session.verify': 'UTS preview-host session',
     'ai-gateway-secure-proxy:request.forward': 'phase 4',
     'usage-ingest:usage.publish': 'phase 4',
     'web:usage.record': 'phase 4',
@@ -1763,6 +1777,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
         .map(([scope]) => scope);
       if (WORKFLOW_EXCHANGE_WORKERS.includes(workload)) own.push('uts:token-exchange');
       if (workload === 'auto-routing-benchmark') own.unshift('uts:bot-token.mint');
+      own.push(...(UTS_LOCAL_CREDENTIAL_SCOPES[workload] ?? []));
       expect(policyFor('production', workload)?.scopes).toEqual(own);
     }
   });
@@ -1897,6 +1912,21 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
         .forEnvironment(environment)
         .filter(policy => policy.scopes.some(scope => sandbox.includes(scope)))
     ).toEqual([]);
+  });
+
+  it.each([
+    'uts:runtime-handle.issue',
+    'uts:runtime-handle.verify',
+    'uts:preview-session.issue',
+    'uts:preview-session.verify',
+  ])('binds %s only to Cloud Agent in production', scope => {
+    for (const environment of STS_ENVIRONMENTS) {
+      const callers = policyIndex
+        .forEnvironment(environment)
+        .filter(policy => policy.scopes.includes(scope))
+        .map(policy => policy.workload);
+      expect(callers).toEqual(environment === 'production' ? ['cloud-agent-next'] : []);
+    }
   });
 
   it('keeps preview and the custom staging environment on staging, which grants neither', () => {

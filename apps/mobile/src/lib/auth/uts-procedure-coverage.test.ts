@@ -219,28 +219,31 @@ function procedurePath(raw: string): string | null {
   return segments.length < 2 ? null : segments.join('.');
 }
 
+/** Add every procedure path one file names, once per alias prefix it was bound to. */
+function addCalledPaths(source: string, paths: Set<string>): void {
+  const { prefix } = clientEntries(source);
+  const names = [...prefix.keys()].map(name => name.replaceAll('$', String.raw`\$`));
+  const callSite = new RegExp(
+    `\\b(${names.join('|')})\\.(${IDENTIFIER}(?:\\.${IDENTIFIER})+)`,
+    'g'
+  );
+  for (const match of source.matchAll(callSite)) {
+    const chain = match[2] ?? '';
+    for (const base of prefix.get(match[1] ?? '') ?? new Set<string>()) {
+      const path = procedurePath(base === '' ? chain : `${base}.${chain}`);
+      if (path !== null) {
+        paths.add(path);
+      }
+    }
+  }
+}
+
 /** Every procedure path the app names through any client or alias, without client accessors. */
 function calledProcedurePaths(): ReadonlySet<string> {
   const paths = new Set<string>();
   for (const file of sourceFiles(SOURCE_ROOT)) {
     if (file !== COVERAGE_FILE) {
-      const source = readFileSync(file, 'utf8');
-      const { prefix } = clientEntries(source);
-      const names = [...prefix.keys()].map(name => name.replaceAll('$', String.raw`\$`));
-      const callSite = new RegExp(
-        `\\b(${names.join('|')})\\.(${IDENTIFIER}(?:\\.${IDENTIFIER})+)`,
-        'g'
-      );
-      for (const match of source.matchAll(callSite)) {
-        const bases = prefix.get(match[1] ?? '') ?? new Set<string>();
-        const chain = match[2] ?? '';
-        for (const base of bases) {
-          const path = procedurePath(base === '' ? chain : `${base}.${chain}`);
-          if (path !== null) {
-            paths.add(path);
-          }
-        }
-      }
+      addCalledPaths(readFileSync(file, 'utf8'), paths);
     }
   }
   return paths;

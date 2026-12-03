@@ -2997,6 +2997,13 @@
       "when": 1796320751512,
       "tag": "0427_work_grant_retirement_delivery",
       "breakpoints": true
+    },
+    {
+      "idx": 428,
+      "version": "7",
+      "when": 1796323537028,
+      "tag": "0428_workspace_read_model",
+      "breakpoints": true
     }
   ]
 }

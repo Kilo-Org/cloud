@@ -150,7 +150,7 @@ A user's or organization's own key for that provider still serves the model.
 | `deniedAutoRoutingCandidates` in `auto-routing-denied-models.ts` | Auto routing skips a candidate whose allowed providers are all ignored, unless an organization key serves it |
 | `routeRejection` in `handlers/llm-proxy-provider-policy.ts` | Refuses such a request and names the providers that can serve the model |
 | `gateway-settings-candidates.ts` | Applies the rule under OpenRouter off and inference regions |
-| `isKiloByokOnlyOffering` in `apps/web/src/components/organizations/providers-and-models/kilo-byok-only-offerings.ts` | Hardcoded "BYOK only" tag for the Bedrock rule on the Providers & Models page |
+| `isKiloByokOnlyOffering` in `apps/web/src/components/organizations/providers-and-models/kilo-byok-only-offerings.ts` | Hardcoded "BYOK only" tag for the Bedrock rule in the Providers & Models model list and both details dialogs |
 
 Keep these in sync when the rule changes.
 

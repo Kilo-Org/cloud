@@ -22,6 +22,10 @@ import {
   PolicyPill,
   ProviderPolicyTag,
 } from '@/components/organizations/providers-and-models/PolicyPills';
+import {
+  isKiloByokOnlyOffering,
+  KILO_BYOK_ONLY_OFFERING_DESCRIPTION,
+} from '@/components/organizations/providers-and-models/kilo-byok-only-offerings';
 import type {
   ProviderModelRow,
   ProviderRow,
@@ -169,6 +173,10 @@ export function ProviderDetailsDialog({
             <TableBody>
               {infoProviderModels.map(model => {
                 const isAllowed = allowedModelIds.has(model.modelId);
+                const kiloByokOnly =
+                  !!infoProvider &&
+                  !infoProvider.byokOnly &&
+                  isKiloByokOnlyOffering(model.modelId, infoProvider.providerSlug);
                 return (
                   <TableRow key={model.modelId}>
                     <TableCell>
@@ -181,10 +189,16 @@ export function ProviderDetailsDialog({
                       />
                     </TableCell>
                     <TableCell>
-                      <div className="font-medium">{model.modelName}</div>
+                      <div className="flex items-center gap-2">
+                        <span className="font-medium">{model.modelName}</span>
+                        <ByokOnlyTag
+                          value={kiloByokOnly}
+                          description={KILO_BYOK_ONLY_OFFERING_DESCRIPTION}
+                        />
+                      </div>
                       <div className="text-muted-foreground mt-0.5 text-xs">{model.modelId}</div>
                     </TableCell>
-                    {infoProvider?.byokOnly ? (
+                    {infoProvider?.byokOnly || kiloByokOnly ? (
                       <TableCell colSpan={2}>
                         <ByokOnlyPriceCell />
                       </TableCell>

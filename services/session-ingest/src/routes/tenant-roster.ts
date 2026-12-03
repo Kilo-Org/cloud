@@ -4,7 +4,7 @@ import { getWorkerDb } from '@kilocode/db/client';
 import { extractBearerToken, hasEffectiveOrganizationAccess } from '@kilocode/worker-utils';
 import { KILO_CLI_CLIENT_ID } from '@kilocode/uts-contracts';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
-import { getTenantConnection } from '../dos/TenantConnectionDO';
+import { getTenantConnection, ROSTER_GRANT_HEADER } from '../dos/TenantConnectionDO';
 import type { Env } from '../env';
 import { requestContext } from '../request-context';
 import { liveRosterEnabled } from '../services/live-roster';
@@ -64,15 +64,16 @@ export const tenantRosterApi = new Hono<{ Bindings: Env }>().get(
     return getTenantConnection(c.env, caller.userId, caller.org).fetch(
       'https://tenant-roster.internal/connect',
       {
-        method: 'POST',
-        headers: { Upgrade: 'websocket' },
-        body: JSON.stringify({
-          sub: caller.userId,
-          sid: caller.sessionId,
-          issuedAt: claims.iat,
-          expiresAt: claims.exp,
-          organizationId: caller.org,
-        }),
+        headers: {
+          Upgrade: 'websocket',
+          [ROSTER_GRANT_HEADER]: JSON.stringify({
+            sub: caller.userId,
+            sid: caller.sessionId,
+            issuedAt: claims.iat,
+            expiresAt: claims.exp,
+            organizationId: caller.org,
+          }),
+        },
       }
     );
   }

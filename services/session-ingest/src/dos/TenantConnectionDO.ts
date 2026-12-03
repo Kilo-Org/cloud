@@ -29,6 +29,7 @@ const messageSchema = z.discriminatedUnion('type', [
     type: z.literal('heartbeat'),
     instanceId: z.uuid(),
     sessionIds: z.array(sessionIdSchema).max(256),
+    confirmationId: z.uuid().optional(),
   }),
   z.object({
     type: z.literal('response'),
@@ -45,6 +46,8 @@ export function getTenantConnection(env: Env, userId: string, organizationId: st
   return namespace.get(namespace.idFromName(JSON.stringify([userId, organizationId])));
 }
 
+export const ROSTER_GRANT_HEADER = 'X-Kilo-Roster-Grant';
+
 export class TenantConnectionDO extends DurableObject<Env> {
   private readonly pending = new Map<
     string,
@@ -53,7 +56,11 @@ export class TenantConnectionDO extends DurableObject<Env> {
   private readonly heartbeats = new WeakMap<WebSocket, Promise<void>>();
 
   async fetch(request: Request): Promise<Response> {
-    const grant = rosterGrantSchema.parse(await request.json());
+    // A WebSocket upgrade carries no body through the stub, so the Worker names the verified grant
+    // in a header only it sets; the DO is not reachable from outside the Worker.
+    const grant = rosterGrantSchema.parse(
+      JSON.parse(request.headers.get(ROSTER_GRANT_HEADER) ?? '')
+    );
     const pair = new WebSocketPair();
     const server = pair[1];
     const attachment: Attachment = { ...grant, incarnation: crypto.randomUUID(), sessionIds: [] };
@@ -204,7 +211,13 @@ export class TenantConnectionDO extends DurableObject<Env> {
         grant.instanceId = frame.instanceId;
         ws.serializeAttachment(grant);
         if (ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify({ type: 'heartbeat_ack', ...result }));
+          ws.send(
+            JSON.stringify({
+              type: 'heartbeat_ack',
+              confirmationId: frame.confirmationId,
+              confirmedSessionIds: result.claimed,
+            })
+          );
         }
       } catch {
         ws.close(1013, 'Roster unavailable');

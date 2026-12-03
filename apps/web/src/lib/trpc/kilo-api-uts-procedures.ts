@@ -16,8 +16,10 @@ import {
 /**
  * The `/api/trpc` procedures that accept a first-party UTS token, each with the one scope it
  * needs. Only ordinary self-scoped procedures whose scope is already registered belong here: never
- * an admin, step-up, test, debug, Cloud Agent, KiloClaw, credential, session, cross-resource or
- * cost-incurring procedure. Every other procedure takes the legacy bearer only.
+ * an admin, step-up, test, debug, KiloClaw, credential, cross-resource or cost-incurring
+ * procedure. Cloud Agent and session reads appear only where the registry entry itself admits
+ * the mobile client, and those routes stay personal. Every other procedure takes the legacy
+ * bearer only.
  */
 export const KILO_API_UTS_PROCEDURE_SCOPES: Readonly<Record<string, KiloApiUtsScope>> = {
   'user.getMe': KILO_API_UTS_SCOPES.profileRead,
@@ -30,6 +32,17 @@ export const KILO_API_UTS_PROCEDURE_SCOPES: Readonly<Record<string, KiloApiUtsSc
   'user.registerPushToken': KILO_API_UTS_SCOPES.deliveryManage,
   'user.unregisterPushToken': KILO_API_UTS_SCOPES.deliveryManage,
   'feedback.submit': KILO_API_UTS_SCOPES.feedbackWrite,
+  // The mobile app's personal Cloud Agent history. Every route reads only the caller's own
+  // personal (non-organization) sessions; organization transcript routes stay unlisted.
+  'activeSessions.list': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'activeSessions.listInstances': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'cliSessionsV2.list': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'cliSessionsV2.search': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'cliSessionsV2.get': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'cliSessionsV2.getWithRuntimeState': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'cliSessionsV2.getSessionMessagesPage': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'cloudAgentNext.getSession': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'cloudAgentNext.getSessionMessagesPage': KILO_API_UTS_SCOPES.cloudAgentSessionHistoryHydrate,
   'modelPreferences.get': KILO_API_UTS_SCOPES.modelPreferencesRead,
   'modelPreferences.setLastSelected': KILO_API_UTS_SCOPES.modelPreferencesWrite,
   'modelPreferences.clearLastSelected': KILO_API_UTS_SCOPES.modelPreferencesWrite,
@@ -39,14 +52,15 @@ export const KILO_API_UTS_PROCEDURE_SCOPES: Readonly<Record<string, KiloApiUtsSc
 };
 
 /**
- * The scopes whose tRPC receiver also admits only the registry's clients. The Chat procedures are
- * the extension's own; every other listed procedure keeps its historical client behavior, and the
- * shared verifier never enforces a registry client list.
+ * The scopes whose tRPC receiver admits only the registry's clients. Other procedures keep
+ * their historical client behavior; the shared verifier does not enforce a registry client list.
  */
 const KILO_API_UTS_CLIENT_ENFORCED_SCOPES: ReadonlySet<KiloApiUtsScope> = new Set([
   KILO_API_UTS_SCOPES.modelPreferencesRead,
   KILO_API_UTS_SCOPES.modelPreferencesWrite,
   KILO_API_UTS_SCOPES.deliveryManage,
+  KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  KILO_API_UTS_SCOPES.cloudAgentSessionHistoryHydrate,
 ]);
 
 export function hostedRepositoryUtsPolicy(

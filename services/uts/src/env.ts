@@ -154,6 +154,8 @@ export type UtsConfig = {
 
 export type Env = {
   UTS_ENVIRONMENT: string;
+  /** `true` lets UTS mint the personal Cloud Agent history hydrate scope; absent is off. */
+  UTS_HISTORY_HYDRATE_ISSUANCE?: string;
   DO_JURISDICTION: string;
   /** Exact browser-owned callbacks from the installed local proof extensions. */
   UTS_EXTENSION_REDIRECT_URIS?: string;

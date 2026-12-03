@@ -277,8 +277,8 @@ export function RepositorySettingsScreen({ scope }: Readonly<{ scope: string }>)
 
   // The GitHub settings page is where installation access is widened on the
   // web, and `openAppShellHandoff` resolves when that page closes — on both
-  // platforms it awaits the browser's own dismissal (a launch it could not
-  // complete is toasted by that helper and still resolves). Reading the
+  // platforms it awaits the browser's own dismissal (a launch or mint it could
+  // not complete is toasted by that helper and still resolves). Reading the
   // repository list again on that return edge is what makes a grant show up
   // here: without it the cached empty answer stays fresh for the whole stale
   // window, and the disabled agent's enable rule counts exactly these

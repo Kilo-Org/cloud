@@ -2111,7 +2111,8 @@
       "reauthorizeButton": "Znova autorizovať aplikáciu GitHub",
       "reauthorizeDescription": "Bezpečnostný agent vyžaduje oprávnenie na čítanie upozornení zo služby Dependabot. Znova autorizujte aplikáciu GitHub, aby ste jej udelili toto oprávnenie.",
       "reauthorizeTitle": "Vyžadujú sa ďalšie oprávnenia",
-      "retryFailed": "Bezpečnostného agenta sa stále nepodarilo načítať. Skontrolujte pripojenie a skúste to znova."
+      "retryFailed": "Bezpečnostného agenta sa stále nepodarilo načítať. Skontrolujte pripojenie a skúste to znova.",
+      "setupFailed": "Nastavenie pripojenia k platforme GitHub sa nepodarilo spustiť. Skúste to znova."
     },
     "queuedActionUntracked": "Akciu zaradenú do frontu už nemožno sledovať. Obnovte zobrazenie, aby ste videli aktuálny stav.",
     "initialSyncAdmissionFailed": "Bezpečnostný agent bol zapnutý, ale prvú synchronizáciu sa nepodarilo zaradiť do frontu. Spustite synchronizáciu znova.",

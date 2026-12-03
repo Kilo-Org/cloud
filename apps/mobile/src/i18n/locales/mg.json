@@ -2023,7 +2023,8 @@
       "reauthorizeButton": "Omeo alalana indray ny rindranasa GitHub",
       "reauthorizeDescription": "Mila ny alalana ny mpanampy amin'ny fiarovana hamaky ny fampandrenesan'ny Dependabot. Omeo alalana indray ny rindranasa GitHub mba hanomezana azy io alalana io.",
       "reauthorizeTitle": "Ilaina ny alalana fanampiny",
-      "retryFailed": "Tsy nety nampidirina ny mpanampy amin'ny fiarovana. Jereo ny fifandraisanao dia andramo indray azafady."
+      "retryFailed": "Tsy nety nampidirina ny mpanampy amin'ny fiarovana. Jereo ny fifandraisanao dia andramo indray azafady.",
+      "setupFailed": "Tsy nety natomboka ny fametrahana ny GitHub. Andramo indray azafady."
     },
     "queuedActionUntracked": "Tsy azo arahi-maso intsony ny asa iray voalahatra. Havaozy ny angona hijerena ny sata farany.",
     "initialSyncAdmissionFailed": "Nalefa ny mpanampy amin'ny fiarovana, saingy tsy nety nalahatra ny fampifanarahana voalohany. Ampifanaraho indray.",

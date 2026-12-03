@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { AccessibleStatus } from '@/components/ui/accessible-status';
+import { RoleRefusalNotice } from '@/components/security-agent/role-refusal-notice';
 import { EmptyState, StateAction } from '@/components/empty-state';
 import { GitHubIcon } from '@/components/icons/github-icon';
 import { CenteredState } from '@/components/centered-state';
@@ -16,8 +17,24 @@ type SecurityAgentSetupProps<T> = {
   title: string;
   description: string;
   buttonLabel: string;
-  /** The shell start URL to open in the system browser. */
-  url: string;
+  /**
+   * Why the reader cannot start this connection themselves, once the server has
+   * refused it for their organization role. When set, the action is withheld:
+   * the body shows this sentence in an info callout in the button's own slot
+   * and never resolves a URL, so the screen cannot offer a press whose
+   * destination refuses the reader. A caller the server admits never sets it,
+   * so no device-side role read can deny a press.
+   */
+  readOnlyNotice?: string;
+  /**
+   * The URL to open. Undefined while the hand-off token is still being minted
+   * or after a failed mint: pressing the button then mints again and only opens
+   * once a URL exists, so a transient mint failure never replaces this screen
+   * with an error-only page.
+   */
+  url?: string;
+  /** Resolves the current URL (mints when the screen has none) before opening. */
+  resolveUrl: () => Promise<string | undefined>;
   /** Refreshes permission/config/repository queries after the browser closes. */
   onConnected: () => Promise<T>;
 };
@@ -26,7 +43,9 @@ export function SecurityAgentSetup<T>({
   title,
   description,
   buttonLabel,
+  readOnlyNotice,
   url,
+  resolveUrl,
   onConnected,
 }: Readonly<SecurityAgentSetupProps<T>>) {
   const [connecting, setConnecting] = useState(false);
@@ -45,7 +64,15 @@ export function SecurityAgentSetup<T>({
   const connect = async () => {
     setConnecting(true);
     try {
-      const wait = await openAuthorizationAndWaitForReturn(url);
+      // The screen may mount without a minted URL (failed or still-pending
+      // mint); resolve one now. Opening without a pre-minted token would fail
+      // closed on the web side, so a failed resolution aborts the connect.
+      const openUrl = (await resolveUrl()) ?? url;
+      if (!openUrl) {
+        setFailure(t('securityAgent.scopeEntry.setupFailed'));
+        return;
+      }
+      const wait = await openAuthorizationAndWaitForReturn(openUrl);
       // The page opened, so the previous failure no longer describes this
       // screen; the session itself decides what comes next.
       setFailure(null);
@@ -73,18 +100,34 @@ export function SecurityAgentSetup<T>({
         title={title}
         description={description}
         action={
-          <StateAction
-            label={buttonLabel}
-            icon={GitHubIcon}
-            loading={connecting}
-            disabled={connecting}
-            onPress={() => {
-              void connect();
-            }}
-          />
+          readOnlyNotice ? (
+            // The notice takes the action's place rather than sitting beside it:
+            // this reader has no press to make, and the sentence is the only
+            // thing left to say. It keeps the action's own slot — the state's
+            // one gap, full width — so a refusal that arrives after mount
+            // changes what the block says without re-centring it under the
+            // reader's eyes.
+            <RoleRefusalNotice message={readOnlyNotice} />
+          ) : (
+            <StateAction
+              label={buttonLabel}
+              icon={GitHubIcon}
+              loading={connecting}
+              disabled={connecting}
+              onPress={() => {
+                void connect();
+              }}
+            />
+          )
         }
       />
-      <AccessibleStatus message={failure} className="mt-3 text-center text-sm" />
+      {/* A notice leaves nothing to retry, so the press that produced this line
+          is no longer the screen's state: drop it rather than leave an error
+          beneath an action-less body. */}
+      <AccessibleStatus
+        message={readOnlyNotice ? null : failure}
+        className="mt-3 text-center text-sm"
+      />
     </CenteredState>
   );
 }

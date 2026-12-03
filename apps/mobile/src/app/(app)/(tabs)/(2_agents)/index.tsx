@@ -8,7 +8,7 @@ import { AgentSessionListScreen } from '@/components/agents/session-list-screen'
 import { AgentsViewSegment } from '@/components/todos/agents-view-segment';
 import { TodoListsScreen } from '@/components/todos/todo-lists-screen';
 import { runPendingWidgetActions } from '@/glanceable-ios/widget-actions';
-import { appShellStartUrl } from '@/lib/app-shell-handoff';
+import { appShellHandoffUrl } from '@/lib/app-shell-handoff';
 import { type AgentsView, parseAgentsViewParam } from '@/lib/agents-view';
 import {
   getGitHubInstallReturnOutcome,
@@ -109,7 +109,7 @@ export function buildGitHubInstallOutcomeAlert(
 
 /**
  * Recovery for a retryable installation outcome: the consumed install state
- * token is single-use, so open the shell install page again for a fresh
+ * token is single-use, so mint a fresh shell hand-off and reopen the install
  * flow. The flow returns to /cloud/sessions so the outcome can reach this tab
  * again.
  *
@@ -119,7 +119,7 @@ export function buildGitHubInstallOutcomeAlert(
  */
 async function retryGitHubInstall(organizationId?: string): Promise<void> {
   try {
-    const url = appShellStartUrl({
+    const url = await appShellHandoffUrl({
       page: 'github-app',
       ...(organizationId ? { organizationId } : {}),
     });
@@ -127,7 +127,7 @@ async function retryGitHubInstall(organizationId?: string): Promise<void> {
       ? WebBrowser.openBrowserAsync(url)
       : WebBrowser.openAuthSessionAsync(url));
   } catch {
-    // A browser failure is retryable: keep a working retry action so
+    // Mint or browser failure is retryable: keep a working retry action so
     // the user can recover without restarting the whole install flow.
     Alert.alert(
       i18n.t('agents.githubInstall.couldNotOpenTitle'),

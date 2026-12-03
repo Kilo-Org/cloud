@@ -2199,7 +2199,8 @@
       "reauthorizeButton": "Ailawdurdodi ap GitHub",
       "reauthorizeDescription": "Mae angen caniatâd ar yr Asiant diogelwch i ddarllen rhybuddion Dependabot. Ailawdurdodwch ap GitHub i roi'r caniatâd hwn.",
       "reauthorizeTitle": "Angen caniatadau ychwanegol",
-      "retryFailed": "Ni ellid llwytho'r Asiant diogelwch o hyd. Gwiriwch eich cysylltiad a cheisiwch eto."
+      "retryFailed": "Ni ellid llwytho'r Asiant diogelwch o hyd. Gwiriwch eich cysylltiad a cheisiwch eto.",
+      "setupFailed": "Ni ellid dechrau sefydlu GitHub. Ceisiwch eto."
     },
     "queuedActionUntracked": "Ni ellid olrhain gweithred yn y ciw mwyach. Adnewyddwch i weld y statws diweddaraf.",
     "initialSyncAdmissionFailed": "Galluogwyd yr Asiant diogelwch, ond ni ellid rhoi'r cysoniad cyntaf yn y ciw. Cysonwch eto.",

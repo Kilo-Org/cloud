@@ -2023,7 +2023,8 @@
       "reauthorizeButton": "Aplikeeshinii GitHub irra deebi'ii hayyami",
       "reauthorizeDescription": "Eejentiin nageenyaa akeekkachiisa Dependabot dubbisuu hayyama barbaada. Hayyama kana kennuuf aplikeeshinii GitHub irra deebi'ii hayyami.",
       "reauthorizeTitle": "Hayyamoonni dabalataa barbaachisu",
-      "retryFailed": "Eejentii nageenyaa ammaallee fe'uun hin danda'amne. Walqunnaa kee mirkaneessi irra deebi'ii yaali."
+      "retryFailed": "Eejentii nageenyaa ammaallee fe'uun hin danda'amne. Walqunnaa kee mirkaneessi irra deebi'ii yaali.",
+      "setupFailed": "Qophii GitHub jalqabuun hin danda'amne. Irra deebi'ii yaali."
     },
     "queuedActionUntracked": "Tarkaanfii tarree eegumsaa keessa jiru hordofuun kana booda hin danda'amne. Haala ammaa ilaaluuf haaromsi.",
     "initialSyncAdmissionFailed": "Eejentiin nageenyaa banameera, garuu walsimsiisuu jalqabaa tarree eegumsaatti dabaluun hin danda'amne. Irra deebi'ii walsimsiisi.",

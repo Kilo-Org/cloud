@@ -1418,7 +1418,8 @@
       "reauthorizeButton": "GitHub uygulamasını yeniden yetkilendir",
       "reauthorizeDescription": "Güvenlik ajanının Dependabot uyarılarını okuyabilmesi için izin gerekir. Bu izni vermek için GitHub uygulamasını yeniden yetkilendir.",
       "reauthorizeTitle": "Ek izinler gerekiyor",
-      "retryFailed": "Güvenlik ajanı hâlâ yüklenemedi. Bağlantını kontrol et ve tekrar dene."
+      "retryFailed": "Güvenlik ajanı hâlâ yüklenemedi. Bağlantını kontrol et ve tekrar dene.",
+      "setupFailed": "GitHub kurulumu başlatılamadı. Lütfen tekrar dene."
     },
     "settingsOverview": {
       "analysisModeSubtitle": "Analiz modu: {{mode}}",

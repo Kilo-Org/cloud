@@ -1,10 +1,11 @@
 import { isPersonalSecurityScope } from '@kilocode/app-shared/security-agent';
-import { useEffect } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
 import { AuditReportButton } from '@/components/security-agent/audit-report-button';
 import {
+  isHandoffRefusal,
   selectScopeEntryLoadFailure,
   selectScopeEntryView,
 } from '@/components/security-agent/scope-entry-render';
@@ -19,7 +20,7 @@ import { SecurityAgentSetup } from '@/components/security-agent/security-agent-s
 import { SettingsOverviewScreen } from '@/components/security-agent/settings-overview-screen';
 import { Skeleton } from '@/components/ui/skeleton';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
-import { appShellStartUrl } from '@/lib/app-shell-handoff';
+import { appShellHandoffUrl } from '@/lib/app-shell-handoff';
 import { SCREEN_GUTTER_CLASS } from '@/lib/layout';
 import { cn } from '@/lib/utils';
 import {
@@ -123,16 +124,85 @@ export function ScopeEntryScreen({ scope }: Readonly<{ scope: string }>) {
     isEnabled,
   });
 
-  // The shell's GitHub install page, opened in the system browser. The server
-  // checks the organization membership there, so a refused caller lands on the
-  // shell's own page instead of a decision the device cannot make. Reading the
-  // return edge is what brings the outcome back to this screen.
+  // Pre-mint the shell hand-off so the press opens a URL the screen already
+  // holds, and a mount-time failure never replaces the setup screen. Reading
+  // the return edge is what brings the outcome back to this screen.
   const orgId = isPersonalSecurityScope(scope) ? undefined : scope;
-  const connectUrl = appShellStartUrl({
-    page: 'github-app',
-    ...(orgId ? { organizationId: orgId } : {}),
-  });
+  const [mintUrl, setMintUrl] = useState<string | null>(null);
+  const [isMinting, setIsMinting] = useState(false);
+  const cancelledRef = useRef(false);
+  const mintUrlRef = useRef<string | null>(null);
+  // The hand-off mint resolves the caller's organization membership on the
+  // server, which is also where an elevated (Kilo admin) or inherited
+  // (parent-organization) membership is known — neither is visible in the
+  // device's membership read. So the press is offered until the server answers,
+  // and its `UNAUTHORIZED` answer retires the press for the owner notice.
+  const [handoffRefused, setHandoffRefused] = useState(false);
+
+  // A failed mint must not replace the setup screen with an error-only page:
+  // the setup state (with the audit-report action) stays usable and the press
+  // retries the mint before opening. The mount-time mint (`isInitial`) clears
+  // any previous URL and drives the skeleton; a press-time re-mint leaves the
+  // setup mounted — its own connecting spinner covers the wait, and unmounting
+  // it would drop that state mid-press. Resolves to whether a URL is
+  // available afterwards so the button handler can open immediately.
+  const performMint = useCallback(
+    async (isInitial = false): Promise<boolean> => {
+      if (isInitial) {
+        setMintUrl(null);
+        mintUrlRef.current = null;
+        setIsMinting(true);
+        setHandoffRefused(false);
+      }
+      try {
+        const url = await appShellHandoffUrl({
+          page: 'github-app',
+          ...(orgId ? { organizationId: orgId } : {}),
+        });
+        mintUrlRef.current = url;
+        if (!cancelledRef.current) {
+          setMintUrl(url);
+          setHandoffRefused(false);
+        }
+        return true;
+      } catch (error) {
+        // A refused membership is the answer this screen acts on; a transport or
+        // server failure leaves the press in place to retry.
+        if (!cancelledRef.current && isHandoffRefusal(error)) {
+          setHandoffRefused(true);
+        }
+        return false;
+      } finally {
+        if (isInitial && !cancelledRef.current) {
+          setIsMinting(false);
+        }
+      }
+    },
+    [orgId]
+  );
+
   const reauthUrl = permission.data?.reauthorizeUrl;
+
+  // Mint only when the entry view actually needs a fresh GitHub install URL:
+  // connect-github always, reauthorize only when the server offered no
+  // reauthorize URL. Dashboard and disabled-settings mounts must not mint —
+  // the token is a bearer credential and churning it on every visit is
+  // wasteful.
+  const shouldMint = view === 'connect-github' || (view === 'reauthorize' && !reauthUrl);
+
+  useEffect(() => {
+    cancelledRef.current = false;
+    if (shouldMint) {
+      void performMint(true);
+    }
+    return () => {
+      cancelledRef.current = true;
+    };
+  }, [performMint, shouldMint]);
+
+  // Never fall back to an unminted URL — an app-initiated open must carry a
+  // pre-minted token or the connect action must fail closed.
+  const connectUrl = mintUrl;
 
   const refetchAll = recovery.retry;
   const { clearLastAttemptFailed } = recovery;
@@ -232,6 +302,10 @@ export function ScopeEntryScreen({ scope }: Readonly<{ scope: string }>) {
 
   switch (view) {
     case 'connect-github': {
+      // A failed or pending mount-time mint keeps this setup screen up; the
+      // button resolves (re-mints) the URL on press. An error-only page here
+      // made the landing permanently unusable on a transient backend failure.
+      //
       // The audit action resolves after the capability read, so the band is
       // reserved at its height from the first frame: the icon cannot grow the
       // header when it lands.
@@ -244,19 +318,39 @@ export function ScopeEntryScreen({ scope }: Readonly<{ scope: string }>) {
             headerRightWidth={48}
             reserveHeaderRightSpace
           />
-          <SecurityAgentSetup
-            title={t('securityAgent.scopeEntry.connectTitle')}
-            description={t('securityAgent.scopeEntry.connectDescription')}
-            buttonLabel={t('securityAgent.scopeEntry.installApp')}
-            url={connectUrl}
-            onConnected={refetchAll}
-          />
+          {!connectUrl && isMinting ? (
+            <ScopeEntryBodySkeleton />
+          ) : (
+            <SecurityAgentSetup
+              title={t('securityAgent.scopeEntry.connectTitle')}
+              description={t('securityAgent.scopeEntry.connectDescription')}
+              buttonLabel={t('securityAgent.scopeEntry.installApp')}
+              // The Code Reviewer's connect gate shows the same role rule, but
+              // its sentence also restates that the provider is unconnected,
+              // which this heading already says; the narrower notice leaves one
+              // message on the screen. It is a personal scope's mint that asks
+              // no organization for access, so only the server's refusal sets
+              // it.
+              readOnlyNotice={
+                handoffRefused
+                  ? t('securityAgent.scopeEntry.connectOwnerOnly', { platform: t('common.github') })
+                  : undefined
+              }
+              url={connectUrl ?? undefined}
+              resolveUrl={async () => {
+                const minted = await performMint();
+                return minted ? (mintUrlRef.current ?? undefined) : undefined;
+              }}
+              onConnected={refetchAll}
+            />
+          )}
         </View>
       );
     }
     case 'reauthorize': {
-      // Same contract as connect-github, opening the server's reauthorize URL
-      // when it offered one.
+      // Same contract as connect-github: the reauthorize setup stays up when
+      // the server offered no URL and the mount-time mint failed; the button
+      // re-mints on press.
       return (
         <View className="flex-1 bg-background">
           <ScreenHeader
@@ -266,13 +360,24 @@ export function ScopeEntryScreen({ scope }: Readonly<{ scope: string }>) {
             headerRightWidth={48}
             reserveHeaderRightSpace
           />
-          <SecurityAgentSetup
-            title={t('securityAgent.scopeEntry.reauthorizeTitle')}
-            description={t('securityAgent.scopeEntry.reauthorizeDescription')}
-            buttonLabel={t('securityAgent.scopeEntry.reauthorizeButton')}
-            url={reauthUrl ?? connectUrl}
-            onConnected={refetchAll}
-          />
+          {!reauthUrl && !connectUrl && isMinting ? (
+            <ScopeEntryBodySkeleton />
+          ) : (
+            <SecurityAgentSetup
+              title={t('securityAgent.scopeEntry.reauthorizeTitle')}
+              description={t('securityAgent.scopeEntry.reauthorizeDescription')}
+              buttonLabel={t('securityAgent.scopeEntry.reauthorizeButton')}
+              url={reauthUrl ?? connectUrl ?? undefined}
+              resolveUrl={async () => {
+                if (reauthUrl) {
+                  return reauthUrl;
+                }
+                const minted = await performMint();
+                return minted ? (mintUrlRef.current ?? undefined) : undefined;
+              }}
+              onConnected={refetchAll}
+            />
+          )}
         </View>
       );
     }

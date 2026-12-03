@@ -1401,7 +1401,8 @@
       "reauthorizeButton": "Riautorizza l'app GitHub",
       "reauthorizeDescription": "L'Agente di sicurezza richiede l'autorizzazione per leggere gli avvisi di Dependabot. Riautorizza l'app GitHub per concederla.",
       "reauthorizeTitle": "Servono autorizzazioni aggiuntive",
-      "retryFailed": "Non è stato possibile caricare l'Agente di sicurezza. Controlla la connessione e riprova."
+      "retryFailed": "Non è stato possibile caricare l'Agente di sicurezza. Controlla la connessione e riprova.",
+      "setupFailed": "Impossibile avviare la configurazione di GitHub. Riprova."
     },
     "settingsOverview": {
       "analysisModeSubtitle": "Analisi {{mode}}",

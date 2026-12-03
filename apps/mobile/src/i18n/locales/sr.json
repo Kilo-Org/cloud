@@ -2067,7 +2067,8 @@
       "reauthorizeButton": "Ponovo ovlasti GitHub aplikaciju",
       "reauthorizeDescription": "Bezbednosni agent zahteva dozvolu da čita Dependabot upozorenja. Ponovo ovlasti GitHub aplikaciju da joj dodeliš ovu dozvolu.",
       "reauthorizeTitle": "Potrebne su dodatne dozvole",
-      "retryFailed": "Nije moguće učitati bezbednosnog agenta. Proveri vezu i pokušaj ponovo."
+      "retryFailed": "Nije moguće učitati bezbednosnog agenta. Proveri vezu i pokušaj ponovo.",
+      "setupFailed": "Nije moguće pokrenuti podešavanje za GitHub. Pokušaj ponovo."
     },
     "queuedActionUntracked": "Zakazana radnja se više ne može pratiti. Osveži da vidiš najnovije stanje.",
     "initialSyncAdmissionFailed": "Bezbednosni agent je uključen, ali početna sinhronizacija nije dodata u red. Sinhronizuj ponovo.",

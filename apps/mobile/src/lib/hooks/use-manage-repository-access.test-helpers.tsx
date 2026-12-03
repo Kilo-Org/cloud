@@ -1,6 +1,6 @@
 // The picker's Manage access control is the only way to widen what the
 // repository list may show, so a tap that produces nothing is the whole defect:
-// it has to draw a busy state while the browser opens, never start a
+// it has to draw a busy state while the hand-off token is minted, never start a
 // second launch from a repeated tap, and report a launch that failed — including
 // one that failed after the app's own return edge ended the wait.
 
@@ -17,13 +17,13 @@ import {
 
 const mocks = vi.hoisted(() => ({
   toastError: vi.fn(),
-  handoffUrl: vi.fn(
-    (_target: unknown): string => 'https://app.example.com/app-shell/handoff?token=handoff-token'
+  handoffUrl: vi.fn((_target: unknown): Promise<string> =>
+    Promise.resolve('https://app.example.com/app-shell/handoff?token=handoff-token')
   ),
   launch: vi.fn<(url: string) => Promise<unknown>>(),
 }));
 
-/** The URL the hand-off mock returns for every target. */
+/** The URL the hand-off mock mints for every target. */
 export const HANDOFF_URL = 'https://app.example.com/app-shell/handoff?token=handoff-token';
 
 vi.mock('react-i18next', () => ({
@@ -36,7 +36,7 @@ vi.mock('@/lib/hooks/use-code-reviewer', () => ({
   isPersonal: (scope: string) => scope === 'personal',
 }));
 
-vi.mock('@/lib/app-shell-handoff', () => ({ appShellStartUrl: mocks.handoffUrl }));
+vi.mock('@/lib/app-shell-handoff', () => ({ appShellHandoffUrl: mocks.handoffUrl }));
 
 vi.mock('react-native', () => ({
   Platform: { OS: 'android' },
@@ -102,11 +102,11 @@ export function requireHook(resultRef: { current: HookResult }): ManageRepositor
   return result;
 }
 
-/** Reset the mocks to a reporting launch. */
+/** Reset the mocks to a successful mint and a reporting launch. */
 export function resetAccessMocks(): void {
   vi.clearAllMocks();
-  mocks.handoffUrl.mockImplementation(
-    () => 'https://app.example.com/app-shell/handoff?token=handoff-token'
+  mocks.handoffUrl.mockImplementation(() =>
+    Promise.resolve('https://app.example.com/app-shell/handoff?token=handoff-token')
   );
   mocks.launch.mockImplementation(() =>
     Promise.resolve({ reported: Promise.resolve({ type: 'dismiss' }), settledByLaunch: true })

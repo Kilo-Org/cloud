@@ -2023,7 +2023,8 @@
       "reauthorizeButton": "Godkend GitHub-appen igen",
       "reauthorizeDescription": "Sikkerhedsagenten har brug for tilladelse til at læse Dependabot-advarsler. Godkend GitHub-appen igen for at give denne tilladelse.",
       "reauthorizeTitle": "Yderligere tilladelser påkrævet",
-      "retryFailed": "Sikkerhedsagenten kunne stadig ikke indlæses. Kontroller din forbindelse, og prøv igen."
+      "retryFailed": "Sikkerhedsagenten kunne stadig ikke indlæses. Kontroller din forbindelse, og prøv igen.",
+      "setupFailed": "Opsætningen af GitHub kunne ikke startes. Prøv igen."
     },
     "queuedActionUntracked": "Status for en handling i kø kunne ikke længere følges. Opdatér for at se den seneste status.",
     "initialSyncAdmissionFailed": "Sikkerhedsagenten blev aktiveret, men den indledende synkronisering kunne ikke sættes i kø. Synkronisér igen.",

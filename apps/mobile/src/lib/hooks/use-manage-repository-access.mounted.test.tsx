@@ -1,4 +1,4 @@
-// The Manage-access control's busy state, its launch failures, and the return edge
+// The Manage-access control's busy state, its mint failures, and the return edge
 // its caller resyncs from. Mocks and mounting live in the helpers module, whose
 // import MUST stay first: it registers the module mocks while it is evaluated.
 
@@ -207,6 +207,21 @@ describe('useManageRepositoryAccess', () => {
     });
   });
 
+  it('reports a failed mint instead of leaving the tap unanswered', async () => {
+    mocks.handoffUrl.mockRejectedValue(new Error('mint failed'));
+    const resultRef = mountHook('personal', 'github');
+
+    await act(() => {
+      requireHook(resultRef).handlePress();
+    });
+
+    await vi.waitFor(() => {
+      expect(mocks.toastError).toHaveBeenCalledWith('prReview.couldNotOpenGitHubAppSettings');
+    });
+    expect(mocks.launch).not.toHaveBeenCalled();
+    expect(requireHook(resultRef).pending).toBe(false);
+  });
+
   it('names the organization on the GitHub hand-off target', async () => {
     const onReturn = vi.fn<(opened: boolean) => void>();
     const resultRef = mountHook('org_123', 'github', { onReturn });
@@ -239,5 +254,21 @@ describe('useManageRepositoryAccess', () => {
     expect(mocks.handoffUrl).toHaveBeenCalledWith({ page: 'integration', platform: 'gitlab' });
     expect(mocks.launch).toHaveBeenCalledWith(HANDOFF_URL);
     expect(mocks.toastError).not.toHaveBeenCalled();
+  });
+
+  it('reports a failed GitLab mint instead of leaving the tap unanswered', async () => {
+    mocks.handoffUrl.mockRejectedValue(new Error('mint failed'));
+    const onReturn = vi.fn<(opened: boolean) => void>();
+    const resultRef = mountHook('personal', 'gitlab', { onReturn });
+
+    await act(() => {
+      requireHook(resultRef).handlePress();
+    });
+
+    await vi.waitFor(() => {
+      expect(mocks.toastError).toHaveBeenCalledWith('common.couldNotOpen');
+    });
+    expect(onReturn).toHaveBeenCalledWith(false);
+    expect(mocks.launch).not.toHaveBeenCalled();
   });
 });

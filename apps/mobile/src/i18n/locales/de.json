@@ -1418,7 +1418,8 @@
       "reauthorizeButton": "GitHub-App erneut autorisieren",
       "reauthorizeDescription": "Der Sicherheitsagent benötigt die Berechtigung, Dependabot-Warnungen zu lesen. Autorisiere die GitHub-App erneut, um diese Berechtigung zu gewähren.",
       "reauthorizeTitle": "Zusätzliche Berechtigungen erforderlich",
-      "retryFailed": "Der Sicherheitsagent konnte immer noch nicht geladen werden. Prüfe deine Verbindung und versuche es erneut."
+      "retryFailed": "Der Sicherheitsagent konnte immer noch nicht geladen werden. Prüfe deine Verbindung und versuche es erneut.",
+      "setupFailed": "Die GitHub-Einrichtung konnte nicht gestartet werden. Bitte versuche es erneut."
     },
     "settingsOverview": {
       "analysisModeSubtitle": "Analyse: {{mode}}",

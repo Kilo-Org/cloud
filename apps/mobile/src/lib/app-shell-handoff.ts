@@ -1,11 +1,5 @@
-import { toast } from 'sonner-native';
-
-import { i18n } from '@/i18n';
 import { WEB_BASE_URL } from '@/lib/config';
-import {
-  openAuthorizationAndWaitForReturn,
-  reportLateLaunchFailure,
-} from '@/lib/pr-review/connect-gate-platform';
+import { openProducedUrl } from '@/lib/external-link';
 
 /**
  * The pages the app hands off to the web app shell. Each one either needs a
@@ -30,12 +24,13 @@ function appShellBase(): string {
 
 /**
  * The shell start URL for a target. It carries no credential: the system
- * browser opens it with its own Kilo web session, the server checks the target
- * and the organization membership there, and a signed-out browser is sent to
- * sign in first. Opening it again is a fresh start, so a retry never replays a
- * spent hand-off.
+ * browser the app opens holds its own Kilo web session, the server checks the
+ * target and the organization membership there, and a signed-out browser is
+ * sent to sign in first. Only the reader's tap on a page of that origin mints
+ * a hand-off, so opening the URL again is a fresh start rather than a replay of
+ * a spent one.
  */
-export function appShellStartUrl(target: AppShellTarget): string {
+export async function appShellHandoffUrl(target: AppShellTarget): Promise<string> {
   const params = new URLSearchParams({ page: target.page });
   if ('platform' in target) {
     params.set('platform', target.platform);
@@ -47,38 +42,14 @@ export function appShellStartUrl(target: AppShellTarget): string {
 }
 
 /**
- * Opens the target's shell start URL in the system browser and resolves once
- * the reader is back in the app. A failed open is toasted; with
- * `retryOnError`, "Try again" opens the start URL again.
+ * Opens the target's shell start URL in the system browser. A failed open is
+ * toasted; with `retryOnError`, "Try again" opens the start URL again.
  */
 export async function openAppShellHandoff(
   target: AppShellTarget,
-  {
-    label = i18n.t('common.link'),
-    retryOnError = false,
-  }: { label?: string; retryOnError?: boolean } = {}
+  options: { label?: string; retryOnError?: boolean } = {}
 ): Promise<void> {
-  const couldNotOpen = () => {
-    const message = i18n.t('common.couldNotOpen', { label });
-    if (!retryOnError) {
-      toast.error(message);
-      return;
-    }
-    toast.error(message, {
-      action: {
-        label: i18n.t('common.tryAgain'),
-        onClick: () => {
-          void openAppShellHandoff(target, { label, retryOnError });
-        },
-      },
-    });
-  };
-  try {
-    const wait = await openAuthorizationAndWaitForReturn(appShellStartUrl(target));
-    reportLateLaunchFailure(wait, { onFailure: couldNotOpen });
-  } catch {
-    couldNotOpen();
-  }
+  await openProducedUrl(() => appShellHandoffUrl(target), options);
 }
 
 /** The in-shell sign-in page for the device-auth flow, which runs signed out. */

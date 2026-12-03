@@ -325,3 +325,41 @@ it.each([
     clientWith('development', fetchImpl).mintAccountToken(HANDLE, { scope, org })
   ).resolves.toEqual({ kind: 'ok', value: 'minted-token' });
 });
+
+function ticketAnswer(audience: string) {
+  return Response.json(
+    { ticket: 'ticket-value', expires_in: 60, purpose: 'stream', audience },
+    { headers: { 'Cache-Control': 'no-store' } }
+  );
+}
+
+const TICKET_TARGET = {
+  scope: 'cloud-agent-next:stream',
+  purpose: 'stream' as const,
+  resource: 'cloud-agent-stream',
+  resource_id: 'stream:session-1',
+};
+
+describe('mintAccountTicket', () => {
+  it('accepts an answer for the requested purpose and audience', async () => {
+    const fetchImpl = jest.fn(async () => ticketAnswer('cloud-agent-stream'));
+    await expect(
+      clientWith('development', fetchImpl).mintAccountTicket(HANDLE, TICKET_TARGET)
+    ).resolves.toMatchObject({
+      kind: 'ok',
+      value: { ticket: 'ticket-value', purpose: 'stream', audience: 'cloud-agent-stream' },
+    });
+  });
+
+  it('refuses an answer whose audience is not the requested resource', async () => {
+    const fetchImpl = jest.fn(async () => ticketAnswer('cloud-agent-terminal'));
+    await expect(
+      clientWith('development', fetchImpl).mintAccountTicket(HANDLE, TICKET_TARGET)
+    ).resolves.toEqual({
+      kind: 'failed',
+      reason: 'malformed_response',
+      error: null,
+      httpStatus: 200,
+    });
+  });
+});

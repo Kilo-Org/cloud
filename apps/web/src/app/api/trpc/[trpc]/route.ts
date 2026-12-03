@@ -95,7 +95,7 @@ const handler = async (req: Request): Promise<Response> => {
                 methodOverride: req.headers.get('x-http-method-override'),
               };
         const uts =
-          orgPendingInteractionsUtsPolicy(req, info) ??
+          orgPendingInteractionsUtsPolicy(req, opts.info) ??
           (await kiloApiUtsRequestPolicy(info, req.headers.get('authorization'), req.method));
         const ctx = await createTRPCContext({ ...opts, uts });
         if (ctx.credential === 'uts_session' && ctx.scopedUtsBrowserSession === true) {

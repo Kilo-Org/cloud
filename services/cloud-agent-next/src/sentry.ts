@@ -10,6 +10,7 @@ import { HTTPException } from 'hono/http-exception';
 import type { DurableObject } from 'cloudflare:workers';
 import type { Env } from './types.js';
 import { logger, sentryLogIdentity, withSentryLogTagCapture } from './logger.js';
+import { ContainersLaunchInterruptedError } from './sandbox-containers/launch-interrupted.js';
 import { sessionIdFromDoName } from './session-identity.js';
 import {
   type CloudAgentSentryIdentity,
@@ -32,6 +33,9 @@ export function shouldCaptureCloudAgentException(error: unknown, component = 'wo
   // A closed client or Durable Object connection is a transport event, not a
   // server fault; the exact platform message is the evidence of the closure.
   if (isNetworkConnectionLost(error)) return false;
+  if (component === 'sandbox-container' && error instanceof ContainersLaunchInterruptedError) {
+    return false;
+  }
   if (
     component !== 'worker' &&
     (error instanceof RuntimeAuthorizationRevokedError ||

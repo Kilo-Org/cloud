@@ -16,6 +16,11 @@ export const UTS_TOKEN_EXCHANGE_STS_SCOPE = 'uts:token-exchange';
 /** The Kilo MCP broker workload, named by `act.sub` and `req` of its exchanged tokens. */
 export const UTS_TOKEN_EXCHANGE_ACTOR = 'kilo-mcp';
 
+/**
+ * The RFC 8693 form parameter naming the one catalog procedure a `kilo-api:mcp.call` exchange is
+ * for. The issuer signs only targets on the consent's fixed list; no other scope accepts it.
+ */
+export const UTS_TOKEN_EXCHANGE_TARGET_PARAM = 'target';
 export const UTS_RUNTIME_DELEGATION_ACTOR = 'cloud-agent-next';
 export const UTS_RUNTIME_DELEGATION_STS_SCOPE = 'uts:delegation-renew';
 export const UTS_RUNTIME_DELEGATION_PATHS = {

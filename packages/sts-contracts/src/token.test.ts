@@ -297,11 +297,7 @@ describe('STS scope registry', () => {
         ],
       },
       bouncer: {
-        scopes: [
-          'bouncer:decide',
-          'bouncer:usage.write',
-          'bouncer:signup.decide',
-        ],
+        scopes: ['bouncer:decide', 'bouncer:usage.write', 'bouncer:signup.decide'],
       },
       'webhook-agent-ingest': {
         scopes: ['webhook-agent-ingest:execution.callback', 'webhook-agent-ingest:internal.call'],

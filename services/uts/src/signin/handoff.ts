@@ -2,16 +2,17 @@ import type { ConsentStep } from '../third-party/consent';
 import {
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_EXTENSION_CLIENT_ID,
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
 } from '@kilocode/uts-contracts';
 import type { AuthorizationHandoff } from '../oauth/authorize';
 import { classifyFailure } from '../oauth/errors';
 import { readBoundedText } from '../request-body';
-import { base64url, sha256 } from '../token/credentials';
+import { sha256 } from '../token/credentials';
 import type { SignInDeps } from './deps';
 import { returnPathOf, signInChoices } from './flows';
 import { confirmAppPage, messagePage, signInPage, unavailablePage } from './pages';
-import { isSameOriginPost } from './requests';
+import { authorizationFormBinding, isSameOriginPost } from './requests';
 import { sessionCookieValue } from './session';
 import type { BrowserSession } from './store';
 
@@ -53,7 +54,8 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
     let session: BrowserSession | null;
     const selectedOrganization =
       pending.client.clientId === KILO_EXTENSION_CLIENT_ID ||
-      pending.scopes.includes(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE)
+      pending.scopes.includes(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE) ||
+      pending.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE)
         ? pending.orgHint
         : null;
     try {
@@ -107,7 +109,7 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
         ? undefined
         : {
             organizationId: selectedOrganization,
-            binding: base64url(await sha256(JSON.stringify([session.sessionId, request.url]))),
+            binding: await authorizationFormBinding(session.sessionId, request),
           };
     if (!isSameOriginPost(request)) {
       return {

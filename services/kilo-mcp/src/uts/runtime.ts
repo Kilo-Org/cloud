@@ -8,6 +8,7 @@ import {
   KILO_MCP_AUDIENCE,
   KILO_MCP_CATALOG_INVOKE_SCOPE,
   KILO_MCP_CATALOG_READ_SCOPE,
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   UTS_ENDPOINTS,
   UTS_TOKEN_EXCHANGE_STS_SCOPE,
   UtsEnvironmentSchema,
@@ -26,6 +27,7 @@ import type { DelegationRefusal } from './delegation';
 export type McpUtsEnv = {
   WEB_BASE_URL: string;
   KILO_MCP_AUTHORIZATION_SERVER?: string;
+  KILO_MCP_ORG_PENDING_INTERACTIONS?: string;
   WORKER_ENV?: string;
   UTS_FEED?: FeedReaderBinding;
   STS?: MintBinding;
@@ -33,6 +35,10 @@ export type McpUtsEnv = {
 
 export function usesUts(env: McpUtsEnv): boolean {
   return env.KILO_MCP_AUTHORIZATION_SERVER === 'uts';
+}
+
+export function usesOrgPendingInteractions(env: McpUtsEnv): boolean {
+  return usesUts(env) && env.KILO_MCP_ORG_PENDING_INTERACTIONS === 'on';
 }
 
 function configuration(env: McpUtsEnv) {
@@ -61,6 +67,7 @@ const reader = createKiloMcpUts((env: McpUtsEnv, waitUntil) => {
     environment: config.environment,
     issuer: config.issuer,
     scopeRegistry: utsScopeEntry,
+    orgPendingInteractionsEnabled: usesOrgPendingInteractions(env),
     sources: { jwks: sources.jwks, revocation: sources.feed, bootstrap: sources.bootstrap },
     delegation: createUtsTokenExchange({
       environment: config.environment,
@@ -102,7 +109,11 @@ export function utsMetadata(request: Request, env: McpUtsEnv): Response {
     {
       resource: config.resource,
       authorization_servers: [config.issuer],
-      scopes_supported: [KILO_MCP_CATALOG_READ_SCOPE, KILO_MCP_CATALOG_INVOKE_SCOPE],
+      scopes_supported: [
+        KILO_MCP_CATALOG_READ_SCOPE,
+        KILO_MCP_CATALOG_INVOKE_SCOPE,
+        ...(usesOrgPendingInteractions(env) ? [KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE] : []),
+      ],
       bearer_methods_supported: ['header'],
     },
     { headers: { 'cache-control': 'no-store' } }

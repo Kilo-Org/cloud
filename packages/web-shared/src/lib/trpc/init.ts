@@ -7,6 +7,7 @@ import type {
   KiloApiUtsPolicy,
   KiloApiUtsScope,
 } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
+import type { OrgPendingInteractionsGrant, UtsEnvironment } from '@kilocode/uts-contracts';
 import { SessionCheckUnavailableError } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { initTRPC, TRPCError } from '@trpc/server';
 import type { ProcedureType } from '@trpc/server';
@@ -146,6 +147,7 @@ export type TRPCContext = {
    * procedures, rate limits and business records still act for `user`.
    */
   userBearerFamily?: 'uts';
+  orgPendingInteractionsGrant?: OrgPendingInteractionsGrant & { environment: UtsEnvironment };
   /** The verified grant behind that UTS user bearer, for a receiver that rechecks it later. */
   utsGrant?: { sid: string; issuedAt: number; expiresAt: number };
   utsVerifiedScope?: KiloApiUtsScope;
@@ -402,6 +404,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     browserSessionFamily,
     scopedUtsBrowserSession,
     userBearerFamily,
+    orgPendingInteractionsGrant,
     userBearerSid,
     utsGrant,
     authFailedResponse,
@@ -459,6 +462,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     browserSessionFamily,
     ...(scopedUtsBrowserSession === true && { scopedUtsBrowserSession }),
     userBearerFamily,
+    ...(orgPendingInteractionsGrant !== undefined && { orgPendingInteractionsGrant }),
     ...(userBearerSid !== undefined && { userBearerSid }),
     ...(userBearerFamily === 'uts' && utsGrant !== undefined && { utsGrant }),
     ...(userBearerFamily === 'uts' &&

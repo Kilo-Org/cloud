@@ -1,23 +1,18 @@
+import type { KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE } from '@kilocode/uts-contracts';
 import { JsonRpcFailure } from '../types';
 
 /** JSON-RPC codes, as in index.ts and call.ts. */
 const INTERNAL_ERROR = -32000;
 
-/**
- * The RFC 8693 actor exchange kilo-mcp runs before it calls the Kilo API for a UTS caller (design
- * 5.9, 5.10; coordination.md, p3 answer 2026-11-26T15:40Z, slice 3.11). The MCP bearer is never
- * sent to apps/web: kilo-mcp trades it at UTS for a 300-second `kilo-api:mcp.read` token that names
- * kilo-mcp as its actor and carries the subject's own organization, if any. `src/uts/exchange.ts`
- * is the HTTP transport.
- */
 export type KiloApiDelegationRequest = {
   /** The verified kilo-mcp access token. Never logged; sent only to UTS. */
   subjectToken: string;
   signal: AbortSignal;
   /**
-   * The one catalog procedure an invoke exchange is for. Absent only for a read grant.
+   * The one catalog procedure an ordinary invoke exchange is for.
    */
   target?: string;
+  scope?: typeof KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE;
 };
 
 export type KiloApiDelegationResult =

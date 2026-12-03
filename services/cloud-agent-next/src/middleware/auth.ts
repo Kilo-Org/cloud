@@ -389,7 +389,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
         c.env.UTS_PERSONAL_RUNTIME_CONTROL_ACCEPT === 'true' &&
         family === 'uts' &&
         token !== null &&
-        readRoutingClaims(token)?.audience === 'cloud-agent-next'
+        readRoutingClaims(token)?.audienceHint === 'cloud-agent-next'
       ) {
         const admission = await admitPersonalRuntimeControl(c, token, url, executionCtx);
         if (admission instanceof Response) return admission;

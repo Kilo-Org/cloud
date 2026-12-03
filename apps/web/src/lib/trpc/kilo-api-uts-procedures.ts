@@ -32,7 +32,6 @@ import {
  */
 export { KILO_API_UTS_PROCEDURE_SCOPES };
 
-
 /**
  * The scopes whose tRPC receiver admits only the registry's clients. Other procedures keep
  * their historical client behavior; the shared verifier does not enforce a registry client list.

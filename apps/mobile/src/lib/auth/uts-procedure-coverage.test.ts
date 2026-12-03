@@ -88,20 +88,34 @@ function sourceFiles(directory: string): string[] {
   return files;
 }
 
+/** The procedure path a call site names, or null when it is not a tRPC path. */
+function procedurePath(raw: string): string | null {
+  const segments = raw.split('.');
+  if (segments.some(segment => !IDENTIFIER.test(segment))) {
+    return null;
+  }
+  if (segments.some(segment => FILE_EXTENSIONS[segment] === true)) {
+    return null;
+  }
+  let last = segments.at(-1);
+  while (segments.length > 1 && last !== undefined && CLIENT_ACCESSORS[last] === true) {
+    segments.pop();
+    last = segments.at(-1);
+  }
+  return segments.length < 2 ? null : segments.join('.');
+}
+
 /** Every tRPC procedure path the app names in a call, with its client accessors trimmed. */
 function calledProcedurePaths(): string[] {
   const paths = new Set<string>();
   for (const file of sourceFiles(SOURCE_ROOT)) {
-    if (file === COVERAGE_FILE) continue;
-    for (const match of readFileSync(file, 'utf8').matchAll(CALL_SITE)) {
-      const segments = match[1].split('.');
-      if (segments.some(segment => !IDENTIFIER.test(segment))) continue;
-      if (segments.some(segment => FILE_EXTENSIONS[segment] === true)) continue;
-      while (segments.length > 1 && CLIENT_ACCESSORS[segments[segments.length - 1]] === true) {
-        segments.pop();
+    if (file !== COVERAGE_FILE) {
+      for (const match of readFileSync(file, 'utf8').matchAll(CALL_SITE)) {
+        const path = procedurePath(match[1]);
+        if (path !== null) {
+          paths.add(path);
+        }
       }
-      if (segments.length < 2) continue;
-      paths.add(segments.join('.'));
     }
   }
   return [...paths].sort();

@@ -16,6 +16,16 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => {
     SESSION_INGEST_WORKER_URL: 'https://test-ingest.example.com',
   };
 });
+const createCloudAgentNextClient = jest.fn();
+const fetchSessionMessagesPage = jest.fn();
+jest.mock('@/lib/cloud-agent-next/cloud-agent-client', () => ({
+  ...jest.requireActual('@/lib/cloud-agent-next/cloud-agent-client'),
+  createCloudAgentNextClient: (...args: unknown[]) => createCloudAgentNextClient(...args),
+}));
+jest.mock('@/lib/session-ingest-client', () => ({
+  ...jest.requireActual('@/lib/session-ingest-client'),
+  fetchSessionMessagesPage: (...args: unknown[]) => fetchSessionMessagesPage(...args),
+}));
 
 const PERSONAL_ID = 'ses_uts_personal_guard_01';
 const ORG_ID = 'ses_uts_org_guard_01';
@@ -173,6 +183,24 @@ describe('native UTS runtime reads at the procedure boundary', () => {
     await expect(
       uts.cliSessionsV2.getWithRuntimeState({ session_id: 'ses_native_uts_runtime_proc' })
     ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+  });
+
+  it('forwards the exact inbound Authorization for runtime state', async () => {
+    process.env.CLOUD_AGENT_RUNTIME_READ_TOKEN_ISSUER = 'uts';
+    createCloudAgentNextClient.mockReset();
+    createCloudAgentNextClient.mockImplementation(() => ({
+      getSession: async () => {
+        throw new Error('stop');
+      },
+      getPreparationAttempts: async () => [],
+    }));
+    const uts = await createUtsBearerCallerForUser(user.id, {
+      headers: { Authorization: 'Bearer native-uts-runtime-token' },
+    });
+    await expect(
+      uts.cliSessionsV2.getWithRuntimeState({ session_id: 'ses_native_uts_runtime_proc' })
+    ).rejects.toBeDefined();
+    expect(createCloudAgentNextClient).toHaveBeenCalledWith('native-uts-runtime-token');
   });
 
   it('fails closed when the native request has no bearer', async () => {

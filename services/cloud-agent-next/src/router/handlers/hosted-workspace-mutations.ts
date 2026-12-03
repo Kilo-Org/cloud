@@ -701,14 +701,13 @@ export async function reconcilePersonalSessionDeletes(env: Env): Promise<void> {
         const { kiloUserId, sessionId, cloudAgentSessionId, generation } = parsed.data;
         const acknowledged = await withDORetry(
           () => getSandboxSessionStub(env, kiloUserId, cloudAgentSessionId),
-          stub =>
-            (stub): Promise<boolean | 'revocation-pending'> =>
-              stub.deletePersonalSessionIfCurrent({
-                ownerId: kiloUserId,
-                cloudAgentSessionId,
-                kiloSessionId: sessionId,
-                generation,
-              }),
+          (stub): Promise<boolean | 'revocation-pending'> =>
+            stub.deletePersonalSessionIfCurrent({
+              ownerId: kiloUserId,
+              cloudAgentSessionId,
+              kiloSessionId: sessionId,
+              generation,
+            }),
           'deletePersonalSessionIfCurrent'
         );
         if (acknowledged === 'revocation-pending') throw new Error('Session deletion is retryable');

@@ -1675,7 +1675,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
             this.metadata.auth.kiloSessionId !== metadata.auth.kiloSessionId) ||
           !this.matchesExistingRegistration(metadata, messageId, sandboxSelection)
         ) {
-          return createFailure('BAD_REQUEST', 'Registration does not match the existing session intent');
+          return createFailure(
+            'BAD_REQUEST',
+            'Registration does not match the existing session intent'
+          );
         }
         return null;
       }

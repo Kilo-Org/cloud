@@ -125,7 +125,8 @@ export async function backgroundDeliveryOwner(): Promise<DeliveryOwner | null> {
   return fencedOwner(
     userId,
     loaded.epoch,
-    current => current.kind === 'unresolved' || (current.kind === 'account' && current.userId === userId)
+    current =>
+      current.kind === 'unresolved' || (current.kind === 'account' && current.userId === userId)
   );
 }
 

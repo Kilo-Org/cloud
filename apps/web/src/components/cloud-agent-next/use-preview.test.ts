@@ -21,9 +21,8 @@ const worktreeTarget = { worktreeId } satisfies PreviewTarget;
 
 const mockPersonalList = jest.fn<() => Promise<PreviewResult>>();
 const mockOrganizationList = jest.fn<() => Promise<PreviewResult>>();
-const mockPreviewOptions = jest.fn<
-  () => Promise<{ enabled: false } | { enabled: true; urlTemplate: string }>
->();
+const mockPreviewOptions =
+  jest.fn<() => Promise<{ enabled: false } | { enabled: true; urlTemplate: string }>>();
 
 function listOptions(
   kind: 'personal' | 'organization',

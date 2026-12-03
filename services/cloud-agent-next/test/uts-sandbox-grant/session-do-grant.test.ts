@@ -1378,6 +1378,58 @@ describe('C5 sandbox grant through the Session DO', () => {
       ).resolves.toBeNull();
     });
 
+    it.each([204, 503])(
+      'revokes a reserved bot on Delete with no Stop first (UTS answers %s first)',
+      async firstStatus => {
+        const { stub, peer, kiloToken, registered } = await launchBot();
+        expect(registered).toEqual({ success: true });
+        await becomeCurrent(stub, ATTEMPT.attemptId);
+        const handle = await stub.issueRuntimeCredentialProxyGrant(fence('alloc_bot'), ATTEMPT);
+        if (typeof handle !== 'string') throw new Error('expected the bot handle');
+        peer.runtimeCredentialProxyFence = fence('alloc_bot');
+        const served = await stub.resolveRuntimeCredentialProxyGrant(
+          handle,
+          undefined,
+          'kilo-gateway'
+        );
+        expect(served && 'token' in served ? served.token : null).toBe(kiloToken);
+        const delegationId = await runInDurableObject(stub, async (_instance, state) =>
+          Reflect.get(
+            (await state.storage.get<Record<string, unknown>>('bot_runtime_lease')) ?? {},
+            'delegationId'
+          )
+        );
+
+        const realFetch = globalThis.fetch;
+        const revokes: string[] = [];
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+          const url = input instanceof Request ? input.url : String(input);
+          if (url === `${UTS_ENDPOINTS.development.issuer}/internal/delegations/revoke`) {
+            revokes.push(typeof init?.body === 'string' ? init.body : '');
+            return new Response(null, { status: revokes.length === 1 ? firstStatus : 204 });
+          }
+          return realFetch(input, init);
+        });
+        if (firstStatus === 503) {
+          await expect(stub.deleteSession()).resolves.toBe('revocation-pending');
+        }
+        await expect(stub.deleteSession()).resolves.toBe('deleted');
+        expect(revokes).toEqual(
+          Array.from({ length: firstStatus === 503 ? 2 : 1 }, () =>
+            JSON.stringify({ delegation_id: delegationId })
+          )
+        );
+        await expect(
+          stub.resolveRuntimeCredentialProxyGrant(handle, undefined, 'kilo-gateway')
+        ).resolves.toBeNull();
+        const left = await runInDurableObject(stub, async (_instance, state) => [
+          await state.storage.get('bot_runtime_lease'),
+          await state.storage.get('bot_runtime_reservation'),
+        ]);
+        expect(left).toEqual([undefined, undefined]);
+      }
+    );
+
     it.each([
       { case: 'no flag with a user seal', flag: false, seal: true, reservation: 'match' },
       { case: 'no flag and no seal', flag: false, seal: false, reservation: 'match' },

@@ -15,6 +15,10 @@ import {
   botInferenceAuthorization,
   BotInferenceReconnectRequired,
 } from '@/lib/bot/inference-authorization';
+import {
+  botCloudAgentToken,
+  BotCloudAgentReconnectRequired,
+} from '@/lib/bot/cloud-agent-authorization';
 import { getBotState } from '@/lib/bot/state';
 import spawnCloudAgentSession, {
   spawnCloudAgentInputSchema,
@@ -351,15 +355,33 @@ This tool returns an acknowledgement immediately. The final Cloud Agent result w
             completedStepsInCurrentRun: collectedSteps.length,
           });
 
-          const cloudAgentToken = await generateCloudAgentWorkflowToken(
-            await prepareCloudAgentWorkflowUser(params.user),
-            {
-              organizationId: owner.type === 'org' ? owner.id : undefined,
-              tokenSource: 'kilo-bot',
-              createdOnPlatform: chatPlatform,
-              expiresIn: TOKEN_EXPIRY.oneHour,
+          let cloudAgentToken: string;
+          try {
+            cloudAgentToken =
+              (await botCloudAgentToken({
+                platform: params.platformIntegration.platform,
+                integrationId: params.platformIntegration.id,
+                providerAccountId: sourceMessage?.author.userId,
+                subject: params.user.id,
+                organizationId: params.platformIntegration.owned_by_organization_id,
+                operation: 'launch',
+              })) ??
+              (await generateCloudAgentWorkflowToken(
+                await prepareCloudAgentWorkflowUser(params.user),
+                {
+                  organizationId: owner.type === 'org' ? owner.id : undefined,
+                  tokenSource: 'kilo-bot',
+                  createdOnPlatform: chatPlatform,
+                  expiresIn: TOKEN_EXPIRY.oneHour,
+                }
+              ));
+          } catch (error) {
+            if (error instanceof BotCloudAgentReconnectRequired) {
+              await promptReconnect();
+              return { response: error.message };
             }
-          );
+            throw error;
+          }
 
           const result = await spawnCloudAgentSession(
             spawnArgs,

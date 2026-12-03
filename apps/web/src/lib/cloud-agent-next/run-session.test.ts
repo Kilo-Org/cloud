@@ -20,7 +20,17 @@ jest.mock('@/lib/cloud-agent/stream-ticket', () => ({
   signStreamTicket: jest.fn(async () => ({ ticket: 'stream-ticket' })),
 }));
 
-jest.mock('./discord-run-stream', () => ({ issueDiscordRunStreamTicket: jest.fn() }));
+jest.mock('./discord-run-stream', () => {
+  class DiscordRunStreamError extends Error {
+    readonly retryable: boolean;
+
+    constructor(retryable: boolean) {
+      super('Discord session stream authorization is unavailable.');
+      this.retryable = retryable;
+    }
+  }
+  return { DiscordRunStreamError, issueDiscordRunStreamTicket: jest.fn() };
+});
 
 jest.mock('./websocket-manager', () => ({
   createWebSocketManager: jest.fn((config: { onEvent: (event: CloudAgentEvent) => void }) => ({
@@ -36,7 +46,7 @@ jest.mock('./websocket-manager', () => ({
 import { runSessionToCompletion, INSUFFICIENT_CREDITS_RESPONSE } from './run-session';
 import { STATUS_LOG_MAX_ENTRIES, STATUS_LOG_MAX_TOTAL_LENGTH } from './bounded-status-log';
 import { createWebSocketManager } from './websocket-manager';
-import { issueDiscordRunStreamTicket } from './discord-run-stream';
+import { issueDiscordRunStreamTicket, DiscordRunStreamError } from './discord-run-stream';
 import { signStreamTicket } from '@/lib/cloud-agent/stream-ticket';
 import { CloudAgentNextClient as SessionClient } from './cloud-agent-client';
 
@@ -87,7 +97,7 @@ describe('runSessionToCompletion', () => {
     issue
       .mockResolvedValueOnce('first-ticket')
       .mockResolvedValueOnce('renewed-ticket')
-      .mockRejectedValue(Object.assign(new Error('refused'), { retryable: false }));
+      .mockRejectedValue(new DiscordRunStreamError(false));
     mockEventToEmit = {
       eventId: 1,
       sessionId: 'agent-discord',
@@ -154,7 +164,7 @@ describe('runSessionToCompletion', () => {
       discordRunStreamReference: reference,
     });
     issue
-      .mockRejectedValueOnce(Object.assign(new Error('transient'), { retryable: true }))
+      .mockRejectedValueOnce(new DiscordRunStreamError(true))
       .mockResolvedValueOnce('recovered-ticket');
     mockEventToEmit = {
       eventId: 1,
@@ -204,7 +214,7 @@ describe('runSessionToCompletion', () => {
       delivery: 'queued',
       discordRunStreamReference: reference,
     });
-    issue.mockRejectedValue(Object.assign(new Error('refused'), { retryable: false }));
+    issue.mockRejectedValue(new DiscordRunStreamError(false));
     try {
       const result = await runSessionToCompletion({
         client,

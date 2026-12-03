@@ -3,6 +3,6 @@ import type { WebInternalAuthEnv } from '@kilocode/worker-utils/web-internal-cre
 
 declare global {
   interface Env {
-    STS?: BundleBinding & NonNullable<WebInternalAuthEnv['STS']>;
+    STS?: Service & BundleBinding & NonNullable<WebInternalAuthEnv['STS']>;
   }
 }

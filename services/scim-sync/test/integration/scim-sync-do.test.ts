@@ -1,4 +1,4 @@
-import { env, runInDurableObject } from 'cloudflare:test';
+import { env } from 'cloudflare:test';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -31,6 +31,7 @@ import {
   harness,
   membershipEvent,
   readState,
+  runInDurableObject,
   steppingClock,
   stub,
   userEvent,
@@ -118,7 +119,7 @@ describe('cursor', () => {
     harness({ pages: [[], []] });
     const fetch = vi.spyOn(globalThis, 'fetch');
     const clock = steppingClock(0);
-    const configured = env as Env;
+    const configured: { STS?: Pick<NonNullable<Env['STS']>, 'getBundle' | 'mintTokens'> } = env as Env;
     const originalSts = configured.STS;
     let apiKey = 'first-workos-key';
     configured.STS = {

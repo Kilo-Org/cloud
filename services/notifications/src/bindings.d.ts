@@ -1,5 +1,6 @@
 import type { BundleBinding } from '@kilocode/secrets-client';
 import type { MintBinding } from '@kilocode/service-token-client';
+import type { FeedReaderBinding } from '@kilocode/uts-contracts';
 import type {} from './worker-configuration.d.ts';
 
 // Augment the wrangler-generated Env with RPC method signatures for service
@@ -15,6 +16,7 @@ declare global {
     // `Service`; this layers on the `SecretsBroker` RPC shape: the secret
     // bundle and the service-token mint.
     STS?: Service & BundleBinding & MintBinding;
+    UTS_FEED?: Service & FeedReaderBinding;
     // The glanceable snapshot request's credential switch
     // (`lib/glanceable-snapshot-auth.ts`, ENVIRONMENT.md): unset means `legacy`.
     GLANCEABLE_SNAPSHOT_SENDER_AUTH?: string;

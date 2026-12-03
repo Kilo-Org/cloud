@@ -24,7 +24,11 @@ import {
   runtimeProxyOriginProof,
 } from '../runtime-credential-proxy-origin.js';
 
-function outbound(props: ContainersOutboundProps, env: Partial<ContainersOutboundEnv> = {}) {
+type OutboundFixtureEnv = Partial<Omit<ContainersOutboundEnv, 'WORKER_URL'>> & {
+  WORKER_URL?: string;
+};
+
+function outbound(props: ContainersOutboundProps, env: OutboundFixtureEnv = {}) {
   return new ContainersOutbound(
     { props } as ExecutionContext<ContainersOutboundProps>,
     env as ContainersOutboundEnv
@@ -641,7 +645,7 @@ describe('ContainersOutbound runtime proxy origin', () => {
   const env = {
     NEXTAUTH_SECRET: 'origin-test-secret',
     WORKER_URL: 'https://control.example.com',
-  } as Partial<ContainersOutboundEnv>;
+  } satisfies OutboundFixtureEnv;
 
   async function forwardedHeader(url: string): Promise<string | null | undefined> {
     await outbound({ containerId: 'container-1' }, env).fetch(

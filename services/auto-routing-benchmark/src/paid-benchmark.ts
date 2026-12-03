@@ -145,8 +145,8 @@ const RECEIPT_POLL_DELAYS_MS = [250, 500, 1_000];
 type PaidBenchmarkEnv = HonoEnv['Bindings'];
 
 /** The bindings a receipt read needs; a caller can pass its own narrower Worker env. */
-type UsageReceiptsEnv = Pick<PaidBenchmarkEnv, 'BENCH_DB' | 'KILO_WEB_API_BASE_URL' | 'STS'> &
-  WebInternalAuthEnv;
+type UsageReceiptsEnv = Pick<PaidBenchmarkEnv, 'BENCH_DB' | 'STS'> &
+  WebInternalAuthEnv & { KILO_WEB_API_BASE_URL: string };
 
 type RequestCounts = {
   total: number;

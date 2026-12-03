@@ -27,7 +27,11 @@ export async function requestUtsLocalCredential(
   body: unknown,
   ctx?: SecretsExecutionContext,
   method: 'POST' | 'DELETE' = 'POST'
-): Promise<{ status: 'ok'; body: unknown } | { status: 'denied' | 'unavailable' }> {
+): Promise<
+  | { status: 'ok'; body: unknown }
+  | { status: 'denied' }
+  | { status: 'unavailable'; dispatched?: true }
+> {
   const environment = UtsEnvironmentSchema.safeParse(env.ENVIRONMENT);
   if (!environment.success || !canMint(env.STS)) return { status: 'unavailable' };
   const token = await readStsToken(env.STS, { audience: 'uts', scope }, ctx);
@@ -45,12 +49,12 @@ export async function requestUtsLocalCredential(
     });
     if (response.status === 403) return { status: 'denied' };
     if (response.status === 204) return { status: 'ok', body: null };
-    if (!response.ok || !response.body) return { status: 'unavailable' };
+    if (!response.ok || !response.body) return { status: 'unavailable', dispatched: true };
     const result = await readBoundedStream(response.body, 8192);
     return result.ok
       ? { status: 'ok', body: JSON.parse(new TextDecoder().decode(result.bytes)) }
-      : { status: 'unavailable' };
+      : { status: 'unavailable', dispatched: true };
   } catch {
-    return { status: 'unavailable' };
+    return { status: 'unavailable', dispatched: true };
   }
 }

@@ -67,11 +67,12 @@ export async function issueUtsPreviewSession(
     },
     ctx
   );
+  if (result.status === 'unavailable' && result.dispatched) return { status: 'reopen' } as const;
   if (result.status !== 'ok') return result;
   const parsed = PreviewSessionIssueResultSchema.safeParse(result.body);
   return parsed.success
     ? ({ status: 'ok', value: parsed.data } as const)
-    : ({ status: 'unavailable' } as const);
+    : ({ status: 'reopen' } as const);
 }
 
 type BoundPreviewClaims = PreviewEntryClaims &

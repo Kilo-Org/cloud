@@ -3,10 +3,18 @@ import {
   RUNTIME_CONTRACT_KEY,
   readRuntimeContract,
 } from '../../src/control-plane/sandbox/runtime-contract.js';
-import { createExecutionContext, runInDurableObject, env, reset } from 'cloudflare:test';
+import { runInDurableObject, env, reset } from 'cloudflare:test';
 import { sealRuntimeAuthorization } from '@kilocode/worker-utils/runtime-authorization';
 import jwt from 'jsonwebtoken';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  RuntimeHandleClaimsSchema,
+  RuntimeHandleIssueSchema,
+  RuntimeHandleVerifySchema,
+  UTS_RUNTIME_HANDLE_AUDIENCE,
+  UTS_RUNTIME_HANDLE_PATH,
+  UTS_RUNTIME_HANDLE_VERIFY_PATH,
+} from '@kilocode/uts-contracts';
 import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { routes } from '../../src/control-plane/sandbox/sqlite-schema.js';
@@ -19,8 +27,6 @@ import {
   issueRuntimeCredentialProxyHandle,
 } from '../../src/runtime-credential-proxy.js';
 import { RUNTIME_AUTHORIZATION_KEY } from '../../src/session/runtime-authorization-persistence.js';
-import worker from '../../src/server.js';
-import { markHistoryHydrated } from '../../src/control-plane/session/history-hydration.js';
 import {
   ACCEPTED_HANDLES_MAX,
   addAcceptedHandleSync,
@@ -31,8 +37,9 @@ import {
 import { readScopeGrant, writeScopeGrant } from '../../src/control-plane/sandbox/scope-grants.js';
 import { generateSandboxId } from '../../src/sandbox-id.js';
 import { sessionDoName } from '../../src/session-identity.js';
-import type { AgentSandboxProvider, Env } from '../../src/types.js';
+import type { AgentSandboxProvider } from '../../src/types.js';
 import type { ProviderAdapter, StopResult } from '../../src/sandbox-control/provider.js';
+import type * as LocalCredentialTransport from '../../src/uts-local-credentials.js';
 import {
   createFakeCredentialBroker,
   FAKE_SANDBOX_CONTAINERS_NAMESPACE,
@@ -40,6 +47,37 @@ import {
 } from './helpers/fake-credentials.js';
 import { FakeWrapper } from './helpers/fake-wrapper.js';
 import { waitFor } from './wait-for.js';
+
+vi.mock('../../src/uts-local-credentials.js', async importOriginal => {
+  const real = await importOriginal<typeof LocalCredentialTransport>();
+  const requestUtsLocalCredential: typeof real.requestUtsLocalCredential = async (
+    _env,
+    path,
+    _scope,
+    body
+  ) => {
+    if (path === UTS_RUNTIME_HANDLE_PATH) {
+      const { binding } = RuntimeHandleIssueSchema.parse(body);
+      const claims = {
+        ...binding,
+        aud: UTS_RUNTIME_HANDLE_AUDIENCE,
+        userId: USER_ID,
+        orgId: ORG_ID,
+      };
+      const header = Buffer.from(
+        JSON.stringify({ typ: 'uts-runtime-handle', alg: 'UTS-opaque' })
+      ).toString('base64url');
+      const credential = `${header}.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.fixture`;
+      return { status: 'ok', body: { credential } };
+    }
+    if (path === UTS_RUNTIME_HANDLE_VERIFY_PATH) {
+      const { credential } = RuntimeHandleVerifySchema.parse(body);
+      return { status: 'ok', body: jwt.decode(credential) };
+    }
+    throw new Error('Unexpected fixture credential route');
+  };
+  return { ...real, requestUtsLocalCredential };
+});
 
 type SandboxControlNamespace = DurableObjectNamespace<SandboxControlV2>;
 type SessionNamespace = DurableObjectNamespace<SandboxSessionV2>;
@@ -520,6 +558,72 @@ describe('rolling runtime compatibility', () => {
     expect(members[0]!.handle).toBe(members[1]!.handle);
   });
 });
+
+it.each(['shared', 'per-session'] as const)(
+  'rebinds ready %s credentials on reconnect without a prompt',
+  async mode => {
+    const { sandbox, provider, sandboxId, wrapper, members } = await createSharedScope(
+      1,
+      mode === 'shared' ? {} : { wrapper: 'legacy' }
+    );
+    const [member] = members;
+    if (!member) throw new Error('Expected a scope member');
+    const original = jwt.decode(member.handle);
+    const originalUts = RuntimeHandleClaimsSchema.safeParse(original);
+    const ordinal =
+      originalUts.success && originalUts.data.fence.plane === 'control'
+        ? originalUts.data.fence.connectionOrdinal
+        : 0;
+    await runInDurableObject(sandbox, instance => {
+      instance.env.RUNTIME_HANDLE_ISSUER = 'uts';
+    });
+    await runInDurableObject(member.stub, instance => {
+      const bindings: unknown = Reflect.get(instance, 'env');
+      if (typeof bindings !== 'object' || bindings === null) throw new Error('Expected bindings');
+      Object.assign(bindings, { RUNTIME_HANDLE_ISSUER: 'uts' });
+    });
+    let activeWrapper = wrapper;
+    let activeHandle = member.handle;
+    const { credential, allocationId } = launchIdentity(provider);
+    try {
+      for (let offset = 1; offset <= 2; offset += 1) {
+        activeWrapper.close();
+        activeWrapper = await FakeWrapper.connect({
+          sandboxId,
+          credential,
+          ...(mode === 'per-session' ? { runtimeContract: 'legacy' as const } : {}),
+        });
+        expect(await activeWrapper.hello({ wrapperId: 'wr_1', allocationId })).toMatchObject({
+          type: 'welcome',
+        });
+        const frame = await activeWrapper.nextSkipping(['worktree.snapshot']);
+        if (frame?.type !== 'session.credentials' || !frame.proxy?.handle) {
+          throw new Error(`Expected credentials, got ${frame?.type}`);
+        }
+        const current = await sandbox.getAllocationState();
+        const previousExpiry =
+          original !== null && typeof original === 'object' ? original.exp : undefined;
+        expect(frame.proxy.handle).not.toBe(activeHandle);
+        expect(jwt.decode(frame.proxy.handle)).toMatchObject({
+          fence: { connectionId: current.connectionId, connectionOrdinal: ordinal + offset },
+          exp: previousExpiry,
+        });
+        activeHandle = frame.proxy.handle;
+      }
+    } finally {
+      activeWrapper.close();
+      await runInDurableObject(sandbox, instance => {
+        delete instance.env.RUNTIME_HANDLE_ISSUER;
+      });
+      await runInDurableObject(member.stub, instance => {
+        const bindings: unknown = Reflect.get(instance, 'env');
+        if (typeof bindings === 'object' && bindings !== null) {
+          Reflect.deleteProperty(bindings, 'RUNTIME_HANDLE_ISSUER');
+        }
+      });
+    }
+  }
+);
 
 describe('adopted-handle proxy scope view', () => {
   it('reads only member identities without parsing unrelated routes or credentials', async () => {

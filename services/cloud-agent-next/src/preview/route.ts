@@ -414,6 +414,12 @@ async function handleEntry(
   } else {
     if (rawTicket === null) return entryResponse(401, 'Preview ticket is missing or invalid');
     const result = await issueUtsPreviewSession(env, rawTicket, url.host, claims, coordinates, ctx);
+    if (result.status === 'reopen') {
+      return entryResponse(
+        409,
+        'Preview entry could not be confirmed. Open the preview again from Cloud Agent.'
+      );
+    }
     if (result.status === 'unavailable') return entryResponse(503, PREVIEW_UNAVAILABLE_TEXT, true);
     if (result.status !== 'ok') return entryResponse(401, 'Preview ticket is missing or invalid');
     maxAge = Math.floor((result.value.expiresAt * 1000 - Date.now()) / 1000);

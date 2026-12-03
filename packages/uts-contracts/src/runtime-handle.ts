@@ -20,6 +20,7 @@ export const RuntimeHandleFenceSchema = z.discriminatedUnion('plane', [
     providerInstanceId: Id,
     wrapperInstanceId: Id,
     connectionId: Id,
+    connectionOrdinal: z.number().int().nonnegative(),
   }),
 ]);
 

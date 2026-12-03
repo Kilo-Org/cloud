@@ -357,9 +357,8 @@ describe.skipIf(!databaseUrl)(
 
     it('refuses a revoked grant, a wrong org, actor or scope before any release', async () => {
       await connect(FIXTURE_REVOKED_SESSION);
-      expect((await release(await workflowToken(connector, FIXTURE_REVOKED_SESSION))).status).toBe(
-        401
-      );
+      const revoked = await release(await workflowToken(connector, FIXTURE_REVOKED_SESSION));
+      expect(revoked).toMatchObject({ status: 401, cache: 'no-store' });
       await connect(grantId);
       expect(
         (

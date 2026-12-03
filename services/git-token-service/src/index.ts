@@ -1743,7 +1743,12 @@ export default {
     }
 
     const admission = await admitGitAssertion(request, env, path, ctx);
-    if (admission.kind === 'refused') return admission.response;
+    if (admission.kind === 'refused') {
+      if (path === BITBUCKET_WORKSPACE_ACCESS_TOKEN_PATH) {
+        admission.response.headers.set('Cache-Control', 'no-store');
+      }
+      return admission.response;
+    }
     let authorization: GitAssertionActor;
     if (admission.kind === 'sts' || admission.kind === 'uts') {
       authorization = admission.actor;

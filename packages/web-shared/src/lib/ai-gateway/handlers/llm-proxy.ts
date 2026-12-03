@@ -171,7 +171,9 @@ export async function handleLlmProxyRequest(
         request.method === 'POST'
           ? path === '/chat/completions'
             ? 'ci-chat'
-            : 'other-chat'
+            : path === '/responses'
+              ? 'responses'
+              : 'other-chat'
           : undefined
       );
   if (!benchmark) {

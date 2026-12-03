@@ -1,8 +1,10 @@
 import type { Verifier, VerifyContext } from '@kilocode/verify';
 import {
+  BOUNCER_WATCH_BOT,
   GATEWAY_CI_INFERENCE,
   isGatewayCiClientId,
   KILO_GATEWAY_INFERENCE_SCOPE,
+  UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { isBenchmarkBotGrant } from '../../user/benchmark-bot-grant';
@@ -53,7 +55,7 @@ export async function verifyGatewayUtsAccess(
   authorization: string,
   verifier: Verifier<false>,
   context: VerifyContext<false>,
-  chat?: { payer: string | undefined; requestedOrganizationId: string | null }
+  chat?: { payer: string | undefined; watch?: boolean; requestedOrganizationId: string | null }
 ) {
   const result = await verifier.verify(authorization, { issuer: 'uts', scope: SCOPE }, context);
   if (!result.ok) {
@@ -76,6 +78,33 @@ export async function verifyGatewayUtsAccess(
     claims.req !== undefined ||
     'bot_user' in claims
   ) {
+    if (
+      chat?.watch &&
+      claims.bot_user === true &&
+      subject === BOUNCER_WATCH_BOT.userId &&
+      org === BOUNCER_WATCH_BOT.organizationId &&
+      clientId === BOUNCER_WATCH_BOT.workload &&
+      claims.req === clientId &&
+      actor === null &&
+      claims.sid === undefined &&
+      claims.auth_time === undefined &&
+      claims.amr === undefined &&
+      claims.exp - claims.iat <= UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS
+    ) {
+      if (claims.exp * 1000 <= Date.now()) {
+        return { kind: 'refused', status: 401, error: 'invalid_token', reason: 'expired' } as const;
+      }
+      const requested = chat.requestedOrganizationId;
+      if (requested !== null && canonicalUuid(requested) !== org) {
+        return {
+          kind: 'refused',
+          status: 403,
+          error: 'org_mismatch',
+          reason: 'watch_org',
+        } as const;
+      }
+      return { kind: 'uts-watch', subject, organizationId: org } as const;
+    }
     if (chat && isBenchmarkBotGrant(claims)) {
       const requested = chat.requestedOrganizationId;
       if (requested !== null && canonicalUuid(requested) !== claims.org) {

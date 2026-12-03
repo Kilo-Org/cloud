@@ -7,7 +7,7 @@ import { addAutoRoutingModels } from '@kilocode/web-shared/lib/ai-gateway/auto-r
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { loadAvailableModelsForOrganization } from '@kilocode/web-shared/routers/organizations/organization-available-models-procedure';
 import { CATALOG_CACHE_HEADERS } from './catalog-cache-headers';
-import { authorizeBenchmarkCatalog } from './benchmark-catalog-auth';
+import { authorizeBotCatalog } from './bot-catalog-auth';
 
 const AudienceSchema = z.enum(ORGANIZATION_MODEL_AUDIENCES).optional();
 
@@ -22,15 +22,15 @@ export async function handleOrganizationModelsRequest(
   if (!audience.success) {
     return NextResponse.json({ error: 'Invalid audience' }, { status: 400 });
   }
-  const benchmark = await authorizeBenchmarkCatalog(request, {
+  const bot = await authorizeBotCatalog(request, {
     kind: 'organization',
     organizationId,
   });
-  if (benchmark.kind === 'refused') return benchmark.response;
-  if (benchmark.kind === 'benchmark') {
+  if (bot.kind === 'refused') return bot.response;
+  if (bot.kind === 'bot') {
     if (audience.data !== undefined && audience.data !== 'member') {
       return NextResponse.json(
-        { error: 'Unsupported benchmark catalog audience' },
+        { error: 'Unsupported bot catalog audience' },
         {
           status: 403,
           headers: CATALOG_CACHE_HEADERS.perCaller,
@@ -39,8 +39,8 @@ export async function handleOrganizationModelsRequest(
     }
     try {
       const result = await loadAvailableModelsForOrganization({
-        userId: benchmark.userId,
-        organizationId: benchmark.organizationId,
+        userId: bot.userId,
+        organizationId: bot.organizationId,
         audience: 'member',
         allowNonMember: false,
         headersList: request.headers,
@@ -52,7 +52,7 @@ export async function handleOrganizationModelsRequest(
       );
     } catch {
       return NextResponse.json(
-        { error: 'Benchmark catalog unavailable' },
+        { error: 'Bot catalog unavailable' },
         {
           status: 503,
           headers: CATALOG_CACHE_HEADERS.perCaller,

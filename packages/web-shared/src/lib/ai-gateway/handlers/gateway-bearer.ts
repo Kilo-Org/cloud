@@ -32,6 +32,7 @@ export type GatewayBearer =
   | { kind: 'legacy-in-dual' }
   | { kind: 'uts'; subject: string; boundOrganizationId?: string }
   | { kind: 'uts-ci'; subject: string; organizationId: string }
+  | { kind: 'uts-watch'; subject: string; organizationId: string }
   | { kind: 'uts-benchmark'; subject: string; organizationId: string }
   | { kind: 'refused'; auth: RefusedAuth };
 
@@ -82,7 +83,7 @@ function invalidToken(reason: string): GatewayBearer {
 /** The signature/feed decision is request-scoped and can also key the inference account cap. */
 export function resolveGatewayBearer(
   headers: Headers,
-  route?: 'ci-chat' | 'other-chat'
+  route?: 'ci-chat' | 'responses' | 'other-chat'
 ): GatewayBearer | Promise<GatewayBearer> {
   const acceptance = kiloApiBearerAcceptance(process.env.KILO_GATEWAY_BEARER_ACCEPT ?? '');
   if (acceptance?.legacy && !acceptance.uts) return LEGACY;
@@ -106,9 +107,13 @@ export function resolveGatewayBearer(
     authorization,
     token,
     acceptance,
-    route !== undefined
-      ? { ci: route === 'ci-chat', requestedOrganizationId: headers.get(ORGANIZATION_ID_HEADER) }
-      : undefined
+    route === undefined
+      ? undefined
+      : {
+          ci: route === 'ci-chat',
+          watch: route !== 'other-chat',
+          requestedOrganizationId: headers.get(ORGANIZATION_ID_HEADER),
+        }
   );
 }
 
@@ -116,7 +121,7 @@ async function resolveDualBearer(
   authorization: string,
   token: string,
   acceptance: KiloApiBearerAcceptance,
-  chat?: { ci: boolean; requestedOrganizationId: string | null }
+  chat?: { ci: boolean; watch: boolean; requestedOrganizationId: string | null }
 ): Promise<GatewayBearer> {
   // Keep the verifier and STS/feed transport unloaded until an enabled route has a bearer.
   if (kiloApiBearerFamily(token) === 'legacy') {
@@ -147,7 +152,7 @@ async function getGatewayUtsAccount(
     const user = await findUserById(subject, readDb);
     if (!user) return refuse({ status: 401, error: 'invalid_token', reason: 'user_missing' });
     if (requireBot && !user.is_bot) {
-      return refuse({ status: 403, error: 'access_denied', reason: 'benchmark_account' });
+      return refuse({ status: 403, error: 'access_denied', reason: 'bot_account' });
     }
     if (await isUserBlacklistedByDomain(user, readDb)) {
       return refuse({
@@ -204,6 +209,9 @@ async function authorizePresentedBearer(
 ) {
   if (bearer.kind === 'refused') return bearer.auth;
   if (bearer.kind === 'uts-ci') return getGatewayUtsAccount(bearer.subject, bearer.organizationId);
+  if (bearer.kind === 'uts-watch') {
+    return getGatewayUtsAccount(bearer.subject, bearer.organizationId, true);
+  }
   if (bearer.kind === 'uts-benchmark') {
     return getGatewayUtsAccount(bearer.subject, bearer.organizationId, true);
   }

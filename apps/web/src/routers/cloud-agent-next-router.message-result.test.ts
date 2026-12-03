@@ -107,7 +107,7 @@ let createCaller: (ctx: CallerContext) => {
     expectedWorktreeId?: string;
     messageId: string;
   }) => Promise<unknown>;
-  getSessionMessagesPage: (input: { sessionId: string }) => Promise<unknown>;
+  getSessionMessagesPage: (input: { sessionId: string; kiloSessionId?: string }) => Promise<unknown>;
 };
 
 // Loaded after the mock factories register; a static import cannot run the jest.mock
@@ -250,6 +250,23 @@ describe('cloudAgentNextRouter.getSessionMessagesPage hydration controls', () =>
     await createCaller(legacyContext()).getSessionMessagesPage(input);
     expect(mockQueryScopedSessionMessagesPage).not.toHaveBeenCalled();
     expect(mockCreateCloudAgentControlToken).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads a child session through the existing child-history path, chosen up front', async () => {
+    const child = { ...input, kiloSessionId: 'ses_abcdefabcdefabcdefabcdefab' };
+    await createCaller(scopedContext()).getSessionMessagesPage(child);
+    expect(mockQueryScopedSessionMessagesPage).not.toHaveBeenCalled();
+    expect(mockCreateCloudAgentControlToken).toHaveBeenCalledTimes(1);
+    expect(mockGetSessionMessagesPage).toHaveBeenCalledWith(child);
+  });
+
+  it('keeps the scoped path when the requested session is the root', async () => {
+    await createCaller(scopedContext()).getSessionMessagesPage({
+      ...input,
+      kiloSessionId: 'ses_12345678901234567890123456',
+    });
+    expect(mockQueryScopedSessionMessagesPage).toHaveBeenCalledTimes(1);
+    expect(mockCreateCloudAgentControlToken).not.toHaveBeenCalled();
   });
 
   it('refuses a foreign session before choosing any credential', async () => {

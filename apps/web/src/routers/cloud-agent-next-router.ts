@@ -203,7 +203,7 @@ async function assertUserOwnsSession(
   userId: string,
   cloudAgentSessionId: string,
   expectedWorktreeId?: string
-): Promise<void> {
+): Promise<{ kiloSessionId: string }> {
   const sessionOwnership = await verifyUserOwnsSessionV2ByCloudAgentId(
     db,
     userId,
@@ -223,6 +223,7 @@ async function assertUserOwnsSession(
       expectedWorktreeId,
     });
   }
+  return sessionOwnership;
 }
 
 /**
@@ -1071,12 +1072,18 @@ export const cloudAgentNextRouter = createTRPCRouter({
     .input(baseGetSessionMessagesPageNextSchema)
     .output(baseGetSessionMessagesPageNextOutputSchema)
     .query(async ({ ctx, input, signal }) => {
-      await assertUserOwnsSession(ctx.user.id, input.sessionId);
+      const { kiloSessionId: rootKiloSessionId } = await assertUserOwnsSession(
+        ctx.user.id,
+        input.sessionId
+      );
       // A first page may import stored history, so the scoped path asks for the hydration scope.
+      // Scoped hydration reads only the workspace root; a child session keeps the existing
+      // child-history path, chosen here and never as a retry after a scoped refusal.
       const scoped =
         process.env.CLOUD_AGENT_SESSION_HISTORY_TOKEN_ISSUER === 'uts' &&
         ctx.scopedUtsBrowserSession === true &&
-        ctx.cloudAgentAuthority === undefined;
+        ctx.cloudAgentAuthority === undefined &&
+        (input.kiloSessionId === undefined || input.kiloSessionId === rootKiloSessionId);
       const client = scoped
         ? null
         : createCloudAgentNextClient(await createCloudAgentControlToken(ctx.user, ctx.headersList));

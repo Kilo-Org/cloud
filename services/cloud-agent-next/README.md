@@ -171,7 +171,7 @@ const ack = await client.initiateFromKilocodeSessionV2.mutate({
 // match the session's organization and your current membership. A personal
 // session omits the field.
 const ticketResponse = await fetch(
-  'https://your-backend.com/api/cloud-agent/sessions/stream-ticket',
+  'https://your-backend.com/api/cloud-agent-next/sessions/stream-ticket',
   {
     method: 'POST',
     headers: {

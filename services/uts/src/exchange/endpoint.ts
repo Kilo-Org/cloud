@@ -207,8 +207,16 @@ export async function handleTokenExchange(
   }
   const actor = checked.caller.workload;
   const rules = utsExchangeRules(actor);
-  if (!rules.some(rule => rule.environments.includes(config.environment))) {
+  const environmentRules = rules.filter(rule => rule.environments.includes(config.environment));
+  if (environmentRules.length === 0) {
     return invalidClient('the STS token does not allow this exchange');
+  }
+  // Cloud Agent delegation stays off until `UTS_RUNTIME_DELEGATION_MODE` supplies its store.
+  if (
+    exchange.runtime === undefined &&
+    environmentRules.every(rule => rule.source === 'access_token' && rule.renewable)
+  ) {
+    return oauthError('unsupported_grant_type', 400);
   }
   const callerWait = exchangeRetryAfter(exchange.windows, 'caller', actor, exchange.now());
   if (callerWait !== null) return slowDown('caller', callerWait);
@@ -256,6 +264,9 @@ export async function handleTokenExchange(
   }
   if (resourceOriginOf(config.environment, audienceOfScope(scope)) !== resource) {
     return oauthError('invalid_target', 400, 'resource must be the exact resource of the scope');
+  }
+  if (policy.source === 'access_token' && policy.renewable && exchange.runtime === undefined) {
+    return oauthError('unsupported_grant_type', 400);
   }
 
   // 3. The subject token.
@@ -366,7 +377,7 @@ export async function handleTokenExchange(
       stored = await deps.grants(grants => grants.exchangeDelegated(input));
     } else {
       const runtime = exchange.runtime;
-      if (runtime === undefined) return temporarilyUnavailable();
+      if (runtime === undefined) return oauthError('unsupported_grant_type', 400);
       delegationId = crypto.randomUUID();
       const pepper = await runtime.pepper(delegationId);
       if (pepper === null) return temporarilyUnavailable();

@@ -320,6 +320,21 @@ function probeDeps(env: Env, ctx: ExecutionContext, config: UtsConfig): PatProbe
 }
 
 /**
+ * Which Cloud Agent runtime surfaces a request may reach. `runtime` is the delegation itself
+ * (`UTS_RUNTIME_DELEGATION_MODE`). `botStore` lets renew and revoke reach bot workspace leases
+ * (`UTS_BOT_RUNTIME_DELEGATIONS`), so an ordinary revoke never reaches bot SQL while it is off;
+ * a lease stays revocable with work-source issuance off. `botIssue` needs all three selectors.
+ */
+export function runtimeDelegationSurface(
+  env: Pick<Env, 'UTS_RUNTIME_DELEGATION_MODE' | 'UTS_BOT_RUNTIME_DELEGATIONS' | 'UTS_WORK_SOURCES'>,
+  environment: UtsConfig['environment']
+): { runtime: boolean; botStore: boolean; botIssue: boolean } {
+  const runtime = env.UTS_RUNTIME_DELEGATION_MODE === 'on';
+  const botStore = env.UTS_BOT_RUNTIME_DELEGATIONS === 'on' && environment !== 'staging';
+  return { runtime, botStore, botIssue: botStore && runtime && env.UTS_WORK_SOURCES === 'on' };
+}
+
+/**
  * The mint Worker's fetch handler. Placement runs it next to the identity store's primary, which
  * applies to fetch handlers only, not to RPC methods or named entrypoints (design 5.2). It serves
  * the issuer metadata; the OAuth endpoints, the sign-in pages, the device grant and the tickets
@@ -366,15 +381,12 @@ export async function handleRequest(
         : null;
   const botIssue = pathname === UTS_BOT_RUNTIME_ISSUE_PATH;
   if (botIssue || delegationOperation !== null) {
-    const botEnabled =
-      env.UTS_WORK_SOURCES === 'on' &&
-      env.UTS_BOT_RUNTIME_DELEGATIONS === 'on' &&
-      config.environment !== 'staging';
-    if (botIssue && !botEnabled) return jsonResponse({ error: 'not_found' }, 404);
+    const surface = runtimeDelegationSurface(env, config.environment);
+    if (botIssue ? !surface.botIssue : !surface.runtime && !surface.botStore) {
+      return jsonResponse({ error: 'not_found' }, 404);
+    }
     if (oauth.kind !== 'ready') return temporarilyUnavailable();
-    const needsBotStore =
-      config.environment !== 'staging' && (botEnabled || delegationOperation === 'revoke');
-    const binding = needsBotStore ? identityStoreBinding(env) : null;
+    const binding = surface.botStore ? identityStoreBinding(env) : null;
     const botRuntime =
       binding?.kind === 'ready'
         ? {
@@ -385,7 +397,7 @@ export async function handleRequest(
             sign: oauth.deps.sign,
           }
         : undefined;
-    if (needsBotStore && botRuntime === undefined) return temporarilyUnavailable();
+    if (surface.botStore && botRuntime === undefined) return temporarilyUnavailable();
     const runtime = oauth.deps.exchange?.runtime;
     if (botIssue) {
       const keys = oauth.deps.exchange?.keys;
@@ -405,7 +417,7 @@ export async function handleRequest(
         callers: mint.runtimeDelegationCallers,
         runtime,
         ...(botRuntime === undefined ? {} : { botRuntime }),
-        botRenewalEnabled: botEnabled,
+        botRenewalEnabled: surface.botIssue,
         sign: oauth.deps.sign,
         now: Date.now,
         windows: delegationWindows[delegationOperation],
@@ -556,7 +568,7 @@ export async function handleRequest(
       securityEnabled: env.UTS_SECURITY_WORK_GRANTS === 'on',
     });
   }
-  if (pathname === UTS_WORK_GRANT_REVOKE_PATH) {
+  if (pathname === UTS_WORK_GRANT_REVOKE_PATH && env.UTS_WORK_SOURCES === 'on') {
     const binding = identityStoreBinding(env);
     if (binding.kind !== 'ready') return temporarilyUnavailable();
     return await handleWorkSourceRevoke(request, {

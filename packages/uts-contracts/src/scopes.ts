@@ -380,6 +380,9 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     requiresSession: true,
     accountOnly: true,
   }),
+  'session-ingest:live.register': firstPartyScope('session-ingest', [CLI], {
+    requiresSession: true,
+  }),
   // The other half of the live picker: the account-wide roster, not one session. Only the web
   // BFF mints it; the token names its browser session in `sid`, which is what makes the
   // account-wide read revocable.

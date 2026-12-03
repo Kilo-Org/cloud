@@ -61,6 +61,7 @@ export const SsoConnectionRowSchema = z.strictObject({
   created_at: timestamp,
   updated_at: timestamp,
   workos_organization_id: z.string().nullable(),
+  selected_sso_activation: uuid,
 });
 
 export const SsoDomainRowSchema = z.strictObject({
@@ -151,6 +152,7 @@ export const BrowserSessionRowSchema = z.strictObject({
   handle_amr: amr.nullable(),
   sso_connection_id: z.string().nullable(),
   sso_organization_id: z.string().nullable(),
+  selected_sso_activation: uuid.nullable(),
 });
 
 export const DeviceSessionRowSchema = z.strictObject({
@@ -218,6 +220,9 @@ export const RefreshGrantRowSchema = z.strictObject({
   parent_grant_id: uuid.nullable(),
   /** The environment a widget grant's audit rows name (migration 0024); null for any other grant. */
   audit_environment: z.enum(['development', 'staging', 'production']).nullable(),
+  selected_sso_connection: z.string().nullable(),
+  selected_sso_organization: z.string().nullable(),
+  selected_sso_activation: uuid.nullable(),
 });
 
 export const ThirdPartyClientRowSchema = z.strictObject({
@@ -294,6 +299,9 @@ export const AuthorizationCodeRowSchema = z.strictObject({
   consumed_at: timestamp.nullable(),
   consent_id: uuid.nullable(),
   grant_id: uuid.nullable(),
+  selected_sso_connection: z.string().nullable(),
+  selected_sso_organization: z.string().nullable(),
+  selected_sso_activation: uuid.nullable(),
 });
 
 export const DeviceCodeRowSchema = z.strictObject({

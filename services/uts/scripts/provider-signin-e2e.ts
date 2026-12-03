@@ -94,7 +94,8 @@ const GITHUB = `http://127.0.0.1:${PORT + 4}`;
 const WORKOS = `http://127.0.0.1:${PORT + 5}`;
 const WEB = `http://localhost:${PORT + 2}`;
 const GUIDED = process.env.UTS_E2E_GUIDED === 'on';
-const MOBILE_SELECTED = process.env.UTS_E2E_MOBILE_SELECTED === 'on';
+const MOBILE_MODE = process.env.UTS_E2E_MOBILE_SELECTED;
+const MOBILE_SELECTED = MOBILE_MODE === 'on' || MOBILE_MODE === 'off';
 const MOBILE_REDIRECT = 'com.kilocode.kiloapp:/oauth/callback';
 const CLI_REDIRECT = 'http://127.0.0.1:4100/callback';
 const EXTENSION_REDIRECT = 'https://abcdefghijklmnopabcdefghijklmnop.chromiumapp.org/kilo-account';
@@ -381,7 +382,10 @@ async function main() {
   const vars = {
     SIGNIN_GOOGLE_CLIENT_ID: 'e2e-google',
     ...(MOBILE_SELECTED
-      ? { UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE: 'on', HOME_WIDGET_GRANT_ENABLED: 'true' }
+      ? {
+          UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE: MOBILE_MODE === 'on' ? 'on' : 'off',
+          HOME_WIDGET_GRANT_ENABLED: 'true',
+        }
       : {}),
     ...(GUIDED
       ? {
@@ -503,11 +507,11 @@ async function dpop() {
   const jwk = await exportJWK(publicKey);
   return {
     jkt: await calculateJwkThumbprint(jwk, 'sha256'),
-    proof: () =>
+    proof: (path = '/token') =>
       new SignJWT({
         jti: randomUUID(),
         htm: 'POST',
-        htu: `${issuer}/token`,
+        htu: issuer + path,
         iat: Math.floor(Date.now() / 1000),
       })
         .setProtectedHeader({ alg: 'ES256', typ: 'dpop+jwt', jwk })
@@ -525,7 +529,7 @@ const TokenSchema = z.looseObject({
 type CliAuthorization = {
   url: string;
   verifier: string;
-  key: { jkt: string; proof: () => Promise<string> };
+  key: { jkt: string; proof: (path?: string) => Promise<string> };
 };
 
 async function cliAuthorization(): Promise<CliAuthorization> {
@@ -555,12 +559,14 @@ async function cliAuthorization(): Promise<CliAuthorization> {
  */
 async function codeOf(authorizeUrl: string, redirect = CLI_REDIRECT): Promise<string> {
   const shown = await browse(authorizeUrl);
-  const title = /<title>([^<]*)<\/title>/.exec(await shown.text())?.[1];
+  const html = await shown.text();
+  const title = /<title>([^<]*)<\/title>/.exec(html)?.[1];
+  const confirmation = /name="confirmation" value="([A-Za-z0-9_-]+)"/.exec(html)?.[1];
   check(shown.status === 200 && title === 'Continue to the app', 'the confirm page');
   const response = await browse(authorizeUrl, {
     method: 'POST',
     headers: { Origin: base, 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: '',
+    body: confirmation === undefined ? '' : new URLSearchParams({ confirmation }),
   });
   const location = new URL(response.headers.get('Location') ?? '');
   check(response.status === 302 && location.href.split('?')[0] === redirect, 'code redirect');
@@ -1022,8 +1028,9 @@ async function runMobileSelected(admin: pg.Client) {
   const email = `member@${SSO_DOMAIN}`;
   const scope = KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE;
   await admin.query(
-    `INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id) VALUES ($1, $2, 'org_e2e')`,
-    [organizationId, SSO_CONNECTION]
+    `INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id)
+      VALUES ($1, $2, 'org_e2e'), ($3, $4, 'org_e2e_other')`,
+    [organizationId, SSO_CONNECTION, otherOrganizationId, `conn_${randomUUID()}`]
   );
   await admin.query(
     `INSERT INTO uts.sso_domains (org_id, domain, status, dns_challenge_hash, verified_at) VALUES ($1, $2, 'verified', $3, now())`,
@@ -1033,15 +1040,18 @@ async function runMobileSelected(admin: pg.Client) {
     `INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version) VALUES ($1, 'optional', 1)`,
     [organizationId]
   );
-  const account = await cliAuthorization();
-  const page = await (await browse(account.url)).text();
-  const returnTo =
-    /name="return_to" value="([^"]+)"/.exec(page)?.[1]?.replaceAll('&amp;', '&') ?? '';
-  queued.push({ subject: `prof_${randomUUID()}`, email, verified: false });
-  const start = await browse('/signin/sso/start', formPost({ email, return_to: returnTo }));
-  check(start.status === 200, `selected organization SSO start ${start.status}`);
-  check((await providerSignIn(await continueTarget(start))).status === 303, 'WorkOS callback');
-  const { account_id: subject } = await sessionOf(email);
+  const providerSubject = `prof_${randomUUID()}`;
+  async function signInWithSso(url: string) {
+    const page = await (await browse(url)).text();
+    const returnTo =
+      /name="return_to" value="([^"]+)"/.exec(page)?.[1]?.replaceAll('&amp;', '&') ?? '';
+    queued.push({ subject: providerSubject, email, verified: false });
+    const start = await browse('/signin/sso/start', formPost({ email, return_to: returnTo }));
+    check(start.status === 200, `selected organization SSO start ${start.status}`);
+    check((await providerSignIn(await continueTarget(start))).status === 303, 'WorkOS callback');
+  }
+  await signInWithSso((await cliAuthorization()).url);
+  const { account_id: subject, session_id: browserSessionId } = await sessionOf(email);
   await admin.query(
     `INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $3, 'member', 1), ($2, $3, 'member', 1)`,
     [organizationId, otherOrganizationId, subject]
@@ -1056,10 +1066,10 @@ async function runMobileSelected(admin: pg.Client) {
     if (org !== undefined) url.searchParams.set('org', org);
     return { ...client, url: url.toString() };
   }
-  async function token(client: CliAuthorization, fields: Record<string, string>) {
-    return await fetch(`${base}/token`, {
+  async function token(client: CliAuthorization, fields: Record<string, string>, path = '/token') {
+    return await fetch(base + path, {
       method: 'POST',
-      headers: { DPoP: await client.key.proof() },
+      headers: { DPoP: await client.key.proof(path) },
       body: new URLSearchParams({ client_id: 'kilo-mobile', ...fields }),
     });
   }
@@ -1098,11 +1108,78 @@ async function runMobileSelected(admin: pg.Client) {
     KILO_API_PROFILE_READ_SCOPE
   );
   const selected = await mobileAuthorization(scope, organizationId);
+  const personalRefresh = z.string().parse(personalGrant.refreshToken);
+  const widget = (client: CliAuthorization, refreshToken: string) =>
+    token(client, {
+      grant_type: UTS_GRANT_TYPES.tokenExchange,
+      subject_token: refreshToken,
+      subject_token_type: UTS_REFRESH_TOKEN_TYPE_URN,
+      scope: KILO_API_HOME_WIDGET_SCOPE,
+    });
+  const widgetParent = await mobileAuthorization(KILO_API_HOME_WIDGET_SCOPE);
+  const widgetParentGrant = await readMint(
+    await redeem(widgetParent, await codeOf(widgetParent.url, MOBILE_REDIRECT)),
+    KILO_API_HOME_WIDGET_SCOPE
+  );
+  const widgetResult = await widget(widgetParent, z.string().parse(widgetParentGrant.refreshToken));
+  check(widgetResult.status === 200, `eligible personal widget exchange ${widgetResult.status}`);
+  if (MOBILE_MODE === 'off') {
+    const response = await browse(selected.url);
+    const callback = new URL(response.headers.get('Location') ?? MOBILE_REDIRECT);
+    check(
+      response.status === 302 && callback.searchParams.get('error') === 'invalid_scope',
+      'feature off refuses dedicated scope'
+    );
+    console.log('Feature off: selected scope refused, personal and widget controls passed');
+    return;
+  }
   const wrongOrg = await mobileAuthorization(scope, otherOrganizationId);
   const wrongOrgPage = await (await browse(wrongOrg.url)).text();
   check(
     wrongOrgPage.includes('Sign in with SSO') && !wrongOrgPage.includes('Continue to the app'),
     'wrong target SSO refused despite membership'
+  );
+  const savedProof = await admin.query<{ selected_sso_activation: string }>(
+    'SELECT selected_sso_activation FROM uts.browser_sessions WHERE id = $1',
+    [browserSessionId]
+  );
+  await admin.query(
+    'UPDATE uts.browser_sessions SET selected_sso_activation = NULL WHERE id = $1',
+    [browserSessionId]
+  );
+  check(
+    (await (await browse(selected.url)).text()).includes('Sign in with SSO'),
+    'SSO AMR without recorded activation is refused'
+  );
+  await admin.query('UPDATE uts.browser_sessions SET selected_sso_activation = $2 WHERE id = $1', [
+    browserSessionId,
+    savedProof.rows[0].selected_sso_activation,
+  ]);
+  for (const missingOrEmpty of [null, '']) {
+    const invalid = new URL(selected.url);
+    if (missingOrEmpty === null) invalid.searchParams.delete('state');
+    else invalid.searchParams.set('state', missingOrEmpty);
+    const response = await browse(invalid.toString());
+    check(
+      new URL(response.headers.get('Location') ?? MOBILE_REDIRECT).searchParams.get('error') ===
+        'invalid_request',
+      'empty or missing state refused'
+    );
+  }
+  const confirmPage = await (await browse(selected.url)).text();
+  check(
+    confirmPage.includes(`Selected organization: <code>${organizationId}</code>`),
+    'confirmation shows the selected organization'
+  );
+  const confirmation = /name="confirmation" value="([A-Za-z0-9_-]+)"/.exec(confirmPage)?.[1] ?? '';
+  const changed = new URL(selected.url);
+  changed.searchParams.set('state', randomUUID());
+  const changedResponse = await browse(changed.toString(), formPost({ confirmation }));
+  check(
+    new URL(changedResponse.headers.get('Location') ?? MOBILE_REDIRECT).searchParams.get(
+      'error'
+    ) === 'access_denied',
+    'confirmation cannot approve a changed request'
   );
   const wrongRedirect = new URL(selected.url);
   wrongRedirect.searchParams.set('redirect_uri', `${MOBILE_REDIRECT}/wrong`);
@@ -1118,13 +1195,12 @@ async function runMobileSelected(admin: pg.Client) {
   );
   const grant = await readMint(await redeem(selected, code), scope, organizationId);
   const activeRefresh = z.string().parse(grant.refreshToken);
-  const personalRefresh = z.string().parse(personalGrant.refreshToken);
   console.log(
     'WorkOS → browser consent → exact mobile callback → signed selected-organization token'
   );
 
-  async function current(org: string, accountId = subject) {
-    const response = await fetch(base + UTS_SELECTED_ORGANIZATION_MOBILE_CURRENT_PATH, {
+  const lookup = (grantId: string | undefined, org: string, accountId = subject) =>
+    fetch(base + UTS_SELECTED_ORGANIZATION_MOBILE_CURRENT_PATH, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -1132,12 +1208,14 @@ async function runMobileSelected(admin: pg.Client) {
       },
       body: JSON.stringify({
         subject: accountId,
-        grantId: grant.sid,
+        grantId,
         clientId: 'kilo-mobile',
         organizationId: org,
         scope,
       }),
     });
+  async function current(org: string, accountId = subject, grantId = grant.sid) {
+    const response = await lookup(grantId, org, accountId);
     check(response.status === 200, `live authority lookup ${response.status}`);
     return z.object({ current: z.boolean() }).parse(await response.json()).current;
   }
@@ -1146,24 +1224,10 @@ async function runMobileSelected(admin: pg.Client) {
     !(await current(otherOrganizationId)) && !(await current(organizationId, 'foreign-subject')),
     'other organization and subject denied'
   );
-  const widget = (client: CliAuthorization, refreshToken: string) =>
-    token(client, {
-      grant_type: UTS_GRANT_TYPES.tokenExchange,
-      subject_token: refreshToken,
-      subject_token_type: UTS_REFRESH_TOKEN_TYPE_URN,
-      scope: KILO_API_HOME_WIDGET_SCOPE,
-    });
   check(
     (await widget(selected, activeRefresh)).status === 400,
     'selected grant cannot mint widget credential'
   );
-  const widgetParent = await mobileAuthorization(KILO_API_HOME_WIDGET_SCOPE);
-  const widgetParentGrant = await readMint(
-    await redeem(widgetParent, await codeOf(widgetParent.url, MOBILE_REDIRECT)),
-    KILO_API_HOME_WIDGET_SCOPE
-  );
-  const widgetResult = await widget(widgetParent, z.string().parse(widgetParentGrant.refreshToken));
-  check(widgetResult.status === 200, `eligible personal widget exchange ${widgetResult.status}`);
   const renew = (client: CliAuthorization, refreshToken: string, requested: string) =>
     token(client, {
       grant_type: UTS_GRANT_TYPES.refreshToken,
@@ -1175,12 +1239,56 @@ async function runMobileSelected(admin: pg.Client) {
       grant.sid,
     'same exact selected grant renews'
   );
+  const introspect = async (client: CliAuthorization, value: string) => {
+    const response = await token(client, { token: value }, '/introspect');
+    check(response.ok, `introspection ${response.status}`);
+    return z.object({ active: z.boolean() }).parse(await response.json()).active;
+  };
+  const issueTicket = (client: CliAuthorization, refreshToken: string) =>
+    token(
+      client,
+      {
+        refresh_token: refreshToken,
+        purpose: 'stream',
+        resource: 'urn:kilo:service:kilo-api',
+      },
+      '/tickets'
+    );
+  check(await introspect(selected, activeRefresh), 'current dedicated grant introspects active');
+  check(
+    (await issueTicket(selected, activeRefresh)).status === 400,
+    'dedicated grant cannot issue tickets'
+  );
+  check(
+    (await issueTicket(personal, personalRefresh)).ok,
+    'eligible personal grant still issues tickets'
+  );
+  await admin.query('BEGIN');
+  try {
+    await admin.query(`SELECT pg_advisory_xact_lock(hashtextextended('uts.subject:' || $1, 0))`, [
+      subject,
+    ]);
+    const busyLookup = await lookup(grant.sid, organizationId);
+    const busyRenewal = await renew(selected, activeRefresh, scope);
+    check(
+      busyLookup.status === 503 && busyLookup.headers.has('Retry-After'),
+      'busy lookup is retryable'
+    );
+    check(
+      busyRenewal.status === 503 && busyRenewal.headers.has('Retry-After'),
+      'busy renewal is retryable'
+    );
+  } finally {
+    await admin.query('ROLLBACK');
+  }
+  check(await current(organizationId), 'unchanged grant remains current after contention');
   const unused = await mobileAuthorization(scope, organizationId);
   const unusedCode = await codeOf(unused.url, MOBILE_REDIRECT);
   await admin.query(`UPDATE uts.sso_connections SET status = 'inactive' WHERE org_id = $1`, [
     organizationId,
   ]);
   check(!(await current(organizationId)), 'connection revocation invalidates fresh lookup');
+  check(!(await introspect(selected, activeRefresh)), 'revoked connection introspects inactive');
   check(
     (await renew(selected, activeRefresh, scope)).status === 400,
     'connection revocation refuses refresh'
@@ -1192,21 +1300,43 @@ async function runMobileSelected(admin: pg.Client) {
   await admin.query(`UPDATE uts.sso_connections SET status = 'active' WHERE org_id = $1`, [
     organizationId,
   ]);
-  check(await current(organizationId), 'active selected grant current before explicit revocation');
+  check(
+    !(await current(organizationId)) && !(await introspect(selected, activeRefresh)),
+    'reactivation does not revive the old grant'
+  );
+  check(
+    (await redeem(unused, unusedCode)).status === 400,
+    'reactivation does not revive the old code'
+  );
+  check(
+    (await (await browse(selected.url)).text()).includes('Sign in with SSO'),
+    'reactivation requires fresh SSO'
+  );
+  await signInWithSso(selected.url);
+  const replacement = await readMint(
+    await redeem(selected, await codeOf(selected.url, MOBILE_REDIRECT)),
+    scope,
+    organizationId
+  );
+  const replacementRefresh = z.string().parse(replacement.refreshToken);
+  check(
+    replacement.sid !== grant.sid && (await current(organizationId, subject, replacement.sid)),
+    'fresh SSO issues a new current grant'
+  );
   const revoked = await fetch(`${base}/revoke`, {
     method: 'POST',
     body: new URLSearchParams({
       client_id: 'kilo-mobile',
-      token: activeRefresh,
+      token: replacementRefresh,
       token_type_hint: UTS_GRANT_TYPES.refreshToken,
     }),
   });
   check(
-    revoked.ok && !(await current(organizationId)),
+    revoked.ok && !(await current(organizationId, subject, replacement.sid)),
     'explicit grant revocation refuses live lookup'
   );
   check(
-    (await renew(selected, activeRefresh, scope)).status === 400,
+    (await renew(selected, replacementRefresh, scope)).status === 400,
     'explicit grant revocation refuses refresh'
   );
   check(

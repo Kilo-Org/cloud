@@ -401,9 +401,10 @@ LANGUAGE sql IMMUTABLE PARALLEL SAFE SET search_path = pg_catalog, pg_temp
 AS $$
   SELECT CASE $1
     WHEN 'kilo-mcp:catalog.read' THEN ARRAY['kilo-api:mcp.read']
-    WHEN 'kilo-api:cloud-agent.sessions.write' THEN ARRAY['kilo-gateway:inference']
     WHEN 'kilo-mcp:catalog.invoke' THEN ARRAY['kilo-api:mcp.call']
-    WHEN 'kilo-mcp:cloud-agent.pending-interactions.read' THEN ARRAY['kilo-api:mcp.cloud-agent.pending-interactions.read']
+    WHEN 'kilo-api:cloud-agent.sessions.write' THEN ARRAY['kilo-gateway:inference']
+    WHEN 'kilo-mcp:cloud-agent.pending-interactions.read'
+      THEN ARRAY['kilo-api:mcp.cloud-agent.pending-interactions.read']
     ELSE '{}'::text[]
   END
 $$;
@@ -437,7 +438,9 @@ AS $$
         'cloud-agent-next:github-bot.session.continue',
         'cloud-agent-next:discord.session.launch',
         'cloud-agent-next:discord.session.continue',
-        'kilo-gateway:kiloclaw.runtime.inference'
+        'kilo-gateway:kiloclaw.runtime.inference',
+        'cloud-agent-next:worktrees.chat.create',
+        'cloud-agent-next:workspaces.parent.register'
       ) THEN '300'
       ELSE '600'
     END

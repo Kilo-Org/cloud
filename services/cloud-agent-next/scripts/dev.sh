@@ -60,9 +60,28 @@ fi
 if [ "$has_environment" = 0 ]; then
   set -- "$@" --env dev
 fi
-if [ "$has_config" = 0 ] && [ -f "$service_dir/wrangler.kilo2-local.json" ]; then
-  node -e 'const config = require(process.argv[1]); if (!config.env?.dev?.vars?.RUNTIME_KILO2_ORG_IDS) { console.error("Obsolete baked Kilo v2 configuration. Run node scripts/prepare-kilo2-local.mjs <organization-uuid> to select the downloaded runtime, or remove wrangler.kilo2-local.json for v1."); process.exit(1); }' "$service_dir/wrangler.kilo2-local.json"
-  set -- "$@" --config "$service_dir/wrangler.kilo2-local.json"
+if [ "$has_config" = 0 ]; then
+  source_config="$service_dir/wrangler.jsonc"
+  if [ -f "$service_dir/wrangler.kilo2-local.json" ]; then
+    source_config="$service_dir/wrangler.kilo2-local.json"
+    node -e 'const config = require(process.argv[1]); if (!config.env?.dev?.vars?.RUNTIME_KILO2_ORG_IDS) { console.error("Obsolete baked Kilo v2 configuration. Run node scripts/prepare-kilo2-local.mjs <organization-uuid> to select the downloaded runtime, or remove wrangler.kilo2-local.json for v1."); process.exit(1); }' "$source_config"
+  fi
+  local_config="$service_dir/wrangler.review-local.json"
+  node --input-type=module - "$source_config" "$local_config" <<'JS'
+import { readFileSync, writeFileSync } from 'node:fs';
+import { parse } from 'jsonc-parser';
+const config = parse(readFileSync(process.argv[2], 'utf8'));
+const dev = config.env.dev;
+dev.vars.CALLBACK_SENDER_AUTH_CODE_REVIEW = 'sts';
+dev.services.push({
+  binding: 'STS',
+  service: 'sts-local',
+  entrypoint: 'SecretsBroker',
+  props: { caller: 'cloud-agent-next' },
+});
+writeFileSync(process.argv[3], JSON.stringify(config, null, 2));
+JS
+  set -- "$@" --config "$local_config"
 fi
 pnpm exec tsx "$script_dir/publish-runtime.ts" --local
 runtime_descriptor="$(node -p "require('$service_dir/.wrangler/runtime-local-vars.json').RUNTIME_RELEASE_DESCRIPTOR")"

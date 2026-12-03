@@ -459,7 +459,6 @@
         "ENVIRONMENT": "development",
         "RUNTIME_TOKEN_AUDIENCE_MODE": "per-destination",
         "KILOCODE_BACKEND_BASE_URL": "http://localhost:3000",
-        "CALLBACK_SENDER_AUTH_CODE_REVIEW": "sts",
         "KILO_OPENROUTER_BASE": "http://localhost:3000/api",
         "GITHUB_APP_SLUG": "kiloconnect-development",
         "GITHUB_APP_BOT_USER_ID": "242397087",
@@ -487,12 +486,6 @@
           "binding": "SESSION_INGEST",
           "service": "session-ingest",
           "entrypoint": "SessionIngestRPC",
-          "props": { "caller": "cloud-agent-next" },
-        },
-        {
-          "binding": "STS",
-          "service": "sts-local",
-          "entrypoint": "SecretsBroker",
           "props": { "caller": "cloud-agent-next" },
         },
         {

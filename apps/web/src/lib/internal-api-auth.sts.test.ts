@@ -861,12 +861,17 @@ describe('security notifications bind each scope to its body', () => {
 describe('the /api/internal protected-resource metadata', () => {
   const METADATA_URL = `${ORIGIN}/.well-known/oauth-protected-resource/api/internal`;
 
-  it('advertises the Watch mint and Claude payer-state scopes even when no receiver switches are enabled', async () => {
+  it('advertises STS-only scopes even when no receiver switches are enabled', async () => {
     process.env.SCIM_SYNC_RECEIVER_AUTH = 'bogus';
     const response = await internalResourceMetadata();
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({
-      scopes_supported: ['web:bot-token.watch.mint', 'web:claude-billing.payer-state.read'],
+      scopes_supported: [
+        'web:code-review.status-callback',
+        'web:code-review.agent-callback',
+        'web:bot-token.watch.mint',
+        'web:claude-billing.payer-state.read',
+      ],
     });
   });
 
@@ -884,6 +889,8 @@ describe('the /api/internal protected-resource metadata', () => {
       resource: `${ORIGIN}/api/internal`,
       authorization_servers: [STS_ISSUERS.staging],
       scopes_supported: [
+        'web:code-review.status-callback',
+        'web:code-review.agent-callback',
         'web:bot-token.watch.mint',
         'web:claude-billing.payer-state.read',
         'web:scim.sync',

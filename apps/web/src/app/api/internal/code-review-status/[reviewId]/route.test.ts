@@ -5945,10 +5945,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       mockGitLabReviewIntegration();
       mockMissingObservation();
       const response = await POST(
-        makeRequest(
-          { status: 'completed', cloudAgentSessionId: 'agent-new' },
-          { attemptId }
-        ),
+        makeRequest({ status: 'completed', cloudAgentSessionId: 'agent-new' }, { attemptId }),
         makeParams(REVIEW_ID)
       );
 

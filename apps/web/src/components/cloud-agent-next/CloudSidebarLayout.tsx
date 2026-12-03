@@ -18,6 +18,7 @@ import { skipToken, useQuery, useQueryClient, useMutation } from '@tanstack/reac
 import { useAtomValue, useSetAtom } from 'jotai';
 import { toast } from 'sonner';
 import { useUtsBrowserStatus } from '@/components/auth/UtsSessionProvider';
+import { useBrowserSessionMode } from '@/lib/auth/browser-sign-out';
 import {
   cloudAgentWorktreeIdSchema,
   type CloudAgentWorktreeId,
@@ -489,6 +490,7 @@ function CloudSidebarLayoutContent({
     );
   }, [currentSessionId, foregroundSessionStatus, sessions]);
   const browser = useUtsBrowserStatus();
+  const browserMode = useBrowserSessionMode();
   const rosterTenant =
     tenantRosterEnabled && browser?.family === 'uts' ? (organizationId ?? null) : undefined;
   const {
@@ -496,7 +498,10 @@ function CloudSidebarLayoutContent({
     isLoading: rosterLoading,
     rosterError,
     retryRoster,
-  } = useActiveSessions(rosterTenant, tenantRosterEnabled && browser?.status === 'loading');
+  } = useActiveSessions(
+    rosterTenant,
+    tenantRosterEnabled && (browserMode === 'unresolved' || browser?.status === 'loading')
+  );
   const { mutate: interruptRosterSession, isPending: interruptingRosterSession } = useMutation(
     useTRPC().activeSessions.interruptScopedSession.mutationOptions({
       onSuccess: () => toast.success('Interrupted session'),

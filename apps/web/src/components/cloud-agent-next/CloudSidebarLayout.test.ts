@@ -4,6 +4,7 @@ import { parseHTML } from 'linkedom';
 import { startOfDay, subDays } from 'date-fns';
 import type * as ReactQuery from '@tanstack/react-query';
 import type * as Jotai from 'jotai';
+import { BrowserSessionModeContext, type BrowserSessionMode } from '@/lib/auth/browser-sign-out';
 import { CloudSidebarLayout } from './CloudSidebarLayout';
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
@@ -12,7 +13,7 @@ type QueryOptionsRecord = { path: string; input: unknown };
 
 const mockQueryOptionsRecords: QueryOptionsRecord[] = [];
 const mockRecentRepositoriesInputs: unknown[] = [];
-const mockUseQueryCalls: unknown[] = [];
+const mockUseQueryCalls: { __testKind?: string; enabled?: boolean; input?: unknown }[] = [];
 const mockRouterPush = jest.fn();
 const mockRouterReplace = jest.fn();
 const mockSetPlatformFilter = jest.fn();
@@ -54,12 +55,12 @@ function mockCreateTrpc(path: string[] = []): unknown {
       const nextPath = [...path, property];
       const procedurePath = nextPath.join('.');
       if (property === 'queryOptions') {
-        return (input?: unknown) => {
+        return (input?: unknown, options?: Record<string, unknown>) => {
           mockQueryOptionsRecords.push({ path: path.join('.'), input });
           if (path.join('.') === 'cliSessionsV2.recentRepositories') {
             mockRecentRepositoriesInputs.push(input);
           }
-          return { __testKind: path.join('.'), queryKey: [...path], input };
+          return { ...options, __testKind: path.join('.'), queryKey: [...path], input };
         };
       }
       if (property === 'mutationOptions') {
@@ -92,7 +93,7 @@ jest.mock('@tanstack/react-query', () => {
   return {
     ...actual,
     useQueryClient: () => mockQueryClient,
-    useQuery: (options: unknown) => {
+    useQuery: (options: (typeof mockUseQueryCalls)[number]) => {
       mockUseQueryCalls.push(options);
       return {
         data: undefined,
@@ -148,6 +149,7 @@ jest.mock('./settings/CloudAgentSettingsButton', () => ({
 
 jest.mock('./CloudAgentProvider', () => ({
   useManager: () => mockManager,
+  useUserWebConnection: () => null,
 }));
 
 jest.mock('./local-sessions/LocalSessionsProvider', () => {
@@ -182,10 +184,6 @@ jest.mock('./hooks/useSidebarSessions', () => ({
   deriveForegroundSessionStatus: () => null,
   groupSidebarWorkspaces: () => [],
   mergeWorktreeChatSessions: () => [],
-}));
-
-jest.mock('./hooks/useActiveSessions', () => ({
-  useActiveSessions: () => ({ activeSessions: [] }),
 }));
 
 jest.mock('./hooks/useSidebarPreferences', () => ({
@@ -292,10 +290,14 @@ type MountedLayout = {
   cleanup: () => void;
 };
 
-async function mountLayout(props: {
-  currentUserId: string;
-  organizationId?: string;
-}): Promise<MountedLayout> {
+async function mountLayout(
+  props: {
+    currentUserId: string;
+    organizationId?: string;
+    tenantRosterEnabled?: boolean;
+  },
+  browserMode: BrowserSessionMode = 'nextauth'
+): Promise<MountedLayout> {
   const { window } = parseHTML('<html><body><div id="root"></div></body></html>');
   const previous = {
     window: globalThis.window,
@@ -313,10 +315,14 @@ async function mountLayout(props: {
   const root = createRoot(container);
   await act(async () =>
     root.render(
-      createElement(CloudSidebarLayout, {
-        ...props,
-        children: createElement('div', { 'data-testid': 'children' }, 'content'),
-      })
+      createElement(
+        BrowserSessionModeContext.Provider,
+        { value: browserMode },
+        createElement(CloudSidebarLayout, {
+          ...props,
+          children: createElement('div', { 'data-testid': 'children' }, 'content'),
+        })
+      )
     )
   );
   return {
@@ -365,3 +371,25 @@ describe('CloudSidebarLayout recentRepositories query input', () => {
     }
   });
 });
+
+it.each([
+  ['unresolved', false],
+  ['nextauth', true],
+] as const)(
+  'enables the account roster only after legacy discovery resolves (%s)',
+  async (mode, enabled) => {
+    const mounted = await mountLayout(
+      { currentUserId, organizationId, tenantRosterEnabled: true },
+      mode
+    );
+    try {
+      const rosterRequests = mockUseQueryCalls.filter(
+        call => call.__testKind === 'activeSessions.list'
+      );
+      expect(rosterRequests).toContainEqual(expect.objectContaining({ enabled, input: undefined }));
+      expect(rosterRequests).not.toContainEqual(expect.objectContaining({ enabled: !enabled }));
+    } finally {
+      mounted.cleanup();
+    }
+  }
+);

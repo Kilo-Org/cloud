@@ -1110,6 +1110,7 @@ describe('SandboxControlV2 routes and forwarding', () => {
         },
         applyPolicy: async () => true,
         publishGrant: () => {},
+        announceRestart: () => {},
       } as unknown as RouteContext;
       const captured: Record<string, unknown>[] = [];
       const withFields = vi.spyOn(logger, 'withFields').mockImplementation(fields => {

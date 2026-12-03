@@ -3644,6 +3644,7 @@ describe('SandboxControlV2 cold grant rejection diagnostics', () => {
           },
           applyPolicy: async () => true,
           publishGrant: () => {},
+          announceRestart: () => {},
         } as unknown as RouteContext;
         await startAttempt(ctx, routeSpec(SESSION), credentialsSource(SESSION), null);
       });

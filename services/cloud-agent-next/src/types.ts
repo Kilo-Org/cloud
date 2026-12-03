@@ -555,6 +555,8 @@ export type Env = {
   STS?: BundleBinding & MintBinding;
   RUNTIME_HANDLE_ISSUER?: string;
   PREVIEW_SESSION_ISSUER?: string;
+  /** `uts` serves sandbox-scoped destinations from a UTS sandbox grant (contract C5). */
+  SANDBOX_GRANT_ISSUER?: string;
   /**
    * Sentry DSN, a client-side public key. Its consumers are synchronous (the Sentry SDK's
    * options callbacks and the egress envelope hostname check), so it stays on `secrets-store` and

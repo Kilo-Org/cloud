@@ -59,15 +59,19 @@ export const RESOURCE_METADATA_PATH = '/.well-known/oauth-protected-resource';
  * The receiver's deployment settings, read only from the Worker's own configuration:
  * - `INTERNAL_CREDENTIAL_ACCEPT` (default `legacy-only`);
  * - `STS_ENVIRONMENT`, the one `env` claim and issuer STS tokens must carry;
+ * - `STS_ISSUER`: a loopback issuer origin, used only by the loopback development receiver
+ *   (`WORKER_ENV=development`, `STS_ENVIRONMENT=staging`).
  * - `STS_RESOURCE_ORIGIN`, this Worker's canonical origin: with the receiver's `resourcePath`, the
  *   RFC 9728 `resource` and the base of the challenge's metadata URL. Exactly an `https:` origin,
  *   or an `http:` origin on a loopback host, whatever the environment. Never the request's Host.
- * The two STS settings are read only in an STS mode; missing or invalid, an STS request gets 500.
+ * The STS settings are read only in an STS mode; missing or invalid, an STS request gets 500.
  */
 export type InternalReceiverEnv = {
   INTERNAL_CREDENTIAL_ACCEPT?: string;
   STS_ENVIRONMENT?: string;
+  STS_ISSUER?: string;
   STS_RESOURCE_ORIGIN?: string;
+  WORKER_ENV?: string;
 };
 
 /** One route family's contract: its STS scope, the workloads that may call it, its label. */
@@ -102,7 +106,11 @@ export type InternalServiceReceiverConfig = {
 /** Runs the Worker's legacy check, unchanged: null admits, a response refuses. */
 export type LegacyCheck = () => Promise<Response | null>;
 
-type ReceiverConfigurationFailure = 'accept_mode' | 'sts_environment' | 'resource_origin';
+type ReceiverConfigurationFailure =
+  | 'accept_mode'
+  | 'sts_environment'
+  | 'resource_origin'
+  | 'sts_issuer';
 
 export type InternalServiceRefusalReason =
   | FailureReason
@@ -124,7 +132,7 @@ export type AdmitOptions = {
 
 const NO_STORE = { 'cache-control': 'no-store' };
 
-type StsRouteConfig = { environment: StsEnvironment; origin: string };
+type StsRouteConfig = { environment: StsEnvironment; origin: string; issuer: string };
 
 const LOOPBACK_HOSTS: Readonly<Record<string, true>> = {
   localhost: true,
@@ -149,7 +157,30 @@ function stsRouteConfig(
     url.protocol === 'https:' ||
     (url.protocol === 'http:' && Object.hasOwn(LOOPBACK_HOSTS, url.hostname));
   if (!allowed || url.origin !== configured) return { error: 'resource_origin' };
-  return { environment: environment.data, origin: configured };
+  let issuer: string = STS_ISSUERS[environment.data];
+  if (
+    env.WORKER_ENV === 'development' &&
+    environment.data === 'staging' &&
+    Object.hasOwn(LOOPBACK_HOSTS, url.hostname)
+  ) {
+    const configuredIssuer = env.STS_ISSUER;
+    if (configuredIssuer === undefined) return { error: 'sts_issuer' };
+    let localIssuer: URL;
+    try {
+      localIssuer = new URL(configuredIssuer);
+    } catch {
+      return { error: 'sts_issuer' };
+    }
+    if (
+      localIssuer.protocol !== 'http:' ||
+      !Object.hasOwn(LOOPBACK_HOSTS, localIssuer.hostname) ||
+      localIssuer.origin !== configuredIssuer
+    ) {
+      return { error: 'sts_issuer' };
+    }
+    issuer = configuredIssuer;
+  }
+  return { environment: environment.data, origin: configured, issuer };
 }
 
 function observeRefusal(
@@ -172,19 +203,28 @@ export type InternalServiceReceiver = {
     legacy: LegacyCheck,
     options: AdmitOptions
   ) => Promise<Response | null>;
+  /** Admits only scoped STS service tokens, without a legacy check or selector. */
+  admitSts: (
+    request: Request,
+    env: InternalReceiverEnv,
+    route: InternalRouteContract,
+    options: AdmitOptions
+  ) => Promise<Response | null>;
   /**
    * `GET` of `metadataPath`: the metadata the STS challenge names, only while the receiver admits
    * STS and its STS settings are valid; otherwise null (the Worker's 404).
    */
   protectedResourceMetadata: (env: InternalReceiverEnv) => Response | null;
+  /** Metadata for a strict receiver; returns null only for invalid STS configuration. */
+  stsProtectedResourceMetadata: (env: InternalReceiverEnv) => Response | null;
   /** The metadata route's path: `RESOURCE_METADATA_PATH`, plus `resourcePath` when set. */
   metadataPath: string;
 };
 
 /**
  * The receiver of one Worker. Create it at module scope: it holds one STS verifier per
- * environment and origin, built on the first STS request, so its key set serves every later
- * request of the isolate.
+ * environment, origin and issuer, built on the first STS request, so its key set serves later
+ * requests of the isolate.
  */
 export function createInternalServiceReceiver(
   config: InternalServiceReceiverConfig
@@ -228,11 +268,10 @@ export function createInternalServiceReceiver(
     return observeRefusal(options, response, reason);
   }
 
-  function verifierFor({ environment, origin }: StsRouteConfig): Verifier<false> {
-    const key = `${environment}|${origin}`;
+  function verifierFor({ environment, origin, issuer }: StsRouteConfig): Verifier<false> {
+    const key = `${environment}|${origin}|${issuer}`;
     const held = verifiers.get(key);
     if (held !== undefined) return held;
-    const issuer = STS_ISSUERS[environment];
     // The key set comes from the issuer's own origin: STS exposes only `SecretsBroker` to other
     // Workers over a binding, which serves no key set.
     const verifier = createVerifier({
@@ -306,8 +345,35 @@ export function createInternalServiceReceiver(
     return null;
   }
 
+  async function admitSts(
+    request: Request,
+    env: InternalReceiverEnv,
+    route: InternalRouteContract,
+    options: AdmitOptions
+  ): Promise<Response | null> {
+    const sts = stsRouteConfig(env);
+    if ('error' in sts) return misconfigured(sts.error, options);
+    return stsCheck(request, route, sts, options);
+  }
+
+  function stsProtectedResourceMetadata(env: InternalReceiverEnv): Response | null {
+    const sts = stsRouteConfig(env);
+    if ('error' in sts) return null;
+    return Response.json(
+      {
+        resource: `${sts.origin}${resourcePath}`,
+        authorization_servers: [sts.issuer],
+        bearer_methods_supported: ['header'],
+        scopes_supported: [...new Set(config.routes.map(route => route.scope))],
+      },
+      { headers: { 'cache-control': 'public, max-age=300' } }
+    );
+  }
+
   return {
     metadataPath,
+    admitSts,
+    stsProtectedResourceMetadata,
 
     async admit(request, env, route, legacy, options) {
       const acceptance = internalCredentialAcceptance(env.INTERNAL_CREDENTIAL_ACCEPT);
@@ -323,24 +389,12 @@ export function createInternalServiceReceiver(
       }
       // The STS bearer and the shared secret each have their own header.
       if (acceptance.legacy && !request.headers.has(authorizationHeader)) return legacy();
-      const sts = stsRouteConfig(env);
-      if ('error' in sts) return misconfigured(sts.error, options);
-      return stsCheck(request, route, sts, options);
+      return admitSts(request, env, route, options);
     },
 
     protectedResourceMetadata(env) {
       if (internalCredentialAcceptance(env.INTERNAL_CREDENTIAL_ACCEPT)?.sts !== true) return null;
-      const sts = stsRouteConfig(env);
-      if ('error' in sts) return null;
-      return Response.json(
-        {
-          resource: `${sts.origin}${resourcePath}`,
-          authorization_servers: [STS_ISSUERS[sts.environment]],
-          bearer_methods_supported: ['header'],
-          scopes_supported: [...new Set(config.routes.map(route => route.scope))],
-        },
-        { headers: { 'cache-control': 'public, max-age=300' } }
-      );
+      return stsProtectedResourceMetadata(env);
     },
   };
 }

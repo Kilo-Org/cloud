@@ -22,6 +22,34 @@ afterEach(() => {
   fence.mockReset().mockImplementation(async (_db, _owner, _ids, send) => send(new Set()));
 });
 
+type RelaySocketPair = { 0: WebSocket; 1: WebSocket };
+
+/**
+ * Close a relay fixture's sockets inside the test. Closing a socket queues a
+ * `webSocketClose` event on the Durable Object; when that handler runs after
+ * the test file has finished, its console output races Vitest's environment
+ * teardown. Run the handler here, then detach the sockets so the queued event
+ * has nothing left to resume.
+ */
+async function closeRelaySockets(
+  relay: {
+    webSocketClose(
+      ws: WebSocket,
+      code: number,
+      reason: string,
+      wasClean: boolean
+    ): void | Promise<void>;
+  },
+  ...pairs: RelaySocketPair[]
+) {
+  for (const pair of pairs) await relay.webSocketClose(pair[1], 1000, '', true);
+  for (const pair of pairs) {
+    pair[1].serializeAttachment(null);
+    pair[1].close();
+    pair[0].close();
+  }
+}
+
 describe('SessionIngestDO committed retirement', () => {
   it('refuses ingest before physical erasure reaches the object', async () => {
     const { sessionId, stub } = makeDestination();
@@ -169,8 +197,7 @@ it('stops forwarding transcript events to an existing subscription while physica
       await after.promise;
       expect(frames).toEqual(['before', 'after']);
     } finally {
-      cli[0].close();
-      viewer[0].close();
+      await closeRelaySockets(relay, cli, viewer);
       Object.assign(relay['env'], previous);
     }
   });
@@ -293,7 +320,7 @@ async function withRelayFixture(
             await emit('alpha', 'next');
             return { approval, next: await next.promise };
           } finally {
-            replacement[0].close();
+            await closeRelaySockets(relay, replacement);
           }
         },
         received,
@@ -301,8 +328,7 @@ async function withRelayFixture(
         close: close.promise,
       });
     } finally {
-      cli[0].close();
-      web[0].close();
+      await closeRelaySockets(relay, cli, web);
       Object.assign(relay['env'], previous);
     }
   });

@@ -29,6 +29,8 @@ export type Env = Omit<
    */
   SESSION_INGEST_UTS_DELETE?: string;
   SESSION_INGEST_UTS_INGEST?: string;
+  /** `legacy-and-uts` admits the CLI's scoped `sessions.write` bearer on the title report. Unset: legacy only. */
+  SESSION_INGEST_UTS_TITLE?: string;
   WORKER_ENV?: string;
   UTS_FEED?: UtsFeedBinding;
   /**

@@ -56,6 +56,7 @@ import { ORGANIZATION_PARENT_ACCESS_ROLES } from '@kilocode/app-shared/organizat
 import { getSessionIngestDO, SHARE_INFO_TOO_LARGE_ERROR } from '../dos/SessionIngestDO';
 import { getSessionAccessCacheDO } from '../dos/SessionAccessCacheDO';
 import { getUserConnectionDO } from '../dos/UserConnectionDO';
+import { CLI_RELAY_GRANT_HEADER } from '../dos/cli-relay-grant';
 import { createConnectionTicket } from '../dos/connection-ticket';
 import { getSessionExport } from '../services/session-export';
 import { mapSessionEventRow, notifyUserSessionEvent } from '../session-events';
@@ -655,6 +656,7 @@ accountErasureApi.post(
 
 const createSessionSchema = z.object({
   sessionId: sessionIdSchema,
+  parentSessionId: z.unknown().optional(),
 });
 
 const ingestVersionSchema = z.coerce.number().int().nonnegative().catch(0);
@@ -663,12 +665,17 @@ class SessionDeletedDuringCreate extends Error {}
 
 api.post('/session', zodJsonValidator(createSessionSchema), async c => {
   const body = c.req.valid('json');
+  const personalOnly = c.get('userBearer') === 'uts';
+  const parent = sessionIdSchema
+    .optional()
+    .safeParse(personalOnly ? body.parentSessionId : undefined);
+  if (!parent.success) return c.json({ success: false, error: 'Invalid parent session ID' }, 400);
 
   // Persist a placeholder session row.
   // This is intentionally minimal; we only need a working Hyperdrive -> Postgres path.
   const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
   const kiloUserId = c.get('user_id');
-  const personalOnly = c.get('userBearer') === 'uts';
+  const parentSessionId = parent.data;
 
   // Old clear and worktree deletion tombstones can exist without a SQL
   // retirement. Refuse them before inserting a placeholder.
@@ -691,12 +698,29 @@ api.post('/session', zodJsonValidator(createSessionSchema), async c => {
       if (!(await canCreateCliSessionForUser(tx, kiloUserId))) {
         return { status: 'not_admitted' } as const;
       }
+      if (parentSessionId) {
+        if (parentSessionId === body.sessionId) return { status: 'session_not_found' } as const;
+        const [parent] = await tx
+          .select({ id: cli_sessions_v2.session_id })
+          .from(cli_sessions_v2)
+          .where(
+            and(
+              eq(cli_sessions_v2.session_id, parentSessionId),
+              eq(cli_sessions_v2.kilo_user_id, kiloUserId),
+              isNull(cli_sessions_v2.organization_id)
+            )
+          )
+          .limit(1)
+          .for('share');
+        if (!parent) return { status: 'session_not_found' } as const;
+      }
 
       const [createdRow] = await tx
         .insert(cli_sessions_v2)
         .values({
           session_id: body.sessionId,
           kilo_user_id: kiloUserId,
+          ...(parentSessionId ? { parent_session_id: parentSessionId } : {}),
         })
         .onConflictDoNothing({
           target: [cli_sessions_v2.session_id, cli_sessions_v2.kilo_user_id],
@@ -711,7 +735,8 @@ api.post('/session', zodJsonValidator(createSessionSchema), async c => {
             and(
               eq(cli_sessions_v2.session_id, body.sessionId),
               eq(cli_sessions_v2.kilo_user_id, kiloUserId),
-              isNull(cli_sessions_v2.organization_id)
+              isNull(cli_sessions_v2.organization_id),
+              parentSessionId ? eq(cli_sessions_v2.parent_session_id, parentSessionId) : undefined
             )
           )
           .limit(1);
@@ -1661,10 +1686,12 @@ api.post('/session/:sessionId/title', bodyLimit({ maxSize: 1024 }), async c => {
   const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
   const kiloUserId = c.get('user_id');
 
+  // A scoped bearer names no organization, so it titles only the caller's personal rows.
   const result = await applyReportedSessionTitle(db, {
     sessionId: parsed.data,
     kiloUserId,
     input: bodyParse.data,
+    ...(c.get('userBearer') === 'uts' && { scope: isNull(cli_sessions_v2.organization_id) }),
   });
   if (result.kind === 'not_found') {
     return c.json({ success: false, error: 'session_not_found' }, 404);
@@ -1799,13 +1826,14 @@ api.get('/user/cli', async c => {
 
   const kiloUserId = c.get('user_id');
   const stub = getUserConnectionDO(c.env, { kiloUserId });
-  const wsUrl = new URL(c.req.url);
-  wsUrl.pathname = '/cli';
-  // The DO can't recover the user from its idFromName-derived id; it needs the
-  // authenticated user for the session-ready push.
-  wsUrl.searchParams.set('kiloUserId', kiloUserId);
-
-  return stub.fetch(new Request(wsUrl.toString(), c.req.raw));
+  const url = new URL('https://internal/cli');
+  const connectionId = c.req.query('connectionId');
+  if (connectionId !== undefined) url.searchParams.set('connectionId', connectionId);
+  url.searchParams.set('kiloUserId', kiloUserId);
+  const headers = new Headers({ Upgrade: 'websocket' });
+  const grant = c.get('cliRelayGrant');
+  if (grant) headers.set(CLI_RELAY_GRANT_HEADER, JSON.stringify(grant));
+  return stub.fetch(new Request(url, { headers }));
 });
 
 // Web UI connects to /api/user/web without userId in the path — the websocket upgrade takes userId from the consumed ticket.

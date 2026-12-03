@@ -63,17 +63,15 @@ The review Durable Object writes `running` and failure status to the web app's
 `CODE_REVIEW_STATUS_CALLBACK_AUTH` (`src/status-callback-auth.ts`):
 
 - absent, empty or `legacy`: the `X-Callback-Token` derived from `CALLBACK_TOKEN_SECRET`, as before;
-- `sts`: only a `web:code-review.status-callback` STS service
-  token in `Authorization: Bearer`, minted over the `STS` binding (`props.caller`
-  `kilo-code-review-worker`), never following a redirect. Without a token the write fails; it never
-  falls back to the derived token.
+- `sts`: a `web:code-review.status-callback` STS bearer minted over the `STS` binding
+  (`props.caller` `kilo-code-review-worker`) and the private review-attempt proof.
+  The request never follows redirects or falls back to the legacy credential.
 
-Production leaves it unset. Set `sts` only once the web route accepts that token; rollback is
-`legacy`. `wrangler.jsonc` binds `STS` and this Worker's worker-binding policy; the registry PR adds
-the status-write grant, and until it lands `sts` fails closed as denied (`unknown_scope`). The
-callback target handed to Cloud Agent Next keeps the derived token:
-Cloud Agent Next delivers that callback with its own credential. The test config
-(`wrangler.test.jsonc`) binds no STS and stays on `legacy`.
+Deploy the Web dual receiver and this Worker before enabling either sender. Cloud Agent Next has
+its own `CALLBACK_SENDER_AUTH_CODE_REVIEW` switch; do not enable it until callbacks registered
+before the attempt proof was introduced have drained. The status sender uses
+`CODE_REVIEW_STATUS_CALLBACK_AUTH`. Both selectors stay unset by default. Restore dual on the
+receiver before returning a sender to legacy.
 
 ### Review route credentials
 

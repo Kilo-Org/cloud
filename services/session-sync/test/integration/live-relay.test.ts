@@ -4,11 +4,17 @@ import {
   runInDurableObject,
   waitOnExecutionContext,
 } from 'cloudflare:test';
+import {
+  SESSION_SYNC_LIVE_AUDIENCE,
+  sessionSyncRelayResource,
+} from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { eq, gte } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { afterEach, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
+import { app } from '../../src/app';
+import * as auth from '../../src/auth';
 import {
   relayCommands,
   relayRates,
@@ -21,7 +27,7 @@ import type { Env } from '../../src/env';
 import { LIVE_LIMITS } from '../../src/live/protocol';
 import { mintTicket, type LiveRole, type LiveTicket } from '../../src/live/ticket';
 import type { Principal } from '../../src/protocol';
-import { grant, newSessionID, personal, testEnv } from '../helpers';
+import { client, grant, newSessionID, personal, testEnv } from '../helpers';
 
 const envelopeSchema = z.object({
   v: z.literal(1),
@@ -252,6 +258,97 @@ it('verifies tickets inside the DO and rejects tickets routed to another tenant/
   }
   expect((await fixture.stub.fetch(new Request('https://relay.test/'))).status).toBe(426);
 });
+
+it('upgrades a registered relay with its one-use viewer ticket', async () => {
+  const { principal, sessionID } = await setup();
+  const registered = await client(principal).register(sessionID, crypto.randomUUID());
+  expect(registered.ok).toBe(true);
+  await registered.arrayBuffer();
+  vi.spyOn(auth, 'authorizeUtsAccount').mockResolvedValue(undefined);
+  const token = 'A'.repeat(43);
+  const marker = await sessionSyncRelayResource('viewer', sessionID);
+  let used = false;
+  const receiverEnv: Env = {
+    ...testEnv,
+    UTS_TICKETS: {
+      async redeem(value, audience, purpose, resource) {
+        if (
+          used ||
+          value !== token ||
+          audience !== SESSION_SYNC_LIVE_AUDIENCE ||
+          purpose !== 'stream' ||
+          resource !== marker
+        ) {
+          return { status: 'invalid_ticket' };
+        }
+        used = true;
+        return {
+          status: 'redeemed',
+          redemption: {
+            sub: principal.userID,
+            sid: crypto.randomUUID(),
+            client_id: 'kilo-cli',
+            purpose,
+            audience,
+            resource,
+          },
+        };
+      },
+    },
+  };
+  const connect = (role: 'viewer' | 'runner') =>
+    app.request(
+      `/v1/sessions/${sessionID}/live?role=${role}`,
+      { headers: { upgrade: 'websocket', authorization: `Bearer ${token}` } },
+      receiverEnv
+    );
+  expect((await connect('runner')).status).toBe(401);
+  const response = await connect('viewer');
+  expect(response.status).toBe(101);
+  if (!response.webSocket) throw new Error('Missing relay WebSocket');
+  expect((await inbox(response.webSocket).next('hello')).body).toMatchObject({
+    runnerConnected: false,
+  });
+  expect((await connect('viewer')).status).toBe(401);
+});
+
+it.each(['relay', 'presence'])(
+  'does not dispatch a %s command after its grant expires',
+  async kind => {
+    const { principal, sessionID, command } = await setup();
+    const registered = await client(principal).register(sessionID, crypto.randomUUID());
+    expect(registered.ok).toBe(true);
+    await registered.arrayBuffer();
+    const token = await grant(principal);
+    const clock = vi.spyOn(Date, 'now');
+    const later = Date.now() + 61_000;
+    let read = false;
+    const body = new ReadableStream(
+      {
+        pull(controller) {
+          read = true;
+          clock.mockReturnValue(later);
+          controller.enqueue(new TextEncoder().encode(JSON.stringify(command('expired-grant'))));
+          controller.close();
+        },
+      },
+      { highWaterMark: 0 }
+    );
+    const path =
+      kind === 'relay'
+        ? `/v1/sessions/${sessionID}/commands`
+        : '/v1/presence/instances/fixture-instance/commands';
+    const response = await app.request(
+      path,
+      { method: 'POST', headers: { authorization: `Bearer ${token}` }, body },
+      { ...testEnv, UTS_SESSION_SYNC_ENABLED: undefined }
+    );
+    clock.mockRestore();
+    expect(read).toBe(true);
+    expect(response.status).toBe(401);
+    expect(await response.json()).toMatchObject({ error: { code: 'invalid_grant' } });
+  }
+);
 
 it('accepts bearer tickets, replaces the same runner, and reports ISO reconnect/reauth deadlines', async () => {
   const fixture = await setup();

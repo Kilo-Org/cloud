@@ -522,7 +522,7 @@ it('honors the configured STS admission policy instead of substituting sts-only'
   // One decision covers discovery and admission: an opted-in arm that this receiver cannot
   // serve (disabled, invalid, or no STS) refuses before the route.
   expect((await request(RENAME_PATH, { ...dual, mode: 'disabled' })).status).toBe(401);
-  expect((await request(RENAME_PATH, { ...dual, mode: 'unsupported-mode' })).status).toBe(401);
+  expect((await request(RENAME_PATH, { ...dual, mode: 'unsupported-mode' })).status).toBe(500);
   expect((await request(RENAME_PATH, { ...dual, mode: 'legacy-only' })).status).toBe(401);
   expect(notifyPersonalSessionRenamed).not.toHaveBeenCalled();
 });

@@ -82,6 +82,9 @@ type TestBindings = {
   DIRECT_INGEST_MAX_BYTES: string;
   STS: ReturnType<typeof testSts>;
   SESSION_SHARE_TOKEN_MIN_IAT: string;
+  USER_BEARER_ACCEPT?: string;
+  SESSION_INGEST_UTS_RENAME_NOTIFY?: string;
+  SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT?: string;
 };
 
 function makeTestEnv(overrides: Partial<TestBindings> = {}): TestBindings {

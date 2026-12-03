@@ -304,9 +304,9 @@ function mutationBearer(scope: string, overrides: Record<string, unknown> = {}) 
 }
 
 const rename = (title: string) => ({ method: 'POST', body: JSON.stringify({ title }) });
-const renameEnv = (selector: string | undefined = 'legacy-and-uts') =>
+const renameEnv = (selector: string | null = 'legacy-and-uts') =>
   makeEnv({
-    SESSION_INGEST_UTS_RENAME_NOTIFY: selector,
+    SESSION_INGEST_UTS_RENAME_NOTIFY: selector ?? undefined,
     SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT: 'legacy-and-sts',
     STS_ENVIRONMENT: 'production',
   });
@@ -383,7 +383,7 @@ describe('Session Ingest personal rename relay', () => {
     expect((await request(path, renameBearer, rename('T'), renameEnv())).status).toBe(401);
     // Receiver-off negative: the exact accepted request and environment, selector off only.
     expect(
-      (await request(path, renameBearer, { ...rename('T'), service }, renameEnv(undefined))).status
+      (await request(path, renameBearer, { ...rename('T'), service }, renameEnv(null))).status
     ).toBe(401);
     expect(
       (

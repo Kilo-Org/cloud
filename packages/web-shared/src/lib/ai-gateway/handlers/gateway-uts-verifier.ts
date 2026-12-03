@@ -67,6 +67,7 @@ export async function verifyGatewayUtsBearer(
       requestedOrganizationId: chat.requestedOrganizationId,
       allowBot: chat.allowBot,
       allowBotRuntime: chat.allowBotRuntime,
+      allowCi: chat.allowCi,
       payer: chat.allowCi ? process.env.KILO_GATEWAY_CI_INFERENCE : undefined,
     },
     chat && process.env.KILO_GATEWAY_AUTOMATION_RUNTIME === 'on'

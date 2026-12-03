@@ -1,4 +1,7 @@
 import {
+  gatewayCiBotAccountId,
+  isGatewayCiBotWorkload,
+  KILO_GATEWAY_INFERENCE_SCOPE,
   UTS_ACCOUNT_AUDIENCE,
   UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
   UTS_CREDENTIAL_SCOPES,
@@ -45,10 +48,28 @@ const BotTokenPoliciesSchema = z.array(BotTokenPolicySchema).max(64);
 /** The problems of a whole policy list, each as a message that names no value. */
 function botTokenPolicyProblems(
   policies: readonly BotTokenPolicy[],
+  payerOrganizationId: string | undefined,
   scopes: ScopeRegistry
 ): string[] {
   const problems: string[] = [];
+  const ciWorkloads = new Set<string>();
   for (const policy of policies) {
+    const isCiWorkload = isGatewayCiBotWorkload(policy.workload);
+    if (isCiWorkload || policy.account.startsWith('bot-ci-')) {
+      if (
+        !isCiWorkload ||
+        ciWorkloads.has(policy.workload) ||
+        payerOrganizationId === undefined ||
+        policy.org !== payerOrganizationId ||
+        policy.account !== gatewayCiBotAccountId(payerOrganizationId) ||
+        policy.scopes.length !== 1 ||
+        policy.scopes[0] !== KILO_GATEWAY_INFERENCE_SCOPE ||
+        policy.lifetimeSeconds > 600
+      ) {
+        problems.push('invalid Gateway CI bot policy');
+      }
+      ciWorkloads.add(policy.workload);
+    }
     const at = `policy ${policy.workload} ${policy.account}`;
     if (new Set(policy.scopes).size !== policy.scopes.length) {
       problems.push(`${at}: scopes contains a duplicate`);
@@ -88,7 +109,7 @@ export type BotTokenPolicies =
 
 /** Validates `BOT_TOKEN_POLICIES` against the scope registry `scopes`. */
 export function botTokenPolicies(
-  env: Pick<Env, 'BOT_TOKEN_POLICIES'>,
+  env: Pick<Env, 'BOT_TOKEN_POLICIES' | 'CI_BOT_PAYER_ORGANIZATION_ID'>,
   scopes: ScopeRegistry
 ): BotTokenPolicies {
   const raw = env.BOT_TOKEN_POLICIES;
@@ -107,7 +128,11 @@ export function botTokenPolicies(
     };
   }
   if (parsed.data.length === 0) return { status: 'off' };
-  const problems = botTokenPolicyProblems(parsed.data, scopes);
+  const problems = botTokenPolicyProblems(
+    parsed.data,
+    env.CI_BOT_PAYER_ORGANIZATION_ID?.toLowerCase(),
+    scopes
+  );
   return problems.length === 0
     ? { status: 'on', policies: parsed.data }
     : { status: 'misconfigured', problems };

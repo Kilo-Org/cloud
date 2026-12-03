@@ -19,7 +19,9 @@ import type { Env } from '../../types.js';
 import { WorkspaceParentBindingSchema } from '@kilocode/worker-utils/workspace-sidebar-grant';
 import type * as WorkspaceUtsGrants from '../../workspace-uts-grants.js';
 
-const callWorkspaceUtsGrant = vi.hoisted(() => vi.fn<typeof WorkspaceUtsGrants.callWorkspaceUtsGrant>());
+const callWorkspaceUtsGrant = vi.hoisted(() =>
+  vi.fn<typeof WorkspaceUtsGrants.callWorkspaceUtsGrant>()
+);
 vi.mock('../../workspace-uts-grants.js', async importActual => ({
   ...(await importActual<typeof WorkspaceUtsGrants>()),
   callWorkspaceUtsGrant,
@@ -264,23 +266,30 @@ describe('workspace sidebar authority', () => {
     if (!linked.seed.current) throw new Error('Missing fixture anchor');
     linked.seed.current.sidebarParent = parent;
     linked.getMetadata.mockResolvedValue(childMetadata(childSessionId));
-    const authority = CloudAgentAuthoritySchema.parse(scopeOf((await linked.workspace.issueMcpGrant(binding))?.token));
+    const authority = CloudAgentAuthoritySchema.parse(
+      scopeOf((await linked.workspace.issueMcpGrant(binding))?.token)
+    );
     const operation = { type: 'move', childSessionId, worktreeId: childWorktreeId };
     callWorkspaceUtsGrant.mockResolvedValueOnce(Response.json({ token: 'fixture-sidebar-proof' }));
     await expect(linked.workspace.authorizeSidebar({ authority, operation })).resolves.toEqual({
       proof: 'fixture-sidebar-proof',
     });
-    await expect(linked.workspace.authorizeSidebar({
-      authority,
-      operation: { ...operation, worktreeId },
-    })).rejects.toThrow('Cloud Agent parent authority denied');
+    await expect(
+      linked.workspace.authorizeSidebar({
+        authority,
+        operation: { ...operation, worktreeId },
+      })
+    ).rejects.toThrow('Cloud Agent parent authority denied');
     const unlinked = fixture();
     unlinked.env.UTS_WORKSPACE_SIDEBAR_ACCEPT = 'true';
-    await expect(unlinked.workspace.authorizeSidebar({ authority, operation: { type: 'list' } }))
-      .rejects.toThrow('Cloud Agent parent authority denied');
+    await expect(
+      unlinked.workspace.authorizeSidebar({ authority, operation: { type: 'list' } })
+    ).rejects.toThrow('Cloud Agent parent authority denied');
     expect(callWorkspaceUtsGrant).toHaveBeenCalledTimes(1);
     expect(callWorkspaceUtsGrant).toHaveBeenCalledWith(
-      expect.anything(), expect.anything(), '/internal/workspace-sidebar-grants',
+      expect.anything(),
+      expect.anything(),
+      '/internal/workspace-sidebar-grants',
       { action: 'derive', parent, operation }
     );
   });

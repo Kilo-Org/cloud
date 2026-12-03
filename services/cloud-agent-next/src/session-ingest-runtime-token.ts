@@ -122,7 +122,9 @@ async function mintFromParent(
     body.pipeThrough(
       new TransformStream<unknown, Uint8Array>({
         transform(chunk, controller) {
-          if (!(chunk instanceof Uint8Array)) throw new Error('Session Ingest runtime token answer');
+          if (!(chunk instanceof Uint8Array)) {
+            throw new Error('Session Ingest runtime token answer');
+          }
           controller.enqueue(chunk);
         },
       })

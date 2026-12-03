@@ -4,8 +4,8 @@ import {
   githubLfsBatchSchema,
   githubLfsLockVerificationSchema,
 } from '@kilocode/worker-utils/github-task-lfs';
+import { MAX_GITHUB_TASK_JSON_BYTES } from '@kilocode/worker-utils/scm-capability-contract';
 
-const MAX_JSON_BYTES = 256 * 1024;
 const BODY_READ_MS = 10_000;
 const forwardedHeaders = [
   'accept',
@@ -123,7 +123,7 @@ export async function prepareGitHubTaskRequest(
       const chunk = await read();
       if (chunk.done) break;
       length += chunk.value.length;
-      if (length > MAX_JSON_BYTES) throw new GitHubTaskBodyError('body_too_large');
+      if (length > MAX_GITHUB_TASK_JSON_BYTES) throw new GitHubTaskBodyError('body_too_large');
       chunks.push(chunk.value);
     }
     reader.releaseLock();

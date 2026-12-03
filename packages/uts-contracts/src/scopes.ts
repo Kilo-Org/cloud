@@ -443,6 +443,11 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'cloud-agent-next:pending-interactions.read': firstPartyScope('cloud-agent-next', [BFF], {
     requiresSession: true,
   }),
+  // One stored send result (delivery, failure or queued state) of a personal session. It reads
+  // DO-local history only and never starts or reconciles a sandbox.
+  'cloud-agent-next:message-result.read': firstPartyScope('cloud-agent-next', [BFF], {
+    requiresSession: true,
+  }),
   // The Worker's preview host template for one personal session or worktree. It grants no preview
   // entry: opening one still needs the ticket. The organization-bound read keeps the legacy token.
   'cloud-agent-next:preview-options.read': firstPartyScope('cloud-agent-next', [BFF], {

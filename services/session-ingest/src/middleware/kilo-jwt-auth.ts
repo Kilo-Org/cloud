@@ -82,6 +82,7 @@ export function selectUtsUserRoute(route: NonNullable<SessionIngestUserRoute>) {
   const method = route === 'read' || route === 'instances' ? 'GET' : 'POST';
   return createMiddleware<KiloJwtAuthEnv>((c, next) => {
     if (route === 'ingest' && c.env.SESSION_INGEST_UTS_INGEST !== 'legacy-and-uts') return next();
+    if (route === 'title' && c.env.SESSION_INGEST_UTS_TITLE !== 'legacy-and-uts') return next();
     const mode = c.env.USER_BEARER_ACCEPT;
     if (mode && mode !== 'legacy-only' && c.req.raw.method === method) c.set('utsRoute', route);
     return next();

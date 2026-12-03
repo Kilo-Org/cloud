@@ -629,4 +629,84 @@ describe('Session Ingest user bearer boundaries', () => {
       expect((await request(`${legacyLink}/metadata`, null)).status).toBe(200);
     }
   );
+
+  describe('CLI title report and share', () => {
+    const titleOf = async (id: string) => {
+      const [row] = await client.db
+        .select({ title: cli_sessions_v2.title })
+        .from(cli_sessions_v2)
+        .where(eq(cli_sessions_v2.session_id, id));
+      return row?.title;
+    };
+    const report = (
+      id: string,
+      bearer: string | null,
+      titleMode: string | undefined,
+      method = 'POST'
+    ) =>
+      request(
+        `/api/session/${id}/title`,
+        bearer,
+        { method, body: JSON.stringify({ title: 'Renamed', generated: false }) },
+        makeEnv({ SESSION_INGEST_UTS_TITLE: titleMode })
+      );
+
+    it('refuses a scoped title report while title admission is off', async () => {
+      const id = await seedSession();
+      expect((await report(id, writeBearer, undefined)).status).toBe(401);
+      expect(await titleOf(id)).toBeNull();
+    });
+
+    it('titles only the caller personal row with the write scope', async () => {
+      const own = await seedSession();
+      const peer = await seedSession(null, otherUserId);
+      const orgRow = await seedSession(null, userId, orgId);
+      const orgBearer = await mintWriteBearer({ org: orgId });
+      const revoked = await mintWriteBearer({ sid: FIXTURE_REVOKED_SESSION });
+
+      expect((await report(own, readBearer, 'legacy-and-uts')).status).toBe(403);
+      expect((await report(own, shareBearer, 'legacy-and-uts')).status).toBe(403);
+      expect((await report(own, revoked, 'legacy-and-uts')).status).toBe(401);
+      expect((await report(own, null, 'legacy-and-uts')).status).toBe(401);
+      expect((await report(own, orgBearer, 'legacy-and-uts')).status).toBe(403);
+      expect((await report(peer, writeBearer, 'legacy-and-uts')).status).toBe(404);
+      expect((await report(orgRow, writeBearer, 'legacy-and-uts')).status).toBe(404);
+      expect((await report(own, writeBearer, 'legacy-and-uts', 'PUT')).status).toBe(401);
+      expect(await titleOf(own)).toBeNull();
+      expect(await titleOf(peer)).toBeNull();
+      expect(await titleOf(orgRow)).toBeNull();
+
+      const applied = await report(own, writeBearer, 'legacy-and-uts');
+      expect(applied.status).toBe(200);
+      expect(await titleOf(own)).toBe('Renamed');
+    });
+
+    it('keeps the legacy title report for organization rows', async () => {
+      const orgRow = await seedSession(null, userId, orgId);
+      expect((await report(orgRow, legacyBearer, 'legacy-and-uts')).status).toBe(200);
+      expect(await titleOf(orgRow)).toBe('Renamed');
+    });
+
+    it('admits the CLI share bearer for the caller personal row only', async () => {
+      const own = await seedSession();
+      const orgRow = await seedSession(null, userId, orgId);
+      const cliShare = await fixture.mint({
+        aud: 'session-ingest',
+        scope: 'session-ingest:sessions.share',
+        client_id: 'kilo-cli',
+        sub: userId,
+      });
+
+      expect((await request(`/api/session/${own}/share`, writeBearer, shareBody)).status).toBe(403);
+      expect((await request(`/api/session/${orgRow}/share`, cliShare, shareBody)).status).toBe(404);
+      expect(await publicIdOf(orgRow)).toBeNull();
+      const shared = await request(`/api/session/${own}/share`, cliShare, shareBody);
+      expect(shared.status).toBe(200);
+      expect(await publicIdOf(own)).toEqual(expect.any(String));
+      expect(
+        (await request(`/api/session/${own}/unshare`, cliShare, { method: 'POST' })).status
+      ).toBe(200);
+      expect(await publicIdOf(own)).toBeNull();
+    });
+  });
 });

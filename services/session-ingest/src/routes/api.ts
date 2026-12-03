@@ -1455,10 +1455,12 @@ api.post('/session/:sessionId/title', bodyLimit({ maxSize: 1024 }), async c => {
   const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
   const kiloUserId = c.get('user_id');
 
+  // A scoped bearer names no organization, so it titles only the caller's personal rows.
   const result = await applyReportedSessionTitle(db, {
     sessionId: parsed.data,
     kiloUserId,
     input: bodyParse.data,
+    ...(c.get('userBearer') === 'uts' && { scope: isNull(cli_sessions_v2.organization_id) }),
   });
   if (result.kind === 'not_found') {
     return c.json({ success: false, error: 'session_not_found' }, 404);

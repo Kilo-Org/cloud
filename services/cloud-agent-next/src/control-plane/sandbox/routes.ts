@@ -131,6 +131,11 @@ export type RouteContext = {
    */
   applyPolicy: (candidate?: RouteGrant) => Promise<boolean>;
   publishGrant: (route: RouteRecord) => void;
+  /**
+   * Starts making a restarted route's new attempt current in its Session DO, replacing
+   * `lostAttemptId`. It returns at once; every handle mint for that attempt waits for it.
+   */
+  announceRestart: (route: RouteRecord, lostAttemptId: string) => void;
 };
 
 type RouteRow = typeof routesTable.$inferSelect;
@@ -462,7 +467,9 @@ export async function startAttempt(
   ctx: RouteContext,
   spec: ControlPlaneRouteSpec,
   source: ControlPlaneCredentialSource | null,
-  environment: SessionEnvironmentReference | null
+  environment: SessionEnvironmentReference | null,
+  /** The ready attempt a wrapper restart replaces; its Session DO learns the new one first. */
+  restartOf?: string
 ): Promise<RouteRecord> {
   const attemptId = crypto.randomUUID();
   const attemptSpec: ControlPlaneRouteSpec = { ...spec, attemptId };
@@ -505,6 +512,7 @@ export async function startAttempt(
   );
   for (let attempt = 1; attempt <= ATTEMPT_POLICY_ATTEMPTS; attempt += 1) {
     if (await ctx.applyPolicy(issued.grant)) {
+      if (restartOf !== undefined) ctx.announceRestart(route, restartOf);
       ctx.publishGrant(route);
       ctx.sendPrepare(route);
       return route;
@@ -609,7 +617,13 @@ export async function onWrapperConnected(ctx: RouteContext, restarted: boolean):
         attemptId: route.attemptId,
         reason: 'agent_restarted',
       });
-      await startAttempt(ctx, route.spec, route.credentialSource, route.environment);
+      await startAttempt(
+        ctx,
+        route.spec,
+        route.credentialSource,
+        route.environment,
+        route.attemptId
+      );
       continue;
     }
     if (route.state === 'ready') {

@@ -25,6 +25,10 @@ import {
   resetRuntimeContract,
   runtimeSpecForContract,
 } from './runtime-contract.js';
+import {
+  markRuntimeProxyOriginAllocation,
+  runtimeProxyOriginAdmitted,
+} from './runtime-proxy-origin-gate.js';
 import { DurableObject } from 'cloudflare:workers';
 import { admitVercelScmForward } from '../../scm-broker/vercel-admission.js';
 import type {
@@ -240,7 +244,10 @@ import {
   selectScopeHandleCandidates,
 } from './scope-handle-resolution.js';
 import { buildScopeGrantView, type ScopeGrantView } from './scope-view.js';
-import type { RuntimeProxyGrantIssuance } from '../../runtime-credential-proxy-rpc.js';
+import type {
+  RuntimeProxyGrantIssuance,
+  RuntimeProxyIssuance,
+} from '../../runtime-credential-proxy-rpc.js';
 import { readScopeGrantView } from './scope-view-store.js';
 import {
   SANDBOX_CONTROL_ATTACH_TIMEOUT_MS,
@@ -756,6 +763,12 @@ export type ControlPlaneSessionPeer = HistoryPageSession & {
   onRoute(update: ControlPlaneRouteNotification): Promise<void>;
   /** The whole workspace stopped during preparation; settle this chat. */
   onWorkspaceStopped(payload: ControlPlaneWorkspaceStoppedPayload): Promise<void>;
+  /** A wrapper restart replaced the ready attempt; makes the new attempt current first. */
+  onRestartedAttempt(input: {
+    lostAttemptId: string;
+    view: ControlPlaneRouteView;
+    stopEpoch: number;
+  }): Promise<void>;
   onEvents(notification: ControlPlaneEventsNotification): Promise<void>;
   onOutcome(outcome: ControlPlaneOutcome): Promise<void>;
   /** False when the session no longer reads the worktree, so it is not notified again. */
@@ -767,7 +780,9 @@ export type ControlPlaneSessionPeer = HistoryPageSession & {
    * never calls back into this DO's queue.
    */
   issueRuntimeCredentialProxyGrant(
-    fence: ControlRuntimeCredentialProxyFence
+    fence: ControlRuntimeCredentialProxyFence,
+    /** The route attempt the handle is for; the Session DO admits no attempt a Stop retired. */
+    issuance?: RuntimeProxyIssuance
   ): Promise<RuntimeProxyGrantIssuance>;
   /**
    * Renews this member's own backing token without matching the caller's handle
@@ -1043,6 +1058,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
    * never prepared as a fresh workspace.
    */
   private launchInFlightAllocationId: string | null = null;
+  /** Restarted attempts whose Session DO announcement is still in flight, by attempt id. */
+  private readonly attemptAnnouncements = new Map<string, Promise<void>>();
   private readonly worktreeChanges = createSharedWorktreeChanges({
     storage: this.ctx.storage,
     capture: input => this.worktreeCapture(input),
@@ -1058,7 +1075,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     ControlPlaneSessionPeer,
     ControlRuntimeCredentialProxyFence
   >(
-    (peer, fence) => this.mintRuntimeProxyGrant(peer, fence),
+    (peer, fence, attemptId) => this.mintRuntimeProxyGrant(peer, fence, attemptId),
     handle => this.runtimeProxyHandleClaims(handle)
   );
   /**
@@ -2709,6 +2726,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
       const state = await this.readAllocation();
       const fence = this.runtimeProxyFenceFor(state);
       if (fence === null) return null;
+      if (!(await this.runtimeProxyOriginAdmitted(fence.allocationId, input.originProof))) {
+        return null;
+      }
       const owner = await this.requireOwner();
       if (owner === null || owner !== input.ownerId) return null;
       const route = await readRoute(this.db, input.sessionId);
@@ -2869,6 +2889,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
     if (owner === null || owner !== claims.userId) return { type: 'denied' };
     const fence = this.runtimeProxyFenceFor(await this.readAllocation());
     if (fence === null || !runtimeProxyClaimsMatchFence(claims, fence)) return { type: 'denied' };
+    if (!(await this.runtimeProxyOriginAdmitted(fence.allocationId, input.originProof))) {
+      return { type: 'denied' };
+    }
     const match = await lookupAcceptedHandle(this.ctx.storage, input.handle, fence);
     if (match === undefined) return { type: 'denied' };
 
@@ -3695,6 +3718,18 @@ export class SandboxControlV2 extends DurableObject<Env> {
           ? this.refreshVercelNetworkPolicy()
           : this.applyCandidateGrantPolicy(candidate),
       publishGrant: route => this.publishRouteGrant(route),
+      announceRestart: (route, lostAttemptId) => {
+        // The stop epoch as of publishing the attempt: the read starts before any later Stop.
+        const stopEpoch = this.readWorkspaceStop().then(stop => stop.epoch);
+        const announcement = this.announceRestartedAttempt(
+          route,
+          lostAttemptId,
+          state,
+          stopEpoch
+        ).finally(() => this.attemptAnnouncements.delete(route.attemptId));
+        this.attemptAnnouncements.set(route.attemptId, announcement);
+        this.ctx.waitUntil(announcement);
+      },
     };
   }
 
@@ -4488,7 +4523,14 @@ export class SandboxControlV2 extends DurableObject<Env> {
       this.logScopeHandleMaintenance(grant.scopeId, 'mint_failed');
       return { grant, adopted: true };
     }
-    const minted = await this.canonicalHandleMints.direct(peer, fence);
+    const candidateAttempt = routes.find(
+      route => route.sessionId === candidate.sessionId
+    )?.attemptId;
+    if (candidateAttempt === undefined) {
+      this.logScopeHandleMaintenance(grant.scopeId, 'mint_failed');
+      return { grant, adopted: true };
+    }
+    const minted = await this.canonicalHandleMints.direct(peer, fence, candidateAttempt);
     if (minted !== null && 'type' in minted) {
       this.logScopeHandleMaintenance(grant.scopeId, 'runtime_authorization_denied');
       return { grant, adopted: true };
@@ -5371,7 +5413,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
       if (originalDeadline === null || originalDeadline <= Date.now()) continue;
       const retryRoute = { sessionId: route.sessionId, deadline: originalDeadline };
       const peer = this.sessionPeerFor(ownerId, route.sessionId);
-      const handle = peer === null ? null : await this.mintRuntimeProxyGrant(peer, fence);
+      const handle =
+        peer === null ? null : await this.mintRuntimeProxyGrant(peer, fence, route.attemptId);
       if (handle === null) {
         nextRetry.push(retryRoute);
         continue;
@@ -5449,7 +5492,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     } else {
       // Fence-keyed and idempotent: the same allocation/wrapper returns the same
       // persisted grant, a restart or reallocation returns a new one.
-      const handle = await this.mintRuntimeProxyGrant(peer, fence);
+      const handle = await this.mintRuntimeProxyGrant(peer, fence, attemptId);
       if (typeof handle !== 'string') {
         await this.failPrepareAttempt(
           sessionId,
@@ -5523,9 +5566,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
     const canonical = await this.selectCanonicalForScope(grant, fence, sessionId);
     const needsMint = canonical === null || !canonical.usable || canonical.exp - now < threshold;
     const mintKey = canonicalMintKey(scopeGrantId(grant), fence);
-    let candidate = needsMint ? await this.canonicalHandleMints.shared(mintKey, peer, fence) : null;
+    let candidate = needsMint
+      ? await this.canonicalHandleMints.shared(mintKey, peer, fence, attemptId)
+      : null;
     if (needsMint && candidate === null) {
-      const own = await this.canonicalHandleMints.direct(peer, fence);
+      const own = await this.canonicalHandleMints.direct(peer, fence, attemptId);
       candidate = own !== null && 'handle' in own ? own : null;
     }
     let claim = await this.claimAdoptedScopeHandle({
@@ -5539,7 +5584,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     if (claim.kind === 'per-session') return 'per-session';
     let failureStage: 'runtime_authorization_denied' | undefined;
     if (claim.kind === 'remint') {
-      const own = await this.canonicalHandleMints.direct(peer, fence);
+      const own = await this.canonicalHandleMints.direct(peer, fence, attemptId);
       claim = await this.claimAdoptedScopeHandle({
         sessionId,
         attemptId,
@@ -5926,14 +5971,48 @@ export class SandboxControlV2 extends DurableObject<Env> {
     }
   }
 
+  /**
+   * Makes a restarted attempt current in its Session DO. It never throws: an attempt that was not
+   * announced admits no handle there, so its prepare fails and the route recovers.
+   */
+  private async announceRestartedAttempt(
+    route: RouteRecord,
+    lostAttemptId: string,
+    state: AllocationState,
+    stopEpoch: Promise<number>
+  ): Promise<void> {
+    try {
+      const ownerId = await this.requireOwner();
+      const peer = ownerId === null ? null : this.sessionPeerFor(ownerId, route.sessionId);
+      if (peer === null) return;
+      await withTimeout(
+        peer.onRestartedAttempt({
+          lostAttemptId,
+          stopEpoch: await stopEpoch,
+          view: await this.withContainer(
+            routeView(route, true, sandboxPreparationProgress(state)),
+            state
+          ),
+        }),
+        this.grantIssueTimeoutMs(),
+        'Restarted attempt announcement timed out'
+      );
+    } catch {
+      // Fail closed: see above.
+    }
+  }
+
   /** Mint one runtime proxy handle for `fence`, bounded by the grant timeout. */
   private async mintRuntimeProxyGrant(
     peer: ControlPlaneSessionPeer,
-    fence: ControlRuntimeCredentialProxyFence
+    fence: ControlRuntimeCredentialProxyFence,
+    attemptId: string
   ): Promise<RuntimeProxyGrantIssuance> {
+    // A restarted attempt mints only after its Session DO made it current, on every dispatch path.
+    await this.attemptAnnouncements.get(attemptId);
     try {
       return await withTimeout(
-        peer.issueRuntimeCredentialProxyGrant(fence),
+        peer.issueRuntimeCredentialProxyGrant(fence, { attemptId }),
         this.grantIssueTimeoutMs(),
         'Runtime credential proxy grant issuance timed out'
       );
@@ -5970,6 +6049,35 @@ export class SandboxControlV2 extends DurableObject<Env> {
         : {}),
       wrapperInstanceId: wrapperId,
     };
+  }
+
+  /** Whether a runtime proxy request carried this sandbox's platform egress proof. */
+  private async runtimeProxyOriginAdmitted(
+    allocationId: string,
+    presented: unknown
+  ): Promise<boolean> {
+    const proof = typeof presented === 'string' ? presented : undefined;
+    const pin = this.providerPin;
+    const payer = pin?.billing?.subject;
+    const admitted = await runtimeProxyOriginAdmitted({
+      storage: this.ctx.storage.kv,
+      env: this.env,
+      ctx: this.ctx,
+      owner: {
+        userId: (await this.requireOwner()) ?? undefined,
+        orgId: payer?.type === 'org' ? payer.id : pin?.byoc?.organizationId,
+      },
+      provider: this.currentProvider(),
+      allocationId,
+      outboundId: this.outboundContainerIdFor(),
+      presented: proof,
+    });
+    if (!admitted) {
+      logger
+        .withFields({ sandboxId: this.sandboxId, allocationId, proofPresent: proof !== undefined })
+        .warn('Runtime proxy origin proof rejected');
+    }
+    return admitted;
   }
 
   /** Fail one preparation attempt, fenced by attempt id (late mint failure). */
@@ -8352,6 +8460,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       if (previous !== undefined && previous.allocationId !== state.allocationId) {
         resetRuntimeContract(this.ctx.storage.kv, state.allocationId);
         resetRuntimeIdentity(this.ctx.storage.kv);
+        markRuntimeProxyOriginAllocation(this.ctx.storage.kv, state.allocationId);
       }
     });
     if (

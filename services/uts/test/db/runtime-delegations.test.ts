@@ -19,6 +19,8 @@ import {
 import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair, jwtVerify } from 'jose';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { runMaintenance } from '../../src/audit/maintenance';
+import { withIdentityStore } from '../../src/db/client';
 import { handleRuntimeDelegation } from '../../src/exchange/delegation-route';
 import {
   delegationPepper,
@@ -386,4 +388,40 @@ describe('Cloud Agent runtime delegation', () => {
     await owner.query(sql, [accountId]);
     await invalidGrant(await act(id));
   });
+
+  it.each([
+    ['absent', false],
+    ['on', true],
+  ] as const)(
+    'maintains expired delegations only when the selector is %s',
+    async (_selector, runtimeDelegations) => {
+      const { id } = await issue();
+      await owner.query(
+        "UPDATE uts.runtime_delegations SET deadline = now() - interval '1 second' WHERE id = $1",
+        [id]
+      );
+      const proof = randomHash();
+      await owner.query(
+        "INSERT INTO uts.dpop_proofs (jkt, jti, expires_at) VALUES ($1, $2, now() - interval '1 second')",
+        [proof, id]
+      );
+      const statements: string[] = [];
+      await withIdentityStore(db.url('uts_app_a'), context, async store => {
+        const rows = store.rows.bind(store);
+        vi.spyOn(store, 'rows').mockImplementation((query, schema) => {
+          statements.push(query.text);
+          return rows(query, schema);
+        });
+        await runMaintenance(store, { runtimeDelegations });
+      });
+      expect(statements.some(text => text.includes('maintain_runtime_delegations'))).toBe(
+        runtimeDelegations
+      );
+      expect(statements.some(text => text.includes('maintain_oauth_rows'))).toBe(true);
+      const left = await owner.query('SELECT 1 FROM uts.runtime_delegations WHERE id = $1', [id]);
+      expect(left.rowCount).toBe(runtimeDelegations ? 0 : 1);
+      const proofs = await owner.query('SELECT 1 FROM uts.dpop_proofs WHERE jti = $1', [id]);
+      expect(proofs.rowCount).toBe(0);
+    }
+  );
 });

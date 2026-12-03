@@ -380,27 +380,6 @@ export async function handleRequest(
   }
   const secrets = requestSecrets(env, config, ctx);
   const oauth = oauthService(env, ctx, config, mint, secrets);
-  if (pathname === WORKTREE_GRANT_PATH || pathname === SIDEBAR_GRANT_PATH) {
-    const worktree = pathname === WORKTREE_GRANT_PATH;
-    const enabled = worktree ? env.UTS_WORKTREE_RUNTIME_GRANTS : env.UTS_WORKSPACE_SIDEBAR_GRANTS;
-    if (enabled !== 'on') {
-      return jsonResponse({ error: 'not_found' }, 404);
-    }
-    const binding = identityStoreBinding(env);
-    const callers = mint.runtimeDelegationCallers;
-    if (oauth.kind !== 'ready' || binding.kind !== 'ready' || !oauth.deps.exchange || !callers) {
-      return temporarilyUnavailable();
-    }
-    const handleGrant = worktree ? handleWorktreeRuntimeGrant : handleWorkspaceSidebarGrant;
-    return await handleGrant(request, {
-      callers,
-      keys: oauth.deps.exchange.keys,
-      sign: oauth.deps.sign,
-      config,
-      connectionString: binding.connectionString,
-      ctx,
-    });
-  }
   const delegationOperation =
     pathname === UTS_RUNTIME_DELEGATION_PATHS.renew
       ? 'renew'
@@ -451,6 +430,27 @@ export async function handleRequest(
         windows: delegationWindows[delegationOperation],
       });
     }
+  }
+  if (pathname === WORKTREE_GRANT_PATH || pathname === SIDEBAR_GRANT_PATH) {
+    const worktree = pathname === WORKTREE_GRANT_PATH;
+    const enabled = worktree ? env.UTS_WORKTREE_RUNTIME_GRANTS : env.UTS_WORKSPACE_SIDEBAR_GRANTS;
+    if (enabled !== 'on') {
+      return jsonResponse({ error: 'not_found' }, 404);
+    }
+    const binding = identityStoreBinding(env);
+    const callers = mint.runtimeDelegationCallers;
+    if (oauth.kind !== 'ready' || binding.kind !== 'ready' || !oauth.deps.exchange || !callers) {
+      return temporarilyUnavailable();
+    }
+    const handleGrant = worktree ? handleWorktreeRuntimeGrant : handleWorkspaceSidebarGrant;
+    return await handleGrant(request, {
+      callers,
+      keys: oauth.deps.exchange.keys,
+      sign: oauth.deps.sign,
+      config,
+      connectionString: binding.connectionString,
+      ctx,
+    });
   }
   if (pathname === UTS_AUTHORIZATION_SERVER_METADATA_PATH) {
     if (request.method !== 'GET') {

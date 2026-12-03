@@ -8,6 +8,8 @@ import {
   PARTITION_DAYS_AHEAD,
   provisionWebhookEventPartitions,
   pruneExpiredWebhookEventSignatures,
+  TUNE_PARTITIONS_PER_RUN,
+  tuneWebhookEventPartitions,
   webhookEventPartitionDay,
   WEBHOOK_EVENT_PARTITION_RELOPTIONS,
   WEBHOOK_EVENT_PARTITION_TOAST_RELOPTIONS,
@@ -69,7 +71,7 @@ describe('provisionWebhookEventPartitions', () => {
     const result = await provisionWebhookEventPartitions(db, now);
 
     const expected = daysFrom(new Date('2020-06-01T00:00:00.000Z'), PARTITION_DAYS_AHEAD + 1);
-    expect(result).toEqual({ created: expected, tuned: [], errors: [], missingSoon: [] });
+    expect(result).toEqual({ created: expected, errors: [], missingSoon: [] });
     // pg_get_expr renders bounds in the session time zone, so read them as UTC.
     const partition = await db.transaction(async tx => {
       await tx.execute(sql`SET LOCAL TIME ZONE 'UTC'`);
@@ -103,7 +105,6 @@ describe('provisionWebhookEventPartitions', () => {
 
     await expect(provisionWebhookEventPartitions(db, now)).resolves.toEqual({
       created: [],
-      tuned: [],
       errors: [],
       missingSoon: [],
     });
@@ -134,6 +135,23 @@ describe('provisionWebhookEventPartitions', () => {
     }
   });
 
+  test('reports a day whose name is taken by a table that is not a partition', async () => {
+    const now = new Date('2020-07-01T10:00:00.000Z');
+    await db.execute(sql`CREATE TABLE public.webhook_events_v2_2020_07_03 (id int)`);
+    try {
+      const result = await provisionWebhookEventPartitions(db, now);
+
+      expect(result.errors.map(error => error.name)).toEqual(['webhook_events_v2_2020_07_03']);
+      expect(result.created).toHaveLength(PARTITION_DAYS_AHEAD);
+    } finally {
+      await db.execute(sql`DROP TABLE IF EXISTS public.webhook_events_v2_2020_07_03`);
+    }
+  });
+});
+
+describe('tuneWebhookEventPartitions', () => {
+  afterEach(dropTestPartitions);
+
   test('adds missing storage parameters to an attached partition', async () => {
     const now = new Date('2020-11-01T10:00:00.000Z');
     await provisionWebhookEventPartitions(db, now);
@@ -142,14 +160,9 @@ describe('provisionWebhookEventPartitions', () => {
         RESET (autovacuum_freeze_min_age, toast.autovacuum_vacuum_cost_delay)
     `);
 
-    const result = await provisionWebhookEventPartitions(db, now);
+    const result = await tuneWebhookEventPartitions(db);
 
-    expect(result).toEqual({
-      created: [],
-      tuned: ['webhook_events_v2_2020_11_03'],
-      errors: [],
-      missingSoon: [],
-    });
+    expect(result).toEqual({ tuned: ['webhook_events_v2_2020_11_03'], remaining: 0, errors: [] });
     const { rows } = await db.execute<{ reloptions: string[]; toast_reloptions: string[] }>(sql`
       SELECT c.reloptions, t.reloptions AS toast_reloptions
       FROM pg_class c JOIN pg_class t ON t.oid = c.reltoastrelid
@@ -178,7 +191,7 @@ describe('provisionWebhookEventPartitions', () => {
     });
     try {
       await lockHeld;
-      const result = await provisionWebhookEventPartitions(db, now);
+      const result = await tuneWebhookEventPartitions(db);
 
       expect(result.tuned).toEqual([]);
       expect(result.errors.map(error => error.name)).toEqual([target]);
@@ -188,23 +201,34 @@ describe('provisionWebhookEventPartitions', () => {
       await holder;
     }
 
-    await expect(provisionWebhookEventPartitions(db, now)).resolves.toMatchObject({
+    await expect(tuneWebhookEventPartitions(db)).resolves.toEqual({
       tuned: [target],
+      remaining: 0,
       errors: [],
     });
   });
 
-  test('reports a day whose name is taken by a table that is not a partition', async () => {
-    const now = new Date('2020-07-01T10:00:00.000Z');
-    await db.execute(sql`CREATE TABLE public.webhook_events_v2_2020_07_03 (id int)`);
-    try {
-      const result = await provisionWebhookEventPartitions(db, now);
-
-      expect(result.errors.map(error => error.name)).toEqual(['webhook_events_v2_2020_07_03']);
-      expect(result.created).toHaveLength(PARTITION_DAYS_AHEAD);
-    } finally {
-      await db.execute(sql`DROP TABLE IF EXISTS public.webhook_events_v2_2020_07_03`);
+  test('alters at most TUNE_PARTITIONS_PER_RUN partitions per run', async () => {
+    const start = new Date('2020-04-01T00:00:00.000Z');
+    // Three provisioning windows give more untuned partitions than one run alters.
+    const names = daysFrom(start, 3 * (PARTITION_DAYS_AHEAD + 1));
+    for (let window = 0; window < 3; window++) {
+      await provisionWebhookEventPartitions(
+        db,
+        new Date(start.getTime() + window * (PARTITION_DAYS_AHEAD + 1) * DAY_MS)
+      );
     }
+    for (const name of names) {
+      await db.execute(sql.raw(`ALTER TABLE public.${name} RESET (autovacuum_freeze_min_age)`));
+    }
+
+    const first = await tuneWebhookEventPartitions(db);
+    const second = await tuneWebhookEventPartitions(db);
+
+    expect(first.tuned).toEqual(names.slice(0, TUNE_PARTITIONS_PER_RUN));
+    expect(first.remaining).toBe(names.length - TUNE_PARTITIONS_PER_RUN);
+    expect(second.tuned).toEqual(names.slice(TUNE_PARTITIONS_PER_RUN));
+    expect(second.remaining).toBe(0);
   });
 });
 

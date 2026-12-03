@@ -41,7 +41,8 @@ const CREATE_PARTITION_LOCK_TIMEOUT = '2s';
  * (event payloads). Freezing it in small, throttled vacuums through its day avoids
  * one anti-wraparound vacuum, about a week later, that freezes the whole TOAST
  * table at once and writes WAL faster than the us-west replica receives it.
- * Migration 0428 set them on the partitions that existed before it.
+ * Migration 0428 set them on the partitions that existed before it, and
+ * tuneWebhookEventPartitions repairs any attached partition that lacks them.
  */
 export const WEBHOOK_EVENT_PARTITION_RELOPTIONS = ['fillfactor=90', 'autovacuum_freeze_min_age=0'];
 export const WEBHOOK_EVENT_PARTITION_TOAST_RELOPTIONS = [
@@ -57,6 +58,8 @@ const PARTITION_STORAGE_OPTIONS = [
 
 /** Same reasoning as CREATE_PARTITION_LOCK_TIMEOUT, though this lock blocks no writes. */
 const TUNE_PARTITION_LOCK_TIMEOUT = '2s';
+/** Bounds a run's lock waits; the whole retention window is repaired within a few runs. */
+export const TUNE_PARTITIONS_PER_RUN = 20;
 
 /**
  * SQLSTATEs a later run can clear on its own: a lock or statement timeout, or
@@ -130,8 +133,6 @@ async function listPartitions(
 
 export type WebhookEventPartitionProvisioning = {
   created: string[];
-  /** Attached partitions that were missing the storage parameters and now have them. */
-  tuned: string[];
   errors: PartitionError[];
   /** Today's or tomorrow's partition, absent after this run: inserts fail soon. */
   missingSoon: string[];
@@ -196,25 +197,20 @@ export async function provisionWebhookEventPartitions(
     .filter(name => !attachedAfter.has(name));
   // A day another run created is attached now, so it is no longer an error.
   const unresolved = errors.filter(({ name }) => !attachedAfter.has(name));
-  const tuning = await tuneAttachedPartitions(fromDb);
 
-  return {
-    created,
-    tuned: tuning.tuned,
-    errors: [...unresolved, ...tuning.errors],
-    missingSoon,
-  };
+  return { created, errors: unresolved, missingSoon };
 }
 
 /**
  * Adds the storage parameters to attached partitions that lack them: ones that
  * predate them, that migration 0428 skipped because a vacuum held the lock, or
- * that a deployment without this code created. A lock timeout is transient, so
- * a later run retries.
+ * that a deployment without this code created. Cron only, so a lock wait never
+ * delays a webhook insert. A lock timeout is transient, so a later run retries,
+ * and each run alters at most TUNE_PARTITIONS_PER_RUN partitions.
  */
-async function tuneAttachedPartitions(
+export async function tuneWebhookEventPartitions(
   fromDb: PartitionDb
-): Promise<{ tuned: string[]; errors: PartitionError[] }> {
+): Promise<{ tuned: string[]; remaining: number; errors: PartitionError[] }> {
   const heapOptions = `{${WEBHOOK_EVENT_PARTITION_RELOPTIONS.join(',')}}`;
   const toastOptions = `{${WEBHOOK_EVENT_PARTITION_TOAST_RELOPTIONS.join(',')}}`;
   const { rows } = await fromDb.execute<{ name: string }>(sql`
@@ -235,7 +231,7 @@ async function tuneAttachedPartitions(
 
   const tuned: string[] = [];
   const errors: PartitionError[] = [];
-  for (const { name } of rows) {
+  for (const { name } of rows.slice(0, TUNE_PARTITIONS_PER_RUN)) {
     try {
       await fromDb.transaction(async tx => {
         await tx.execute(sql.raw(`SET LOCAL lock_timeout = '${TUNE_PARTITION_LOCK_TIMEOUT}'`));
@@ -250,7 +246,7 @@ async function tuneAttachedPartitions(
       errors.push({ name, error });
     }
   }
-  return { tuned, errors };
+  return { tuned, remaining: Math.max(rows.length - TUNE_PARTITIONS_PER_RUN, 0), errors };
 }
 
 export type WebhookEventPartitionRetention = {

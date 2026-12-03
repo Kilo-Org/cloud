@@ -127,6 +127,7 @@ describe('personal runtime control transport', () => {
   const controlScope = 'cloud-agent-next:queue.cancel';
   const output = z.object({ dropped: z.boolean() });
   const legacy = jest.fn(async () => ({ dropped: false }));
+  const browser = { ...ctx, scopedUtsBrowserSession: true as const };
   let original: string | undefined;
 
   beforeEach(() => {
@@ -143,11 +144,48 @@ describe('personal runtime control transport', () => {
 
   it('keeps the previous issuer while disabled, without reading browser authority', async () => {
     delete process.env.CLOUD_AGENT_PERSONAL_RUNTIME_CONTROL_TOKEN_ISSUER;
-    await expect(controlPersonalRuntime(ctx, operation, target, output, legacy)).resolves.toEqual({
+    await expect(
+      controlPersonalRuntime(browser, operation, target, output, legacy)
+    ).resolves.toEqual({
       dropped: false,
     });
     expect(legacy).toHaveBeenCalledTimes(1);
     expect(mockReadAuthority).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a legacy browser session', ctx],
+    ['a device bearer', { ...ctx, credential: 'human_bearer' as const, deviceSessionId: 'device' }],
+    [
+      'a bearer without a device session',
+      {
+        ...ctx,
+        credential: 'human_bearer' as const,
+        headersList: new Headers({ authorization: 'Bearer synthetic' }),
+      },
+    ],
+  ])('keeps the previous issuer for %s while selected', async (_, caller) => {
+    const fetch = jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected fetch'));
+    await expect(
+      controlPersonalRuntime(caller, operation, target, output, legacy)
+    ).resolves.toEqual({ dropped: false });
+    expect(legacy).toHaveBeenCalledTimes(1);
+    expect(mockReadAuthority).not.toHaveBeenCalled();
+    expect(mockMint).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('refuses a selected browser whose authority is no longer current without falling back', async () => {
+    mockReadAuthority.mockResolvedValue({
+      kind: 'current',
+      authority: { family: 'nextauth', user_id: user.id },
+      credential: `${handle}.none`,
+    });
+    await expect(
+      controlPersonalRuntime(browser, operation, target, output, legacy)
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    expect(mockMint).not.toHaveBeenCalled();
+    expect(legacy).not.toHaveBeenCalled();
   });
 
   it('sends only the exact signed browser credential and target to the Worker', async () => {
@@ -166,7 +204,9 @@ describe('personal runtime control transport', () => {
       expect(headers.has('cookie')).toBe(false);
       return Response.json({ result: { data: { dropped: true } } });
     });
-    await expect(controlPersonalRuntime(ctx, operation, target, output, legacy)).resolves.toEqual({
+    await expect(
+      controlPersonalRuntime(browser, operation, target, output, legacy)
+    ).resolves.toEqual({
       dropped: true,
     });
     expect(mockMint).toHaveBeenCalledWith(handle, {
@@ -190,7 +230,7 @@ describe('personal runtime control transport', () => {
       .spyOn(globalThis, 'fetch')
       .mockRejectedValue(new Error('unexpected network'));
     await expect(
-      controlPersonalRuntime(ctx, operation, target, output, legacy)
+      controlPersonalRuntime(browser, operation, target, output, legacy)
     ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
     expect(fetch).not.toHaveBeenCalled();
     expect(legacy).not.toHaveBeenCalled();
@@ -215,7 +255,7 @@ describe('personal runtime control transport', () => {
       )
     );
     await expect(
-      controlPersonalRuntime(ctx, 'answerQuestion', target, output, legacy)
+      controlPersonalRuntime(browser, 'answerQuestion', target, output, legacy)
     ).rejects.toMatchObject({ code: 'UNAUTHORIZED', message });
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(legacy).not.toHaveBeenCalled();
@@ -227,7 +267,7 @@ describe('personal runtime control transport', () => {
       .spyOn(globalThis, 'fetch')
       .mockRejectedValue(new Error('unexpected network'));
     await expect(
-      controlPersonalRuntime(ctx, operation, target, output, legacy)
+      controlPersonalRuntime(browser, operation, target, output, legacy)
     ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
     expect(fetch).not.toHaveBeenCalled();
     expect(legacy).not.toHaveBeenCalled();

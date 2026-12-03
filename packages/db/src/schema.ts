@@ -5770,6 +5770,16 @@ export const agent_configs = pgTable(
   ]
 );
 
+export const work_grant_root_retirements = pgTable(
+  'work_grant_root_retirements',
+  {
+    grant_id: uuid().primaryKey(),
+    target: text().notNull(),
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+  },
+  table => [index('idx_work_grant_root_retirements_created').on(table.created_at, table.grant_id)]
+);
+
 // Per-organization dismissals of adoption recommendations. The recommendation
 // rules themselves live in code; this table only records which suggestions an
 // organization has explicitly dismissed so we stop showing them.

@@ -1,5 +1,5 @@
 {
-  "id": "45135373-ff90-4057-b4cd-e4e354ea9a14",
+  "id": "21e4541d-2bde-46c2-a5fd-634d81e451c1",
   "prevId": "9082af16-c174-4744-b9de-7720e44c16af",
   "version": "7",
   "dialect": "postgresql",
@@ -44533,60 +44533,6 @@
       },
       "isRLSEnabled": false
     },
-    "public.user_github_forge_grants": {
-      "name": "user_github_forge_grants",
-      "schema": "",
-      "columns": {
-        "authorization_id": {
-          "name": "authorization_id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "grant_id": {
-          "name": "grant_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {
-        "user_github_forge_grants_authorization_id_user_github_app_tokens_id_fk": {
-          "name": "user_github_forge_grants_authorization_id_user_github_app_tokens_id_fk",
-          "tableFrom": "user_github_forge_grants",
-          "tableTo": "user_github_app_tokens",
-          "columnsFrom": [
-            "authorization_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {
-        "UQ_user_github_forge_grants_grant_id": {
-          "name": "UQ_user_github_forge_grants_grant_id",
-          "nullsNotDistinct": false,
-          "columns": [
-            "grant_id"
-          ]
-        }
-      },
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
     "public.user_model_preferences": {
       "name": "user_model_preferences",
       "schema": "",
@@ -47126,6 +47072,60 @@
           "value": "(\n        (\"webhook_events_v2\".\"owned_by_user_id\" IS NOT NULL AND \"webhook_events_v2\".\"owned_by_organization_id\" IS NULL) OR\n        (\"webhook_events_v2\".\"owned_by_user_id\" IS NULL AND \"webhook_events_v2\".\"owned_by_organization_id\" IS NOT NULL)\n      )"
         }
       },
+      "isRLSEnabled": false
+    },
+    "public.work_grant_root_retirements": {
+      "name": "work_grant_root_retirements",
+      "schema": "",
+      "columns": {
+        "grant_id": {
+          "name": "grant_id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "target": {
+          "name": "target",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "idx_work_grant_root_retirements_created": {
+          "name": "idx_work_grant_root_retirements_created",
+          "columns": [
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "grant_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
       "isRLSEnabled": false
     }
   },

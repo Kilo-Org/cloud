@@ -52,11 +52,7 @@
     "INTERNAL_CREDENTIAL_ACCEPT": "legacy-and-sts",
     "STS_ENVIRONMENT": "production",
     "STS_RESOURCE_ORIGIN": "https://user-data-export.kilosessions.ai",
-    // `WEB_INTERNAL_AUTH` (decision D59) is unset, so the `/api/internal/user-data-exports/ready`
-    // callback sends `INTERNAL_API_SECRET` as `x-internal-api-key`. `"sts"` sends a
-    // `web:user-data-exports.ready` STS service token over the `STS` binding instead; set it only
-    // once STS grants the scope and the route accepts STS.
-    // Removing it is the rollback.
+    "WEB_INTERNAL_AUTH": "sts",
   },
   "services": [
     // STS serves both entry points over the account-internal binding. `props.caller` is what STS

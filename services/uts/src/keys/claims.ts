@@ -1,8 +1,11 @@
 import {
+  BotRuntimeClaimFields,
   isPersonalRuntimeControlScope,
+  isValidBotRuntimeBinding,
   isValidSessionIngestRuntimeClaims,
   SessionIngestRootSessionIdSchema,
   UtsEnvironmentSchema,
+  UtsWorkGrantTargetSchema,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 
@@ -71,6 +74,9 @@ export const SignableClaimsSchema = z
     /** The root session of a runtime Session Ingest token, and of no other token. */
     root_session_id: SessionIngestRootSessionIdSchema.optional(),
     workflow_grant: z.literal(true).optional(),
+    workflow_root: z.uuid().optional(),
+    target: UtsWorkGrantTargetSchema.optional(),
+    ...BotRuntimeClaimFields,
   })
   .refine(claims => claims.scope.startsWith(`${claims.aud}:`), 'scope must belong to the audience')
   .refine(
@@ -79,6 +85,24 @@ export const SignableClaimsSchema = z
   )
   .refine(claims => claims.exp > claims.iat, 'exp must be after iat')
   .refine(isValidSessionIngestRuntimeClaims, 'malformed runtime Session Ingest token')
+  .refine(
+    claims =>
+      claims.target === undefined ||
+      (claims.workflow_grant === true &&
+        claims.sid !== undefined &&
+        claims.act !== undefined &&
+        claims.act.act === undefined &&
+        claims.act.sub === claims.req &&
+        claims.exp - claims.iat <= 300),
+    'a bound target requires a short-lived work grant and a single requesting actor'
+  )
+  .refine(
+    claims =>
+      claims.workflow_root === undefined ||
+      (claims.target !== undefined && claims.sid !== claims.workflow_root),
+    'a workflow root must accompany a distinct bound child'
+  )
+  .refine(isValidBotRuntimeBinding, 'bot runtime claims must identify one bound inference lease')
   .refine(
     claims => claims.exp - claims.iat <= UTS_MAX_TOKEN_LIFETIME_SECONDS,
     'lifetime over the UTS maximum'

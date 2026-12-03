@@ -1,6 +1,6 @@
 {
-  "id": "e8e5bd7f-d993-4630-bc8f-3d012436b64d",
-  "prevId": "45135373-ff90-4057-b4cd-e4e354ea9a14",
+  "id": "5945ea32-542d-46ad-b166-8b3cfe032e9f",
+  "prevId": "21e4541d-2bde-46c2-a5fd-634d81e451c1",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -3525,171 +3525,6 @@
           "value": "(\"auto_top_up_configs\".\"owned_by_user_id\" IS NOT NULL AND \"auto_top_up_configs\".\"owned_by_organization_id\" IS NULL) OR (\"auto_top_up_configs\".\"owned_by_user_id\" IS NULL AND \"auto_top_up_configs\".\"owned_by_organization_id\" IS NOT NULL)"
         }
       },
-      "isRLSEnabled": false
-    },
-    "public.bitbucket_code_review_grants": {
-      "name": "bitbucket_code_review_grants",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true,
-          "default": "pg_catalog.gen_random_uuid()"
-        },
-        "grant_id": {
-          "name": "grant_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "organization_id": {
-          "name": "organization_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "platform_integration_id": {
-          "name": "platform_integration_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "workspace_uuid": {
-          "name": "workspace_uuid",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "kilo_user_id": {
-          "name": "kilo_user_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        },
-        "revoked_at": {
-          "name": "revoked_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        }
-      },
-      "indexes": {
-        "UQ_bitbucket_code_review_grants_grant": {
-          "name": "UQ_bitbucket_code_review_grants_grant",
-          "columns": [
-            {
-              "expression": "grant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "UQ_bitbucket_code_review_grants_live_integration": {
-          "name": "UQ_bitbucket_code_review_grants_live_integration",
-          "columns": [
-            {
-              "expression": "platform_integration_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "where": "\"bitbucket_code_review_grants\".\"revoked_at\" is null",
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "IDX_bitbucket_code_review_grants_organization": {
-          "name": "IDX_bitbucket_code_review_grants_organization",
-          "columns": [
-            {
-              "expression": "organization_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "IDX_bitbucket_code_review_grants_user": {
-          "name": "IDX_bitbucket_code_review_grants_user",
-          "columns": [
-            {
-              "expression": "kilo_user_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {
-        "bitbucket_code_review_grants_organization_id_organizations_id_fk": {
-          "name": "bitbucket_code_review_grants_organization_id_organizations_id_fk",
-          "tableFrom": "bitbucket_code_review_grants",
-          "tableTo": "organizations",
-          "columnsFrom": [
-            "organization_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        },
-        "bitbucket_code_review_grants_platform_integration_id_platform_integrations_id_fk": {
-          "name": "bitbucket_code_review_grants_platform_integration_id_platform_integrations_id_fk",
-          "tableFrom": "bitbucket_code_review_grants",
-          "tableTo": "platform_integrations",
-          "columnsFrom": [
-            "platform_integration_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        },
-        "bitbucket_code_review_grants_kilo_user_id_kilocode_users_id_fk": {
-          "name": "bitbucket_code_review_grants_kilo_user_id_kilocode_users_id_fk",
-          "tableFrom": "bitbucket_code_review_grants",
-          "tableTo": "kilocode_users",
-          "columnsFrom": [
-            "kilo_user_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
       "isRLSEnabled": false
     },
     "public.blacklisted_domains": {
@@ -47291,6 +47126,60 @@
           "value": "(\n        (\"webhook_events_v2\".\"owned_by_user_id\" IS NOT NULL AND \"webhook_events_v2\".\"owned_by_organization_id\" IS NULL) OR\n        (\"webhook_events_v2\".\"owned_by_user_id\" IS NULL AND \"webhook_events_v2\".\"owned_by_organization_id\" IS NOT NULL)\n      )"
         }
       },
+      "isRLSEnabled": false
+    },
+    "public.work_grant_root_retirements": {
+      "name": "work_grant_root_retirements",
+      "schema": "",
+      "columns": {
+        "grant_id": {
+          "name": "grant_id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "target": {
+          "name": "target",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "idx_work_grant_root_retirements_created": {
+          "name": "idx_work_grant_root_retirements_created",
+          "columns": [
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "grant_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
       "isRLSEnabled": false
     }
   },

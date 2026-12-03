@@ -44,8 +44,32 @@ The STS token must carry audience `session-ingest`, scope
 names. Admissions are counted in `kilo_internal_auth` lines (`@kilocode/worker-utils`, aggregated
 per minute; the first admission of a bucket is written at once) under route `cloud_agent_internal`,
 as before and as the other internal routes, with `auth` `sts` and `caller`, which for `sts` is the
-verified workload. Only this route admits STS, so an `sts` row is always this route. A refusal logs
-`session_access_invalidate_sts_refused` with the status and rule. Neither carries a credential.
+verified workload. A refusal logs `session_access_invalidate_sts_refused` with the status and
+rule. Neither carries a credential.
+
+## Web active-sessions and rename notification credentials
+
+These routes require separate user authorization. The STS service bearer goes in
+`X-Kilo-Service-Authorization`, not `Authorization`, and must identify the `web` workload with
+audience `session-ingest` and the exact route scope:
+
+| Route | STS scope |
+|---|---|
+| `GET /api/sessions/active` | `session-ingest:active-sessions.read` |
+| `POST /api/session/:sessionId/rename-notify` | `session-ingest:session-rename.notify` |
+
+Production Web holds these grants; staging does not. After verifying the broker rollout, deploy
+Session Ingest with `SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT=legacy-and-sts` before selecting
+either Web sender. The active-sessions sender uses `SESSION_INGEST_WEB_ROUTES_SENDER_AUTH=sts`.
+Scoped rename has independent switches: the receiver requires
+`SESSION_INGEST_UTS_RENAME_NOTIFY=legacy-and-uts` and UTS user admission, and Web requires both
+`SESSION_INGEST_RENAME_SENDER_AUTH=sts` and `SESSION_INGEST_RENAME_NOTIFY_TOKEN_ISSUER=uts`.
+The scoped rename user bearer must authorize the target session; the service token cannot substitute
+for it. Keep the existing legacy arm during receiver rollout.
+
+To roll back, restore the previous Web sender and user issuer settings before restoring
+`SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT=legacy-only`. If scoped rename was enabled, restore its
+previous receiver setting as well.
 
 ## Cloud Agent Next caller credentials
 

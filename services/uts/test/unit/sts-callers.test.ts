@@ -1,5 +1,10 @@
 import { createExecutionContext } from 'cloudflare:test';
-import { LOCAL_STS_ISSUER, STS_ISSUERS, STS_UTS_PAT_LOOKUP, type StsEnvironment } from '@kilocode/sts-contracts';
+import {
+  LOCAL_STS_ISSUER,
+  STS_ISSUERS,
+  STS_UTS_PAT_LOOKUP,
+  type StsEnvironment,
+} from '@kilocode/sts-contracts';
 import {
   KILO_API_AUDIENCE,
   KILO_API_PROFILE_READ_SCOPE,

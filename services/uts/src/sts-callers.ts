@@ -1,4 +1,9 @@
-import { LOCAL_STS_ISSUER, STS_ISSUERS, STS_UTS_PAT_LOOKUP, type StsEnvironment } from '@kilocode/sts-contracts';
+import {
+  LOCAL_STS_ISSUER,
+  STS_ISSUERS,
+  STS_UTS_PAT_LOOKUP,
+  type StsEnvironment,
+} from '@kilocode/sts-contracts';
 import {
   SESSION_INGEST_RUNTIME_MINT_STS_SCOPE,
   UTS_ACCOUNT_AUDIENCE,

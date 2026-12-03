@@ -15,9 +15,16 @@ import { readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-brows
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { UTS_BROWSER_SESSION_TOKEN_PATH } from '@kilocode/uts-contracts';
 import { rootRouter } from '@/routers/root-router';
+import type * as KiloTokenSigning from '@/lib/auth/kilo-token-signing';
 import { GET, POST } from './route';
 
 const mockGetUserFromAuth = jest.fn();
+const mockAfterCallbacks: Array<() => Promise<void>> = [];
+
+jest.mock('next/server', () => ({
+  ...jest.requireActual('next/server'),
+  after: (callback: () => Promise<void>) => mockAfterCallbacks.push(callback),
+}));
 
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/user/server'),
@@ -28,6 +35,42 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   NEXTAUTH_URL: 'http://localhost:3000',
   SESSION_INGEST_WORKER_URL: 'http://localhost:8821',
 }));
+// The dual-credential assembly itself is proven in session-ingest-web-request.test.ts; this suite
+// isolates the router's commit/mint/notify ordering, so it stands in for the sender transport.
+const mockScopedRequests: Array<{ path: string; token: string }> = [];
+jest.mock('@/lib/session-ingest-web-request', () => {
+  // A jest factory is hoisted above the module graph and must be synchronous, so the real token
+  // signer is required here; the fixture token stays a real JWT for the Worker-side decoding.
+  const { generateBoundedInternalServiceToken } = jest.requireActual<typeof KiloTokenSigning>(
+    '@/lib/auth/kilo-token-signing'
+  );
+  return {
+    sessionIngestWebRequest: async (path: string, userId: string) => ({
+      url: `http://localhost:8821${path}`,
+      init: {
+        headers: {
+          Authorization: `Bearer ${await generateBoundedInternalServiceToken(userId, {
+            audience: 'session-ingest',
+            expiresIn: 60 * 60,
+          })}`,
+        },
+      },
+    }),
+    sessionIngestWebRequestWithUserBearer: async (path: string, token: string) => {
+      mockScopedRequests.push({ path, token });
+      return {
+        url: `http://localhost:8821${path}`,
+        init: {
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'x-kilo-service-authorization': 'Bearer fixture-sts-service',
+          },
+          redirect: 'error' as const,
+        },
+      };
+    },
+  };
+});
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session'),
   browserSessionSetup: jest.fn(),
@@ -46,7 +89,9 @@ const issuer = 'http://localhost:8800';
 const ingest = 'http://localhost:8821';
 const readFlag = 'SESSION_INGEST_READ_TOKEN_ISSUER';
 const shareFlag = 'SESSION_INGEST_SHARE_TOKEN_ISSUER';
+const renameFlag = 'SESSION_INGEST_RENAME_NOTIFY_TOKEN_ISSUER';
 const deleteFlag = 'SESSION_INGEST_DELETE_TOKEN_ISSUER';
+
 const handle = 'A'.repeat(43);
 const sid = randomUUID();
 const headers = { cookie: 'fixture=browser-authority' };
@@ -55,6 +100,7 @@ const organization = 'ses_00000000000000000000000002';
 const foreign = 'ses_00000000000000000000000003';
 const originalRead = process.env[readFlag];
 const originalShare = process.env[shareFlag];
+const originalRename = process.env[renameFlag];
 const originalDelete = process.env[deleteFlag];
 
 type CurrentAuthority = Extract<
@@ -100,7 +146,11 @@ function send(
 beforeEach(async () => {
   delete process.env[readFlag];
   delete process.env[shareFlag];
+  delete process.env[renameFlag];
+  mockAfterCallbacks.length = 0;
+  mockScopedRequests.length = 0;
   delete process.env[deleteFlag];
+
   issuerScopes.length = 0;
   workerCalls.length = 0;
   claimsOverrides = {};
@@ -253,6 +303,7 @@ beforeEach(async () => {
         share_token: 'fixture-public-link',
         public_id: 'fixture-public-id',
       });
+    if (target.pathname.endsWith('/rename-notify')) return Response.json({ delivered: true });
     return Response.json({ success: true });
   });
 });
@@ -263,6 +314,8 @@ afterEach(() => {
   else process.env[readFlag] = originalRead;
   if (originalShare === undefined) delete process.env[shareFlag];
   else process.env[shareFlag] = originalShare;
+  if (originalRename === undefined) delete process.env[renameFlag];
+  else process.env[renameFlag] = originalRename;
   if (originalDelete === undefined) delete process.env[deleteFlag];
   else process.env[deleteFlag] = originalDelete;
 });
@@ -474,6 +527,74 @@ it.each(['share', 'unshare'])(
     expect(workerCalls.map(call => call.scope)).toEqual(['session-ingest:sessions.share']);
   }
 );
+
+function sendRename(title: string, sessionId = personal) {
+  return POST(
+    new Request(new URL('http://localhost:3000/api/trpc/cliSessionsV2.rename'), {
+      method: 'POST',
+      headers: { ...headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ session_id: sessionId, title }),
+    })
+  );
+}
+
+async function committedTitle(sessionId: string): Promise<string | null | undefined> {
+  const [row] = await db
+    .select({ title: cli_sessions_v2.title })
+    .from(cli_sessions_v2)
+    .where(
+      and(eq(cli_sessions_v2.session_id, sessionId), eq(cli_sessions_v2.kilo_user_id, owner.id))
+    );
+  return row?.title;
+}
+
+it('commits the rename before mint or relay and never undoes it on refusal', async () => {
+  const legacy = await sendRename('Renamed from web');
+  expect(legacy.status).toBe(200);
+  expect(workerCalls).toHaveLength(0);
+  expect(issuerScopes).toHaveLength(0);
+  const legacyNotify = mockAfterCallbacks.shift();
+  expect(legacyNotify).toBeDefined();
+  await legacyNotify?.();
+  expect(workerCalls.map(call => call.scope)).toEqual([undefined]);
+
+  process.env[renameFlag] = 'uts';
+  await db
+    .update(cli_sessions_v2)
+    .set({ title: 'Before scoped rename' })
+    .where(
+      and(eq(cli_sessions_v2.kilo_user_id, owner.id), eq(cli_sessions_v2.session_id, personal))
+    );
+  workerStatus = 401;
+  expect((await sendRename('Renamed from web')).status).toBe(200);
+  expect(issuerScopes).toHaveLength(0);
+  expect(await committedTitle(personal)).toBe('Renamed from web');
+  const scopedNotify = mockAfterCallbacks.shift();
+  expect(scopedNotify).toBeDefined();
+  await scopedNotify?.();
+  expect(issuerScopes).toEqual(['session-ingest:sessions.rename-notify']);
+  expect(workerCalls.at(-1)).toEqual({
+    method: 'POST',
+    path: `/api/session/${personal}/rename-notify`,
+    scope: 'session-ingest:sessions.rename-notify',
+    redirect: 'error',
+  });
+  // The notification carries the minted browser bearer; the transport adds the workload proof.
+  expect(mockScopedRequests).toHaveLength(1);
+  expect(mockScopedRequests[0]?.token.split('.')).toHaveLength(3);
+  expect(await committedTitle(personal)).toBe('Renamed from web');
+});
+
+it('keeps an organization rename on the legacy workload sender', async () => {
+  process.env[renameFlag] = 'uts';
+  expect((await sendRename('Organization rename', organization)).status).toBe(200);
+  const notify = mockAfterCallbacks.shift();
+  expect(notify).toBeDefined();
+  await notify?.();
+  expect(readBrowserAuthority).not.toHaveBeenCalled();
+  expect(issuerScopes).toEqual([]);
+  expect(workerCalls.map(call => call.scope)).toEqual([undefined]);
+});
 
 it('opts personal delete in independently without changing the cleanup response', async () => {
   process.env[readFlag] = 'uts';

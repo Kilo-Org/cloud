@@ -727,6 +727,11 @@ async function forwardRuntimeCredentialProxy(
   const classified = classifyRuntimeCredentialProxyPath(route, pathname);
   if (!classified) return rejectRoute(undefined);
   const { path, audience: destination } = classified;
+  const rootExport =
+    route === 'ingest' &&
+    c.req.method === 'GET' &&
+    path === `/api/session/${claims.kiloSessionId}/export` &&
+    new URL(c.req.url).search === '';
   let bodyText: string | undefined;
   // Session creation reads its body only on the literal path, as before. An
   // encoded alias gets no body, so every create allowlist refuses it.
@@ -742,7 +747,7 @@ async function forwardRuntimeCredentialProxy(
         session.resolveRuntimeCredentialProxyGrant(
           handle,
           parseRuntimeProxyOriginProof(c.req.header(RUNTIME_PROXY_ORIGIN_HEADER)),
-          destination
+          rootExport ? 'ingest-binding' : destination
         ),
       'resolveRuntimeCredentialProxyGrant'
     );
@@ -756,6 +761,23 @@ async function forwardRuntimeCredentialProxy(
       403,
       { 'Cache-Control': 'no-store' }
     );
+  }
+  if (rootExport && credential.botRuntime === true) {
+    // The wrapper restores this exact root over the trusted binding, not with a Gateway bearer.
+    try {
+      const response = await c.env.SESSION_INGEST.fetch(
+        new Request(
+          `https://session-ingest/internal/session/${encodeURIComponent(claims.kiloSessionId)}/export`,
+          {
+            headers: { 'X-Kilo-User-Id': credential.runtimeAuthorization.userId },
+            redirect: 'manual',
+          }
+        )
+      );
+      return sanitizeRuntimeProxyResponse(response);
+    } catch {
+      return c.text('Upstream unavailable', 502);
+    }
   }
   if (!runtimeTokenFitsDestination(credential.token, destination)) {
     logRuntimeProxyRequestFailed({

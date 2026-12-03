@@ -1,6 +1,7 @@
 export type ContentSecurityPolicyOptions = {
   isDevelopment?: boolean;
   connectSrcUrls?: Array<string | undefined>;
+  guidedFormOrigin?: string;
 };
 
 export type ContentSecurityPolicyMode = 'enforce' | 'report-only' | 'off';
@@ -73,6 +74,7 @@ export function getContentSecurityPolicyHeaderName(mode: ContentSecurityPolicyMo
 export function buildContentSecurityPolicy({
   isDevelopment = false,
   connectSrcUrls,
+  guidedFormOrigin,
 }: ContentSecurityPolicyOptions = {}): string {
   const configuredConnectSrcUrls = connectSrcUrls ?? getConfiguredConnectSrcOrigins();
   const scriptSrc = compactUnique([
@@ -119,7 +121,7 @@ export function buildContentSecurityPolicy({
     'base-uri': ["'self'"],
     'object-src': ["'none'"],
     'frame-ancestors': ["'self'"],
-    'form-action': ["'self'"],
+    'form-action': compactUnique(["'self'", originFromUrl(guidedFormOrigin)]),
     'script-src': scriptSrc,
     'connect-src': connectSrc,
     'img-src': [

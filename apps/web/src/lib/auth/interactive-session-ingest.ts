@@ -3,6 +3,7 @@ import 'server-only';
 import { TRPCError } from '@trpc/server';
 import {
   KILO_WEB_CLIENT_ID,
+  SESSION_INGEST_RENAME_NOTIFY_SCOPE,
   SESSION_INGEST_DELETE_SCOPE,
   UtsAccessTokenClaimsSchema,
   resourceOriginOf,
@@ -18,7 +19,17 @@ import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff
 import { readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { decodeJwt } from 'jose';
 
-type Operation = 'read' | 'share' | 'delete';
+const OPERATIONS = {
+  read: { issuer: 'SESSION_INGEST_READ_TOKEN_ISSUER', scope: 'session-ingest:sessions.read' },
+  share: { issuer: 'SESSION_INGEST_SHARE_TOKEN_ISSUER', scope: 'session-ingest:sessions.share' },
+  delete: { issuer: 'SESSION_INGEST_DELETE_TOKEN_ISSUER', scope: SESSION_INGEST_DELETE_SCOPE },
+  renameNotify: {
+    issuer: 'SESSION_INGEST_RENAME_NOTIFY_TOKEN_ISSUER',
+    scope: SESSION_INGEST_RENAME_NOTIFY_SCOPE,
+  },
+} as const;
+
+type Operation = keyof typeof OPERATIONS;
 
 export type SessionIngestUserCredential = string | { token: string };
 
@@ -52,12 +63,9 @@ export async function sessionIngestUserCredential(
   organizationId: string | null,
   operation: Operation
 ): Promise<SessionIngestUserCredential> {
-  const issuer =
-    operation === 'read'
-      ? process.env.SESSION_INGEST_READ_TOKEN_ISSUER
-      : operation === 'share'
-        ? process.env.SESSION_INGEST_SHARE_TOKEN_ISSUER
-        : process.env.SESSION_INGEST_DELETE_TOKEN_ISSUER;
+  const { issuer: selector, scope } = OPERATIONS[operation];
+  const issuer = process.env[selector];
+
   if (issuer !== 'uts' || organizationId !== null || ctx.interactiveUtsBrowser !== true) {
     return ctx.user.id;
   }
@@ -93,12 +101,6 @@ export async function sessionIngestUserCredential(
     throw staleSession();
   }
 
-  const scope =
-    operation === 'read'
-      ? 'session-ingest:sessions.read'
-      : operation === 'share'
-        ? 'session-ingest:sessions.share'
-        : SESSION_INGEST_DELETE_SCOPE;
   const mint = await setup.client.mintAccountToken(credential.handle, { scope });
   if (mint.kind === 'invalid_session') throw staleSession();
   if (mint.kind !== 'ok') {

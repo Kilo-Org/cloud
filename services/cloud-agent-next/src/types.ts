@@ -4,6 +4,7 @@ import type { EnvironmentBuild } from './environment-build/environment-build-do.
 import type { PreviewTunnel } from './preview-tunnel/preview-tunnel-do.js';
 import type { CloudAgentQueueReport } from '@kilocode/worker-utils/cloud-agent-queue-report';
 import type { CloudAgentAuthority } from '@kilocode/worker-utils/cloud-agent-authority';
+import type { BotWorkGrant } from './bot-work-grant.js';
 import type {
   GitHubBrokerRejectionProvenance,
   GitHubRepositoryAuthorizationFailureReason,
@@ -525,6 +526,7 @@ export type Env = {
   UTS_ALLOCATION_OFFERS_READ_ACCEPT?: string;
   UTS_ORG_MESSAGE_RESULT_READ_ACCEPT?: string;
   UTS_SOLE_WORKTREE_DELETE_ACCEPT?: string;
+  UTS_BOT_WORK_GRANT_ACCEPT?: string;
   /**
    * `on`: a session whose runtime lease recorded a Session Ingest parent
    * (session-ingest-runtime-token.ts) gets its `session-ingest` token from UTS, never from the
@@ -745,6 +747,7 @@ export type ValidatedSessionAccess = AccessibleCloudAgentSession & {
 /** tRPC context passed to all procedures */
 export type TRPCContext = {
   cloudAgentAuthority?: CloudAgentAuthority;
+  botWorkGrant?: BotWorkGrant;
   utsSessionReaderUserId?: string;
   /** The organization a scoped UTS read named; absent for a personal read. */
   utsSessionReaderOrganizationId?: string;

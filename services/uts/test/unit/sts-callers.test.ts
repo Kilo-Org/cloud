@@ -2,6 +2,7 @@ import { createExecutionContext } from 'cloudflare:test';
 import { STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
 import {
   UTS_ACCOUNT_CHECK_SCOPE,
+  UTS_GRANTS_LIVE_SCOPE,
   UTS_ACCOUNT_IMPORT_SCOPE,
   UTS_APP_EVENTS_SCOPE,
   UTS_AUTHORITY_SCOPE,
@@ -175,6 +176,28 @@ describe('deployed STS callers', () => {
       resetStsCallerVerifier();
     }
   });
+
+  it.each(['staging', 'production'] as const)(
+    'admits exactly notifications and the web app on the grant liveness read in %s',
+    async environment => {
+      for (const workload of ['notifications', 'web']) {
+        const token = await stsToken(workload, UTS_GRANTS_LIVE_SCOPE, { environment });
+        expect(
+          await callers(environment).serviceTokens(`Bearer ${token}`, UTS_GRANTS_LIVE_SCOPE)
+        ).toEqual({ status: 'verified', workload });
+        resetStsCallerVerifier();
+      }
+      const intruder = await stsToken('cloud-agent', UTS_GRANTS_LIVE_SCOPE, { environment });
+      expect(
+        await callers(environment).serviceTokens(`Bearer ${intruder}`, UTS_GRANTS_LIVE_SCOPE)
+      ).toEqual({ status: 'workload_refused', workload: 'cloud-agent' });
+      resetStsCallerVerifier();
+      const notifications = await stsToken('notifications', UTS_AUTHORITY_SCOPE, { environment });
+      expect(
+        await callers(environment).serviceTokens(`Bearer ${notifications}`, UTS_AUTHORITY_SCOPE)
+      ).toEqual({ status: 'workload_refused', workload: 'notifications' });
+    }
+  );
 
   it('requires the token scope to be exactly the production route scope', async () => {
     const importToken = await stsToken('web', UTS_ACCOUNT_IMPORT_SCOPE, {

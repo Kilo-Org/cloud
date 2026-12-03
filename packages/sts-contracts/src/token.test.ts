@@ -281,6 +281,7 @@ describe('STS scope registry', () => {
           'uts:accounts.guided.start',
           'uts:accounts.guided.claim',
           'uts:accounts.guided.resume',
+          'uts:grants.live.read',
           'uts:sandbox-grant.issue',
           'uts:sandbox-token.mint',
           'uts:runtime-handle.issue',

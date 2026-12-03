@@ -134,6 +134,7 @@ export type QueueMessageContext = {
   userId: string;
   botId?: string;
   authToken?: string;
+  botModelAuthorized?: boolean;
   utsWrite?: true | 'personal-runtime-control';
 };
 
@@ -285,14 +286,16 @@ export async function preflightAndAdmitPromptMessage<T>(
     procedure,
   });
   await preflightRuntimeAuthorizationRecovery(input.cloudAgentSessionId, ctx);
-  await preflightExistingPromptModel({
-    env: ctx.env,
-    ctx: ctx.executionCtx,
-    userId: ctx.userId,
-    cloudAgentSessionId: input.cloudAgentSessionId,
-    requestedModel: input.agent?.model,
-    procedure,
-  });
+  if (!ctx.botModelAuthorized) {
+    await preflightExistingPromptModel({
+      env: ctx.env,
+      ctx: ctx.executionCtx,
+      userId: ctx.userId,
+      cloudAgentSessionId: input.cloudAgentSessionId,
+      requestedModel: input.agent?.model,
+      procedure,
+    });
+  }
   return admit(input, ctx);
 }
 
@@ -350,6 +353,9 @@ async function queueControlPlaneMessage(
   }
   if (result.type === 'queue-full') {
     throwAdmissionError(pendingQueueFullAdmissionFailure());
+  }
+  if (result.type === 'bot-runtime-stopped') {
+    throwAdmissionError({ success: false, code: 'FORBIDDEN', error: 'Bot runtime stopped' });
   }
   return {
     cloudAgentSessionId: sessionId,

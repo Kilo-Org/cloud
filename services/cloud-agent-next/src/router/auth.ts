@@ -20,6 +20,7 @@ import {
   logStsRefusal,
   verifyServiceToken,
 } from '../internal-service-auth.js';
+import { botGrantDenied } from '../bot-work-grant.js';
 import { kiloApiWriteSessionKey } from '../uts-write-procedures.js';
 import { validatePersonalRuntimeControl } from '../personal-runtime-control.js';
 
@@ -59,6 +60,7 @@ function utsIdentityFor(path: string, customerPath?: string): boolean {
 
 function customerProcedure(utsPath?: UtsCustomerPath) {
   return t.procedure.use(async ({ ctx, next, path, getRawInput }) => {
+    if (ctx.botWorkGrant && path === 'initiateFromKilocodeSessionV2') return next({ ctx });
     if (ctx.personalRuntimeControl) {
       const validatedSessionAccess = await validatePersonalRuntimeControl(
         ctx.env,
@@ -117,6 +119,7 @@ function managedProcedure(
   utsPath?: 'getSession' | 'getPendingInteractions' | 'getMessageResult' | 'getSessionMessagesPage'
 ) {
   return t.procedure.use(async ({ ctx, next, path, getRawInput }) => {
+    if (ctx.botWorkGrant && path === 'sendMessageV2') return next({ ctx });
     if (ctx.personalRuntimeControl) {
       const validatedSessionAccess = await validatePersonalRuntimeControl(
         ctx.env,
@@ -256,6 +259,13 @@ async function admitInternalCredential(ctx: TRPCContext, path: string): Promise<
 export const internalApiProtectedProcedure = t.procedure.use(
   async ({ ctx, next, path, getRawInput }) => {
     const admission = await admitInternalCredential(ctx, path);
+    if (ctx.botWorkGrant) {
+      if (path !== 'prepareSession' || admission.method !== 'sts' || admission.workload !== 'web') {
+        throw botGrantDenied();
+      }
+      observeInternalAuth('cloud-agent-next', path, 'sts', callerLabel(admission.workload));
+      return next({ ctx: { ...ctx, internalServiceWorkload: admission.workload } });
+    }
     if (!ctx.userId || !ctx.authToken) {
       throw new TRPCError({
         code: 'UNAUTHORIZED',

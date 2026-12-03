@@ -9,6 +9,8 @@ import {
   UTS_BOT_TOKEN_MINT_SCOPE,
   UTS_GUIDED_CLAIM_SCOPE,
   UTS_GUIDED_RESUME_SCOPE,
+  UTS_GRANTS_LIVE_SCOPE,
+  UTS_GRANTS_LIVE_WORKLOADS,
   UTS_GUIDED_START_SCOPE,
   UTS_INTERNAL_WORKLOADS,
   UTS_PREVIEW_SESSION_ISSUE_SCOPE,
@@ -87,6 +89,13 @@ function internalAdmission(
   webAuthorityEnabled: boolean,
   sandboxGrantsEnabled: boolean
 ): boolean {
+  // The grant liveness read admits exactly the notifications Worker and the web app, in every
+  // environment.
+  if (routeScope === UTS_GRANTS_LIVE_SCOPE) {
+    return (
+      UTS_GRANTS_LIVE_WORKLOADS.some(allowed => allowed === workload) && tokenScope === routeScope
+    );
+  }
   if (SANDBOX_SCOPES.has(routeScope)) {
     return sandboxGrantsEnabled && workload === UTS_SANDBOX_WORKLOAD && tokenScope === routeScope;
   }
@@ -131,6 +140,7 @@ const UTS_STS_SCOPES = [
     UTS_GUIDED_RESUME_SCOPE,
     UTS_APP_EVENTS_SCOPE,
     UTS_BOT_TOKEN_MINT_SCOPE,
+    UTS_GRANTS_LIVE_SCOPE,
     UTS_SANDBOX_GRANT_ISSUE_SCOPE,
     UTS_SANDBOX_TOKEN_MINT_SCOPE,
     UTS_RUNTIME_HANDLE_ISSUE_SCOPE,

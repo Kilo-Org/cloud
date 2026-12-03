@@ -417,7 +417,11 @@ async function teardownHostedWorkspaceSession(input: {
   try {
     const getStub = () => getSandboxSessionStub(input.env, input.userId, input.sessionId);
     if (input.generation === undefined) {
-      await withDORetry(getStub, stub => stub.deleteSession(), 'deleteSession');
+      const result = await withDORetry(getStub, stub => stub.deleteSession(), 'deleteSession');
+      if (result === 'revocation-pending') {
+        await markReconcilePending(input.db, { rowId: input.rowId });
+        return 'pending';
+      }
     } else {
       const receipt = {
         generation: input.generation,
@@ -428,9 +432,14 @@ async function teardownHostedWorkspaceSession(input: {
       };
       const deleted = await withDORetry(
         getStub,
-        stub => stub.deletePersonalSessionIfCurrent(receipt),
+        (stub): Promise<boolean | 'revocation-pending'> =>
+          stub.deletePersonalSessionIfCurrent(receipt),
         'deletePersonalSessionIfCurrent'
       );
+      if (deleted === 'revocation-pending') {
+        await markReconcilePending(input.db, { rowId: input.rowId });
+        return 'pending';
+      }
       if (!deleted) {
         await settleOperation(input.db, {
           rowId: input.rowId,
@@ -692,7 +701,7 @@ export async function reconcilePersonalSessionDeletes(env: Env): Promise<void> {
         const { kiloUserId, sessionId, cloudAgentSessionId, generation } = parsed.data;
         const acknowledged = await withDORetry(
           () => getSandboxSessionStub(env, kiloUserId, cloudAgentSessionId),
-          stub =>
+          (stub): Promise<boolean | 'revocation-pending'> =>
             stub.deletePersonalSessionIfCurrent({
               ownerId: kiloUserId,
               cloudAgentSessionId,
@@ -701,6 +710,7 @@ export async function reconcilePersonalSessionDeletes(env: Env): Promise<void> {
             }),
           'deletePersonalSessionIfCurrent'
         );
+        if (acknowledged === 'revocation-pending') throw new Error('Session deletion is retryable');
         if (!acknowledged) throw new Error(WORKSPACE_IDENTITY_CONFLICT);
         await env.SESSION_INGEST.confirmManagedPersonalSessionTeardown(parsed.data);
         await env.SESSION_INGEST.eraseManagedPersonalSession({

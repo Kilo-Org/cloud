@@ -115,6 +115,9 @@ export async function admitPreparedInitialMessage(
   if (sendResult.type === 'queue-full') {
     throwAdmissionError(pendingQueueFullAdmissionFailure());
   }
+  if (sendResult.type === 'bot-runtime-stopped') {
+    throwAdmissionError({ success: false, code: 'FORBIDDEN', error: 'Bot runtime stopped' });
+  }
   return projectAdmissionToPublicAck(sessionId, {
     success: true,
     outcome: 'queued',

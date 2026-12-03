@@ -79,6 +79,9 @@ export type FixtureClaims = {
   /** `true` only on a bot token, which UTS mints without `sid` (`bot-token.ts`). */
   bot_user?: true;
   workflow_grant?: true;
+  /** A work grant's bound target, such as the installation it authorizes. */
+  target?: string;
+  jti?: string;
   /** Defaults to the fixture's environment, the one `env` claim its verifier accepts. */
   env?: string | undefined;
 };

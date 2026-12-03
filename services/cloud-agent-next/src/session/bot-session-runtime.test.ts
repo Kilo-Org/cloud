@@ -225,16 +225,19 @@ beforeAll(() => {
       url.pathname === '/api/internal/work-grants/authorize-cloud-agent-bot'
     ) {
       expect(authorization).toBe('Bearer fixture-web:cloud-agent-bot.authorize');
-      expect(body).toMatchObject({
-        cloudAgentSessionId: sessionId,
-        grantId,
-        subject,
-        target: installation,
-        organizationId: org,
-        purpose: 'slack-bot',
-        modelId: 'test/model',
-      });
-      return new Response(null, { status: active.current ? 204 : 403 });
+      // Web authorizes only the one active grant row; any other binding is a validated denial.
+      const authorized = z
+        .object({
+          cloudAgentSessionId: z.literal(sessionId),
+          grantId: z.literal(grantId),
+          subject: z.literal(subject),
+          target: z.literal(installation),
+          organizationId: z.literal(org),
+          purpose: z.literal('slack-bot'),
+          modelId: z.literal('test/model'),
+        })
+        .safeParse(body).success;
+      return new Response(null, { status: active.current && authorized ? 204 : 403 });
     }
     if (url.origin !== fixture.issuer) throw new Error('Unexpected destination');
     if (url.pathname === '/internal/delegations/revoke') {

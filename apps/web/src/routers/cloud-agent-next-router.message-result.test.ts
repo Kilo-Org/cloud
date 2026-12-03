@@ -4,11 +4,13 @@ import type { User } from '@kilocode/db/schema';
 import type * as CloudAgentClientModule from '@/lib/cloud-agent-next/cloud-agent-client';
 import type * as ScopedBrowserReadModule from '@/lib/cloud-agent-next/scoped-browser-read';
 
-const mockCreateCloudAgentControlToken = jest.fn<(user: User, headers?: Headers) => Promise<string>>(
-  async () => 'legacy-control-token'
-);
-const mockGetMessageResult = jest.fn<CloudAgentClientModule.CloudAgentNextClient['getMessageResult']>();
-const mockQueryScopedMessageResult = jest.fn<typeof ScopedBrowserReadModule.queryScopedMessageResult>();
+const mockCreateCloudAgentControlToken = jest.fn<
+  (user: User, headers?: Headers) => Promise<string>
+>(async () => 'legacy-control-token');
+const mockGetMessageResult =
+  jest.fn<CloudAgentClientModule.CloudAgentNextClient['getMessageResult']>();
+const mockQueryScopedMessageResult =
+  jest.fn<typeof ScopedBrowserReadModule.queryScopedMessageResult>();
 const mockGetSessionMessagesPage =
   jest.fn<CloudAgentClientModule.CloudAgentNextClient['getSessionMessagesPage']>();
 const mockQueryScopedSessionMessagesPage =
@@ -252,9 +254,11 @@ describe('cloudAgentNextRouter.getSessionMessagesPage hydration controls', () =>
 
   it('refuses a foreign session before choosing any credential', async () => {
     mockVerifyUserOwnsSessionV2ByCloudAgentId.mockResolvedValueOnce(null);
-    await expect(createCaller(scopedContext()).getSessionMessagesPage(input)).rejects.toMatchObject({
-      code: 'FORBIDDEN',
-    });
+    await expect(createCaller(scopedContext()).getSessionMessagesPage(input)).rejects.toMatchObject(
+      {
+        code: 'FORBIDDEN',
+      }
+    );
     expect(mockCreateCloudAgentControlToken).not.toHaveBeenCalled();
     expect(mockQueryScopedSessionMessagesPage).not.toHaveBeenCalled();
   });
@@ -263,9 +267,11 @@ describe('cloudAgentNextRouter.getSessionMessagesPage hydration controls', () =>
     mockQueryScopedSessionMessagesPage.mockRejectedValueOnce(
       new TRPCError({ code: 'FORBIDDEN', message: 'Cloud Agent session access denied' })
     );
-    await expect(createCaller(scopedContext()).getSessionMessagesPage(input)).rejects.toMatchObject({
-      code: 'FORBIDDEN',
-    });
+    await expect(createCaller(scopedContext()).getSessionMessagesPage(input)).rejects.toMatchObject(
+      {
+        code: 'FORBIDDEN',
+      }
+    );
     expect(mockCreateCloudAgentControlToken).not.toHaveBeenCalled();
     expect(mockGetSessionMessagesPage).not.toHaveBeenCalled();
   });

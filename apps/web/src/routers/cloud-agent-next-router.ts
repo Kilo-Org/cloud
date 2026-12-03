@@ -157,7 +157,10 @@ function messageResultUnavailable(): TRPCError {
 }
 
 function sessionMessagesUnavailable(): TRPCError {
-  return new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: SESSION_MESSAGES_UNAVAILABLE_MESSAGE });
+  return new TRPCError({
+    code: 'SERVICE_UNAVAILABLE',
+    message: SESSION_MESSAGES_UNAVAILABLE_MESSAGE,
+  });
 }
 
 function buildTerminalUrl(params: {
@@ -1076,9 +1079,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
         ctx.cloudAgentAuthority === undefined;
       const client = scoped
         ? null
-        : createCloudAgentNextClient(
-            await createCloudAgentControlToken(ctx.user, ctx.headersList)
-          );
+        : createCloudAgentNextClient(await createCloudAgentControlToken(ctx.user, ctx.headersList));
 
       try {
         return await withControlPlaneReadBudget({

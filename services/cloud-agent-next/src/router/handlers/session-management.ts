@@ -786,7 +786,10 @@ export function createSessionManagementHandlers() {
           const sessionId = input.cloudAgentSessionId as SessionId;
           const { env, utsSessionReaderUserId, utsSessionReaderOrganizationId } = ctx;
           const userId = utsSessionReaderUserId ?? ctx.userId;
-          if (utsSessionReaderUserId !== undefined && utsSessionReaderOrganizationId === undefined) {
+          if (
+            utsSessionReaderUserId !== undefined &&
+            utsSessionReaderOrganizationId === undefined
+          ) {
             // A personal scoped read names no organization: the session must belong to the
             // verified subject and carry no organization.
             if (input.organizationId !== undefined) {

@@ -56,13 +56,21 @@ type SessionRow = { kiloUserId: string; kiloSessionId: string; organizationId: s
 const sessions = new Map<string, SessionRow>();
 
 async function mintScoped(scope = 'cloud-agent-next:session-history.hydrate') {
-  return (await fixture).mint({ aud: 'cloud-agent-next', scope, sub: subject, client_id: 'kilo-web' });
+  return (await fixture).mint({
+    aud: 'cloud-agent-next',
+    scope,
+    sub: subject,
+    client_id: 'kilo-web',
+  });
 }
 
 function request(token: string, input: object, headers: Record<string, string> = {}) {
   const url = new URL('https://worker.test/trpc/getSessionMessagesPage');
   url.searchParams.set('input', JSON.stringify(input));
-  return new Request(url, { method: 'GET', headers: { authorization: `Bearer ${token}`, ...headers } });
+  return new Request(url, {
+    method: 'GET',
+    headers: { authorization: `Bearer ${token}`, ...headers },
+  });
 }
 
 async function app() {
@@ -117,7 +125,11 @@ beforeEach(() => {
   logger.withFields.mockReturnValue(logger);
   validateKiloTokenMock.mockResolvedValue({ success: false, error: 'Invalid token' });
   sessions.clear();
-  sessions.set(sessionId, { kiloUserId: subject, kiloSessionId: rootKiloSessionId, organizationId: null });
+  sessions.set(sessionId, {
+    kiloUserId: subject,
+    kiloSessionId: rootKiloSessionId,
+    organizationId: null,
+  });
   sessions.set(otherSessionId, {
     kiloUserId: otherSubject,
     kiloSessionId: 'ses_22345678901234567890123456',
@@ -152,7 +164,11 @@ describe('scoped personal history hydration over the real Worker HTTP route', ()
     const res = await (await app()).fetch(request(await mintScoped(), { sessionId }), await env());
     expect(res.status).toBe(200);
     expect(sessionAccess).toHaveBeenCalledWith(
-      expect.objectContaining({ kiloUserId: subject, cloudAgentSessionId: sessionId, expectedOrganizationId: null })
+      expect.objectContaining({
+        kiloUserId: subject,
+        cloudAgentSessionId: sessionId,
+        expectedOrganizationId: null,
+      })
     );
     expect(pageStub).toHaveBeenCalledTimes(1);
     expect(pageStub).toHaveBeenCalledWith(
@@ -162,19 +178,25 @@ describe('scoped personal history hydration over the real Worker HTTP route', ()
   });
 
   it.each([
-    ['an organization-bound session', () => {
-      sessions.set(sessionId, {
-        kiloUserId: subject,
-        kiloSessionId: rootKiloSessionId,
-        organizationId: '11111111-1111-4111-8111-111111111111',
-      });
-      return { sessionId };
-    }],
+    [
+      'an organization-bound session',
+      () => {
+        sessions.set(sessionId, {
+          kiloUserId: subject,
+          kiloSessionId: rootKiloSessionId,
+          organizationId: '11111111-1111-4111-8111-111111111111',
+        });
+        return { sessionId };
+      },
+    ],
     ['another owner’s session', () => ({ sessionId: otherSessionId })],
-    ['an input naming an organization', () => ({
-      sessionId,
-      organizationId: '11111111-1111-4111-8111-111111111111',
-    })],
+    [
+      'an input naming an organization',
+      () => ({
+        sessionId,
+        organizationId: '11111111-1111-4111-8111-111111111111',
+      }),
+    ],
   ])('refuses %s before any hydration', async (_name, input) => {
     const res = await (await app()).fetch(request(await mintScoped(), input()), await env());
     expect(res.status).toBe(403);
@@ -183,7 +205,9 @@ describe('scoped personal history hydration over the real Worker HTTP route', ()
   });
 
   it('refuses the scoped bearer before the handler when the Worker flag is off', async () => {
-    const res = await (await app()).fetch(
+    const res = await (
+      await app()
+    ).fetch(
       request(await mintScoped(), { sessionId }),
       await env({ UTS_SESSION_HISTORY_HYDRATE_ACCEPT: undefined })
     );
@@ -195,7 +219,9 @@ describe('scoped personal history hydration over the real Worker HTTP route', ()
   it.each(['cloud-agent-next:sessions.read', 'cloud-agent-next:message-result.read'])(
     'does not admit %s on this procedure',
     async scope => {
-      const res = await (await app()).fetch(request(await mintScoped(scope), { sessionId }), await env());
+      const res = await (
+        await app()
+      ).fetch(request(await mintScoped(scope), { sessionId }), await env());
       expect(res.status).toBe(403);
       expect(sessionAccess).not.toHaveBeenCalled();
       expect(pageStub).not.toHaveBeenCalled();

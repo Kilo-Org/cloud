@@ -309,7 +309,10 @@ export const authMiddleware = createMiddleware<HonoContext>(
       // With both switches on, an organization-bearing token takes the organization route and
       // any other token the personal one; neither route falls back to the other's scope.
       const messageResultTokenOrg =
-        family === 'uts' && token !== null && messageResultReadRoute && personalMessageResultReadRoute
+        family === 'uts' &&
+        token !== null &&
+        messageResultReadRoute &&
+        personalMessageResultReadRoute
           ? readRoutingClaims(token)?.org
           : undefined;
       const messageResultRead =
@@ -421,27 +424,27 @@ export const authMiddleware = createMiddleware<HonoContext>(
                         'getSandboxSelectionOptions',
                         waitUntil
                       )
-                  : readRoute !== null
-                    ? await cloudAgentOperationGate.decide(
-                        token,
-                        env,
-                        readRoute.route,
-                        waitUntil,
-                        readRoute.requestOrg
-                      )
-                    : environmentBuildRead !== undefined
-                      ? await environmentBuildReaderGate.decide(
+                    : readRoute !== null
+                      ? await cloudAgentOperationGate.decide(
                           token,
                           env,
-                          environmentBuildRead,
-                          waitUntil
+                          readRoute.route,
+                          waitUntil,
+                          readRoute.requestOrg
                         )
-                      : await pendingInteractionsReaderGate.decide(
-                          token,
-                          env,
-                          'getPendingInteractions',
-                          waitUntil
-                        );
+                      : environmentBuildRead !== undefined
+                        ? await environmentBuildReaderGate.decide(
+                            token,
+                            env,
+                            environmentBuildRead,
+                            waitUntil
+                          )
+                        : await pendingInteractionsReaderGate.decide(
+                            token,
+                            env,
+                            'getPendingInteractions',
+                            waitUntil
+                          );
         if (decision.kind === 'refused') {
           logger
             .withFields({ reason: decision.reason })

@@ -121,6 +121,7 @@ const WEB_PRODUCTION_SECRETS = [
   'GITLAB_CLIENT_SECRET',
   'GITLAB_PROJECT_WEBHOOK_SIGNING_KEY',
   'GITLAB_PROJECT_WEBHOOK_PREVIOUS_SIGNING_KEY',
+  'GIT_TOKEN_SERVICE_WEB_ASSERTION_KEY',
   'GOOGLE_CLIENT_SECRET',
   'GOOGLE_WEB_RISK_API_KEY',
   'GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET',
@@ -192,6 +193,7 @@ const WEB_PRODUCTION_AUDIENCES = [
   'uts',
   'ai-attribution',
   'uts-feed',
+  'git-token-service',
 ];
 const WEB_PRODUCTION_SCOPES = [
   ...WEB_BASE_SCOPES,
@@ -250,6 +252,14 @@ const WEB_PRODUCTION_SCOPES = [
   'ai-attribution:admin.read',
   'ai-attribution:admin.write',
   'uts-feed:revocation.read',
+  'git-token-service:github-user-authorizations.disconnect',
+  'git-token-service:github-user-authorizations.token',
+  'git-token-service:gitlab-credentials.resolve',
+  'git-token-service:bitbucket.repositories.read',
+  'git-token-service:bitbucket.workspace-access-token',
+  'git-token-service:bitbucket.pull-request.read',
+  'git-token-service:bitbucket.webhooks.ensure',
+  'git-token-service:bitbucket.webhooks.delete',
 ];
 
 /** The shipped ai-gateway policy's audiences and scopes in production. */
@@ -1648,6 +1658,14 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'byok-kms:envelope.decrypt': ['ai-gateway', 'web'],
     'ai-attribution:admin.read': ['web'],
     'ai-attribution:admin.write': ['web'],
+    'git-token-service:github-user-authorizations.disconnect': ['web'],
+    'git-token-service:github-user-authorizations.token': ['web'],
+    'git-token-service:gitlab-credentials.resolve': ['web'],
+    'git-token-service:bitbucket.repositories.read': ['web'],
+    'git-token-service:bitbucket.workspace-access-token': ['web'],
+    'git-token-service:bitbucket.pull-request.read': ['web'],
+    'git-token-service:bitbucket.webhooks.ensure': ['web'],
+    'git-token-service:bitbucket.webhooks.delete': ['web'],
   };
   /** The Workers that send C1 tokens over a production-only worker binding. */
   const ACTIVATED = [
@@ -1717,22 +1735,6 @@ describe('phase 2 C1 grants of the shipped policies', () => {
   /** Registered scopes that no shipped policy grants, with the reason for each omission. */
   const UNGRANTED: Readonly<Record<string, string>> = {
     'uts:workflow-token.mint': 'workflow grant mint; grant requires rollout approval',
-    'git-token-service:github-user-authorizations.disconnect':
-      'receiver contract only; the Web grant is separate',
-    'git-token-service:github-user-authorizations.token':
-      'receiver contract only; the Web grant is separate',
-    'git-token-service:gitlab-credentials.resolve':
-      'receiver contract only; the Web grant is separate',
-    'git-token-service:bitbucket.repositories.read':
-      'receiver contract only; the Web grant is separate',
-    'git-token-service:bitbucket.workspace-access-token':
-      'receiver contract only; the Web grant is separate',
-    'git-token-service:bitbucket.pull-request.read':
-      'receiver contract only; the Web grant is separate',
-    'git-token-service:bitbucket.webhooks.ensure':
-      'receiver contract only; the Web grant is separate',
-    'git-token-service:bitbucket.webhooks.delete':
-      'receiver contract only; the Web grant is separate',
   };
 
   it('addresses Security Sync notification dispatch only to Web', () => {

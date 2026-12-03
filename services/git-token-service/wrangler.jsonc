@@ -20,10 +20,10 @@
     "GITHUB_APP_BOT_USER_ID": "240665456",
     "GITHUB_LITE_APP_SLUG": "kiloconnect-lite",
     "GITHUB_LITE_APP_BOT_USER_ID": "257753004",
-    // E003: deploy the receiver in legacy-only; enable legacy-and-sts only after supplying the
-    // environment's STS_ENVIRONMENT, STS_RESOURCE_ORIGIN and GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS
-    // (public Ed25519 keys only). Roll back the Web sender to legacy before dropping dual acceptance.
-    "INTERNAL_CREDENTIAL_ACCEPT": "legacy-only",
+    // Roll back the Web sender to legacy before dropping dual acceptance.
+    "INTERNAL_CREDENTIAL_ACCEPT": "legacy-and-sts",
+    "STS_ENVIRONMENT": "production",
+    "STS_RESOURCE_ORIGIN": "https://git-token-service.kilosessions.ai",
     "WORKER_ENV": "production",
   },
   "observability": {

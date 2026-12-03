@@ -2362,16 +2362,19 @@ scopes: ['gateway:models.read']
 });
 
 describe('the UTS grant liveness grant of the shipped policies', () => {
-  it.each(STS_ENVIRONMENTS)('grants it to notifications and web, in production only (%s)', environment => {
-    expect(STS_UTS_GRANTS_LIVE_READ).toEqual({ audience: 'uts', scope: 'uts:grants.live.read' });
-    expect(STS_SCOPE_REGISTRY.uts.scopes).toContain(STS_UTS_GRANTS_LIVE_READ.scope);
-    const holders = policyIndex
-      .forEnvironment(environment)
-      .filter(policy => policy.scopes.includes(STS_UTS_GRANTS_LIVE_READ.scope))
-      .map(policy => policy.workload)
-      .sort();
-    expect(holders).toEqual(environment === 'production' ? ['notifications', 'web'] : []);
-  });
+  it.each(STS_ENVIRONMENTS)(
+    'grants it to notifications and web, in production only (%s)',
+    environment => {
+      expect(STS_UTS_GRANTS_LIVE_READ).toEqual({ audience: 'uts', scope: 'uts:grants.live.read' });
+      expect(STS_SCOPE_REGISTRY.uts.scopes).toContain(STS_UTS_GRANTS_LIVE_READ.scope);
+      const holders = policyIndex
+        .forEnvironment(environment)
+        .filter(policy => policy.scopes.includes(STS_UTS_GRANTS_LIVE_READ.scope))
+        .map(policy => policy.workload)
+        .sort();
+      expect(holders).toEqual(environment === 'production' ? ['notifications', 'web'] : []);
+    }
+  );
 
   it('adds no other uts scope to notifications', () => {
     const production = policyFor('production', 'notifications');

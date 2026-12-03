@@ -67,7 +67,9 @@ describe('POST /internal/grants/live', () => {
 
   it('refuses another workload, another scope and no credential before any read', async () => {
     const read = vi.fn(async () => []);
-    expect((await call(post({ pairs: PAIRS }, 'cloud-agent'), { serviceTokens: tokens, read })).status).toBe(403);
+    expect(
+      (await call(post({ pairs: PAIRS }, 'cloud-agent'), { serviceTokens: tokens, read })).status
+    ).toBe(403);
     const other = new Request(`${ISSUER}${UTS_GRANTS_LIVE_PATH}`, {
       method: 'POST',
       headers: { Authorization: 'Bearer notifications uts:accounts.read' },
@@ -99,7 +101,9 @@ describe('POST /internal/grants/live', () => {
   });
 
   it('fails closed while the store is unbound or down, never answering no live grant', async () => {
-    expect((await call(post({ pairs: PAIRS }), { serviceTokens: tokens, read: null })).status).toBe(503);
+    expect((await call(post({ pairs: PAIRS }), { serviceTokens: tokens, read: null })).status).toBe(
+      503
+    );
     const down = await call(post({ pairs: PAIRS }), {
       serviceTokens: tokens,
       read: async () => {

@@ -103,6 +103,7 @@ describe('the grant liveness read', () => {
       createdAt: '-90 days',
       lastUsedAt: '-70 days',
       idleExpiresAt: '-10 days',
+      expiresAt: '200 days',
     });
     const expired = await insertGrant(account, {
       createdAt: '-400 days',
@@ -118,9 +119,10 @@ describe('the grant liveness read', () => {
 
     expect(await read()(pairs)).toEqual([{ user_id: account, sid: live }]);
 
-    await owner.query(`UPDATE uts.accounts SET status = 'blocked', blocked_at = now() WHERE id = $1`, [
-      account,
-    ]);
+    await owner.query(
+      `UPDATE uts.accounts SET status = 'blocked', blocked_at = now() WHERE id = $1`,
+      [account]
+    );
     expect(await read()(pairs)).toEqual([]);
   });
 
@@ -132,12 +134,12 @@ describe('the grant liveness read', () => {
         await sqlStateOf(() =>
           app.query('SELECT * FROM uts.live_mobile_grants($1, $2)', [ids.map(() => 'u'), ids])
         )
-      ).toBe('23502');
+      ).toBe('22004');
       expect(
         await sqlStateOf(() =>
           app.query('SELECT * FROM uts.live_mobile_grants($1, $2)', [['u', 'v'], [ids[0]]])
         )
-      ).toBe('23502');
+      ).toBe('22004');
     } finally {
       await app.end();
     }

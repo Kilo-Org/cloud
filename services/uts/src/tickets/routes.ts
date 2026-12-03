@@ -8,7 +8,10 @@ import {
   UtsTicketPurposeSchema,
   UtsTicketResourceSchema,
   audienceOfResource,
+  resourceOriginOf,
+  ticketMappingOfAudience,
 } from '@kilocode/uts-contracts';
+import { z } from 'zod';
 import {
   SESSION_SYNC_LIVE_AUDIENCE,
   SESSION_SYNC_LIVE_PURPOSE,
@@ -16,7 +19,12 @@ import {
 } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import type { UtsConfig } from '../env';
 import { requestFirstPartyClient } from '../oauth/clients';
-import { classifyFailure, failureResponse, oauthError } from '../oauth/errors';
+import {
+  classifyFailure,
+  failureResponse,
+  oauthError,
+  temporarilyUnavailable,
+} from '../oauth/errors';
 import { readForm } from '../oauth/params';
 import { firstPartyProof, replayedDpopProof } from '../oauth/proof';
 import { grantError, required } from '../oauth/token-endpoint';
@@ -86,6 +94,29 @@ export async function handleTicketIssue(request: Request, deps: TicketDeps): Pro
   ) {
     return oauthError('invalid_request', 400, 'A role-bound live socket resource is required');
   }
+  // An audience the ticket mapping names (a Cloud Agent stream, say) is no scope audience. Only a
+  // client its `grant` entry lists mints one, the purpose must be the mapping's, the mapping's
+  // service must run in this environment, the grant must hold the entry's registered scope, and
+  // `org` names the organization the ticket opens. Any other audience takes no `org`.
+  const mapping = ticketMappingOfAudience(audience);
+  if (mapping !== null && !mapping.grant?.clients.includes(client.clientId)) {
+    return grantError('invalid_target');
+  }
+  const grantScope = mapping?.grant?.scope ?? null;
+  if (mapping !== null && mapping.purpose !== purpose.data) {
+    return oauthError('invalid_request', 400, 'purpose is not the audience ticket purpose');
+  }
+  // A missing service is this environment's state, not the grant's: the answer is not one a client
+  // reads as an ended grant (`invalid_grant`, `invalid_target`).
+  if (mapping !== null && resourceOriginOf(deps.config.environment, mapping.service) === null) {
+    return oauthError('invalid_request', 400, "the ticket's service is not in this environment");
+  }
+  const orgParam = params.one('org');
+  if (orgParam.status === 'repeated') return oauthError('invalid_request', 400, 'org repeats');
+  const org = orgParam.status === 'present' ? z.uuid().safeParse(orgParam.value) : null;
+  if (org !== null && (!org.success || grantScope === null)) {
+    return oauthError('invalid_request', 400, 'org is malformed or not accepted');
+  }
   const grantId = grantIdOfFirstPartyRefreshToken(token);
   if (grantId === null) return grantError('invalid_grant');
   const proof = await firstPartyProof(request, ticketsUrl(deps.config));
@@ -93,24 +124,37 @@ export async function handleTicketIssue(request: Request, deps: TicketDeps): Pro
 
   const ticket = randomCredential();
   try {
+    const input = {
+      environment: deps.config.environment,
+      tokenHash: await sha256(token),
+      grantId,
+      clientId: client.clientId,
+      proof,
+      ticketHash: await sha256(ticket),
+      purpose: purpose.data,
+      audience,
+      resource: ticketResource?.data ?? null,
+    };
     const result = await deps.tickets(async store =>
-      store.issue({
-        environment: deps.config.environment,
-        tokenHash: await sha256(token),
-        grantId,
-        clientId: client.clientId,
-        proof,
-        ticketHash: await sha256(ticket),
-        purpose: purpose.data,
-        audience,
-        resource: ticketResource?.data ?? null,
-      })
+      grantScope === null
+        ? store.issue(input)
+        : store.issueForScope({ ...input, scope: grantScope, orgId: org?.data ?? null })
     );
     if (result.outcome === 'dpop_replay') return replayedDpopProof();
+    if (result.outcome === 'org_denied') {
+      return oauthError('access_denied', 403, 'the organization does not allow this ticket');
+    }
     if (result.outcome !== 'issued') return grantError(result.outcome);
+    // A mapped ticket may expire before 60 seconds when its grant ends sooner. No full second
+    // remaining: the stored ticket is unusable, and a retry mints a fresh one.
+    const expiresIn =
+      grantScope === null
+        ? UTS_TICKET_LIFETIME_SECONDS
+        : Math.floor((result.expiresAt.getTime() - Date.now()) / 1000);
+    if (expiresIn < 1) return temporarilyUnavailable();
     const body: TicketResponse = {
       ticket,
-      expires_in: UTS_TICKET_LIFETIME_SECONDS,
+      expires_in: Math.min(UTS_TICKET_LIFETIME_SECONDS, expiresIn),
       purpose: purpose.data,
       audience,
     };

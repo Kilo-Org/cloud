@@ -578,6 +578,7 @@ type SessionCreationContext = Pick<
   | 'env'
   | 'userId'
   | 'authToken'
+  | 'botWorkGrant'
   | 'cloudAgentAuthority'
   | 'executionCtx'
   | 'internalServiceWorkload'
@@ -845,7 +846,11 @@ export async function preflightSessionCreation(
   // authorization exists. The AI gateway enforces the same requirement for the
   // session at inference time (`resolveProviderAndPolicy` ->
   // `getEffectiveModelDecision`).
-  if (resolvedRequest.initialTurn?.type === 'prompt' && !isPolicyBearingAuthToken(ctx.authToken)) {
+  if (
+    resolvedRequest.initialTurn?.type === 'prompt' &&
+    !ctx.botWorkGrant &&
+    !isPolicyBearingAuthToken(ctx.authToken)
+  ) {
     await assertKiloModelAvailable({
       env: ctx.env,
       ctx: ctx.executionCtx,

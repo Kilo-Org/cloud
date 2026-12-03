@@ -240,13 +240,19 @@ async function deletePersonalSession(
     }
     throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'session_deletion_unavailable' });
   }
-  if (
-    !(await withDORetry(
-      getStub,
-      stub => stub.deletePersonalSessionIfCurrent({ ...target.receipt, generation }),
-      'deletePersonalSessionIfCurrent'
-    ))
-  ) {
+  const deleted = await withDORetry(
+    getStub,
+    (stub): Promise<boolean | 'revocation-pending'> =>
+      stub.deletePersonalSessionIfCurrent({ ...target.receipt, generation }),
+    'deletePersonalSessionIfCurrent'
+  );
+  if (deleted === 'revocation-pending') {
+    throw new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'bot_runtime_revocation_pending',
+    });
+  }
+  if (!deleted) {
     throw new TRPCError({ code: 'CONFLICT', message: 'session_deletion_conflict' });
   }
   await env.SESSION_INGEST.confirmManagedPersonalSessionTeardown({
@@ -269,21 +275,31 @@ async function deleteSessionResources(
     const getStub = () => getSandboxSessionStub(env, userId, sessionId);
 
     const metadata = await fetchSessionMetadata(env, userId, sessionId);
-    if (!metadata) {
+    if (
+      !metadata &&
+      !(await withDORetry(getStub, stub => stub.hasBotReservation(), 'hasBotReservation'))
+    ) {
       logger.info('Session not found or already deleted');
       return { success: true, message: 'Session not found or already deleted' };
     }
 
     await authorizeExistingSession?.();
 
-    if (authorizeExistingSession && metadata.workspace?.worktreeId) {
+    if (authorizeExistingSession && metadata?.workspace?.worktreeId) {
       await assertHostedRootSessionDeletable(env, userId, sessionId, metadata.auth.kiloSessionId);
     }
 
     try {
-      await withDORetry(getStub, stub => stub.deleteSession(), 'deleteSession');
+      const result = await withDORetry(getStub, stub => stub.deleteSession(), 'deleteSession');
+      if (result === 'revocation-pending') {
+        throw new TRPCError({
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'bot_runtime_revocation_pending',
+        });
+      }
       logger.info('Session metadata destroyed');
     } catch (error) {
+      if (error instanceof TRPCError) throw error;
       logger
         .withFields({ error: error instanceof Error ? error.message : String(error) })
         .error('Failed to destroy session metadata');

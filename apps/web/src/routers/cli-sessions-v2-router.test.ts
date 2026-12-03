@@ -2011,26 +2011,62 @@ describe('cli-sessions-v2-router', () => {
         'throws an operational failure',
         () => mockDeleteCloudAgentSession.mockRejectedValueOnce(new Error('Worker unavailable')),
       ],
-    ])(
-      'continues ingest cleanup with pending cleanup when the Worker %s',
-      async (_, failDeletion) => {
-        failDeletion();
-        const caller = await createCallerForUser(regularUser.id);
+      [
+        'returns an untyped 404',
+        () =>
+          mockDeleteCloudAgentSession.mockRejectedValueOnce(
+            Object.assign(new TRPCClientError('Worker route missing'), {
+              data: { httpStatus: 404 },
+            })
+          ),
+      ],
+    ])('retains ownership for retry when Cloud Agent %s', async (_, failDeletion) => {
+      failDeletion();
+      const caller = await createCallerForUser(regularUser.id);
 
-        await expect(caller.cliSessionsV2.delete({ session_id: sessionId })).resolves.toEqual({
-          success: true,
-          session_id: sessionId,
-          cleanup: 'pending',
-        });
+      await expect(caller.cliSessionsV2.delete({ session_id: sessionId })).rejects.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Cloud Agent could not confirm session deletion',
+      });
 
-        expect(mockDeleteCloudAgentSession).toHaveBeenCalledWith(cloudAgentSessionId);
-        expect(fetchSpy).toHaveBeenCalledWith(
-          `https://test-ingest.example.com/api/session/${encodeURIComponent(sessionId)}`,
-          expect.objectContaining({ method: 'DELETE' })
-        );
-        expect(jest.mocked(captureException)).toHaveBeenCalled();
-      }
-    );
+      expect(mockDeleteCloudAgentSession).toHaveBeenCalledWith(cloudAgentSessionId);
+      expect(fetchSpy).not.toHaveBeenCalledWith(
+        `https://test-ingest.example.com/api/session/${encodeURIComponent(sessionId)}`,
+        expect.objectContaining({ method: 'DELETE' })
+      );
+      expect(jest.mocked(captureException)).toHaveBeenCalled();
+    });
+
+    it('retries deletion without removing ownership while bot revocation is pending', async () => {
+      const message = 'bot_runtime_revocation_pending';
+      mockDeleteCloudAgentSession.mockRejectedValueOnce(
+        Object.assign(new TRPCClientError(message), {
+          data: { code: 'SERVICE_UNAVAILABLE', httpStatus: 503 },
+        })
+      );
+      const caller = await createCallerForUser(regularUser.id);
+      const input = { session_id: sessionId };
+      const ingestUrl = `https://test-ingest.example.com/api/session/${encodeURIComponent(sessionId)}`;
+
+      await expect(caller.cliSessionsV2.delete(input)).rejects.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        message,
+      });
+      expect(fetchSpy).not.toHaveBeenCalledWith(
+        ingestUrl,
+        expect.objectContaining({ method: 'DELETE' })
+      );
+
+      await expect(caller.cliSessionsV2.delete(input)).resolves.toEqual({
+        success: true,
+        session_id: sessionId,
+        cleanup: 'complete',
+      });
+      expect(fetchSpy).toHaveBeenCalledWith(
+        ingestUrl,
+        expect.objectContaining({ method: 'DELETE' })
+      );
+    });
 
     it('preserves committed ingest deletion with pending cleanup', async () => {
       await db
@@ -5214,7 +5250,8 @@ describe('cli-sessions-v2-router', () => {
       expect(mockedNotifyCliSessionRenamed).toHaveBeenCalledWith({
         sessionId,
         title: 'web renamed title',
-        userId: regularUser.id,
+        organizationId: null,
+        credential: regularUser.id,
       });
     });
 
@@ -5235,7 +5272,8 @@ describe('cli-sessions-v2-router', () => {
       expect(mockedNotifyCliSessionRenamed).toHaveBeenCalledWith({
         sessionId,
         title: 'still renamed',
-        userId: regularUser.id,
+        organizationId: null,
+        credential: regularUser.id,
       });
       expect(mockedCaptureException).toHaveBeenCalledWith(
         notifyError,

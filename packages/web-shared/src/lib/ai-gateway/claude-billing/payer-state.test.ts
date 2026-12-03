@@ -8,11 +8,11 @@ jest.mock('./store', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/web-internal-sts', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/lib/web-internal-sts'),
-  webInternalStsCredential: async () => ({
+  webInternalStsCredential: jest.fn(async () => ({
     kind: 'ready',
     header: 'authorization',
     value: 'Bearer fixture-token',
-  }),
+  })),
 }));
 
 import { afterEach, describe, expect, it } from '@jest/globals';
@@ -20,7 +20,12 @@ import { getGrantedClaudeBillingConnection } from './store';
 import {
   getAuthoritativeClaudeBillingState,
   ClaudeBillingPayerStateParseError,
+  PAYER_STATE_TOKEN_WAIT_MS,
 } from './payer-state';
+import {
+  STS_WEB_CLAUDE_BILLING_PAYER_STATE_READ,
+  webInternalStsCredential,
+} from '@kilocode/web-shared/lib/web-internal-sts';
 import { readJsonBody } from '@kilocode/web-shared/tests/helpers/request-body.helper';
 
 // A test that needs a different APP_URL loads the module again under
@@ -82,6 +87,15 @@ describe('Cross-region Claude payer state', () => {
     expect(await getAuthoritativeClaudeBillingState(owner)).toMatchObject({ status: 'connected' });
     expect(await getAuthoritativeClaudeBillingState(owner)).toMatchObject({ status: 'removed' });
     expect(getGrantedClaudeBillingConnection).not.toHaveBeenCalled();
+  });
+
+  it('waits a bounded time for a cold STS mint instead of refusing without a held token', async () => {
+    jest.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ connection: null }));
+    await getAuthoritativeClaudeBillingState(owner);
+    expect(webInternalStsCredential).toHaveBeenCalledWith(
+      STS_WEB_CLAUDE_BILLING_PAYER_STATE_READ,
+      PAYER_STATE_TOKEN_WAIT_MS
+    );
   });
 
   it('keeps authoritative absence distinct from unavailable state', async () => {

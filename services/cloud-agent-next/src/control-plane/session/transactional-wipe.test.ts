@@ -46,7 +46,7 @@ describe('runTransactionalWipe', () => {
     expiresAt: 1,
   } as const;
 
-  it('keeps the locator and generation and removes every other KV key', () => {
+  it('keeps the locator, retained tombstones and generation while removing other state', () => {
     const { storage, snapshot } = fakeStorage({
       control_plane_generation: 2,
       control_plane_session: { sessionId: 's' },
@@ -55,10 +55,11 @@ describe('runTransactionalWipe', () => {
     let deletedTables = 0;
     runTransactionalWipe({
       storage,
-      locatorKey: 'locator',
       generationKey: 'control_plane_generation',
       generation: 2,
+      locatorKey: 'locator',
       locator,
+      retained: { consumed: true },
       deleteApplicationTables: () => {
         deletedTables += 1;
       },
@@ -67,6 +68,7 @@ describe('runTransactionalWipe', () => {
     expect(snapshot()).toEqual({
       control_plane_generation: 2,
       locator,
+      consumed: true,
     });
   });
 
@@ -81,10 +83,11 @@ describe('runTransactionalWipe', () => {
     expect(() =>
       runTransactionalWipe({
         storage,
-        locatorKey: 'locator',
         generationKey: 'control_plane_generation',
         generation: 2,
+        locatorKey: 'locator',
         locator,
+        retained: { consumed: true },
         deleteApplicationTables: () => {
           deletedTables += 1;
           throw new Error('wipe failure');

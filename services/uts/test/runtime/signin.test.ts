@@ -1230,6 +1230,82 @@ describe('one-time tickets', () => {
     }
   });
 
+  it('mint a stream ticket for a listed client under its session read scope and organization, capped at the stored expiry', async () => {
+    const orgId = crypto.randomUUID();
+    const store = fakeTickets({
+      issueForScope: async () => ({ outcome: 'issued', expiresAt: new Date(Date.now() + 20_500) }),
+    });
+    const stream = {
+      client_id: 'kilo-mobile',
+      resource: 'urn:kilo:service:cloud-agent-stream',
+      resource_id: 'stream:session-1',
+    };
+    const response = await handleTicketIssue(
+      await issueRequest({ ...stream, org: orgId }),
+      store.deps
+    );
+    expect(response.status).toBe(200);
+    expect(TicketResponseSchema.parse(await response.json())).toMatchObject({
+      expires_in: 20,
+      purpose: 'stream',
+      audience: 'cloud-agent-stream',
+    });
+    expect(store.calls).toHaveLength(1);
+    expect(store.calls[0]).toMatchObject({ method: 'issueForScope' });
+    expect(store.calls[0].input[0]).toMatchObject({
+      audience: 'cloud-agent-stream',
+      purpose: 'stream',
+      resource: 'stream:session-1',
+      clientId: 'kilo-mobile',
+      scope: 'kilo-api:cloud-agent.sessions.read',
+      orgId,
+    });
+
+    const refusals = fakeTickets({ issueForScope: async () => ({ outcome: 'org_denied' }) });
+    const denied = await handleTicketIssue(await issueRequest(stream), refusals.deps);
+    expect(denied.status).toBe(403);
+    expect(await errorOf(denied)).toBe('access_denied');
+
+    const none = fakeTickets();
+    const refused: Record<string, string>[] = [
+      { ...stream, purpose: 'terminal' },
+      { ...stream, org: 'not-an-org' },
+      { org: orgId },
+    ];
+    for (const fields of refused) {
+      expect(await errorOf(await handleTicketIssue(await issueRequest(fields), none.deps))).toBe(
+        'invalid_request'
+      );
+    }
+    // A client the mapping does not list, and a terminal or preview ticket, mint nothing from a
+    // grant: no statement runs.
+    const unlisted: Record<string, string>[] = [
+      { ...stream, client_id: 'kilo-cli' },
+      { ...stream, resource: 'urn:kilo:service:cloud-agent-terminal', purpose: 'terminal' },
+      { ...stream, resource: 'urn:kilo:service:cloud-agent-preview', purpose: 'preview' },
+    ];
+    for (const fields of unlisted) {
+      expect(await errorOf(await handleTicketIssue(await issueRequest(fields), none.deps))).toBe(
+        'invalid_target'
+      );
+    }
+    expect(none.calls).toEqual([]);
+
+    // Staging runs no Cloud Agent Next: refused before the statement, and not as an ended grant.
+    const staging = {
+      ...none.deps,
+      config: { ...none.deps.config, environment: 'staging' as const },
+    };
+    const absent = await handleTicketIssue(await issueRequest(stream), staging);
+    expect([absent.status, await errorOf(absent)]).toEqual([400, 'invalid_request']);
+    expect(none.calls).toEqual([]);
+
+    const elapsed = fakeTickets({
+      issueForScope: async () => ({ outcome: 'issued', expiresAt: new Date(Date.now() + 500) }),
+    });
+    expect((await handleTicketIssue(await issueRequest(stream), elapsed.deps)).status).toBe(503);
+  });
+
   const redeemedStore = () =>
     fakeTickets({
       redeem: async () => ({

@@ -1,10 +1,13 @@
 import { createUtsUserGate, type UtsUserGateConfig } from '@kilocode/worker-uts-auth';
 import {
   developmentScopeEntry,
+  SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE,
   SESSION_INGEST_DELETE_SCOPE,
   SESSION_INGEST_DEV_CONNECTIONS_MANAGE_SCOPE,
   SESSION_INGEST_INSTANCES_READ_SCOPE,
   SESSION_INGEST_LIVE_CONNECT_SCOPE,
+  SESSION_INGEST_LIVE_COMMAND_SCOPE,
+  SESSION_INGEST_RENAME_NOTIFY_SCOPE,
   SESSION_INGEST_RUNTIME_ACTOR,
   SESSION_INGEST_RUNTIME_WRITE_SCOPE,
 } from '@kilocode/uts-contracts';
@@ -35,8 +38,12 @@ export type SessionIngestUserRoute =
   | 'connect'
   | 'instances'
   | 'ingest'
+  | 'renameNotify'
   | 'title'
-  | 'runtime';
+  | 'runtime'
+  | 'active-sessions'
+  | 'live-register'
+  | 'live-command';
 export type SessionIngestUtsRoute = SessionIngestUserRoute | 'dev-cli';
 
 const userGateConfig: UtsUserGateConfig<SessionIngestUserRoute> = {
@@ -49,6 +56,21 @@ const userGateConfig: UtsUserGateConfig<SessionIngestUserRoute> = {
     // ingest already titles. The handler restricts a UTS bearer to personal rows.
     title: { scope: 'session-ingest:sessions.write', requiresSession: true, org: 'forbidden' },
     share: { scope: 'session-ingest:sessions.share', requiresSession: true, org: 'forbidden' },
+    'active-sessions': {
+      scope: SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE,
+      requiresSession: true,
+      org: 'optional',
+    },
+    'live-register': {
+      scope: 'session-ingest:live.register',
+      requiresSession: true,
+      org: 'optional',
+    },
+    'live-command': {
+      scope: SESSION_INGEST_LIVE_COMMAND_SCOPE,
+      requiresSession: true,
+      org: 'optional',
+    },
     delete: { scope: SESSION_INGEST_DELETE_SCOPE, requiresSession: true, org: 'forbidden' },
     connect: {
       scope: SESSION_INGEST_LIVE_CONNECT_SCOPE,
@@ -57,6 +79,11 @@ const userGateConfig: UtsUserGateConfig<SessionIngestUserRoute> = {
     },
     instances: {
       scope: SESSION_INGEST_INSTANCES_READ_SCOPE,
+      requiresSession: true,
+      org: 'forbidden',
+    },
+    renameNotify: {
+      scope: SESSION_INGEST_RENAME_NOTIFY_SCOPE,
       requiresSession: true,
       org: 'forbidden',
     },

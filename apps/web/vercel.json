@@ -62,6 +62,11 @@
       "path": "/api/cron/cleanup-device-auth",
       "requestMethod": "GET"
     },
+    "reconcile-uts-browser-retirement": {
+      "schedule": "*/5 * * * *",
+      "path": "/api/cron/uts-browser-retirement",
+      "requestMethod": "GET"
+    },
     "cleanup-stale-analyses": {
       "schedule": "*/15 * * * *",
       "path": "/api/cron/cleanup-stale-analyses",

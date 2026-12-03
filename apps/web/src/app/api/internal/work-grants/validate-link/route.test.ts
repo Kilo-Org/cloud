@@ -601,43 +601,25 @@ it('refuses a GitLab integration reconnected to another instance with the same p
   }
 });
 
-it('admits a GitLab forge retirement only for the exact grant its active integration binds', async () => {
+it('refuses every GitLab credential retirement target', async () => {
   const integration = eq(integrations.id, gitlabIntegrationId);
   const grant = randomUUID();
-  const retirement = { grant_id: grant, target: `gitlab-credential:${gitlabIntegrationId}` };
-  const [other] = await db
-    .insert(integrations)
-    .values({
-      owned_by_user_id: userId,
-      platform: 'gitlab',
-      integration_type: 'oauth',
-      integration_status: 'active',
-      metadata: { gitlab_instance_url: gitlabInstance, uts_forge_grant: { grant_id: grant } },
-    })
-    .returning({ id: integrations.id });
   try {
-    // The named active integration does not bind it, even though another integration does.
-    await expectNotFound(retirement);
-    // No integration binds it.
-    await expectNotFound({ ...retirement, grant_id: randomUUID() });
-    await expectNotFound({ ...retirement, target: `gitlab-credential:${randomUUID()}` });
     await db
       .update(integrations)
       .set({
         metadata: { gitlab_instance_url: gitlabInstance, uts_forge_grant: { grant_id: grant } },
       })
       .where(integration);
-    await expectValid(retirement);
-    await db.update(integrations).set({ integration_status: 'suspended' }).where(integration);
-    await expectNotFound(retirement);
+    await expectNotFound({ grant_id: grant, target: `gitlab-credential:${gitlabIntegrationId}` });
+    await expectNotFound({
+      grant_id: randomUUID(),
+      target: `gitlab-credential:${gitlabIntegrationId}`,
+    });
   } finally {
-    await db.delete(integrations).where(eq(integrations.id, other.id));
     await db
       .update(integrations)
-      .set({
-        integration_status: 'active',
-        metadata: { gitlab_instance_url: gitlabInstance },
-      })
+      .set({ metadata: { gitlab_instance_url: gitlabInstance } })
       .where(integration);
   }
 });

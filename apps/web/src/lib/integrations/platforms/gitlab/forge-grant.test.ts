@@ -7,23 +7,22 @@ import {
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { eq } from 'drizzle-orm';
-import type { createGitForgeGrant, endGitForgeGrant } from '../git-forge-grants';
+import type { createGitForgeGrant } from '../git-forge-grants';
 import type { enrollGitLabForgeGrant as EnrollGitLabForgeGrant } from './forge-grant';
 
 let enrollGitLabForgeGrant: typeof EnrollGitLabForgeGrant;
 let mockCreateGitForgeGrant: jest.MockedFunction<typeof createGitForgeGrant>;
-let mockEndGitForgeGrant: jest.MockedFunction<typeof endGitForgeGrant>;
+let fetchSpy: jest.SpyInstance;
 jest.mock('../git-forge-grants', () => ({
   createGitForgeGrant: jest.fn(),
-  endGitForgeGrant: jest.fn(),
   gitForgeIssuer: (variable: string) => process.env[variable] ?? 'legacy',
 }));
 jest.mock('next/headers', () => ({ headers: () => Promise.resolve(new Headers()) }));
 
 beforeAll(async () => {
+  fetchSpy = jest.spyOn(globalThis, 'fetch');
   const grants = await import('../git-forge-grants');
   mockCreateGitForgeGrant = jest.mocked(grants.createGitForgeGrant);
-  mockEndGitForgeGrant = jest.mocked(grants.endGitForgeGrant);
   ({ enrollGitLabForgeGrant } = await import('./forge-grant'));
 });
 
@@ -98,7 +97,7 @@ afterEach(() => {
   if (oldSelector === undefined) delete process.env.GITLAB_CREDENTIAL_TOKEN_ISSUER;
   else process.env.GITLAB_CREDENTIAL_TOKEN_ISSUER = oldSelector;
   mockCreateGitForgeGrant.mockReset();
-  mockEndGitForgeGrant.mockReset();
+  fetchSpy.mockClear();
 });
 
 it('pins the enabled project’s provisioned source and binds the one live grant', async () => {
@@ -114,7 +113,7 @@ it('pins the enabled project’s provisioned source and binds the one live grant
     .from(platform_integrations)
     .where(eq(platform_integrations.id, integrationId));
   expect(result).toBe('enrolled');
-  expect(mockEndGitForgeGrant).not.toHaveBeenCalled();
+  expect(fetchSpy).not.toHaveBeenCalled();
   expect(row.metadata).toHaveProperty(
     'uts_forge_grant',
     binding(owner.id, configId, credentialId, grantId)
@@ -137,7 +136,7 @@ it('returns connection_changed without revoking the created grant when the conne
     .from(platform_integrations)
     .where(eq(platform_integrations.id, integrationId));
   expect(result).toBe('connection_changed');
-  expect(mockEndGitForgeGrant).not.toHaveBeenCalled();
+  expect(fetchSpy).not.toHaveBeenCalled();
   expect(row.metadata).not.toHaveProperty('uts_forge_grant');
 });
 
@@ -150,7 +149,7 @@ it('rethrows the provisioning error without revoking the created grant', async (
       throw new Error('provider refused the project token');
     })
   ).rejects.toThrow('provider refused the project token');
-  expect(mockEndGitForgeGrant).not.toHaveBeenCalled();
+  expect(fetchSpy).not.toHaveBeenCalled();
 });
 
 it('replaces the binding of a prior grant without revoking the displaced one', async () => {
@@ -182,5 +181,5 @@ it('replaces the binding of a prior grant without revoking the displaced one', a
     'uts_forge_grant',
     binding(owner.id, configId, credentialId, created)
   );
-  expect(mockEndGitForgeGrant).not.toHaveBeenCalled();
+  expect(fetchSpy).not.toHaveBeenCalled();
 });

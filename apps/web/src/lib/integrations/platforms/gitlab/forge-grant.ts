@@ -97,8 +97,8 @@ export async function enrollGitLabForgeGrant(
   const projectIds = [...new Set(selection.data.selected_repository_ids.map(String))];
   const actor = { userId, ...(organizationId === null ? {} : { organizationId }) };
   const digests = new Map<string, string>();
-  // A grant that enrolment does not bind is left to expire: UTS releases a GitLab forge grant
-  // only for the exact binding the web app can attest, so an unbound grant cannot be retired.
+  // A grant that enrolment does not bind is left in place: a durable grant does not expire, and it
+  // cannot release a credential because the release path requires the exact active binding.
   for (const projectId of projectIds) {
     const token = await prepareProject(snapshot.integration, projectId, actor);
     digests.set(projectId, createHash('sha256').update(token).digest('hex'));

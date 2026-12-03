@@ -56,8 +56,7 @@ BEGIN
     IF g.purpose <> 'git-forge' OR g.requesting_workload <> 'web'
       OR g.allowed_scopes <> ARRAY[p_scope]::text[]
       OR p_scope NOT IN (
-        'git-token-service:github-user-authorizations.read',
-        'git-token-service:gitlab.credentials.read'
+        'git-token-service:github-user-authorizations.read'
       ) THEN
       RETURN QUERY SELECT 'not_found'::text, '[]'::jsonb;
       RETURN;

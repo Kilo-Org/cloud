@@ -9,8 +9,6 @@ import {
   UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS,
   UTS_WORKFLOW_TOKEN_MINT_SCOPE,
   UTS_WORKFLOW_TOKENS_PATH,
-  UTS_WORK_GRANT_REVOKE_PATH,
-  UTS_WORK_GRANT_REVOKE_SCOPE,
   UtsAccessTokenClaimsSchema,
   WorkflowTokenResponseSchema,
   audienceOfScope,
@@ -122,31 +120,6 @@ export async function gitForgeUtsConnection() {
     return null;
   }
   return { environment, issuer: UTS_ENDPOINTS[environment].issuer, sts: deployment.issuer };
-}
-
-/**
- * Ends one `git-forge` grant: the web app's request that UTS retire `grantId`. UTS accepts it only
- * for the retirement its own check confirms against `target`; a grant it no longer holds answers
- * 204 as well, so a retry is safe. Throws when UTS does not acknowledge the retirement.
- */
-export async function endGitForgeGrant(grantId: string, target: string): Promise<void> {
-  const connection = await gitForgeUtsConnection();
-  if (connection === null) throw new Error('Git forge issuer is not configured');
-  const sts = await stsServiceTokenFrom(connection.sts, {
-    audience: 'uts',
-    scope: UTS_WORK_GRANT_REVOKE_SCOPE,
-  });
-  const response = await fetch(new URL(UTS_WORK_GRANT_REVOKE_PATH, connection.issuer), {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${sts}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ grant_id: grantId, target }),
-    cache: 'no-store',
-    redirect: 'error',
-    signal: AbortSignal.timeout(8_000),
-  });
-  await response.body?.cancel();
-  if (response.status !== 204)
-    throw new Error(`Git forge grant retirement not acknowledged (${response.status})`);
 }
 
 export type GitForgeTokenMint =

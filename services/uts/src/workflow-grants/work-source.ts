@@ -10,7 +10,6 @@ import {
   UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS,
   UtsAccessTokenClaimsSchema,
   UtsGitHubForgeRetirementTargetSchema,
-  UtsGitLabForgeRetirementTargetSchema,
   UtsInstallationTargetSchema,
   UtsReviewInstallationTargetSchema,
   UtsSecurityConfigTargetSchema,
@@ -270,9 +269,6 @@ export type WebWorkGrantRevokeValidator = (
 function forgeRetirementScope(target: string): string | null {
   if (UtsGitHubForgeRetirementTargetSchema.safeParse(target).success) {
     return 'git-token-service:github-user-authorizations.read';
-  }
-  if (UtsGitLabForgeRetirementTargetSchema.safeParse(target).success) {
-    return 'git-token-service:gitlab.credentials.read';
   }
   return null;
 }

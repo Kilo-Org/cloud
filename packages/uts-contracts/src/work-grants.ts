@@ -118,14 +118,10 @@ export const UtsGitHubForgeRetirementTargetSchema = z.templateLiteral([
   'github-user-authorization:',
   z.uuid(),
 ]);
-export const UtsGitLabForgeRetirementTargetSchema = z.templateLiteral([
-  'gitlab-credential:',
-  z.uuid(),
-]);
 export const WebWorkGrantRevokeSchema = WorkGrantRevokeSchema.extend({
-  target: UtsWorkGrantRootTargetSchema.or(UtsInstallationTargetSchema)
-    .or(UtsGitHubForgeRetirementTargetSchema)
-    .or(UtsGitLabForgeRetirementTargetSchema),
+  target: UtsWorkGrantRootTargetSchema.or(UtsInstallationTargetSchema).or(
+    UtsGitHubForgeRetirementTargetSchema
+  ),
 });
 
 export const SecurityPrincipalRequestSchema = z.strictObject({

@@ -5,11 +5,7 @@ import { KILO_API_UTS_REFUSAL_HEADERS } from '@kilocode/web-shared/lib/trpc/tran
 import { sessionCheckResponseHeaders } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { sessionIngestResponseHeaders } from '@/lib/session-ingest-client';
 import { rootRouter } from '@/routers/root-router';
-import {
-  hostedRepositoryUtsPolicy,
-  kiloApiUtsRequestPolicy,
-  kiloApiUtsResponseMeta,
-} from '@/lib/trpc/kilo-api-uts-procedures';
+import { kiloApiUtsRequestPolicy, kiloApiUtsResponseMeta } from '@/lib/trpc/kilo-api-uts-procedures';
 
 export const maxDuration = 800;
 
@@ -84,9 +80,11 @@ const handler = async (req: Request): Promise<Response> => {
     router: rootRouter,
     createContext: async opts => {
       try {
-        const uts =
-          hostedRepositoryUtsPolicy(req.method, opts.info) ??
-          (await kiloApiUtsRequestPolicy(opts.info, req.headers.get('authorization')));
+        const uts = await kiloApiUtsRequestPolicy(
+          opts.info,
+          req.headers.get('authorization'),
+          req.method
+        );
         const ctx = await createTRPCContext({ ...opts, uts });
         if (ctx.credential === 'uts_session' && ctx.scopedUtsBrowserSession === true) {
           ctx.interactiveUtsBrowser = true;

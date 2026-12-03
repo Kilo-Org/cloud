@@ -203,11 +203,21 @@ export async function utsSignedOrganizationId(
 
 export async function kiloApiUtsRequestPolicy(
   info: ControlPlaneRequestInfo | undefined,
-  authorization: string | null
+  authorization: string | null,
+  method: string
 ) {
+  const hosted = info === undefined ? undefined : hostedRepositoryUtsPolicy(method, info);
   const isTargetBound = kiloApiUtsProcedureIsTargetBound(info);
   const hasTicket = info?.calls?.some(({ path }) => path === 'activeSessions.createWebTicket');
-  const claims = isTargetBound || hasTicket ? await utsRoutingClaims(authorization) : undefined;
+  const claims =
+    hosted !== undefined || isTargetBound || hasTicket
+      ? await utsRoutingClaims(authorization)
+      : undefined;
+  // The CLI's account-wide repository grant takes the hosted picker policy. A Cloud Agent session
+  // grant on the same picker keeps its procedure scope and organization binding.
+  if (hosted !== undefined && (claims === undefined || claims.scope === hosted.scope)) {
+    return hosted;
+  }
   return kiloApiUtsProcedurePolicy(
     info,
     isTargetBound ? claims?.org : undefined,

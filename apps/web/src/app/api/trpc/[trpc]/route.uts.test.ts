@@ -449,6 +449,14 @@ describe('/api/trpc with a UTS token', () => {
     expect(await organizationResponse.json()).toMatchObject([
       { result: { data: { repositories: [{ fullName: 'fixture/organization' }] } } },
     ]);
+    // The single unbatched GET shape is also the CLI's hosted picker; a session grant keeps its own
+    // policy there instead of the CLI's account-wide repository grant.
+    const unbatched = new URL(`http://localhost:3000/api/trpc/${orgPath[0]}`);
+    unbatched.searchParams.set('input', JSON.stringify({ organizationId: organization.id }));
+    const unbatchedResponse = await trpcGet(
+      new Request(unbatched, { headers: { authorization: `Bearer ${organizationToken}` } })
+    );
+    expect(unbatchedResponse.status).toBe(200);
 
     expect(
       (await trpcBatch(orgPath, personal, {}, { 0: { organizationId: organization.id } })).status

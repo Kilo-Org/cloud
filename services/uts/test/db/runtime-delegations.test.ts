@@ -430,7 +430,11 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
 });
 
 it('binds Discord tickets to the admitted run and never extends its authority', async () => {
-  const subject = await insertAccount(owner);
+  const subject = `oauth/test-${'x'.repeat(250 - 'oauth/test-'.length)}${randomUUID().slice(0, 5)}`;
+  await owner.query('INSERT INTO uts.accounts (id, primary_email) VALUES ($1, $2)', [
+    subject,
+    `${randomUUID()}@example.invalid`,
+  ]);
   const browser = await insertBrowserSession(owner, subject);
   const app = await db.connect('uts_app_a');
   const handle = randomHash();
@@ -527,6 +531,14 @@ it('binds Discord tickets to the admitted run and never extends its authority', 
     }
   );
   expect(lease.status).toBe(200);
+  const expectedLink = {
+    grantId: grant,
+    subject,
+    target: installation,
+    purpose: 'discord-bot',
+    organizationId: null,
+  };
+  let liveLink: 'valid' | 'invalid' | 'unavailable' = 'valid';
   async function call(
     path: keyof typeof DISCORD_RUN_STREAM_PATHS,
     body: object,
@@ -538,7 +550,11 @@ it('binds Discord tickets to the admitted run and never extends its authority', 
       config,
       db.url('uts_app_a'),
       context,
-      serviceTokens
+      serviceTokens,
+      async link => {
+        expect(link).toEqual(expectedLink);
+        return liveLink;
+      }
     );
   }
   const register = '/internal/discord-stream/register';
@@ -586,6 +602,30 @@ it('binds Discord tickets to the admitted run and never extends its authority', 
   );
   expect(renewed.ticket).not.toBe(first.ticket);
   expect((await call(redeem, { ...renewed, runId })).status).toBe(200);
+  const linked = discordStreamTicket.parse(
+    await (await call(issueTicket, { reference }, 'web')).json()
+  );
+  liveLink = 'invalid';
+  expect((await call(issueTicket, { reference }, 'web')).status).toBe(403);
+  expect((await call(redeem, { ...linked, runId })).status).toBe(403);
+  liveLink = 'unavailable';
+  expect((await call(issueTicket, { reference }, 'web')).status).toBe(503);
+  expect((await call(redeem, { ...linked, runId })).status).toBe(503);
+  liveLink = 'valid';
+  expect((await call(redeem, { ...linked, runId })).status).toBe(200);
+  const rotated = discordStreamTicket.parse(
+    await (await call(issueTicket, { reference }, 'web')).json()
+  );
+  try {
+    await owner.query('SELECT uts.advance_runtime_delegation_pepper($1, 1)', [environment]);
+    expect((await call(issueTicket, { reference }, 'web')).status).toBe(403);
+    expect((await call(redeem, { ...rotated, runId })).status).toBe(403);
+  } finally {
+    await owner.query(
+      'UPDATE uts.runtime_delegation_pepper_generations SET generation = 1 WHERE environment = $1',
+      [environment]
+    );
+  }
   const expiring = discordStreamTicket.parse(
     await (await call(issueTicket, { reference }, 'web')).json()
   );

@@ -16,10 +16,11 @@ export type ConnectionState =
 export type WebSocketManagerConfig = {
   url: string;
   ticket: string;
+  singleUseTicket?: true;
   onEvent: (event: CloudAgentEvent) => void;
   onStateChange: (state: ConnectionState) => void;
   onError?: (error: StreamError) => void;
-  /** Optional callback to refresh the ticket on 401. Returns new ticket or throws. */
+  /** Refreshes reusable tickets on auth failure and supplies a fresh single-use ticket for each retry. */
   onRefreshTicket?: () => Promise<string>;
 };
 
@@ -99,7 +100,8 @@ export function createWebSocketManager(config: WebSocketManagerConfig): {
   let socketOpenedAt: number | null = null;
   let reconnectTimeoutId: ReturnType<typeof setTimeout> | null = null;
   let intentionalDisconnect = false;
-  let currentTicket = config.ticket;
+  let connectionEpoch = 0;
+  let currentTicket: string | undefined = config.ticket;
   let ticketRefreshAttempted = false;
 
   function setState(newState: ConnectionState) {
@@ -107,10 +109,10 @@ export function createWebSocketManager(config: WebSocketManagerConfig): {
     config.onStateChange(state);
   }
 
-  function buildUrl(fromId?: number): string {
+  function buildUrl(ticket: string, fromId: number): string {
     const url = new URL(config.url);
-    url.searchParams.set('ticket', currentTicket);
-    if (fromId !== undefined && fromId > 0) {
+    url.searchParams.set('ticket', ticket);
+    if (fromId > 0) {
       url.searchParams.set('fromId', String(fromId));
     }
     return url.toString();
@@ -131,16 +133,19 @@ export function createWebSocketManager(config: WebSocketManagerConfig): {
       return;
     }
 
+    const epoch = connectionEpoch;
     setState({ status: 'refreshing_ticket' });
 
     try {
       console.log('[WebSocketManager] Calling onRefreshTicket...');
       const newTicket = await config.onRefreshTicket();
+      if (epoch !== connectionEpoch) return;
       console.log('[WebSocketManager] Got new ticket, reconnecting...');
       currentTicket = newTicket;
       ticketRefreshAttempted = true;
       connectInternal();
     } catch (err) {
+      if (epoch !== connectionEpoch) return;
       console.error('[WebSocketManager] Failed to refresh ticket:', err);
       setState({
         status: 'error',
@@ -175,6 +180,10 @@ export function createWebSocketManager(config: WebSocketManagerConfig): {
   }
 
   function connectInternal() {
+    if (currentTicket === undefined) {
+      void refreshTicketAndReconnect();
+      return;
+    }
     // Close existing socket if any - store reference so onclose handler can ignore it
     const oldWs = ws;
     if (oldWs !== null) {
@@ -184,7 +193,8 @@ export function createWebSocketManager(config: WebSocketManagerConfig): {
 
     // Always include lastEventId if we have one - this enables replay after any reconnection
     // (whether from network issues, ticket refresh, or other disconnects)
-    const urlWithReplay = lastEventId ? buildUrl(lastEventId) : buildUrl();
+    const urlWithReplay = buildUrl(currentTicket, lastEventId);
+    if (config.singleUseTicket) currentTicket = undefined;
     socketOpenedAt = null;
     setState({ status: 'connecting' });
 
@@ -260,6 +270,10 @@ export function createWebSocketManager(config: WebSocketManagerConfig): {
         reconnectAttempt = 0;
         ticketRefreshAttempted = false;
       }
+      if (config.singleUseTicket) {
+        scheduleReconnect(reconnectAttempt);
+        return;
+      }
 
       const isAuthFailure = isAuthFailureClose(event);
       const isAmbiguousAbnormal = isAmbiguousAbnormalClose(event);
@@ -299,6 +313,7 @@ export function createWebSocketManager(config: WebSocketManagerConfig): {
 
   function connect() {
     console.log('[WebSocketManager] connect() called - resetting state');
+    connectionEpoch++;
     intentionalDisconnect = false;
     lastEventId = 0;
     reconnectAttempt = 0;
@@ -308,6 +323,7 @@ export function createWebSocketManager(config: WebSocketManagerConfig): {
   }
 
   function disconnect() {
+    connectionEpoch++;
     intentionalDisconnect = true;
     reconnectAttempt = 0;
     socketOpenedAt = null;

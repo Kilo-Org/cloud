@@ -296,7 +296,8 @@ export async function handleRequest(
       config,
       binding.connectionString,
       ctx,
-      mint.serviceTokens
+      mint.serviceTokens,
+      botRuntimeLinkValidator(env.STS, config, ctx)
     );
   }
 

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { SubjectSchema } from './subjects';
 
 export const DISCORD_RUN_STREAM_PATHS = {
   '/internal/discord-stream/register': 'uts:discord-stream.register',
@@ -9,13 +10,13 @@ export const DISCORD_RUN_STREAM_PATHS = {
 export const discordStreamTarget = z.strictObject({
   runId: z.uuid(),
   kiloSessionId: z.string().min(1).max(128),
-  subject: z.string().min(1).max(128),
+  subject: SubjectSchema,
   organizationId: z.uuid().nullable(),
 });
 export type DiscordStreamTarget = z.infer<typeof discordStreamTarget>;
 
 export const discordStreamRegistration = discordStreamTarget.extend({
-  payerId: z.string().min(1).max(128),
+  payerId: SubjectSchema,
   payerOrganizationId: z.uuid().nullable(),
   rootId: z.uuid(),
   deadline: z.number().int().positive().max(253402300799),

@@ -16,17 +16,19 @@ CREATE TABLE uts.discord_run_stream_tickets (
 CREATE INDEX discord_run_stream_ticket_run_idx ON uts.discord_run_stream_tickets (run_id, expires_at);
 
 CREATE FUNCTION uts.live_discord_stream_run(p_environment text, p_run uuid)
-RETURNS TABLE (subject text, organization_id uuid, root_id uuid, deadline timestamptz)
+RETURNS TABLE (subject text, organization_id uuid, root_id uuid, deadline timestamptz, target text)
 LANGUAGE sql SET search_path = pg_catalog, pg_temp AS $$
-  SELECT source.subject, source.organization_id, lease.work_grant_id, lease.deadline
+  SELECT source.subject, source.organization_id, lease.work_grant_id, lease.deadline, source.target
   FROM uts.bot_runtime_delegations AS lease
+  JOIN uts.runtime_delegation_pepper_generations AS pepper
+    ON pepper.environment = lease.environment AND pepper.generation = lease.pepper_generation
   CROSS JOIN LATERAL uts.bot_runtime_source(p_environment, lease.work_grant_id, lease.launch_scope) AS source
   WHERE lease.id = p_run AND lease.environment = p_environment
     AND source.purpose = 'discord-bot'
     AND lease.revoked_at IS NULL AND lease.deadline > clock_timestamp()
     AND NOT uts.subject_revoked_since(source.subject, lease.launch_issued_at)
     AND NOT EXISTS (SELECT FROM uts.runtime_delegation_revoked_keys WHERE kid = lease.launch_kid)
-  FOR SHARE OF lease;
+  FOR SHARE OF lease, pepper;
 $$;
 
 CREATE FUNCTION uts.register_discord_stream_run(
@@ -52,8 +54,24 @@ BEGIN
 END;
 $$;
 
+CREATE FUNCTION uts.read_discord_stream_link(
+  p_environment text, p_reference uuid, p_hash bytea, p_run uuid
+) RETURNS TABLE ("grantId" uuid, subject text, "organizationId" uuid, purpose text, target text)
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT live.root_id, live.subject, live.organization_id, 'discord-bot', live.target
+  FROM (
+    SELECT stream.run_id FROM uts.discord_run_streams AS stream
+    WHERE stream.reference = p_reference
+    UNION ALL
+    SELECT ticket.run_id FROM uts.discord_run_stream_tickets AS ticket
+    WHERE ticket.ticket_hash = p_hash AND ticket.run_id = p_run
+      AND ticket.expires_at > clock_timestamp()
+  ) AS stream
+  CROSS JOIN LATERAL uts.live_discord_stream_run(p_environment, stream.run_id) AS live;
+$$;
+
 CREATE FUNCTION uts.issue_discord_stream_ticket(
-  p_environment text, p_reference uuid, p_hash bytea
+  p_environment text, p_reference uuid, p_hash bytea, p_root uuid
 ) RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   run uuid;
@@ -69,13 +87,14 @@ BEGIN
   SELECT p_hash, run, least(live.deadline, clock_timestamp() + interval '60 seconds')
   FROM uts.live_discord_stream_run(p_environment, run) AS live
   JOIN uts.discord_run_streams AS stream ON stream.run_id = run
-  WHERE live.subject = stream.payer_id AND live.organization_id IS NOT DISTINCT FROM stream.payer_org;
+  WHERE live.root_id = p_root AND live.subject = stream.payer_id
+    AND live.organization_id IS NOT DISTINCT FROM stream.payer_org;
   RETURN FOUND;
 END;
 $$;
 
 CREATE FUNCTION uts.redeem_discord_stream_ticket(
-  p_environment text, p_hash bytea, p_run uuid
+  p_environment text, p_hash bytea, p_run uuid, p_root uuid
 ) RETURNS TABLE ("runId" uuid, "kiloSessionId" text, subject text, "organizationId" uuid)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
@@ -85,16 +104,19 @@ BEGIN
   USING uts.discord_run_streams AS stream, uts.live_discord_stream_run(p_environment, p_run) AS live
   WHERE ticket.ticket_hash = p_hash AND ticket.run_id = p_run AND stream.run_id = p_run
     AND ticket.expires_at > clock_timestamp()
-    AND live.subject = stream.payer_id AND live.organization_id IS NOT DISTINCT FROM stream.payer_org
+    AND live.root_id = p_root AND live.subject = stream.payer_id
+    AND live.organization_id IS NOT DISTINCT FROM stream.payer_org
   RETURNING stream.run_id, stream.kilo_session_id, live.subject, live.organization_id;
 END;
 $$;
 
 REVOKE ALL ON FUNCTION uts.live_discord_stream_run(text, uuid),
   uts.register_discord_stream_run(text, uuid, text, text, uuid, text, uuid, uuid, timestamptz),
-  uts.issue_discord_stream_ticket(text, uuid, bytea),
-  uts.redeem_discord_stream_ticket(text, bytea, uuid) FROM PUBLIC;
+  uts.read_discord_stream_link(text, uuid, bytea, uuid),
+  uts.issue_discord_stream_ticket(text, uuid, bytea, uuid),
+  uts.redeem_discord_stream_ticket(text, bytea, uuid, uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION
   uts.register_discord_stream_run(text, uuid, text, text, uuid, text, uuid, uuid, timestamptz),
-  uts.issue_discord_stream_ticket(text, uuid, bytea),
-  uts.redeem_discord_stream_ticket(text, bytea, uuid) TO uts_app;
+  uts.read_discord_stream_link(text, uuid, bytea, uuid),
+  uts.issue_discord_stream_ticket(text, uuid, bytea, uuid),
+  uts.redeem_discord_stream_ticket(text, bytea, uuid, uuid) TO uts_app;

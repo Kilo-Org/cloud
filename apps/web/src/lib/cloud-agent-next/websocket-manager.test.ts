@@ -237,6 +237,33 @@ describe('cloud-agent-next websocket-manager', () => {
     expect(secondWs.url).toContain('fromId=2269');
   });
 
+  it('uses a fresh single-use ticket for every upgrade and preserves the replay cursor', async () => {
+    const onRefreshTicket = jest
+      .fn()
+      .mockResolvedValueOnce('replacement-1')
+      .mockResolvedValueOnce('replacement-2')
+      .mockRejectedValueOnce(new Error('Revoked'));
+    const manager = createWebSocketManager(
+      createConfig({ singleUseTicket: true, onRefreshTicket })
+    );
+    manager.connect();
+    socketAt(0).simulateMessage(eventMessage(2269));
+    socketAt(0).simulateClose(1000);
+    await jest.advanceTimersByTimeAsync(1000);
+    const second = new URL(socketAt(1).url);
+    expect(second.searchParams.get('ticket')).toBe('replacement-1');
+    expect(second.searchParams.get('fromId')).toBe('2269');
+    socketAt(1).simulateClose(1006);
+    await jest.advanceTimersByTimeAsync(2000);
+    const third = new URL(socketAt(2).url);
+    expect(third.searchParams.get('ticket')).toBe('replacement-2');
+    expect(third.searchParams.get('fromId')).toBe('2269');
+    socketAt(2).simulateClose(1006);
+    await jest.advanceTimersByTimeAsync(4000);
+    expect(MockWebSocket.instances).toHaveLength(3);
+    expect(manager.getState()).toMatchObject({ status: 'error', retryable: false });
+  });
+
   it('transitions to connected without executionId when event omits it', () => {
     const onStateChange = jest.fn();
     const onEvent = jest.fn();

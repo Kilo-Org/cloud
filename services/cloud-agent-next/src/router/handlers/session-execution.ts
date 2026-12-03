@@ -54,7 +54,7 @@ async function authorizeBotExecution(
   phase: 'initiate' | 'continue',
   agent?: AgentSelectionOverride,
   command?: boolean
-): Promise<void> {
+) {
   const grant = ctx.botWorkGrant;
   if (!grant) return;
   const live = await withDORetry(
@@ -79,6 +79,7 @@ async function authorizeBotExecution(
     phase,
     modelId,
   });
+  return metadata;
 }
 
 function withLegacyExecutionId(ack: QueueAckResponse): LegacyExecutionResponse {
@@ -106,16 +107,6 @@ export function createSessionExecutionV2Handlers() {
           ) {
             throw botGrantDenied();
           }
-          const answer = async (ack: QueueAckResponse): Promise<LegacyExecutionResponse> => {
-            const response = withLegacyExecutionId(ack);
-            if (!input.discordRunStream || !grant) return response;
-            const discordRunStreamReference = await withDORetry(
-              () => getSandboxSessionStub(ctx.env, ctx.userId, sessionId),
-              stub => stub.admitDiscordRunStream(ack.messageId, grant.binding),
-              'admitDiscordRunStream'
-            );
-            return { ...response, discordRunStreamReference };
-          };
           logger.setTags({ userId: ctx.userId, sessionId, preparedSession: true });
           logger.info('Initiating V2 session from prepared session');
           await requireCurrentSessionAccess({
@@ -127,7 +118,7 @@ export function createSessionExecutionV2Handlers() {
               : ctx.utsSessionReaderOrganizationId,
             validatedSessionAccess: ctx.validatedSessionAccess,
           });
-          await authorizeBotExecution(ctx, sessionId, 'initiate');
+          const botMetadata = await authorizeBotExecution(ctx, sessionId, 'initiate');
           const admissionInput = { cloudAgentSessionId: input.cloudAgentSessionId };
           const admissionContext: QueueMessageContext = {
             env: ctx.env,
@@ -137,11 +128,21 @@ export function createSessionExecutionV2Handlers() {
             authToken: ctx.authToken,
             ...(ctx.utsWriteBearer !== undefined && { utsWrite: true }),
           };
+          let discordRunStreamReference: string | undefined;
+          if (input.discordRunStream && grant) {
+            const initialMessageId = botMetadata?.initialMessage?.id;
+            if (!initialMessageId) throw botGrantDenied();
+            discordRunStreamReference = await withDORetry(
+              () => getSandboxSessionStub(ctx.env, ctx.userId, sessionId),
+              stub => stub.admitDiscordRunStream(initialMessageId, grant.binding),
+              'admitDiscordRunStream'
+            );
+          }
           const replay = await replayPreparedInitialMessageIfAlreadyAdmitted(
             admissionInput,
             admissionContext
           );
-          if (replay) return answer(replay);
+          if (replay) return { ...withLegacyExecutionId(replay), discordRunStreamReference };
 
           await preflightRuntimeAuthorizationRecovery(input.cloudAgentSessionId, admissionContext);
 
@@ -156,7 +157,7 @@ export function createSessionExecutionV2Handlers() {
           }
 
           const ack = await admitPreparedInitialMessage(admissionInput, admissionContext);
-          return answer(ack);
+          return { ...withLegacyExecutionId(ack), discordRunStreamReference };
         });
       }),
 

@@ -1,4 +1,5 @@
 import {
+  BotRuntimeLinkSchema,
   DISCORD_RUN_STREAM_PATHS,
   discordStreamRedemption,
   discordStreamReference,
@@ -8,6 +9,7 @@ import {
 import { z } from 'zod';
 import { withIdentityStore, type WaitUntil } from '../db/client';
 import type { UtsConfig } from '../env';
+import type { ValidateBotRuntimeLink } from '../exchange/bot-runtime';
 import { failureResponse, oauthError, temporarilyUnavailable } from '../oauth/errors';
 import { readBoundedText } from '../request-body';
 import { jsonResponse } from '../responses';
@@ -23,7 +25,8 @@ export async function handleDiscordStream(
   config: UtsConfig,
   connection: string,
   ctx: WaitUntil,
-  verify: ServiceTokenVerifier
+  verify: ServiceTokenVerifier,
+  validateLink: ValidateBotRuntimeLink
 ): Promise<Response> {
   if (request.method !== 'POST') return oauthError('invalid_request', 405);
   const caller = await verify(request.headers.get('Authorization'), DISCORD_RUN_STREAM_PATHS[path]);
@@ -36,8 +39,15 @@ export async function handleDiscordStream(
   function statement<T extends z.ZodType>(text: string, values: readonly unknown[], schema: T) {
     return withIdentityStore(connection, ctx, store => store.maybeOne({ text, values }, schema));
   }
+  function readLink(reference: string | null, hash: Uint8Array | null, runId: string | null) {
+    return statement(
+      'SELECT * FROM uts.read_discord_stream_link($1,$2,$3,$4)',
+      [environment, reference, hash, runId],
+      BotRuntimeLinkSchema
+    );
+  }
   try {
-    const body = await readBoundedText(request.body, 2048);
+    const body = await readBoundedText(request.body, 8192);
     let data: unknown;
     try {
       data = body === null ? null : JSON.parse(body);
@@ -78,10 +88,14 @@ export async function handleDiscordStream(
       case '/internal/discord-stream/issue': {
         const input = discordStreamReference.safeParse(data);
         if (!input.success) return oauthError('invalid_request', 400);
+        const link = await readLink(input.data.reference, null, null);
+        if (!link) return invalid();
+        const valid = await validateLink(link);
+        if (valid !== 'valid') return valid === 'invalid' ? invalid() : temporarilyUnavailable();
         const ticket = `ds1.${randomCredential()}`;
         const row = await statement(
-          'SELECT uts.issue_discord_stream_ticket($1,$2,$3) AS accepted',
-          [environment, input.data.reference, await sha256(ticket)],
+          'SELECT uts.issue_discord_stream_ticket($1,$2,$3,$4) AS accepted',
+          [environment, input.data.reference, await sha256(ticket), link.grantId],
           Result
         );
         return row?.accepted ? jsonResponse({ ticket }, 200) : invalid();
@@ -90,9 +104,14 @@ export async function handleDiscordStream(
         const input = discordStreamRedemption.safeParse(data);
         if (!input.success) return oauthError('invalid_request', 400);
         const { ticket, runId } = input.data;
+        const hash = await sha256(ticket);
+        const link = await readLink(null, hash, runId);
+        if (!link) return invalid();
+        const valid = await validateLink(link);
+        if (valid !== 'valid') return valid === 'invalid' ? invalid() : temporarilyUnavailable();
         const row = await statement(
-          'SELECT * FROM uts.redeem_discord_stream_ticket($1,$2,$3)',
-          [environment, await sha256(ticket), runId],
+          'SELECT * FROM uts.redeem_discord_stream_ticket($1,$2,$3,$4)',
+          [environment, hash, runId, link.grantId],
           discordStreamTarget
         );
         return row ? jsonResponse(row, 200) : invalid();

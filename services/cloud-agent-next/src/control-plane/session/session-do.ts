@@ -1489,7 +1489,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         bot.reservation.binding.purpose !== 'discord-bot' ||
         !sameBotGrant(bot.reservation.binding, binding) ||
         bot.reservation.initialMessageId !== initialMessageId ||
-        !this.messages.some(message => message.messageId === initialMessageId) ||
+        this.metadata.initialMessage?.id !== initialMessageId ||
         bot.reservation.kiloSessionId !== this.metadata.auth.kiloSessionId ||
         bot.reservation.deadline <= Date.now() / 1000
       )

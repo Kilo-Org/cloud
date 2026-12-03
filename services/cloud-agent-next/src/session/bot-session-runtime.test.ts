@@ -14,6 +14,7 @@ import { createSessionExecutionV2Handlers } from '../router/handlers/session-exe
 import { router } from '../router/auth.js';
 import {
   BOT_SESSION_ID,
+  botDependencyUnavailable,
   registerDiscordRunStream,
   type BotGrantBinding,
 } from '../bot-work-grant.js';
@@ -355,7 +356,6 @@ describe('installation grants at the Cloud Agent Worker boundary', () => {
         const bot = await runtime.read();
         if (!bot || !(await runtime.matches(binding))) throw new Error('Missing live reservation');
         expect(messageId).toBe(bot.reservation.initialMessageId);
-        expect(session.send).toHaveBeenCalledTimes(1);
         return registerDiscordRunStream(env, bot.reservation);
       }
     );
@@ -374,6 +374,9 @@ describe('installation grants at the Cloud Agent Worker boundary', () => {
     ).toBe(200);
     expect(session.admitDiscordRunStream).not.toHaveBeenCalled();
     expect((await request('initiateFromKilocodeSessionV2', token, args)).status).toBe(403);
+    expect(session.send).not.toHaveBeenCalled();
+    session.admitDiscordRunStream.mockRejectedValueOnce(botDependencyUnavailable());
+    expect((await request('initiateFromKilocodeSessionV2', token, args, enabled)).status).toBe(503);
     expect(session.send).not.toHaveBeenCalled();
     const started = await request('initiateFromKilocodeSessionV2', token, args, enabled);
     expect(started.status).toBe(200);

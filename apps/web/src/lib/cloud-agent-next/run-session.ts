@@ -337,6 +337,7 @@ export async function runSessionToCompletion(input: RunSessionInput): Promise<Ru
   const wsManager = createWebSocketManager({
     url: wsUrl,
     ticket,
+    ...(streamReference !== undefined && { singleUseTicket: true }),
     onEvent: (event: CloudAgentEvent) => {
       processor.processEvent(event);
 

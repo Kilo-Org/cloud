@@ -259,6 +259,13 @@ function unresolvedAssignments(): string[] {
   return unresolved;
 }
 
+/** Router and cache objects the scanner sees as paths; they name no procedure. */
+const NON_PROCEDURE_PATHS: ReadonlySet<string> = new Set([
+  'organizations.groups',
+  'organizations.modes',
+  'organizations.securityAgent',
+]);
+
 const CALLED = calledProcedurePaths();
 
 describe('mobile UTS procedure coverage', () => {
@@ -266,6 +273,7 @@ describe('mobile UTS procedure coverage', () => {
     const uncovered = [...CALLED]
       .filter(
         path =>
+          !NON_PROCEDURE_PATHS.has(path) &&
           mobileUtsProcedureScope(path) === null &&
           !Object.hasOwn(KILO_API_MOBILE_SESSION_EXCLUDED_PROCEDURES, path)
       )

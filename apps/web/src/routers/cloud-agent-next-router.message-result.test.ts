@@ -107,7 +107,10 @@ let createCaller: (ctx: CallerContext) => {
     expectedWorktreeId?: string;
     messageId: string;
   }) => Promise<unknown>;
-  getSessionMessagesPage: (input: { sessionId: string; kiloSessionId?: string }) => Promise<unknown>;
+  getSessionMessagesPage: (input: {
+    sessionId: string;
+    kiloSessionId?: string;
+  }) => Promise<unknown>;
 };
 
 // Loaded after the mock factories register; a static import cannot run the jest.mock

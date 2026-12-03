@@ -214,6 +214,8 @@ export async function issuePersistedRuntimeProxyGrant(input: {
   fence: RuntimeProxyFence | null;
   token: string | null;
   mode: RuntimeProxyGrant['mode'];
+  /** The UTS sandbox grant's reserved session key; UTS refuses a handle without it. */
+  sandboxSessionKey?: string;
   now?: number;
 }): Promise<RuntimeProxyGrantIssuance> {
   const now = input.now ?? Date.now();
@@ -243,6 +245,9 @@ export async function issuePersistedRuntimeProxyGrant(input: {
         binding: {
           grantId: grant.grantId,
           sessionId: grant.sessionId,
+          ...(input.sandboxSessionKey === undefined
+            ? {}
+            : { sandboxSessionKey: input.sandboxSessionKey }),
           kiloSessionId: grant.kiloSessionId,
           authorizationId: grant.authorizationId,
           allocationId,

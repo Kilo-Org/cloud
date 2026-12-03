@@ -175,6 +175,7 @@ it('recovers a lost first issue on the next connection at the original deadline'
       fence: controlFence('connection_1', { connectionOrdinal: 1 }),
       token: signedToken(issueAt + 60_000),
       mode: 'contained' as const,
+      sandboxSessionKey: `${session.identity.sessionId}:3`,
     };
     expect(await issuePersistedRuntimeProxyGrant({ ...options, now: issueAt })).toBeNull();
     const recovered = await issuePersistedRuntimeProxyGrant({
@@ -183,8 +184,11 @@ it('recovers a lost first issue on the next connection at the original deadline'
       now: issueAt + 5_000,
     });
     const first = RuntimeHandleBindingSchema.parse(committed);
+    expect(first.sandboxSessionKey).toBe(`${session.identity.sessionId}:3`);
     expect(typeof recovered === 'string' ? jwt.decode(recovered) : null).toMatchObject({
       grantId: first.grantId,
+      sessionId: session.identity.sessionId,
+      sandboxSessionKey: first.sandboxSessionKey,
       exp: first.exp,
     });
   } finally {

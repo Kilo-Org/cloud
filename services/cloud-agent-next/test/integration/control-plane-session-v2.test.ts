@@ -3447,25 +3447,29 @@ describe('SandboxSessionV2 end-to-end with the V2 Sandbox DO and fake wrapper', 
         })
       );
       expect(logs).not.toHaveBeenCalledWith(
-        expect.objectContaining({ diagnosticEvent: 'native_startup_probe_exhausted' })
+        expect.objectContaining({ diagnosticEvent: 'native_startup_exhausted' })
       );
     }
     wrapper.close();
   });
 
-  it.each(['create', 'native launch'] as const)(
+  it.each(['create', 'native launch', 'caller launch deadline'] as const)(
     'fails the queued message when the create attempt budget is spent (%s)',
     checkCreateExhaustion,
     20_000
   );
 
-  async function checkCreateExhaustion(stage: 'create' | 'native launch'): Promise<void> {
+  async function checkCreateExhaustion(
+    stage: 'create' | 'native launch' | 'caller launch deadline'
+  ): Promise<void> {
     using logs = vi.spyOn(console, 'log');
     const sessionId = newSessionId();
     const sandboxId = isolatedSandboxId();
     const provider = createFakeProvider();
+    if (stage === 'create') provider.failure = new Error('provider unavailable');
     if (stage === 'native launch') provider.launchFailure = new NativeStartupProbeTimeoutError();
-    else provider.failure = new Error('provider unavailable');
+    const pendingLaunch = vi.fn<ProviderAdapter['launch']>(() => new Promise(() => {}));
+    if (stage === 'caller launch deadline') provider.adapter.launch = pendingLaunch;
     const sandboxStub = sandboxes.getByName(sandboxId);
     await runInDurableObject(sandboxStub, async instance => {
       await instance.getAllocationState();
@@ -3478,6 +3482,9 @@ describe('SandboxSessionV2 end-to-end with the V2 Sandbox DO and fake wrapper', 
       Object.assign(instance, {
         createProviderAdapter: () => provider.adapter,
         provider: provider.adapter,
+        ...(stage === 'caller launch deadline'
+          ? { sandboxTimers: () => ({ ...CONTROL_PLANE_TIMERS.sandbox, providerCreateMs: 2_000 }) }
+          : {}),
       });
     });
     const sessionName = sessionDoName(SESSION_OWNER_ID, sessionId);
@@ -3507,6 +3514,10 @@ describe('SandboxSessionV2 end-to-end with the V2 Sandbox DO and fake wrapper', 
       const allocation = await sandboxStub.getAllocationState();
       expect(provider.createCalls).toBe(1);
       expect(allocation.kind).toBe('creating');
+      if (stage === 'caller launch deadline') {
+        expect(provider.stopCalls).toEqual([provider.refs[0]]);
+        expect(allocation.providerRef).toBeNull();
+      }
       // The pause the first failure persisted, not the first create deadline.
       expect(allocation.createDeadlineAt).toBeLessThanOrEqual(
         Date.now() + CONTROL_PLANE_TIMERS.sandbox.providerCreateRetryMs
@@ -3554,15 +3565,25 @@ describe('SandboxSessionV2 end-to-end with the V2 Sandbox DO and fake wrapper', 
       expect((await sandboxStub.getAllocationState()).kind).toBe('stopped')
     );
     expect(provider.createCalls).toBe(2);
-    const exhaustionLogs = logs.mock.calls.flatMap(([line]) =>
-      line?.diagnosticEvent === 'native_startup_probe_exhausted' ? [line] : []
-    );
-    if (stage === 'native launch') {
-      expect(exhaustionLogs).toMatchObject([
-        { level: 'error', reason: 'native_startup_probe_timeout', attempt: 2 },
+    if (stage === 'caller launch deadline') {
+      expect(pendingLaunch).toHaveBeenCalledTimes(2);
+      expect(provider.stopCalls).toEqual(provider.refs);
+      const attemptWarnings = logs.mock.calls.flatMap(([line]) =>
+        line?.diagnosticEvent === 'create_failed' ? [line] : []
+      );
+      expect(attemptWarnings).toMatchObject([
+        { level: 'warn', launchFailure: 'launch_deadline' },
+        { level: 'warn', launchFailure: 'launch_deadline' },
       ]);
-    } else {
+    }
+    const exhaustionLogs = logs.mock.calls.flatMap(([line]) =>
+      line?.diagnosticEvent === 'native_startup_exhausted' ? [line] : []
+    );
+    if (stage === 'create') {
       expect(exhaustionLogs).toEqual([]);
+    } else {
+      const reason = stage === 'native launch' ? 'native_startup_probe_timeout' : 'launch_deadline';
+      expect(exhaustionLogs).toMatchObject([{ level: 'error', reason, attempt: 2 }]);
     }
     stream.close();
     // A fresh client opens into the same error status rather than a retrying

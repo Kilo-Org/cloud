@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { withCallScope } from '@kilocode/worker-utils';
 import {
   createSandboxNotificationDispatcher,
+  SANDBOX_NOTIFICATION_GRACE_MS,
   SANDBOX_NOTIFICATION_LIMITS,
   type NotificationLoss,
   type SandboxNotification,
@@ -156,7 +157,7 @@ describe('Sandbox notification buffering', () => {
     await pump();
     expect(calls[1]?.notification).toEqual(route('attempt-0'));
     expect(dispatcher.snapshot().bytes).toBeLessThanOrEqual(SANDBOX_NOTIFICATION_LIMITS.bytes);
-    await vi.advanceTimersByTimeAsync(2_000);
+    await vi.advanceTimersByTimeAsync(SANDBOX_NOTIFICATION_GRACE_MS + 2_000);
     expect(dispatcher.snapshot().bytes).toBe(0);
   });
 
@@ -184,7 +185,7 @@ describe('Sandbox notification buffering', () => {
       expect.objectContaining({ cause: 'capacity', droppedCount: 1 })
     );
     expect(calls).toHaveLength(1);
-    await vi.advanceTimersByTimeAsync(2_000);
+    await vi.advanceTimersByTimeAsync(SANDBOX_NOTIFICATION_GRACE_MS + 2_000);
     expect(dispatcher.snapshot().bytes).toBe(0);
   });
 
@@ -216,7 +217,7 @@ describe('Sandbox notification buffering', () => {
     dispatcher.enqueue(SESSION, route('attempt-b'));
     dispatcher.enqueue(SESSION, event('c'));
     await pump();
-    expect(calls.map(call => call.notification)).toEqual([
+    expect(calls.map(call => call.notification)).toMatchObject([
       {
         kind: 'events',
         payload: { events: [...event('a').payload.events, ...event('b').payload.events] },
@@ -312,17 +313,93 @@ describe('Sandbox notification buffering', () => {
     await pump();
     expect(calls[1]?.deadlineAt).toBe(2_100);
     await vi.advanceTimersByTimeAsync(1_000);
-    expect(dispatcher.snapshot().retained).toBe(0);
+    expect(dispatcher.snapshot().retained).toBe(1);
+    expect(calls[2]?.deadlineAt).toBe(4_100);
+    releases[2]?.();
+    await pump();
+    expect(dispatcher.snapshot()).toMatchObject({ retained: 0, bytes: 0 });
+    await vi.advanceTimersByTimeAsync(2_000);
   });
 
-  it('reports queued expiry and in-flight deadlines in one warning without sending expired entries', async () => {
+  it('delivers a transcript batch after the held sends ahead of it expire at their deadline', async () => {
+    const { dispatcher, calls, releases, diagnostics } = harness();
+    for (let index = 0; index < 4; index++) dispatcher.enqueue(`lane-${index}`, route('held'));
+    await pump();
+    dispatcher.enqueue('sibling', event('late'));
+    await pump();
+    expect(dispatcher.snapshot()).toMatchObject({ pending: 1, active: 4 });
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(calls.map(call => call.notification.kind)).toEqual([
+      'route',
+      'route',
+      'route',
+      'route',
+      'events',
+    ]);
+    const delivered = calls[4];
+    expect(delivered?.notification.kind).toBe('events');
+    expect(
+      delivered?.notification.kind === 'events' ? delivered.notification.payload : undefined
+    ).toMatchObject({ delivery: { id: expect.any(String), expiresAt: 4_000 } });
+
+    releases[4]?.();
+    await pump();
+    expect(dispatcher.snapshot()).toMatchObject({ retained: 0, bytes: 0, active: 0, lanes: 0 });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(diagnostics.filter(loss => loss.eventCount > 0)).toEqual([]);
+  });
+
+  it('retries an expired transcript send with the same immutable payload and delivery identity', async () => {
+    const { dispatcher, calls, releases, diagnostics } = harness();
+    dispatcher.enqueue(SESSION, event('again'));
+    await pump();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(calls).toHaveLength(2);
+    expect(calls[1]?.notification).toBe(calls[0]?.notification);
+    expect(calls[1]?.deadlineAt).toBe(4_000);
+    releases[1]?.();
+    await pump();
+    expect(dispatcher.snapshot()).toMatchObject({ retained: 0, bytes: 0, active: 0, lanes: 0 });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(diagnostics).toEqual([]);
+  });
+
+  it('records one expiry with attempts and event count when the receiver stays slow past the grace', async () => {
+    const { dispatcher, calls, diagnostics } = harness();
+    dispatcher.enqueue(SESSION, event('stalled'));
+    await pump();
+    await vi.advanceTimersByTimeAsync(SANDBOX_NOTIFICATION_GRACE_MS + 2_000);
+    expect(calls).toHaveLength(5);
+    expect(dispatcher.snapshot()).toMatchObject({ retained: 0, bytes: 0, active: 0, lanes: 0 });
+    expect(diagnostics).toEqual([
+      {
+        cause: 'expired',
+        droppedCount: 1,
+        eventCount: 1,
+        attempts: 5,
+        droppedBytes: expect.any(Number),
+        maxQueueAgeMs: SANDBOX_NOTIFICATION_GRACE_MS,
+        sessionId: SESSION,
+        expiry: {
+          send_deadline: {
+            droppedCount: 1,
+            kindCounts: { events: 1 },
+            maxQueueWaitMs: 8_000,
+            maxSendDurationMs: 2_000,
+            maxActiveLanes: 1,
+          },
+        },
+      },
+    ]);
+  });
+
+  it('expires route and outcome once without retrying critical traffic', async () => {
     const { dispatcher, calls, releases, diagnostics } = harness();
     dispatcher.enqueue(SESSION, route('released'));
     await pump();
     await vi.advanceTimersByTimeAsync(100);
     dispatcher.enqueue(SESSION, route('held'));
-    dispatcher.enqueue(SESSION, event('a'));
-    dispatcher.enqueue(SESSION, event('b'));
     dispatcher.enqueue(SESSION, outcome(SESSION));
     await pump();
     expect(calls).toHaveLength(1);
@@ -334,20 +411,20 @@ describe('Sandbox notification buffering', () => {
 
     await vi.advanceTimersByTimeAsync(1_800);
     expect(calls).toHaveLength(2);
-    expect(dispatcher.snapshot()).toMatchObject({ pending: 0, retained: 0, bytes: 0 });
-    expect(diagnostics).toEqual([]);
     await vi.advanceTimersByTimeAsync(2_000);
     expect(diagnostics).toEqual([
       {
         cause: 'expired',
-        droppedCount: 4,
+        droppedCount: 2,
+        eventCount: 0,
+        attempts: 1,
         droppedBytes: expect.any(Number),
         maxQueueAgeMs: 2_000,
         sessionId: SESSION,
         expiry: {
           queue_expiry: {
-            droppedCount: 3,
-            kindCounts: { events: 2, outcome: 1 },
+            droppedCount: 1,
+            kindCounts: { outcome: 1 },
             maxQueueWaitMs: 2_000,
             maxActiveLanes: 1,
           },
@@ -389,6 +466,8 @@ describe('Sandbox notification buffering', () => {
       {
         cause: 'wrapper',
         droppedCount: Number.MAX_SAFE_INTEGER,
+        eventCount: 0,
+        attempts: 0,
         droppedBytes: 0,
         maxQueueAgeMs: 0,
       },
@@ -420,7 +499,14 @@ describe('Sandbox notification buffering', () => {
     expect(dispatcher.snapshot()).toMatchObject({ retained: 0, bytes: 0, active: 0, lanes: 0 });
     await vi.advanceTimersByTimeAsync(2_000);
     expect(diagnostics).toEqual([
-      { cause: 'failed', droppedCount: 1, droppedBytes: expect.any(Number), maxQueueAgeMs: 0 },
+      {
+        cause: 'failed',
+        droppedCount: 1,
+        eventCount: 1,
+        attempts: 1,
+        droppedBytes: expect.any(Number),
+        maxQueueAgeMs: 0,
+      },
     ]);
     expect(JSON.stringify(diagnostics)).not.toMatch(/sensitive|unsafe/);
     expect(dispatcher.snapshot().losses).toEqual([]);

@@ -2018,7 +2018,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Instalatu Kiloren GitHub aplikazioa Dependabot-en abisuak automatikoki sinkronizatzeko eta zure biltegietako segurtasun-aurkikuntzak kudeatzeko.",
-      "connectOwnerOnly": "Eskatu erakundeko jabe bati edo administratzaile bati {{platform}} konekta dezan.",
       "connectTitle": "Konektatu GitHub hasteko",
       "couldNotLoad": "Ezin izan da segurtasun-agentea kargatu.",
       "installApp": "Instalatu GitHub aplikazioa",

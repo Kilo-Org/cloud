@@ -2,6 +2,10 @@ import { timingSafeEqual } from '@kilocode/encryption';
 import { NextResponse } from 'next/server';
 import { waitUntil } from '@vercel/functions';
 import {
+  STS_WEB_BOT_SESSION_CALLBACK,
+  STS_WEB_SECURITY_ANALYSIS_CALLBACK,
+  STS_WEB_CODE_REVIEW_AGENT_CALLBACK,
+  STS_WEB_CODE_REVIEW_STATUS_CALLBACK,
   STS_WEB_BENCHMARK_BOT_TOKEN_MINT,
   STS_WEB_MCP_CATALOG_TOKEN_MINT,
   STS_WEB_MODELS_HEALTH_READ,
@@ -264,20 +268,19 @@ type ReceiverMode = 'legacy' | 'dual' | 'sts';
 /**
  * One receiving edge: its switch, how its legacy credential travels and the grants STS policy
  * gives its senders.
- * - `switch`: the Vercel variable. Absent, empty or `legacy` keeps only the route's legacy check,
- *   exactly as before, with no STS work; `dual` also accepts an STS token; `sts` accepts only
- *   the token. Any other value refuses every request with 503.
+ * - `switch`: when omitted the edge requires an STS token. If defined, an unset variable, an
+ *   empty value or `legacy` keeps only the route's legacy check; `dual` also accepts an STS
+ *   token; `sts` accepts only the token. Any other value refuses every request with 503.
+ * - `nonProductionSwitch`: the same switch contract outside production only; production
+ *   always requires an STS token.
  * - `legacyHeaders`: every header the route's legacy check reads.
  * - `bearerSecret`: the legacy secret travels as `Authorization: Bearer <secret>`, the header an
  *   STS token uses too. Under `dual` the route's legacy check runs first on every bearer and an
  *   exact match is legacy; under `sts` every bearer is an STS token and the secret is never read.
- *
- * The code review status callback (`/api/internal/code-review-status/{reviewId}`) is not an edge:
- * its derived token binds the review and attempt, and a scope-only token would not. It moves with
- * the per-resource callback capability (M190).
  */
 type ReceiverEdge = {
-  switch: string;
+  switch?: string;
+  nonProductionSwitch?: string;
   legacyHeaders: readonly string[];
   bearerSecret?: true;
   grants: readonly [ServiceGrant, ...ServiceGrant[]];
@@ -299,8 +302,29 @@ const BENCHMARK = { workload: 'auto-routing-benchmark', caller: 'auto-routing-be
 const CLOUD_AGENT_NEXT = { workload: 'cloud-agent-next', caller: 'cloud-agent-next' } as const;
 
 const RECEIVER_EDGES = {
+  bot_session_callback: {
+    switch: 'BOT_SESSION_CALLBACK_RECEIVER_AUTH',
+    legacyHeaders: ['x-bot-callback-token'],
+    grants: [{ scope: STS_WEB_BOT_SESSION_CALLBACK.scope, ...CLOUD_AGENT_NEXT }],
+  },
+  security_analysis_callback: {
+    switch: 'SECURITY_ANALYSIS_CALLBACK_RECEIVER_AUTH',
+    legacyHeaders: ['x-callback-token'],
+    grants: [{ scope: STS_WEB_SECURITY_ANALYSIS_CALLBACK.scope, ...CLOUD_AGENT_NEXT }],
+  },
+  code_review_status: {
+    switch: 'CODE_REVIEW_STATUS_RECEIVER_AUTH',
+    legacyHeaders: ['x-callback-token'],
+    grants: [
+      {
+        scope: STS_WEB_CODE_REVIEW_STATUS_CALLBACK.scope,
+        workload: 'kilo-code-review-worker',
+        caller: 'kilo-code-review-worker',
+      },
+      { scope: STS_WEB_CODE_REVIEW_AGENT_CALLBACK.scope, ...CLOUD_AGENT_NEXT },
+    ],
+  },
   bouncer_watch_bot_mint: {
-    switch: 'WATCH_BOT_MINT_RECEIVER_AUTH',
     legacyHeaders: [],
     grants: [
       {
@@ -338,52 +362,51 @@ const RECEIVER_EDGES = {
     grants: [{ scope: STS_WEB_BENCHMARK_BOT_TOKEN_MINT.scope, ...BENCHMARK }],
   },
   auto_routing_pool_pins: {
-    switch: 'AUTO_ROUTING_POOL_PINS_RECEIVER_AUTH',
+    nonProductionSwitch: 'AUTO_ROUTING_POOL_PINS_RECEIVER_AUTH',
     legacyHeaders: SECRET_HEADERS,
     grants: [{ scope: WEB_AUTO_ROUTING_POOL_PINS_WRITE, ...BENCHMARK }],
   },
   auto_routing_production_profile: {
-    switch: 'AUTO_ROUTING_PRODUCTION_PROFILE_RECEIVER_AUTH',
+    nonProductionSwitch: 'AUTO_ROUTING_PRODUCTION_PROFILE_RECEIVER_AUTH',
     legacyHeaders: ['authorization'],
     bearerSecret: true,
     grants: [{ scope: WEB_AUTO_ROUTING_PRODUCTION_PROFILE_READ, ...BENCHMARK }],
   },
   usage_receipts: {
-    switch: 'USAGE_RECEIPTS_RECEIVER_AUTH',
+    nonProductionSwitch: 'USAGE_RECEIPTS_RECEIVER_AUTH',
     legacyHeaders: SECRET_HEADERS,
     grants: [{ scope: WEB_USAGE_RECEIPTS_READ, ...BENCHMARK }],
   },
   claude_billing_payer_state: {
-    switch: 'CLAUDE_BILLING_PAYER_STATE_RECEIVER_AUTH',
-    legacyHeaders: SECRET_HEADERS,
+    legacyHeaders: [],
     grants: [
       { scope: WEB_CLAUDE_BILLING_PAYER_STATE_READ, workload: 'ai-gateway', caller: 'ai-gateway' },
     ],
   },
   byoc_credentials_read: {
-    switch: 'BYOC_CREDENTIALS_RECEIVER_AUTH',
+    nonProductionSwitch: 'BYOC_CREDENTIALS_RECEIVER_AUTH',
     legacyHeaders: ['x-internal-api-key'],
     grants: [{ scope: WEB_BYOC_CREDENTIALS_READ, ...CLOUD_AGENT_NEXT }],
   },
   byoc_credentials_write: {
-    switch: 'BYOC_CREDENTIALS_RECEIVER_AUTH',
+    nonProductionSwitch: 'BYOC_CREDENTIALS_RECEIVER_AUTH',
     legacyHeaders: ['x-internal-api-key'],
     grants: [{ scope: WEB_BYOC_CREDENTIALS_WRITE, ...CLOUD_AGENT_NEXT }],
   },
   hosted_workspace_refresh: {
-    switch: 'HOSTED_WORKSPACE_REFRESH_RECEIVER_AUTH',
+    nonProductionSwitch: 'HOSTED_WORKSPACE_REFRESH_RECEIVER_AUTH',
     legacyHeaders: SECRET_HEADERS,
     grants: [{ scope: WEB_HOSTED_WORKSPACE_PULL_REQUESTS_REFRESH, ...CLOUD_AGENT_NEXT }],
   },
   glanceable_snapshot: {
-    switch: 'GLANCEABLE_SNAPSHOT_RECEIVER_AUTH',
+    nonProductionSwitch: 'GLANCEABLE_SNAPSHOT_RECEIVER_AUTH',
     legacyHeaders: ['x-internal-secret'],
     grants: [
       { scope: WEB_GLANCEABLE_SNAPSHOT_READ, workload: 'notifications', caller: 'notifications' },
     ],
   },
   compute_balance_alert: {
-    switch: 'COMPUTE_BALANCE_ALERT_RECEIVER_AUTH',
+    nonProductionSwitch: 'COMPUTE_BALANCE_ALERT_RECEIVER_AUTH',
     legacyHeaders: SECRET_HEADERS,
     grants: [
       {
@@ -394,12 +417,12 @@ const RECEIVER_EDGES = {
     ],
   },
   scim_sync: {
-    switch: 'SCIM_SYNC_RECEIVER_AUTH',
+    nonProductionSwitch: 'SCIM_SYNC_RECEIVER_AUTH',
     legacyHeaders: SECRET_HEADERS,
     grants: [{ scope: WEB_SCIM_SYNC, workload: 'cloudflare-scim-sync', caller: 'scim-sync' }],
   },
   user_data_exports_ready: {
-    switch: 'USER_DATA_EXPORT_READY_RECEIVER_AUTH',
+    nonProductionSwitch: 'USER_DATA_EXPORT_READY_RECEIVER_AUTH',
     legacyHeaders: SECRET_HEADERS,
     grants: [
       {
@@ -422,7 +445,7 @@ const RECEIVER_EDGES = {
     ],
   },
   security_notifications: {
-    switch: 'SECURITY_NOTIFICATIONS_RECEIVER_AUTH',
+    nonProductionSwitch: 'SECURITY_NOTIFICATIONS_RECEIVER_AUTH',
     legacyHeaders: SECRET_HEADERS,
     grants: [
       {
@@ -451,7 +474,11 @@ export const SECURITY_NOTIFICATIONS_SCOPES = {
 export type InternalServiceCaller = { credential: 'legacy' } | { credential: 'sts'; scope: string };
 
 function receiverMode(edge: ReceiverEdge): ReceiverMode | null {
-  const value = process.env[edge.switch];
+  const production =
+    process.env.VERCEL_ENV === 'production' || process.env.VERCEL_TARGET_ENV === 'production';
+  const selector = edge.switch ?? (production ? undefined : edge.nonProductionSwitch);
+  if (selector === undefined) return 'sts';
+  const value = process.env[selector];
   if (value === undefined || value === '' || value === 'legacy') return 'legacy';
   return value === 'dual' || value === 'sts' ? value : null;
 }
@@ -494,7 +521,15 @@ export async function authorizeInternalServiceRequest(
 ): Promise<NextResponse | InternalServiceCaller> {
   const config: ReceiverEdge = RECEIVER_EDGES[edge];
   const mode = receiverMode(config);
-  if (mode === 'legacy') return legacyResult(legacy);
+  if (mode === 'legacy') {
+    if (
+      (edge === 'bot_session_callback' || edge === 'security_analysis_callback') &&
+      request.headers.has('authorization')
+    ) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+    return legacyResult(legacy);
+  }
   if (mode === null) {
     log('internal_service_auth_misconfigured', { route });
     return serviceUnavailable();
@@ -588,9 +623,9 @@ export function authorizeInternalRouteRequest(
 
 /**
  * The RFC 9728 metadata of `<origin>/api/internal`, the document every receiver edge's challenge
- * names: this deployment's STS issuer and the scopes of the edges whose switch is `dual` or `sts`.
- * A plain 404 while no edge accepts STS tokens or the deployment has no STS environment, issuer and
- * canonical origin. It reads configuration only: no request value, secret or key set.
+ * names: this deployment's STS issuer and the scopes the receiver admits. A plain 404 when
+ * the deployment has no STS environment, issuer and canonical origin. It reads configuration
+ * only: no request value, secret or key set.
  */
 export async function internalServiceResourceMetadata(): Promise<Response> {
   const notFound = new Response(null, { status: 404 });
@@ -599,7 +634,6 @@ export async function internalServiceResourceMetadata(): Promise<Response> {
     const mode = receiverMode(edge);
     if (mode === 'dual' || mode === 'sts') for (const grant of edge.grants) scopes.add(grant.scope);
   }
-  if (scopes.size === 0) return notFound;
   const deployment = await webStsDeployment();
   if (deployment === null) return notFound;
   return Response.json(

@@ -1,11 +1,20 @@
-# Registration only: the standalone Pages secret sync workflow (sync-pages-secrets.yml). There is
-# no environment, identity or grant yet. The exact grant — the deploy-pages-dev GitHub environment,
-# the four names and a Cloudflare deploy token — is in the pull request body and must land
-# separately.
-#
-# The sync job needs a dedicated API token scoped to the existing Pages Worker, stored only
-# in the CI workload's secret folder. Until its grant and the protected GitHub environment
-# exist, a dispatch either skips the sync job or fails before any secret is written.
+# The protected Pages sync dispatch reads four shared Worker values and one CI-only API token.
+# Keep the account-owned, Worker-scoped API token in /ci/ci-deploy-pages-dev, never /shared.
 workload: ci-deploy-pages-dev
-registered: true
-secrets: []
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/cloud
+  repositoryId: '1145038391'
+  repositoryOwnerId: '201822503'
+  environment: deploy-pages-dev
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/sync-pages-secrets.yml@refs/heads/main]
+  events: [workflow_dispatch]
+secrets:
+  - NOTEBOOK_CLOUD_APP_SESSION_KEYS
+  - PAGES_KILO_EXCHANGE_SECRET
+  - PAGES_SLACK_BOT_TOKEN
+  - PAGES_SLACK_SIGNING_SECRET
+  - PAGES_WORKER_SECRET_SYNC_CLOUDFLARE_TOKEN
+localOnlySecrets: [PAGES_WORKER_SECRET_SYNC_CLOUDFLARE_TOKEN]

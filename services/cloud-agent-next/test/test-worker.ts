@@ -90,6 +90,7 @@ export {
   SentryDisabledProbe,
 } from './integration/helpers/sentry-durable-object.js';
 export { PreviewTunnel } from '../src/preview-tunnel/preview-tunnel-do.js';
+export { AwsStackProxy } from '../src/aws-stack-proxy/aws-stack-proxy-do.js';
 
 type TestEnv = {
   CLOUD_AGENT_REPORT_QUEUE: Queue<CloudAgentQueueReport>;

@@ -27,7 +27,10 @@ import type {
   GatewayRequest,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import { getFraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
-import { limitHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/header-limits';
+import {
+  GATEWAY_HEADER_VALUE_MAX_LENGTH,
+  limitHeaderValue,
+} from '@kilocode/web-shared/lib/ai-gateway/header-limits';
 import { normalizeProjectId } from '@kilocode/web-shared/lib/normalizeProjectId';
 import { BENCHMARK_PROJECT_PREFIX } from '@kilocode/auto-routing-contracts';
 import { getXKiloCodeVersionNumber } from '@kilocode/web-shared/lib/userAgent';
@@ -65,7 +68,6 @@ import {
   vercelProviderMetadataSchema,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.shared';
 import { applyUsagePricing } from '@kilocode/web-shared/lib/ai-gateway/usage-cost';
-import { getCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
 import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
 import type { UserByokProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import {
@@ -1056,6 +1058,16 @@ export function extractHeaderAndLimitLength(request: NextRequest, name: string) 
   return limitHeaderValue(request.headers.get(name));
 }
 
+/**
+ * The Kilo client's parent task (session) id, sent by sub-agent sessions. An id longer than the
+ * header bound is unknown: truncating it could merge two parents that share a prefix.
+ */
+export function extractParentSessionId(request: NextRequest) {
+  const value = request.headers.get('x-kilocode-parent-taskid')?.trim();
+  if (!value || value.length > GATEWAY_HEADER_VALUE_MAX_LENGTH) return null;
+  return value;
+}
+
 export function extractFraudAndProjectHeaders(request: NextRequest) {
   return {
     fraudHeaders: getFraudDetectionHeaders(request.headers),
@@ -1658,7 +1670,7 @@ export function countAndStoreEmbeddingUsage(
 
     // Keeps the real upstream cost as `market_cost`, then applies custom pricing and the free-model
     // or BYOK zeroing, as chat does.
-    applyUsagePricing(usageStats, usageContext, await getCustomPricingConfig());
+    applyUsagePricing(usageStats, usageContext);
     return usageStats;
   });
 

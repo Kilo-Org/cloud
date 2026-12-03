@@ -24,12 +24,6 @@ import { GEMMA_4_26B_A4B_IT_FREE_ID } from '@kilocode/web-shared/lib/ai-gateway/
 import { EmptyFraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
 import { EMPTY_PREFERRED_PROVIDER_ORDER_CONFIG } from '@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-order';
 import type { PreferredProviderOrderConfig } from '@kilocode/db/schema-types';
-import { getCustomPricing } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing.constants';
-import { TEST_CUSTOM_PRICING_CONFIG } from '@kilocode/web-shared/tests/helpers/custom-pricing.helper';
-
-function customPricingFor(model: string) {
-  return getCustomPricing(TEST_CUSTOM_PRICING_CONFIG, model);
-}
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/vercel', () => ({
   applyVercelSettings: jest.fn(),
@@ -50,6 +44,11 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', 
 
 const USER_GATEWAY_TEST_MODEL = 'vendor/user-gateway-test-model';
 const USER_GATEWAY_TEST_ORDER = ['google-vertex', 'amazon-bedrock'];
+
+jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-pricing-config', () => ({
+  ...jest.requireActual<object>('@kilocode/web-shared/lib/ai-gateway/custom-pricing-config'),
+  getCustomPricingConfig: jest.fn(async () => ({ free_models: [] })),
+}));
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-order-config', () => ({
   getPreferredProviderOrderConfig: jest.fn(async () => ({
@@ -99,21 +98,13 @@ function makeMessagesRequest(model: string): Extract<GatewayRequest, { kind: 'me
 }
 
 describe('removeUnsupportedRequestServiceTier', () => {
-  it.each([
-    {
-      model: 'google/gemini-3.8-flash',
-      reason: 'non-fallback custom pricing',
-    },
-    {
-      model: GEMMA_4_26B_A4B_IT_FREE_ID,
-      reason: 'auto small free model',
-    },
-  ])('removes and logs the request-level tier for $reason', ({ model, reason }) => {
+  it('removes and logs the request-level tier for the auto small free model', () => {
+    const model = GEMMA_4_26B_A4B_IT_FREE_ID;
     const request = makeRequest(model);
     request.body.service_tier = 'priority';
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
 
-    removeUnsupportedRequestServiceTier(model, request, customPricingFor(model));
+    removeUnsupportedRequestServiceTier(model, request);
 
     expect(request.body.service_tier).toBeUndefined();
     expect(warn).toHaveBeenCalledWith(
@@ -122,7 +113,7 @@ describe('removeUnsupportedRequestServiceTier', () => {
         model,
         requestKind: 'chat_completions',
         serviceTier: 'priority',
-        reason,
+        reason: 'auto small free model',
       }
     );
     warn.mockRestore();
@@ -131,12 +122,12 @@ describe('removeUnsupportedRequestServiceTier', () => {
   it.each(['auto', 'default', 'flex', 'priority', 'scale'] as const)(
     'records the recognized tier verbatim (%s)',
     tier => {
-      const model = 'google/gemini-3.8-flash';
+      const model = GEMMA_4_26B_A4B_IT_FREE_ID;
       const request = makeRequest(model);
       request.body.service_tier = tier;
       const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
 
-      removeUnsupportedRequestServiceTier(model, request, customPricingFor(model));
+      removeUnsupportedRequestServiceTier(model, request);
 
       expect(request.body.service_tier).toBeUndefined();
       expect(warn).toHaveBeenCalledWith(
@@ -150,12 +141,12 @@ describe('removeUnsupportedRequestServiceTier', () => {
   it.each(['unrecognized-tier', 'constructor', '__proto__', 42, null] as const)(
     'records only a recognized tier value (%s)',
     tier => {
-      const model = 'google/gemini-3.8-flash';
+      const model = GEMMA_4_26B_A4B_IT_FREE_ID;
       const request = makeRequest(model);
       request.body.service_tier = tier as unknown as typeof request.body.service_tier;
       const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
 
-      removeUnsupportedRequestServiceTier(model, request, customPricingFor(model));
+      removeUnsupportedRequestServiceTier(model, request);
 
       expect(request.body.service_tier).toBeUndefined();
       expect(warn).toHaveBeenCalledWith(
@@ -164,20 +155,20 @@ describe('removeUnsupportedRequestServiceTier', () => {
           model,
           requestKind: 'chat_completions',
           serviceTier: 'unrecognized',
-          reason: 'non-fallback custom pricing',
+          reason: 'auto small free model',
         }
       );
       warn.mockRestore();
     }
   );
 
-  it.each(['moonshotai/kimi-k3', 'vendor/standard-model'])(
+  it.each(['google/gemini-3.8-flash', 'vendor/standard-model'])(
     'preserves the request-level tier for %s',
     model => {
       const request = makeRequest(model);
       request.body.service_tier = 'priority';
 
-      removeUnsupportedRequestServiceTier(model, request, customPricingFor(model));
+      removeUnsupportedRequestServiceTier(model, request);
 
       expect(request.body.service_tier).toBe('priority');
     }

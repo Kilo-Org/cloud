@@ -29,6 +29,17 @@ export function assertKiloTokenLifetimeWithinCap(expiresInSeconds: number): void
 const organizationRole = z.enum(ORGANIZATION_ROLES);
 
 /**
+ * The verified UTS grant (`sid`, and its access token's UTC seconds) that Web names in its signed
+ * internal credential for Session Ingest's relay ticket mint, so the ticket and its socket recheck
+ * the grant's revocation. Minted only by the token policy path, like `cloudAgentAuthority`.
+ */
+export const RelayGrantClaimSchema = z.strictObject({
+  sid: z.uuid(),
+  issuedAt: z.number().int().positive(),
+  expiresAt: z.number().int().positive(),
+});
+
+/**
  * All known fields that can appear in a Kilo user JWT, sourced from
  * generateApiToken() / generateOrganizationApiToken() in apps/web/src/lib/auth/kilo-token-signing.ts.
  * All optional fields beyond version+kiloUserId default to undefined when absent.
@@ -55,6 +66,7 @@ export const kiloTokenPayload = z.object({
   runtimeAdmission: RuntimeAdmissionSchema.optional(),
   runtimeAuthorization: CloudAgentNextRuntimeAuthorizationClaimSchema.optional(),
   cloudAgentAuthority: CloudAgentAuthoritySchema.optional(),
+  relayGrant: RelayGrantClaimSchema.optional(),
   // Standard JWT claims
   iat: z.number().optional(),
   exp: z.number().optional(),
@@ -66,7 +78,7 @@ export type KiloTokenPayload = z.infer<typeof kiloTokenPayload>;
 // kilo-token-policy.ts), which enforces the delegated-workload binding. The strict
 // parse makes that boundary a runtime refusal, not just a TypeScript one.
 const signKiloTokenPayload = kiloTokenPayload
-  .omit({ iat: true, exp: true, cloudAgentAuthority: true })
+  .omit({ iat: true, exp: true, cloudAgentAuthority: true, relayGrant: true })
   .strict();
 
 /**

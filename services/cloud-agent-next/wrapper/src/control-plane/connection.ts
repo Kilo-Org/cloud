@@ -11,6 +11,8 @@ import {
   RUNTIME_INSTRUCTIONS_VERSION,
   RUNTIME_WEB_SEARCH_HEADER,
   RUNTIME_WEB_SEARCH_VERSION,
+  REVIEW_PUBLICATION_HEADER,
+  REVIEW_PUBLICATION_VERSION,
 } from '../../../src/shared/control-plane-runtime-contract.js';
 import {
   CONTROL_PLANE_PROTOCOL_VERSION,
@@ -87,6 +89,7 @@ export type ControlPlaneConnectionOptions = {
   proxyUrl?: string;
   allocationId: string;
   timers: ControlPlaneTimers;
+  snapshotRestoreConfirmed?: true;
   wrapperId?: string;
   /** Sent as an upgrade header so the Worker can attribute runs to Kilo v1 or v2. */
   runtimeHarness?: RuntimeHarness;
@@ -291,6 +294,7 @@ export function createControlPlaneConnection(
           allocationId: options.allocationId,
           protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION,
           ...(FALLBACK_HELLO_CAPABILITIES[index] ?? {}),
+          ...(options.snapshotRestoreConfirmed ? { snapshotRestoreConfirmed: true } : {}),
         })
       )
         return;
@@ -446,6 +450,7 @@ export function createControlPlaneConnection(
           [WORKSPACE_CONFIGURATION_HEADER]: WORKSPACE_CONFIGURATION_VERSION,
           [RUNTIME_INSTRUCTIONS_HEADER]: RUNTIME_INSTRUCTIONS_VERSION,
           [RUNTIME_WEB_SEARCH_HEADER]: RUNTIME_WEB_SEARCH_VERSION,
+          [REVIEW_PUBLICATION_HEADER]: REVIEW_PUBLICATION_VERSION,
           ...(options.runtimeHarness ? { [RUNTIME_HARNESS_HEADER]: options.runtimeHarness } : {}),
           ...(options.runtimeVersions?.kiloCliVersion
             ? { [KILO_CLI_VERSION_HEADER]: options.runtimeVersions.kiloCliVersion }
@@ -486,6 +491,7 @@ export function createControlPlaneConnection(
           protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION,
           heartbeatAck: true,
           workspaceSnapshots: true,
+          ...(options.snapshotRestoreConfirmed ? { snapshotRestoreConfirmed: true } : {}),
           redactsNamedSecrets: true,
           installsSkillsSh: true,
           startCommands: true,

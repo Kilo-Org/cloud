@@ -27,11 +27,13 @@ function validationResult(available: boolean) {
  * caller's authentication already proved the membership, so the member subject
  * needs no `allowNonMember`.
  */
-async function validateForOrganizationMember(params: {
+async function availableForOrganizationMember(params: {
   organizationId: string;
   kiloUserId: string;
   modelId: string;
   countryCode: string | null;
+  fromDb?: typeof readDb;
+  requireCustomRouterLookup?: boolean;
 }) {
   try {
     const catalog = await organizationMemberCatalog({
@@ -39,19 +41,58 @@ async function validateForOrganizationMember(params: {
       kiloUserId: params.kiloUserId,
       countryCode: params.countryCode,
       endpoint: 'openrouter/models/validate',
+      ...(params.fromDb && { fromDb: params.fromDb }),
+      ...(params.requireCustomRouterLookup &&
+        isCustomRouterModelId(params.modelId) && { requireCustomRouterLookup: true }),
     });
     // The composed catalog already carries the custom routers usable in this context as
     // their virtual model ids, so one membership test covers catalog and router ids alike.
-    return validationResult(catalog.data.some(model => model.id === params.modelId));
+    return catalog.data.some(model => model.id === params.modelId);
   } catch (error) {
     // An organization this credential can no longer read offers nothing to retry, and the
     // catalog route reports the same read as a failure rather than models, so it reads as
     // no available models instead of a failed check.
     if (isUnreadableOrganizationError(error)) {
-      return validationResult(false);
+      return false;
     }
     throw error;
   }
+}
+
+export async function isGatewayModelAvailable(params: {
+  modelId: string;
+  countryCode: string | null;
+  payer?: { kiloUserId: string; organizationId: string | null };
+  fromDb?: typeof readDb;
+  requireCustomRouterLookup?: boolean;
+}): Promise<boolean> {
+  const { modelId, countryCode, payer, fromDb } = params;
+  if (payer?.organizationId) {
+    return availableForOrganizationMember({
+      organizationId: payer.organizationId,
+      kiloUserId: payer.kiloUserId,
+      modelId,
+      countryCode,
+      fromDb,
+      ...(params.requireCustomRouterLookup && { requireCustomRouterLookup: true }),
+    });
+  }
+
+  const models = await getEnhancedOpenRouterModels({ countryCode, fromDb: fromDb ?? readDb });
+  if (!Array.isArray(models.data)) {
+    throw new Error('Model catalog returned invalid data');
+  }
+  const byokModels = payer ? await getDirectByokModelsForUser(payer.kiloUserId) : [];
+  const customRouters =
+    payer && isCustomRouterModelId(modelId)
+      ? await listUsableCustomRouters({ userId: payer.kiloUserId, organizationId: null })
+      : [];
+  return (
+    appendLocalFakeDeterministicCatalogModels(models.data.concat(byokModels)).some(
+      model => model.id === modelId
+    ) ||
+    customRouters.some(router => customRouterModelId(router.ownerType, router.slug) === modelId)
+  );
 }
 
 /**
@@ -78,34 +119,13 @@ export async function handleModelValidationRequest(request: NextRequest) {
   if (auth?.authFailedResponse) return auth.authFailedResponse;
   const countryCode = requestCountryCode(request.headers);
   try {
-    if (auth?.organizationId && auth.user) {
-      return await validateForOrganizationMember({
-        organizationId: auth.organizationId,
-        kiloUserId: auth.user.id,
-        modelId: bodyResult.data.modelId,
-        countryCode,
-      });
-    }
-
-    const models = await getEnhancedOpenRouterModels({
+    const available = await isGatewayModelAvailable({
+      modelId: bodyResult.data.modelId,
       countryCode,
-      fromDb: readDb,
+      payer: auth?.user
+        ? { kiloUserId: auth.user.id, organizationId: auth.organizationId ?? null }
+        : undefined,
     });
-    if (!Array.isArray(models.data)) {
-      throw new Error('Model catalog returned invalid data');
-    }
-    const byokModels = auth?.user ? await getDirectByokModelsForUser(auth.user.id) : [];
-    const customRouters =
-      auth?.user && isCustomRouterModelId(bodyResult.data.modelId)
-        ? await listUsableCustomRouters({ userId: auth.user.id, organizationId: null })
-        : [];
-    const available =
-      appendLocalFakeDeterministicCatalogModels(models.data.concat(byokModels)).some(
-        model => model.id === bodyResult.data.modelId
-      ) ||
-      customRouters.some(
-        router => customRouterModelId(router.ownerType, router.slug) === bodyResult.data.modelId
-      );
     return validationResult(available);
   } catch (error) {
     captureException(error, {

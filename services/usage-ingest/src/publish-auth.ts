@@ -17,13 +17,10 @@ import {
 } from './sts';
 
 /**
- * `USAGE_INGEST_PUBLISH_AUTH`, the per-receiver switch and its rollback:
- * - absent or `legacy`: only the publish secret, exactly as before this switch existed;
- * - `dual`: the publish secret, or an STS token of `STS_USAGE_PUBLISH` (all three publish paths);
- * - `sts`: only an STS token.
- * Any other value refuses every publish with 503.
+ * Production requires STS without a selector. The staging publish switch preserves
+ * the shared-secret default and can admit STS after its senders are configured.
  */
-export type PublishAuthMode = 'legacy' | 'dual' | 'sts';
+type PublishAuthMode = 'legacy' | 'dual' | 'sts';
 
 export type PublishAuthEnv = StsEnv & {
   USAGE_INGEST_PUBLISH_SECRET?: string;
@@ -39,7 +36,9 @@ export type PublishAuthEnv = StsEnv & {
  */
 export type PublishAuthFields = { auth?: 'legacy' | 'sts'; auth_caller?: string };
 
-export function publishAuthMode(value: string | undefined): PublishAuthMode | null {
+function publishAuthMode(env: PublishAuthEnv): PublishAuthMode | null {
+  if (env.STS_ENVIRONMENT !== 'staging') return 'sts';
+  const value = env.USAGE_INGEST_PUBLISH_AUTH;
   if (value === undefined || value === 'legacy') return 'legacy';
   return value === 'dual' || value === 'sts' ? value : null;
 }
@@ -75,13 +74,11 @@ function errorResponse(error: string, status: number): Response {
 }
 
 /**
- * The RFC 9728 metadata the publish routes' challenges point at, served at
- * `RESOURCE_METADATA_PATH` only while `USAGE_INGEST_PUBLISH_AUTH` is `dual` or `sts` and the STS
- * issuer and environment are valid. Built from the same fixed origin, issuer and single publish
- * scope as the verifier, never from the request. `null`: the path stays an ordinary 404.
+ * The RFC 9728 metadata named by the publish routes' challenges, served whenever
+ * STS admission is enabled and its issuer and environment are valid.
  */
 export function publishResourceMetadata(env: PublishAuthEnv): Response | null {
-  const mode = publishAuthMode(env.USAGE_INGEST_PUBLISH_AUTH);
+  const mode = publishAuthMode(env);
   if (mode !== 'dual' && mode !== 'sts') return null;
   const configured = publishVerifyConfig(env);
   if (configured === null) return null;
@@ -106,18 +103,18 @@ export async function authorizePublish(
   path: PublishPath,
   ctx: ExecutionContext | undefined
 ): Promise<PublishAuthFields | Response> {
-  const mode = publishAuthMode(env.USAGE_INGEST_PUBLISH_AUTH);
+  const mode = publishAuthMode(env);
   if (mode === null) {
     logSafely('warn', () => ({ event: 'usage_ingest_publish_auth_misconfigured', path }));
     return errorResponse('Service unavailable', 503);
   }
-  const secret = env.USAGE_INGEST_PUBLISH_SECRET;
-  const authorization = request.headers.get('Authorization');
   // Each counter line also becomes one Analytics Engine data point that o11y relays into Axiom.
   // This receiver's totals use only the relay lines, not this Worker's own Logpush copies
   // (services/o11y/src/internal-auth-counter.ts).
   const counterSink = internalAuthAnalyticsSink(env.INTERNAL_AUTH_COUNTER);
   if (mode !== 'sts') {
+    const secret = env.USAGE_INGEST_PUBLISH_SECRET;
+    const authorization = request.headers.get('Authorization');
     const legacy = Boolean(
       secret && authorization && timingSafeEqual(authorization, `Bearer ${secret}`)
     );

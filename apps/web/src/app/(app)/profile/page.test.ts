@@ -174,6 +174,8 @@ describe('ProfilePage', () => {
           {
             allowCreate: mode === 'uts',
             canSignIn: true,
+            utsSetupAllowed: true,
+            freshSetupPath: '/api/auth/uts/start',
             sessionRef: 'render-session-reference',
           },
         ]);

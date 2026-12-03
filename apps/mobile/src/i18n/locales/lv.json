@@ -2062,7 +2062,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Instalē Kilo GitHub lietotni, lai automātiski sinhronizētu Dependabot brīdinājumus un pārvaldītu drošības konstatējumus savos repozitorijos.",
-      "connectOwnerOnly": "Lūdziet organizācijas īpašniekam vai administratoram pievienot {{platform}}.",
       "connectTitle": "Pievieno GitHub, lai sāktu",
       "couldNotLoad": "Neizdevās ielādēt drošības aģentu.",
       "installApp": "Instalēt GitHub lietotni",

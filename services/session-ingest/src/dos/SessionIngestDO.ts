@@ -30,6 +30,7 @@ import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 
 import { getWorkerDb } from '@kilocode/db/client';
 import { cli_session_ingest_publications, cli_sessions_v2 } from '@kilocode/db/schema';
+import { readCommittedSessionRetirement } from '../services/session-creation-fence';
 import { ingestItems, ingestMeta, agentNotificationDispatch } from '../db/sqlite-schema';
 import type { Env } from '../env';
 import { MAX_INGEST_ITEM_BYTES, CLONE_WINDOW_MAX_BYTES } from '../util/ingest-limits';
@@ -94,9 +95,10 @@ import {
   type SessionLiveSummaryState,
 } from './session-live-summary';
 import {
+  personalDiffVersion,
   readKiloSdkMessages,
   readKiloSdkSessionSnapshot,
-  personalDiffVersion,
+  readLatestAssistantResult,
   readProvenPersonalDiff,
   readSessionDiff,
   type KiloSdkSessionSnapshotRead,
@@ -722,7 +724,9 @@ export class SessionIngestDO extends DurableObject<Env> {
     r2References?: Record<string, string>,
     personalUpload?: true | { uploadKey: string }
   ): Promise<IngestResult> {
-    if (this.isDeleted()) return { accepted: false, reason: 'deleted', changes: [] };
+    if ((await this.isRetired(kiloUserId, sessionId)) || this.isDeleted()) {
+      return { accepted: false, reason: 'deleted', changes: [] };
+    }
     const manifestSha256 = await sha256Hex(
       JSON.stringify({ payload, ingestVersion, ingestedAt, r2References, personalUpload })
     );
@@ -856,12 +860,7 @@ export class SessionIngestDO extends DurableObject<Env> {
         ? await personalDiffVersion(ingestedAt, candidateBody ?? '{}', candidateR2Key)
         : null;
     let personalDiff: { receipt: string; version: string } | undefined;
-    const deletedRow = this.db
-      .select({ value: ingestMeta.value })
-      .from(ingestMeta)
-      .where(eq(ingestMeta.key, 'deleted'))
-      .get();
-    if (deletedRow?.value === 'true') {
+    if ((await this.isRetired(kiloUserId, sessionId)) || this.isDeleted()) {
       // Clean up any R2 blobs the caller uploaded for this now-deleted session
       if (r2References && expectedOrganizationId === undefined) {
         const keys = Object.values(r2References);
@@ -954,14 +953,6 @@ export class SessionIngestDO extends DurableObject<Env> {
                 .where(eq(ingestItems.item_id, item_id))
                 .get();
         const replacedRow = replacedMessageRow ?? replacedItemRow;
-        const r2Key = r2References?.[item_id];
-        if (
-          item.type === 'session_diff' &&
-          r2Key?.includes('/session_diff/replayable/') &&
-          r2Key !== replacedRow?.item_data_r2_key &&
-          !this.isReplayableDiffObject(r2Key)
-        )
-          continue;
 
         // Check timestamp guard: skip if existing row has a newer ingested_at.
         // Also read the existing R2 key so we can clean up orphaned blobs.
@@ -1012,9 +1003,12 @@ export class SessionIngestDO extends DurableObject<Env> {
           }
         }
 
-        const itemDataJson = r2Key
-          ? '{}'
-          : ((item === diffCandidate ? candidateBody : undefined) ?? JSON.stringify(item.data));
+        const r2Key = r2References?.[item_id];
+        let itemDataJson = '{}';
+        if (!r2Key) itemDataJson = JSON.stringify(item.data);
+        else if (item.type === 'part' && typeof item.data.type === 'string') {
+          itemDataJson = item.data.type === 'text' ? '{"type":"text"}' : '{"type":"other"}';
+        }
         const itemDataR2Key = r2Key ?? null;
         // A message row stores its contribution beside the body it was decided from, so a
         // later version of the row moves the running total without reading that body. An
@@ -1152,7 +1146,6 @@ export class SessionIngestDO extends DurableObject<Env> {
             continue;
           const maybeValue = extractor.extract(item);
           if (maybeValue !== undefined) {
-            if (extractor.key === 'orgId' && maybeValue !== null) sawOrgHint = true;
             incomingByKey[extractor.key] = maybeValue;
           }
         }
@@ -1652,7 +1645,6 @@ export class SessionIngestDO extends DurableObject<Env> {
       accepted: true,
       changes,
       attentionSignals,
-      ...(personalDiff && { personalDiff }),
     };
   }
 
@@ -1867,8 +1859,7 @@ export class SessionIngestDO extends DurableObject<Env> {
               eq(ingestItems.item_type, 'part'),
               gte(ingestItems.item_id, range.start),
               lt(ingestItems.item_id, range.end),
-              // Parts offloaded to R2 (oversized items) store '{}' inline; skip them rather than
-              // fetching from R2 — this is a best-effort excerpt, not a full transcript.
+              // Skip parts offloaded to R2 rather than fetching them for a best-effort excerpt.
               isNull(ingestItems.item_data_r2_key),
               // Only text parts carry excerpt text. Filtering them in SQL keeps every other part
               // body (tool arguments, tool output) out of the row cap and out of the DO's memory.
@@ -1927,6 +1918,10 @@ export class SessionIngestDO extends DurableObject<Env> {
 
   async readKiloSdkMessages(params: { limit?: number; before?: string }) {
     return readKiloSdkMessages(this.db, this.env.SESSION_INGEST_R2, params);
+  }
+
+  async readLatestAssistantResult() {
+    return readLatestAssistantResult(this.db, this.env.SESSION_INGEST_R2);
   }
 
   async readSessionDiff(): Promise<SessionDiffRead> {
@@ -2679,17 +2674,10 @@ export class SessionIngestDO extends DurableObject<Env> {
     ) {
       throw new Error('Session R2 identity conflict');
     }
-    if (
-      params.replayableFrom &&
-      (!params.key.startsWith(`items/${doKey}/session_diff/replayable/`) ||
-        !params.replayableFrom.startsWith(`ingest/${doKey}/`))
-    ) {
-      throw new Error('Replayable diff staging identity conflict');
-    }
     if (maxBytes !== undefined && body instanceof Uint8Array && body.byteLength > maxBytes) {
       return 'too_large';
     }
-    if (this.isDeleted()) {
+    if ((await this.isRetired(params.kiloUserId, params.sessionId)) || this.isDeleted()) {
       await cancelBody();
       return false;
     }
@@ -2869,7 +2857,18 @@ export class SessionIngestDO extends DurableObject<Env> {
     await this.clearSessionData({ kiloUserId, sessionId });
   }
 
-  async clear(): Promise<void> {
+  private async isRetired(kiloUserId: string, sessionId: string): Promise<boolean> {
+    if (this.isDeleted()) return true;
+    if (!(await readCommittedSessionRetirement(this.env, kiloUserId, sessionId))) return false;
+    writeIngestMetaValue(this.db, 'deleted', 'true');
+    return true;
+  }
+
+  async clear(identity?: { kiloUserId: string; sessionId: string }): Promise<void> {
+    if (identity) {
+      await this.clearSessionData(identity);
+      return;
+    }
     const meta = this.db
       .select()
       .from(ingestMeta)
@@ -2939,7 +2938,34 @@ export class SessionIngestDO extends DurableObject<Env> {
     await this.ctx.storage.deleteAlarm();
   }
 
-  private async wipeStorage(): Promise<void> {
+  async stageCloneR2Object(
+    kiloUserId: string,
+    sessionId: string,
+    key: string,
+    body: string
+  ): Promise<boolean> {
+    const name = `${kiloUserId}/${sessionId}`;
+    if (
+      !key.startsWith(`items/${name}/clone/`) ||
+      (this.ctx.id.name && this.ctx.id.name !== name)
+    ) {
+      throw new Error('Session R2 identity conflict');
+    }
+    if ((await this.isRetired(kiloUserId, sessionId)) || this.isDeleted()) return false;
+    const write = this.env.SESSION_INGEST_R2.put(key, body);
+    this.activeR2Writes.add(write);
+    try {
+      await write;
+      return !this.isDeleted();
+    } finally {
+      this.activeR2Writes.delete(write);
+    }
+  }
+
+  private async wipeStorage(kiloUserId: string, sessionId: string): Promise<void> {
+    if ((await this.isRetired(kiloUserId, sessionId)) || this.isDeleted()) {
+      throw new Error('Session deleted');
+    }
     // Capture the R2 keys first (synchronous SQLite). The SQLite wipe below must
     // never be separated from this key read by an R2 await: an R2 await opens the
     // Durable Object input gate, so a same-destination stageCloneBatch could commit
@@ -2951,13 +2977,12 @@ export class SessionIngestDO extends DurableObject<Env> {
       .all();
     const r2Keys = r2Rows.map(r => r.item_data_r2_key).filter((k): k is string => k !== null);
 
-    await this.ctx.storage.deleteAlarm();
-    if (this.isDeleted()) throw new Error('Session deleted');
     this.ctx.storage.transactionSync(() => {
       this.db.delete(ingestItems).run();
       this.db.delete(agentNotificationDispatch).run();
       this.db.delete(ingestMeta).run();
     });
+    await this.ctx.storage.deleteAlarm();
 
     // Delete the captured R2 objects last, after the SQLite wipe is complete.
     if (r2Keys.length > 0) {
@@ -3092,8 +3117,13 @@ export class SessionIngestDO extends DurableObject<Env> {
    * same rows and rewrites the same meta. A different stored source, destination,
    * or message cut is rejected without mutation.
    */
-  stageCloneBatch(params: StageCloneBatchParams): StageCloneBatchResult {
-    if (this.isDeleted()) throw new Error('Session deleted');
+  async stageCloneBatch(
+    kiloUserId: string,
+    params: StageCloneBatchParams
+  ): Promise<StageCloneBatchResult> {
+    if ((await this.isRetired(kiloUserId, params.destinationSessionId)) || this.isDeleted()) {
+      throw new Error('Session deleted');
+    }
     const stage = this.readCloneStage();
 
     if (stage.kind === 'complete') {
@@ -3222,7 +3252,13 @@ export class SessionIngestDO extends DurableObject<Env> {
    * Idempotent for the same stage identity; a stage of another source,
    * destination, or cut is reported as a mismatch without mutation.
    */
-  stageCloneVerification(params: StageCloneVerificationParams): StageCloneVerificationResult {
+  async stageCloneVerification(
+    kiloUserId: string,
+    params: StageCloneVerificationParams
+  ): Promise<StageCloneVerificationResult> {
+    if ((await this.isRetired(kiloUserId, params.destinationSessionId)) || this.isDeleted()) {
+      throw new Error('Session deleted');
+    }
     const stage = this.readCloneStage();
 
     if (stage.kind !== 'in_progress' || !isSameCloneStage(stage, params)) {
@@ -3245,7 +3281,13 @@ export class SessionIngestDO extends DurableObject<Env> {
     return { status: 'staged' };
   }
 
-  finalizeCloneStage(params: FinalizeCloneStageParams): FinalizeCloneStageResult {
+  async finalizeCloneStage(
+    kiloUserId: string,
+    params: FinalizeCloneStageParams
+  ): Promise<FinalizeCloneStageResult> {
+    if ((await this.isRetired(kiloUserId, params.destinationSessionId)) || this.isDeleted()) {
+      throw new Error('Session deleted');
+    }
     const stage = this.readCloneStage();
 
     if (stage.kind === 'empty') {
@@ -3290,9 +3332,8 @@ export class SessionIngestDO extends DurableObject<Env> {
   }
 
   /** Delete every staged row, any R2 objects the stage wrote, and the clone state markers. */
-  async resetCloneStage(): Promise<void> {
-    if (this.isDeleted()) throw new Error('Session deleted');
-    await this.wipeStorage();
+  async resetCloneStage(kiloUserId: string, sessionId: string): Promise<void> {
+    await this.wipeStorage(kiloUserId, sessionId);
   }
 }
 

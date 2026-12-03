@@ -1,6 +1,7 @@
 // This only appears unused, but it is required to properly augment the JWT type
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 import { Session, JWT } from 'next-auth';
+import type { GuidedWorkosBinding } from '../lib/uts-bff/guided-method-key';
 
 declare module 'next-auth' {
   interface JWT {
@@ -20,6 +21,8 @@ declare module 'next-auth' {
     isNewUser?: boolean;
     isAdmin: boolean;
     authProvider?: string;
+    guidedMethodKey?: string;
+    guidedWorkos?: GuidedWorkosBinding;
     authenticatedAt?: number;
     ssoSourceOrganizationId?: string;
   }

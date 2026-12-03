@@ -30,6 +30,7 @@ import {
 import type { WebhookDeliveryMessage } from '../../src/util/queue';
 import { serviceClaims, signToken, testSigner, type TestSigner } from '../unit/sts-token-fixture';
 import { observeCallbackQueue } from '../__tests__/callback-test-worker';
+import { mintFixtureServiceTokens } from '../cloud-agent-sts-fixture';
 
 const ownerId = 'callback-fixture-user';
 const namespace = `user/${ownerId}`;
@@ -39,7 +40,6 @@ const callbackPath = '/api/callbacks/execution';
 const receiver = `${receiverOrigin}${callbackPath}`;
 const issuer = 'https://sts.kiloapps.io';
 const callbackSecret = crypto.randomUUID();
-const internalSecret = crypto.randomUUID();
 const wire: { headers: Headers; status: number }[] = [];
 let deliveryFault: { requestId: string; beforeReceiver: boolean } | undefined;
 let signer: TestSigner;
@@ -252,7 +252,7 @@ async function dispatch(
       WEBHOOK_AGENT_URL: receiverOrigin,
       ENVIRONMENT: 'development',
       CALLBACK_TOKEN_SECRET: { get: async () => callbackSecret },
-      INTERNAL_API_SECRET: { get: async () => internalSecret },
+      STS: { mintTokens: mintFixtureServiceTokens },
       WEBHOOK_TOKEN_CACHE: {
         get: async () => FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN,
         put: async () => undefined,
@@ -311,10 +311,11 @@ async function writeCount({ trigger, requestId }: Captured) {
   );
 }
 
-async function startMessage(agent: AgentStub) {
+async function startMessage(agent: AgentStub, webhookAuth?: 'sts') {
   const messageId = `fixture-${crypto.randomUUID()}`;
   await runInDurableObject(agent, instance => {
     Object.assign(instance.env, FAKE_DOWNLOADED_RUNTIME_ENV);
+    if (webhookAuth) instance.env.CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST = webhookAuth;
     const peer = new FakeSandboxPeer();
     peer.prepareView = peer.view('ready');
     instance.sandboxPeerFor = () => peer;
@@ -352,7 +353,7 @@ it('redelivers a persisted legacy-compatible target through STS and settles once
   await abortAllDurableObjects();
   const agent = agentFor(sessionId);
   expect((await agent.getMetadata())?.callback?.target).toEqual(stored);
-  const lastMessageId = await startMessage(agent);
+  const lastMessageId = await startMessage(agent, 'sts');
   await runInDurableObject(agent, async instance => {
     const queue = instance.env.CALLBACK_QUEUE;
     instance.env.CALLBACK_QUEUE = undefined;
@@ -370,6 +371,7 @@ it('redelivers a persisted legacy-compatible target through STS and settles once
     return job;
   });
   expect(pending.job.target).toEqual(stored);
+  expect(pending.job.webhookAuth).toBe('sts');
   expect(deliveries).toHaveLength(0);
   await abortAllDurableObjects();
   expect(await runDurableObjectAlarm(agentFor(sessionId))).toBe(true);
@@ -596,7 +598,7 @@ async function completeThroughSts(request: Captured, prepared: Prepared) {
     CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST: 'sts',
   });
   const agent = agentFor(prepared.sessionId);
-  const lastMessageId = await startMessage(agent);
+  const lastMessageId = await startMessage(agent, 'sts');
   await agent.onOutcome({ sessionId: prepared.sessionId, status: 'completed', lastMessageId });
   await waitFor(() =>
     expect(deliveries.map(delivery => delivery.disposition)).toEqual([{ type: 'ack' }])

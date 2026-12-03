@@ -1769,6 +1769,7 @@ describe('user router - register push token', () => {
       caller.user.unregisterPushToken({ registration: { id, updatedAt } })
     ).resolves.toEqual({
       success: false,
+      pendingRegistrationIds: [id],
     });
     expect(await caller.user.getMyPushTokens()).toEqual([
       { token, platform: 'ios', appVersion: '1.0.1', locale: null },
@@ -1794,6 +1795,11 @@ describe('user router - register push token', () => {
     expect(snapshot).not.toHaveProperty('notificationPreviews');
     await expect(caller.user.unregisterPushToken({ registration })).resolves.toEqual({
       success: true,
+      pendingRegistrationIds: [],
+    });
+    await expect(caller.user.unregisterPushToken({ registration })).resolves.toEqual({
+      success: true,
+      pendingRegistrationIds: [],
     });
     expect(await caller.user.getMyPushTokens()).toEqual([]);
   });
@@ -1825,6 +1831,7 @@ describe('user router - register push token', () => {
       }
       await expect(caller.user.unregisterPushToken({ registration })).resolves.toEqual({
         success: deletes,
+        pendingRegistrationIds: deletes ? [] : [registration.id],
       });
       expect(await caller.user.getMyPushTokens()).toEqual(
         deletes ? [] : [{ token, platform: 'ios', locale: null, appVersion: null }]
@@ -1937,7 +1944,7 @@ describe('user router - register push token', () => {
     });
     await expect(
       caller.user.registerPushToken({ token, platform: 'ios', appVersion: '1.0.6', locale: 'fr' })
-    ).resolves.toEqual({ success: true });
+    ).resolves.toMatchObject({ success: true });
 
     const [row] = await db.select().from(user_push_tokens).where(eq(user_push_tokens.token, token));
     expect(row).toMatchObject({
@@ -1955,7 +1962,7 @@ describe('user router - register push token', () => {
     await caller.user.registerPushToken({ token, platform: 'ios', appVersion: '1.0.5' });
     await expect(
       caller.user.registerPushToken({ token, platform: 'ios', appVersion: '1.0.5' })
-    ).resolves.toEqual({ success: true });
+    ).resolves.toMatchObject({ success: true });
 
     const rows = await db.select().from(user_push_tokens).where(eq(user_push_tokens.token, token));
     expect(rows).toHaveLength(1);
@@ -1973,7 +1980,7 @@ describe('user router - register push token', () => {
 
     await expect(
       Promise.all([caller.user.registerPushToken(input), caller.user.registerPushToken(input)])
-    ).resolves.toEqual([{ success: true }, { success: true }]);
+    ).resolves.toMatchObject([{ success: true }, { success: true }]);
 
     const rows = await db
       .select()
@@ -2126,7 +2133,7 @@ describe('user router - register activity token', () => {
         platform: 'ios',
         organizationId: null,
       })
-    ).resolves.toEqual({ success: true });
+    ).resolves.toMatchObject({ success: true });
 
     await expect(
       caller.user.registerActivityToken({
@@ -2135,7 +2142,7 @@ describe('user router - register activity token', () => {
         platform: 'ios',
         organizationId: 'org-1',
       })
-    ).resolves.toEqual({ success: true });
+    ).resolves.toMatchObject({ success: true });
 
     const rows = await db
       .select()
@@ -2360,7 +2367,7 @@ describe('user router - register activity token', () => {
         platform: 'ios',
         organizationId: null,
       })
-    ).resolves.toEqual({ success: true });
+    ).resolves.toMatchObject({ success: true });
 
     // The DB invariant stands on its own: exactly one live card target.
     const live = await db
@@ -2469,7 +2476,7 @@ describe('user router - register activity token', () => {
       organizationId: null,
     } as const;
     await caller.user.registerActivityToken(activity);
-    const other = await createCallerForUser(otherTokenUser.id);
+    const other = await createCallerForUser(otherUser.id);
     await expect(
       other.user.lookupDeliveryRegistrations({ activityTokens: [token] })
     ).resolves.toEqual({
@@ -2489,6 +2496,7 @@ describe('user router - register activity token', () => {
       caller.user.unregisterActivityToken({ registrations: [{ id, updatedAt }] })
     ).resolves.toEqual({
       success: false,
+      pendingRegistrationIds: [id],
     });
     expect(
       await db
@@ -2498,6 +2506,13 @@ describe('user router - register activity token', () => {
           and(eq(user_activity_tokens.user_id, tokenUser.id), eq(user_activity_tokens.token, token))
         )
     ).toEqual([{ token }]);
+    await caller.user.unregisterActivityToken({ token });
+    await expect(
+      caller.user.unregisterActivityToken({ registrations: [{ id, updatedAt }] })
+    ).resolves.toEqual({
+      success: true,
+      pendingRegistrationIds: [],
+    });
   });
 
   describe('session cards', () => {

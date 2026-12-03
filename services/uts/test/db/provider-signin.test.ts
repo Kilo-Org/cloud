@@ -4,7 +4,7 @@ import { AuditEventSchema } from '@kilocode/sts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { IdentityStore } from '../../src/db/client';
+import { IdentityStore, IdentityStoreError } from '../../src/db/client';
 import {
   type FlowIntent,
   type FlowProvider,
@@ -14,7 +14,13 @@ import {
 } from '../../src/signin/providers/store';
 import { newAccountId } from '../../src/signin/flows';
 import type { NetworkContext } from '../../src/signin/store';
-import { TestDatabase, insertAccount, insertGatePass, sqlStateOf } from './harness';
+import {
+  TestDatabase,
+  insertAccount,
+  insertGatePass,
+  renewWebReadiness,
+  sqlStateOf,
+} from './harness';
 
 /**
  * The provider, SSO and email sign-in functions (migrations 0009 and 0018) through the Worker's
@@ -534,7 +540,7 @@ describe('WorkOS SSO', () => {
     });
     expect(result).toEqual({ outcome: 'started', workosConnectionId: connection });
     const intentId = randomUUID();
-    await owner.query('SELECT uts.bulk_import_ready($1, true)', [environment]);
+    await renewWebReadiness(owner, environment);
     const prepare = await app.query<{ outcome: string; batch_digest: string }>(
       'SELECT * FROM uts.organization_authority_hold($1, $2, $3)',
       [
@@ -614,7 +620,7 @@ describe('WorkOS SSO', () => {
       const newDomain = changed === 'domain' ? `new-${oldDomain}` : oldDomain;
       const newConnection = changed === 'connection' ? `conn_${randomUUID()}` : oldConnection;
       const holdSql = 'SELECT * FROM uts.organization_authority_hold($1, $2, $3)';
-      await owner.query('SELECT uts.bulk_import_ready($1, true)', [environment]);
+      await renewWebReadiness(owner, environment);
       const prepared = await app.query<{ batch_digest: string; outcome: string }>(holdSql, [
         environment,
         'web',
@@ -668,7 +674,25 @@ describe('WorkOS SSO', () => {
           { timeout: 2000, interval: 20 }
         );
         await writer.query('COMMIT');
-        expect((await callback).result.outcome).toBe('sso_refused');
+        // A commit releases the writer's row locks, which wakes the callback, before its
+        // transaction-level advisory locks. A callback that reaches the organization fence in
+        // between still finds the organization held and gets the fence's retryable 40001, with
+        // the flow left issued. Either way nothing is linked, and the flow is refused after.
+        const raced = await callback.then(
+          ({ result }) => result.outcome,
+          (error: unknown) => {
+            if (error instanceof IdentityStoreError && error.sqlState === '40001') {
+              return error.failure;
+            }
+            throw error;
+          }
+        );
+        expect(['sso_refused', 'retryable']).toContain(raced);
+        const settled =
+          raced === 'retryable'
+            ? (await complete(flow, { email, workosConnectionId: oldConnection })).result.outcome
+            : raced;
+        expect(settled).toBe('sso_refused');
         expect(
           (
             await owner.query('SELECT 1 FROM uts.sign_in_methods WHERE account_id = $1', [

@@ -1413,7 +1413,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Dependabot uyarılarını otomatik olarak eşitlemek ve depolarındaki güvenlik bulgularını yönetmek için Kilo GitHub uygulamasını yükle.",
-      "connectOwnerOnly": "Bir kuruluş sahibi veya yöneticisinden {{platform}} bağlamasını iste.",
       "connectTitle": "Başlamak için GitHub'ı bağla",
       "couldNotLoad": "Güvenlik ajanı yüklenemedi.",
       "installApp": "GitHub uygulamasını yükle",

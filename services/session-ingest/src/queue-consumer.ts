@@ -262,7 +262,16 @@ function projectItemForRpc(item: SessionDataItem): SessionDataItem | null {
     case 'message':
       return { type: 'message', data: { id: item.data.id } };
     case 'part':
-      return { type: 'part', data: { id: item.data.id, messageID: item.data.messageID } };
+      return {
+        type: 'part',
+        data: {
+          id: item.data.id,
+          messageID: item.data.messageID,
+          ...(typeof item.data.type === 'string' && {
+            type: item.data.type === 'text' ? 'text' : 'other',
+          }),
+        },
+      };
     case 'agent_notification': {
       // Bounded by its schema (id ≤64, message ≤500). The DO needs `message` to
       // re-emit the signal on replay, so the projection carries it.
@@ -445,9 +454,8 @@ function createIngestChunker(
       if (!accepted) return false;
     }
 
-    // Offload data above the DO SQLite row limit to R2; the DO stores a
-    // reference and an empty inline blob. Send only a bounded projection over RPC so
-    // a single item, whatever its kind, cannot exceed the RPC payload budget.
+    // Offload data above the DO SQLite row limit to R2. Send only a bounded projection over RPC
+    // so a single item, whatever its kind, cannot exceed the RPC payload budget.
     const offloadToR2 = itemDataBytes > MAX_INGEST_ITEM_BYTES;
     const itemForRpc = offloadToR2 ? slimItemForR2Reference(item) : item;
     if (itemForRpc === null) {

@@ -2018,7 +2018,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Paigalda Kilo GitHubi rakendus, et sünkroonida Dependaboti hoiatusi automaatselt ja hallata oma hoidlate turvaleide.",
-      "connectOwnerOnly": "Palu organisatsiooni omanikul või administraatoril {{platform}} ühendada.",
       "connectTitle": "Alustamiseks ühenda GitHub",
       "couldNotLoad": "Turvaagenti ei õnnestunud laadida.",
       "installApp": "Paigalda GitHubi rakendus",

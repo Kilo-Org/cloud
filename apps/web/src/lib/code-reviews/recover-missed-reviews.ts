@@ -50,6 +50,11 @@ import { PLATFORM, GITHUB_ACTION } from '@/lib/integrations/core/constants';
 import { getBotUserId } from '@/lib/bot-users/bot-user-service';
 import { getAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
 import { isCouncilEntitledForOwner } from '@/lib/code-reviews/core/council-entitlement';
+import {
+  automatedReviewBranchExclusion,
+  type BranchExclusionScope,
+} from '@/lib/code-reviews/core/branch-exclusions';
+import { logBranchExclusionSkip } from '@/lib/code-reviews/core/branch-exclusion-log';
 import { getManualCodeReviewConfig } from '@/lib/code-reviews/manual-config';
 import {
   findActiveReviewsForPR,
@@ -465,6 +470,8 @@ type RestartRefusalReason =
   | 'config_unreadable'
   /** The owner removed this repository from the selected set. */
   | 'repository_not_selected'
+  /** The pull request targets a branch the owner excluded from automatic reviews. */
+  | 'branch_excluded'
   /** The owner asks the sweep to skip bot-authored pull requests. */
   | 'bot_pull_request'
   /** The current configuration would run this pull request as a standard review. */
@@ -473,7 +480,8 @@ type RestartRefusalReason =
 type RestartAdmission =
   /** The current configuration admits the restart; the row saves it a read. */
   | { admitted: true; agentConfig: ReviewerConfigRow }
-  | { admitted: false; reason: RestartRefusalReason };
+  | { admitted: false; reason: 'branch_excluded'; exclusionScope: BranchExclusionScope }
+  | { admitted: false; reason: Exclude<RestartRefusalReason, 'branch_excluded'> };
 
 /**
  * Whether the current configuration still selects the review type this row
@@ -534,9 +542,10 @@ async function isStoredReviewTypeStillSelected(params: {
  * The sweep hands a pull request without a review to the handler, which applies
  * every configuration rule. A restart reaches no handler, so it repeats the
  * rules a stored review can outlive: a repository the owner removed from the
- * selected set, a bot pull request the owner asks to skip, and a review type the
- * current configuration no longer selects. A manual review keeps the request a
- * person made and is not subject to any of them.
+ * selected set, a source branch the owner excluded from automatic reviews, a bot
+ * pull request the owner asks to skip, and a review type the current
+ * configuration no longer selects. A manual review keeps the request a person
+ * made and is not subject to any of them.
  */
 async function admitRestart(params: {
   owner: Owner;
@@ -558,6 +567,15 @@ async function admitRestart(params: {
     !config.selected_repository_ids.includes(params.pull.baseRepoId)
   ) {
     return { admitted: false, reason: 'repository_not_selected' };
+  }
+
+  // Match the handler's precedence: an excluded branch takes priority over the bot rule.
+  const branchExclusionScope = automatedReviewBranchExclusion(config, {
+    repositoryId: params.pull.baseRepoId,
+    headBranch: params.pull.headRef,
+  });
+  if (branchExclusionScope !== null) {
+    return { admitted: false, reason: 'branch_excluded', exclusionScope: branchExclusionScope };
   }
 
   const skipBotPullRequests = config.skip_bot_pull_requests ?? true;
@@ -647,10 +665,14 @@ async function recoverPullRequest(params: {
       if (!admission.admitted) {
         // No run was spent and nothing is left to count as a provider failure.
         summary.skippedRetryRefused += 1;
-        logExceptInTest('[recoverMissedReviews] Restart refused by the current configuration', {
-          reviewId: existingReview.id,
-          reason: admission.reason,
-        });
+        if (admission.reason === 'branch_excluded') {
+          logBranchExclusionSkip(scope, admission.exclusionScope);
+        } else {
+          logExceptInTest('[recoverMissedReviews] Restart refused by the current configuration', {
+            reviewId: existingReview.id,
+            reason: admission.reason,
+          });
+        }
         return;
       }
       const retry = await retryFailedCodeReview({

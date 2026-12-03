@@ -97,7 +97,7 @@ async function getEligibleAutoFreeModels(
   ]);
   const isEligible = async (model: string) => {
     const customLlm = customLlmsById.get(model.toLowerCase());
-    if (!isAutoFreeEligibleModelId(model, customLlm)) return false;
+    if (!(await isAutoFreeEligibleModelId(model, customLlm))) return false;
     if (customLlm) {
       return apiKind === null || getCustomLlmApiKinds(customLlm.definition).includes(apiKind);
     }
@@ -149,8 +149,19 @@ function resolveOrganizationAutoRouteTarget(
   return settings.org_auto_model?.fallback_model;
 }
 
+/**
+ * Which route served an Auto Efficient or Frontier request: the router's pick, or the static
+ * fallback when there was no usable pick. Unset for every other auto model.
+ */
+export type BuiltInRoutingOutcome = 'auto' | 'fallback';
+
 export type ResolveAutoModelResult =
-  | { kind: 'ok'; resolved: ResolvedAutoModel; routingTarget?: string }
+  | {
+      kind: 'ok';
+      resolved: ResolvedAutoModel;
+      routingTarget?: string;
+      routingOutcome?: BuiltInRoutingOutcome;
+    }
   | { kind: 'no_free_models_available' }
   | { kind: 'organization_auto_configuration_error'; message: string }
   | { kind: 'custom_router_error'; code: CustomRouterErrorCode; message: string }
@@ -387,21 +398,29 @@ export async function resolveAutoModel(
     if (decision && !isVirtualAutoModelId(decision.model)) {
       const resolvedFromDecision = await resolveAutoRoutingDecisionModel(decision);
       if (resolvedFromDecision) {
-        return { kind: 'ok', resolved: resolvedFromDecision };
+        return {
+          kind: 'ok',
+          resolved: resolvedFromDecision,
+          routingOutcome: decision.fallback ? 'fallback' : 'auto',
+        };
       }
       // Exact catalog variant missing or removed: never serve the chosen model
       // with implicit defaults — use the same fallback as the no-decision path.
-      return { kind: 'ok', resolved: fallbackModel };
+      return { kind: 'ok', resolved: fallbackModel, routingOutcome: 'fallback' };
     }
     // Static fallback when the worker is slow or unavailable.
-    return { kind: 'ok', resolved: fallbackModel };
+    return { kind: 'ok', resolved: fallbackModel, routingOutcome: 'fallback' };
   }
   if (model === KILO_AUTO_FRONTIER_MODEL.id && params.frontierDecision) {
     const decision = await params.frontierDecision();
     if (decision && !isVirtualAutoModelId(decision.model)) {
       const resolvedFromDecision = await resolveAutoRoutingDecisionModel(decision);
       if (resolvedFromDecision) {
-        return { kind: 'ok', resolved: resolvedFromDecision };
+        return {
+          kind: 'ok',
+          resolved: resolvedFromDecision,
+          routingOutcome: decision.fallback ? 'fallback' : 'auto',
+        };
       }
     }
   }

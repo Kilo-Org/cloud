@@ -8,6 +8,7 @@ import type { WebhookDeliveryMessage } from '../../src/util/queue';
 import { handleWebhookDeliveryBatch } from '../../src/queue-consumer';
 import { requests } from '../../src/db/sqlite-schema';
 import { seedTerminalRequestHistory, webhookRequest } from './request-history-fixtures';
+import { mintFixtureServiceTokens } from '../cloud-agent-sts-fixture';
 
 describe('Queue Consumer', () => {
   const testUserId = 'user123';
@@ -27,16 +28,24 @@ describe('Queue Consumer', () => {
   }
 
   describe('Message Processing', () => {
-    it.each(['webhook', 'scheduled'] as const)(
-      'starts the same delayed delivery after %s capture prunes real history',
-      async activationMode => {
+    it.each([
+      ['webhook', false],
+      ['scheduled', false],
+      ['webhook', true],
+      ['scheduled', true],
+    ] as const)(
+      'starts the same delayed %s delivery after pruning (grant backed: %s)',
+      async (activationMode, grantBacked) => {
         const triggerId = `cooldown-${activationMode}`;
         const stub = env.TRIGGER_DO.get(env.TRIGGER_DO.idFromName(`${namespace}/${triggerId}`));
+        const cloudAgentSessionId = 'workspace_00000000-0000-4000-8000-000000000002';
+        const workGrantId = grantBacked ? '00000000-0000-4000-8000-000000000001' : null;
         await stub.configure(namespace, triggerId, {
           githubRepo: 'owner/repo',
           mode: 'code',
           model: 'model-1',
           promptTemplate: 'Process {{body}}',
+          utsWorkGrantId: workGrantId,
           activationMode,
           ...(activationMode === 'scheduled' ? { cronExpression: '* * * * *' } : {}),
         });
@@ -56,17 +65,17 @@ describe('Queue Consumer', () => {
                 { status: 503 }
               );
             }
-            return Response.json({ result: { data: { cloudAgentSessionId: 'session-1' } } });
+            return Response.json({ result: { data: { cloudAgentSessionId } } });
           }
           expect(new URL(request.url).pathname).toBe('/trpc/initiateFromKilocodeSessionV2');
-          expect(await request.json()).toEqual({ cloudAgentSessionId: 'session-1' });
+          expect(await request.json()).toEqual({ cloudAgentSessionId });
           return Response.json({ result: { data: { status: 'running' } } });
         });
         const queueEnv = {
           ...env,
           ENVIRONMENT: 'development',
           WEBHOOK_AGENT_URL: 'https://hooks.example.test',
-          INTERNAL_API_SECRET: 'fixture-internal-secret',
+          STS: { mintTokens: mintFixtureServiceTokens },
           CALLBACK_TOKEN_SECRET: 'fixture-callback-secret',
           WEBHOOK_TOKEN_CACHE: { get: async () => 'fixture-bot-token' },
           CLOUD_AGENT: { fetch: fetchCloudAgent },
@@ -105,8 +114,24 @@ describe('Queue Consumer', () => {
         expect(fetchCloudAgent).toHaveBeenCalledTimes(3);
         expect(await stub.getRequest(first.requestId)).toMatchObject({
           processStatus: 'inprogress',
-          cloudAgentSessionId: 'session-1',
+          cloudAgentSessionId,
         });
+        if (workGrantId !== null) {
+          expect(
+            await stub.authorizeAutomationDispatch({
+              cloudAgentSessionId,
+              phase: 'initiate',
+              source: {
+                grantId: workGrantId,
+                organizationId: null,
+                requestId: first.requestId,
+                scope: 'cloud-agent-next:webhook.personal.execute',
+                subject: testUserId,
+                target: `${namespace}/${triggerId}`,
+              },
+            })
+          ).toBe(true);
+        }
       }
     );
 

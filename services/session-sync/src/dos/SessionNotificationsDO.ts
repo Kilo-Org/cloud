@@ -10,7 +10,7 @@ import {
   socketProtocol,
   socketTicket,
 } from '../live/protocol';
-import { ticketSchema, verifyTicket, type LiveTicket } from '../live/ticket';
+import { ticketSchema, verifyLiveTicket, verifyTicket, type LiveTicket } from '../live/ticket';
 import { sessionNotificationSchema } from '../notifications/protocol';
 import { userIDSchema } from '../protocol';
 
@@ -41,7 +41,7 @@ export class SessionNotificationsDO extends DurableObject<Env> {
     }
     const token = socketTicket(request);
     const ticket = token
-      ? await verifyTicket(token, this.env, 'session-notifications', this.ctx)
+      ? await verifyTicket(token, this.env, 'session-notifications', this.ctx, 'upgrade')
       : undefined;
     if (!ticket || ticket.role !== 'viewer' || !this.matches(ticket.userID)) {
       return new Response('Invalid notification ticket', { status: 401 });
@@ -126,21 +126,17 @@ export class SessionNotificationsDO extends DurableObject<Env> {
     }
     if (frame.data.type === 'ping') this.control(ws, 'pong', {});
     else {
-      const ticket = await verifyTicket(
-        frame.data.ticket,
-        this.env,
-        'session-notifications',
-        this.ctx
-      );
+      const expected = state.ticket;
+      const ticket = await verifyLiveTicket(frame.data.ticket, this.env, expected, this.ctx);
       const current = this.attachment(ws);
+      if (!current || current.closed || current.ticket.exp > expected.exp) return;
       if (
         !ticket ||
-        !sameTicket(state.ticket, ticket) ||
-        !current ||
-        current.closed ||
-        current.ticket.exp * 1000 <= Date.now()
+        !sameTicket(current.ticket, ticket) ||
+        current.ticket.exp * 1000 <= Date.now() ||
+        ticket.exp * 1000 <= Date.now()
       ) {
-        this.close(ws, current ?? state, 1008, 'Invalid reauthorization');
+        this.close(ws, current, 1008, 'Invalid reauthorization');
       } else {
         const renewed = attachmentSchema.parse({ ...current, ticket });
         ws.serializeAttachment(renewed);

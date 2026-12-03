@@ -37,7 +37,7 @@ function resolveRouting(
     case 'secure_proxy':
       return {
         apiUrl: auth.credentials.config.url,
-        apiKey: auth.credentials.proxy_secret,
+        apiKey: '',
         apiKeyHeader: null,
         secureProxy: {
           url: upstream.base_url,

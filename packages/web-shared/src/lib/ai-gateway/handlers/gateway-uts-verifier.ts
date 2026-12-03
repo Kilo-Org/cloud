@@ -8,7 +8,9 @@ import {
 } from '@kilocode/uts-contracts';
 import { KILO_API_RESOURCE_METADATA_PATH } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { utsEnvironmentTransport } from '@kilocode/web-shared/lib/user/uts-environment-transport';
-import { verifyGatewayUtsAccess } from './gateway-uts-access';
+import { verifyGatewayUtsAccess, type GatewayChatContext } from './gateway-uts-access';
+import { verifyRuntimeProxyAttestation } from '@kilocode/worker-utils/runtime-proxy-attestation';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 
 function configureVerifier(): Verifier<false> | null {
   const config = utsEnvironmentTransport();
@@ -34,9 +36,14 @@ function configureVerifier(): Verifier<false> | null {
 
 let state: Verifier<false> | null | undefined;
 
+export type GatewayUtsBearerContext = GatewayChatContext & {
+  bearer: string;
+  proof: string | null;
+};
+
 export async function verifyGatewayUtsBearer(
   authorization: string,
-  ci?: { requestedOrganizationId: string | null }
+  chat?: GatewayUtsBearerContext
 ) {
   if (state === undefined) state = configureVerifier();
   if (state === null) {
@@ -54,6 +61,30 @@ export async function verifyGatewayUtsBearer(
     authorization,
     state,
     { waitUntil },
-    ci && { ...ci, payer: process.env.KILO_GATEWAY_CI_INFERENCE }
+    chat && {
+      requestedOrganizationId: chat.requestedOrganizationId,
+      allowBot: chat.allowBot,
+      allowBotRuntime: chat.allowBotRuntime,
+      allowCi: chat.allowCi,
+      allowReleaseSmokeMessages: chat.allowReleaseSmokeMessages,
+      watch: chat.watch,
+      payer: chat.allowCi ? process.env.KILO_GATEWAY_CI_INFERENCE : undefined,
+    },
+    chat && process.env.KILO_GATEWAY_AUTOMATION_RUNTIME === 'on'
+      ? {
+          requestedOrganizationId: chat.requestedOrganizationId,
+          attest: async (userId, authorizationId, resourceId) =>
+            chat.proof !== null &&
+            verifyRuntimeProxyAttestation({
+              value: chat.proof,
+              secret: await readNextAuthSecret(),
+              audience: KILO_GATEWAY_AUDIENCE,
+              userId,
+              authorizationId,
+              resourceId,
+              bearer: chat.bearer,
+            }),
+        }
+      : undefined
   );
 }

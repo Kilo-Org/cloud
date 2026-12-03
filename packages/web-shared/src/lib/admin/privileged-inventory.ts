@@ -794,6 +794,19 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
     reads: [{ snippet: 'eq(kilocode_users.is_admin,false)', use: 'target_metadata' }],
   },
   {
+    id: 'internal.botUsers.ensureCiBot',
+    file: 'apps/web/src/lib/bot-users/bot-user-service.ts',
+    actionClass: 'sensitive_write',
+    surface: 'trpc',
+    reads: [
+      {
+        snippet:
+          "if(botType==='ci'&&(!botUser.is_bot||botUser.is_admin||isBlockedBotUser(botUser)||botUser.google_user_email!==generateBotUserEmail(organizationId,botType)))",
+        use: 'target_metadata',
+      },
+    ],
+  },
+  {
     id: 'internal.admin.actionAudit',
     file: 'packages/web-shared/src/lib/admin/admin-action-audit.ts',
     actionClass: 'platform_read',
@@ -1074,7 +1087,7 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
         // Owner authority for staff below owner: the awaited owner-role check
         // admits them only through the organization's staff admission.
         snippet:
-          "if(ctx.user.is_admin&&!isSupportAccessEnabled()&&(await ensureOrganizationAccess(ctx,organizationId,['owner']))==='owner')",
+          "if(ctx.user.is_admin&&!isSupportAccessEnabled()&&(await ensureOrganizationAccess(ctx,organizationId,['owner'],actorRoles))==='owner')",
         use: 'grant',
         guard: 'requireOrganizationStaffAuthority',
         through: {
@@ -1344,11 +1357,6 @@ export const organizationElevationWriteSites: readonly OrganizationElevationWrit
     audit: { kind: 'skipped', reason: MEMBERSHIP_ONLY },
   },
   {
-    route: '/api/cloud-agent/sessions/stream-ticket',
-    method: 'POST',
-    audit: { kind: 'skipped', reason: MEMBERSHIP_ONLY },
-  },
-  {
     route: '/api/internal/glanceable-agents-snapshot',
     method: 'POST',
     audit: { kind: 'skipped', reason: MEMBERSHIP_ONLY },
@@ -1481,6 +1489,7 @@ export const TARGET_ID_FIELD_BY_ADMIN_PROCEDURE: Record<string, string | null> =
   'admin.users.deleteNote': 'note_id',
   'admin.utsAccount.importAccount': 'userId',
   'admin.internalBotUsers.create': 'organizationId',
+  'admin.internalBotUsers.ensureCiBot': 'organizationId',
   'admin.salesDemo.reset': 'organizationId',
   'admin.ossSponsorship.addExistingOrgToOss': 'organizationId',
   'admin.supportAccess.request': 'organizationId',

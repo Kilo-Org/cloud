@@ -8,6 +8,10 @@ import { callerLabel, observeInternalAuth } from '@kilocode/worker-utils/interna
 import { buildGlanceableDeliveryForUser } from '@/lib/glanceable-agents-snapshot-server';
 import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import { authorizeInternalServiceRequest } from '@/lib/internal-api-auth';
+import {
+  ActiveSessionsReadError,
+  type ActiveSessionsReadFailure,
+} from '@/lib/active-sessions-read-error';
 
 const SECRET_COMPARE_HMAC_KEY = Buffer.from('glanceable-agents-snapshot-secret-compare');
 
@@ -41,13 +45,29 @@ async function authorizeLegacy(req: NextRequest): Promise<NextResponse | null> {
   return null;
 }
 
+type SnapshotOutcome = { status: number } & (
+  | ActiveSessionsReadFailure
+  | {
+      stage: 'authorization';
+      reason: 'authorization_failed' | 'scope_denied' | 'scope_check_failed';
+    }
+  | { stage: 'request_body'; reason: 'invalid_request' }
+  | { stage: 'snapshot'; reason: 'complete' | 'unexpected_failure' }
+);
+
+function logOutcome(outcome: SnapshotOutcome): void {
+  const line = JSON.stringify({ event: 'glanceable_agents_snapshot_outcome', ...outcome });
+  if (outcome.status >= 500 && outcome.reason !== 'read_deadline') console.error(line);
+  else if (outcome.status >= 400) console.warn(line);
+  else console.info(line);
+}
+
 /**
  * Internal server-to-server snapshot builder for background glanceable
  * delivery. The notifications worker is the only caller; mobile never calls
- * this route. Requires the internal secret or, under
- * `GLANCEABLE_SNAPSHOT_RECEIVER_AUTH`, the notifications workload's STS token,
- * and — whichever authenticated — when `organizationId` is a string re-checks
- * that `userId` is a member of that organization with the same helper the
+ * this route. Production requires the notifications workload's STS token.
+ * When `organizationId` is a string, the route also re-checks that `userId`
+ * is a member of that organization with the same helper the
  * active-sessions router uses, so a compromised worker cannot read another
  * user's org snapshot.
  */
@@ -57,12 +77,19 @@ export async function POST(req: NextRequest) {
     'glanceable_snapshot',
     'glanceable_agents_snapshot',
     () => authorizeLegacy(req)
-  );
-  if (auth instanceof Response) return auth;
+  ).catch((error: unknown) => {
+    logOutcome({ reason: 'authorization_failed', stage: 'authorization', status: 500 });
+    throw error;
+  });
+  if (auth instanceof Response) {
+    logOutcome({ reason: 'authorization_failed', stage: 'authorization', status: auth.status });
+    return auth;
+  }
 
   const rawBody: unknown = await req.json().catch(() => null);
   const parsedBody = BodySchema.safeParse(rawBody);
   if (!parsedBody.success) {
+    logOutcome({ reason: 'invalid_request', stage: 'request_body', status: 400 });
     return NextResponse.json({ error: 'Invalid body' }, { status: 400 });
   }
 
@@ -79,27 +106,38 @@ export async function POST(req: NextRequest) {
         error instanceof TRPCError &&
         (error.code === 'UNAUTHORIZED' || error.code === 'FORBIDDEN')
       ) {
+        logOutcome({ reason: 'scope_denied', stage: 'authorization', status: 403 });
         return NextResponse.json({ error: 'Unauthorized' }, { status: 403 });
       }
+      logOutcome({ reason: 'scope_check_failed', stage: 'authorization', status: 500 });
       return NextResponse.json({ error: 'Organization access check failed' }, { status: 500 });
     }
   }
 
-  const { response, liveActivitySnapshot, sessionCards } = await buildGlanceableDeliveryForUser({
-    userId,
-    organizationId,
-  });
-  // Separate server-only envelope fields; the snapshot itself stays
-  // privacy-minimal. `liveActivitySnapshot` holds the aggregate card counts
-  // without the followed sessions, and `sessionCards` holds the facts of each
-  // followed session card. The worker never copies either into a data-only wake.
-  return NextResponse.json(
-    {
+  try {
+    const { response, liveActivitySnapshot, sessionCards } = await buildGlanceableDeliveryForUser({
+      userId,
+      organizationId,
+    });
+    // The worker never copies the server-only fields into a data-only wake.
+    const result = NextResponse.json({
       ...response.snapshot,
       homeWidgetDetails: response.details,
       liveActivitySnapshot,
       sessionCards,
-    },
-    { status: 200 }
-  );
+    });
+    logOutcome({ reason: 'complete', stage: 'snapshot', status: result.status });
+    return result;
+  } catch (error) {
+    if (error instanceof ActiveSessionsReadError) {
+      if (error.failure.reason === 'read_deadline') {
+        logOutcome({ ...error.failure, status: 503 });
+        return NextResponse.json({ error: 'Snapshot temporarily unavailable' }, { status: 503 });
+      }
+      logOutcome({ ...error.failure, status: 500 });
+    } else {
+      logOutcome({ reason: 'unexpected_failure', stage: 'snapshot', status: 500 });
+    }
+    throw error;
+  }
 }

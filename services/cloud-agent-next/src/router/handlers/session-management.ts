@@ -14,8 +14,10 @@ import {
   publicProcedure,
   internalApiProtectedProcedure,
   cloudAgentManagedProcedure,
+  cloudAgentMessageResultReadProcedure,
   cloudAgentSessionReadProcedure,
   cloudAgentPreparationReadProcedure,
+  cloudAgentPersonalSessionDeleteProcedure,
 } from '../auth.js';
 import {
   sessionIdSchema,
@@ -38,11 +40,18 @@ import type {
 } from '../../control-plane/session/session-do.js';
 import type { MessageResultRPCResponse } from '../../session/message-result.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
+import { authorizeBotExecution } from './session-execution.js';
 import { getPgDb } from '../../db/pg.js';
-import { cli_sessions_v2 } from '@kilocode/db/schema';
+import { cli_sessions_v2, organization_memberships, organizations } from '@kilocode/db/schema';
+import {
+  activeOrganizationJoinCondition,
+  organizationMembershipJoinCondition,
+} from '@kilocode/worker-utils/organization-membership';
 import {
   WORKSPACE_DELETING,
+  WORKSPACE_IDENTITY_CONFLICT,
   WORKSPACE_REQUIRES_ROOT_SESSION,
+  sessionIdSchema as kiloSessionIdSchema,
 } from '@kilocode/session-ingest-contracts';
 import { and, eq } from 'drizzle-orm';
 import type { SandboxLifecycleStatus } from '../../shared/sandbox-status.js';
@@ -190,6 +199,70 @@ async function assertHostedRootSessionDeletable(
   }
 }
 
+async function deletePersonalSession(
+  env: TRPCContext['env'],
+  userId: string,
+  sessionId: SessionId,
+  kiloSessionId: string | undefined
+): Promise<{ success: true }> {
+  if (kiloSessionId === undefined) throw new TRPCError({ code: 'BAD_REQUEST' });
+  const getStub = () => getSandboxSessionStub(env, userId, sessionId);
+  const identity = { ownerId: userId, cloudAgentSessionId: sessionId, kiloSessionId };
+  const target = await withDORetry(
+    getStub,
+    async stub => stub.preparePersonalSessionDeletion(identity),
+    'preparePersonalSessionDeletion'
+  );
+  if (target === null)
+    throw new TRPCError({ code: 'CONFLICT', message: 'session_deletion_conflict' });
+  const expectedRuntime = {
+    kiloUserId: userId,
+    sessionId: kiloSessionId,
+    cloudAgentSessionId: sessionId,
+    generation: target.receipt.generation,
+  };
+  if (target.kind !== 'deleted') {
+    await requireCurrentSessionAccess({
+      env,
+      kiloUserId: userId,
+      cloudAgentSessionId: sessionId,
+      expectedKiloSessionId: kiloSessionId,
+      expectedOrganizationId: null,
+    });
+  }
+  let generation: string | null;
+  try {
+    ({ generation } =
+      await env.SESSION_INGEST.prepareManagedPersonalSessionDelete(expectedRuntime));
+  } catch (error) {
+    const code = deletionErrorCode(error);
+    if (code.includes(WORKSPACE_IDENTITY_CONFLICT)) {
+      throw new TRPCError({ code: 'CONFLICT', message: WORKSPACE_IDENTITY_CONFLICT });
+    }
+    throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'session_deletion_unavailable' });
+  }
+  const deleted = await withDORetry(
+    getStub,
+    (stub): Promise<boolean | 'revocation-pending'> =>
+      stub.deletePersonalSessionIfCurrent({ ...target.receipt, generation }),
+    'deletePersonalSessionIfCurrent'
+  );
+  if (deleted === 'revocation-pending') {
+    throw new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'bot_runtime_revocation_pending',
+    });
+  }
+  if (!deleted) {
+    throw new TRPCError({ code: 'CONFLICT', message: 'session_deletion_conflict' });
+  }
+  await env.SESSION_INGEST.confirmManagedPersonalSessionTeardown({
+    ...expectedRuntime,
+    generation,
+  });
+  return { success: true };
+}
+
 async function deleteSessionResources(
   sessionId: SessionId,
   userId: string,
@@ -203,21 +276,31 @@ async function deleteSessionResources(
     const getStub = () => getSandboxSessionStub(env, userId, sessionId);
 
     const metadata = await fetchSessionMetadata(env, userId, sessionId);
-    if (!metadata) {
+    if (
+      !metadata &&
+      !(await withDORetry(getStub, stub => stub.hasBotReservation(), 'hasBotReservation'))
+    ) {
       logger.info('Session not found or already deleted');
       return { success: true, message: 'Session not found or already deleted' };
     }
 
     await authorizeExistingSession?.();
 
-    if (authorizeExistingSession && metadata.workspace?.worktreeId) {
+    if (authorizeExistingSession && metadata?.workspace?.worktreeId) {
       await assertHostedRootSessionDeletable(env, userId, sessionId, metadata.auth.kiloSessionId);
     }
 
     try {
-      await withDORetry(getStub, stub => stub.deleteSession(), 'deleteSession');
+      const result = await withDORetry(getStub, stub => stub.deleteSession(), 'deleteSession');
+      if (result === 'revocation-pending') {
+        throw new TRPCError({
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'bot_runtime_revocation_pending',
+        });
+      }
       logger.info('Session metadata destroyed');
     } catch (error) {
+      if (error instanceof TRPCError) throw error;
       logger
         .withFields({ error: error instanceof Error ? error.message : String(error) })
         .error('Failed to destroy session metadata');
@@ -255,14 +338,21 @@ export function createSessionManagementHandlers() {
      * - Returns success if session doesn't exist (already deleted or never created)
      * - Safe to call multiple times for the same session
      */
-    deleteSession: protectedProcedure
+    deleteSession: cloudAgentPersonalSessionDeleteProcedure
       .input(
         z.object({
           sessionId: sessionIdSchema.describe('Session ID to delete'),
+          kiloSessionId: kiloSessionIdSchema.optional(),
         })
       )
       .mutation(async ({ input, ctx }) => {
         const sessionId = input.sessionId as SessionId;
+        if (ctx.utsSessionDeleteUserId !== undefined) {
+          const userId = ctx.utsSessionDeleteUserId;
+          return withLogTags({ source: 'deleteSession' }, () =>
+            deletePersonalSession(ctx.env, userId, sessionId, input.kiloSessionId)
+          );
+        }
         return withLogTags({ source: 'deleteSession' }, () =>
           deleteSessionResources(sessionId, ctx.userId, ctx.env, async () => {
             await requireCurrentSessionAccess({
@@ -309,6 +399,8 @@ export function createSessionManagementHandlers() {
             env,
             kiloUserId: userId,
             cloudAgentSessionId: sessionId,
+            expectedOrganizationId: ctx.utsSessionReaderOrganizationId,
+            validatedSessionAccess: ctx.validatedSessionAccess,
           });
 
           let interruptResult: Awaited<ReturnType<typeof interruptControlSession>>;
@@ -392,7 +484,10 @@ export function createSessionManagementHandlers() {
             env,
             kiloUserId: userId,
             cloudAgentSessionId: sessionId,
-            expectedOrganizationId: ctx.cloudAgentAuthority?.organizationId,
+            expectedOrganizationId: ctx.personalRuntimeControl
+              ? null
+              : ctx.cloudAgentAuthority?.organizationId,
+            validatedSessionAccess: ctx.validatedSessionAccess,
           });
 
           try {
@@ -441,7 +536,7 @@ export function createSessionManagementHandlers() {
             ...(cloudAgentAuthority
               ? { expectedOrganizationId: cloudAgentAuthority.organizationId }
               : utsUserId !== undefined
-                ? { expectedOrganizationId: null }
+                ? { expectedOrganizationId: ctx.utsSessionReaderOrganizationId ?? null }
                 : {}),
           });
 
@@ -693,6 +788,7 @@ export function createSessionManagementHandlers() {
             kiloUserId: userId,
             cloudAgentSessionId: sessionId,
           });
+          await authorizeBotExecution(ctx, sessionId, 'health');
 
           const getStub = () => getSandboxSessionStub(env, userId, sessionId);
 
@@ -771,18 +867,79 @@ export function createSessionManagementHandlers() {
         });
       }),
 
-    getMessageResult: cloudAgentManagedProcedure
+    getMessageResult: cloudAgentMessageResultReadProcedure
       .input(GetMessageResultInput)
       .output(GetMessageResultOutput)
       .query(async ({ input, ctx }) => {
         return withLogTags({ source: 'getMessageResult' }, async () => {
           const sessionId = input.cloudAgentSessionId as SessionId;
-          const { userId, env } = ctx;
-          await requireCurrentSessionAccess({
-            env,
-            kiloUserId: userId,
-            cloudAgentSessionId: sessionId,
-          });
+          const { env, utsSessionReaderUserId, utsSessionReaderOrganizationId } = ctx;
+          const userId = utsSessionReaderUserId ?? ctx.userId;
+          if (
+            utsSessionReaderUserId !== undefined &&
+            utsSessionReaderOrganizationId === undefined
+          ) {
+            // A personal scoped read names no organization: the session must belong to the
+            // verified subject and carry no organization.
+            if (input.organizationId !== undefined) {
+              throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+            }
+            await requireCurrentSessionAccess({
+              env,
+              kiloUserId: userId,
+              cloudAgentSessionId: sessionId,
+              expectedOrganizationId: null,
+            });
+          } else if (utsSessionReaderUserId !== undefined) {
+            const org = utsSessionReaderOrganizationId;
+            if (org === undefined || input.organizationId !== org || !input.expectedWorktreeId) {
+              throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+            }
+            const [session] = await getPgDb(env)
+              .select({ worktreeId: cli_sessions_v2.cloud_agent_worktree_id })
+              .from(cli_sessions_v2)
+              .innerJoin(
+                organizations,
+                activeOrganizationJoinCondition(cli_sessions_v2.organization_id)
+              )
+              .innerJoin(
+                organization_memberships,
+                organizationMembershipJoinCondition({
+                  kiloUserId: userId,
+                  organizationIdColumn: cli_sessions_v2.organization_id,
+                })
+              )
+              .where(
+                and(
+                  eq(cli_sessions_v2.kilo_user_id, userId),
+                  eq(cli_sessions_v2.organization_id, org),
+                  eq(cli_sessions_v2.cloud_agent_session_id, sessionId)
+                )
+              )
+              .limit(1)
+              .catch(cause => {
+                throw new TRPCError({
+                  code: 'SERVICE_UNAVAILABLE',
+                  message: 'Session access is temporarily unavailable',
+                  cause,
+                });
+              });
+            if (!session) {
+              throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+            }
+            if (session.worktreeId !== input.expectedWorktreeId) {
+              throw new TRPCError({
+                code: 'PRECONDITION_FAILED',
+                message: 'The destination chat is no longer in this worktree',
+              });
+            }
+          } else {
+            await requireCurrentSessionAccess({
+              env,
+              kiloUserId: userId,
+              cloudAgentSessionId: sessionId,
+            });
+          }
           const getStub = () => getSandboxSessionStub(env, userId, sessionId);
 
           const response: MessageResultRPCResponse = await withDORetry(
@@ -819,7 +976,9 @@ export function createSessionManagementHandlers() {
             env,
             kiloUserId: userId,
             cloudAgentSessionId: sessionId,
-            ...(utsSessionReaderUserId === undefined ? {} : { expectedOrganizationId: null }),
+            ...(utsSessionReaderUserId === undefined
+              ? {}
+              : { expectedOrganizationId: ctx.utsSessionReaderOrganizationId ?? null }),
           });
           const attempts: PreparationAttempt[] = await withDORetry(
             () => getSandboxSessionStub(env, userId, sessionId),

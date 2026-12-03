@@ -288,11 +288,13 @@ it('keeps verified downloaded runtime selection in deployed E2E configuration', 
   // production Worker, and it may not inherit a later flip to the `sts` source.
   expect(output.services ?? []).not.toContainEqual(expect.objectContaining({ binding: 'STS' }));
   expect(output.vars).toMatchObject({ SECRETS_SOURCE: 'secrets-store' });
-  // No outbound credential switch is set, so every edge keeps its shared credential.
+  expect(prepared.vars).toHaveProperty('CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST', 'sts');
+  // The E2E Worker cannot mint STS credentials for outbound calls.
   for (const name of [
     'BYOC_LOOKUP_SENDER_AUTH',
     'PR_REFRESH_SENDER_AUTH',
     'CALLBACK_SENDER_AUTH_WEB',
+    'CALLBACK_SENDER_AUTH_CODE_REVIEW',
     'CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST',
     'CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS',
   ]) {

@@ -560,6 +560,14 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     [BFF],
     { requiresSession: true, lifetimeSeconds: SHORT_LIFETIME_SECONDS }
   ),
+  // The web app's release of the user's own GitHub user credential (fetch, rotate, report a
+  // rejected version) from the `git-forge` workflow grant the user gave when connecting GitHub.
+  // Account-only: the connection belongs to the user alone.
+  'git-token-service:github-user-authorizations.read': firstPartyScope('git-token-service', [BFF], {
+    requiresSession: true,
+    lifetimeSeconds: SHORT_LIFETIME_SECONDS,
+    accountOnly: true,
+  }),
   'git-token-service:bitbucket.repositories.read': firstPartyScope('git-token-service', [BFF], {
     requiresSession: true,
     orgRoles: 'any',

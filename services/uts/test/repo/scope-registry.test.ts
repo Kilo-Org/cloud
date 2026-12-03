@@ -355,6 +355,7 @@ describe('the UTS scope registry', () => {
     ['user-data-export:exports.dispatch', ['kilo-web'], true, 300, false],
     ['user-data-export:exports.download', ['kilo-web'], true, 300, false],
     ['git-token-service:github-user-authorizations.disconnect', ['kilo-web'], true, 300, false],
+    ['git-token-service:github-user-authorizations.read', ['kilo-web'], true, 300, false],
     ['git-token-service:bitbucket.repositories.read', ['kilo-web'], true, 600, true],
   ] as const)(
     'lists %s for %j, session %s, %i seconds, org claim %s, and no PAT carries it',
@@ -370,7 +371,10 @@ describe('the UTS scope registry', () => {
         privileged: false,
         requiresSession,
         requiresOrgClaim: orgClaim,
-        ...(scope === 'session-ingest:live.connect' ? { accountOnly: true } : {}),
+        ...(scope === 'session-ingest:live.connect' ||
+        scope === 'git-token-service:github-user-authorizations.read'
+          ? { accountOnly: true }
+          : {}),
         delegable: false,
         issuance: 'grant',
         delegatesTo:

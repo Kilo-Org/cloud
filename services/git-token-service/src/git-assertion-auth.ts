@@ -5,6 +5,7 @@ import {
 } from '@kilocode/sts-contracts';
 import {
   createUtsUserGate,
+  userBearerAcceptance,
   userBearerFamily,
   type UtsFeedBinding,
 } from '@kilocode/worker-uts-auth';
@@ -31,6 +32,7 @@ import { readBoundedBytes } from './lib/bounded-read.js';
 export type GitAssertionEnv = InternalReceiverEnv & {
   GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS?: string;
   USER_BEARER_ACCEPT?: string;
+  GITHUB_USER_TOKEN_BEARER_ACCEPT?: string;
   WORKER_ENV?: string;
   ENVIRONMENT?: string;
   UTS_FEED?: UtsFeedBinding;
@@ -39,7 +41,12 @@ export type GitAssertionEnv = InternalReceiverEnv & {
 type Admission =
   | { kind: 'legacy' }
   | { kind: 'sts'; actor: GitAssertionActor; bytes: Uint8Array<ArrayBuffer> }
-  | { kind: 'uts'; actor: GitAssertionActor; expiresAt: number }
+  /**
+   * A UTS user assertion. `grantId` is the token's durable workflow grant (its `sid`) on a route
+   * that admits workflow tokens, which the handler must find bound to the resource it serves;
+   * null on a browser-session route.
+   */
+  | { kind: 'uts'; actor: GitAssertionActor; expiresAt: number; grantId: string | null }
   | { kind: 'refused'; response: Response };
 
 const routes = new Map(
@@ -57,7 +64,10 @@ export const gitServiceReceiver = createInternalServiceReceiver({
   routes: [...routes.values()],
 });
 
-const disconnectGate = createUtsUserGate({
+/** The web app is the one workload that mints from `git-forge` workflow grants. */
+const FORGE_WORKLOADS = ['web'] as const;
+
+const utsGate = createUtsUserGate({
   audience: 'git-token-service',
   routes: {
     disconnect: {
@@ -65,19 +75,55 @@ const disconnectGate = createUtsUserGate({
       requiresSession: true,
       org: 'forbidden',
     },
+    githubUserToken: {
+      scope: 'git-token-service:github-user-authorizations.read',
+      requiresSession: true,
+      org: 'forbidden',
+      actorWorkloads: FORGE_WORKLOADS,
+    },
   },
 });
+type UtsGateRoute = 'disconnect' | 'githubUserToken';
 
-function disconnectGateEnv(env: GitAssertionEnv) {
-  return {
-    mode: env.USER_BEARER_ACCEPT,
-    environment: env.WORKER_ENV ?? env.ENVIRONMENT,
-    feed: env.UTS_FEED,
-  };
+/**
+ * The routes that accept a UTS user assertion beside the web app's STS workload token. Each row
+ * reads its own accept variable (`USER_BEARER_ACCEPT` modes: unset or `legacy-only` refuses a UTS
+ * assertion, `legacy-and-uts` admits both, `uts-only` refuses every other user credential), so
+ * enabling one row never enables another. `workflow` rows admit only a token minted from a
+ * durable workflow grant by one of `FORGE_WORKLOADS`; the others only a browser-session token.
+ */
+const UTS_ASSERTION_ROUTES: Partial<
+  Record<
+    GitTokenRoute,
+    {
+      gate: UtsGateRoute;
+      acceptVar: 'USER_BEARER_ACCEPT' | 'GITHUB_USER_TOKEN_BEARER_ACCEPT';
+      workflow: boolean;
+    }
+  >
+> = {
+  '/internal/github-user-authorizations/disconnect': {
+    gate: 'disconnect',
+    acceptVar: 'USER_BEARER_ACCEPT',
+    workflow: false,
+  },
+  '/internal/github-user-authorizations/token': {
+    gate: 'githubUserToken',
+    acceptVar: 'GITHUB_USER_TOKEN_BEARER_ACCEPT',
+    workflow: true,
+  },
+};
+
+function utsGateEnv(env: GitAssertionEnv, mode: string | undefined) {
+  return { mode, environment: env.WORKER_ENV ?? env.ENVIRONMENT, feed: env.UTS_FEED };
 }
 
+/** RFC 9728 metadata, served while any route accepts UTS assertions. */
 export function gitBrowserResourceMetadata(env: GitAssertionEnv): Response {
-  return disconnectGate.metadata(disconnectGateEnv(env));
+  const accepting = Object.values(UTS_ASSERTION_ROUTES)
+    .flatMap(route => (route === undefined ? [] : [env[route.acceptVar]]))
+    .find(mode => userBearerAcceptance(mode)?.uts === true);
+  return utsGate.metadata(utsGateEnv(env, accepting ?? env.USER_BEARER_ACCEPT));
 }
 
 const noStore = { 'Cache-Control': 'no-store' };
@@ -105,8 +151,14 @@ export async function admitGitAssertion(
   const acceptance = internalCredentialAcceptance(env.INTERNAL_CREDENTIAL_ACCEPT);
   const assertion = request.headers.get(GIT_TOKEN_USER_ASSERTION_HEADER);
   const serviceHeader = request.headers.has(INTERNAL_SERVICE_AUTHORIZATION_HEADER);
+  const utsRoute = UTS_ASSERTION_ROUTES[path];
+  // A row's `uts-only` (or an invalid value) refuses every user credential but a UTS assertion.
+  const userCredentialLegacy =
+    utsRoute === undefined || userBearerAcceptance(env[utsRoute.acceptVar])?.legacy === true;
   if (acceptance?.legacy && !acceptance.sts) {
-    return assertion !== null || serviceHeader ? refused(401, 'unauthorized') : legacy;
+    return assertion !== null || serviceHeader || !userCredentialLegacy
+      ? refused(401, 'unauthorized')
+      : legacy;
   }
   const route = routes.get(path);
   if (!route) return refused(500, 'server_misconfigured');
@@ -127,32 +179,46 @@ export async function admitGitAssertion(
     }
   );
   if (refusal !== null) return { kind: 'refused', response: refusal };
-  if (workload === undefined) return legacy;
+  if (workload === undefined) return userCredentialLegacy ? legacy : refused(401, 'unauthorized');
   if (!assertion) return refused(401, 'unauthorized');
   if (assertion.length <= 2048 && userBearerFamily(assertion) === 'uts') {
-    if (path !== '/internal/github-user-authorizations/disconnect')
-      return refused(401, 'unauthorized');
-    const decision = await disconnectGate.decide(
+    if (utsRoute === undefined) return refused(401, 'unauthorized');
+    const decision = await utsGate.decide(
       assertion,
-      disconnectGateEnv(env),
-      'disconnect',
+      utsGateEnv(env, env[utsRoute.acceptVar]),
+      utsRoute.gate,
       promise => ctx?.waitUntil(promise)
     );
     if (decision.kind === 'refused') return { kind: 'refused', response: decision.response };
-    if (
-      decision.kind !== 'uts' ||
-      decision.claims.scope !== 'git-token-service:github-user-authorizations.disconnect' ||
-      decision.claims.req !== undefined ||
-      decision.claims.bot_user !== undefined
-    )
+    // `legacy` here is a row that does not accept UTS assertions yet.
+    if (decision.kind !== 'uts' || decision.claims.bot_user !== undefined) {
       return refused(401, 'unauthorized');
+    }
+    const claims = decision.claims;
+    if (
+      utsRoute.workflow
+        ? // The gate admitted one hop from a listed workload; it must be the caller STS verified.
+          claims.workflow_grant !== true ||
+          claims.act?.sub !== workload ||
+          claims.req !== workload
+        : claims.workflow_grant !== undefined ||
+          claims.act !== undefined ||
+          claims.req !== undefined
+    ) {
+      return refused(401, 'unauthorized');
+    }
     observeInternalAuth('git-token-service', route.label, 'sts', workload);
     return {
       kind: 'uts',
-      actor: { kiloUserId: decision.caller.userId },
-      expiresAt: decision.claims.exp,
+      actor: {
+        kiloUserId: decision.caller.userId,
+        ...(decision.caller.org === null ? {} : { organizationId: decision.caller.org }),
+      },
+      expiresAt: claims.exp,
+      grantId: utsRoute.workflow ? decision.caller.sessionId : null,
     };
   }
+  if (!userCredentialLegacy) return refused(401, 'unauthorized');
 
   const environment = StsEnvironmentSchema.safeParse(env.STS_ENVIRONMENT);
   const source = env.GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS;

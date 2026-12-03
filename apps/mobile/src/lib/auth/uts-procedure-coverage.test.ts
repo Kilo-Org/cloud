@@ -114,8 +114,9 @@ function clientEntries(source: string): ReadonlySet<string> {
   for (const line of source.split('\n')) {
     if (CLIENT_CONSTRUCTORS.some(constructor => line.includes(constructor))) {
       const bound = /\b(?:const|let|var)\s+(?:\[\s*)?([A-Za-z_$][\w$]*)/.exec(line);
-      if (bound !== null) {
-        entries.add(bound[1]);
+      const name = bound?.at(1);
+      if (name !== undefined) {
+        entries.add(name);
       }
     }
   }
@@ -145,7 +146,9 @@ function calledProcedurePaths(): ReadonlySet<string> {
   for (const file of sourceFiles(SOURCE_ROOT)) {
     if (file !== COVERAGE_FILE) {
       const source = readFileSync(file, 'utf8');
-      const entries = [...clientEntries(source)].map(entry => entry.replace(/\$/g, '\\$'));
+      const entries = [...clientEntries(source)].map(entry =>
+        entry.replaceAll('$', String.raw`\$`)
+      );
       const callSite = new RegExp(
         `\\b(?:${entries.join('|')})\\.(${IDENTIFIER}(?:\\.${IDENTIFIER})+)`,
         'g'

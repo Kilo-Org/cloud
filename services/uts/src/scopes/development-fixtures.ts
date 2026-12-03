@@ -1,4 +1,4 @@
-import { type UtsScopeEntry, utsScopeEntry } from '@kilocode/uts-contracts';
+import { type UtsScopeEntry, developmentScopeEntry } from '@kilocode/uts-contracts';
 import type { ScopeRegistry } from './policy';
 
 /**
@@ -31,7 +31,7 @@ export const DEVELOPMENT_FIXTURE_SCOPES: Readonly<Record<string, UtsScopeEntry>>
 
 /** The scope registry plus the development fixture scopes. */
 export const developmentScopes: ScopeRegistry = scope =>
-  utsScopeEntry(scope) ??
+  developmentScopeEntry(scope) ??
   (Object.hasOwn(DEVELOPMENT_FIXTURE_SCOPES, scope)
     ? (DEVELOPMENT_FIXTURE_SCOPES[scope] ?? null)
     : null);

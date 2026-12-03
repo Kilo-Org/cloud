@@ -8,7 +8,6 @@ import {
   UTS_SCOPE_REGISTRY,
   type UtsOrgRole,
   signerOfTokenKid,
-  audienceOfScope,
 } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
 import { createLocalJWKSet, decodeJwt, jwtVerify } from 'jose';
@@ -95,6 +94,23 @@ it('returns a prepared token response while the receipt recorder is still pendin
   } finally {
     stalled.resolve();
   }
+});
+
+it('refuses to sign an account-only scope bound to an organization', async () => {
+  const response = await completeMint(
+    oauthDeps(fakeGrants().access),
+    { kind: 'confidential_web', clientId: 'kilo-web' },
+    crypto.randomUUID(),
+    minted({
+      orgId: crypto.randomUUID(),
+      orgRole: 'member',
+      scopes: ['session-ingest:instances.read'],
+    }),
+    null,
+    'refresh_token'
+  );
+  expect(response.status).toBe(400);
+  expect(await errorOf(response)).toBe('invalid_grant');
 });
 
 describe('token endpoint: authorization_code', () => {
@@ -786,8 +802,8 @@ describe('authorization endpoint', () => {
     expect(issued.codeChallenge).toBe(base.code_challenge);
   });
 
-  it('persists a multi-audience personal CLI grant containing more scopes than one mint', async () => {
-    const scopes = Object.entries(UTS_SCOPE_REGISTRY)
+  it('persists more than eight registered CLI scopes for a personal grant', async () => {
+    const cliScopes = Object.entries(UTS_SCOPE_REGISTRY)
       .filter(
         ([, entry]) =>
           entry.issuance === 'grant' &&
@@ -796,28 +812,23 @@ describe('authorization endpoint', () => {
       )
       .map(([scope]) => scope)
       .sort();
-    const audiences = [...new Set(scopes.map(audienceOfScope))];
-    const supportedAudiences = new Set(audiences.slice(0, UTS_MAX_TOKENS_PER_CALL));
-    const requested = scopes.filter(scope => supportedAudiences.has(audienceOfScope(scope)));
-    expect(requested.length).toBeGreaterThan(UTS_MAX_TOKENS_PER_CALL);
+    // The CLI's scopes span more audiences than one authorization may name; the audience limit
+    // has its own test below, so this one keeps the scopes of the first audiences that fit.
+    const audiences = [...new Set(cliScopes.map(scope => scope.split(':')[0]))].slice(
+      0,
+      UTS_MAX_TOKENS_PER_CALL
+    );
+    const scopes = cliScopes.filter(scope => audiences.includes(scope.split(':')[0]));
+    expect(scopes.length).toBeGreaterThan(8);
     const grants = fakeGrants({ issueCode: async () => ({ outcome: 'issued', orgRole: null }) });
     const response = await call(
-      authorizeUrl({ ...base, scope: requested.join(' ') }),
+      authorizeUrl({ ...base, scope: scopes.join(' ') }),
       oauthDeps(grants.access, { handoff: approve })
     );
     expect(redirectOf(response).searchParams.get('code')).not.toBeNull();
     expect(grants.calls).toEqual([
-      { method: 'issueCode', input: expect.objectContaining({ scopes: requested }) },
+      { method: 'issueCode', input: expect.objectContaining({ scopes }) },
     ]);
-    if (audiences.length > UTS_MAX_TOKENS_PER_CALL) {
-      grants.calls.length = 0;
-      const refused = await call(
-        authorizeUrl({ ...base, scope: scopes.join(' ') }),
-        oauthDeps(grants.access, { handoff: approve })
-      );
-      expect(redirectOf(refused).searchParams.get('error')).toBe('invalid_target');
-      expect(grants.calls).toEqual([]);
-    }
   });
 
   it('accepts the public grant limit and refuses an otherwise valid scope beyond it', async () => {
@@ -1045,6 +1056,41 @@ describe('authorization endpoint', () => {
       expect(redirectOf(issued).searchParams.get('code')).not.toBeNull();
       expect((withOrg.calls[0].input as IssueCodeInput).orgId).toBe(org);
     }
+  });
+
+  it('refuses an account-only scope bound to an organization before storing a code', async () => {
+    const org = crypto.randomUUID();
+    const inOrg: AuthorizationHandoff = async (request, pending) => {
+      const decision = await approve(request, pending);
+      return decision.status === 'approved'
+        ? {
+            status: 'approved',
+            approval: {
+              ...decision.approval,
+              clientKind: 'first_party',
+              browserSessionId: 'session-1',
+              orgId: org,
+            },
+          }
+        : decision;
+    };
+    const grants = fakeGrants({
+      issueCode: async () => ({ outcome: 'issued', orgRole: 'member' }),
+    });
+    const { dpop_jkt: _dpopJkt, ...webBase } = base;
+    const deps = oauthDeps(grants.access, { handoff: inOrg });
+    deps.web = { ...deps.web, keys: async () => ({ status: 'ready', keys: new Map() }) };
+    const response = await call(
+      authorizeUrl({
+        ...webBase,
+        client_id: 'kilo-web',
+        redirect_uri: 'http://localhost:3000/api/auth/uts/callback',
+        scope: 'session-ingest:instances.read',
+      }),
+      deps
+    );
+    expect(redirectOf(response).searchParams.get('error')).toBe('invalid_scope');
+    expect(grants.calls).toEqual([]);
   });
 
   /** A third-party client whose metadata names one redirect URI. */

@@ -1,6 +1,8 @@
+import { timingSafeEqual } from 'node:crypto';
 import { encodeBase64Url, UtsFeedIndexSchema } from '@kilocode/uts-contracts';
 import { withDORetry } from '@kilocode/worker-utils';
 import { z } from 'zod';
+import { withIdentityStore } from './db/client';
 import { devMetadataFetcher, devStsCallers } from './dev-clients';
 import {
   DEV_ISSUANCE_OUTBOX_PATH,
@@ -22,6 +24,7 @@ import { jsonResponse } from './responses';
 import { developmentScopes } from './scopes/development-fixtures';
 import type { SignInEmail, SignInMailer } from './signin/email/mailer';
 import type { ServiceTokenVerifier } from './subjects/service-tokens';
+import { deployedStsCallers } from './sts-callers';
 import { redeemTicket } from './tickets/routes';
 import { ticketAccess } from './tickets/store';
 import type { SignerAccess } from './token/mint';
@@ -195,7 +198,79 @@ export const developmentHandoff: AuthorizationHandoff = async (request, pending)
   };
 };
 
-export type DevEnv = Env & IssuanceFixtureEnv;
+export type DevEnv = Env &
+  IssuanceFixtureEnv & {
+    UTS_DEV_REAL_STS?: string;
+    UTS_DEV_FIXTURE_HANDOFF?: string;
+  };
+
+async function localStackRequest(
+  request: Request,
+  env: DevEnv,
+  ctx: ExecutionContext,
+  config: UtsConfig
+) {
+  const url = new URL(request.url);
+  if (url.origin !== config.endpoints.issuer) return new Response(null, { status: 403 });
+  if (url.pathname.startsWith('/__dev/')) return new Response(null, { status: 404 });
+  return await handleRequest(request, env, ctx, {
+    ...deployedStsCallers(
+      config,
+      ctx,
+      undefined,
+      env.UTS_WEB_AUTHORITY_CALLERS === 'on',
+      env.UTS_SANDBOX_GRANT_ROUTES === 'on'
+    ),
+    scopes: developmentScopes,
+    signer: null,
+    recordingMailer,
+    metadataFetcher: async () => new Response(null, { status: 404 }),
+    authorizationHandoff: signInPages => async (authorization, pending) => {
+      const account = authorization.headers.get('x-kilo-local-account');
+      if (account === null) return await signInPages(authorization, pending);
+      const email = z.email().safeParse(authorization.headers.get('x-kilo-local-email'));
+      const token = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(
+        authorization.headers.get('authorization') ?? ''
+      )?.[1];
+      const key = env.UTS_DEV_FIXTURE_HANDOFF;
+      if (
+        !token ||
+        !key ||
+        key.length !== 43 ||
+        !timingSafeEqual(Buffer.from(token), Buffer.from(key)) ||
+        !email.success ||
+        !/@(?:[a-z0-9-]+\.)*example\.(?:com|test)$/i.test(email.data) ||
+        pending.client.kind === 'third_party' ||
+        pending.orgHint != null
+      ) {
+        return { status: 'denied' };
+      }
+      const binding = identityStoreBinding(env);
+      if (binding.kind !== 'ready') return { status: 'denied' };
+      const registered = await withIdentityStore(binding.connectionString, ctx, store =>
+        store.maybeOne(
+          {
+            text: 'SELECT kilo_dev_fixture.active_account_matches($1, $2) AS matches',
+            values: [account, email.data],
+          },
+          z.object({ matches: z.boolean() })
+        )
+      );
+      if (!registered?.matches) return { status: 'denied' };
+      return {
+        status: 'approved',
+        approval: {
+          accountId: account,
+          browserSessionId: null,
+          authTime: new Date(),
+          amr: ['passkey'],
+          orgId: null,
+          clientKind: 'first_party',
+        },
+      };
+    },
+  });
+}
 
 export async function handleDevRequest(
   request: Request,
@@ -204,6 +279,7 @@ export async function handleDevRequest(
 ): Promise<Response> {
   const config = readConfig(env);
   if (config.environment !== 'development') return await handleRequest(request, env, ctx);
+  if (env.UTS_DEV_REAL_STS === 'true') return await localStackRequest(request, env, ctx, config);
   const { pathname, searchParams } = new URL(request.url);
   if (pathname === DEV_ISSUANCE_OUTBOX_PATH && request.method === 'GET') {
     const getOutbox = issuanceFixtureOutbox(env);
@@ -257,8 +333,8 @@ export async function handleDevRequest(
       recordingMailer,
       serviceTokens: developmentServiceTokens,
       botTokenCallers: developmentServiceTokens,
-      metadataFetcher: devMetadataFetcher(env) ?? ((url, init) => fetch(url, init)),
       stsCallers,
+      metadataFetcher: devMetadataFetcher(env) ?? ((url, init) => fetch(url, init)),
       runtimeDelegationCallers: async (authorization, scope) => {
         const bearer = authorization?.match(/^Bearer (\S+)$/)?.[1];
         if (stsCallers === null || bearer === undefined) return { status: 'invalid' };

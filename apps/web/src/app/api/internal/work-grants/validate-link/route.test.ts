@@ -418,7 +418,7 @@ beforeAll(async () => {
   const timestamp = new Date().toISOString();
   const mr = {
     iid: 4100,
-    state: 'opened',
+    state: 'opened' as const,
     source_project_id: gitlabProject,
     target_project_id: gitlabProject,
     source_branch: 'feature/fixture',

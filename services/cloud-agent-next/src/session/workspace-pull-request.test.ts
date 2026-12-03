@@ -264,18 +264,21 @@ describe('readWorkspacePullRequestSummaries', () => {
 
   it('maps the selected cache row by workspace id', async () => {
     const { db, selectDistinctOn } = fakeDb([
-      { workspaceId: 'worktree_a', ...row() },
-      { workspaceId: 'worktree_b', ...row() },
+      { workspaceId: 'worktree_a', organizationId: null, ...row() },
+      { workspaceId: 'worktree_b', organizationId: 'org-1', ...row() },
     ]);
     mocks.getPgDb.mockReturnValue(db);
 
     const result = await readWorkspacePullRequestSummaries(env, {
       userId: 'user-1',
-      workspaces: [{ workspaceId: 'worktree_a' }, { workspaceId: 'worktree_b' }],
+      workspaces: [
+        { workspaceId: 'worktree_a', organizationId: null },
+        { workspaceId: 'worktree_b', organizationId: 'org-1' },
+      ],
     });
 
-    expect([...result.keys()]).toEqual(['worktree_a', 'worktree_b']);
-    expect(result.get('worktree_a')?.number).toBe(142);
+    expect([...result.keys()]).toEqual(['personal/worktree_a', 'org-1/worktree_b']);
+    expect(result.get('personal/worktree_a')?.number).toBe(142);
     expect(mocks.getPgDb).toHaveBeenCalledWith(env);
     expect(selectDistinctOn).toHaveBeenCalled();
   });

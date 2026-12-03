@@ -30,7 +30,13 @@ const PepperSchema = /^([1-9][0-9]{0,9}):([^\s]{32,})$/;
 type Delegation = { environment: UtsEnvironment; actor: string; id: string };
 export type RuntimeDelegations = {
   create(
-    input: DelegatedExchangeInput & { id: string; deadline: Date; pepper: PepperProof }
+    input: DelegatedExchangeInput & {
+      id: string;
+      deadline: Date;
+      pepper: PepperProof;
+      /** The `exp` the first token will carry; refused if past the stored deadline. */
+      tokenExpiresAt: Date;
+    }
   ): Promise<DelegatedExchangeResult | { outcome: 'pepper_unavailable' }>;
   renew(
     input: Delegation & { pepper: PepperProof; issuedAt: Date; maxLifetimeSeconds: number }
@@ -48,7 +54,7 @@ export function runtimeDelegations(
         store.maybeOne(
           {
             text: `SELECT * FROM uts.create_runtime_delegation(
-              $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
+              $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`,
             values: [
               input.environment,
               input.accountId,
@@ -66,6 +72,7 @@ export function runtimeDelegations(
               input.deadline,
               input.pepper.generation,
               input.pepper.tag,
+              input.tokenExpiresAt,
             ],
           },
           CreatedSchema

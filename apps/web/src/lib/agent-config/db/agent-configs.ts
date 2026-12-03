@@ -2,6 +2,7 @@ import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { agent_configs } from '@kilocode/db/schema';
 import { eq, and, sql, type SQLWrapper } from 'drizzle-orm';
 import type { CodeReviewAgentConfig } from '@/lib/agent-config/core/types';
+import type { BranchExclusionConfig } from '@/lib/code-reviews/core/branch-exclusions';
 import { ensureBotUserForOrg } from '@/lib/bot-users/bot-user-service';
 import { logExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { captureException } from '@sentry/nextjs';
@@ -70,50 +71,92 @@ type AgentConfigUpsertOptions = {
   workGrantConsent?: ReviewWorkGrantConsent;
 };
 
+/**
+ * The `config` a conflict update writes.
+ *
+ * For a Code Reviewer row, each exclusion list the new config omits is copied from the row stored
+ * under this write's lock, but only when the stored value is an array. An explicit key — including
+ * `[]` — replaces it. This is what lets a settings save that read the row before a concurrent
+ * writer committed avoid overwriting that writer's list. The review-memory and review-analytics
+ * booleans are preserved for the same reason when the caller asks for it.
+ */
 function configForAtomicUpdate(
   config: CodeReviewAgentConfig | Record<string, unknown>,
-  options: AgentConfigUpsertOptions & { platform: string }
+  options: AgentConfigUpsertOptions & { platform: string; agentType: string }
 ) {
-  if (
-    !options.preserveCodeReviewFeatureSettings &&
-    !options.preserveCodeReviewRepositorySelection
-  ) {
-    return config;
-  }
-
   const serializedConfig = JSON.stringify(config);
   if (serializedConfig === undefined) {
     throw new Error('Agent config must be JSON serializable');
   }
 
-  let replacement = sql`${serializedConfig}::jsonb`;
+  let newConfig = sql<CodeReviewAgentConfig | Record<string, unknown>>`${serializedConfig}::jsonb`;
   if (options.preserveCodeReviewRepositorySelection) {
     const fixedMode = options.platform === 'gitlab' || options.platform === 'bitbucket';
     const preserved = fixedMode
       ? sql`ARRAY['selected_repository_ids', 'manually_added_repositories']`
       : sql`ARRAY['repository_selection_mode', 'selected_repository_ids', 'manually_added_repositories']`;
-    replacement = sql`coalesce(${agent_configs.config}, '{}'::jsonb) || (${replacement} - ${preserved})`;
+    newConfig = sql<
+      CodeReviewAgentConfig | Record<string, unknown>
+    >`coalesce(${agent_configs.config}, '{}'::jsonb) || (${newConfig} - ${preserved})`;
   }
-  if (!options.preserveCodeReviewFeatureSettings) return replacement;
-  return sql<CodeReviewAgentConfig | Record<string, unknown>>`jsonb_set(
-    jsonb_set(
-      ${replacement},
-      '{review_memory_enabled}',
-      CASE
-        WHEN jsonb_typeof(${agent_configs.config}->'review_memory_enabled') = 'boolean'
-          THEN ${agent_configs.config}->'review_memory_enabled'
-        ELSE 'false'::jsonb
-      END,
-      true
-    ),
-    '{review_analytics_enabled}',
-    CASE
-      WHEN jsonb_typeof(${agent_configs.config}->'review_analytics_enabled') = 'boolean'
-        THEN ${agent_configs.config}->'review_analytics_enabled'
-      ELSE 'false'::jsonb
-    END,
-    true
-  )`;
+
+  const withFeatureSettings = options.preserveCodeReviewFeatureSettings
+    ? sql<CodeReviewAgentConfig | Record<string, unknown>>`jsonb_set(
+        jsonb_set(
+          ${newConfig},
+          '{review_memory_enabled}',
+          CASE
+            WHEN jsonb_typeof(${agent_configs.config}->'review_memory_enabled') = 'boolean'
+              THEN ${agent_configs.config}->'review_memory_enabled'
+            ELSE 'false'::jsonb
+          END,
+          true
+        ),
+        '{review_analytics_enabled}',
+        CASE
+          WHEN jsonb_typeof(${agent_configs.config}->'review_analytics_enabled') = 'boolean'
+            THEN ${agent_configs.config}->'review_analytics_enabled'
+          ELSE 'false'::jsonb
+        END,
+        true
+      )`
+    : newConfig;
+
+  if (options.agentType !== 'code_review') {
+    return withFeatureSettings;
+  }
+
+  // Compose a key only when the new config omits it, so an explicit key, including `[]`, replaces
+  // the stored value. Each fragment copies the stored array verbatim: it must not be projected
+  // through a JSON function that rewrites nested members. When both keys are explicit there is no
+  // extra SQL.
+  const configRecord = config as Record<string, unknown>;
+  const preservedKeyFragments = [
+    ...(configRecord.excluded_base_branches === undefined
+      ? [
+          sql<CodeReviewAgentConfig | Record<string, unknown>>`CASE
+            WHEN jsonb_typeof(${agent_configs.config}->'excluded_base_branches') = 'array'
+              THEN jsonb_build_object('excluded_base_branches', ${agent_configs.config}->'excluded_base_branches')
+            ELSE '{}'::jsonb
+          END`,
+        ]
+      : []),
+    ...(configRecord.repository_excluded_base_branches === undefined
+      ? [
+          sql<CodeReviewAgentConfig | Record<string, unknown>>`CASE
+            WHEN jsonb_typeof(${agent_configs.config}->'repository_excluded_base_branches') = 'array'
+              THEN jsonb_build_object('repository_excluded_base_branches', ${agent_configs.config}->'repository_excluded_base_branches')
+            ELSE '{}'::jsonb
+          END`,
+        ]
+      : []),
+  ];
+
+  let merged = withFeatureSettings;
+  for (const fragment of preservedKeyFragments) {
+    merged = sql<CodeReviewAgentConfig | Record<string, unknown>>`${merged} || ${fragment}`;
+  }
+  return merged;
 }
 
 type AgentConfigPatch = Record<string, unknown>;
@@ -227,6 +270,10 @@ export async function getGitLabReviewProjectConfig(owner: AgentConfigOwner, proj
     .select({
       is_enabled: agent_configs.is_enabled,
       projectSelected: gitLabReviewProjectSelected(projectId),
+      branchExclusions: sql<BranchExclusionConfig | null>`NULLIF(jsonb_strip_nulls(jsonb_build_object(
+        'excluded_base_branches', ${agent_configs.config} -> 'excluded_base_branches',
+        'repository_excluded_base_branches', ${agent_configs.config} -> 'repository_excluded_base_branches'
+      )), '{}'::jsonb)`,
     })
     .from(agent_configs)
     .where(and(...agentConfigOwnerConditions(owner, 'code_review', 'gitlab')))

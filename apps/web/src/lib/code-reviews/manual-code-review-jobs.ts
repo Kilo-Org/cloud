@@ -103,6 +103,7 @@ type ResolvedManualReviewSource = {
   headRef: string;
   headSha: string;
   platformProjectId?: number;
+  gitLabInstanceUrl?: string;
   providerRepositoryId?: string;
 };
 
@@ -278,19 +279,33 @@ export async function createManualCodeReviewJob(params: {
     ? await resolveLocalPublicSource(platform, input.url)
     : await resolveConnectedProviderSource(params.owner, platform, input.url);
 
+  const publisherScope =
+    outputMode === 'provider' && source.integrationId
+      ? {
+          platformIntegrationId: source.integrationId,
+          repoFullName: source.repoFullName,
+          prNumber: source.prNumber,
+          gitLabInstanceUrl: source.gitLabInstanceUrl,
+          gitLabLegacyReview:
+            source.gitLabInstanceUrl !== undefined && source.platformProjectId !== undefined
+              ? {
+                  platformIntegrationId: source.integrationId,
+                  platformProjectId: source.platformProjectId,
+                  prUrl: source.prUrl,
+                }
+              : undefined,
+        }
+      : undefined;
+
   if (outputMode === 'provider') {
-    if (!source.integrationId) {
+    if (!publisherScope) {
       throw new TRPCError({
         code: 'PRECONDITION_FAILED',
         message: 'Connect the selected provider before starting a manual Code Reviewer job.',
       });
     }
 
-    const activePublisher = await findActiveProviderPublishingReview({
-      platformIntegrationId: source.integrationId,
-      repoFullName: source.repoFullName,
-      prNumber: source.prNumber,
-    });
+    const activePublisher = await findActiveProviderPublishingReview(publisherScope);
     if (activePublisher) {
       throw new TRPCError({
         code: 'CONFLICT',
@@ -320,6 +335,7 @@ export async function createManualCodeReviewJob(params: {
       headSha: source.headSha,
       platform: source.platform,
       platformProjectId: source.platformProjectId,
+      gitLabInstanceUrl: source.gitLabInstanceUrl,
       providerRepositoryId: source.providerRepositoryId,
       manualConfig,
       manualOperationKey: operationKey ?? undefined,
@@ -348,12 +364,8 @@ export async function createManualCodeReviewJob(params: {
           return { reviewId: replay.id, outputMode };
         }
       }
-      if (outputMode === 'provider' && source.integrationId) {
-        const activePublisher = await findActiveProviderPublishingReview({
-          platformIntegrationId: source.integrationId,
-          repoFullName: source.repoFullName,
-          prNumber: source.prNumber,
-        });
+      if (publisherScope) {
+        const activePublisher = await findActiveProviderPublishingReview(publisherScope);
         if (activePublisher) {
           throw new TRPCError({
             code: 'CONFLICT',
@@ -661,6 +673,7 @@ async function resolveConnectedGitLabSource(
       projectPath: access.projectPath,
       integrationId: access.integrationId,
       platformProjectId: access.repositoryId,
+      gitLabInstanceUrl: access.instanceUrl,
       providerRepositoryId: resolveGitLabProviderRepositoryId({
         providerTargetProjectId: mergeRequest.target_project_id,
         authorizedProjectId: access.repositoryId,
@@ -697,6 +710,7 @@ function buildGitLabSource(params: {
   projectPath: string;
   integrationId: string | undefined;
   platformProjectId: number | undefined;
+  gitLabInstanceUrl?: string;
   providerRepositoryId: string | undefined;
 }): ResolvedManualReviewSource {
   return {
@@ -711,6 +725,7 @@ function buildGitLabSource(params: {
     headRef: `refs/merge-requests/${params.mergeRequest.iid}/head`,
     headSha: params.mergeRequest.sha,
     platformProjectId: params.platformProjectId,
+    gitLabInstanceUrl: params.gitLabInstanceUrl,
     providerRepositoryId: params.providerRepositoryId,
   };
 }

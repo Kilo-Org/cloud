@@ -320,12 +320,14 @@ export function oauthService(
                   validateLink: workGrantLinkValidator(env.STS, config, ctx),
                 };
               },
-              get runtime() {
-                return {
-                  store: runtimeDelegations(binding.connectionString, ctx),
-                  pepper: (id: string) => delegationPepper(secrets, id),
-                };
-              },
+              ...(env.UTS_RUNTIME_DELEGATION_MODE === 'on'
+                ? {
+                    runtime: {
+                      store: runtimeDelegations(binding.connectionString, ctx),
+                      pepper: (id: string) => delegationPepper(secrets, id),
+                    },
+                  }
+                : {}),
             },
       homeWidget: homeWidgetService(env),
       ci: ciExchange(env, config, scopes, binding.connectionString, ctx),

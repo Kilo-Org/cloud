@@ -7,6 +7,7 @@ import { rootRouter } from '@/routers/root-router';
 import { collectCatalogLeaves } from '@/scripts/mcp-catalog/catalog';
 import {
   KILO_API_UTS_PROCEDURE_SCOPES,
+  hostedRepositoryUtsPolicy,
   kiloApiUtsProcedurePolicy,
 } from './kilo-api-uts-procedures';
 
@@ -26,6 +27,26 @@ describe('kiloApiUtsProcedurePolicy', () => {
     expect(kiloApiUtsProcedurePolicy(calls('query', 'user.getMe', 'user.getBalance'))).toEqual({
       scope: KILO_API_UTS_SCOPES.profileRead,
     });
+  });
+
+  test('delivery retirement needs a live delivery grant but cannot read notification settings', () => {
+    expect(kiloApiUtsProcedurePolicy(calls('query', 'user.lookupDeliveryRegistrations'))).toEqual({
+      scope: KILO_API_UTS_SCOPES.deliveryManage,
+      allowedClients: ['kilo-mobile'],
+      requiresSession: true,
+    });
+    expect(
+      kiloApiUtsProcedurePolicy(
+        calls('mutation', 'user.unregisterActivityToken', 'user.unregisterPushToken')
+      )
+    ).toEqual({
+      scope: KILO_API_UTS_SCOPES.deliveryManage,
+      allowedClients: ['kilo-mobile'],
+      requiresSession: true,
+    });
+    expect(
+      kiloApiUtsProcedurePolicy(calls('query', 'user.getNotificationPreferences'))
+    ).toBeUndefined();
   });
 
   test.each([
@@ -52,6 +73,64 @@ describe('kiloApiUtsProcedurePolicy', () => {
   test('a path that only resembles an approved one is unlisted', () => {
     expect(kiloApiUtsProcedurePolicy(calls('query', 'toString'))).toBeUndefined();
     expect(kiloApiUtsProcedurePolicy(calls('query', 'user.getMe.extra'))).toBeUndefined();
+  });
+
+  test.each([
+    ['modelPreferences.get', 'query', 'kilo-api:model-preferences.read'],
+    ['modelPreferences.setLastSelected', 'mutation', 'kilo-api:model-preferences.write'],
+    ['modelPreferences.clearLastSelected', 'mutation', 'kilo-api:model-preferences.write'],
+    ['modelPreferences.addFavorite', 'mutation', 'kilo-api:model-preferences.write'],
+    ['modelPreferences.removeFavorite', 'mutation', 'kilo-api:model-preferences.write'],
+    ['modelPreferences.setFavorites', 'mutation', 'kilo-api:model-preferences.write'],
+  ] as const)('%s takes %s', (path, type, scope) => {
+    expect(KILO_API_UTS_PROCEDURE_SCOPES[path]).toBe(scope);
+    expect(kiloApiUtsProcedurePolicy(calls(type, path))).toEqual({
+      scope,
+      allowedClients: ['kilo-extension'],
+    });
+  });
+
+  test('the model preference writes share one scope in a batch', () => {
+    expect(
+      kiloApiUtsProcedurePolicy(
+        calls('mutation', 'modelPreferences.setLastSelected', 'modelPreferences.addFavorite')
+      )
+    ).toEqual({ scope: 'kilo-api:model-preferences.write', allowedClients: ['kilo-extension'] });
+  });
+
+  test('a model preference read beside a write needs two scopes', () => {
+    expect(
+      kiloApiUtsProcedurePolicy(
+        calls('query', 'modelPreferences.get', 'modelPreferences.addFavorite')
+      )
+    ).toBe(KILO_API_UTS_MIXED_SCOPES);
+  });
+});
+
+describe('hosted CLI GitHub inventory authorization', () => {
+  test.each([
+    'cloudAgentNext.listGitHubRepositories',
+    'organizations.cloudAgentNext.listGitHubRepositories',
+  ])('opts in only a single GET of %s', path => {
+    const url = new URL(`https://fixture.test/api/trpc/${path}?input=%7B%7D`);
+    const info = { ...calls('query', path), url };
+    expect(hostedRepositoryUtsPolicy('GET', info)).toEqual({
+      scope: KILO_API_UTS_SCOPES.hostedRepositoriesRead,
+      requiresSession: true,
+      allowedClients: ['kilo-cli'],
+    });
+    expect(hostedRepositoryUtsPolicy('POST', info)).toBeUndefined();
+    expect(
+      hostedRepositoryUtsPolicy('GET', { ...info, calls: [...info.calls, { path }] })
+    ).toBeUndefined();
+    url.searchParams.set('batch', '1');
+    expect(hostedRepositoryUtsPolicy('GET', info)).toBeUndefined();
+    expect(
+      hostedRepositoryUtsPolicy('GET', {
+        ...calls('query', 'cloudAgentNext.listGitLabRepositories'),
+        url,
+      })
+    ).toBeUndefined();
   });
 });
 

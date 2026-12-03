@@ -1,13 +1,26 @@
 import type {
   CloudAgentWorkspaceSummary,
   CloudAgentWorktreeId,
+  GetCloudAgentWorkspaceParams,
+  GetCloudAgentWorkspaceResult,
 } from '@kilocode/session-ingest-contracts';
 import { hasOrganizationAccess } from '@kilocode/worker-utils';
 import { TRPCError } from '@trpc/server';
 import { getPgDb } from '../../db/pg.js';
+import { assertHostedTenant } from '../../hosted-tenant.js';
 import type { TRPCContext } from '../../types.js';
 
-type WorkspaceAccessContext = Pick<TRPCContext, 'env' | 'userId'>;
+type WorkspaceAccessContext = Pick<TRPCContext, 'env' | 'userId' | 'hostedTenant'>;
+
+/** Reads one workspace, within the hosted CLI token's tenant when there is one. */
+export function getCloudAgentWorkspace(
+  ctx: Pick<TRPCContext, 'env' | 'hostedTenant'>,
+  params: GetCloudAgentWorkspaceParams
+): Promise<GetCloudAgentWorkspaceResult> {
+  return ctx.hostedTenant
+    ? ctx.env.SESSION_INGEST.getTenantCloudAgentWorkspace(ctx.hostedTenant.organizationId, params)
+    : ctx.env.SESSION_INGEST.getCloudAgentWorkspace(params);
+}
 
 /**
  * Resolves one hosted workspace for the authenticated caller.
@@ -16,7 +29,8 @@ type WorkspaceAccessContext = Pick<TRPCContext, 'env' | 'userId'>;
  * `workspaceId` is indistinguishable from a missing one and never reveals the
  * workspace. An explicit organization scope must be one the caller can access
  * and must match the workspace's own tenant, and a workspace whose
- * organization the caller has left stays unreachable.
+ * organization the caller has left stays unreachable. A hosted CLI token
+ * reaches only its own tenant, whatever else the caller is a member of.
  */
 export async function getAuthorizedHostedWorkspace(
   ctx: WorkspaceAccessContext,
@@ -24,6 +38,7 @@ export async function getAuthorizedHostedWorkspace(
   options: { sessionLimit?: number } = {}
 ): Promise<CloudAgentWorkspaceSummary> {
   const requestedOrganizationId = input.kilocodeOrganizationId ?? null;
+  assertHostedTenant(ctx.hostedTenant, requestedOrganizationId);
   if (
     requestedOrganizationId !== null &&
     !(await hasOrganizationAccess(getPgDb(ctx.env), {
@@ -33,7 +48,7 @@ export async function getAuthorizedHostedWorkspace(
   ) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Workspace access denied' });
   }
-  const workspace = await ctx.env.SESSION_INGEST.getCloudAgentWorkspace({
+  const workspace = await getCloudAgentWorkspace(ctx, {
     kiloUserId: ctx.userId,
     workspaceId: input.workspaceId,
     ...(options.sessionLimit === undefined ? {} : { sessionLimit: options.sessionLimit }),

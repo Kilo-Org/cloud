@@ -783,10 +783,19 @@ function findingOwnerPredicate(owner: SecurityReviewOwner) {
   return eq(security_findings.owned_by_user_id, owner.userId);
 }
 
-function findingOwnerConflictTarget(owner: SecurityReviewOwner) {
-  return isOrgOwner(owner)
-    ? sql`(${sql.identifier(security_findings.owned_by_organization_id.name)}, ${sql.identifier(security_findings.repo_full_name.name)}, ${sql.identifier(security_findings.source.name)}, ${sql.identifier(security_findings.source_id.name)}) WHERE ${sql.identifier(security_findings.owned_by_organization_id.name)} IS NOT NULL`
-    : sql`(${sql.identifier(security_findings.owned_by_user_id.name)}, ${sql.identifier(security_findings.repo_full_name.name)}, ${sql.identifier(security_findings.source.name)}, ${sql.identifier(security_findings.source_id.name)}) WHERE ${sql.identifier(security_findings.owned_by_user_id.name)} IS NOT NULL`;
+/** The alert's fixed fields differ from the older ID-less row that holds its name and number. */
+class LegacyFindingMismatchError extends Error {
+  constructor() {
+    super('Older finding without a repository ID does not match this alert');
+    this.name = 'LegacyFindingMismatchError';
+  }
+}
+
+function findingRepositoryConflictTarget(owner: SecurityReviewOwner) {
+  const ownerColumn = isOrgOwner(owner)
+    ? security_findings.owned_by_organization_id
+    : security_findings.owned_by_user_id;
+  return sql`(${sql.identifier(ownerColumn.name)}, ${sql.identifier(security_findings.provider_repository_id.name)}, ${sql.identifier(security_findings.source.name)}, ${sql.identifier(security_findings.source_id.name)}) WHERE ${sql.identifier(ownerColumn.name)} IS NOT NULL AND ${sql.identifier(security_findings.provider_repository_id.name)} IS NOT NULL`;
 }
 
 function findingOwnerPartitionColumn(owner: SecurityReviewOwner) {
@@ -1022,14 +1031,18 @@ async function clearIntegrationAuthInvalid(
   }
 }
 
+/**
+ * Fetch alerts through GitHub's repository-ID route. GitHub resolves the immutable ID
+ * (not the mutable name) under the installation token, so every returned alert belongs
+ * to `repositoryId`; GitHub's own pagination links use this same route.
+ */
 export async function fetchAllDependabotAlerts(
   token: string,
-  repoOwner: string,
-  repoName: string
+  repositoryId: number
 ): Promise<FetchAlertsResult> {
   const allAlerts: DependabotAlertRaw[] = [];
-  let url: string | null =
-    `https://api.github.com/repos/${repoOwner}/${repoName}/dependabot/alerts?per_page=100`;
+  const routePrefix = `https://api.github.com/repositories/${repositoryId}/dependabot/alerts?`;
+  let url: string | null = `${routePrefix}per_page=100`;
 
   while (url) {
     const response = await fetch(url, {
@@ -1078,7 +1091,7 @@ export async function fetchAllDependabotAlerts(
         };
       }
 
-      throw new Error(`GitHub API error ${response.status} for ${repoOwner}/${repoName}`);
+      throw new Error(`GitHub API error ${response.status} for repository ${repositoryId}`);
     }
 
     const json: unknown = await response.json();
@@ -1088,12 +1101,15 @@ export async function fetchAllDependabotAlerts(
     // Follow pagination via Link header
     const linkHeader = response.headers.get('link');
     url = parseLinkNext(linkHeader);
+    if (url !== null && !url.startsWith(routePrefix)) {
+      throw new Error(`GitHub pagination left repository ${repositoryId}`);
+    }
 
     // Check rate limit
     const remaining = response.headers.get('x-ratelimit-remaining');
     if (remaining !== null && Number(remaining) < 100) {
       console.warn(
-        `GitHub API rate limit low: ${remaining} remaining for ${repoOwner}/${repoName}`
+        `GitHub API rate limit low: ${remaining} remaining for repository ${repositoryId}`
       );
     }
   }
@@ -1223,10 +1239,13 @@ async function upsertSecurityFinding(
     owner: SecurityReviewOwner;
     platformIntegrationId: string;
     repoFullName: string;
+    /** Immutable GitHub repository ID the finding was fetched through. */
+    repositoryId: number;
     slaDueAt: string;
   }
 ): Promise<UpsertSecurityFindingResult> {
-  const { finding, owner, platformIntegrationId, repoFullName, slaDueAt } = params;
+  const { finding, owner, platformIntegrationId, repoFullName, repositoryId, slaDueAt } = params;
+  const providerRepositoryId = String(repositoryId);
   const ownerOrganizationId = isOrgOwner(owner) ? owner.organizationId : null;
   const ownerUserId = isOrgOwner(owner) ? null : owner.userId;
 
@@ -1239,19 +1258,7 @@ async function upsertSecurityFinding(
         OR ${security_findings.platform_integration_id} IS DISTINCT FROM EXCLUDED.${sql.identifier(security_findings.platform_integration_id.name)}
       )`;
 
-  const result = await db.execute<Record<string, unknown>>(sql`
-    WITH existing_match AS (
-      SELECT ${security_findings.id} AS id,
-             ${security_findings.status} AS previous_status,
-             ${security_findings.severity} AS previous_severity
-      FROM ${security_findings}
-      WHERE ${security_findings.repo_full_name} = ${repoFullName}
-        AND ${security_findings.source} = ${finding.source}
-        AND ${security_findings.source_id} = ${finding.source_id}
-        AND ${findingOwnerPredicate(owner)}
-      FOR UPDATE
-    ),
-    eligible_input AS (
+  const eligibleInput = sql`
       SELECT 1
       FROM ${platform_integrations}
       LEFT JOIN ${github_app_installations}
@@ -1262,14 +1269,86 @@ async function upsertSecurityFinding(
           SELECT 1
           FROM jsonb_array_elements(COALESCE(${github_app_installations.repositories}, ${platform_integrations.repositories}, '[]'::jsonb)) AS repository
           WHERE lower(repository->>'full_name') = lower(${repoFullName})
-        )
+            AND jsonb_typeof(repository->'id') = 'number'
+            AND (repository->>'id') = ${providerRepositoryId}
+        )`;
+
+  const proven = sql`${security_findings.provider_repository_id} = ${providerRepositoryId}`;
+  const legacy = sql`${security_findings.repo_full_name} = ${repoFullName} AND ${security_findings.provider_repository_id} IS NULL`;
+  const sameAlert = sql`${security_findings.source} = ${finding.source}
+        AND ${security_findings.source_id} = ${finding.source_id}
+        AND ${findingOwnerPredicate(owner)}`;
+  // An older row without an ID is adopted by the first ID observation only when the alert's fixed
+  // fields match what that row recorded, and only once (WHERE the ID is still NULL), so two syncs
+  // cannot race. On any mismatch (a replacement repository reusing the name) the older row is
+  // left untouched and this alert is skipped. Every write below is keyed by the immutable ID.
+  const observed = sql`${JSON.stringify(finding.raw_data)}::jsonb`;
+  const stored = sql`${security_findings.raw_data}`;
+  const adoption = await db.execute<Record<string, unknown>>(sql`
+    WITH adopted AS (
+      UPDATE ${security_findings}
+      SET ${sql.identifier(security_findings.provider_repository_id.name)} = ${providerRepositoryId}
+      WHERE ${legacy}
+        AND ${sameAlert}
+        AND EXISTS (${eligibleInput})
+        AND NOT EXISTS (SELECT 1 FROM ${security_findings} AS proven_row
+          WHERE proven_row.provider_repository_id = ${providerRepositoryId}
+            AND proven_row.source = ${finding.source}
+            AND proven_row.source_id = ${finding.source_id}
+            AND ${isOrgOwner(owner) ? sql`proven_row.owned_by_organization_id = ${owner.organizationId}` : sql`proven_row.owned_by_user_id = ${owner.userId}`})
+        AND (${stored}->>'number') = (${observed}->>'number')
+        AND (${stored}->>'created_at') = (${observed}->>'created_at')
+        AND (${stored}->'security_advisory'->>'ghsa_id') IS NOT DISTINCT FROM (${observed}->'security_advisory'->>'ghsa_id')
+        AND (${stored}->'dependency'->'package'->>'name') IS NOT DISTINCT FROM (${observed}->'dependency'->'package'->>'name')
+        AND (${stored}->'dependency'->>'manifest_path') IS NOT DISTINCT FROM (${observed}->'dependency'->>'manifest_path')
+      RETURNING ${security_findings.id}
+    )
+    SELECT
+      EXISTS (SELECT 1 FROM adopted) AS "adopted",
+      EXISTS (${eligibleInput}) AS "eligible",
+      EXISTS (SELECT 1 FROM ${security_findings} WHERE ${legacy} AND ${sameAlert})
+      AND NOT EXISTS (SELECT 1 FROM ${security_findings} WHERE ${proven} AND ${sameAlert})
+      AS "legacyPresent"
+  `);
+  const { adopted, eligible, legacyPresent } = z
+    .object({ adopted: z.boolean(), eligible: z.boolean(), legacyPresent: z.boolean() })
+    .parse(adoption.rows[0]);
+  // A repository lost during the fetch fails like the by-ID path below: no success, no freshness.
+  if (!eligible) throw new Error('Repository is no longer eligible for this integration');
+  if (legacyPresent && !adopted) {
+    // A concurrent sync may have adopted the row first; this statement's snapshot still saw it
+    // without an ID. Re-read once: only a row still lacking this ID is a real field mismatch.
+    const reread = await db.execute<Record<string, unknown>>(sql`
+      SELECT EXISTS (SELECT 1 FROM ${security_findings} WHERE ${proven} AND ${sameAlert}) AS "adopted"
+    `);
+    if (!z.object({ adopted: z.boolean() }).parse(reread.rows[0]).adopted) {
+      throw new LegacyFindingMismatchError();
+    }
+  }
+  const rowKey = proven;
+
+  // A concurrent first insert of the same ID-keyed row makes this statement's ON CONFLICT
+  // update skip (its existing_match snapshot is empty). Rerun once so the newer observation
+  // is applied; a second miss is a retryable failure, never a success.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const result = await db.execute<Record<string, unknown>>(sql`
+    WITH existing_match AS (
+      SELECT ${security_findings.id} AS id,
+             ${security_findings.status} AS previous_status,
+             ${security_findings.severity} AS previous_severity
+      FROM ${security_findings}
+      WHERE ${rowKey}
+        AND ${sameAlert}
+      FOR UPDATE
     ),
+    eligible_input AS (${eligibleInput}),
     upserted AS (
       INSERT INTO ${security_findings} (
         ${sql.identifier(security_findings.owned_by_organization_id.name)},
         ${sql.identifier(security_findings.owned_by_user_id.name)},
         ${sql.identifier(security_findings.platform_integration_id.name)},
         ${sql.identifier(security_findings.repo_full_name.name)},
+        ${sql.identifier(security_findings.provider_repository_id.name)},
         ${sql.identifier(security_findings.source.name)},
         ${sql.identifier(security_findings.source_id.name)},
         ${sql.identifier(security_findings.severity.name)},
@@ -1299,6 +1378,7 @@ async function upsertSecurityFinding(
         ${ownerUserId},
         ${platformIntegrationId},
         ${repoFullName},
+        ${providerRepositoryId},
         ${finding.source},
         ${finding.source_id},
         ${finding.severity},
@@ -1324,8 +1404,21 @@ async function upsertSecurityFinding(
         ${finding.dependency_scope}
       FROM eligible_input
       LEFT JOIN existing_match ON true
-      ON CONFLICT ${findingOwnerConflictTarget(owner)} DO UPDATE
+      ON CONFLICT ${findingRepositoryConflictTarget(owner)} DO UPDATE
       SET
+        -- Follow a rename unless an older row already holds the new name for this alert.
+        ${sql.identifier(security_findings.repo_full_name.name)} = CASE
+          WHEN EXISTS (
+            SELECT 1 FROM ${security_findings} AS holder
+            WHERE holder.repo_full_name = EXCLUDED.${sql.identifier(security_findings.repo_full_name.name)}
+              AND holder.source = EXCLUDED.${sql.identifier(security_findings.source.name)}
+              AND holder.source_id = EXCLUDED.${sql.identifier(security_findings.source_id.name)}
+              AND holder.owned_by_user_id IS NOT DISTINCT FROM EXCLUDED.${sql.identifier(security_findings.owned_by_user_id.name)}
+              AND holder.owned_by_organization_id IS NOT DISTINCT FROM EXCLUDED.${sql.identifier(security_findings.owned_by_organization_id.name)}
+              AND holder.id <> ${security_findings.id}
+          ) THEN ${security_findings.repo_full_name}
+          ELSE EXCLUDED.${sql.identifier(security_findings.repo_full_name.name)}
+        END,
         ${sql.identifier(security_findings.platform_integration_id.name)} = EXCLUDED.${sql.identifier(security_findings.platform_integration_id.name)},
         ${sql.identifier(security_findings.severity.name)} = EXCLUDED.${sql.identifier(security_findings.severity.name)},
         ${sql.identifier(security_findings.ghsa_id.name)} = EXCLUDED.${sql.identifier(security_findings.ghsa_id.name)},
@@ -1364,7 +1457,11 @@ async function upsertSecurityFinding(
         ${sql.identifier(security_findings.dependency_scope.name)} = EXCLUDED.${sql.identifier(security_findings.dependency_scope.name)},
         ${sql.identifier(security_findings.last_synced_at.name)} = now(),
         ${sql.identifier(security_findings.updated_at.name)} = now()
-      WHERE EXISTS (SELECT 1 FROM existing_match) AND ${materialChangePredicate}
+      WHERE EXISTS (SELECT 1 FROM existing_match)
+        AND (
+          ${materialChangePredicate}
+          OR ${security_findings.repo_full_name} IS DISTINCT FROM EXCLUDED.${sql.identifier(security_findings.repo_full_name.name)}
+        )
       RETURNING
         ${security_findings.id} AS id,
         (xmax = 0) AS was_inserted,
@@ -1390,6 +1487,12 @@ async function upsertSecurityFinding(
         ${security_findings.sla_due_at} AS sla_due_at,
         ${security_findings.created_at} AS created_at
     )
+    SELECT
+      (SELECT EXISTS (SELECT 1 FROM eligible_input)) AS "eligible",
+      (SELECT EXISTS (SELECT 1 FROM existing_match)) AS "matched",
+      result.*
+    FROM (SELECT 1) AS one
+    LEFT JOIN (
     SELECT
       upserted.id AS "findingId",
       upserted.was_inserted AS "wasInserted",
@@ -1425,12 +1528,23 @@ async function upsertSecurityFinding(
     FROM upserted
     LEFT JOIN existing_match ON existing_match.id = upserted.id
     LIMIT 1
+    ) AS result ON true
   `);
 
-  const upserted = result.rows[0];
-  if (upserted) return upsertSecurityFindingResultSchema.parse(upserted);
+    const { eligible, matched, ...upserted } = z
+      .object({ eligible: z.boolean(), matched: z.boolean() })
+      .passthrough()
+      .parse(result.rows[0]);
+    // The integration or its repository list changed before the write: nothing was stored.
+    if (!eligible) throw new Error('Repository is no longer eligible for this integration');
+    if (upserted.findingId != null) return upsertSecurityFindingResultSchema.parse(upserted);
+    if (matched) return readUnchangedFinding();
+  }
+  throw new Error('Concurrent security finding write; retry the sync');
 
-  const fallback = await db.execute<Record<string, unknown>>(sql`
+  // The row existed and the observation changed nothing material.
+  async function readUnchangedFinding(): Promise<UpsertSecurityFindingResult> {
+    const fallback = await db.execute<Record<string, unknown>>(sql`
     SELECT
       ${security_findings.id} AS "findingId",
       false AS "wasInserted",
@@ -1458,15 +1572,14 @@ async function upsertSecurityFinding(
       ${security_findings.fixed_at} AS "fixedAt",
       ${security_findings.sla_due_at} AS "slaDueAt"
     FROM ${security_findings}
-    WHERE ${security_findings.repo_full_name} = ${repoFullName}
-      AND ${security_findings.source} = ${finding.source}
-      AND ${security_findings.source_id} = ${finding.source_id}
-      AND ${findingOwnerPredicate(owner)}
+    WHERE ${rowKey}
+      AND ${sameAlert}
     LIMIT 1
   `);
-  const recovered = fallback.rows[0];
-  if (!recovered) throw new Error('Failed to upsert security finding');
-  return upsertSecurityFindingResultSchema.parse(recovered);
+    const recovered = fallback.rows[0];
+    if (!recovered) throw new Error('Failed to upsert security finding');
+    return upsertSecurityFindingResultSchema.parse(recovered);
+  }
 }
 
 function toSecurityFindingAuditOwner(owner: SecurityReviewOwner): SecurityFindingAuditOwner {
@@ -1872,11 +1985,11 @@ async function supersedeDuplicateFindings(
           status AS previous_status,
           severity AS previous_severity,
           ROW_NUMBER() OVER (
-            PARTITION BY ${ownerPartitionColumn}, repo_full_name, source, ghsa_id, package_name, manifest_path
+            PARTITION BY ${ownerPartitionColumn}, repo_full_name, provider_repository_id, source, ghsa_id, package_name, manifest_path
             ORDER BY CASE WHEN source_id ~ '^[0-9]+$' THEN source_id::int ELSE 0 END DESC
           ) AS rn,
           FIRST_VALUE(id) OVER (
-            PARTITION BY ${ownerPartitionColumn}, repo_full_name, source, ghsa_id, package_name, manifest_path
+            PARTITION BY ${ownerPartitionColumn}, repo_full_name, provider_repository_id, source, ghsa_id, package_name, manifest_path
             ORDER BY CASE WHEN source_id ~ '^[0-9]+$' THEN source_id::int ELSE 0 END DESC
           ) AS canonical_id
         FROM security_findings
@@ -2100,6 +2213,17 @@ export function selectRepositoriesForSync(
 ): string[] {
   if (!repoFullName) return config.repositories;
   return config.repoNameToId.has(repoFullName) ? [repoFullName] : [];
+}
+
+function selectedRepositoryId(
+  config: Pick<EnabledOwnerConfig, 'repoNameToId'>,
+  repoFullName: string
+): number {
+  const repositoryId = config.repoNameToId.get(repoFullName);
+  if (repositoryId === undefined) {
+    throw new Error(`Repository ${repoFullName} is not in the installation`);
+  }
+  return repositoryId;
 }
 
 export async function syncOwner(params: {
@@ -2334,6 +2458,7 @@ export async function syncOwner(params: {
         runId,
         platformIntegrationId: config.platformIntegrationId,
         repoFullName: selectedRepoFullName,
+        repositoryId: selectedRepositoryId(config, selectedRepoFullName),
         slaConfig: config.slaConfig,
         notificationPolicy,
         notificationRecipientUserIds,
@@ -2635,6 +2760,7 @@ async function syncRepo(params: {
   runId: string;
   platformIntegrationId: string;
   repoFullName: string;
+  repositoryId: number;
   slaConfig: SecurityAgentConfig;
   notificationPolicy: SecurityNotificationPolicy | null;
   notificationRecipientUserIds: string[];
@@ -2649,6 +2775,7 @@ async function syncRepo(params: {
     runId,
     platformIntegrationId,
     repoFullName,
+    repositoryId,
     slaConfig,
     notificationPolicy,
     notificationRecipientUserIds,
@@ -2663,12 +2790,7 @@ async function syncRepo(params: {
   );
   const result = createEmptySyncResult();
 
-  const [repoOwner, repoName] = repoFullName.split('/');
-  if (!repoOwner || !repoName) {
-    throw new Error(`Invalid repo full name: ${repoFullName}`);
-  }
-
-  const fetchResult = await fetchAllDependabotAlerts(token, repoOwner, repoName);
+  const fetchResult = await fetchAllDependabotAlerts(token, repositoryId);
 
   if (fetchResult.status === 'auth_invalid') {
     console.warn('GitHub installation needs reauthorization; skipping repo sync', {
@@ -2742,6 +2864,7 @@ async function syncRepo(params: {
           owner,
           platformIntegrationId,
           repoFullName,
+          repositoryId,
           slaDueAt,
         });
 
@@ -2769,9 +2892,37 @@ async function syncRepo(params: {
             recipientUserIds: notificationRecipientUserIds,
           });
         }
+
+        if (upserted.repoFullName !== repoFullName) {
+          // The rename could not follow: an older row without an ID holds the new name for this
+          // alert. The state is stored under the previous name, which may now point at another
+          // repository, so drop any unclaimed analysis job in this same transaction; a later
+          // sync re-queues it normally once the conflict clears.
+          await tx
+            .delete(security_analysis_queue)
+            .where(
+              and(
+                eq(security_analysis_queue.finding_id, upserted.findingId),
+                inArray(security_analysis_queue.queue_status, ['queued', 'pending'])
+              )
+            );
+          await tx
+            .update(security_findings)
+            .set({ analysis_status: null, updated_at: sql`now()` })
+            .where(
+              and(
+                eq(security_findings.id, upserted.findingId),
+                eq(security_findings.analysis_status, 'pending')
+              )
+            );
+        }
       });
       if (!upserted) throw new Error('Failed to upsert security finding');
 
+      if (upserted.repoFullName !== repoFullName) {
+        // The owner needs attention: never report the blocked rename as a successful sync.
+        throw new Error('Renamed repository conflicts with an older finding');
+      }
       await syncAutoAnalysisQueueForFinding(database, {
         owner,
         findingId: upserted.findingId,
@@ -2787,6 +2938,15 @@ async function syncRepo(params: {
       });
       result.synced++;
     } catch (error) {
+      if (error instanceof LegacyFindingMismatchError) {
+        // Fail closed: the older row keeps its history and this alert is not stored.
+        result.skipped++;
+        console.warn(`Skipped an alert that does not match the older finding for ${repoFullName}`, {
+          alertNumber: finding.source_id,
+          reason: 'legacy_finding_mismatch',
+        });
+        continue;
+      }
       result.errors++;
       console.error(`Error upserting finding for ${repoFullName}`, {
         alertNumber: finding.source_id,

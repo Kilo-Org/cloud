@@ -85,6 +85,13 @@ import {
   type CodeReviewFieldMergePatch,
   type CodeReviewStoredConfig,
 } from '@kilocode/app-shared/code-review';
+import {
+  excludedBaseBranchesInputSchema,
+  refineExclusionRepositoryIdsForPlatform,
+  repositoryExcludedBaseBranchesFromStored,
+  repositoryExcludedBaseBranchesInputSchema,
+  storedExclusionFieldsForWrite,
+} from '@/lib/code-reviews/core/branch-exclusion-config';
 
 const PlatformSchema = z.enum(['github', 'gitlab', 'bitbucket']).default('github');
 
@@ -148,6 +155,8 @@ const SaveReviewConfigInputSchema = OrganizationIdInputSchema.extend({
     .max(MAX_REPOSITORY_MODEL_OVERRIDES)
     .superRefine(rejectDuplicateRepositoryModelOverrides)
     .optional(),
+  excludedBaseBranches: excludedBaseBranchesInputSchema,
+  repositoryExcludedBaseBranches: repositoryExcludedBaseBranchesInputSchema,
   disableReviewMd: z.boolean().optional(),
   reviewGuidelineSourceRepositories: ReviewGuidelineSourceRepositoriesSchema.optional(),
   // Feature-level guardrail: skip automated reviews of bot-authored PRs. Defaults to true.
@@ -160,6 +169,12 @@ const SaveReviewConfigInputSchema = OrganizationIdInputSchema.extend({
   councilEnabledRepositoryIds: z.array(z.union([z.number(), z.string()])).optional(),
   // GitLab-specific: auto-configure webhooks
   autoConfigureWebhooks: z.boolean().optional().default(true),
+}).superRefine((value, ctx) => {
+  refineExclusionRepositoryIdsForPlatform(
+    value.platform,
+    value.repositoryExcludedBaseBranches,
+    ctx
+  );
 });
 
 // Field-merge PATCH schema for organization review agent configurations.
@@ -189,6 +204,8 @@ const PatchReviewConfigInputSchema = OrganizationIdInputSchema.extend({
     .max(MAX_REPOSITORY_MODEL_OVERRIDES)
     .superRefine(rejectDuplicateRepositoryModelOverrides)
     .optional(),
+  excludedBaseBranches: excludedBaseBranchesInputSchema,
+  repositoryExcludedBaseBranches: repositoryExcludedBaseBranchesInputSchema,
   disableReviewMd: z.boolean().optional(),
   reviewGuidelineSourceRepositories: ReviewGuidelineSourceRepositoriesSchema.optional(),
   // GitHub only: skip automated reviews of bot-authored PRs. Omission preserves
@@ -200,6 +217,12 @@ const PatchReviewConfigInputSchema = OrganizationIdInputSchema.extend({
   // GitLab-specific: only consulted when `selectedRepositoryIds` or
   // `selectedRepositoryDelta` is also present in the patch.
   autoConfigureWebhooks: z.boolean().optional(),
+}).superRefine((value, ctx) => {
+  refineExclusionRepositoryIdsForPlatform(
+    value.platform,
+    value.repositoryExcludedBaseBranches,
+    ctx
+  );
 });
 
 const CreateManualReviewJobInputSchema = OrganizationIdInputSchema.extend(
@@ -595,6 +618,8 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           selectedRepositoryIds: [],
           manuallyAddedRepositories: [],
           repositoryModelOverrides: [],
+          excludedBaseBranches: [],
+          repositoryExcludedBaseBranches: [],
           council: null,
           councilEnabledRepositoryIds: [],
           disableReviewMd: true,
@@ -637,6 +662,10 @@ export const organizationReviewAgentRouter = createTRPCRouter({
             modelSlug: override.model_slug,
             thinkingEffort: override.thinking_effort ?? null,
           })),
+        excludedBaseBranches: cfg.excluded_base_branches ?? [],
+        repositoryExcludedBaseBranches: repositoryExcludedBaseBranchesFromStored(
+          cfg.repository_excluded_base_branches
+        ),
         disableReviewMd: isBitbucket ? true : (cfg.disable_review_md ?? true),
         reviewGuidelineSourceRepositories: cfg.review_guideline_source_repositories ?? [],
         skipBotPullRequests: cfg.skip_bot_pull_requests ?? true,
@@ -747,6 +776,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
             selected_repository_ids: selectedRepositoryIds,
             manually_added_repositories: isBitbucket ? [] : input.manuallyAddedRepositories || [],
             repository_model_overrides: repositoryModelOverrides,
+            ...storedExclusionFieldsForWrite(input),
             council,
             council_enabled_repository_ids: input.councilEnabledRepositoryIds ?? [],
             disable_review_md: isBitbucket ? true : (input.disableReviewMd ?? true),
@@ -1112,6 +1142,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
             selected_repository_ids: effectiveSelectedRepositoryIds as Array<number | string>,
             manually_added_repositories: manuallyAddedRepositories,
             repository_model_overrides: repositoryModelOverrides,
+            ...storedExclusionFieldsForWrite(input),
             council,
             council_enabled_repository_ids: councilEnabledRepositoryIds,
             disable_review_md: disableReviewMd,

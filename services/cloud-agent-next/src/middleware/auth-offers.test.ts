@@ -88,6 +88,7 @@ describe('UTS allocation-offers admission', () => {
       c.json({
         offers: c.get('utsAllocationOffersUserId'),
         offersOrg: c.get('utsAllocationOffersOrganizationId'),
+        scopedOrg: c.get('utsSessionReaderOrganizationId'),
         scoped: c.get('utsSessionReaderUserId'),
         userId: c.get('userId'),
       })
@@ -129,6 +130,36 @@ describe('UTS allocation-offers admission', () => {
     expect(findKiloUserPepper).toHaveBeenCalledWith('postgres://fixture', claims.sub);
   });
 
+  it('accepts an organization message-result grant only on its own exact GET', async () => {
+    const path = '/trpc/getMessageResult';
+    const token = await mint({ scope: 'cloud-agent-next:org-message-result.read' });
+    const overrides = { UTS_ORG_MESSAGE_RESULT_READ_ACCEPT: 'true' };
+    const allowed = await request(token, { path, overrides });
+    expect(allowed.response.status).toBe(200);
+    expect(await allowed.response.json()).toEqual({
+      scoped: claims.sub,
+      scopedOrg: organizationId,
+      userId: claims.sub,
+    });
+    for (const [bearer, target, status] of [
+      [token, { path }, 401],
+      [token, { path, method: 'POST', overrides }, 401],
+      [token, { path: `${path},getSession?batch=1`, overrides }, 401],
+      [token, { path: '/trpc/getSession', overrides }, 403],
+      [await mint(), { path, overrides }, 403],
+      [
+        await mint({ scope: 'cloud-agent-next:org-message-result.read', org: undefined }),
+        { path, overrides },
+        403,
+      ],
+    ] as const) {
+      const refused = await request(bearer, target);
+      expect(refused.response.status).toBe(status);
+      expect(refused.secret.get).not.toHaveBeenCalled();
+    }
+    expect(validateKiloToken).not.toHaveBeenCalled();
+  });
+
   it.each<[string, Partial<FixtureClaims>, number]>([
     ['scope', { scope: 'cloud-agent-next:sessions.read' }, 403],
     ['organization', { org: undefined }, 403],
@@ -146,7 +177,7 @@ describe('UTS allocation-offers admission', () => {
     expect(validateKiloToken).not.toHaveBeenCalled();
   });
 
-  it('keeps the legacy path when the opt-in is off or the request is not that exact GET', async () => {
+  it('refuses a UTS bearer on a path the gate does not admit, before the legacy verifier', async () => {
     vi.mocked(validateKiloToken).mockResolvedValue({
       success: true,
       userId: 'legacy',
@@ -159,18 +190,18 @@ describe('UTS allocation-offers admission', () => {
       { path: '/trpc/getSandboxSelectionOptions/' },
       { path: '/trpc/getSandboxSelectionOptions,getSession?batch=1' },
     ]) {
-      const { response } = await request(token, options);
-      expect(response.status, JSON.stringify(options)).toBe(200);
-      expect(await response.json()).toEqual({ userId: 'legacy' });
+      const { response, secret } = await request(token, options);
+      expect(response.status, JSON.stringify(options)).toBe(401);
+      expect(secret.get).not.toHaveBeenCalled();
     }
+    expect(validateKiloToken).not.toHaveBeenCalled();
     // A UTS bearer never downgrades on another reader's exact path.
     const elsewhere = await request(token, { path: '/trpc/getSession' });
     expect(elsewhere.response.status).toBe(403);
-    expect(validateKiloToken).toHaveBeenCalledTimes(4);
     expect(findKiloUserPepper).not.toHaveBeenCalled();
   });
 
-  it('flag-off sends both bearer families to the legacy verifier, which refuses a UTS bearer', async () => {
+  it('refuses a UTS bearer before the legacy verifier, which also refuses it', async () => {
     vi.mocked(validateKiloToken).mockResolvedValueOnce({
       success: true,
       userId: 'legacy',

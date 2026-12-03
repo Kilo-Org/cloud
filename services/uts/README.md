@@ -22,9 +22,10 @@ The issuer, key set URL and local ports of each environment live in
   (`src/signin/`), the device grant (`src/signin/device/`) and ticket minting (`src/tickets/`) run
   in this fetch handler. Staging and production bind no identity store yet, so they serve none of
   them. Tickets are redeemed only through the `TicketRedeemer` entrypoint, by a caller listed in
-  `TICKET_REDEEMERS` (empty in staging and production). The caller names the audience, the
-  purpose and the resource (or none) it opens, and only a ticket minted for all three redeems; a
-  mismatch leaves the ticket usable (migration 0020).
+  `TICKET_REDEEMERS` (in production and staging, only the Cloud Agent Worker, for the cloud-agent
+  audiences; no producer mints those tickets until its switch is on). The caller names the
+  audience, the purpose and the resource (or none) it opens, and only a ticket minted for all
+  three redeems; a mismatch leaves the ticket usable (migration 0020).
 - The mobile app (`kilo-mobile`) needs device attestation (design 5.5), which UTS does not verify
   yet, so the authorization endpoint serves it in development only.
 - Placement runs the fetch handler next to the identity store's primary in Frankfurt:
@@ -207,14 +208,13 @@ cd services/uts-feed && pnpm exec wrangler dev --env local --persist-to ../../.w
 curl -s http://localhost:8801/.well-known/jwks.json
 ```
 
-A development run reads its runtime secrets (Deploys, "Runtime secrets") and the rotation job's
-`UTS_HYPERDRIVE_SWITCH_TOKEN` from a local bundle in place of STS: `UTS_LOCAL_SECRETS`, a JSON
-object of those names to non-empty values, served through the same bundle client
-(`src/secrets.ts`). Put it in a 0600 env file that `wrangler dev --env-file` reads, as the
-end-to-end scripts do. Unset, the run holds no secret, so each method that needs one is `off` or
-`misconfigured`; a value that is not such an object makes every secret read fail with an error that
-names the var and quotes no part of the value. Only development reads it, and only while `STS` is
-not bound; staging and production read `STS` alone. The standalone sign-in run
+A development run reads its runtime secrets (Deploys, "Runtime secrets") from a local bundle in
+place of STS: `UTS_LOCAL_SECRETS`, a JSON object of those names to non-empty values, served through
+the same bundle client (`src/secrets.ts`). Put it in a 0600 env file that `wrangler dev --env-file`
+reads, as the end-to-end scripts do. Unset, the run holds no secret, so each method that needs one
+is `off` or `misconfigured`. Invalid JSON fails secret reads with an error that names the variable
+without quoting its value. Only development reads it, and only while `STS` is not bound; staging
+and production read `STS` alone. The standalone sign-in run
 (`scripts/signin-e2e.ts`) needs `DEVICE_USER_CODE_KEY` inside `UTS_LOCAL_SECRETS` for its device
 grant steps.
 
@@ -615,12 +615,17 @@ statements. The run serves the metadata document and the fake STS key set itself
 
 ## Cloud Agent runtime delegation
 
-Cloud Agent Next exchanges a signed UTS Cloud Agent session read or write token at `POST /token`
+Cloud Agent Next exchanges a signed UTS Cloud Agent session write token at `POST /token`
 using its `uts:token-exchange` STS credential. Use the Gateway resource origin for the environment,
 request `kilo-gateway:inference`, and include the session deadline as `session_deadline` in Unix
 seconds. The response adds `delegation_id`. The token preserves the subject's client and signed
 organization, if present, and carries `act.sub = cloud-agent-next`. Direct inference grants and
-the Kilo MCP exchange do not change.
+the Kilo MCP exchange do not change. The session read scope does not delegate: reads never mint
+inference, and only the write scope carries `delegatesTo`.
+
+UTS stores the earliest of `session_deadline`, 24 hours after the exchange, and the expiry of the
+subject's refresh grant. It refuses a past `session_deadline`, a refresh grant that is revoked,
+expired, idle or ends before the first token, and a revoked device session.
 
 Call `POST /internal/delegations/renew` with JSON `{ "delegation_id": "<uuid>" }` and a
 Cloud Agent Next STS token for `uts` with scope `uts:delegation-renew`. Renewal returns the token
@@ -636,6 +641,12 @@ provision `UTS_RUNTIME_DELEGATION_PEPPER` in the UTS STS bundle, and wait for Ga
 of Cloud Agent delegated tokens to be live. The initial pepper value is `1:<high-entropy pepper>`.
 Without the active pepper, exchange and renewal fail closed. Local development can use synthetic
 STS credentials and the local UTS secret bundle.
+
+Runtime delegation is off unless `UTS_RUNTIME_DELEGATION_MODE` is `on`, the default being absent.
+While it is off, the Cloud Agent Next exchange answers `400 unsupported_grant_type`, and renew and
+revoke answer `404`. Both answers come before any database call. The minute cron also skips
+delegation cleanup. The Kilo MCP exchange and direct inference grants do not depend on this
+switch. Turn it on only after the migration is applied in that environment.
 
 To rotate, publish the next generation and a new high-entropy value together as
 `<next generation>:<pepper>`. As `uts_owner`, call
@@ -681,9 +692,9 @@ Web can also revoke a Security Analysis or Code Review root or a bot installatio
 has durably marked that exact grant and target for retirement. Web cannot revoke a job child on
 this route.
 A retry after a lost answer republishes the same grant revocation. A browser grant owner can also
-use the existing device-revoke route. Enrollment and mint are off until `UTS_WORK_SOURCES=on` in
-the deployed configuration; enable only after the migration, exact STS policies, and paired
-resource checks ship.
+use the existing device-revoke route. Enrollment, mint and this revoke route are off (`404`)
+until `UTS_WORK_SOURCES=on` in the deployed configuration; enable only after the migration, exact
+STS policies, and paired resource checks ship.
 Security Analysis grant issuance also requires `UTS_SECURITY_WORK_GRANTS=on`. Keep it off until
 the alert request itself supplies immutable repository origin evidence. A current installation
 lookup alone cannot identify the original repository of a historical finding.
@@ -694,9 +705,12 @@ reserved the workspace, it can issue a lease through `POST /internal/work-grants
 the runtime delegation exchange contract and includes `delegation_id`. The only accepted workspace
 is `workspace_<launch jti>` with deadline `launch iat + 24 hours`. An exact reservation may retry;
 it cannot extend the deadline or mint for another workspace. The regular delegation renew/revoke
-routes apply. Renewal still checks the current Web installation link. Session stop remains effective
-when issuance is disabled, including if stop arrives before the first mint. Enable separately through
-`UTS_BOT_RUNTIME_DELEGATIONS=on` only after the paired Web and Cloud Agent/Gateway paths ship.
+routes apply. Renewal still checks the current Web installation link. Issuance and renewal need
+`UTS_BOT_RUNTIME_DELEGATIONS=on`, `UTS_WORK_SOURCES=on` and `UTS_RUNTIME_DELEGATION_MODE=on`.
+Session stop needs only `UTS_BOT_RUNTIME_DELEGATIONS=on`, including if stop arrives before the
+first mint. While it is off, an ordinary delegation revoke never reaches the bot lease tables, and
+the cron skips their cleanup. Enable it only after the paired Web and Cloud Agent/Gateway paths
+ship.
 
 ## CI token exchange
 
@@ -877,6 +891,56 @@ for an organization). It replaces the web app's `/api/internal/bot-token` and it
 - **STS side.** `uts:bot-token.mint` must be registered under audience `uts` in the STS scope
   registry and granted to each minting workload's STS policy; STS and its policy files are owned
   outside this service.
+
+## Sandbox grant issue and broker mint
+
+A Cloud Agent run reaches its destinations through a credential broker that holds no user bearer
+(design 5.10; contract C5). UTS records one grant per sandbox session at launch and the broker
+mints one short-lived access token per destination scope from it (`src/sandbox/`; wire contract
+`sandbox.ts` in `@kilocode/uts-contracts`).
+
+- **Switch.** The Worker var `UTS_SANDBOX_GRANT_ROUTES=on` serves
+  `POST /internal/sandbox-grants` and `POST /internal/sandbox-tokens`; any other value answers
+  `404 not_found`. The STS admission of their two scopes admits only the `cloud-agent-next`
+  workload, so production stays closed until its activation. Both scopes are registered in
+  `packages/sts-contracts`; no shipped policy grants them.
+- **Issue.** `{ "sub", "session_id", "authorization_id", "allocation_id", "org"?, "scopes",
+  "ttl" }` with `Authorization: Bearer <STS token>` for `uts:sandbox-grant.issue`. The statement
+  binds the grant to all five ids, the scopes and the organization; `ttl` is 60 seconds to 24
+  hours. `session_id` is the reserved key `<sessionId>:<generation>` (a decimal generation); any
+  other shape is `400 invalid_request`. The answer is `{ "grant_id", "expires_at" }`, the
+  persisted expiry in epoch seconds; a repeated launch with the same live binding answers the same
+  pair. A different, ended or expired binding for the session, or a retired session key, is
+  `session_conflict`. Only approved
+  sandbox destinations are eligible. Organization scopes also require a live membership and
+  the destination's required role. A subject reset at or after the request's arrival, less a
+  fixed 10-second clock-skew bound, is `subject_reset`; a launch in the 10 seconds after a reset
+  is therefore refused and retried.
+- **Broker mint.** `{ "grant_id", "scope" }` with `Authorization: Bearer <STS token>` for
+  `uts:sandbox-token.mint`. The grant must be active and unexpired, its account active, its
+  organization membership current, and the scope allowed both by the grant and by the current
+  destination policy. The answer is `200 { access_token, token_type, expires_in, audience, scope }`,
+  at most 5 minutes and no longer than the grant's remainder. The token carries `sub` =
+  the grant account, `sid` = the grant, `org` = the grant organization, `client_id` and `req` =
+  `cloud-agent-next`, and `act: { sub: "cloud-agent-next" }`; no refresh token. Renewal mints
+  again.
+- **End.** `DELETE /internal/sandbox-grants` with the issue scope and `{ "session_id",
+  "authorization_id", "allocation_id" }` retires the reserved session key and answers `204`,
+  ending its grant if one was issued. The key stays retired even when no grant exists yet, so a
+  delayed first issue for it is refused. A repeat with the same binding answers `204` again and
+  republishes the same entry if feed publication failed; another binding for the key is `403
+  access_denied`. A mint holds the grant row while it decides, so an end waits for it or the
+  mint sees the grant ended. Account revocation and organization membership
+  removal also end the affected grants and publish their `sandbox_grant` revocation entries.
+- **Refusals.** `400 invalid_request` (body), `400 invalid_scope` (a grant scope outside the
+  sandbox destination allowlist or the organization role), `401 invalid_token`, `403
+  insufficient_scope` (another scope or workload), `403 access_denied` with the closed reason from
+  `SANDBOX_GRANT_DENIALS` (`account_inactive`, `membership_denied`, `session_conflict`,
+  `subject_reset`) or `SANDBOX_TOKEN_DENIALS` (`unknown_grant`, `grant_ended`,
+  `scope_not_granted`, `account_inactive`, `membership_denied`); a mint whose grant expires before
+  the answer is `grant_ended`. `404 not_found` (off), `503 temporarily_unavailable` with
+  `Retry-After` (identity store, signer, or a mint in the second of an account reset), `500
+  server_error`.
 
 ## Account API, PATs and org bot keys
 
@@ -1511,11 +1575,13 @@ bearer, `uts-dev-sts:<workload>:<scope>`, for local testing only.
 0 to 2^53 - 1. An `operation_id` is kept 7 days; a repeat answers `already_applied` and hands the
 entries of the first run to the feed again.
 
-- `revoke` with `access_block`, `account_recovery` or `account_reset`: `revoked_before = now` (70
-  minutes in the feed), every browser session, device grant, third-party family, PAT, CI trust
-  policy and sandbox grant revoked, each grant and session with its `revoked_sids` entry and each
-  PAT with its `revoked_pat_ids` entry; an approved device code becomes denied, an authorization
-  code not yet exchanged is deleted and every third-party consent is revoked (migration 0021), so
+- `revoke` with `access_block`, `account_recovery` or `account_reset`: `revoked_before` = the clock
+  once the statement holds the subject lock, so it follows every token an earlier mint of the
+  subject signed (70 minutes in the feed), every browser session, device grant, third-party family,
+  PAT, CI trust policy and sandbox grant revoked, each grant and session with its `revoked_sids`
+  entry and each PAT with its `revoked_pat_ids` entry; an approved device code becomes denied, an
+  authorization code not yet exchanged is deleted and every third-party consent is revoked
+  (migration 0021), so
   neither code becomes a grant and the consent screen comes back; the active org bot keys the
   subject created are flagged (audit rows and org admin notices), not revoked, because a key
   belongs to its organization. `access_block` also blocks the account and lists it in
@@ -2051,6 +2117,7 @@ its Hyperdrive configs, and those configs run with caching disabled.
 | `migrations/` | Ordered SQL migrations, `NNNN_name.sql` |
 | `scripts/migrator.ts` | Applies the migrations and records each file's SHA-256 |
 | `scripts/migrate.sh` | Production migration launcher |
+| `scripts/ci-migrate.sh`, `production-migration-target.json` | The production launcher run of the `UTS production migrations` workflow and its pinned target |
 | `scripts/connection.ts` | Connection rules for the admin login: plaintext to loopback only, otherwise verified TLS |
 | `scripts/platform-access.ts`, `scripts/check-platform-access.ts` | Deploy-time check of the platform roles |
 | `scripts/local-db.sh` | Local Postgres 17 container for development and tests |
@@ -2185,18 +2252,15 @@ are app (`IDENTITY_STORE`, `uts_app_a/b`), pat (`IDENTITY_STORE_PAT`, `uts_pat_a
   environment) and warns (`uts.login_rotation.retry`); a refusal waits 1 hour and logs an error
   (`uts.login_rotation.refused`).
 
-Secrets (decision Q88; nothing is provisioned before the rotation phase):
-
-| Name | Where | Value | Provisioned by |
-|---|---|---|---|
-| `UTS_HYPERDRIVE_SWITCH_TOKEN` | UTS STS bundle (`/workloads/uts`, policy `services/sts/policy/uts.yaml`, binding `STS` with caller `uts`) | Cloudflare API token of a dedicated account member, Hyperdrive edit only | A secret admin, per environment |
-| `uts_app_a` … `uts_reader_b` | `/db-switch/uts`, one secret per login | The first password of that login | Provisioning, per environment |
-
-Only `uts-rotation-<environment>` reads the seeds, through `ManagerClient.readLoginSeed`, with
-`readValue` on `/db-switch/uts` and nowhere else; the rotation phase grants it. No STS policy reads
-that folder (the `/db-switch` convention of design M8). The switch token stays in the STS bundle:
-the job sends it on every Cloudflare API call, the bundle is how a Worker gets its secrets, and
-moving it would widen the rotation identity's read grant beyond the seeds.
+When enabling rotation, provision the initial login passwords as `UTS_DB_LOGIN_SEED_APP_A`,
+`UTS_DB_LOGIN_SEED_APP_B`, `UTS_DB_LOGIN_SEED_PAT_A`, `UTS_DB_LOGIN_SEED_PAT_B`,
+`UTS_DB_LOGIN_SEED_READER_A` and `UTS_DB_LOGIN_SEED_READER_B`. Put those seeds and the dedicated
+`UTS_HYPERDRIVE_SWITCH_TOKEN` only in the environment's `/workloads/uts-login-rotation` bundle.
+`STS_ROTATION` is a Worker-wide binding: the UTS Worker can read the bundle as `uts-login-rotation`.
+Only the rotation object uses that binding in code; the `uts` runtime bundle does not grant these
+credentials. This separates the STS policies, not the rotation object from the rest of the Worker.
+Rotation remains off. The manager login only submits rotation copies and checks their approval
+without reading back a value.
 
 The object reads a login's seed only when it holds no password for that login, or for a `lost`
 login. A secret admin deletes each seed once the job has rotated that login (the
@@ -2219,20 +2283,15 @@ rotated that login.
    config under load, with no failed query, must pass first (design trial check 4).
 3. **The switch token.** At provisioning, check the token with `GET /user/tokens/verify` and its
    policies: Hyperdrive edit only. The permission covers every Hyperdrive config in the account,
-   which is why the origins are pinned. With the real `uts-rotation-<environment>` identity, also
-   check the seed read: `GET /api/v4/secrets/<login>?projectId=<project>&environment=<slug>&secretPath=/db-switch/uts&viewSecretValue=true&expandSecretReferences=false&includeImports=false`
-   answers 200 with `secret.secretValue` for a seed that exists and 404 for one that does not, and
-   the same read of any other folder is refused.
+   which is why the origins are pinned. Check that `STS_ROTATION` can read the provisioned names
+   and that the normal `uts` bundle cannot read them. Never log the returned values.
 4. **The origins.** Pin the environment's direct host, port and database for each pool in
    `ORIGIN_PINS`.
 
-The job reads the switch token through the `STS` binding that `wrangler.jsonc` sets in both
-environments (Deploys, "Runtime secrets"); until `services/sts/policy/uts.yaml` lists the token,
-STS refuses the read and a run reports it.
-
 `pnpm exec tsx scripts/rotation-e2e.ts` runs the full a -> b -> a rotation locally: the mint Worker
 under `wrangler dev`, a stand-in manager and Cloudflare API on loopback (`UTS_E2E_PORT`, default
-9560, and +1 to +3), and a local Postgres (`UTS_E2E_ADMIN_URL`). Clients that loop queries must see
+9560, and +1 to +3), and a local Postgres (`UTS_E2E_ADMIN_URL`). It injects a synthetic rotation
+bundle through development-only `UTS_LOCAL_ROTATION_SECRETS`. Clients that loop queries must see
 no failure.
 
 ### Platform roles
@@ -2589,19 +2648,24 @@ administrator-managed path `/usr/local/libexec/kilo/uts-migration-node`, and ins
 locked dependencies before running. The secure runner injects `UTS_MIGRATION_DATABASE_URL` without
 printing it. The launcher starts Node with a fixed executable and a clean environment containing
 only the credential and a fixed `PATH`; do not invoke the TypeScript module or a package runner
-directly in production. The URL must use the direct identity-store endpoint on port 5432, with
-`sslmode=verify-full` and `sslrootcert=<Supabase Root 2021 CA file>`. Do not use a pooler or
-Hyperdrive.
+directly in production. The URL must use port 5432 with `sslmode=verify-full` and
+`sslrootcert=<Supabase Root 2021 CA file>`, and either the direct identity-store endpoint as
+`postgres`, or the project's session pooler (the target's `poolerHost`) as
+`postgres.<projectRef>`. The pooler is the IPv4 path; the direct host has only an IPv6 address.
+Do not use the transaction pooler (port 6543), another pooler host, or Hyperdrive. The session
+pooler drops startup options, so status and dry runs set `default_transaction_read_only` in the
+session and check it before reading.
 
 Run the launcher from a fresh login shell on the operator machine.
 
 Before running, provision `~/.config/kilo/uts-migration-target.json` in the OS account's home
 directory, outside the checkout. The account must own the file and its parent directories under
 the home directory, and they must not be group- or world-writable. Do not use symlinks. The
-command does not accept a policy path override. Store `projectRef` and `caSha256` in this JSON
-file. Obtain the production identity-store project reference and root CA file from the provider's
-project settings, and record the lowercase SHA-256 of the exact PEM file bytes. Provision these
-pins independently of the credential URL; never derive them from it.
+command does not accept a policy path override. Store `projectRef`, `caSha256` and, for the pooler,
+`poolerHost` in this JSON file. Obtain the production identity-store project reference, pooler
+host and root CA file from the provider's project settings, and record the lowercase SHA-256 of the
+exact PEM file bytes.
+Provision these pins independently of the credential URL; never derive them from it.
 
 First read the live ledger from the pinned database. `--status` is read-only, verifies the applied
 prefix against the release checkout, and prints each applied filename and SHA-256, then the ordered
@@ -2617,6 +2681,46 @@ reviewed release checkout ending at the approved migration, not one containing l
 The second command is a dry run. Dry run and apply both require the exact ordered pending list
 (`--expect=` for an empty list). Apply rechecks it under the migration lock and verifies the
 resulting ledger before printing applied names. Run `--status` again to record the final ledger.
+An apply can also take `--deadline=<YYYY-MM-DDTHH:MM[:SS]Z>`, which bounds the wait for the
+migration lock and refuses once that time has passed, and `--main-url=<repository>`, which refuses
+unless that repository's `main` is the checkout's commit. Both are checked again under the lock,
+right before the first write, so a refusal leaves the ledger unchanged.
 Keep import disabled if any check fails. A failed migration rolls back its own transaction, but
 earlier migrations can have committed. Read the live ledger again and get approval for the new
 pending list before retrying; do not remove ledger rows or run unreviewed down SQL.
+
+#### Production migrations from CI
+
+The workflow `UTS production migrations` (`.github/workflows/uts-production-migrations.yml`) is
+the operator machine for production. It runs only by manual dispatch on `main`; no deploy or
+push workflow runs it.
+
+- `mode: status` prints each migration on `main` as `applied <name>` or `pending <name>`, read-only.
+- `mode: apply` with `expect_top: <NNNN_name>` and `window_end: <YYYY-MM-DDTHH:MMZ>` applies
+  exactly that migration, which must be a file in `migrations/` on `main` and the next pending one.
+  The run refuses before writing when `window_end` has passed or is more than 20 minutes after the
+  dispatch, when it is a rerun (a new window needs a new dispatch), or when `main` has moved past
+  the dispatched commit. The launcher waits for the migration lock only until `window_end`, and
+  checks the window and `main` again under the lock, right before it writes; any refusal leaves
+  the ledger unchanged. While the launcher applies, the later migrations are moved out of the
+  checkout, so it sees a release that ends at the approved migration; they are put back before the
+  run prints the whole ledger again.
+- CI does not limit a window to one apply. The operator dispatches one migration per recorded
+  window, in order.
+
+The `migrate` job runs in the GitHub environment `uts-production-migrations`, which admits
+deployments from `main` only and has no required reviewers. The decision to run is the operator's
+dispatch inside an approved migration window, in place of the secret admin's approval of a manual
+break-glass read.
+The job installs the committed target (`production-migration-target.json`, pinning the project
+reference, the session pooler host and the SHA-256 of the Supabase Root 2021 CA file
+`services/migration-proxy/container/ca-bundle.pem`) as the runner's operator policy and copies the
+pinned Node release to `/usr/local/libexec/kilo/uts-migration-node`.
+`scripts/ci-migrate.sh` builds the session-pooler URL from the target and the password and runs
+`scripts/migrate.sh`; it never prints either.
+
+The password comes from STS (workload `ci-uts-migrate`, `services/sts/policy/ci-uts-migrate.yaml`)
+as `UTS_MIGRATION_DB_PASSWORD`, a CI copy of the admin login's password kept only in the
+production secret manager folder `/ci/ci-uts-migrate`. Update that copy whenever the admin login's
+password changes. The runner must reach the session pooler on port 5432: the job checks this before
+it reads the password.

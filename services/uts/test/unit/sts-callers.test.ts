@@ -1,7 +1,8 @@
 import { createExecutionContext } from 'cloudflare:test';
-import { STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
+import { LOCAL_STS_ISSUER, STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
 import {
   UTS_ACCOUNT_CHECK_SCOPE,
+  UTS_GRANTS_LIVE_SCOPE,
   UTS_ACCOUNT_IMPORT_SCOPE,
   UTS_APP_EVENTS_SCOPE,
   UTS_AUTHORITY_SCOPE,
@@ -48,7 +49,12 @@ function configFor(environment: UtsEnvironment): UtsConfig {
 async function stsToken(
   workload: string,
   scope: string,
-  options: { environment?: StsEnvironment; audience?: string; foreignKey?: boolean } = {}
+  options: {
+    environment?: StsEnvironment;
+    audience?: string;
+    foreignKey?: boolean;
+    issuer?: string;
+  } = {}
 ): Promise<string> {
   const environment = options.environment ?? 'staging';
   const key = options.foreignKey
@@ -57,7 +63,7 @@ async function stsToken(
   const now = Math.floor(Date.now() / 1000);
   return await new SignJWT({ client_id: workload, req: workload, scope, env: environment })
     .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid: KID })
-    .setIssuer(STS_ISSUERS[environment])
+    .setIssuer(options.issuer ?? STS_ISSUERS[environment])
     .setAudience(options.audience ?? 'uts')
     .setSubject(`service:${workload}`)
     .setJti(crypto.randomUUID())
@@ -185,6 +191,28 @@ describe('deployed STS callers', () => {
     }
   });
 
+  it.each(['staging', 'production'] as const)(
+    'admits exactly notifications and the web app on the grant liveness read in %s',
+    async environment => {
+      for (const workload of ['notifications', 'web']) {
+        const token = await stsToken(workload, UTS_GRANTS_LIVE_SCOPE, { environment });
+        expect(
+          await callers(environment).serviceTokens(`Bearer ${token}`, UTS_GRANTS_LIVE_SCOPE)
+        ).toEqual({ status: 'verified', workload });
+        resetStsCallerVerifier();
+      }
+      const intruder = await stsToken('cloud-agent', UTS_GRANTS_LIVE_SCOPE, { environment });
+      expect(
+        await callers(environment).serviceTokens(`Bearer ${intruder}`, UTS_GRANTS_LIVE_SCOPE)
+      ).toEqual({ status: 'workload_refused', workload: 'cloud-agent' });
+      resetStsCallerVerifier();
+      const notifications = await stsToken('notifications', UTS_AUTHORITY_SCOPE, { environment });
+      expect(
+        await callers(environment).serviceTokens(`Bearer ${notifications}`, UTS_AUTHORITY_SCOPE)
+      ).toEqual({ status: 'workload_refused', workload: 'notifications' });
+    }
+  );
+
   it('requires the token scope to be exactly the production route scope', async () => {
     const importToken = await stsToken('web', UTS_ACCOUNT_IMPORT_SCOPE, {
       environment: 'production',
@@ -254,9 +282,11 @@ describe('deployed STS callers', () => {
     'admits Cloud Agent exchange and renewal without admitting its other internal calls in %s',
     async environment => {
       const stsEnv = environment === 'development' ? 'staging' : environment;
+      const stsIssuer = environment === 'development' ? LOCAL_STS_ISSUER : undefined;
       const checks = callers(environment);
       const exchange = await stsToken(UTS_RUNTIME_DELEGATION_ACTOR, UTS_TOKEN_EXCHANGE_STS_SCOPE, {
         environment: stsEnv,
+        issuer: stsIssuer,
       });
       expect(await exchangeOf(checks)(exchange)).toEqual({
         status: 'verified',
@@ -264,12 +294,14 @@ describe('deployed STS callers', () => {
       });
       const renew = await stsToken(UTS_RUNTIME_DELEGATION_ACTOR, UTS_RUNTIME_DELEGATION_STS_SCOPE, {
         environment: stsEnv,
+        issuer: stsIssuer,
       });
       expect(
         await checks.runtimeDelegationCallers(`Bearer ${renew}`, UTS_RUNTIME_DELEGATION_STS_SCOPE)
       ).toEqual({ status: 'verified', workload: UTS_RUNTIME_DELEGATION_ACTOR });
       const broker = await stsToken(UTS_TOKEN_EXCHANGE_ACTOR, UTS_RUNTIME_DELEGATION_STS_SCOPE, {
         environment: stsEnv,
+        issuer: stsIssuer,
       });
       expect(
         await checks.runtimeDelegationCallers(`Bearer ${broker}`, UTS_RUNTIME_DELEGATION_STS_SCOPE)

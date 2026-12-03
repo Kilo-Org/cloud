@@ -29,7 +29,7 @@ const handle = 'D'.repeat(43);
 const scope = 'cloud-agent-next:message-result.read';
 const input = {
   cloudAgentSessionId: `workspace_${randomUUID()}`,
-  messageId: `message_${randomUUID()}`,
+  messageId: 'msg_123456789abc123456789ABCDE',
 };
 const ctx = {
   user,
@@ -75,7 +75,12 @@ beforeEach(async () => {
 afterEach(() => jest.restoreAllMocks());
 
 it('sends one scoped getMessageResult GET without a browser or internal credential', async () => {
-  const answer = { type: 'completed', text: 'done' };
+  const answer = {
+    cloudAgentSessionId: input.cloudAgentSessionId,
+    messageId: input.messageId,
+    status: 'completed',
+    createdAt: 1,
+  };
   const fetch = jest.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
     const parsed = new URL(String(url));
     expect(parsed.origin).toBe('http://localhost:8794');

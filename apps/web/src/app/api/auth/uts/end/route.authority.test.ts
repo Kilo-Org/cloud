@@ -192,9 +192,11 @@ beforeEach(() => {
     authority = { ...authority, state: 'ended', reservation_hash: null, reservation_action: null };
     return [clearedOld];
   });
-  jest
-    .mocked(endBrowserSession)
-    .mockResolvedValue({ kind: 'ended', setCookies: ['unscoped-must-not-forward=; Path=/'] });
+  jest.mocked(endBrowserSession).mockResolvedValue({
+    kind: 'ended',
+    setCookies: ['unscoped-must-not-forward=; Path=/'],
+    othersEnded: true,
+  });
   jest.mocked(getUserFromAuth).mockImplementation(async () => ({
     user: authority.user_id === oldUser.id ? oldUser : newUser,
     webSessionPepper: null,
@@ -235,7 +237,7 @@ test('flag-on sign-out retires a verified unscoped NextAuth session with or with
   expect(revokeWebSessions).toHaveBeenCalledWith(oldUser.id, expect.anything());
   // That browser held no UTS handle, so UTS ended the account's sessions by subject first.
   expect(endUtsBrowserSessionsOf).toHaveBeenCalledTimes(1);
-  expect(endUtsBrowserSessionsOf).toHaveBeenCalledWith('staging', oldUser.id);
+  expect(endUtsBrowserSessionsOf).toHaveBeenCalledWith('staging', oldUser.id, expect.any(String));
   expect(endBrowserSession).not.toHaveBeenCalled();
   expect(storeBrowserContinuation).not.toHaveBeenCalled();
   expect(retireBrowserAuthority).not.toHaveBeenCalled();
@@ -555,7 +557,19 @@ test('a NextAuth-bridge sign out everywhere ends the account UTS sessions first 
   expect(finished.status).toBe(200);
   expect(finished.headers.getSetCookie()).toEqual([clearedOld]);
   expect(endUtsBrowserSessionsOf).toHaveBeenCalledTimes(2);
-  expect(endUtsBrowserSessionsOf).toHaveBeenLastCalledWith('staging', oldUser.id);
+  // Both attempts name the same sign-out, so UTS can replay the batch the first one committed.
+  expect(endUtsBrowserSessionsOf).toHaveBeenNthCalledWith(
+    1,
+    'staging',
+    oldUser.id,
+    'old-generation'
+  );
+  expect(endUtsBrowserSessionsOf).toHaveBeenNthCalledWith(
+    2,
+    'staging',
+    oldUser.id,
+    'old-generation'
+  );
   expect(revokeWebSessions).toHaveBeenCalledTimes(1);
   expect(endBrowserSession).not.toHaveBeenCalled();
 });

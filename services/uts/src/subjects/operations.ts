@@ -82,6 +82,15 @@ export async function runSubjectOperation(
   if (!reasonAllowed(operation, request.reason)) {
     return { outcome: 'refused', error: 'reason_not_allowed' };
   }
+  // The Web app's browser-session end is a user's own sign out everywhere, nothing broader: only
+  // `sign_out`, asked by that same user.
+  if (
+    workload === 'web' &&
+    operation === 'end-browser-sessions' &&
+    (request.reason !== 'sign_out' || request.actor !== `user:${request.subject}`)
+  ) {
+    return { outcome: 'refused', error: 'reason_not_allowed' };
+  }
   let row;
   try {
     row = await deps.subjects(store =>

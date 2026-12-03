@@ -170,8 +170,12 @@ export type KiloWebClient = {
   ): Promise<KiloWebOutcome<{ token: string; sessionDeadline: number | null }>>;
   /** Ends only this session (its `sid` goes to the revocation feed). Safe to repeat. */
   endSession(handle: string): Promise<KiloWebOutcome<null>>;
-  /** Ends every browser session of this session's subject, this one included. Safe to repeat. */
-  endAllSessions(handle: string): Promise<KiloWebOutcome<null>>;
+  /**
+   * Ends every browser session of this session's subject, this one included. `ended` is how many
+   * this call ended: 0 when the handle's own session had already ended, which proves nothing about
+   * the others.
+   */
+  endAllSessions(handle: string): Promise<KiloWebOutcome<{ ended: number }>>;
 };
 
 const BrowserMintResponseSchema = BrowserSessionTokenSchema.partial({ session_deadline: true });
@@ -559,7 +563,7 @@ export function createKiloWebClient(config: {
           { session_handle: handle },
           BrowserSessionEndAllSchema
         );
-        return answer.kind === 'ok' ? { kind: 'ok', value: null } : answer;
+        return answer.kind === 'ok' ? { kind: 'ok', value: { ended: answer.value.ended } } : answer;
       }),
   };
 }

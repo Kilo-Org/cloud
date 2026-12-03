@@ -868,7 +868,11 @@ describe('readBrowserSession, touch and end', () => {
     ]);
     expect([...uts.sessions.values()].every(session => session.ended)).toBe(true);
     expect((await endBrowserSession(setup, browser)).kind).toBe('ended');
-    expect(await endBrowserSession(setup, null)).toEqual({ kind: 'ended', setCookies: [] });
+    expect(await endBrowserSession(setup, null)).toEqual({
+      kind: 'ended',
+      setCookies: [],
+      othersEnded: true,
+    });
   });
 
   test('a duplicate cookie ends every well-formed handle it names', async () => {

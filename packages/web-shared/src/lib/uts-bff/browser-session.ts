@@ -839,7 +839,9 @@ export async function touchBrowserSession(
  * Ends the request's browser sessions at UTS, every well-formed handle of the cookie. With `all`,
  * each handle ends every browser session of its subject, on every browser (sign out everywhere).
  * `ended`: authoritative (ended now, already ended, or nothing to end); the caller clears the UTS
- * cookie and any NextAuth session cookie. `retry`: not yet counted as ended; every cookie stays.
+ * cookie and any NextAuth session cookie. With `all`, `othersEnded` is false when no handle was
+ * still live: UTS then ended nothing, which proves nothing about the subject's other sessions.
+ * `retry`: not yet counted as ended; every cookie stays.
  */
 export async function endBrowserSession(
   setup: BrowserSessionSetup,
@@ -847,7 +849,7 @@ export async function endBrowserSession(
   requireScopedHandle = false,
   extent: 'this' | 'all' = 'this'
 ): Promise<
-  | { kind: 'ended'; setCookies: string[] }
+  | { kind: 'ended'; setCookies: string[]; othersEnded: boolean }
   | { kind: 'retry'; reason: string; retryAfterSeconds: number | null }
 > {
   const stored = requestSessionCookies(setup, cookieHeader);
@@ -859,6 +861,7 @@ export async function endBrowserSession(
       : stored.status === 'invalid'
         ? stored.handles
         : [];
+  let othersEnded = extent === 'this';
   for (const handle of handles) {
     const ended =
       extent === 'all'
@@ -871,8 +874,13 @@ export async function endBrowserSession(
         retryAfterSeconds: ended.kind === 'retryable' ? ended.retryAfterSeconds : null,
       };
     }
+    if (ended.kind === 'ok' && ended.value !== null && ended.value.ended > 0) othersEnded = true;
   }
-  return { kind: 'ended', setCookies: endedSessionCookies(setup, cookieHeader) };
+  return {
+    kind: 'ended',
+    setCookies: endedSessionCookies(setup, cookieHeader),
+    othersEnded,
+  };
 }
 
 /**

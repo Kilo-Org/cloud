@@ -169,7 +169,9 @@ export async function POST(request: Request): Promise<Response> {
       } else if (body.data.revokeAllBrowsers) {
         // No UTS handle here: UTS ends the account's other browser sessions by subject, and
         // only its confirmation lets the sign-out succeed. It repeats safely, so it goes first.
-        if (!(await endUtsBrowserSessionsOf(setup.environment, auth.user.id))) return retry();
+        const endedSession = auth.webSessionId ?? `pepper:${auth.webSessionPepper ?? 'none'}`;
+        if (!(await endUtsBrowserSessionsOf(setup.environment, auth.user.id, endedSession)))
+          return retry();
         if (!(await revokeCurrentWebSessions(auth.user.id, auth.webSessionPepper))) return retry();
       }
       await recordAuthEvent(authAuditRequestFromHeaders(request.headers, '/api/auth/uts/end'), {
@@ -255,7 +257,7 @@ export async function POST(request: Request): Promise<Response> {
       if (
         authority.family !== 'uts' &&
         browserSessionSetup() !== null &&
-        !(await endUtsBrowserSessionsOf(setup.environment, authority.user_id))
+        !(await endUtsBrowserSessionsOf(setup.environment, authority.user_id, authority.generation))
       ) {
         return settledAfterLoss(retry);
       }
@@ -270,9 +272,12 @@ export async function POST(request: Request): Promise<Response> {
     }
 
     const audit = authAuditRequestFromHeaders(request.headers, '/api/auth/uts/end');
+    // A UTS browser signing out everywhere ends every issuer session of the account through its
+    // own handle. When that handle no longer ends anything (it already ended, or a retry finds the
+    // Web session expired), UTS ends them by subject instead, so another browser's next
+    // authorization cannot sign it straight back in.
+    let othersEnded = action !== 'end_all' || authority.family !== 'uts';
     if (authority.family === 'uts' && selected.kind === 'current') {
-      // Signing out everywhere ends every issuer browser session of the account too, or another
-      // browser's next authorization would sign it straight back in.
       const outcome = await endBrowserSession(
         setup,
         `${setup.cookies.session}=${selected.credential}`,
@@ -290,6 +295,13 @@ export async function POST(request: Request): Promise<Response> {
         });
         return settled;
       }
+      othersEnded ||= outcome.othersEnded;
+    }
+    if (
+      !othersEnded &&
+      !(await endUtsBrowserSessionsOf(setup.environment, authority.user_id, authority.generation))
+    ) {
+      return settledAfterLoss(retry);
     }
     const setCookies = await retireBrowserAuthority(
       authority,

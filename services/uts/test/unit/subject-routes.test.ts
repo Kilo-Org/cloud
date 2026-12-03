@@ -284,7 +284,7 @@ describe('admission', () => {
 
   it('refuses a missing or invalid token, a scope of another route and another workload', async () => {
     const path = '/internal/subjects/end-browser-sessions';
-    const body = operationBody({ reason: 'staff_signout' });
+    const body = operationBody({ reason: 'sign_out', actor: 'user:user-1' });
     expect((await call(post(path, body, null), deps())).status).toBe(401);
     expect((await call(post(path, body, 'web'), deps())).status).toBe(401);
     expect((await call(post(path, body, REVOKE), deps())).status).toBe(403);
@@ -292,6 +292,28 @@ describe('admission', () => {
       403
     );
     expect((await call(post(path, body, 'web uts:browser-sessions.end'), deps())).status).toBe(200);
+  });
+
+  it("lets the web workload end browser sessions only for a user's own sign out", async () => {
+    const path = '/internal/subjects/end-browser-sessions';
+    const scope = 'web uts:browser-sessions.end';
+    const own = operationBody({ reason: 'sign_out', actor: 'user:user-1' });
+    expect((await call(post(path, own, scope), deps())).status).toBe(200);
+    for (const refused of [
+      operationBody({ reason: 'staff_signout', actor: 'user:user-1' }),
+      operationBody({ reason: 'workos_relink', actor: 'admin:staff-1' }),
+      operationBody({ reason: 'sign_out', actor: 'user:user-2' }),
+      operationBody({ reason: 'sign_out', actor: 'admin:staff-1' }),
+      operationBody({ reason: 'sign_out', actor: 'system:web' }),
+    ]) {
+      const routeDeps = deps();
+      const answer = await call(post(path, refused, scope), routeDeps);
+      expect({ status: answer.status, body: answer.body }).toEqual({
+        status: 409,
+        body: { outcome: 'refused', error: 'reason_not_allowed' },
+      });
+      expect(routeDeps.published).toEqual([]);
+    }
   });
 
   it('answers a refused workload with a bare 403 and logs the scope and the workload', async () => {

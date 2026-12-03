@@ -1057,6 +1057,68 @@ describe('UTS browser session routes', () => {
     );
   });
 
+  test('a retry after UTS committed a sign-out but could not publish it replays the same operation', async () => {
+    const user = await insertTestUser();
+    await signIn(user.id);
+    const cookie = await scopedNextAuthSessionCookie(user);
+    browserSends(cookie);
+
+    const receipt = await prepareEnd(cookie, true);
+    uts.failSubjectPublishNext();
+    const unpublished = await commitEnd(cookie, receipt);
+    expect(unpublished.status).toBe(503);
+    expect(unpublished.headers.getSetCookie()).toEqual([]);
+
+    const retried = await commitEnd(cookie, receipt);
+    expect(retried.status).toBe(200);
+    // The same operation id both times: UTS answers the repeat with the batch it committed and
+    // publishes that batch again.
+    expect(uts.subjectOperations).toHaveLength(2);
+    expect(new Set(uts.subjectOperations).size).toBe(1);
+    expect(
+      uts.calls
+        .filter(call => call.path === '/internal/subjects/end-browser-sessions')
+        .map(call => call.status)
+    ).toEqual([503, 200]);
+    expect([...uts.sessions.values()].map(value => value.ended)).toEqual([true]);
+  });
+
+  test.each(['handle already ended', 'Web session expired'] as const)(
+    'a sign out everywhere retried after a failed end-all ends the other browsers by subject: %s',
+    async arm => {
+      const user = await insertTestUser();
+      // Browser Y, then browser X, both signed in through UTS to the same account.
+      await signIn(user.id);
+      const { cookie } = await signIn(user.id);
+      mockHeaders.mockResolvedValue(new Headers({ cookie }));
+      const [other, own] = [...uts.sessions.values()];
+
+      const receipt = await prepareEnd(cookie, true);
+      uts.failNext('/account/browser-sessions/end-all', 503, { error: 'temporarily_unavailable' });
+      expect((await commitEnd(cookie, receipt)).status).toBe(503);
+      expect(other.ended).toBe(false);
+
+      if (arm === 'handle already ended') {
+        // X's issuer session ended on its own; its end-all would now end nothing.
+        own.ended = true;
+      } else {
+        const selected = await readBrowserAuthority(cookie, false);
+        if (selected.kind !== 'current')
+          throw new Error('Expected the signed-in browser authority');
+        await db
+          .update(web_browser_authorities)
+          .set({ expires_at: sql`clock_timestamp() - interval '1 second'` })
+          .where(eq(web_browser_authorities.binding_hash, selected.authority.binding_hash));
+        expect(await readBrowserAuthority(cookie, false)).toMatchObject({ kind: 'recoverable' });
+      }
+
+      const retried = await commitEnd(cookie, receipt);
+      expect(retried.status).toBe(200);
+      expect(uts.subjectOperations).toHaveLength(1);
+      expect(other.ended).toBe(true);
+    }
+  );
+
   test('an end UTS committed but answered 503 is asked again after a status read reads it ended', async () => {
     const END_PATH = '/account/browser-sessions/end';
     const endCalls = () => uts.calls.filter(call => call.path === END_PATH);

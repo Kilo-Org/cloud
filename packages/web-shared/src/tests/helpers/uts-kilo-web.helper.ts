@@ -1,6 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
-  reasonAllowed,
   SubjectOperationRequestSchema,
   UTS_BROWSER_RECOVERY_GRANT_TYPE,
   UTS_CLIENT_ASSERTION_TYPE,
@@ -68,6 +67,10 @@ export type FakeUts = {
   failNext(path: string, status: number, body: unknown, headers?: HeadersInit): void;
   /** Ages every session so its idle clock is due to move. */
   ageIdle(seconds: number): void;
+  /** Each subject end's operation id, in call order. */
+  subjectOperations: string[];
+  /** The next subject end commits, then fails to publish its feed entries and answers 503. */
+  failSubjectPublishNext(): void;
 };
 
 const sha256 = (value: string) => createHash('sha256').update(value).digest('base64url');
@@ -81,6 +84,10 @@ export function createFakeUts(key: KiloWebTestKey): FakeUts {
   const calls: FakeUtsCall[] = [];
   const forced = new Map<string, { status: number; body: unknown; headers?: HeadersInit }>();
   let touches = 0;
+  /** The operation ids UTS committed; a repeated id replays its batch without ending more. */
+  const committed = new Set<string>();
+  const subjectOperations: string[] = [];
+  let failPublish = false;
 
   const json = (status: number, body: unknown, headers?: HeadersInit) =>
     new Response(JSON.stringify(body), {
@@ -212,8 +219,9 @@ export function createFakeUts(key: KiloWebTestKey): FakeUts {
   }
 
   /**
-   * `POST /internal/subjects/end-browser-sessions` with an STS bearer: ends every browser session
-   * of the subject, with the contract's reason check and operation answer.
+   * `POST /internal/subjects/end-browser-sessions` with an STS bearer, as UTS answers the Web
+   * workload: only `sign_out` asked by the subject itself ends every browser session of the
+   * subject. A repeated operation id replays its committed batch (`already_applied`).
    */
   function endSubjectSessions(headers: Headers, rawBody: unknown): Response {
     if (!headers.get('authorization')?.startsWith('Bearer ')) {
@@ -223,18 +231,26 @@ export function createFakeUts(key: KiloWebTestKey): FakeUts {
       typeof rawBody === 'string' ? JSON.parse(rawBody) : null
     );
     if (!request.success) return json(400, { error: 'invalid_request' });
-    const { operation_id, subject, reason } = request.data;
-    if (!reasonAllowed('end-browser-sessions', reason)) {
-      return json(409, { outcome: 'refused', error: 'reason_not_allowed', operation_id });
+    const { operation_id, subject, reason, actor } = request.data;
+    subjectOperations.push(operation_id);
+    if (reason !== 'sign_out' || actor !== `user:${subject}`) {
+      return json(409, { outcome: 'refused', error: 'reason_not_allowed' });
     }
-    let ended = 0;
-    for (const session of sessions.values()) {
-      if (session.subject === subject && !session.ended) {
-        session.ended = true;
-        ended += 1;
+    let outcome: 'applied' | 'already_applied' = 'already_applied';
+    if (!committed.has(operation_id)) {
+      committed.add(operation_id);
+      for (const session of sessions.values()) {
+        if (session.subject === subject && !session.ended) {
+          session.ended = true;
+          outcome = 'applied';
+        }
       }
     }
-    return json(200, { outcome: ended > 0 ? 'applied' : 'already_applied', operation_id });
+    if (failPublish) {
+      failPublish = false;
+      return json(503, { error: 'temporarily_unavailable' }, { 'Retry-After': '1' });
+    }
+    return json(200, { outcome, operation_id });
   }
 
   const fetchImpl: typeof fetch = async (input, init) => {
@@ -273,6 +289,10 @@ export function createFakeUts(key: KiloWebTestKey): FakeUts {
     },
     ageIdle(seconds: number): void {
       for (const session of sessions.values()) session.idle_expires_at -= seconds;
+    },
+    subjectOperations,
+    failSubjectPublishNext(): void {
+      failPublish = true;
     },
   };
 }

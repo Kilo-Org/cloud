@@ -381,9 +381,11 @@ test('an issuer outage or an unconfirmed prior retirement gives a cookie-free 50
 
   jest.mocked(getBrowserSessionState).mockResolvedValue({ status: 'ended', retirement: 'pending' });
   jest.mocked(ownsBrowserReservation).mockReturnValue(true);
-  jest
-    .mocked(endBrowserSession)
-    .mockResolvedValueOnce({ kind: 'ended', setCookies: ['unscoped-must-not-forward'] });
+  jest.mocked(endBrowserSession).mockResolvedValueOnce({
+    kind: 'ended',
+    setCookies: ['unscoped-must-not-forward'],
+    othersEnded: true,
+  });
   const retried = await complete(`${cookie}; __Host-kilo-web-session=fixture`);
   expect(retried.status).toBe(200);
   expect(retried.headers.getSetCookie()).toEqual(publishedCookies);

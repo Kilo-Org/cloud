@@ -59,15 +59,13 @@ function scopedBatch(scope: string): TRPCLink<MobileRouter> {
   });
 }
 
-const unavailableUtsLink: TRPCLink<MobileRouter> = httpLink({
-  url,
-  headers: () => {
-    throw new MobileUtsError('route_not_available');
-  },
-});
-
 export function createMobileUtsTrpcLink(): TRPCLink<MobileRouter> {
-  let rest: TRPCLink<MobileRouter> = unavailableUtsLink;
+  let rest: TRPCLink<MobileRouter> = httpLink({
+    url,
+    headers: () => {
+      throw new MobileUtsError('route_not_available');
+    },
+  });
   // Innermost first, so the first table group ends up the outermost split link.
   for (const [scope, paths] of [...mobileUtsProcedureScopes()].toReversed()) {
     rest = splitLink({

@@ -33,6 +33,7 @@ import { and, asc, eq, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 
 import { getPgDb } from '../../db/pg.js';
+import { assertHostedTenant } from '../../hosted-tenant.js';
 import { sameHostedGitHubRepositories } from '../../persistence/hosted-github-repositories.js';
 import {
   CurrentSessionMetadataSchema,
@@ -453,6 +454,7 @@ async function loadWorkspaceSource(
   if (ctx.botId !== undefined || ctx.cloudAgentAuthority !== undefined) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
   }
+  assertHostedTenant(ctx.hostedTenant, organizationId);
   if (organizationId) {
     await assertOrganizationMembership(db, ctx.userId, organizationId);
   }

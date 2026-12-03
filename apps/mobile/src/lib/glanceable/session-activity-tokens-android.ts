@@ -9,6 +9,7 @@ import { trpcClient } from '@/lib/trpc';
 
 import {
   forgetSessionTokenIdentity,
+  isScopeIdentity,
   readSessionTokenIdentitiesForScope,
   readSessionTokenIdentity,
   rememberSessionTokenIdentity,
@@ -355,21 +356,30 @@ export async function releaseAndroidSessionToken(
  * Retry every release an earlier run could not finish for this account and
  * organization: a session whose identity is still recorded while nothing
  * follows it. A release that could not authorize (a cold task whose stored
- * grant could not be loaded) leaves exactly that identity behind. Never
- * rejects: an unreadable identity store keeps every record for the next pass.
+ * grant could not be loaded) leaves exactly that identity behind. The owner is
+ * captured once, before any read, and every release runs as it, so an account
+ * that signs in meanwhile never retires with its credential. Never rejects: an
+ * unreadable identity store keeps every record for the next pass.
  */
 export async function retryUnfollowedSessionReleases(
   scope: { userId: string; organizationId: string | null },
   isFollowed: (sessionId: string) => boolean
 ): Promise<void> {
+  const owner = currentDeliveryOwner();
+  if (owner?.userId !== scope.userId) {
+    return;
+  }
   try {
     const recorded = await readSessionTokenIdentitiesForScope({ userId: scope.userId });
     await Promise.all(
       recorded.map(async ({ sessionId }) => {
+        if (isScopeIdentity(sessionId)) {
+          return;
+        }
         const identity = await readSessionTokenIdentity(sessionId, scope);
         // A follow made meanwhile owns its session; only an unfollowed one is released.
         if (identity !== null && !isFollowed(sessionId) && !pending.has(sessionId)) {
-          await releaseAndroidSessionToken(sessionId);
+          await releaseAndroidSessionToken(sessionId, owner);
         }
       })
     );

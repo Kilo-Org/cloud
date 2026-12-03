@@ -156,13 +156,14 @@ export async function retireManagedDelivery(retirement: Retirement): Promise<voi
 /**
  * A sign-out's retirement. The journal owes the device's rows before anything
  * is looked up and outlives the grant revoked after this, so the account's
- * next start retries whatever this does not complete. Never rejects.
+ * next start retries whatever this does not complete. Rejects only when the
+ * journal cannot record the obligation; the sign-out then must not revoke.
  */
 export async function retireSignedOutDelivery(
   retirement: Pick<Retirement, 'userId' | 'getToken' | 'assertCurrent'>
 ): Promise<void> {
+  const journal = await openDeliveryLookups(retirement.userId);
   try {
-    const journal = await openDeliveryLookups(retirement.userId);
     await retireManagedDelivery({
       ...retirement,
       restoreUsing: () => undefined,

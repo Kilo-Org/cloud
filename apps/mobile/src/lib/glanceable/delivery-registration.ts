@@ -37,6 +37,7 @@ import {
   readSessionTokenIdentitiesForScope,
   rememberSessionTokenIdentity,
   retireSessionTokenIdentities,
+  scopeIdentityKey,
 } from './session-token-identity';
 import {
   activityUpsertsPaused,
@@ -123,9 +124,10 @@ async function registerToken(target: Registration, token: string): Promise<void>
         return;
       }
       target.tokens.add(token);
-      if (target.kind === 'ios_push_to_start' && target.userId !== null) {
+      if (target.kind !== 'ios_activity' && target.userId !== null) {
+        // A restarted process knows the scope's row only by this durable record.
         rememberSessionTokenIdentity(
-          'scope:ios_push_to_start',
+          scopeIdentityKey(target.kind),
           { userId: target.userId, organizationId: target.organizationId },
           token
         );

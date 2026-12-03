@@ -38,7 +38,11 @@ import { retireSignedOutDelivery } from '@/lib/auth/managed-delivery-retirement'
 import { deleteAccountMetadata } from '@/lib/auth/account-metadata-write';
 import { queryClient } from '@/lib/query-client';
 import { bumpAuthEpoch, currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
-import { getManagedAuthOwner, setManagedAuthOwner } from '@/lib/auth/managed-owner';
+import {
+  getManagedAuthOwner,
+  type ManagedAuthOwner,
+  setManagedAuthOwner,
+} from '@/lib/auth/managed-owner';
 import {
   clearActiveToken,
   getActiveToken,
@@ -105,7 +109,19 @@ import {
 import { clearTelemetryDecision } from '@/lib/telemetry/controller';
 import { clearSentryUser } from '@/lib/sentry-context';
 import { purgePostHogPersistence } from '@/lib/telemetry/posthog-storage';
-import { beginAuthenticatedOwner, markRestoredAuthenticatedOwner } from '@/lib/context-scope';
+import {
+  beginAuthenticatedOwner,
+  getAuthenticatedOwner,
+  markRestoredAuthenticatedOwner,
+} from '@/lib/context-scope';
+
+/** The account a sign-out owes delivery cleanup for: the signed-in one, or an offline start's. */
+function retiringAccountOf(owner: ManagedAuthOwner): string | undefined {
+  if (owner.kind === 'account') {
+    return owner.userId;
+  }
+  return owner.kind === 'unresolved' ? getAuthenticatedOwner().offlineUserId : undefined;
+}
 
 const jwtPayloadSchema = z.object({ kiloUserId: z.string().optional() });
 
@@ -475,12 +491,20 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           setRestoreFailed(false);
           trackEvent('login');
           resetPurchaseErrorToastDedup();
+          // Resolve what an earlier sign-out of this account still owes before
+          // this session registers anything a lookup could observe.
+          utsStore.publishMobileGrant(credential.session, epoch);
+          await resumeDeliveryCleanup({
+            epoch,
+            userId: credential.session.subject.userId,
+            getToken: () => utsStore.mobileDeliveryRetirementToken(epoch),
+            lookups: true,
+          });
           // A direct account switch must not keep the prior account's query
           // cache: the org list is keyed account-independently, so a stale
           // list would otherwise drive a false lost-org blank in the org
           // fence.
           queryClient.clear();
-          utsStore.publishMobileGrant(credential.session, epoch);
           setOfflineUtsUserId(undefined);
           setCurrentDeepLinkUserId(credential.session.subject.userId);
           setUtsUserId(credential.session.subject.userId);
@@ -689,15 +713,17 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       setSignOutActive(true);
       const managedOwner = getManagedAuthOwner();
       const signOutEpoch = currentAuthEpoch();
+      const retiringUserId = retiringAccountOf(managedOwner);
       setManagedAuthOwner({ kind: 'unresolved' });
       try {
         const store = await import('@/lib/auth/uts-session');
         const release = pauseActivityUpserts(signOutEpoch);
         try {
-          if (managedOwner.kind === 'account' && !ended) {
-            // Journaled first, so the account's next start retries what this leaves.
+          if (retiringUserId !== undefined && !ended) {
+            // Journaled first, so the account's next start retries what this
+            // leaves; a journal that cannot record it fails the sign-out.
             await retireSignedOutDelivery({
-              userId: managedOwner.userId,
+              userId: retiringUserId,
               getToken: () => store.mobileDeliveryRetirementToken(signOutEpoch),
               assertCurrent: () => {
                 if (!isCurrentAuthEpoch(signOutEpoch)) {

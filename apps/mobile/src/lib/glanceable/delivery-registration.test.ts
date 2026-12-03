@@ -142,6 +142,18 @@ async function flushRegistration(): Promise<void> {
   });
 }
 
+/** An identity store that answers, so a teardown retires the aggregate identity it recorded. */
+function answerIdentityStore(): void {
+  const records = new Map<string, string>([['widget-store-accessibility', 'after-first-unlock']]);
+  _setSessionTokenIdentityStoreForTests({
+    getItemAsync: (key: string) => Promise.resolve(records.get(key) ?? null),
+    setItemAsync: (key: string, value: string) => {
+      records.set(key, value);
+      return Promise.resolve();
+    },
+  });
+}
+
 function snapshot() {
   return buildGlanceableSnapshot({
     sessions: [{ status: 'busy' }],
@@ -372,6 +384,7 @@ describe('delivery registerTokens', () => {
 
   it('unregisters the recorded android_ongoing token and clears it on success', async () => {
     platformMock.OS = 'android';
+    answerIdentityStore();
     // eslint-disable-next-line promise-function-async, prefer-await-to-then -- tension between lint rules
     _setGetDevicePushTokenForTests(() => Promise.resolve('android-token-1'));
     getGlanceableDelivery().registerTokens(snapshot(), null, 'u1');
@@ -392,6 +405,7 @@ describe('delivery registerTokens', () => {
 
   it('journals a failed android_ongoing unregister instead of keeping the token', async () => {
     platformMock.OS = 'android';
+    answerIdentityStore();
     // eslint-disable-next-line promise-function-async, prefer-await-to-then -- tension between lint rules
     _setGetDevicePushTokenForTests(() => Promise.resolve('android-token-1'));
     getGlanceableDelivery().registerTokens(snapshot(), null, 'u1');

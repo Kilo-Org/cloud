@@ -16,8 +16,8 @@ import {
   backgroundDeliveryOwner,
   currentDeliveryOwner,
   type DeliveryOwner,
+  retireJournaledVersions,
   retireOwnedActivityTokens,
-  retireOwnedPushToken,
 } from './delivery-versions';
 import { setManagedAuthOwner } from './managed-owner';
 import { type DeliveryRetirementClient } from './uts-reconnect';
@@ -160,6 +160,7 @@ describe('retireOwnedActivityTokens', () => {
       server.unregisterActivity.mock.invocationCallOrder[0] ?? 0
     );
     expect(journal.settleDeliveryVersions).toHaveBeenCalledWith('u1', {
+      expo: [],
       activity: [row('follow-a', 'device', 'session-a')],
     });
   });
@@ -177,6 +178,7 @@ describe('retireOwnedActivityTokens', () => {
 
     expect(server.rows).toEqual([{ ...row('scope', 'device'), updatedAt: 'scope-v2' }]);
     expect(journal.settleDeliveryVersions).toHaveBeenCalledWith('u1', {
+      expo: [],
       activity: [row('stale', 'other')],
     });
   });
@@ -191,7 +193,7 @@ describe('retireOwnedActivityTokens', () => {
     });
 
     expect(journal.journalDeliveryVersions).toHaveBeenCalledTimes(1);
-    expect(journal.settleDeliveryVersions).toHaveBeenCalledWith('u1', { activity: [] });
+    expect(journal.settleDeliveryVersions).toHaveBeenCalledWith('u1', { expo: [], activity: [] });
   });
 
   it('sends no retire when the journal cannot hold the observed versions', async () => {
@@ -260,55 +262,44 @@ describe('retireOwnedActivityTokens', () => {
   });
 });
 
-describe('retireOwnedPushToken', () => {
-  it('journals the observed push row, retires it at its version, and settles it', async () => {
-    const server = fakeServer([], { id: 'push', updatedAt: 'push-v1' });
+describe('retireJournaledVersions', () => {
+  it('retires each journaled version as named and settles only the ones that landed', async () => {
+    const server = fakeServer([row('scope', 'device')], { id: 'push', updatedAt: 'push-v1' });
+    // A newer registration rewrote the push row after its version was journaled.
+    server.rewritePush('push-v2');
 
-    await retireOwnedPushToken(server.client, fixedOwner(), 'expo-token');
-
-    expect(server.lookup).toHaveBeenCalledWith({ expoToken: 'expo-token' });
-    expect(journal.journalDeliveryVersions).toHaveBeenCalledWith('u1', {
+    await retireJournaledVersions(server.client, fixedOwner(), {
       expo: [{ id: 'push', updatedAt: 'push-v1' }],
+      activity: [row('scope', 'device')],
     });
-    expect(journal.journalDeliveryVersions.mock.invocationCallOrder[0]).toBeLessThan(
-      server.unregisterPush.mock.invocationCallOrder[0] ?? 0
-    );
-    expect(server.push).toBeNull();
+
+    expect(server.lookup).not.toHaveBeenCalled();
+    expect(server.unregisterPush).toHaveBeenCalledWith({
+      registration: { id: 'push', updatedAt: 'push-v1' },
+    });
+    expect(server.push).toEqual({ id: 'push', updatedAt: 'push-v2' });
+    expect(server.rows).toEqual([]);
     expect(journal.settleDeliveryVersions).toHaveBeenCalledWith('u1', {
-      expo: [{ id: 'push', updatedAt: 'push-v1' }],
+      expo: [],
+      activity: [row('scope', 'device')],
     });
   });
 
-  it('sends no retire when the caller owns no row for the token', async () => {
-    const server = fakeServer([]);
-
-    await retireOwnedPushToken(server.client, fixedOwner(), 'expo-token');
-    expect(server.unregisterPush).not.toHaveBeenCalled();
-    expect(journal.journalDeliveryVersions).not.toHaveBeenCalled();
-  });
-
-  it('keeps the journaled version of a push row a newer registration rewrote', async () => {
-    const server = fakeServer([], { id: 'push', updatedAt: 'push-v1' });
+  it('sends nothing when the owner changed', async () => {
+    const server = fakeServer([row('scope', 'device')], { id: 'push', updatedAt: 'push-v1' });
     const owner = fixedOwner();
     owner.assertCurrent.mockImplementation(() => {
-      if (journal.journalDeliveryVersions.mock.calls.length > 0) {
-        server.rewritePush('push-v2');
-      }
+      throw new Error('superseded');
     });
 
-    await retireOwnedPushToken(server.client, owner, 'expo-token');
-    expect(server.push).toEqual({ id: 'push', updatedAt: 'push-v2' });
-    expect(journal.settleDeliveryVersions).not.toHaveBeenCalled();
-  });
-
-  it('sends no retire when the journal cannot hold the observed version', async () => {
-    const server = fakeServer([], { id: 'push', updatedAt: 'push-v1' });
-    journal.journalDeliveryVersions.mockRejectedValue(new Error('keychain locked'));
-
-    await expect(retireOwnedPushToken(server.client, fixedOwner(), 'expo-token')).rejects.toThrow(
-      'keychain locked'
-    );
+    await expect(
+      retireJournaledVersions(server.client, owner, {
+        expo: [{ id: 'push', updatedAt: 'push-v1' }],
+        activity: [row('scope', 'device')],
+      })
+    ).rejects.toThrow('superseded');
     expect(server.unregisterPush).not.toHaveBeenCalled();
+    expect(server.unregisterActivity).not.toHaveBeenCalled();
   });
 });
 

@@ -2,7 +2,11 @@ import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobil
 
 import { isCurrentAuthEpoch } from './auth-epoch';
 import { isSignOutTeardownActive } from './auth-transition-state';
-import { journalDeliveryVersions, settleDeliveryVersions } from './delivery-journal';
+import {
+  type DeliveryVersion,
+  journalDeliveryVersions,
+  settleDeliveryVersions,
+} from './delivery-journal';
 import { getManagedAuthOwner, type ManagedAuthOwner } from './managed-owner';
 import { MobileUtsError } from './uts-error';
 import { type DeliveryRetirementClient } from './uts-reconnect';
@@ -152,38 +156,37 @@ export async function retireOwnedActivityTokens(
   }
   owner.assertCurrent();
   await journalDeliveryVersions(owner.userId, { activity: selected });
-  owner.assertCurrent();
-  // A retried version that already landed answers success, so a failed call owes every row.
-  const left = await retireActivityRegistrations(client, selected).catch(() => selected);
-  await settleDeliveryVersions(owner.userId, {
-    activity: selected.filter(row => !left.includes(row)),
-  }).catch(() => undefined);
+  await retireJournaledVersions(client, owner, { activity: selected });
 }
 
 /**
- * Retires the owner's push row for `token` at the version one owned lookup
- * observed, journaled before the retire is sent and dropped once it lands.
- * Rejects, having sent nothing, when the owner changed, the lookup failed, or
- * the journal cannot hold the version.
+ * Retires versions already journaled for the owner, each at its own version,
+ * and drops exactly the ones that landed. A retire that fails keeps its
+ * versions owed. Rejects, having sent nothing, when the owner changed.
  */
-export async function retireOwnedPushToken(
+export async function retireJournaledVersions(
   client: DeliveryRetirementClient,
   owner: DeliveryOwner,
-  token: string
+  versions: { expo?: readonly DeliveryVersion[]; activity?: readonly DeliveryVersion[] }
 ): Promise<void> {
+  const expo = versions.expo ?? [];
+  const activity = versions.activity ?? [];
   owner.assertCurrent();
-  const { expo } = await client.lookupDeliveryRegistrations.query({ expoToken: token });
-  if (expo === null) {
-    return;
-  }
-  owner.assertCurrent();
-  await journalDeliveryVersions(owner.userId, { expo: [expo] });
-  owner.assertCurrent();
-  const retired = await client.unregisterPushToken
-    .mutate({ registration: expo })
-    .then(({ success }) => success)
-    .catch(() => false);
-  if (retired) {
-    await settleDeliveryVersions(owner.userId, { expo: [expo] }).catch(() => undefined);
-  }
+  // A retried version that already landed answers success, so a failed call owes every row.
+  const [landed, left] = await Promise.all([
+    Promise.all(
+      expo.map(async registration => {
+        const retired = await client.unregisterPushToken
+          .mutate({ registration })
+          .then(({ success }) => success)
+          .catch(() => false);
+        return retired;
+      })
+    ),
+    retireActivityRegistrations(client, activity).catch(() => activity),
+  ]);
+  await settleDeliveryVersions(owner.userId, {
+    expo: expo.filter((_, index) => landed[index]),
+    activity: activity.filter(row => !left.includes(row)),
+  }).catch(() => undefined);
 }

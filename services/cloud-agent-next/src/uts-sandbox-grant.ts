@@ -52,13 +52,23 @@ const BindingSchema = z.strictObject({
   org: z.string().min(1).nullable(),
   authorizationId: z.string().min(1),
   allocationId: z.string().min(1),
+  /** The route attempt the key was reserved for; a Stop of that attempt retires it. */
+  attemptId: z.string().min(1),
   grantId: z.uuid().nullable(),
   expiresAt: z.number().int().positive().nullable(),
 });
 type Binding = z.infer<typeof BindingSchema>;
 
+
+/**
+ * The whole C5 state of a session in one storage value: the current route attempt (the only one
+ * that may admit), the reserved grant and the ends still owed. A Stop rewrites it together with
+ * the session's stop epoch in one write, so no replay finds one without the other.
+ */
 const StateSchema = z.strictObject({
   generation: z.number().int().nonnegative(),
+  /** The session's current route attempt, the only one that may admit; null after its Stop. */
+  attempt: z.string().min(1).nullable(),
   current: BindingSchema.nullable(),
   retiring: z.array(BindingSchema),
   retryAt: z.number().int().positive().nullable(),
@@ -70,7 +80,7 @@ type Storage = {
   put(key: string, value: unknown): Promise<void>;
 };
 
-const EMPTY: State = { generation: 0, current: null, retiring: [], retryAt: null };
+const EMPTY: State = { generation: 0, attempt: null, current: null, retiring: [], retryAt: null };
 
 async function readState(storage: Storage): Promise<State> {
   const parsed = StateSchema.safeParse(await storage.get<unknown>(UTS_SANDBOX_GRANT_KEY));
@@ -148,6 +158,7 @@ export async function admitSandboxGrant(input: {
   sessionId: string;
   authorization: RuntimeAuthorization;
   allocationId: string;
+  attemptId: string;
   now?: number;
 }): Promise<{ sessionKey: string } | 'refused' | 'unavailable'> {
   const now = input.now ?? Date.now();
@@ -165,9 +176,12 @@ export async function admitSandboxGrant(input: {
   if (!(ttl >= UTS_SANDBOX_GRANT_MIN_TTL_SECONDS)) return 'refused';
 
   let state = await readState(input.storage);
+  // Only the session's current route attempt admits.
+  if (state.attempt !== input.attemptId) return 'unavailable';
   let binding = state.current;
   const same =
     binding !== null &&
+    binding.attemptId === input.attemptId &&
     binding.authorizationId === authorization.id &&
     binding.allocationId === input.allocationId &&
     (binding.expiresAt === null || binding.expiresAt > now);
@@ -182,10 +196,12 @@ export async function admitSandboxGrant(input: {
       org: authorization.organizationId ?? null,
       authorizationId: authorization.id,
       allocationId: input.allocationId,
+      attemptId: input.attemptId,
       grantId: null,
       expiresAt: null,
     };
     state = {
+      ...state,
       generation: state.generation + 1,
       current: binding,
       retiring,
@@ -303,38 +319,39 @@ export async function sandboxGrantRetryAt(storage: Storage): Promise<number | nu
   return (await readState(storage)).retryAt;
 }
 
-export const UTS_SANDBOX_ATTEMPT_KEY = 'uts_sandbox_attempt';
-
-const AttemptSchema = z.strictObject({
-  attemptId: z.string().min(1),
-  /** When the route attempt became current; a stop settled after it retires it. */
-  since: z.number().int().nonnegative(),
-});
-
-/** The one route attempt that may admit a sandbox grant: the session's current one. */
-export async function recordSandboxAttempt(
-  storage: Storage,
-  attemptId: string,
-  since: number
-): Promise<void> {
-  const held = AttemptSchema.safeParse(await storage.get<unknown>(UTS_SANDBOX_ATTEMPT_KEY));
-  if (held.success && held.data.attemptId === attemptId) return;
-  await storage.put(UTS_SANDBOX_ATTEMPT_KEY, { attemptId, since });
-}
-
-/** A settled stop retires the attempt it names, and any attempt current when it was requested. */
-export async function retireSandboxAttempt(
-  storage: Storage,
-  stopAt: number,
-  retiredAttemptId: string | undefined
-): Promise<void> {
-  const held = AttemptSchema.safeParse(await storage.get<unknown>(UTS_SANDBOX_ATTEMPT_KEY));
-  if (held.success && (held.data.attemptId === retiredAttemptId || held.data.since <= stopAt)) {
-    await storage.put(UTS_SANDBOX_ATTEMPT_KEY, null);
-  }
+/** Makes `attemptId` the session's current route attempt; a new attempt replaces the last. */
+export async function recordSandboxAttempt(storage: Storage, attemptId: string): Promise<void> {
+  const state = await readState(storage);
+  if (state.attempt === attemptId) return;
+  await storage.put(UTS_SANDBOX_GRANT_KEY, { ...state, attempt: attemptId });
 }
 
 export async function currentSandboxAttempt(storage: Storage): Promise<string | null> {
-  const held = AttemptSchema.safeParse(await storage.get<unknown>(UTS_SANDBOX_ATTEMPT_KEY));
-  return held.success ? held.data.attemptId : null;
+  return (await readState(storage)).attempt;
+}
+
+/**
+ * The C5 state after a Stop of `stoppedAttemptId`, for the caller to write in the same storage
+ * write as its stop epoch, or null when nothing changes. The Stop closes that attempt if it is
+ * current and moves the grant reserved for it into the ends still owed; any other attempt and
+ * its grant, such as a newer one on the same allocation, stay live.
+ */
+export async function sandboxStateAfterStop(
+  storage: Storage,
+  stoppedAttemptId: string | undefined,
+  now: number
+): Promise<{ key: string; value: State } | null> {
+  if (stoppedAttemptId === undefined) return null;
+  if ((await storage.get<unknown>(UTS_SANDBOX_GRANT_KEY)) === undefined) return null;
+  const state = await readState(storage);
+  const closes = state.attempt === stoppedAttemptId;
+  const retires = state.current?.attemptId === stoppedAttemptId;
+  if (!closes && !retires) return null;
+  const value: State = { ...state, attempt: closes ? null : state.attempt };
+  if (retires && state.current !== null) {
+    value.current = null;
+    value.retiring = [...state.retiring, state.current];
+    value.retryAt = now;
+  }
+  return { key: UTS_SANDBOX_GRANT_KEY, value };
 }

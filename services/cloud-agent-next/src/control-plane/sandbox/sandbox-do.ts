@@ -755,6 +755,11 @@ export type ControlPlaneSessionPeer = HistoryPageSession & {
   onRoute(update: ControlPlaneRouteNotification): Promise<void>;
   /** The whole workspace stopped during preparation; settle this chat. */
   onWorkspaceStopped(payload: ControlPlaneWorkspaceStoppedPayload): Promise<void>;
+  /** A wrapper restart replaced the ready attempt; makes the new attempt current first. */
+  onRestartedAttempt(input: {
+    lostAttemptId: string;
+    view: ControlPlaneRouteView;
+  }): Promise<void>;
   onEvents(notification: ControlPlaneEventsNotification): Promise<void>;
   onOutcome(outcome: ControlPlaneOutcome): Promise<void>;
   /** False when the session no longer reads the worktree, so it is not notified again. */
@@ -3694,6 +3699,27 @@ export class SandboxControlV2 extends DurableObject<Env> {
           ? this.refreshVercelNetworkPolicy()
           : this.applyCandidateGrantPolicy(candidate),
       publishGrant: route => this.publishRouteGrant(route),
+      announceRestart: async (route, lostAttemptId) => {
+        const ownerId = await this.requireOwner();
+        const peer = ownerId === null ? null : this.sessionPeerFor(ownerId, route.sessionId);
+        if (peer === null) return;
+        try {
+          await withTimeout(
+            peer.onRestartedAttempt({
+              lostAttemptId,
+              view: await this.withContainer(
+                routeView(route, true, sandboxPreparationProgress(state)),
+                state
+              ),
+            }),
+            this.grantIssueTimeoutMs(),
+            'Restarted attempt announcement timed out'
+          );
+        } catch {
+          // Unannounced, the attempt admits no handle: its prepare fails and the route recovers.
+        }
+      },
+      defer: work => this.ctx.waitUntil(work().catch(() => undefined)),
     };
   }
 

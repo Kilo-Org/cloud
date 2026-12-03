@@ -72,11 +72,12 @@ describe('requestUtsLocalCredential', () => {
       org: null,
       authorizationId: 'a',
       allocationId: 'b',
+      attemptId: 'attempt-1',
       grantId: '11111111-1111-4111-8111-111111111111',
       expiresAt: Date.now() + 60_000,
     };
     const map = new Map<string, unknown>([
-      [UTS_SANDBOX_GRANT_KEY, { generation: 1, current: binding, retiring: [], retryAt: null }],
+      [UTS_SANDBOX_GRANT_KEY, { generation: 1, attempt: 'attempt-1', current: binding, retiring: [], retryAt: null }],
     ]);
     const storage = {
       get: async <T>(key: string) => map.get(key) as T | undefined,

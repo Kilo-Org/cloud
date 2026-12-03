@@ -84,10 +84,9 @@ import {
 } from '../../runtime-credential-proxy.js';
 import {
   admitSandboxGrant,
-  currentSandboxAttempt,
   mintSandboxGrantToken,
   recordSandboxAttempt,
-  retireSandboxAttempt,
+  sandboxStateAfterStop,
   retireSandboxGrants,
   sandboxGrantRetryAt,
   sandboxGrantScope,
@@ -1637,11 +1636,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         // session's current route attempt, with no stop settled since the call began, admits.
         // A Stop clears the current attempt and a new attempt replaces it, so a frame of any
         // earlier attempt, even on an allocation a newer attempt shares, admits nothing.
-        if (
-          this.registration === null ||
-          this.workspaceStop.epoch !== stopEpoch ||
-          (await currentSandboxAttempt(this.ctx.storage)) !== attemptId
-        ) {
+        if (this.registration === null || this.workspaceStop.epoch !== stopEpoch) {
           return 'unavailable' as const;
         }
         metadata = await this.getMetadata();
@@ -1656,6 +1651,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           sessionId: metadata.identity.sessionId,
           authorization: authorization.data,
           allocationId: fence.allocationId,
+          attemptId,
         });
         // A superseded allocation's grant ends now, or from the alarm, whatever this admission found.
         await this.retireSandboxGrantsNow(false);
@@ -2321,21 +2317,31 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     stopAt: number,
     retiredAttemptId?: string
   ): Promise<boolean> {
-    if (stopEpoch <= this.workspaceStop.epoch) return false;
+    // The stop's C5 transition: its attempt closes and that attempt's grant becomes an owed end.
+    const sandbox = await sandboxStateAfterStop(this.ctx.storage, retiredAttemptId, Date.now());
+    if (stopEpoch <= this.workspaceStop.epoch) {
+      // A replay, or a later notice naming the attempt, finishes whatever is still open.
+      if (sandbox !== null) await this.ctx.storage.put(sandbox.key, sandbox.value);
+      await this.retireSandboxGrantsNow(false);
+      return false;
+    }
     const newerIntent = openMessages(this.messages).some(message => message.createdAt > stopAt);
     this.workspaceStop = {
       epoch: stopEpoch,
       at: Math.max(this.workspaceStop.at, stopAt),
       attempts: this.workspaceStop.attempts,
     };
-    await this.ctx.storage.put(WORKSPACE_STOP_STATE_KEY, this.workspaceStop);
-    await retireSandboxAttempt(this.ctx.storage, stopAt, retiredAttemptId);
+    // The stop epoch, the closed attempt and the grant end it owes are written together.
+    await this.ctx.storage.put({
+      [WORKSPACE_STOP_STATE_KEY]: this.workspaceStop,
+      ...(sandbox === null ? {} : { [sandbox.key]: sandbox.value }),
+    });
     const cancel = openMessages(this.messages)
       .filter(message => message.createdAt <= stopAt)
       .map(message => message.messageId);
     if (cancel.length > 0) await this.settleMessages(cancel, 'cancelled', 'interrupted');
-    // The stopped allocation's grant ends even when newer work will prepare another one.
-    await this.retireSandboxGrantsNow(true);
+    // The stopped attempt's grant ends even when newer work will prepare another one.
+    await this.retireSandboxGrantsNow(false);
     if (newerIntent) {
       await this.armAlarm();
       return true;
@@ -2389,6 +2395,27 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     await this.enqueue(async () => {
       if (this.registration === null) return;
       await this.settleWorkspaceStop(parsed.stopEpoch, parsed.requestedAt, parsed.attemptId);
+    });
+  }
+
+  /**
+   * A wrapper restart replaced the ready attempt `lostAttemptId` with `view`'s attempt. The
+   * Sandbox DO calls this before it dispatches the new attempt, so the attempt is current here
+   * before its first handle request. It never calls back into the Sandbox DO.
+   */
+  async onRestartedAttempt(input: {
+    lostAttemptId: string;
+    view: ControlPlaneRouteView;
+  }): Promise<void> {
+    await this.initialized;
+    if (this.registration === null) return;
+    const view = controlPlaneRouteViewSchema.parse(input.view);
+    if (view.state === 'unknown') return;
+    await this.enqueue(async () => {
+      if (this.registration === null) return;
+      const current = this.currentAttemptId();
+      if (current !== null && current !== input.lostAttemptId) return;
+      await this.persistRoute(view);
     });
   }
 
@@ -5418,8 +5445,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       // runtime: a stale interaction id must not be answerable on the new one.
       await this.clearPendingInteractions();
     }
-    if (view.state !== 'unknown') {
-      await recordSandboxAttempt(this.ctx.storage, view.attemptId, Date.now());
+    if (view.state !== 'unknown' && sandboxGrantSelected(this.env)) {
+      await recordSandboxAttempt(this.ctx.storage, view.attemptId);
     }
     await this.ctx.storage.put(ROUTE_KEY, view);
     this.route = view;

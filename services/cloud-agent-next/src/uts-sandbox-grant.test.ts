@@ -6,8 +6,10 @@ import {
 import {
   admitSandboxGrant,
   mintSandboxGrantToken,
+  recordSandboxAttempt,
   retireSandboxGrants,
   sandboxGrantRetryAt,
+  sandboxStateAfterStop,
   sandboxGrantScope,
   UTS_SANDBOX_GRANT_KEY,
 } from './uts-sandbox-grant.js';
@@ -67,15 +69,19 @@ function memory(): Memory {
   };
 }
 
-const admit = (storage: Memory, allocationId: string, auth = authorization()) =>
-  admitSandboxGrant({
+/** Admits for the current route attempt `attempt-1`, as the session's route makes it current. */
+async function admit(storage: Memory, allocationId: string, auth = authorization()) {
+  await recordSandboxAttempt(storage, 'attempt-1');
+  return admitSandboxGrant({
     env,
     storage,
     sessionId: 'session-1',
     authorization: auth,
     allocationId,
+    attemptId: 'attempt-1',
     now: NOW,
   });
+}
 
 const mint = (storage: Memory, patch: Partial<MintInput> = {}) =>
   mintSandboxGrantToken({
@@ -157,6 +163,7 @@ describe('admitSandboxGrant', () => {
         sessionId: 'session-1',
         authorization: authorization(),
         allocationId: 'alloc-1',
+        attemptId: 'attempt-1',
         now: EXPIRES * 1000,
       })
     ).toEqual({ sessionKey: expect.any(String) });
@@ -256,6 +263,40 @@ describe('admitSandboxGrant before an answer', () => {
     expect(await sandboxGrantPending(storage)).toEqual({
       sessionKey: 'session-1:0',
       grantId: null,
+    });
+  });
+});
+
+describe('the current attempt and a stop', () => {
+  it('admits only the current attempt', async () => {
+    const storage = memory();
+    await recordSandboxAttempt(storage, 'attempt-2');
+    expect(
+      await admitSandboxGrant({
+        env,
+        storage,
+        sessionId: 'session-1',
+        authorization: authorization(),
+        allocationId: 'alloc-1',
+        attemptId: 'attempt-1',
+        now: NOW,
+      })
+    ).toBe('unavailable');
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it('retires only the stopped attempt and its grant', async () => {
+    const storage = memory();
+    request.mockResolvedValueOnce({ status: 'ok', body: { grant_id: GRANT, expires_at: EXPIRES } });
+    await admit(storage, 'alloc-1');
+    expect(await sandboxStateAfterStop(storage, 'attempt-0', NOW)).toBeNull();
+    expect(await sandboxStateAfterStop(storage, undefined, NOW)).toBeNull();
+    const after = await sandboxStateAfterStop(storage, 'attempt-1', NOW);
+    expect(after?.value).toMatchObject({
+      attempt: null,
+      current: null,
+      retiring: [{ attemptId: 'attempt-1', grantId: GRANT }],
+      retryAt: NOW,
     });
   });
 });

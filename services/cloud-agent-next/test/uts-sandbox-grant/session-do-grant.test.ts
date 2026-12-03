@@ -101,7 +101,7 @@ async function utsReachable(stub: DurableObjectStub<SandboxSessionV2>, reachable
 /** Makes `attemptId` the session's current route attempt, as a route prepare does. */
 async function becomeCurrent(stub: DurableObjectStub<SandboxSessionV2>, attemptId: string) {
   await runInDurableObject(stub, (_instance, state) =>
-    recordSandboxAttempt(state.storage, attemptId, Date.now())
+    recordSandboxAttempt(state.storage, attemptId)
   );
 }
 
@@ -188,6 +188,131 @@ async function launch(owner = GRANT_OWNER, worktreeId?: string) {
   return { stub, peer, state };
 }
 
+/**
+ * Admits one session through the real Session DO and Sandbox DO: the sandbox launches and its
+ * allocation is reserved; nothing is connected yet.
+ */
+async function launchThroughSandbox() {
+  const sessionId = `workspace_${crypto.randomUUID()}`;
+  const sandboxId = await generateSandboxId(sessionId);
+  const kiloSessionId = `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;
+  const secret = Reflect.get(env, 'NEXTAUTH_SECRET') as string;
+  const workerUrl = 'https://control.test';
+  const launchEnvs: Record<string, string>[] = [];
+  const provider: ProviderAdapter = {
+    async ensureBillingAdmission() {},
+    async create(intent) {
+      return { providerRef: `mem_${intent.intentId}` };
+    },
+    async launch(_ref, { env: launchEnv }) {
+      launchEnvs.push({ ...launchEnv });
+      return { startSource: 'image' as const };
+    },
+    async observe(ref) {
+      return { status: 'active', ...(ref === null ? {} : { providerRef: ref }) };
+    },
+    async stop() {
+      return 'terminal' as StopResult;
+    },
+    async ensureLeaseAtLeast() {},
+    async applyContainedCredentials() {},
+    async logs() {
+      return '';
+    },
+  };
+  const sandbox = (
+    Reflect.get(env, 'SANDBOX_CONTROL') as DurableObjectNamespace<SandboxControlV2>
+  ).getByName(sandboxId);
+  await runInDurableObject(sandbox, async instance => {
+    await instance.getAllocationState();
+    installFakeSandboxEnv(instance, createFakeCredentialBroker(), {
+      SANDBOX_CONTAINERS: FAKE_SANDBOX_CONTAINERS_NAMESPACE,
+      WORKER_URL: workerUrl,
+      KILOCODE_BACKEND_BASE_URL: workerUrl,
+      KILO_OPENROUTER_BASE: workerUrl,
+      KILO_SESSION_INGEST_URL: workerUrl,
+    });
+    Object.assign(instance, { createProviderAdapter: () => provider, provider });
+  });
+
+  const now = Date.now();
+  const authorizationId = crypto.randomUUID();
+  const authorization: RuntimeAuthorization = {
+    version: 1,
+    id: authorizationId,
+    resourceKind: 'cloud-agent-next',
+    resourceId: sessionId,
+    userId: GRANT_OWNER,
+    authorizationUserId: GRANT_OWNER,
+    organizationId: GRANT_ORG,
+    issuedAt: new Date(now).toISOString(),
+    delegationExpiresAt: new Date(now + 60 * 60_000).toISOString(),
+    state: 'active',
+    bindings: { userPepperDigest: 'null', authorizationPepperDigest: 'null' },
+    source: { admissionSource: 'user' },
+  };
+  const kiloToken = `${b64url(JSON.stringify({ alg: 'none', typ: 'JWT' }))}.${b64url(
+    JSON.stringify({
+      runtimeAuthorization: { id: authorizationId },
+      aud: ['kilo-api', 'kilo-gateway', 'session-ingest'],
+      exp: Math.floor(now / 1000) + 30 * 60,
+    })
+  )}.sig`;
+  const session = sessions.getByName(sessionDoName(GRANT_OWNER, sessionId));
+  await runInDurableObject(session, instance => {
+    Object.assign(instance.env, {
+      WORKER_URL: workerUrl,
+      ENVIRONMENT: 'development',
+      SANDBOX_GRANT_ISSUER: 'uts',
+      STS: sts,
+    });
+  });
+  await session.createSessionWithInitialAdmission({
+    metadata: parseSessionMetadata({
+      metadataSchemaVersion: 2,
+      identity: {
+        sessionId,
+        userId: GRANT_OWNER,
+        orgId: GRANT_ORG,
+        createdOnPlatform: 'cloud-agent-web',
+      },
+      auth: { kiloSessionId, kilocodeToken: kiloToken },
+      agent: { mode: 'code', model: 'test/model' },
+      repository: { type: 'git', url: 'https://github.com/acme/widgets.git', platform: 'github' },
+      workspace: { branchName: 'kilo/test-branch', sandboxId, sandboxProvider: 'vercel' },
+      lifecycle: { version: 1, timestamp: 1 },
+    }),
+    message: {
+      messageId: `msg_${crypto.randomUUID().replaceAll('-', '').slice(0, 12)}${crypto
+        .randomUUID()
+        .replaceAll('-', '')
+        .slice(0, 14)}`,
+      turn: { type: 'prompt', prompt: 'hello' },
+      agent: { mode: 'code', model: 'test/model' },
+    },
+    sandboxSelection: {
+      provider: 'vercel',
+      byoc: { organizationId: GRANT_ORG, credentialId: '22222222-2222-4222-8222-222222222222' },
+    },
+    runtimeAuthorizationSeal: await sealRuntimeAuthorization(authorization, secret),
+  });
+  await waitFor(() => expect(launchEnvs).toHaveLength(1));
+  const credential = launchEnvs[0]?.SANDBOX_CONTROL_CREDENTIAL;
+  const allocationId = launchEnvs[0]?.CONTROL_PLANE_ALLOCATION_ID;
+  if (!credential || !allocationId) throw new Error('launch environment is missing identity');
+
+  return {
+    session,
+    sandbox,
+    sessionId,
+    sandboxId,
+    allocationId,
+    credential,
+    authorizationId,
+    kiloToken,
+  };
+}
+
 describe('C5 sandbox grant through the Session DO', () => {
   it('issues at allocation, serves only the gateway from the grant, supersedes, and ends on stop with retry', async () => {
     const { stub, peer, state } = await launch();
@@ -245,7 +370,7 @@ describe('C5 sandbox grant through the Session DO', () => {
     // retries it.
     await utsReachable(stub, false);
     await runInDurableObject(stub, async instance => {
-      await Reflect.apply(Reflect.get(instance, 'settleWorkspaceStop'), instance, [1, Date.now()]);
+      await Reflect.apply(Reflect.get(instance, 'settleWorkspaceStop'), instance, [1, Date.now(), 'attempt_2']);
     });
     const pending = await state();
     expect(pending?.current).toBeNull();
@@ -306,113 +431,8 @@ describe('C5 sandbox grant through the Session DO', () => {
   it('reaches the writer from the accepted admission route at the launched allocation', async () => {
     // No direct call: admission launches the sandbox, the wrapper connects for the allocation the
     // Sandbox DO reserved, and its `session.prepare` asks the Session DO for the handle.
-    const sessionId = `workspace_${crypto.randomUUID()}`;
-    const sandboxId = await generateSandboxId(sessionId);
-    const kiloSessionId = `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;
-    const secret = Reflect.get(env, 'NEXTAUTH_SECRET') as string;
-    const workerUrl = 'https://control.test';
-    const launchEnvs: Record<string, string>[] = [];
-    const provider: ProviderAdapter = {
-      async ensureBillingAdmission() {},
-      async create(intent) {
-        return { providerRef: `mem_${intent.intentId}` };
-      },
-      async launch(_ref, { env: launchEnv }) {
-        launchEnvs.push({ ...launchEnv });
-        return { startSource: 'image' as const };
-      },
-      async observe(ref) {
-        return { status: 'active', ...(ref === null ? {} : { providerRef: ref }) };
-      },
-      async stop() {
-        return 'terminal' as StopResult;
-      },
-      async ensureLeaseAtLeast() {},
-      async applyContainedCredentials() {},
-      async logs() {
-        return '';
-      },
-    };
-    const sandbox = (
-      Reflect.get(env, 'SANDBOX_CONTROL') as DurableObjectNamespace<SandboxControlV2>
-    ).getByName(sandboxId);
-    await runInDurableObject(sandbox, async instance => {
-      await instance.getAllocationState();
-      installFakeSandboxEnv(instance, createFakeCredentialBroker(), {
-        SANDBOX_CONTAINERS: FAKE_SANDBOX_CONTAINERS_NAMESPACE,
-        WORKER_URL: workerUrl,
-        KILOCODE_BACKEND_BASE_URL: workerUrl,
-        KILO_OPENROUTER_BASE: workerUrl,
-        KILO_SESSION_INGEST_URL: workerUrl,
-      });
-      Object.assign(instance, { createProviderAdapter: () => provider, provider });
-    });
-
-    const now = Date.now();
-    const authorizationId = crypto.randomUUID();
-    const authorization: RuntimeAuthorization = {
-      version: 1,
-      id: authorizationId,
-      resourceKind: 'cloud-agent-next',
-      resourceId: sessionId,
-      userId: GRANT_OWNER,
-      authorizationUserId: GRANT_OWNER,
-      organizationId: GRANT_ORG,
-      issuedAt: new Date(now).toISOString(),
-      delegationExpiresAt: new Date(now + 60 * 60_000).toISOString(),
-      state: 'active',
-      bindings: { userPepperDigest: 'null', authorizationPepperDigest: 'null' },
-      source: { admissionSource: 'user' },
-    };
-    const kiloToken = `${b64url(JSON.stringify({ alg: 'none', typ: 'JWT' }))}.${b64url(
-      JSON.stringify({
-        runtimeAuthorization: { id: authorizationId },
-        aud: ['kilo-api', 'kilo-gateway', 'session-ingest'],
-        exp: Math.floor(now / 1000) + 30 * 60,
-      })
-    )}.sig`;
-    const session = sessions.getByName(sessionDoName(GRANT_OWNER, sessionId));
-    await runInDurableObject(session, instance => {
-      Object.assign(instance.env, {
-        WORKER_URL: workerUrl,
-        ENVIRONMENT: 'development',
-        SANDBOX_GRANT_ISSUER: 'uts',
-        STS: sts,
-      });
-    });
-    await session.createSessionWithInitialAdmission({
-      metadata: parseSessionMetadata({
-        metadataSchemaVersion: 2,
-        identity: {
-          sessionId,
-          userId: GRANT_OWNER,
-          orgId: GRANT_ORG,
-          createdOnPlatform: 'cloud-agent-web',
-        },
-        auth: { kiloSessionId, kilocodeToken: kiloToken },
-        agent: { mode: 'code', model: 'test/model' },
-        repository: { type: 'git', url: 'https://github.com/acme/widgets.git', platform: 'github' },
-        workspace: { branchName: 'kilo/test-branch', sandboxId, sandboxProvider: 'vercel' },
-        lifecycle: { version: 1, timestamp: 1 },
-      }),
-      message: {
-        messageId: `msg_${crypto.randomUUID().replaceAll('-', '').slice(0, 12)}${crypto
-          .randomUUID()
-          .replaceAll('-', '')
-          .slice(0, 14)}`,
-        turn: { type: 'prompt', prompt: 'hello' },
-        agent: { mode: 'code', model: 'test/model' },
-      },
-      sandboxSelection: {
-        provider: 'vercel',
-        byoc: { organizationId: GRANT_ORG, credentialId: '22222222-2222-4222-8222-222222222222' },
-      },
-      runtimeAuthorizationSeal: await sealRuntimeAuthorization(authorization, secret),
-    });
-    await waitFor(() => expect(launchEnvs).toHaveLength(1));
-    const credential = launchEnvs[0]?.SANDBOX_CONTROL_CREDENTIAL;
-    const allocationId = launchEnvs[0]?.CONTROL_PLANE_ALLOCATION_ID;
-    if (!credential || !allocationId) throw new Error('launch environment is missing identity');
+    const { session, sandbox, sessionId, sandboxId, allocationId, credential, authorizationId, kiloToken } =
+      await launchThroughSandbox();
 
     // Before the wrapper connects, nothing is granted.
     const before = await runInDurableObject(session, (_instance, state) =>
@@ -509,7 +529,7 @@ describe('C5 sandbox grant through the Session DO', () => {
     const stopped = runInDurableObject(stub, instance =>
       Reflect.apply(Reflect.get(instance, 'enqueue'), instance, [
         () =>
-          Reflect.apply(Reflect.get(instance, 'settleWorkspaceStop'), instance, [1, Date.now()]),
+          Reflect.apply(Reflect.get(instance, 'settleWorkspaceStop'), instance, [1, Date.now(), ATTEMPT.attemptId]),
       ])
     );
     gated.gate = null;
@@ -570,7 +590,7 @@ describe('C5 sandbox grant through the Session DO', () => {
     await runInDurableObject(stub, instance =>
       Reflect.apply(Reflect.get(instance, 'enqueue'), instance, [
         () =>
-          Reflect.apply(Reflect.get(instance, 'settleWorkspaceStop'), instance, [1, Date.now()]),
+          Reflect.apply(Reflect.get(instance, 'settleWorkspaceStop'), instance, [1, Date.now(), ATTEMPT.attemptId]),
       ])
     );
     peer.runtimeCredentialProxyFence = fence('alloc_1');
@@ -608,7 +628,7 @@ describe('C5 sandbox grant through the Session DO', () => {
     await runInDurableObject(stub, instance =>
       Reflect.apply(Reflect.get(instance, 'enqueue'), instance, [
         () =>
-          Reflect.apply(Reflect.get(instance, 'settleWorkspaceStop'), instance, [1, Date.now()]),
+          Reflect.apply(Reflect.get(instance, 'settleWorkspaceStop'), instance, [1, Date.now(), ATTEMPT.attemptId]),
       ])
     );
     const pending = await state();
@@ -808,5 +828,105 @@ describe('C5 sandbox grant through the Session DO', () => {
       fetchSpy.mockRestore();
     }
     expect(mints).toBe(1);
+  });
+
+  it('closes the stopped attempt and its grant in one write, and a replay finishes the end', async () => {
+    const { stub, state } = await launch();
+    await stub.issueRuntimeCredentialProxyGrant(fence('alloc_1'), ATTEMPT);
+    const grantId = (await state())?.current?.grantId;
+    if (!grantId) throw new Error('expected a grant');
+    // Fault right after the stop's storage write: the end is never sent.
+    await runInDurableObject(stub, async instance => {
+      Object.defineProperty(instance, 'retireSandboxGrantsNow', {
+        value: () => Promise.reject(new Error('injected fault')),
+        configurable: true,
+      });
+      await expect(
+        Reflect.apply(Reflect.get(instance, 'settleWorkspaceStop'), instance, [
+          1,
+          Date.now(),
+          ATTEMPT.attemptId,
+        ])
+      ).rejects.toThrow('injected fault');
+      Reflect.deleteProperty(instance, 'retireSandboxGrantsNow');
+    });
+    const sealed = await runInDurableObject(stub, async (_instance, storage) => ({
+      stop: await storage.storage.get<{ epoch: number }>('control_plane_workspace_stop_state'),
+      grant: await storage.storage.get<{ attempt: string | null } & GrantState>(
+        UTS_SANDBOX_GRANT_KEY
+      ),
+    }));
+    expect(sealed.stop?.epoch).toBe(1);
+    expect(sealed.grant?.attempt).toBeNull();
+    expect(sealed.grant?.current).toBeNull();
+    expect(sealed.grant?.retiring.map(entry => entry.grantId)).toEqual([grantId]);
+    expect(await utsMints(grantId)).toBe(200);
+
+    // The replay of the same epoch finishes the owed end.
+    await runInDurableObject(stub, async instance => {
+      await Reflect.apply(Reflect.get(instance, 'enqueue'), instance, [
+        () =>
+          Reflect.apply(Reflect.get(instance, 'settleWorkspaceStop'), instance, [
+            1,
+            Date.now(),
+            ATTEMPT.attemptId,
+          ]),
+      ]);
+    });
+    expect((await state())?.retiring).toEqual([]);
+    expect(await utsMints(grantId)).toBe(403);
+  });
+
+  it('makes a restarted attempt current before its prepare, and a delayed stop of the old one leaves it live', async () => {
+    const { session, sandbox, sessionId, sandboxId, allocationId, credential } =
+      await launchThroughSandbox();
+    const first = await FakeWrapper.connect({ sandboxId, credential });
+    await first.hello({ wrapperId: 'wr_c5', allocationId });
+    const prepared = await first.next();
+    if (prepared?.type !== 'session.prepare') throw new Error('expected session.prepare');
+    first.send({ type: 'session.ready', sessionId });
+    await waitFor(async () =>
+      expect((await sandbox.status({ sessionId })).view.state).toBe('ready')
+    );
+    const readyView = (await sandbox.status({ sessionId })).view;
+    const attemptA = readyView.state === 'unknown' ? undefined : readyView.attemptId;
+    if (attemptA === undefined) throw new Error('expected attempt A');
+    const grantA = (
+      await runInDurableObject(session, (_instance, state) =>
+        state.storage.get<GrantState>(UTS_SANDBOX_GRANT_KEY)
+      )
+    )?.current?.grantId;
+    if (!grantA) throw new Error('expected grant A');
+
+    // The wrapper restarts under another id: the Sandbox DO starts attempt B. No record is seeded.
+    first.close();
+    const restarted = await FakeWrapper.connect({ sandboxId, credential });
+    await restarted.hello({ wrapperId: 'wr_c5_restarted', allocationId });
+    let frame = await restarted.next();
+    while (frame !== undefined && frame?.type !== 'session.prepare') frame = await restarted.next();
+    if (frame?.type !== 'session.prepare') throw new Error('expected the restarted prepare');
+    expect(frame.credentials.proxy?.handle).toEqual(expect.any(String));
+    const restartedView = (await sandbox.status({ sessionId })).view;
+    const attemptB = restartedView.state === 'unknown' ? undefined : restartedView.attemptId;
+    expect(attemptB).toEqual(expect.any(String));
+    expect(attemptB).not.toBe(attemptA);
+    const afterRestart = await runInDurableObject(session, (_instance, state) =>
+      state.storage.get<{ attempt: string | null } & GrantState>(UTS_SANDBOX_GRANT_KEY)
+    );
+    expect(afterRestart?.attempt).toBe(attemptB);
+    expect(afterRestart?.current).toMatchObject({ allocationId, attemptId: attemptB });
+    const grantB = afterRestart?.current?.grantId;
+    if (!grantB) throw new Error('expected grant B');
+    expect(await utsMints(grantB)).toBe(200);
+
+    // A delayed Stop notification for attempt A arrives after B was admitted.
+    await session.onWorkspaceStopped({ stopEpoch: 1, requestedAt: Date.now(), attemptId: attemptA });
+    const afterStop = await runInDurableObject(session, (_instance, state) =>
+      state.storage.get<{ attempt: string | null } & GrantState>(UTS_SANDBOX_GRANT_KEY)
+    );
+    expect(afterStop?.attempt).toBe(attemptB);
+    expect(afterStop?.current?.grantId).toBe(grantB);
+    expect(await utsMints(grantB)).toBe(200);
+    expect(await utsMints(grantA)).toBe(403);
   });
 });

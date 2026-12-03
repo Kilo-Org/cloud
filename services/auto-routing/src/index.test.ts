@@ -112,6 +112,34 @@ const env = {
   O11Y_CF_AE_API_TOKEN: {
     get: analyticsTokenGet,
   },
+  // A fresh binding per read keeps the client's bundle cache out of these tests, so the secret
+  // mocks reset in `beforeEach` take effect. A rejected analytics token arrives as a missing
+  // name, which fails the read at once instead of waiting out the client's first-load window.
+  get STS() {
+    return {
+      async getBundle() {
+        const analyticsToken = await analyticsTokenGet().then(
+          (value: string) => value,
+          () => undefined
+        );
+        return {
+          status: 'ok' as const,
+          workload: 'auto-routing',
+          environment: 'production' as const,
+          etag: '"auto-routing-fixture"',
+          stale: false,
+          fetchedAt: '2026-12-02T00:00:00.000Z',
+          secrets: {
+            INTERNAL_API_SECRET: { value: 'classifier-token', version: 1 },
+            ...(analyticsToken === undefined
+              ? {}
+              : { O11Y_CF_AE_API_TOKEN: { value: analyticsToken, version: 1 } }),
+          },
+          missing: analyticsToken === undefined ? ['O11Y_CF_AE_API_TOKEN'] : [],
+        };
+      },
+    };
+  },
   HYPERDRIVE: {
     connectionString: 'postgres://worker',
   },
@@ -954,7 +982,12 @@ describe('auto routing worker', () => {
         normalized: normalizedInput,
       },
     });
-    expect(classifyNormalizedInput).toHaveBeenCalledWith(env, normalizedInput, 'typesafe/jev-1.13');
+    expect(classifyNormalizedInput).toHaveBeenCalledWith(
+      env,
+      normalizedInput,
+      'typesafe/jev-1.13',
+      executionCtx
+    );
     expect(writeDataPoint).toHaveBeenCalledWith({
       indexes: ['google/gemini-2.5-flash-lite'],
       blobs: [
@@ -2676,7 +2709,7 @@ describe('auto routing worker', () => {
   });
 
   it('returns empty analytics locally when the local Analytics Engine secret is absent', async () => {
-    analyticsTokenGet.mockRejectedValueOnce(new Error('Secret "O11Y_CF_AE_API_TOKEN" not found'));
+    analyticsTokenGet.mockRejectedValue(new Error('Secret "O11Y_CF_AE_API_TOKEN" not found'));
 
     const response = await localRequest('/admin/classifier-analytics?period=1h', {
       headers: { authorization: 'Bearer classifier-token' },

@@ -1,5 +1,13 @@
 import { createHash, createPublicKey, generateKeyPairSync, randomBytes } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  linkSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseEnv } from 'node:util';
@@ -13,10 +21,14 @@ export function privateFile(name: string, create: () => string): string {
   mkdirSync(authDir, { recursive: true, mode: 0o700 });
   const path = join(authDir, name);
   if (!existsSync(path)) {
+    const temporary = join(authDir, `.${randomBytes(16).toString('hex')}`);
     try {
-      writeFileSync(path, create(), { flag: 'wx', mode: 0o600 });
+      writeFileSync(temporary, create(), { flag: 'wx', mode: 0o600 });
+      linkSync(temporary, path);
     } catch (error) {
       if (!(error instanceof Error) || !('code' in error) || error.code !== 'EEXIST') throw error;
+    } finally {
+      rmSync(temporary, { force: true });
     }
   }
   const stat = lstatSync(path);
@@ -85,6 +97,12 @@ function syntheticValue(name: string): string {
   }
   if (name === 'BITBUCKET_CLIENT_ID') return 'local-bitbucket-client';
   return randomBytes(32).toString('base64url');
+}
+
+export function localRoutingDecisionSecretFile(): string {
+  return privateFile('auto-routing.AUTO_ROUTING_DECISION_SECRET', () =>
+    syntheticValue('AUTO_ROUTING_DECISION_SECRET')
+  );
 }
 
 function localAppSecrets(): Record<string, string | undefined> {

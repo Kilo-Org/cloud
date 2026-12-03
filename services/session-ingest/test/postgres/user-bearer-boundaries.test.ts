@@ -567,7 +567,12 @@ describe('Session Ingest user bearer boundaries', () => {
         .where(eq(cli_sessions_v2.session_id, id));
       return row?.title;
     };
-    const report = (id: string, bearer: string | null, titleMode: string | undefined, method = 'POST') =>
+    const report = (
+      id: string,
+      bearer: string | null,
+      titleMode: string | undefined,
+      method = 'POST'
+    ) =>
       request(
         `/api/session/${id}/title`,
         bearer,
@@ -627,7 +632,9 @@ describe('Session Ingest user bearer boundaries', () => {
       const shared = await request(`/api/session/${own}/share`, cliShare, shareBody);
       expect(shared.status).toBe(200);
       expect(await publicIdOf(own)).toEqual(expect.any(String));
-      expect((await request(`/api/session/${own}/unshare`, cliShare, { method: 'POST' })).status).toBe(200);
+      expect(
+        (await request(`/api/session/${own}/unshare`, cliShare, { method: 'POST' })).status
+      ).toBe(200);
       expect(await publicIdOf(own)).toBeNull();
     });
   });

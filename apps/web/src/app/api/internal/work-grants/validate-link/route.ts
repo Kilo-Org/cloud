@@ -3,6 +3,7 @@ import { getBotUserId } from '@/lib/bot-users/bot-user-service';
 import { getPostgresErrorCode } from '@/lib/db-errors';
 import { getValidGitLabToken } from '@/lib/integrations/gitlab-service';
 import { verifyGitHubInstallationRepository } from '@/lib/integrations/platforms/github/adapter';
+import { githubForgeGrantRetirementPending } from '@/lib/integrations/platforms/github/forge-grant';
 import {
   fetchGitLabProjectAccessLevel,
   GITLAB_ACCESS_LEVELS,
@@ -32,6 +33,7 @@ import {
 import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import {
   UTS_WORK_GRANT_LINK_SCOPE,
+  UtsGitHubForgeRetirementTargetSchema,
   WorkGrantLinkSchema,
   WebWorkGrantRevokeSchema,
 } from '@kilocode/uts-contracts';
@@ -75,6 +77,21 @@ async function pendingWebRevocation(
   input: z.infer<typeof WebWorkGrantRevokeSchema>,
   deployment: WebStsDeployment
 ) {
+  if (UtsGitHubForgeRetirementTargetSchema.safeParse(input.target).success) {
+    const environment = utsBrowserSessionServingEnvironment();
+    if (
+      environment === null ||
+      (environment === 'development'
+        ? deployment.issuer !== LOCAL_STS_ISSUER
+        : deployment.environment !== environment)
+    )
+      return false;
+    return githubForgeGrantRetirementPending({
+      grantId: input.grant_id,
+      generation: input.target.slice('github-user-authorization:'.length),
+      environment,
+    });
+  }
   if (input.target.startsWith('installation:')) {
     const environment = utsBrowserSessionServingEnvironment();
     if (

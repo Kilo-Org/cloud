@@ -88,7 +88,7 @@ import {
 } from './workflow-grants/routes';
 import { workflowGrantAccess } from './workflow-grants/store';
 import { handleWorkSourceDerive, handleWorkSourceRevoke } from './workflow-grants/work-source';
-import { workSources } from './workflow-grants/work-source-store';
+import { revokeGitHubForgeGrant, workSources } from './workflow-grants/work-source-store';
 import {
   botRuntimeLinkValidator,
   workGrantLinkValidator,
@@ -132,6 +132,18 @@ const DEPLOYED: Omit<MintOptions, 'serviceTokens' | 'botTokenCallers' | 'stsCall
   recordingMailer: null,
   metadataFetcher: (url, init) => fetch(url, init),
 };
+
+/**
+ * The personal Cloud Agent history hydrate scope is registered but issued only while
+ * `UTS_HISTORY_HYDRATE_ISSUANCE === 'true'`. The overlay hides exactly that one scope from the
+ * existing authorize and token checks; every other entry answers as the deployed registry does.
+ */
+const HISTORY_HYDRATE_SCOPE = 'kilo-api:cloud-agent.session-history.hydrate';
+
+export function deployedScopeRegistry(env: Env): ScopeRegistry {
+  if (env.UTS_HISTORY_HYDRATE_ISSUANCE === 'true') return utsScopeEntry;
+  return scope => (scope === HISTORY_HYDRATE_SCOPE ? null : utsScopeEntry(scope));
+}
 
 /** The probe route's per-address lookup windows, per isolate (src/pat/address-limit.ts). */
 const probeWindows: AddressWindows = new Map();
@@ -363,6 +375,7 @@ export async function handleRequest(
   const { pathname } = new URL(request.url);
   const mint = options ?? {
     ...DEPLOYED,
+    scopes: deployedScopeRegistry(env),
     ...deployedStsCallers(
       config,
       ctx,
@@ -600,6 +613,10 @@ export async function handleRequest(
       store: workSources(binding.connectionString, ctx),
       publish: feedPublisher(env, config, ctx),
       validateWebRevocation: workGrantLinkValidator(env.STS, config, ctx),
+      ...(env.UTS_GITHUB_USER_FORGE_RETIREMENTS === 'on' && {
+        revokeGitHubForgeGrant: (grantId: string) =>
+          revokeGitHubForgeGrant(binding.connectionString, ctx, config.environment, grantId),
+      }),
     });
   }
   if (account !== null) {

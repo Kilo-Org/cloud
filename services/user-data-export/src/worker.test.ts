@@ -979,7 +979,7 @@ describe('dispatchReadyNotifications', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('sends with a minted token and never reads the shared key', async () => {
+  it('sends with a minted token in production without a sender selector', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => {});
     const minted: unknown[] = [];
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null));
@@ -990,7 +990,7 @@ describe('dispatchReadyNotifications', () => {
     await dispatchReadyNotifications(
       {
         USER_DATA_EXPORT_WEB_URL: 'https://api.kilo.ai',
-        WEB_INTERNAL_AUTH: 'sts',
+        WORKER_ENV: 'production',
         STS: sts(minted),
       },
       state
@@ -1002,6 +1002,32 @@ describe('dispatchReadyNotifications', () => {
     expect(headers.get('authorization')).toBe('Bearer sts-ready-token');
     expect(headers.has('x-internal-api-key')).toBe(false);
     expect(minted).toHaveLength(1);
+  });
+
+  it('does not send a callback or read the shared key when production mint is unavailable', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null));
+    const getBundle = vi.fn(testSts({ INTERNAL_API_SECRET: 'shared-secret' }).getBundle);
+    const mintTokens = vi.fn(async () => ({
+      status: 'unavailable' as const,
+      retryAfterSeconds: 10,
+    }));
+
+    await dispatchReadyNotifications(
+      {
+        USER_DATA_EXPORT_WEB_URL: 'http://127.0.0.1:3000',
+        WORKER_ENV: 'production',
+        WEB_INTERNAL_AUTH: 'legacy',
+        STS: { getBundle, mintTokens },
+      },
+      pending
+    );
+
+    expect(mintTokens).toHaveBeenCalledWith({
+      tokens: [{ audience: 'web', scope: 'web:user-data-exports.ready' }],
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(getBundle).not.toHaveBeenCalled();
   });
 
   it('does not read any secret when nothing is pending', async () => {

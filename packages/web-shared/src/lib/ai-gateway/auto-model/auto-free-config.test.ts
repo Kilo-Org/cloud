@@ -85,6 +85,17 @@ describe('isAutoFreeEligibleModelId', () => {
     ],
     ['a private custom LLM', customLlmDefinition(), false],
     [
+      'a public custom LLM that requires authentication',
+      publicCustomLlmDefinition(['acme'], {
+        public: {
+          inference_providers: ['acme'],
+          description: 'A public custom LLM',
+          require_authentication: true,
+        },
+      }),
+      false,
+    ],
+    [
       'a public custom LLM with a country deny list',
       publicCustomLlmDefinition(['acme'], { country_deny_list: ['CU'] }),
       false,

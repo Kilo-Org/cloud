@@ -169,6 +169,7 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
         ? null
         : await decideBalanceBypass({
             site: 'balance',
+            procedure: parsed.isBatch ? undefined : parsed.calls[0]?.procedure,
             request: c.req.raw,
             env: c.env,
             executionCtx: requestContext(c),

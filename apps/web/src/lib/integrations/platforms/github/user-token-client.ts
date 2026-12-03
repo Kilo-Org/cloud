@@ -138,7 +138,8 @@ function cacheForUser(userId: string, credential: GitHubUserAccessTokenConnected
 
 async function callTokenService(
   userId: string,
-  body: GitHubUserAccessTokenOp
+  body: GitHubUserAccessTokenOp,
+  useUts = false
 ): Promise<GitHubUserAccessTokenResult> {
   if (!GIT_TOKEN_SERVICE_API_URL) {
     return { status: 'temporarily_unavailable' };
@@ -148,7 +149,7 @@ async function callTokenService(
   // Under the `uts` selector the user assertion is a token minted from the user's `git-forge`
   // grant; every refusal on that arm is the answer, never a retry on the legacy credential.
   let utsBearer: string | undefined;
-  if (githubUserTokenIssuer() === 'uts') {
+  if (useUts) {
     const grantId = await boundGitHubForgeGrant(userId).catch(() => undefined);
     if (grantId === undefined) return { status: 'temporarily_unavailable' };
     if (grantId === null) return { status: 'disconnected', reason: 'not_connected' };
@@ -220,6 +221,9 @@ export async function getGitHubUserAccessToken(
   kiloUserId: string,
   op: GitHubUserAccessTokenOp
 ): Promise<GitHubUserAccessTokenResult> {
+  if (githubUserTokenIssuer() === 'uts') {
+    return enqueueForUser(kiloUserId, () => callTokenService(kiloUserId, op, true));
+  }
   if (op.op === 'fetch') {
     const cached = readCache(kiloUserId);
     if (cached) {

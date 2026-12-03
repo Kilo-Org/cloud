@@ -224,7 +224,8 @@ describe('GitHub user authorization', () => {
 
     expect(mockDisconnectStoredGitHubUserAuthorization).toHaveBeenCalledWith(
       user.id,
-      expect.objectContaining({ credentialVersion: 1 })
+      expect.objectContaining({ credentialVersion: 1 }),
+      undefined
     );
     expect(mockEvictGitHubUserAccessTokenCache).toHaveBeenCalledWith(user.id);
     expect(fetchMock).not.toHaveBeenCalled();

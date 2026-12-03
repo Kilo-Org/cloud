@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer';
 import { DurableObject } from 'cloudflare:workers';
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import { cli_sessions_v2 } from '@kilocode/db/schema';
@@ -15,6 +16,8 @@ import {
   resolveAccessibleKiloSession,
   type AccessibleKiloSession,
 } from '../services/session-access';
+import { sendWithSessionRetirementFence } from '../services/session-creation-fence';
+import { deleteScopeEnabled } from '../services/session-delete-policy';
 import { readPersonalRelayLineage } from '../services/personal-relay-sessions';
 import { refreshGlanceableSessions } from '../remote-session-notifications';
 import { prUrlMatchesGitUrl } from '../ingest/metadata';
@@ -22,6 +25,7 @@ import {
   CLIOutboundMessageSchema,
   heartbeatSessionCount,
   type CLIInboundMessage,
+  type CLIOutboundMessage,
   type Instance,
   type SessionEventPayload,
   SessionEventPayloadSchema,
@@ -31,6 +35,19 @@ import {
 } from '../types/user-connection-protocol';
 import { errorClass } from '../util/error-class';
 import { checkUtsSession } from '../uts-user-gate';
+
+type CliRelayFrame = Extract<CLIOutboundMessage, { type: 'event' }>;
+const MAX_RELAY_BATCH_FRAMES = 64;
+const MAX_RELAY_BATCH_BYTES = 2 * 1024 * 1024;
+const oversizedInteractionIdentity = z.object({ id: z.string().min(1).max(256) });
+const RELAY_BATCH_DELAY_MS = 5;
+type CliRelaySender = { ws: WebSocket; attachment: CliAttachment };
+type CliRelayBatch = {
+  frames: { frame: CliRelayFrame; sender: CliRelaySender }[];
+  wireBytes: number;
+  done: PromiseWithResolvers<void>;
+};
+type CliRelay = { generation: number; pending?: CliRelayBatch };
 
 type HeartbeatSession = {
   id: string;
@@ -486,6 +503,7 @@ export class UserConnectionDO extends DurableObject<Env> {
   private ownerWaiters = new Map<string, Set<(owned: boolean) => void>>();
   // Which web sockets want events for a session
   private webSubscriptions = new Map<string, Set<WebSocket>>();
+  private cliRelay?: CliRelay;
   // Live session snapshots from heartbeats and authoritative status notifications.
   private connectionSessions = new Map<string, HeartbeatSession[]>();
   // Protocol version per CLI connection (from heartbeat); absent = legacy CLI
@@ -905,8 +923,11 @@ export class UserConnectionDO extends DurableObject<Env> {
         }
         if (attachment.grant && !this.isCurrentCliSocket(ws, attachment, msg.sessionId, parent))
           return;
-        this.handleCliEvent(msg.sessionId, parent, msg.event, msg.data);
-        break;
+        if (!deleteScopeEnabled(this.env)) {
+          this.handleCliEvent(msg);
+          break;
+        }
+        return this.queueCliEvent({ ws, attachment }, msg, raw, binaryByteCount);
       }
       case 'response':
         // Extend the DO lifetime for the async durable write (fix: reply
@@ -1314,12 +1335,147 @@ export class UserConnectionDO extends DurableObject<Env> {
     }
   }
 
-  private handleCliEvent(
-    sessionId: string,
-    parentSessionId: string | undefined,
-    event: string,
-    data: unknown
-  ): void {
+  private queueCliEvent(
+    sender: CliRelaySender,
+    frame: CliRelayFrame,
+    raw: string,
+    binaryByteCount: number | undefined
+  ): Promise<void> | undefined {
+    const { sessionId, parentSessionId } = frame;
+    if (
+      !this.webSubscriptions.has(sessionId) &&
+      (!parentSessionId || !this.webSubscriptions.has(parentSessionId))
+    )
+      return;
+    if (
+      this.isSessionDeleted(sessionId) ||
+      (parentSessionId && this.isSessionDeleted(parentSessionId))
+    )
+      return;
+    const kiloUserId = this.ctx.id.name ?? sender.attachment.kiloUserId;
+    if (!kiloUserId) {
+      this.resyncCliViewers();
+      return;
+    }
+    let wireBytes = binaryByteCount ?? Buffer.byteLength(raw);
+    if (wireBytes > MAX_RELAY_BATCH_BYTES) {
+      let requestIdLength = 0;
+      if (frame.event === 'permission.asked' || frame.event === 'question.asked') {
+        const identity = oversizedInteractionIdentity.safeParse(frame.data);
+        if (!identity.success) return;
+        requestIdLength = identity.data.id.length;
+        // Preserve the pending request without exposing incomplete choices or scope.
+        frame = { ...frame, data: identity.data };
+      } else if (frame.event === 'message.part.updated') {
+        frame = { ...frame, event: 'session.transcript.invalidate', data: null };
+      } else {
+        return;
+      }
+      // JSON may escape any UTF-16 code unit as six ASCII bytes.
+      wireBytes = 128 + 6 * (sessionId.length + (parentSessionId?.length ?? 0) + requestIdLength);
+      if (wireBytes > 4096) return;
+    }
+    const relay: CliRelay = this.cliRelay ?? { generation: 0 };
+    const batch = (relay.pending ??= {
+      frames: [],
+      wireBytes: 0,
+      done: Promise.withResolvers<void>(),
+    });
+    if (
+      batch.frames.length >= MAX_RELAY_BATCH_FRAMES ||
+      batch.wireBytes + wireBytes > MAX_RELAY_BATCH_BYTES
+    ) {
+      this.resyncCliViewers();
+      return;
+    }
+    batch.frames.push({ frame, sender });
+    batch.wireBytes += wireBytes;
+    if (this.cliRelay !== relay) {
+      this.cliRelay = relay;
+      this.ctx.waitUntil(this.drainCliEvents(relay, kiloUserId));
+    }
+    return batch.done.promise;
+  }
+
+  private async drainCliEvents(relay: CliRelay, kiloUserId: string): Promise<void> {
+    try {
+      while (relay.pending) {
+        await scheduler.wait(RELAY_BATCH_DELAY_MS);
+        if (!relay.pending) break;
+        const batch = relay.pending;
+        relay.pending = undefined;
+        const generation = relay.generation;
+        try {
+          const ids = new Set<string>();
+          const prepared: { frame: CliRelayFrame; sender: CliRelaySender; serialized: string }[] =
+            [];
+          for (const { frame, sender } of batch.frames) {
+            ids.add(frame.sessionId);
+            if (frame.parentSessionId) ids.add(frame.parentSessionId);
+            prepared.push({ frame, sender, serialized: JSON.stringify(frame) });
+          }
+          await sendWithSessionRetirementFence(
+            getWorkerDb(this.env.HYPERDRIVE.connectionString, { connectionTimeoutMillis: 2_000 }),
+            kiloUserId,
+            Array.from(ids),
+            retired => {
+              if (relay.generation !== generation) return;
+              for (const { frame, sender, serialized } of prepared) {
+                if (
+                  !retired.has(frame.sessionId) &&
+                  (!frame.parentSessionId || !retired.has(frame.parentSessionId)) &&
+                  this.isCurrentCliSender(sender, frame)
+                ) {
+                  this.handleCliEvent(frame, serialized);
+                }
+              }
+            }
+          );
+        } catch (error) {
+          console.error('Unable to relay live events; viewers must resync', {
+            errorClass: errorClass(error),
+          });
+          if (relay.generation === generation) this.resyncCliViewers();
+        } finally {
+          batch.done.resolve();
+        }
+      }
+    } finally {
+      this.cliRelay = undefined;
+    }
+  }
+
+  /**
+   * A queued frame was admitted while its sender was the current CLI socket. The fence can hold
+   * it past that socket's grant or its replacement, so the sender is checked again on release.
+   */
+  private isCurrentCliSender({ ws, attachment }: CliRelaySender, frame: CliRelayFrame): boolean {
+    if (!attachment.grant) return true;
+    return (
+      this.isLiveGrantSocket(ws, attachment.grant) &&
+      this.isCurrentCliSocket(ws, attachment, frame.sessionId, frame.parentSessionId)
+    );
+  }
+
+  private resyncCliViewers(): void {
+    if (this.cliRelay) {
+      this.cliRelay.generation++;
+      this.cliRelay.pending?.done.resolve();
+      this.cliRelay.pending = undefined;
+    }
+    for (const ws of this.ctx.getWebSockets('cli')) {
+      for (const sessionId of this.webSubscriptions.keys()) {
+        this.sendToCli(ws, { type: 'unsubscribe', sessionId });
+      }
+    }
+    this.webSubscriptions.clear();
+    for (const ws of this.activeWebSockets()) {
+      if (ws.readyState === WebSocket.OPEN) ws.close(1012, 'session stream resync required');
+    }
+  }
+
+  private handleCliEvent(frame: CliRelayFrame, serialized?: string): void {
+    const { sessionId, parentSessionId } = frame;
     if (
       this.isSessionDeleted(sessionId) ||
       (parentSessionId && this.isSessionDeleted(parentSessionId))
@@ -1334,15 +1490,14 @@ export class UserConnectionDO extends DurableObject<Env> {
     if (parentSubs) for (const ws of parentSubs) merged.add(ws);
     if (merged.size === 0) return;
 
-    const msg: WebInboundMessage = {
-      type: 'event',
-      sessionId,
-      ...(parentSessionId ? { parentSessionId } : {}),
-      event,
-      data,
-    };
-    for (const ws of merged) {
-      this.sendToWeb(ws, msg);
+    if (serialized !== undefined) {
+      for (const ws of merged) {
+        const attachment = ws.deserializeAttachment() as WSAttachment | null;
+        if (attachment?.role === 'web' && !this.canSendToWeb(attachment)) continue;
+        if (ws.readyState === WebSocket.OPEN) ws.send(serialized);
+      }
+    } else {
+      for (const ws of merged) this.sendToWeb(ws, frame);
     }
   }
 
@@ -1791,7 +1946,7 @@ export class UserConnectionDO extends DurableObject<Env> {
       if (!current || !this.canSendToWeb(current)) return;
       attachment = current;
     }
-    if (this.isSessionDeleted(sessionId)) {
+    if (ws.readyState !== WebSocket.OPEN || this.isSessionDeleted(sessionId)) {
       return;
     }
 
@@ -2772,9 +2927,15 @@ export class UserConnectionDO extends DurableObject<Env> {
    * Heartbeats have no status version: later heartbeats remain admissible, and
    * notifications retain their existing arrival-order semantics.
    */
-  async notifySessionEvent(event: SessionEventPayload): Promise<{ delivered: number }> {
+  async notifySessionEvent(
+    event: SessionEventPayload,
+    retireSession?: true
+  ): Promise<{ delivered: number }> {
     this.ensureState();
     const parsed = SessionEventPayloadSchema.parse(event);
+    if (retireSession && parsed.type === 'session.deleted') {
+      this.ctx.storage.kv.put(`deletedSession/${parsed.data.sessionId}`, true);
+    }
     const msg: WebInboundMessage = {
       type: 'system',
       event: parsed.type,

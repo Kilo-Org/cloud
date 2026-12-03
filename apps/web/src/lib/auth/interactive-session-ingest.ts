@@ -3,7 +3,12 @@ import 'server-only';
 import { TRPCError } from '@trpc/server';
 import {
   KILO_WEB_CLIENT_ID,
+<<<<<<< HEAD
   SESSION_INGEST_RENAME_NOTIFY_SCOPE,
+||||||| b9727f7414
+=======
+  SESSION_INGEST_DELETE_SCOPE,
+>>>>>>> origin/main
   UtsAccessTokenClaimsSchema,
   resourceOriginOf,
 } from '@kilocode/uts-contracts';
@@ -18,6 +23,7 @@ import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff
 import { readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { decodeJwt } from 'jose';
 
+<<<<<<< HEAD
 const OPERATIONS = {
   read: { issuer: 'SESSION_INGEST_READ_TOKEN_ISSUER', scope: 'session-ingest:sessions.read' },
   share: { issuer: 'SESSION_INGEST_SHARE_TOKEN_ISSUER', scope: 'session-ingest:sessions.share' },
@@ -28,6 +34,11 @@ const OPERATIONS = {
 } as const;
 
 type Operation = keyof typeof OPERATIONS;
+||||||| b9727f7414
+type Operation = 'read' | 'share';
+=======
+type Operation = 'read' | 'share' | 'delete';
+>>>>>>> origin/main
 
 export type SessionIngestUserCredential = string | { token: string };
 
@@ -61,8 +72,22 @@ export async function sessionIngestUserCredential(
   organizationId: string | null,
   operation: Operation
 ): Promise<SessionIngestUserCredential> {
+<<<<<<< HEAD
   const { issuer: selector, scope } = OPERATIONS[operation];
   const issuer = process.env[selector];
+||||||| b9727f7414
+  const issuer =
+    operation === 'read'
+      ? process.env.SESSION_INGEST_READ_TOKEN_ISSUER
+      : process.env.SESSION_INGEST_SHARE_TOKEN_ISSUER;
+=======
+  const issuer =
+    operation === 'read'
+      ? process.env.SESSION_INGEST_READ_TOKEN_ISSUER
+      : operation === 'share'
+        ? process.env.SESSION_INGEST_SHARE_TOKEN_ISSUER
+        : process.env.SESSION_INGEST_DELETE_TOKEN_ISSUER;
+>>>>>>> origin/main
   if (issuer !== 'uts' || organizationId !== null || ctx.interactiveUtsBrowser !== true) {
     return ctx.user.id;
   }
@@ -98,6 +123,18 @@ export async function sessionIngestUserCredential(
     throw staleSession();
   }
 
+<<<<<<< HEAD
+||||||| b9727f7414
+  const scope =
+    operation === 'read' ? 'session-ingest:sessions.read' : 'session-ingest:sessions.share';
+=======
+  const scope =
+    operation === 'read'
+      ? 'session-ingest:sessions.read'
+      : operation === 'share'
+        ? 'session-ingest:sessions.share'
+        : SESSION_INGEST_DELETE_SCOPE;
+>>>>>>> origin/main
   const mint = await setup.client.mintAccountToken(credential.handle, { scope });
   if (mint.kind === 'invalid_session') throw staleSession();
   if (mint.kind !== 'ok') {

@@ -2,17 +2,9 @@ import 'server-only';
 
 import { z } from 'zod';
 import { BITBUCKET_MAX_REPOSITORY_ITEMS } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
-import {
-  BITBUCKET_CODE_REVIEW_PULL_REQUEST_AUDIENCE,
-  BITBUCKET_CODE_REVIEW_WEBHOOK_DELETE_AUDIENCE,
-  BITBUCKET_CODE_REVIEW_WEBHOOK_ENSURE_AUDIENCE,
-} from '@kilocode/worker-utils/internal-service-token-audiences';
+import type { GitTokenRoute } from '@kilocode/worker-utils/git-token-assertion';
 import { GIT_TOKEN_SERVICE_API_URL } from '@kilocode/web-shared/lib/config.server';
-import {
-  BITBUCKET_REPOSITORY_LIST_AUDIENCE,
-  generateBoundedInternalServiceToken,
-  TOKEN_EXPIRY,
-} from '@/lib/auth/kilo-token-signing';
+import { gitTokenServiceAuth } from '../git-token-service-auth';
 
 export const BitbucketRepositorySchema = z
   .object({
@@ -47,21 +39,18 @@ export async function fetchBitbucketRepositoriesFromTokenService(
   organizationId?: string
 ): Promise<BitbucketRepositoryListResult> {
   if (!GIT_TOKEN_SERVICE_API_URL) return { status: 'temporarily_unavailable' };
-  const serviceToken = await generateBoundedInternalServiceToken(kiloUserId, {
-    expiresIn: TOKEN_EXPIRY.fiveMinutes,
-    audience: BITBUCKET_REPOSITORY_LIST_AUDIENCE,
-    organizationId,
-  });
+  const path = '/internal/bitbucket/repositories';
 
   let response: Response;
   try {
-    response = await fetch(`${GIT_TOKEN_SERVICE_API_URL}/internal/bitbucket/repositories`, {
+    const { headers, redirect } = await gitTokenServiceAuth(path, kiloUserId, organizationId);
+    response = await fetch(`${GIT_TOKEN_SERVICE_API_URL}${path}`, {
       method: 'POST',
       headers: {
         Accept: 'application/json',
-        Authorization: `Bearer ${serviceToken}`,
+        ...headers,
       },
-      redirect: 'manual',
+      redirect: redirect ?? 'manual',
       signal: AbortSignal.timeout(30_000),
     });
   } catch {
@@ -198,16 +187,10 @@ export type BitbucketCodeReviewRepositoryIdentity = {
   repositoryFullName: string;
 };
 
-type BitbucketCodeReviewAudience =
-  | typeof BITBUCKET_CODE_REVIEW_PULL_REQUEST_AUDIENCE
-  | typeof BITBUCKET_CODE_REVIEW_WEBHOOK_ENSURE_AUDIENCE
-  | typeof BITBUCKET_CODE_REVIEW_WEBHOOK_DELETE_AUDIENCE;
-
 type TokenServiceCallOptions<Result> = {
   actorUserId: string;
   organizationId: string;
-  audience: BitbucketCodeReviewAudience;
-  path: string;
+  path: GitTokenRoute;
   requestBody: object;
   resultSchema: z.ZodType<Result>;
   fallback: Result;
@@ -262,28 +245,24 @@ async function callBitbucketCodeReviewTokenService<Result>(
   if (new TextEncoder().encode(requestBody).byteLength > BITBUCKET_CODE_REVIEW_REQUEST_MAX_BYTES) {
     return options.fallback;
   }
-  let serviceToken: string;
-  try {
-    serviceToken = await generateBoundedInternalServiceToken(options.actorUserId, {
-      expiresIn: TOKEN_EXPIRY.fiveMinutes,
-      audience: options.audience,
-      organizationId: options.organizationId,
-    });
-  } catch {
-    return options.fallback;
-  }
 
   let response: Response;
   try {
+    const { headers, redirect } = await gitTokenServiceAuth(
+      options.path,
+      options.actorUserId,
+      options.organizationId,
+      requestBody
+    );
     response = await fetch(`${GIT_TOKEN_SERVICE_API_URL}${options.path}`, {
       method: 'POST',
       headers: {
         Accept: 'application/json',
-        Authorization: `Bearer ${serviceToken}`,
+        ...headers,
         'Content-Type': 'application/json',
       },
       body: requestBody,
-      redirect: 'manual',
+      redirect: redirect ?? 'manual',
       signal: AbortSignal.timeout(30_000),
     });
   } catch {
@@ -311,7 +290,6 @@ export async function fetchBitbucketPullRequestFromTokenService(params: {
   return callBitbucketCodeReviewTokenService({
     actorUserId: params.botUserId,
     organizationId: params.organizationId,
-    audience: BITBUCKET_CODE_REVIEW_PULL_REQUEST_AUDIENCE,
     path: '/internal/bitbucket/code-review/pull-request',
     requestBody: { ...params.workspace, ...params.repository, pullRequestId: params.pullRequestId },
     resultSchema: BitbucketPullRequestResultSchema,
@@ -329,7 +307,6 @@ export async function ensureBitbucketWorkspaceWebhookFromTokenService(params: {
   return callBitbucketCodeReviewTokenService({
     actorUserId: params.managerUserId,
     organizationId: params.organizationId,
-    audience: BITBUCKET_CODE_REVIEW_WEBHOOK_ENSURE_AUDIENCE,
     path: '/internal/bitbucket/code-review/webhooks/ensure',
     requestBody: {
       ...params.workspace,
@@ -350,7 +327,6 @@ export async function deleteBitbucketWorkspaceWebhooksFromTokenService(params: {
   return callBitbucketCodeReviewTokenService({
     actorUserId: params.managerUserId,
     organizationId: params.organizationId,
-    audience: BITBUCKET_CODE_REVIEW_WEBHOOK_DELETE_AUDIENCE,
     path: '/internal/bitbucket/code-review/webhooks/delete',
     requestBody: { ...params.workspace, callbackUrl: params.callbackUrl },
     resultSchema: BitbucketDeleteWebhookResultSchema,

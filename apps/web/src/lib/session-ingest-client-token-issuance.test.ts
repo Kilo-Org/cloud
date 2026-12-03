@@ -128,7 +128,7 @@ describe('session-ingest client token issuance', () => {
       public_id: null,
     });
     await expect(unshareSession(sessionId, userId)).resolves.toBeUndefined();
-    await expect(deleteSession(sessionId, userId)).resolves.toBeUndefined();
+    await expect(deleteSession(sessionId, userId)).resolves.toBe('complete');
     await expect(
       notifyCliSessionRenamed({ sessionId, title: 'Renamed session', credential: userId })
     ).resolves.toEqual({ delivered: false });

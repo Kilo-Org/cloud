@@ -314,6 +314,8 @@ describe('the UTS scope registry', () => {
     ['session-ingest:sessions.share', ['kilo-web', 'kilo-cli'], true, 600, false],
     ['session-ingest:sessions.rename-notify', ['kilo-web'], true, 600, false],
 
+    ['session-ingest:sessions.delete-personal', ['kilo-web', 'kilo-cli'], true, 600, false],
+
     ['cloud-agent-next:sessions.read', ['kilo-web'], true, 600, false],
     ['cloud-agent-next:environment-build.read', ['kilo-web'], true, 600, false],
     ['cloud-agent-next:sessions.write', ['kilo-web'], true, 600, false],
@@ -325,6 +327,7 @@ describe('the UTS scope registry', () => {
     ['kilo-api:cloud-agent.sessions.read', ['kilo-extension', 'kilo-mobile'], true, 600, false],
     ['kilo-api:cloud-agent.sessions.write', ['kilo-extension'], true, 600, false],
     ['cloud-agent-next:worktrees.delete-sole-session', ['kilo-web'], true, 600, false],
+    ['cloud-agent-next:hosted-workspace-sessions.delete-personal', ['kilo-web'], true, 600, false],
     ['user-data-export:exports.dispatch', ['kilo-web'], true, 300, false],
     ['user-data-export:exports.download', ['kilo-web'], true, 300, false],
     ['git-token-service:github-user-authorizations.disconnect', ['kilo-web'], true, 300, false],
@@ -618,6 +621,7 @@ describe('Wave 1 resource and grant closure', () => {
     'cloud-agent-next': [
       'cloud-agent-next:allocation-offers.read',
       'cloud-agent-next:environment-build.read',
+      'cloud-agent-next:hosted-workspace-sessions.delete-personal',
       'cloud-agent-next:org-message-result.read',
       'cloud-agent-next:pending-interactions.read',
       'cloud-agent-next:preview-options.read',
@@ -633,6 +637,7 @@ describe('Wave 1 resource and grant closure', () => {
     'session-ingest': [
       'session-ingest:instances.read',
       'session-ingest:live.connect',
+      'session-ingest:sessions.delete-personal',
       'session-ingest:sessions.read',
       'session-ingest:sessions.rename-notify',
       'session-ingest:sessions.share',

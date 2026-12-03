@@ -19,17 +19,18 @@ import { decodeJwt, decodeProtectedHeader } from 'jose';
 import { z } from 'zod';
 import { userBearerAcceptance, userBearerFamily } from '@kilocode/worker-uts-auth';
 import {
+  SESSION_INGEST_DELETE_SCOPE,
   SESSION_INGEST_DEV_CONNECTIONS_MANAGE_SCOPE,
   SESSION_INGEST_RENAME_NOTIFY_SCOPE,
   signerOfTokenKid,
 } from '@kilocode/uts-contracts';
-
-import { PAT_PREFIX } from '@kilocode/verify';
+import { MAX_AUTHORIZATION_LENGTH, PAT_PREFIX } from '@kilocode/verify';
 
 import type { Env } from '../env';
 import { readSessionIngestSecret } from '../secrets';
 import { requestContext } from '../request-context';
 import { resolveConnectionTicket } from '../dos/connection-ticket';
+import { deleteScopeEnabled } from '../services/session-delete-policy';
 import type { CliRelayGrant } from '../dos/cli-relay-grant';
 import {
   checkUtsSession,
@@ -106,15 +107,18 @@ export async function userBearerMetadata(env: Env): Promise<Response | null> {
   const metadata = z
     .looseObject({ scopes_supported: z.array(z.string()) })
     .parse(await response.json());
-  // The rename arm is advertised exactly when discovery and admission both say `ready`.
+  // Advertise each mutation scope exactly when its own route accepts the scoped bearer.
   metadata.scopes_supported = metadata.scopes_supported.filter(
-    scope => scope !== SESSION_INGEST_RENAME_NOTIFY_SCOPE || renameArm(env) === 'ready'
+    scope =>
+      (scope !== SESSION_INGEST_DELETE_SCOPE || deleteScopeEnabled(env)) &&
+      (scope !== SESSION_INGEST_RENAME_NOTIFY_SCOPE || renameArm(env) === 'ready')
   );
   return Response.json(metadata, { headers: response.headers });
 }
 
 export function selectUtsUserRoute(route: NonNullable<SessionIngestUserRoute>) {
-  const method = route === 'read' || route === 'instances' ? 'GET' : 'POST';
+  const method =
+    route === 'read' || route === 'instances' ? 'GET' : route === 'delete' ? 'DELETE' : 'POST';
   return createMiddleware<KiloJwtAuthEnv>((c, next) => {
     if (route === 'ingest' && c.env.SESSION_INGEST_UTS_INGEST !== 'legacy-and-uts') return next();
     if (route === 'renameNotify') {
@@ -135,6 +139,7 @@ export function selectUtsUserRoute(route: NonNullable<SessionIngestUserRoute>) {
     if (route === 'title' && c.env.SESSION_INGEST_UTS_TITLE !== 'legacy-and-uts') return next();
 
     const mode = c.env.USER_BEARER_ACCEPT;
+    if (route === 'delete' && !deleteScopeEnabled(c.env)) return next();
     if (mode && mode !== 'legacy-only' && c.req.raw.method === method) c.set('utsRoute', route);
     return next();
   });
@@ -182,6 +187,15 @@ const WEB_WEBSOCKET_PATH = '/api/user/web';
 
 function isSessionLeafDelete(method: string, path: string): boolean {
   return method === 'DELETE' && SESSION_LEAF_DELETE_PATH.test(path);
+}
+
+function namesAccountDeletionAudience(token: string | null): boolean {
+  if (token === null || token.length + 'Bearer '.length > MAX_AUTHORIZATION_LENGTH) return false;
+  try {
+    return decodeJwt(token).aud === SESSION_INGEST_USER_DELETION_AUDIENCE;
+  } catch {
+    return false;
+  }
 }
 
 // The CLI client (kilocode packages/opencode/src/kilo-sessions/remote-ws.ts)
@@ -321,7 +335,17 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
   if (token === null && cliWebsocketUpgrade && (route === 'connect' || route === 'dev-cli')) {
     token = c.req.query('token') ?? null;
   }
-  if (route !== undefined && (route !== 'ingest' || (token && isUtsFamily(token)))) {
+  // This audience hint only selects the account deletion verifier. Strict
+  // mode never falls back to the legacy user credential verifier.
+  const strictAccountDeletion =
+    route === 'delete' &&
+    c.env.USER_BEARER_ACCEPT === 'uts-only' &&
+    namesAccountDeletionAudience(token);
+  if (
+    route !== undefined &&
+    !strictAccountDeletion &&
+    (route !== 'ingest' || (token && isUtsFamily(token)))
+  ) {
     const ctx = requestContext(c);
     const bearerEnv = userBearerEnv(c.env);
     const waitUntil = (promise: Promise<unknown>) => ctx?.waitUntil(promise);
@@ -349,6 +373,15 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
       ) {
         return refuseUtsBearer();
       }
+      // A browser session names a person. Request- and bot-bound tokens are never
+      // the caller of a destructive personal mutation.
+      if (
+        route === 'delete' &&
+        (decision.claims.req !== undefined || decision.claims.bot_user !== undefined)
+      ) {
+        return refuseUtsBearer();
+      }
+
       if (route === 'connect') {
         if (cliWebsocketUpgrade && decision.caller.clientId !== 'kilo-cli') {
           return rejectCliWebsocket('invalid-token');
@@ -458,7 +491,7 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
       }
       auth = deletionAuth;
       deletionAudience = true;
-    } else {
+    } else if (!strictAccountDeletion) {
       auth = await verifyKiloBearerOrInternalAssertionAgainstCurrentPepper({
         token,
         nextAuthSecret,
@@ -492,8 +525,18 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
       : response;
   }
 
+  const claims = decodeJwt(token);
+  if (
+    c.req.method === 'DELETE' &&
+    /^\/api\/session\/[^/]+\/managed-personal$/.test(c.req.path) &&
+    (claims.apiTokenPepper !== undefined ||
+      auth.botId !== undefined ||
+      claims.runtimeAuthorization !== undefined)
+  ) {
+    return c.json({ success: false, error: 'Managed deletion requires a service assertion' }, 403);
+  }
   const runtimeAuthorization = CloudAgentNextRuntimeAuthorizationClaimSchema.safeParse(
-    decodeJwt(token).runtimeAuthorization
+    claims.runtimeAuthorization
   );
   if (runtimeAuthorization.success) {
     let attested: boolean;

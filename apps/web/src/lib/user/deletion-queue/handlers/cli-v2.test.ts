@@ -21,6 +21,7 @@ import { serviceSenderToken } from '@kilocode/web-shared/lib/service-sender-sts'
 import { and, eq } from 'drizzle-orm';
 import jwt from 'jsonwebtoken';
 import {
+  cli_session_retirements,
   cli_sessions_v2,
   user_deletion_requests,
   user_deletion_steps,
@@ -278,6 +279,35 @@ describe('handleCliV2Sessions', () => {
     });
     expect(deleted.sort()).toEqual([childA, childB, parentId].sort());
     expect(await remainingSessionIds(user.id)).toEqual([]);
+  });
+
+  it('waits for only the deleted account’s storage cleanup even when no session rows remain', async () => {
+    const user = await insertTestUser({
+      blocked_at: new Date().toISOString(),
+      blocked_reason: 'deletion in progress',
+    });
+    const other = await insertTestUser();
+    const id = newSessionId('pending');
+    await db.insert(cli_session_retirements).values(
+      [user, other].map(owner => ({
+        kilo_user_id: owner.id,
+        session_id: id,
+        erase_root_session_id: id,
+        erase_after: new Date().toISOString(),
+      }))
+    );
+    const run = () =>
+      handleCliV2Sessions({
+        request: { user_id: user.id } as UserDeletionRequest,
+        step: runningStep(SYNC_ERASURE_PROGRESS),
+        context: handlerContext(),
+      });
+    await expect(run()).resolves.toEqual({ kind: 'continue', progress: SYNC_ERASURE_PROGRESS });
+    await db
+      .update(cli_session_retirements)
+      .set({ erase_after: null })
+      .where(eq(cli_session_retirements.kilo_user_id, user.id));
+    await expect(run()).resolves.toEqual({ kind: 'succeeded', progress: SYNC_ERASURE_PROGRESS });
   });
 
   it('drains more than one leaf batch before succeeding', async () => {

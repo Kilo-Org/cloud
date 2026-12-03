@@ -222,3 +222,63 @@ REVOKE ALL ON FUNCTION uts.exchange_delegated_token(
 GRANT EXECUTE ON FUNCTION uts.exchange_delegated_token(
   text, uts.client_kind, text, text, uuid, uuid, text, timestamptz, uuid, text, text, text, integer
 ) TO uts_app;
+
+ALTER FUNCTION uts.renew_runtime_delegation(text, text, uuid, integer, bytea, timestamptz, integer)
+  RENAME TO renew_runtime_delegation_before_extension_org;
+REVOKE ALL ON FUNCTION uts.renew_runtime_delegation_before_extension_org(
+  text, text, uuid, integer, bytea, timestamptz, integer
+) FROM PUBLIC, uts_app;
+
+CREATE FUNCTION uts.renew_runtime_delegation(
+  p_environment text, p_actor text, p_id uuid, p_pepper_generation integer, p_pepper_tag bytea,
+  p_issued_at timestamptz, p_max_lifetime_seconds integer
+) RETURNS TABLE (
+  outcome text,
+  token_id uuid, account_id text, client_id text, grant_id uuid, org_id uuid,
+  lifetime_seconds integer
+)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  answer record;
+  delegation uts.runtime_delegations%ROWTYPE;
+  source uts.refresh_grants%ROWTYPE;
+BEGIN
+  FOR answer IN SELECT * FROM uts.renew_runtime_delegation_before_extension_org(
+    p_environment, p_actor, p_id, p_pepper_generation, p_pepper_tag, p_issued_at,
+    p_max_lifetime_seconds
+  ) LOOP
+    -- A mismatched isolate retries only a delegation the matched isolate could still renew,
+    -- so a lost selected-organization SSO is terminal on both generations.
+    IF answer.outcome = 'pepper_unavailable' THEN
+      SELECT entry.* INTO delegation FROM uts.runtime_delegations AS entry
+      WHERE entry.id = p_id AND entry.actor = p_actor AND entry.environment = p_environment;
+      IF delegation.client_id = 'kilo-extension' AND delegation.org_id IS NOT NULL THEN
+        SELECT stored.* INTO source FROM uts.refresh_grants AS stored
+        WHERE stored.id = delegation.grant_id AND stored.account_id = delegation.account_id
+          AND stored.client_id = delegation.client_id AND stored.org_id = delegation.org_id;
+        IF NOT FOUND OR NOT uts.selected_org_sso_is_current(
+          delegation.account_id, delegation.org_id, source.selected_sso_connection,
+          source.selected_sso_organization, source.selected_sso_activation
+        ) THEN
+          RETURN;
+        END IF;
+      END IF;
+    END IF;
+    outcome := answer.outcome;
+    token_id := answer.token_id;
+    account_id := answer.account_id;
+    client_id := answer.client_id;
+    grant_id := answer.grant_id;
+    org_id := answer.org_id;
+    lifetime_seconds := answer.lifetime_seconds;
+    RETURN NEXT;
+  END LOOP;
+END
+$$;
+REVOKE ALL ON FUNCTION uts.renew_runtime_delegation(
+  text, text, uuid, integer, bytea, timestamptz, integer
+) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION uts.renew_runtime_delegation(
+  text, text, uuid, integer, bytea, timestamptz, integer
+) TO uts_app;

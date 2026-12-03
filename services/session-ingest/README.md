@@ -47,7 +47,7 @@ as before and as the other internal routes, with `auth` `sts` and `caller`, whic
 verified workload. A refusal logs `session_access_invalidate_sts_refused` with the status and
 rule. Neither carries a credential.
 
-## Web active-sessions and rename notification credentials
+## Web active-sessions and notification credentials
 
 These routes require separate user authorization. The STS service bearer goes in
 `X-Kilo-Service-Authorization`, not `Authorization`, and must identify the `web` workload with
@@ -57,10 +57,19 @@ audience `session-ingest` and the exact route scope:
 |---|---|
 | `GET /api/sessions/active` | `session-ingest:active-sessions.read` |
 | `POST /api/session/:sessionId/rename-notify` | `session-ingest:session-rename.notify` |
+| `POST /api/workspaces/notify` | `session-ingest:workspace-updates.notify` |
 
 Production Web holds these grants; staging does not. After verifying the broker rollout, deploy
 Session Ingest with `SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT=legacy-and-sts` before selecting
-either Web sender. The active-sessions sender uses `SESSION_INGEST_WEB_ROUTES_SENDER_AUTH=sts`.
+an STS sender. The active-sessions and workspace notification senders use
+`SESSION_INGEST_WEB_ROUTES_SENDER_AUTH=sts`. Deploy the workspace scope grant before or with Web
+when that sender uses STS. Without the grant, tab writes still work but other browsers do not
+receive the live update.
+
+For workspace notifications, `legacy-only` accepts the user assertion alone. `legacy-and-sts`
+also accepts the exact Web workload proof alongside that assertion. `sts-only` requires both.
+Every mode checks the user's ownership and tenant access for the entire batch before delivery.
+The receiver has no single-workspace notification route.
 Scoped rename has independent switches: the receiver requires
 `SESSION_INGEST_UTS_RENAME_NOTIFY=legacy-and-uts` and UTS user admission, and Web requires both
 `SESSION_INGEST_RENAME_SENDER_AUTH=sts` and `SESSION_INGEST_RENAME_NOTIFY_TOKEN_ISSUER=uts`.

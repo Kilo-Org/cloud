@@ -5,9 +5,13 @@ import { SESSION_INGEST_WORKER_URL } from '@kilocode/web-shared/lib/config.serve
 import { after } from 'next/server';
 import { captureException } from '@sentry/nextjs';
 import pLimit from 'p-limit';
-import { STS_SESSION_INGEST_SESSION_RENAME_NOTIFY } from '@kilocode/sts-contracts';
+import {
+  STS_SESSION_INGEST_SESSION_RENAME_NOTIFY,
+  STS_SESSION_INGEST_WORKSPACE_UPDATES_NOTIFY,
+} from '@kilocode/sts-contracts';
 import { withinBudget } from '@/lib/bounded-service-fetch';
 import {
+  assertSessionIngestWebDestination,
   sessionIngestWebRequest,
   sessionIngestWebRequestWithUserBearer,
 } from '@/lib/session-ingest-web-request';
@@ -29,18 +33,35 @@ async function notifyWorkspaceUpdates({
   organizationId: string | null;
   worktreeIds: readonly string[];
 }): Promise<void> {
-  if (!SESSION_INGEST_WORKER_URL) return;
-  const token = generateBoundedInternalServiceToken(userId, {
-    audience: SESSION_INGEST_AUDIENCE,
-    expiresIn: 60,
-  });
-  const response = await fetch(`${SESSION_INGEST_WORKER_URL}/api/workspaces/notify`, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ organizationId, worktreeIds }),
-    signal: AbortSignal.timeout(5_000),
-  });
-  if (!response.ok) throw new Error(`Workspace notification failed: ${response.status}`);
+  let status: number | undefined;
+  try {
+    if (!SESSION_INGEST_WORKER_URL) {
+      assertSessionIngestWebDestination();
+      return;
+    }
+    const signal = AbortSignal.timeout(NOTIFY_TIMEOUT_MS);
+    const { url, init } = await withinBudget(
+      sessionIngestWebRequest(
+        '/api/workspaces/notify',
+        userId,
+        STS_SESSION_INGEST_WORKSPACE_UPDATES_NOTIFY
+      ),
+      NOTIFY_TIMEOUT_MS
+    );
+    const response = await fetch(url, {
+      ...init,
+      method: 'POST',
+      headers: { ...init.headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ organizationId, worktreeIds }),
+      signal,
+    });
+    if (response.ok) return;
+    status = response.status;
+    throw new Error(`Workspace notification failed: ${status}`);
+  } catch (error) {
+    console.warn({ event: 'workspace_update_notify_failed', status });
+    captureException(error, { tags: { source: 'workspace-update-notification' } });
+  }
 }
 
 export function queueWorkspaceUpdates(
@@ -54,15 +75,7 @@ export function queueWorkspaceUpdates(
     for (let offset = 0; offset < ids.length; offset += 200)
       batches.push(ids.slice(offset, offset + 200));
     await Promise.all(
-      batches.map(worktreeIds =>
-        limit(async () => {
-          try {
-            await notifyWorkspaceUpdates({ ...scope, worktreeIds });
-          } catch (error) {
-            captureException(error, { tags: { source: 'workspace-update-notification' } });
-          }
-        })
-      )
+      batches.map(worktreeIds => limit(() => notifyWorkspaceUpdates({ ...scope, worktreeIds })))
     );
   });
 }

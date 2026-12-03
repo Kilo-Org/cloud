@@ -435,21 +435,20 @@ export async function persistLiveSessionColumns(
       );
   if (expectedOrganizationId === undefined) {
     await update(db);
-    if (columns.lastActivityAtIso) {
-      await persistWorkspaceActivity(db, kiloUserId, sessionId, columns.lastActivityAtIso);
-    }
-    return true;
+  } else {
+    const updated = await db.transaction(async tx => {
+      if (!(await lockScopedUploadAccess(tx, kiloUserId, sessionId, expectedOrganizationId))) {
+        return false;
+      }
+      await update(tx);
+      return true;
+    });
+    if (!updated) return false;
   }
-  return db.transaction(async tx => {
-    if (!(await lockScopedUploadAccess(tx, kiloUserId, sessionId, expectedOrganizationId))) {
-      return false;
-    }
-    await update(tx);
-    if (columns.lastActivityAtIso) {
-      await persistWorkspaceActivity(tx, kiloUserId, sessionId, columns.lastActivityAtIso);
-    }
-    return true;
-  });
+  if (columns.lastActivityAtIso) {
+    await persistWorkspaceActivity(db, kiloUserId, sessionId, columns.lastActivityAtIso);
+  }
+  return true;
 }
 
 const INGEST_META_EXTRACTORS: Array<{

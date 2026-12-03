@@ -230,11 +230,11 @@ export function useActiveSessions({
       ? (count, error) => count < 2 && error.data?.code === 'SERVICE_UNAVAILABLE'
       : undefined,
     refetchInterval: query =>
-      scoped && query.state.error && query.state.error.data?.code !== 'SERVICE_UNAVAILABLE'
-        ? false
-        : scoped && query.state.error?.data?.code === 'SERVICE_UNAVAILABLE'
-          ? 10_000
-          : getActiveSessionsRefetchInterval(query.state.data?.sessions ?? []),
+      scoped
+        ? query.state.error && query.state.error.data?.code !== 'SERVICE_UNAVAILABLE'
+          ? false
+          : 10_000
+        : getActiveSessionsRefetchInterval(query.state.data?.sessions ?? []),
     staleTime: 5_000,
   });
   const rosterError =

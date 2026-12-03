@@ -1,5 +1,5 @@
 import { createExecutionContext } from 'cloudflare:test';
-import { STS_ISSUERS } from '@kilocode/sts-contracts';
+import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import {
   UTS_CLIENT_ASSERTION_TYPE,
   UTS_WORKFLOW_GRANTS_PATH,
@@ -39,7 +39,7 @@ import { config, env } from './test-env';
 
 /**
  * The durable workflow grant API (`workflow-grants.ts`): the form POST with a real `kilo-web`
- * client assertion, and the STS mint with a real staging STS key, a recording grant store and the
+ * client assertion, and the STS mint with a real local STS key, a recording grant store and the
  * pool's real signer.
  */
 
@@ -90,7 +90,7 @@ async function stsToken(workload: string, scope = 'uts:workflow-token.mint') {
   const now = Math.floor(Date.now() / 1000);
   return await new SignJWT({ client_id: workload, req: workload, scope, env: 'staging' })
     .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid: STS_KID })
-    .setIssuer(STS_ISSUERS.staging)
+    .setIssuer(LOCAL_STS_ISSUER)
     .setAudience('uts')
     .setSubject(`service:${workload}`)
     .setJti(crypto.randomUUID())

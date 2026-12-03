@@ -131,8 +131,11 @@ type AccountTokenTarget =
     }
   | { scope: 'session-sync:grants.exchange'; org?: string }
   | { scope: typeof KILO_API_DEV_FIXTURES_WRITE_SCOPE; org?: never }
-  /** One tenant's allocation offers; the grant names that organization and only that one. */
-  | { scope: 'cloud-agent-next:allocation-offers.read'; org: string }
+  /** Exact organization-bound Cloud Agent reads. */
+  | {
+      scope: 'cloud-agent-next:allocation-offers.read' | 'cloud-agent-next:org-message-result.read';
+      org: string;
+    }
   | {
       scope: typeof USER_DATA_EXPORT_DOWNLOAD_SCOPE | typeof USER_DATA_EXPORT_DISPATCH_SCOPE;
       org?: never;
@@ -405,6 +408,7 @@ export function createKiloWebClient(config: {
         case 'cloud-agent-next:preview-options.read':
         case 'cloud-agent-next:worktrees.delete-sole-session':
         case 'cloud-agent-next:allocation-offers.read':
+        case 'cloud-agent-next:org-message-result.read':
         case 'cloud-agent-next:environment-build.read':
           resource = resourceOriginOf(config.environment, CLOUD_AGENT_NEXT_AUDIENCE);
           break;

@@ -1,5 +1,6 @@
 import type { Env, ValidatedSessionAccess } from './types.js';
 import type { CloudAgentAuthority } from '@kilocode/worker-utils/cloud-agent-authority';
+import type { HostedTenant } from './hosted-tenant.js';
 
 export type HonoContext = {
   Bindings: Env;
@@ -19,6 +20,8 @@ export type HonoContext = {
     userId?: string;
     authToken?: string;
     botId?: string;
+    /** Set only for a hosted CLI token; handlers enforce it against inputs and resources. */
+    hostedTenant?: HostedTenant;
     validatedSessionAccess?: ValidatedSessionAccess;
     codeReviewBindingAction?: 'prepareSession' | 'updateSession';
     codeReviewBindingBypass?: true;

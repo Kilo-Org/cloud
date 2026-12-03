@@ -25,6 +25,7 @@ import {
   PERSONAL_ENVIRONMENT_BUILD_READ_SCOPE,
 } from '../environment-build/personal-read.js';
 import { kiloApiWriteSessionKey } from '../uts-write-procedures.js';
+import { hostedCliAuth } from './hosted-cli-auth.js';
 
 /** The organization a request names, the same header the Web API reads. */
 const ORGANIZATION_ID_HEADER = 'x-kilocode-organizationid';
@@ -126,6 +127,12 @@ const allocationOffersRead = {
   org: 'required',
 } as const;
 
+const personalMessageResultRead = {
+  scope: 'cloud-agent-next:message-result.read',
+  requiresSession: true,
+  org: 'forbidden',
+} as const;
+
 const soleWorktreeDelete = {
   scope: 'cloud-agent-next:worktrees.delete-sole-session',
   requiresSession: true,
@@ -216,6 +223,11 @@ const allocationOffersReaderGate = createUtsUserGate({
   routes: { getSandboxSelectionOptions: allocationOffersRead },
 });
 
+const personalMessageResultReaderGate = createUtsUserGate({
+  audience: 'cloud-agent-next',
+  routes: { getMessageResult: personalMessageResultRead },
+});
+
 const soleWorktreeDeleteReaderGate = createUtsUserGate({
   audience: 'cloud-agent-next',
   routes: { deleteWorktree: soleWorktreeDelete },
@@ -247,6 +259,9 @@ function readerMetadataGate(env: HonoContext['Bindings']) {
   }
   if (env.UTS_ALLOCATION_OFFERS_READ_ACCEPT === 'true') {
     routes.getSandboxSelectionOptions = allocationOffersRead;
+  }
+  if (env.UTS_MESSAGE_RESULT_READ_ACCEPT === 'true') {
+    routes.personalMessageResult = personalMessageResultRead;
   }
   if (acceptsSoleWorktreeDelete(env)) {
     routes.deleteWorktree = soleWorktreeDelete;
@@ -296,6 +311,15 @@ export const authMiddleware = createMiddleware<HonoContext>(
       (procedureName !== null && isCloudAgentManagementPath(procedureName));
     let result: Awaited<ReturnType<typeof validateKiloToken>>;
     try {
+      const hosted = await hostedCliAuth(c, url);
+      if (hosted instanceof Response)
+        return sessionReaderRefusal(hosted, procedureName ?? undefined);
+      if (hosted) {
+        c.set('userId', hosted.userId);
+        c.set('authToken', hosted.token);
+        c.set('hostedTenant', hosted.tenant);
+        return next();
+      }
       const mode = c.env.USER_BEARER_ACCEPT;
       const acceptance = userBearerAcceptance(mode);
       const utsEnabled = acceptance !== null && acceptance.uts;
@@ -319,9 +343,24 @@ export const authMiddleware = createMiddleware<HonoContext>(
         c.env.UTS_PENDING_INTERACTIONS_READ_ACCEPT === 'true';
       const previewOptionsReadRoute =
         pathname === '/trpc/getPreviewOptions' && c.env.UTS_PREVIEW_OPTIONS_READ_ACCEPT === 'true';
-      const messageResultRead =
+      const messageResultReadRoute =
         pathname === '/trpc/getMessageResult' &&
         c.env.UTS_ORG_MESSAGE_RESULT_READ_ACCEPT === 'true';
+      const personalMessageResultReadRoute =
+        pathname === '/trpc/getMessageResult' && c.env.UTS_MESSAGE_RESULT_READ_ACCEPT === 'true';
+      // With both switches on, an organization-bearing token takes the organization route and
+      // any other token the personal one; neither route falls back to the other's scope.
+      const messageResultTokenOrg =
+        family === 'uts' &&
+        token !== null &&
+        messageResultReadRoute &&
+        personalMessageResultReadRoute
+          ? readRoutingClaims(token)?.org
+          : undefined;
+      const messageResultRead =
+        messageResultReadRoute &&
+        (!personalMessageResultReadRoute || messageResultTokenOrg !== undefined);
+      const personalMessageResultRead = personalMessageResultReadRoute && !messageResultRead;
       const environmentBuildRead =
         c.env.UTS_ENVIRONMENT_BUILD_READ_ACCEPT === 'true'
           ? PERSONAL_ENVIRONMENT_BUILD_READ_PATHS[pathname]
@@ -394,6 +433,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
               previewOptionsReadRoute ||
               offersRead ||
               messageResultRead ||
+              personalMessageResultRead ||
               environmentBuildRead !== undefined)))
       ) {
         const env = sessionReaderEnv(c.env);
@@ -418,41 +458,48 @@ export const authMiddleware = createMiddleware<HonoContext>(
                       'getMessageResult',
                       waitUntil
                     )
-                  : offersRead
-                    ? await allocationOffersReaderGate.decide(
+                  : personalMessageResultRead
+                    ? await personalMessageResultReaderGate.decide(
                         token,
                         env,
-                        'getSandboxSelectionOptions',
+                        'getMessageResult',
                         waitUntil
                       )
-                    : readRoute !== null
-                      ? await cloudAgentOperationGate.decide(
+                    : offersRead
+                      ? await allocationOffersReaderGate.decide(
                           token,
                           env,
-                          readRoute.route,
-                          waitUntil,
-                          readRoute.requestOrg
+                          'getSandboxSelectionOptions',
+                          waitUntil
                         )
-                      : previewOptionsReadRoute
-                        ? await previewOptionsReaderGate.decide(
+                      : readRoute !== null
+                        ? await cloudAgentOperationGate.decide(
                             token,
                             env,
-                            'getPreviewOptions',
-                            waitUntil
+                            readRoute.route,
+                            waitUntil,
+                            readRoute.requestOrg
                           )
-                        : environmentBuildRead !== undefined
-                          ? await environmentBuildReaderGate.decide(
+                        : previewOptionsReadRoute
+                          ? await previewOptionsReaderGate.decide(
                               token,
                               env,
-                              environmentBuildRead,
+                              'getPreviewOptions',
                               waitUntil
                             )
-                          : await pendingInteractionsReaderGate.decide(
-                              token,
-                              env,
-                              'getPendingInteractions',
-                              waitUntil
-                            );
+                          : environmentBuildRead !== undefined
+                            ? await environmentBuildReaderGate.decide(
+                                token,
+                                env,
+                                environmentBuildRead,
+                                waitUntil
+                              )
+                            : await pendingInteractionsReaderGate.decide(
+                                token,
+                                env,
+                                'getPendingInteractions',
+                                waitUntil
+                              );
         if (decision.kind === 'refused') {
           logger
             .withFields({ reason: decision.reason })
@@ -488,6 +535,17 @@ export const authMiddleware = createMiddleware<HonoContext>(
             c.set('utsHostedWorkspaceDeleteUserId', userId);
           } else if (environmentBuildRead !== undefined) {
             c.set('utsEnvironmentBuildReadUserId', userId);
+          } else if (personalMessageResultRead) {
+            // A personal read names no organization; a request that names one is refused.
+            if (org !== null || requestOrg !== undefined) {
+              return buildTrpcErrorResponse(
+                403,
+                'Session access denied',
+                procedureName ?? undefined
+              );
+            }
+            c.set('userId', userId);
+            c.set('utsSessionReaderUserId', userId);
           } else {
             // The handlers act for this user. The UTS token is never ctx.authToken: it is not a
             // Kilo credential, and code that verifies one must not receive it.

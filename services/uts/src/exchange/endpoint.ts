@@ -192,6 +192,10 @@ export async function handleTokenExchange(
   const actor = checked.caller.workload;
   const policy = Object.hasOwn(UTS_EXCHANGE_POLICY, actor) ? UTS_EXCHANGE_POLICY[actor] : undefined;
   if (policy === undefined) return invalidClient('the STS token does not allow this exchange');
+  // Cloud Agent delegation stays off until `UTS_RUNTIME_DELEGATION_MODE` supplies its store.
+  if (policy.renewable && exchange.runtime === undefined) {
+    return oauthError('unsupported_grant_type', 400);
+  }
   const callerWait = exchangeRetryAfter(exchange.windows, 'caller', actor, exchange.now());
   if (callerWait !== null) return slowDown('caller', callerWait);
 
@@ -303,7 +307,7 @@ export async function handleTokenExchange(
       stored = await deps.grants(grants => grants.exchangeDelegated(input));
     } else {
       const runtime = exchange.runtime;
-      if (runtime === undefined) return temporarilyUnavailable();
+      if (runtime === undefined) return oauthError('unsupported_grant_type', 400);
       delegationId = crypto.randomUUID();
       const pepper = await runtime.pepper(delegationId);
       if (pepper === null) return temporarilyUnavailable();

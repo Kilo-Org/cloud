@@ -347,7 +347,11 @@ export async function handleRequest(
         ? 'revoke'
         : null;
   if (delegationOperation !== null) {
-    if (oauth.kind !== 'ready') return temporarilyUnavailable();
+    if (oauth.kind !== 'ready') {
+      return env.UTS_RUNTIME_DELEGATION_MODE === 'on'
+        ? temporarilyUnavailable()
+        : jsonResponse({ error: 'not_found' }, 404);
+    }
     return await handleRuntimeDelegation(request, delegationOperation, {
       config,
       callers: mint.runtimeDelegationCallers,

@@ -638,8 +638,11 @@ of Cloud Agent delegated tokens to be live. The initial pepper value is `1:<high
 Without the active pepper, exchange and renewal fail closed. Local development can use synthetic
 STS credentials and the local UTS secret bundle.
 
-The minute cron maintains expired delegation rows only when `UTS_RUNTIME_DELEGATION_MODE` is `on`.
-It is absent by default. Set it only after the migration has been applied in that environment.
+Runtime delegation is off unless `UTS_RUNTIME_DELEGATION_MODE` is `on`, the default being absent.
+While it is off, the Cloud Agent Next exchange answers `400 unsupported_grant_type`, and renew and
+revoke answer `404`. Both answers come before any database call. The minute cron also skips
+delegation cleanup. The Kilo MCP exchange and direct inference grants do not depend on this
+switch. Turn it on only after the migration is applied in that environment.
 
 To rotate, publish the next generation and a new high-entropy value together as
 `<next generation>:<pepper>`. As `uts_owner`, call

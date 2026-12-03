@@ -100,7 +100,8 @@ import { hosted_domain_specials, SSO_SIGNIN_PATH } from '@kilocode/web-shared/li
 import { authFailureRedirectUrl, ssoSignInRedirectUrl } from '@/lib/auth/redirect-urls';
 import {
   guidedMigrationEnvironment,
-  isGuidedLegacyReturn,
+  guidedLegacyReturn,
+  guidedRefusalPath,
 } from '@/lib/auth/guided-migration-config';
 import { guidedMethodKey } from '@kilocode/web-shared/lib/uts-bff/guided-method-key';
 import { guidedWorkosProfile, verifyGuidedWorkosAccount } from '@/lib/auth/guided-migration-workos';
@@ -1431,7 +1432,7 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
       const openAiLink = scopedOpenAi ? browserAttempt?.openAiLink : undefined;
       const connectingOpenAi = openAiLink?.kind === 'connect';
       const redirectContext = await getSignInRedirectContext();
-      const movingAccount = isGuidedLegacyReturn(redirectContext.callbackPath);
+      const movingAccount = guidedLegacyReturn(redirectContext.callbackPath);
       const redirectUrlForCode = (
         error: AuthErrorType,
         stepUpMethods?: readonly SignupStepUpMethod[]
@@ -1498,7 +1499,7 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
               ))))
         ) {
           refuse('migration_method_not_linked');
-          return '/users/move-account?result=another-method';
+          return guidedRefusalPath('another-method', movingAccount.flowId);
         }
 
         if (scopedOpenAi) {
@@ -1903,7 +1904,7 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
           if (movingAccount) {
             if (!existingUser || !(await verifyGuidedWorkosAccount(existingUser, profile))) {
               refuse('migration_requires_company_setup');
-              return '/users/move-account?result=company-help';
+              return guidedRefusalPath('company-help', movingAccount.flowId);
             }
             decision = { outcome: 'success' };
             return true;
@@ -1978,7 +1979,7 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
         if (movingAccount && !isAccountLinking) {
           if (!existingUser) {
             refuse('migration_method_not_linked');
-            return '/users/move-account?result=another-method';
+            return guidedRefusalPath('another-method', movingAccount.flowId);
           }
           decision = { outcome: 'success' };
           return true;

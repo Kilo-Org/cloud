@@ -13,6 +13,7 @@ import {
   type SubjectOperation,
   type UtsEnvironment,
   UTS_EXACT_MAILBOX_REPLAY,
+  UTS_EXACT_PORTABLE_REPLAY,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import type { IdentityStore } from '../db/client';
@@ -338,7 +339,7 @@ export function identityStoreSubjects(
       const admission = continuity
         ? await continuity.admits(
             request,
-            replayMode === undefined
+            replayMode === undefined || replayMode === UTS_EXACT_PORTABLE_REPLAY
               ? undefined
               : {
                   guidedReplay: true,
@@ -362,6 +363,14 @@ export function identityStoreSubjects(
         rpId,
         request.source_version,
       ];
+      if (replayMode === UTS_EXACT_PORTABLE_REPLAY) {
+        values.push(additionalBulkProviders ?? null);
+        return await one(
+          'SELECT result.outcome, result.error FROM uts.import_portable_account_attested($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) AS result',
+          values,
+          ImportRowSchema
+        );
+      }
       if (replayMode !== undefined) {
         values.push(enforceSsoPolicy ?? false, additionalBulkProviders ?? null, replayMode);
         if (guidedImport !== undefined) {

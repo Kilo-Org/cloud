@@ -45,14 +45,26 @@ export function guidedCompletionCookie(environment: UtsEnvironment, flowId?: str
   };
 }
 
-export function isGuidedLegacyReturn(path: string | null | undefined): boolean {
-  if (!path || guidedMigrationEnvironment() === null) return false;
-  const parsed = URL.parse(path, 'http://localhost');
-  if (parsed?.origin !== 'http://localhost') return false;
-  return (
-    parsed.pathname === MOVE_ACCOUNT_PATH ||
-    (parsed.pathname === '/users/after-sign-in' &&
-      URL.parse(parsed.searchParams.get('callbackPath') ?? '', 'http://localhost')?.pathname ===
-        MOVE_ACCOUNT_PATH)
-  );
+export function guidedLegacyReturn(path: string | null | undefined): { flowId?: string } | null {
+  if (!path || guidedMigrationEnvironment() === null) return null;
+  const origin = 'http://localhost';
+  const callback = URL.parse(path, origin);
+  if (callback?.origin !== origin) return null;
+  const target =
+    callback.pathname === '/users/after-sign-in'
+      ? URL.parse(callback.searchParams.get('callbackPath') ?? '', origin)
+      : callback;
+  if (target?.origin !== origin || target.pathname !== MOVE_ACCOUNT_PATH) return null;
+  const [value, duplicate] = target.searchParams.getAll('flow');
+  const flowId = duplicate === undefined ? guidedFlowIdSchema.safeParse(value).data : undefined;
+  return flowId ? { flowId } : {};
+}
+
+export function guidedRefusalPath(
+  result: 'another-method' | 'company-help',
+  flowId?: string
+): string {
+  const query = new URLSearchParams({ result });
+  if (flowId) query.set('flow', flowId);
+  return `${MOVE_ACCOUNT_PATH}?${query}`;
 }

@@ -3,9 +3,11 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import {
   createUtsAccountOperator,
+  canAttestPortableImport,
   GuidedClaimRequestSchema,
   UTS_EXACT_IMPORT_REPLAY,
   UTS_EXACT_MAILBOX_REPLAY,
+  UTS_EXACT_PORTABLE_REPLAY,
   UtsGuidedProviderSchema,
   type UtsGuidedProvider as Provider,
   type AccountImportRequest,
@@ -71,7 +73,8 @@ export function guidedImportReplayMode(
     // The mailbox receipt also verifies every requested alias; it never installs an email method.
     return UTS_EXACT_MAILBOX_REPLAY;
   }
-  return hasReplacements ? UTS_EXACT_IMPORT_REPLAY : undefined;
+  if (hasReplacements) return UTS_EXACT_IMPORT_REPLAY;
+  return canAttestPortableImport(snapshot) ? UTS_EXACT_PORTABLE_REPLAY : undefined;
 }
 
 const TEN_MINUTES = 600_000;
@@ -272,7 +275,7 @@ async function open(flowId?: string) {
   return { context, account, flow, save };
 }
 
-export type GuidedMigrationScreen =
+type GuidedScreen =
   | {
       kind:
         | 'previous'
@@ -293,14 +296,32 @@ export type GuidedMigrationScreen =
       hasAttempt: boolean;
       selection: string;
     }
-  | { kind: 'passkey-proof'; companySelection?: string }
+  | { kind: 'passkey-proof'; companySelection?: string; canRestartProvider: boolean }
   | { kind: 'complete'; provider?: Provider; destination?: string };
 
-export async function getGuidedMigrationScreen(flowId?: string): Promise<GuidedMigrationScreen> {
+export async function getGuidedMigrationScreen(
+  flowId?: string
+): Promise<GuidedScreen & { skipDestination?: string }> {
   const opened = await open(flowId).catch(() => 'unavailable' as const);
   if (opened === 'unavailable') return { kind: 'unavailable' };
   if (!opened) return { kind: 'previous' };
-  const { context, account, flow } = opened;
+  const screen = guidedScreen(opened);
+  if (flowId || screen.kind === 'complete') return screen;
+  const skipDestination =
+    opened.flow?.destination ??
+    (await readGuidedWebDestination(opened.context.userId).catch(() => undefined));
+  return skipDestination ? { ...screen, skipDestination } : screen;
+}
+
+function guidedScreen({
+  context,
+  account,
+  flow,
+}: {
+  context: Context;
+  account: GuidedSnapshotReview;
+  flow?: Flow;
+}): GuidedScreen {
   if (flow?.importing) return { kind: 'settling' };
   if (account.outcome === 'company')
     return {
@@ -317,6 +338,7 @@ export async function getGuidedMigrationScreen(flowId?: string): Promise<GuidedM
     const pending = account.outcome === 'guided' ? account.pending[0] : undefined;
     return {
       kind: 'passkey-proof',
+      canRestartProvider: pending?.provider === 'workos' && flow?.attempt !== undefined,
       companySelection:
         pending?.provider === 'workos' && !flow?.attempt
           ? selectionKey(context, account.current, pending)
@@ -356,8 +378,15 @@ export async function shouldGuideLegacySignIn(userId: string, destination: strin
     if (
       !opened?.save ||
       opened.context.userId !== userId ||
-      opened.account.outcome === 'snapshot' ||
-      opened.account.outcome === 'no_available_account'
+      (opened.account.outcome !== 'guided' &&
+        opened.account.outcome !== 'passkey_review' &&
+        !(opened.account.outcome === 'company' && opened.account.status === 'required'))
+    )
+      return false;
+    const connection = guidedUtsConnection();
+    if (
+      !connection ||
+      (await createUtsAccountOperator(connection).checkAccount(userId))?.exists !== false
     )
       return false;
     const original = await readGuidedWebDestination(userId);
@@ -452,6 +481,7 @@ export async function handleGuidedMigrationAction(
     account.current.methodKeys.includes(context.methodKey) &&
     pending?.provider === 'workos' &&
     (action.action === 'start' ||
+      action.action === 'cancel' ||
       action.action === 'claim' ||
       (action.action === 'retry' &&
         flow.attempt &&
@@ -502,7 +532,7 @@ export async function handleGuidedMigrationAction(
   }
   if (action.action === 'resume') return { kind: 'failed' };
   if (action.action === 'cancel') {
-    if (flow.attempt?.state.phase !== 'launched') return { kind: 'failed' };
+    if (!flow.attempt || flow.attempt.state.phase === 'claiming') return { kind: 'failed' };
     return { kind: (await save({ ...flow, attempt: undefined })) ? 'view' : 'failed' };
   }
   if (action.action === 'send' || action.action === 'verify') {

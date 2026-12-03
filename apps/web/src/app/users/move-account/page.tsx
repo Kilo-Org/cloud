@@ -1,6 +1,6 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import type { ReactNode } from 'react';
+import type { ComponentProps, ReactNode } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import {
@@ -12,7 +12,7 @@ import {
 } from '@/lib/auth/guided-migration-config';
 import { getGuidedMigrationScreen } from '@/lib/auth/guided-migration';
 import { ChooseMethodButton } from './actions';
-import { Guidance } from './guidance';
+import { Guidance as GuidedLayout } from './guidance';
 import { GuidedPasskeyProof } from './passkey-proof';
 const providerNames = {
   anaconda: 'Anaconda',
@@ -67,6 +67,16 @@ export default async function MoveAccountPage({
   const endpoint = guidedPagePath(actionPath, flowId);
   const previous = guidedPreviousSignInPath(flowId);
   const screen = await getGuidedMigrationScreen(flowId);
+  const Guidance = ({ children, ...props }: ComponentProps<typeof GuidedLayout>) => (
+    <GuidedLayout {...props}>
+      {children}
+      {screen.skipDestination && (
+        <Link href={screen.skipDestination} className="underline">
+          Continue without moving now
+        </Link>
+      )}
+    </GuidedLayout>
+  );
   const submit = (name: string, children: ReactNode, selection?: string) => (
     <Action endpoint={endpoint} action={name} selection={selection}>
       {children}
@@ -164,7 +174,10 @@ export default async function MoveAccountPage({
           message="Use your passkey to finish moving your sign-in."
         >
           <GuidedPasskeyProof flow={flowId} />
-          {screen.companySelection && submit('start', 'Continue with SSO', screen.companySelection)}
+          {screen.canRestartProvider
+            ? submit('cancel', 'Try again')
+            : screen.companySelection &&
+              submit('start', 'Continue with SSO', screen.companySelection)}
         </Guidance>
       );
     case 'passkey':

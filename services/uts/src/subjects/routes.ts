@@ -28,6 +28,9 @@ import {
   UTS_ORGANIZATION_AUTHORITY_HOLD_PATH,
   UTS_EXACT_IMPORT_REPLAY,
   UTS_EXACT_MAILBOX_REPLAY,
+  UTS_EXACT_PORTABLE_REPLAY,
+  canAttestPortableImport,
+  type ImportReplayMode,
   UTS_IMPORT_REPLAY_HEADER,
   UTS_SUBJECT_OPERATIONS,
   UTS_SUBJECT_OPERATIONS_PATH_PREFIX,
@@ -383,7 +386,7 @@ export async function handleInternalRequest(
         : undefined;
     const snapshot = ordinary ?? guided;
     if (snapshot === undefined) return invalidRequest();
-    let replayMode: typeof UTS_EXACT_IMPORT_REPLAY | typeof UTS_EXACT_MAILBOX_REPLAY | undefined;
+    let replayMode: ImportReplayMode | undefined;
     if (requestedMode !== null) {
       if (requestedMode === UTS_EXACT_IMPORT_REPLAY) {
         if (
@@ -401,6 +404,10 @@ export async function handleInternalRequest(
           )
         )
           return invalidRequest();
+        replayMode = requestedMode;
+      } else if (requestedMode === UTS_EXACT_PORTABLE_REPLAY) {
+        if (check.workload !== 'web') return workloadRefused(scope, check.workload);
+        if (!ordinary || !canAttestPortableImport(ordinary)) return invalidRequest();
         replayMode = requestedMode;
       } else {
         return invalidRequest();

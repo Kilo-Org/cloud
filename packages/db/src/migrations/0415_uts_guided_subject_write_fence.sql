@@ -1,16 +1,3 @@
-DO $$
-DECLARE
-  browser_role text;
-BEGIN
-  REVOKE ALL ON TABLE public.uts_guided_subject_reservations FROM PUBLIC RESTRICT;
-  FOREACH browser_role IN ARRAY ARRAY['anon', 'authenticated', 'kilo_lease_replica_read', 'uts_reader'] LOOP
-    IF to_regrole(browser_role) IS NOT NULL THEN
-      EXECUTE format('REVOKE ALL ON TABLE public.uts_guided_subject_reservations FROM %I RESTRICT', browser_role);
-    END IF;
-  END LOOP;
-END $$;
---> statement-breakpoint
-
 CREATE FUNCTION public.uts_guided_subject_digest(provider text, subject text)
 RETURNS text LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
 SET search_path = pg_catalog AS $$
@@ -52,10 +39,25 @@ BEGIN
 END;
 $$;
 --> statement-breakpoint
-CREATE TRIGGER uts_guided_subject_write_fence
-  BEFORE INSERT OR UPDATE OF provider, provider_account_id, kilo_user_id
-  ON public.user_auth_provider FOR EACH ROW
-  WHEN (NEW.provider IN ('anaconda', 'apple', 'claude', 'gitlab', 'linkedin', 'openai', 'workos'))
-  EXECUTE FUNCTION public.uts_guard_legacy_subject_owner();
---> statement-breakpoint
-REVOKE ALL ON FUNCTION public.uts_guard_legacy_subject_owner() FROM PUBLIC RESTRICT;
+DO $$
+DECLARE
+  browser_role text;
+  previous_lock_timeout text := current_setting('lock_timeout');
+BEGIN
+  REVOKE ALL ON TABLE public.uts_guided_subject_reservations FROM PUBLIC RESTRICT;
+  REVOKE ALL ON FUNCTION public.uts_guard_legacy_subject_owner() FROM PUBLIC RESTRICT;
+  FOREACH browser_role IN ARRAY ARRAY['anon', 'authenticated', 'service_role', 'kilo_lease_replica_read', 'uts_reader'] LOOP
+    IF to_regrole(browser_role) IS NOT NULL THEN
+      EXECUTE format('REVOKE ALL ON TABLE public.uts_guided_subject_reservations FROM %I RESTRICT', browser_role);
+      EXECUTE format('REVOKE ALL ON FUNCTION public.uts_guard_legacy_subject_owner() FROM %I RESTRICT', browser_role);
+    END IF;
+  END LOOP;
+
+  SET LOCAL lock_timeout = '500ms';
+  CREATE TRIGGER uts_guided_subject_write_fence
+    BEFORE INSERT OR UPDATE OF provider, provider_account_id, kilo_user_id
+    ON public.user_auth_provider FOR EACH ROW
+    WHEN (NEW.provider IN ('anaconda', 'apple', 'claude', 'gitlab', 'linkedin', 'openai', 'workos'))
+    EXECUTE FUNCTION public.uts_guard_legacy_subject_owner();
+  PERFORM set_config('lock_timeout', previous_lock_timeout, true);
+END $$;

@@ -143,6 +143,7 @@ const LIST_FIELD: Readonly<
   grant: 'revoked_sids',
   third_party_family: 'revoked_sids',
   sandbox_grant: 'revoked_sids',
+  runtime_lease: 'revoked_sids',
   workflow_grant: 'revoked_sids',
   pat: 'revoked_pat_ids',
   bot_key: 'revoked_pat_ids',

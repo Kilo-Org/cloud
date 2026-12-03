@@ -59,6 +59,7 @@
     "@kilocode/service-token-client": "workspace:*",
     "@kilocode/session-ingest-contracts": "workspace:*",
     "@kilocode/sts-contracts": "workspace:*",
+    "@kilocode/uts-contracts": "workspace:*",
     "@kilocode/verify": "workspace:*",
     "@kilocode/worker-utils": "workspace:*",
     "@kilocode/worker-uts-auth": "workspace:*",

@@ -1,3 +1,4 @@
+import type { PersonalRuntimeControlAuthority } from './personal-runtime-control.js';
 import type { SessionId } from './types/ids.js';
 import type { EnvironmentBuild } from './environment-build/environment-build-do.js';
 import type { PreviewTunnel } from './preview-tunnel/preview-tunnel-do.js';
@@ -521,6 +522,13 @@ export type Env = {
   UTS_ALLOCATION_OFFERS_READ_ACCEPT?: string;
   UTS_ORG_MESSAGE_RESULT_READ_ACCEPT?: string;
   UTS_SOLE_WORKTREE_DELETE_ACCEPT?: string;
+  /**
+   * `on`: a session whose runtime lease recorded a Session Ingest parent
+   * (session-ingest-runtime-token.ts) gets its `session-ingest` token from UTS, never from the
+   * backing session token. Unset or anything else changes nothing.
+   */
+  CLOUD_AGENT_SESSION_INGEST_RUNTIME_TOKEN?: string;
+  UTS_PERSONAL_RUNTIME_CONTROL_ACCEPT?: string;
   UTS_SESSION_DELETE_ACCEPT?: string;
   UTS_HOSTED_WORKSPACE_DELETE_ACCEPT?: string;
   UTS_FEED?: UtsFeedBinding;
@@ -745,6 +753,7 @@ export type TRPCContext = {
   /** The organization that scope names; `null` never reaches this procedure. */
   utsAllocationOffersOrganizationId?: string;
   utsSoleWorktreeDeleteUserId?: string;
+  personalRuntimeControl?: PersonalRuntimeControlAuthority;
   utsSessionDeleteUserId?: string;
   utsHostedWorkspaceDeleteUserId?: string;
   env: Env;

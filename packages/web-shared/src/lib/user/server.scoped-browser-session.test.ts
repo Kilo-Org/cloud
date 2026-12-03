@@ -89,7 +89,7 @@ beforeEach(() => {
   jest.resetAllMocks();
   jest.replaceProperty(process, 'env', {
     ...process.env,
-    VERCEL_TARGET_ENV: 'preview',
+    UTS_BROWSER_SESSIONS: 'off',
     KILO_BROWSER_SESSIONS: undefined,
   });
 });
@@ -119,7 +119,15 @@ test('an unknown binding fails closed and gives an unavailable status without le
   expect(mockGetServerSession).not.toHaveBeenCalled();
 });
 
-test('a never-established untagged browser is not signed in by the retired NextAuth cookie', async () => {
+test('a never-established untagged browser keeps the switch-off legacy read', async () => {
+  mockHeaders.mockResolvedValue(new Headers({ cookie: legacy }));
+  mockGetServerSession.mockResolvedValue({ kiloUserId: 'legacy-fixture' });
+  expect(await server.getUserFromSession()).toEqual({ id: 'legacy-fixture' });
+  expect(mockReadBrowserAuthority).not.toHaveBeenCalled();
+});
+
+test('where UTS is selected the retired NextAuth cookie signs no browser in', async () => {
+  process.env.UTS_BROWSER_SESSIONS = 'on';
   mockHeaders.mockResolvedValue(new Headers({ cookie: legacy }));
   mockGetServerSession.mockResolvedValue({ kiloUserId: 'legacy-fixture' });
   expect(await server.getUserFromSession()).toBeNull();

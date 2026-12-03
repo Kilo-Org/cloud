@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useCallback, useMemo, useEffect, useRef } from 'react';
+import { useState, useCallback, useContext, useMemo, useEffect, useRef } from 'react';
 import { signIn } from 'next-auth/react';
 import getSignInCallbackUrl from '@/lib/getSignInCallbackUrl';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
@@ -11,11 +11,12 @@ import { shouldDiscardSsoHintOnError } from '@/lib/auth/sign-in-hint-recovery';
 import { SignInDiscoveryResponseSchema } from '@/lib/schemas/sso-organizations';
 import { orderNewAccountProviders, resolveSignInMethods } from '@/lib/auth/sign-in-methods';
 import { UTS_GUIDED_WEB_PATH } from '@kilocode/uts-contracts';
+import { UtsSignInContext } from '@/lib/auth/browser-sign-out';
 
 export type FlowState = 'landing' | 'provider-select' | 'magic-link-sent' | 'redirecting';
 export type Tier = 'returning' | 'new' | 'invite';
 
-/** Browser sign-in is UTS: every provider or SSO choice continues on the one authorization flow. */
+/** UTS browser sign-in: every provider or SSO choice continues on the one authorization flow. */
 function startUtsBrowserSignIn(callbackUrl: string): void {
   window.location.assign(
     `/api/auth/uts/start?${new URLSearchParams({ callbackPath: callbackUrl })}`
@@ -140,19 +141,21 @@ export function useSignInFlow({
     const response = await fetch('/api/auth/guided-migration/prepare', { method: 'POST' });
     if (!response.ok) throw new Error('Browser proof could not start');
   }, [guidedCallbackPath]);
+  const utsSignIn = useContext(UtsSignInContext);
   const startProvider = useCallback(
     async (provider: AuthProviderId, organization?: string, providerCallbackUrl?: string) => {
-      if (guidedCallbackPath === undefined) startUtsBrowserSignIn(callbackUrl);
-      else {
-        await prepareProof();
-        await signIn(
-          provider,
-          { callbackUrl: providerCallbackUrl ?? callbackUrl },
-          organization ? { organization } : undefined
-        );
+      // `UTS_BROWSER_SESSIONS` selects the path up front: a guided proof and the NextAuth sign-in
+      // use the chosen provider; only an ordinary UTS sign-in starts the UTS authorization.
+      if (utsSignIn && guidedCallbackPath === undefined) {
+        startUtsBrowserSignIn(callbackUrl);
+        return;
       }
+      await prepareProof();
+      const options = { callbackUrl: providerCallbackUrl ?? callbackUrl };
+      if (organization) await signIn(provider, options, { organization });
+      else await signIn(provider, options);
     },
-    [guidedCallbackPath, callbackUrl, prepareProof]
+    [utsSignIn, guidedCallbackPath, callbackUrl, prepareProof]
   );
   const realHint = useSignInHint();
   // Use storybook hint if provided, otherwise use real hint from localStorage

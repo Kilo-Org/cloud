@@ -21,12 +21,6 @@ function servingDeployment() {
   Object.assign(process.env, SERVING_ENV);
 }
 
-function previewDeployment() {
-  delete process.env.VERCEL;
-  process.env.VERCEL_ENV = 'preview';
-  process.env.VERCEL_TARGET_ENV = 'preview';
-}
-
 const context = (nextauth: string[]) => ({ params: Promise.resolve({ nextauth }) });
 
 beforeEach(() => {
@@ -43,16 +37,33 @@ afterEach(() => {
 });
 
 describe('GET /api/auth/[...nextauth]', () => {
-  test('a preview deployment has no browser sign-in at all', async () => {
-    previewDeployment();
-    for (const path of ['signin/google', 'callback/google?code=x&state=y', 'session']) {
-      const response = await GET(
-        new NextRequest(`https://app.kilo.ai/api/auth/${path}`),
-        context(path.split(/[/?]/))
+  test.each([
+    ['the switch is off', { UTS_BROWSER_SESSIONS: undefined }],
+    ['on a preview deployment', { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' }],
+  ])('every NextAuth action is served by NextAuth as before when %s', async (_case, env) => {
+    const replaced = jest.replaceProperty(process, 'env', { ...process.env, ...env });
+    try {
+      for (const path of ['signin/google', 'callback/google?code=x&state=y', 'session', 'csrf']) {
+        const response = await GET(
+          new NextRequest(`https://app.kilo.ai/api/auth/${path}`),
+          context(path.split('?')[0].split('/'))
+        );
+        expect(response.status).toBe(200);
+      }
+      const signIn = await POST(
+        new NextRequest('https://app.kilo.ai/api/auth/signin/google', {
+          method: 'POST',
+          headers: { origin: 'https://app.kilo.ai' },
+          body: new URLSearchParams({ callbackUrl: '/profile' }),
+        }),
+        context(['signin', 'google'])
       );
-      expect(response.status).toBe(404);
+      expect(signIn.status).toBe(200);
+      expect(mockNextAuthHttpHandler).toHaveBeenCalledTimes(5);
+      expect(mockGetBrowserSessionState).not.toHaveBeenCalled();
+    } finally {
+      replaced.restore();
     }
-    expect(mockNextAuthHttpHandler).not.toHaveBeenCalled();
   });
 
   test.each([

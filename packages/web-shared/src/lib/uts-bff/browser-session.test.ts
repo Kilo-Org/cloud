@@ -125,7 +125,7 @@ async function signIn(subject = SUBJECT, cookieHeader = '') {
 }
 
 describe('setup', () => {
-  test('uses the registered callback and the issuer of each serving environment, nothing off', () => {
+  test('uses the registered callback and the issuer of each environment, nothing when off', () => {
     expect(setup).toMatchObject({
       environment: 'development',
       issuer: 'http://localhost:8800',
@@ -133,6 +133,7 @@ describe('setup', () => {
       appOrigin: 'http://localhost:3000',
     });
     const production = browserSessionSetup({
+      UTS_BROWSER_SESSIONS: 'on',
       VERCEL_ENV: 'production',
       VERCEL_TARGET_ENV: 'production',
     });
@@ -142,6 +143,7 @@ describe('setup', () => {
       appOrigin: 'https://app.kilo.ai',
     });
     const staging = browserSessionSetup({
+      UTS_BROWSER_SESSIONS: 'on',
       VERCEL_ENV: 'preview',
       VERCEL_TARGET_ENV: 'staging',
     });
@@ -149,13 +151,17 @@ describe('setup', () => {
       issuer: 'https://uts-staging.kiloapps.io',
       redirectUri: 'https://staging-app.kilo.ai/api/auth/uts/callback',
     });
+    expect(browserSessionSetup({})).toBeNull();
     expect(
       browserSessionSetup({
+        UTS_BROWSER_SESSIONS: 'on',
         VERCEL_ENV: 'preview',
         VERCEL_TARGET_ENV: 'preview',
       })
     ).toBeNull();
-    expect(browserSessionSetup({ VERCEL: '1', VERCEL_ENV: 'production' })).toBeNull();
+    expect(
+      browserSessionSetup({ UTS_BROWSER_SESSIONS: 'on', VERCEL: '1', VERCEL_ENV: 'production' })
+    ).toBeNull();
   });
 
   test('development accepts a loopback APP_URL_OVERRIDE on localhost or 127.0.0.1 only', () => {

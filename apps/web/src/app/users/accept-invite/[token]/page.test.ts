@@ -182,17 +182,25 @@ describe('an invite rejected after UTS sign-in', () => {
   });
 });
 
-describe('a non-serving deployment', () => {
+describe.each([
+  ['with the switch off', { UTS_BROWSER_SESSIONS: undefined }],
+  ['outside a serving deployment', { VERCEL_TARGET_ENV: 'preview' }],
+])('the NextAuth browser session %s', (_case, env) => {
   beforeEach(() => {
-    process.env.VERCEL_TARGET_ENV = 'preview';
+    jest.replaceProperty(process, 'env', { ...process.env, ...env });
   });
 
-  test('unscoped browser credentials do not authorize an acceptance', async () => {
+  test('gives its provenance as before and a UTS cookie is ignored', async () => {
+    const user = await insertTestUser();
     requestWith({ cookie: 'kilo-web-session=ignored; next-auth.session-token=x' });
+    legacySession(user, { authProvider: 'workos', sso: 'org-1' });
 
-    await expect(renderPage()).rejects.toThrow(`NEXT_REDIRECT:${SIGN_IN_URL}`);
-    expect(acceptOrganizationInvite).not.toHaveBeenCalled();
-    expect(mockGetServerSession).not.toHaveBeenCalled();
+    await renderPage();
+    expect(acceptOrganizationInvite).toHaveBeenCalledTimes(1);
+    expect(acceptOrganizationInvite).toHaveBeenCalledWith(user.id, TOKEN, {
+      provider: 'workos',
+      ssoSourceOrganizationId: 'org-1',
+    });
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 

@@ -15,7 +15,7 @@ import {
   type BrowserContinuation,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { createOrUpdateUser } from '@/lib/user';
-import { guidedUtsConnection, prepareGuidedResume } from './guided-migration-client';
+import { guidedUtsConnection } from './guided-migration-client';
 import type { LegacyBrowserFacts } from './legacy-browser-attempt';
 
 const enrollmentSchema = z.object({
@@ -31,36 +31,26 @@ export function readEnrollmentState(proof: BrowserContinuation) {
   return state?.snapshot.app_user_id === proof.user_id ? state : undefined;
 }
 
-export type GuidedEnrollmentResult =
-  | {
-      status: 'completed';
-      userId: string;
-      /** The Web app's own interrupted authorization the issuer will resume, when there is one. */
-      webAuthorizationState?: string;
-    }
-  | { status: 'refused' | 'unavailable' };
+export type GuidedEnrollmentResult = { status: 'completed' | 'refused' | 'unavailable' };
 
 /**
  * A new account from a verified email proof of the guided "Create an account" step. The account
  * and its enrollment (the exact UTS import snapshot and a resume token) are created in one
  * transaction and attached to the receipt, so a retry after any later failure continues with the
- * same subject and never creates a second account. The account is then imported to UTS and the
- * issuer flow is prepared to resume as that subject.
+ * same subject and never creates a second account. The account is then imported to UTS. The
+ * issuer flow resumes only from the resume route, which prepares the grant and binds the
+ * interrupted Web sign-in to this account before it hands over the resume token.
  */
 export async function completeGuidedEnrollment({
   receipt,
   proof,
   facts,
   headers,
-  attempt,
-  flow,
 }: {
   receipt: string;
   proof: BrowserContinuation;
   facts: LegacyBrowserFacts;
   headers: Headers;
-  attempt: string;
-  flow: string | null;
 }): Promise<GuidedEnrollmentResult> {
   const connection = guidedUtsConnection();
   if (!connection) return { status: 'unavailable' };
@@ -121,22 +111,5 @@ export async function completeGuidedEnrollment({
   if (imported.outcome !== 'imported' && imported.outcome !== 'already_imported') {
     return { status: 'refused' };
   }
-  if (flow === null) return { status: 'completed', userId: subject };
-  const prepared = await prepareGuidedResume({
-    flow_id: flow,
-    intent_id: attempt,
-    app_user_id: subject,
-    resume_token: state.resumeToken,
-    kind: 'mailbox',
-  });
-  if (prepared?.status === 'prepared') {
-    return {
-      status: 'completed',
-      userId: subject,
-      ...(prepared.web_authorization_state === undefined
-        ? {}
-        : { webAuthorizationState: prepared.web_authorization_state }),
-    };
-  }
-  return { status: prepared?.status === 'denied' ? 'refused' : 'unavailable' };
+  return { status: 'completed' };
 }

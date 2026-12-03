@@ -63,7 +63,11 @@ export async function GET(request: NextRequest): Promise<Response> {
   if (setup === null) return browserSessionResponse({ status: 404 });
   const secure = setup.appOrigin.startsWith('https://');
   const cookieHeader = request.headers.get('cookie');
-  const attempt: { reservation?: { operation: string; authority: BrowserAuthority } } = {};
+  const attempt: {
+    reservation?: { operation: string; authority: BrowserAuthority };
+    /** Only the consumed start named the account: a reload cannot claim this sign-in again. */
+    boundByStart?: true;
+  } = {};
   const reserve = async (state: string, code: string, reauth?: true) => {
     const selected = await readBrowserAuthority(cookieHeader, secure);
     if (selected.kind === 'unavailable') return { kind: 'retry' as const };
@@ -132,8 +136,12 @@ export async function GET(request: NextRequest): Promise<Response> {
           // credential only for a bound claim, then use the same atomic claim and scope checks.
           // With no such session, a guided move's verified passkey proof bound this start to the
           // proved account; the exchanged session must then be that account.
-          bound = (await readInitialSubject()) ?? forSubject(expectedSubjectOf(pending));
-          if (onClaim(pending) !== null) consumed = await consume();
+          const prior = await readInitialSubject();
+          bound = prior ?? forSubject(expectedSubjectOf(pending));
+          if (onClaim(pending) !== null) {
+            consumed = await consume();
+            if (consumed && prior === null) attempt.boundByStart = true;
+          }
         }
         if (!consumed) {
           return reauth || onClaim(pending) !== null
@@ -239,6 +247,23 @@ export async function GET(request: NextRequest): Promise<Response> {
       });
     }
     case 'retry':
+      if (claim !== undefined && attempt.boundByStart) {
+        // The claim consumed the only record of the account this start was bound to, so a reload
+        // would find nothing to claim. Free the browser for a new sign-in and say so.
+        try {
+          await releaseBrowserAuthority(claim.authority, claim.operation);
+        } catch {
+          return browserSessionResponse({
+            status: 503,
+            text: 'This browser could not confirm its sign-in.',
+          });
+        }
+        return browserSessionResponse({
+          status: 503,
+          text: 'The sign-in could not finish. Start the sign-in again.',
+          setCookies: [...outcome.setCookies],
+        });
+      }
       return browserSessionResponse({
         status: 503,
         text: 'The sign-in could not finish yet. Reload this page to try again.',

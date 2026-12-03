@@ -19,7 +19,6 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { cookieValues } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import {
-  carryGuidedWebSignIn,
   ownsBrowserReservation,
   consumeBrowserContinuation,
   hasBrowserBinding,
@@ -153,29 +152,14 @@ export async function POST(request: NextRequest): Promise<Response> {
         proof,
         facts: facts.data,
         headers: request.headers,
-        attempt,
-        flow: enrollment.flow,
       });
       if (enrolled.status !== 'completed') {
         return enrolled.status === 'unavailable'
           ? unavailable()
           : refused(409, 'fresh_sign_in_required', moveAccount);
       }
-      if (enrolled.webAuthorizationState !== undefined) {
-        // The resumed Web authorization may finish only as the new account: bind it to this
-        // receipt's own binding and generation, or do not resume.
-        const carried = await carryGuidedWebSignIn(
-          cookieHeader,
-          secure,
-          enrolled.webAuthorizationState,
-          {
-            userId: enrolled.userId,
-            proof: { binding: authority.binding_hash, generation: authority.generation },
-          }
-        );
-        if (carried === 'unavailable') return unavailable();
-        if (carried !== 'carried') return refused(409, 'fresh_sign_in_required', moveAccount);
-      }
+      // The resume route prepares the issuer grant and hands over its token only after it binds
+      // the interrupted Web sign-in to the new account.
       const resume = new URLSearchParams({ attempt, flow: enrollment.flow ?? '' });
       return browserSessionResponse({
         status: 200,

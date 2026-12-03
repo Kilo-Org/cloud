@@ -147,11 +147,71 @@ async function replacingStaleUtsSession(
   });
 }
 
+const issuesNextAuthSession = (response: Response) =>
+  response.status < 400 &&
+  response.headers.getSetCookie().some(value => nextAuthSessionCookieWrite(value) === 'issue');
+
+/**
+ * The NextAuth sign-in, entry and session exactly as before, wherever `UTS_BROWSER_SESSIONS` does
+ * not select UTS (switch off, or a deployment without a registered UTS callback). A browser held
+ * by a scoped (app-bound) authority keeps its scoped answers and reauthentication.
+ */
+async function nextAuthHandler(
+  request: NextRequest,
+  context: { params: Promise<{ nextauth: string[] }> }
+) {
+  const cookie = request.headers.get('cookie');
+  const scoped =
+    hasScopedBrowserAuthority(cookie) ||
+    (hasBrowserBinding(cookie) &&
+      (await readBrowserAuthority(cookie, NEXTAUTH_URL.startsWith('https://'))).kind !== 'initial');
+  const { nextauth } = await context.params;
+  const [action, provider] = nextauth;
+  if (nextauth.length === 1 && action === 'session' && scoped) {
+    return NextResponse.json(
+      { browserAuthority: 'scoped' },
+      { headers: { 'Cache-Control': 'no-store' } }
+    );
+  }
+  const scopedReauth =
+    provider !== 'openai' &&
+    ((scoped && (action === 'signin' || action === 'callback')) ||
+      (action === 'callback' && hasScopedOAuthAttempt(cookie)));
+  if (scoped && action === 'signout') {
+    return NextResponse.json({ error: 'browser_action_unavailable' }, { status: 409 });
+  }
+  if (request.method === 'GET') {
+    // NextAuth v4 returns 500 for unsupported GET callbacks to credentials providers.
+    if (action === 'callback' && (provider === 'email' || provider === 'passkey')) {
+      return new Response('Method Not Allowed', { status: 405, headers: { Allow: 'POST' } });
+    }
+  }
+  // A sign-in completed by this request sets the browser device cookie on
+  // the response NextAuth builds.
+  const authRequest = stripGitHubIssParam(request);
+  return withWebSignInDevice(
+    request,
+    async () => {
+      if (!scopedReauth) return nextAuthHttpHandler(authRequest, context);
+      return withLegacyBrowserAttempt(
+        request,
+        nextauth,
+        async (attempt, secure = false) =>
+          attempt === undefined
+            ? nextAuthHttpHandler(authRequest, context)
+            : nextAuthHttpHandler(authRequest, context, options =>
+                legacyOAuthAttemptOptions(options, attempt, secure)
+              ),
+        'reauth'
+      );
+    },
+    issuesNextAuthSession
+  );
+}
+
 async function handler(request: NextRequest, context: { params: Promise<{ nextauth: string[] }> }) {
   const environment = utsBrowserSessionEnvironment();
-  // A deployment without a registered UTS callback (a Vercel preview) has no browser sign-in at
-  // all: NextAuth is not a fallback, so every sign-in action is absent here.
-  if (environment === null) return new Response(null, { status: 404 });
+  if (environment === null) return nextAuthHandler(request, context);
   const cookie = request.headers.get('cookie');
   const { nextauth } = await context.params;
   const [action, provider] = nextauth;
@@ -249,9 +309,7 @@ async function handler(request: NextRequest, context: { params: Promise<{ nextau
         ? response
         : replacingStaleUtsSession(request, response);
     },
-    response =>
-      response.status < 400 &&
-      response.headers.getSetCookie().some(value => nextAuthSessionCookieWrite(value) === 'issue')
+    issuesNextAuthSession
   );
 }
 

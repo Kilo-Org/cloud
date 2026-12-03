@@ -6,6 +6,15 @@ const mockRedirect = jest.fn((path: string) => {
   throw new Error(`redirect:${path}`);
 });
 const mockHeaders = jest.fn();
+const mockGetUserFromAuth = jest.fn();
+
+jest.mock('@kilocode/web-shared/lib/user/server', () => ({
+  getUserFromAuth: (...args: unknown[]) => mockGetUserFromAuth(...args),
+}));
+
+jest.mock('@/components/auth/SignInForm', () => ({
+  SignInForm: ({ title }: { title: string }) => React.createElement('h1', null, title),
+}));
 
 jest.mock('next/navigation', () => ({
   redirect: (path: string) => mockRedirect(path),
@@ -22,17 +31,17 @@ const START_PATH = '/api/auth/uts/start?callbackPath=%2Fusers%2Fafter-sign-in';
 
 beforeEach(() => {
   mockHeaders.mockReset().mockResolvedValue(new Headers());
+  mockGetUserFromAuth.mockReset().mockResolvedValue({ user: null });
   mockRedirect.mockClear();
-  delete process.env.VERCEL;
-  delete process.env.VERCEL_ENV;
-  delete process.env.VERCEL_TARGET_ENV;
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    UTS_BROWSER_SESSIONS: 'on',
+    VERCEL: undefined,
+    VERCEL_ENV: undefined,
+    VERCEL_TARGET_ENV: undefined,
+  });
 });
-
-function previewDeployment() {
-  process.env.VERCEL = '1';
-  process.env.VERCEL_ENV = 'preview';
-  process.env.VERCEL_TARGET_ENV = 'preview';
-}
+afterEach(() => jest.restoreAllMocks());
 
 describe('SignInPage', () => {
   it('starts the UTS sign-in with no prior Web session', async () => {
@@ -84,11 +93,26 @@ describe('SignInPage', () => {
     }
   );
 
-  it('disables sign-in on a preview deployment and links to the canonical app', async () => {
-    previewDeployment();
-    const html = renderToStaticMarkup(await SignInPage({ searchParams: Promise.resolve({}) }));
-    expect(html).toContain('Sign-in is unavailable here.');
-    expect(html).toContain('https://app.kilo.ai');
+  it.each([
+    ['the switch is off', { UTS_BROWSER_SESSIONS: undefined }],
+    ['the switch has any other value', { UTS_BROWSER_SESSIONS: 'true' }],
+    [
+      'a preview deployment serves no UTS sign-in',
+      { VERCEL: '1', VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' },
+    ],
+  ])('serves the NextAuth sign-in form, never a UTS start, when %s', async (_case, env) => {
+    Object.assign(process.env, env);
+    for (const searchParams of [{}, { callbackPath: '/profile' }, { error: 'OAuthCallback' }]) {
+      const html = renderToStaticMarkup(
+        await SignInPage({ searchParams: Promise.resolve(searchParams) })
+      );
+      expect(html).toContain('<h1>Welcome.</h1>');
+      expect(html).not.toContain('/api/auth/uts/start');
+    }
+    const sso = renderToStaticMarkup(
+      await SignInPage({ searchParams: Promise.resolve({ sso: 'true' }) })
+    );
+    expect(sso).toContain('<h1>Enterprise SSO</h1>');
     expect(mockRedirect).not.toHaveBeenCalled();
   });
 });

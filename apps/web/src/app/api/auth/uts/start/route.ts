@@ -18,30 +18,25 @@ import {
   staleBrowserAuthorityCookies,
   storeBrowserContinuation,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
-import { utsBrowserSignInEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 
 /**
  * Starts a UTS browser sign-in (design 5.5): a new PKCE transaction in an HTTP-only cookie, then a
- * 303 to the environment's UTS authorization endpoint. 404 wherever the deployment does not
- * serve UTS browser sessions; 503, never a legacy sign-in, while `UTS_BROWSER_SESSIONS` is not on
- * (the switch the issuer's `kilo-web` authorization reads too). Only a navigation the app started
- * (or a typed URL) on the origin of the registered callback may start one, since the transaction
- * cookie must come back to that callback. `callbackPath` names the app page to return to; anything
- * that is not a page path returns to `/`. No prior Web session is required: UTS is the browser
- * sign-in.
+ * 303 to the environment's UTS authorization endpoint. 404 wherever `UTS_BROWSER_SESSIONS` does
+ * not select the UTS browser sign-in (the NextAuth sign-in serves there, as before). Only a
+ * navigation the app started (or a typed URL) on the origin of the registered callback may start
+ * one, since the transaction cookie must come back to that callback. `callbackPath` names the app
+ * page to return to; anything that is not a page path returns to `/`. No prior Web session is
+ * required: UTS is the browser sign-in.
  */
 export async function GET(request: NextRequest): Promise<Response> {
   const reauth = request.nextUrl.searchParams.getAll('reauth');
   const setup = browserSessionSetup();
-  if (setup === null || utsBrowserSignInEnvironment() === null) {
-    return setup === null && reauth.length === 0
+  if (setup === null) {
+    return reauth.length === 0
       ? browserSessionResponse({ status: 404 })
       : browserSessionResponse({
           status: 503,
-          text:
-            reauth.length === 0
-              ? 'Sign-in is temporarily unavailable. Try again in a few minutes.'
-              : 'A new sign-in is unavailable. Your current session has not ended.',
+          text: 'A new sign-in is unavailable. Your current session has not ended.',
         });
   }
   if (

@@ -891,12 +891,19 @@ test('an OpenAI JWT issuance is rejected outright on the scoped arm', async () =
   assertNoConnectionEffects();
 });
 
-test('a deployment without a UTS browser callback cannot start an OpenAI sign-in', async () => {
-  process.env.VERCEL_TARGET_ENV = 'preview';
-  const response = await start(new URLSearchParams({ callbackUrl: '/profile' }));
-  expect(response.status).toBe(404);
-  expect(response.headers.getSetCookie()).toEqual([]);
-  expect(mockFramework).not.toHaveBeenCalled();
+test.each([
+  ['with the switch off', { UTS_BROWSER_SESSIONS: 'off' }],
+  ['without a UTS browser callback', { VERCEL_TARGET_ENV: 'preview' }],
+])('a deployment %s keeps the raw NextAuth OpenAI sign-in', async (_case, env) => {
+  Object.assign(process.env, env);
+  const request = new NextRequest(
+    `${app}/api/auth/signin/openai?scope=legacy&force_reconsent=true`,
+    { method: 'POST', body: new URLSearchParams({ callbackUrl: '/profile' }) }
+  );
+  await startRoute(request, signInContext);
+  const [[options, forwardedRequest]] = mockFramework.mock.calls;
+  expect(forwardedRequest).toBe(request);
+  expect(options.providers.map(provider => provider.id)).toEqual(['openai']);
   expect(browser.storeBrowserContinuation).not.toHaveBeenCalled();
   assertNoConnectionEffects();
 });

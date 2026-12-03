@@ -7,7 +7,7 @@ import {
   UTS_GUIDED_WEB_PATH,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
-import { utsBrowserSignInEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { utsBrowserSessionEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 
 export const MOVE_ACCOUNT_PATH = UTS_GUIDED_WEB_PATH;
 export const GUIDED_FINISH_PATH = `${MOVE_ACCOUNT_PATH}/finish`;
@@ -49,7 +49,7 @@ export function guidedLegacyIntent(path: string | null | undefined) {
  * starts UTS browser sign-ins (`UTS_BROWSER_SESSIONS=on`), the switch the issuer reads too.
  */
 export function guidedMigrationEnvironment() {
-  return utsBrowserSignInEnvironment();
+  return utsBrowserSessionEnvironment();
 }
 
 export function guidedResumeUrl(environment: UtsEnvironment): string {

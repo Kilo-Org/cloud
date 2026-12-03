@@ -245,22 +245,14 @@ describe('UTS browser session routes', () => {
     expect((await end(new Request(`${APP}/api/auth/uts/end`, { method: 'POST' }))).status).toBe(
       404
     );
-    // A preview deployment has no browser sign-in at all: NextAuth is not a fallback.
-    expect(
-      (
-        await nextAuthGet(navigation(`${APP}/api/auth/signin/google`), {
-          params: Promise.resolve({ nextauth: ['signin', 'google'] }),
-        })
-      ).status
-    ).toBe(404);
   });
 
-  test('start is unavailable, never a legacy sign-in, until UTS_BROWSER_SESSIONS is on', async () => {
+  test('start is absent while UTS_BROWSER_SESSIONS is off: the NextAuth sign-in serves', async () => {
     const prior = process.env.UTS_BROWSER_SESSIONS;
     process.env.UTS_BROWSER_SESSIONS = 'off';
     try {
       const response = await start(navigation(`${APP}/api/auth/uts/start?callbackPath=/profile`));
-      expect(response.status).toBe(503);
+      expect(response.status).toBe(404);
       expect(response.headers.get('location')).toBeNull();
       expect(response.headers.getSetCookie()).toEqual([]);
     } finally {

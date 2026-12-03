@@ -6,9 +6,9 @@ import { toast } from 'sonner';
 import { z } from 'zod';
 
 /**
- * The session family of this deployment's browser pages, as the root layout decides it:
- * `nextauth`, NextAuth's own client as before; `uts`, the session the server decides for either
- * family, which never renews a NextAuth cookie.
+ * The session family of this deployment's browser pages, as the root layout decides it from
+ * `UTS_BROWSER_SESSIONS`: `nextauth`, NextAuth's own client as before; `uts`, the session the
+ * server decides for either family, which never renews a NextAuth cookie.
  */
 export type BrowserSessionMode = 'nextauth' | 'uts' | 'unresolved';
 
@@ -17,6 +17,12 @@ export const BrowserSessionModeContext = createContext<BrowserSessionMode>('next
 export function useBrowserSessionMode(): BrowserSessionMode {
   return useContext(BrowserSessionModeContext);
 }
+
+/**
+ * Whether `UTS_BROWSER_SESSIONS` selects the UTS browser sign-in here, as the root layout decides
+ * it: a sign-in form starts the UTS authorization; otherwise it signs in with NextAuth as before.
+ */
+export const UtsSignInContext = createContext(false);
 
 /** This browser's sign-out is not confirmed: every cookie stays, so repeating it reaches UTS. */
 export class SignOutUnfinishedError extends Error {

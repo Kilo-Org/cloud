@@ -6,6 +6,7 @@ import { kilocode_users } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
+  carryGuidedWebSignIn,
   createBrowserBinding,
   readBrowserAuthority,
   readBrowserContinuation,
@@ -130,6 +131,15 @@ function realAccountCreation() {
   jest.mocked(createOrUpdateUser).mockImplementation(actual.createOrUpdateUser);
 }
 
+function resumeNavigation(browser: { cookie: string }) {
+  return (path: string, cookie = browser.cookie) =>
+    resumeEnrollment(
+      new NextRequest(`${origin}${path}`, {
+        headers: { cookie, 'sec-fetch-site': 'same-origin' },
+      })
+    );
+}
+
 test('a new account survives a lost import, binds the interrupted Web sign-in and resumes only its flow', async () => {
   const address = `new-${randomUUID()}@example.com`;
   const flow = randomUUID();
@@ -138,7 +148,7 @@ test('a new account survives a lost import, binds the interrupted Web sign-in an
   const browser = await enrollmentBrowser(`/users/move-account/signup?flow=${flow}`, address);
   jest
     .mocked(prepareGuidedResume)
-    .mockResolvedValueOnce({ status: 'prepared', web_authorization_state: browser.startState });
+    .mockResolvedValue({ status: 'prepared', web_authorization_state: browser.startState });
 
   const first = await browser.complete();
   expect(first.status).toBe(503);
@@ -148,7 +158,6 @@ test('a new account survives a lost import, binds the interrupted Web sign-in an
     .from(kilocode_users)
     .where(eq(kilocode_users.google_user_email, address));
   expect(created).toHaveLength(1);
-  expect(prepareGuidedResume).not.toHaveBeenCalled();
 
   const response = await browser.complete();
   expect(response.status).toBe(200);
@@ -164,6 +173,15 @@ test('a new account survives a lost import, binds the interrupted Web sign-in an
   expect(importAccount).toHaveBeenCalledWith(
     expect.objectContaining({ app_user_id: created[0].id, primary_email: address })
   );
+  // Completion prepares no issuer grant: only the resume route does, right before it binds.
+  expect(prepareGuidedResume).not.toHaveBeenCalled();
+
+  const navigate = resumeNavigation(browser);
+  expect((await navigate(expected.replace(flow, randomUUID()))).status).toBe(409);
+  expect((await navigate(expected, browser.binding)).status).toBe(409);
+  expect(prepareGuidedResume).not.toHaveBeenCalled();
+  const handoff = await navigate(`${expected}&redirect=https://other.example`);
+  expect(handoff.status).toBe(200);
   const [grant] = jest.mocked(prepareGuidedResume).mock.calls[0];
   expect(grant).toMatchObject({
     app_user_id: created[0].id,
@@ -178,21 +196,61 @@ test('a new account survives a lost import, binds the interrupted Web sign-in an
   expect(await readBrowserContinuation(browser.otherStart, 'uts_start')).toMatchObject({
     facts: null,
   });
-
-  const navigate = (path: string, cookie = browser.cookie) =>
-    resumeEnrollment(
-      new NextRequest(`${origin}${path}`, {
-        headers: { cookie, 'sec-fetch-site': 'same-origin' },
-      })
-    );
-  expect((await navigate(expected.replace(flow, randomUUID()))).status).toBe(409);
-  expect((await navigate(expected, browser.binding)).status).toBe(409);
-  const handoff = await navigate(`${expected}&redirect=https://other.example`);
-  expect(handoff.status).toBe(200);
   const html = await handoff.text();
   expect(html).toContain('action="http://localhost:8800/signin/guided/resume"');
   expect(html).toContain(`name="resume_token" value="${grant.resume_token}"`);
   expect(html).not.toContain('other.example');
+  // A repeated resume finds the start it already bound and hands over the same token.
+  const again = await navigate(expected);
+  expect(again.status).toBe(200);
+  expect(await again.text()).toContain(`name="resume_token" value="${grant.resume_token}"`);
+});
+
+test('a resume whose Web sign-in cannot be bound to the new account hands over no token', async () => {
+  const address = `lost-${randomUUID()}@example.com`;
+  const flow = randomUUID();
+  realAccountCreation();
+  importsWith({ outcome: 'imported' });
+  const browser = await enrollmentBrowser(`/users/move-account/signup?flow=${flow}`, address);
+  expect((await browser.complete()).status).toBe(200);
+  const navigate = resumeNavigation(browser);
+  const path = `/users/move-account/signup/resume?attempt=${browser.attempt}&flow=${flow}`;
+
+  // The issuer names a Web start this browser no longer holds: the carry is lost.
+  jest.mocked(prepareGuidedResume).mockResolvedValue({
+    status: 'prepared',
+    web_authorization_state: randomBytes(32).toString('base64url'),
+  });
+  const lost = await navigate(path);
+  expect(lost.status).toBe(409);
+  expect(await lost.text()).not.toContain('resume_token');
+
+  // The start was already bound to another account: never rebound, never resumed.
+  const other = await insertTestUser();
+  const selected = await readBrowserAuthority(browser.binding, false);
+  if (selected.kind !== 'initial') throw new Error('Expected the enrollment browser binding');
+  expect(
+    await carryGuidedWebSignIn(browser.binding, false, browser.startState, {
+      userId: other.id,
+      proof: {
+        binding: selected.authority.binding_hash,
+        generation: selected.authority.generation,
+      },
+    })
+  ).toBe('carried');
+  jest
+    .mocked(prepareGuidedResume)
+    .mockResolvedValue({ status: 'prepared', web_authorization_state: browser.startState });
+  const taken = await navigate(path);
+  expect(taken.status).toBe(409);
+  expect(await taken.text()).not.toContain('resume_token');
+  expect(await readBrowserContinuation(browser.startState, 'uts_start')).toMatchObject({
+    facts: { expected_subject: other.id },
+  });
+
+  // A denied grant hands over nothing either.
+  jest.mocked(prepareGuidedResume).mockResolvedValue({ status: 'denied' });
+  expect((await navigate(path)).status).toBe(409);
 });
 
 test('a new account proof cannot claim an existing account at the same address', async () => {

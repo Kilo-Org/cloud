@@ -263,6 +263,27 @@ test.each(['other-subject', null])(
   }
 );
 
+test('a transient failure of a start bound only by its own record frees the browser to start again', async () => {
+  proof = { ...startProof, facts: { expected_subject: launchedSubject } };
+
+  const first = await callback();
+  expect(lastReservation).toMatchObject({ kind: 'ready', expectedSubject: launchedSubject });
+  expect(first.status).toBe(503);
+  expect(await first.text()).toBe('The sign-in could not finish. Start the sign-in again.');
+  const ordinary = createHash('sha256').update(state).update('\0').update(code).digest('hex');
+  expect(releaseBrowserAuthority).toHaveBeenCalledWith(
+    initial,
+    `${ordinary}\0cohort\0${launchedSubject}`
+  );
+  expect(publishBrowserAuthority).not.toHaveBeenCalled();
+
+  // The consumed start named the account; a reload finds nothing to claim and never signs in.
+  const reload = await callback();
+  expect(reload.status).toBe(400);
+  expect(lastReservation).toEqual({ kind: 'stale' });
+  expect(publishBrowserAuthority).not.toHaveBeenCalled();
+});
+
 test('a reauth callback uses only the reauth subject and the existing issue claim', async () => {
   authority = { ...initial, user_id: launchedSubject, family: 'uts' };
   proof = { ...startProof, user_id: launchedSubject };

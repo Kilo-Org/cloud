@@ -5,11 +5,13 @@ import {
   isAppOriginRequest,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import {
+  carryGuidedWebSignIn,
   readBrowserAuthority,
   readBrowserContinuation,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { readEnrollmentState } from '@/lib/auth/guided-enrollment';
 import { guidedIssuerForm } from '@/lib/auth/guided-issuer-form';
+import { prepareGuidedResume } from '@/lib/auth/guided-migration-client';
 import {
   guidedFlowIdSchema,
   guidedLegacyIntent,
@@ -24,7 +26,12 @@ import { isSameOriginNavigation } from '@/lib/auth/same-origin';
 
 /**
  * Hands a completed enrollment back to the issuer flow it came from: a same-origin navigation of
- * the browser that holds the enrollment receipt posts that receipt's resume token to the issuer.
+ * the browser that holds the enrollment receipt prepares the issuer's resume grant for the new
+ * account and posts that receipt's resume token to the issuer. When the move interrupted the Web
+ * app's own sign-in, that sign-in is first bound to the new account (`expected_subject`) on this
+ * receipt's binding and generation; without that exact carry the token never leaves the server,
+ * since the resumed authorization could otherwise finish as any account. Preparing and carrying
+ * repeat safely, so a retry after a lost carry binds it again or is refused.
  */
 export async function GET(request: NextRequest) {
   const environment = guidedMigrationEnvironment();
@@ -74,6 +81,26 @@ export async function GET(request: NextRequest) {
       !enrolled
     ) {
       return browserSessionResponse({ status: 409 });
+    }
+    const subject = enrolled.snapshot.app_user_id;
+    const prepared = await prepareGuidedResume({
+      flow_id: flow,
+      intent_id: attempt,
+      app_user_id: subject,
+      resume_token: enrolled.resumeToken,
+      kind: 'mailbox',
+    });
+    if (prepared?.status !== 'prepared') {
+      return browserSessionResponse({ status: prepared?.status === 'denied' ? 409 : 503 });
+    }
+    if (prepared.web_authorization_state !== undefined) {
+      const carried = await carryGuidedWebSignIn(cookie, secure, prepared.web_authorization_state, {
+        userId: subject,
+        proof: { binding: authority.binding_hash, generation: authority.generation },
+      });
+      if (carried !== 'carried') {
+        return browserSessionResponse({ status: carried === 'unavailable' ? 503 : 409 });
+      }
     }
     return guidedIssuerForm(new URL(guidedResumeUrl(environment)), {
       flow_id: flow,

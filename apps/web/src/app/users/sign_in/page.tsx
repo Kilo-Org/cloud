@@ -1,53 +1,65 @@
 import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import Link from 'next/link';
-import { firstPartyClient, KILO_WEB_CLIENT_ID } from '@kilocode/uts-contracts';
+import { allow_fake_login } from '@kilocode/web-shared/lib/constants';
 import { utsBrowserSessionEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { getAuthPageProps } from '@/lib/auth/auth-page-wrapper';
 import getSignInCallbackUrl from '@/lib/getSignInCallbackUrl';
 import { AuthPageLayout } from '@/components/auth/AuthPageLayout';
+import { SignInForm } from '@/components/auth/SignInForm';
 import { Button } from '@/components/ui/button';
 import React from 'react';
 
-/**
- * The one browser sign-in entry. A deployment that serves UTS browser sessions sends the browser
- * straight to `/api/auth/uts/start`, which starts the existing PKCE authorization flow; no prior
- * Web session is required and NextAuth is not a fallback. An arrival from another site gets an
- * app-origin Continue action, because the start route admits only app-origin and direct
- * navigations. An error the UTS callback returned is shown with a retry, never a NextAuth form. A
- * deployment without a registered UTS callback (a Vercel preview) has no browser sign-in, so it
- * says so and links to the canonical app.
- */
-function canonicalAppOrigin(): string {
-  const registered = firstPartyClient(KILO_WEB_CLIENT_ID);
-  if (registered?.kind !== 'confidential_web') return 'https://app.kilo.ai';
-  const [redirectUri] = registered.redirectUris.production;
-  return redirectUri === undefined ? 'https://app.kilo.ai' : new URL(redirectUri).origin;
+/** The NextAuth sign-in form, wherever `UTS_BROWSER_SESSIONS` does not select UTS. */
+async function NextAuthSignInPage({
+  searchParams,
+}: {
+  searchParams: Promise<NextAppSearchParams>;
+}) {
+  const { params, error, accountMismatch } = await getAuthPageProps(searchParams);
+  const ssoMode = params['sso'] === 'true' || !!params['domain'];
+  const isSignUp = params['signup'] === 'true';
+
+  return (
+    <AuthPageLayout>
+      <div className="mt-4 flex flex-col items-center">
+        <SignInForm
+          searchParams={params}
+          error={error}
+          isSignUp={isSignUp}
+          allowFakeLogin={allow_fake_login}
+          title={ssoMode ? 'Enterprise SSO' : isSignUp ? 'Create your account' : 'Welcome.'}
+          subtitle={
+            ssoMode
+              ? "Enter your work email address to sign in with your organization's Single Sign-On"
+              : isSignUp
+                ? 'Sign up to get started'
+                : 'Sign in or create an account to get started'
+          }
+          ssoMode={ssoMode}
+          emailOnly={ssoMode}
+          accountMismatch={accountMismatch}
+        />
+      </div>
+    </AuthPageLayout>
+  );
 }
 
+/**
+ * The one browser sign-in entry. `UTS_BROWSER_SESSIONS` selects the path up front: off (or a
+ * deployment without a registered UTS callback, such as a Vercel preview), the NextAuth sign-in
+ * form serves exactly as before; on, the browser goes straight to `/api/auth/uts/start`, which
+ * starts the PKCE authorization flow, and NextAuth is never a fallback. An arrival from another
+ * site gets an app-origin Continue action, because the start route admits only app-origin and
+ * direct navigations. An error the UTS callback returned is shown with a retry.
+ */
 export default async function SignInPage({
   searchParams,
 }: {
   searchParams: Promise<NextAppSearchParams>;
 }) {
+  if (utsBrowserSessionEnvironment() === null) return NextAuthSignInPage({ searchParams });
   const params = await searchParams;
-
-  if (utsBrowserSessionEnvironment() === null) {
-    return (
-      <AuthPageLayout>
-        <div className="mx-auto flex w-full max-w-sm flex-col items-center text-center">
-          <h1 className="text-foreground mb-2 text-3xl font-bold tracking-tight">
-            Sign-in is unavailable here.
-          </h1>
-          <p className="text-muted-foreground mb-6 text-sm">
-            This preview deployment has no browser sign-in. Continue on the Kilo app instead.
-          </p>
-          <Link className="underline" href={canonicalAppOrigin()}>
-            Open app.kilo.ai
-          </Link>
-        </div>
-      </AuthPageLayout>
-    );
-  }
 
   const startPath = `/api/auth/uts/start?${new URLSearchParams({
     callbackPath: getSignInCallbackUrl(params),

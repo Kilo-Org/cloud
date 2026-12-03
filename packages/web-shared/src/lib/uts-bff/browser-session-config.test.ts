@@ -11,30 +11,44 @@ import {
 
 describe('utsBrowserSessionEnvironment', () => {
   test.each([
-    [{}, 'development'],
-    [{ UTS_BROWSER_SESSIONS: 'off' }, 'development'],
-    [{ VERCEL: '1' }, null],
-    [{ VERCEL: '1', VERCEL_ENV: 'production' }, null],
-    [{ VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' }, 'production'],
-    [{ VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' }, 'staging'],
-    [{ VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' }, null],
-    [{ VERCEL_ENV: 'development' }, 'development'],
-    [{ VERCEL_ENV: 'development', VERCEL_TARGET_ENV: 'development' }, 'development'],
-    [{ VERCEL: '1', VERCEL_ENV: 'development' }, null],
-    [{ VERCEL_ENV: 'development', VERCEL_TARGET_ENV: 'production' }, null],
-    [{ VERCEL_TARGET_ENV: 'staging' }, null],
+    [{}, null],
+    [{ UTS_BROWSER_SESSIONS: 'true' }, null],
+    [{ UTS_BROWSER_SESSIONS: 'on' }, 'development'],
+    [{ UTS_BROWSER_SESSIONS: 'on', VERCEL: '1' }, null],
+    [{ UTS_BROWSER_SESSIONS: 'on', VERCEL: '1', VERCEL_ENV: 'production' }, null],
+    [
+      { UTS_BROWSER_SESSIONS: 'on', VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' },
+      'production',
+    ],
+    [
+      { UTS_BROWSER_SESSIONS: 'on', VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' },
+      'staging',
+    ],
+    [{ UTS_BROWSER_SESSIONS: 'on', VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' }, null],
+    [{ UTS_BROWSER_SESSIONS: 'on', VERCEL_ENV: 'development' }, 'development'],
+    [
+      { UTS_BROWSER_SESSIONS: 'on', VERCEL_ENV: 'development', VERCEL_TARGET_ENV: 'development' },
+      'development',
+    ],
+    [{ UTS_BROWSER_SESSIONS: 'on', VERCEL: '1', VERCEL_ENV: 'development' }, null],
+    [
+      { UTS_BROWSER_SESSIONS: 'on', VERCEL_ENV: 'development', VERCEL_TARGET_ENV: 'production' },
+      null,
+    ],
+    [{ UTS_BROWSER_SESSIONS: 'on', VERCEL_TARGET_ENV: 'staging' }, null],
+    [{ VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' }, null],
   ])('%j serves %s', (runtime, expected) => {
     expect(utsBrowserSessionEnvironment(runtime)).toBe(expected);
   });
 });
 
-test('a retired switch value cannot turn a serving deployment off', () => {
+test('switch-off serving is limited to registered deployments without enabling issuance', () => {
   const staging = {
     UTS_BROWSER_SESSIONS: 'off',
     VERCEL_ENV: 'preview',
     VERCEL_TARGET_ENV: 'staging',
   };
-  expect(utsBrowserSessionEnvironment(staging)).toBe('staging');
+  expect(utsBrowserSessionEnvironment(staging)).toBeNull();
   expect(utsBrowserSessionServingEnvironment(staging)).toBe('staging');
   expect(
     utsBrowserSessionServingEnvironment({ ...staging, VERCEL_TARGET_ENV: 'preview' })

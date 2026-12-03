@@ -264,6 +264,52 @@ function refusalForFailedCaller(caller: DelegationCallerTokenAnswer): RuntimeDel
 }
 
 /**
+ * One settlement for both delegation routes. A 429 is the limiter's definite non-issuance and is
+ * answered before any body read, so an empty body still carries its Retry-After. Every other
+ * non-200 maps through the contract refusals (slow_down only at 429); an unreadable body or an
+ * answer outside the one renewable scope stays ambiguous, never a definite refusal. A fresh
+ * exchange carries the delegation handle; a renewal keeps the original one.
+ */
+async function settleDelegationAnswer(
+  response: Response,
+  options: { requireDelegationId: boolean }
+): Promise<RuntimeDelegationResult> {
+  if (response.status === 429) {
+    void response.body?.cancel().catch(() => undefined);
+    return {
+      status: 'refused',
+      reason: 'slow_down',
+      retryAfterSeconds: retryAfterSeconds(response.headers.get('retry-after')),
+    };
+  }
+  const text = await boundedText(response);
+  if (text === null) return { status: 'refused', reason: 'invalid_response' };
+  const body = parseJson(text);
+  if (response.status !== 200) return refusalFor(response.status, body);
+
+  const parsed = TokenExchangeResponseSchema.safeParse(body);
+  if (!parsed.success || parsed.data.scope !== KILO_GATEWAY_INFERENCE_SCOPE) {
+    return { status: 'refused', reason: 'invalid_response' };
+  }
+  if (!options.requireDelegationId) {
+    return {
+      status: 'issued',
+      accessToken: parsed.data.access_token,
+      expiresInSeconds: parsed.data.expires_in,
+    };
+  }
+  if (parsed.data.delegation_id === undefined) {
+    return { status: 'refused', reason: 'invalid_response' };
+  }
+  return {
+    status: 'issued',
+    accessToken: parsed.data.access_token,
+    expiresInSeconds: parsed.data.expires_in,
+    delegationId: parsed.data.delegation_id,
+  };
+}
+
+/**
  * Exchange the caller's `kilo-api` grant for the renewable runtime inference custody, capped at the
  * Worker-derived session deadline. The issuer binds the delegation to this Worker as its actor.
  */
@@ -311,33 +357,7 @@ export async function createRuntimeDelegation(
   ).catch(() => null);
 
   if (response === null) return { status: 'refused', reason: 'unavailable' };
-  if (response.status === 429) {
-    void response.body?.cancel().catch(() => undefined);
-    return {
-      status: 'refused',
-      reason: 'slow_down',
-      retryAfterSeconds: retryAfterSeconds(response.headers.get('retry-after')),
-    };
-  }
-  const text = await boundedText(response);
-  if (text === null) return { status: 'refused', reason: 'invalid_response' };
-  const body = parseJson(text);
-
-  if (response.status !== 200) return refusalFor(response.status, body);
-  const parsed = TokenExchangeResponseSchema.safeParse(body);
-  if (
-    !parsed.success ||
-    parsed.data.scope !== KILO_GATEWAY_INFERENCE_SCOPE ||
-    parsed.data.delegation_id === undefined
-  ) {
-    return { status: 'refused', reason: 'invalid_response' };
-  }
-  return {
-    status: 'issued',
-    accessToken: parsed.data.access_token,
-    expiresInSeconds: parsed.data.expires_in,
-    delegationId: parsed.data.delegation_id,
-  };
+  return settleDelegationAnswer(response, { requireDelegationId: true });
 }
 
 /**
@@ -369,25 +389,7 @@ export async function renewRuntimeDelegation(
   ).catch(() => null);
 
   if (response === null) return { status: 'refused', reason: 'unavailable' };
-  const text = await boundedText(response);
-  if (text === null) return { status: 'refused', reason: 'invalid_response' };
-  const body = parseJson(text);
-
-  if (response.status !== 200) {
-    const refusal = refusalFor(response.status, body);
-    return refusal.status === 'refused' && refusal.reason === 'slow_down'
-      ? { ...refusal, retryAfterSeconds: retryAfterSeconds(response.headers.get('retry-after')) }
-      : refusal;
-  }
-  const parsed = TokenExchangeResponseSchema.safeParse(body);
-  if (!parsed.success || parsed.data.scope !== KILO_GATEWAY_INFERENCE_SCOPE) {
-    return { status: 'refused', reason: 'invalid_response' };
-  }
-  return {
-    status: 'issued',
-    accessToken: parsed.data.access_token,
-    expiresInSeconds: parsed.data.expires_in,
-  };
+  return settleDelegationAnswer(response, { requireDelegationId: false });
 }
 
 /** Revoke one stored delegation at a session's end; the issuer answers 204 even when already gone. */

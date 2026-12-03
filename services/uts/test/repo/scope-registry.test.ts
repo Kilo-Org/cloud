@@ -192,9 +192,7 @@ describe('the UTS scope registry', () => {
         delegable: false,
         issuance: 'grant',
         delegatesTo:
-          scope === 'kilo-api:cloud-agent.sessions.write'
-            ? [KILO_GATEWAY_INFERENCE_SCOPE]
-            : [],
+          scope === 'kilo-api:cloud-agent.sessions.write' ? [KILO_GATEWAY_INFERENCE_SCOPE] : [],
         consentText: null,
       });
       expect(credentialScopeCheck(scope, null)).toEqual({ status: 'not_pat_eligible' });
@@ -359,9 +357,7 @@ describe('the UTS scope registry', () => {
         delegable: false,
         issuance: 'grant',
         delegatesTo:
-          scope === 'kilo-api:cloud-agent.sessions.write'
-            ? [KILO_GATEWAY_INFERENCE_SCOPE]
-            : [],
+          scope === 'kilo-api:cloud-agent.sessions.write' ? [KILO_GATEWAY_INFERENCE_SCOPE] : [],
         consentText: null,
       });
       expect(credentialScopeCheck(scope, null)).toEqual({ status: 'not_pat_eligible' });

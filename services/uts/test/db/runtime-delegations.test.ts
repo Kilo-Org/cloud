@@ -94,12 +94,7 @@ afterAll(async () => {
   await db.drop();
 });
 
-async function exchange(
-  scope: string,
-  orgId?: string,
-  subjectKid = kid,
-  bundle = cachedBundle
-) {
+async function exchange(scope: string, orgId?: string, subjectKid = kid, bundle = cachedBundle) {
   const accountId = await insertAccount(owner);
   const sessionId = await insertDeviceSession(owner, accountId, 'desktop');
   const grantId = randomUUID();

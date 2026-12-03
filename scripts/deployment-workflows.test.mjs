@@ -2502,11 +2502,7 @@ test('every Worker deploy job retries a failed dependency install at most three 
       mode: 0o755,
     });
     const installRuns = [];
-    for (const job of [
-      'deploy-manual',
-      'deploy-changed',
-      ...ORDERED_WORKER_DEPLOYS,
-    ]) {
+    for (const job of ['deploy-manual', 'deploy-changed', ...ORDERED_WORKER_DEPLOYS]) {
       installRuns.push(
         ...workers.jobs[job].steps.filter(step => (step.run ?? '').includes('pnpm install'))
       );
@@ -3140,7 +3136,11 @@ test('every Worker deployment path retries a deploy once', () => {
     ['deploy-manual', 'Deploy to Cloudflare Workers', 'deploy'],
     ['deploy-changed', 'Deploy to Cloudflare Workers', 'deploy'],
     ['deploy-session-ingest-sts', 'Deploy to Cloudflare Workers', 'deploy'],
-    ['deploy-cloud-agent-after-session-ingest-sts', 'Deploy cloud-agent-next', 'deploy-cloud-agent'],
+    [
+      'deploy-cloud-agent-after-session-ingest-sts',
+      'Deploy cloud-agent-next',
+      'deploy-cloud-agent',
+    ],
     ['deploy-uts-sts', 'Deploy uts', 'deploy'],
     ['deploy-uts-feed-after-uts-sts', 'Deploy uts-feed', 'deploy'],
   ]) {
@@ -4051,11 +4051,7 @@ test('each STS twin is its deploy job plus only the token steps', () => {
     assert.deepEqual(asSecretJob(twin), legacy, `${id}-sts must stay in step with ${id}`);
     // The same condition, with the switch flipped.
     assert.ok(job.if.endsWith(` (${tokenSource(file)}) != 'sts'`), `${id} condition: ${job.if}`);
-    assert.equal(
-      twin.if.replace(/ == 'sts'$/, " != 'sts'"),
-      job.if,
-      `${id}-sts condition`
-    );
+    assert.equal(twin.if.replace(/ == 'sts'$/, " != 'sts'"), job.if, `${id}-sts condition`);
   }
 });
 
@@ -4343,7 +4339,9 @@ test('only deploy-token jobs and isolated bundle readers hold OIDC, with no stor
   for (const file of [workers, runtimePublish, mcpCatalog]) {
     assert.equal(file.permissions['id-token'], undefined, 'no workflow-level id-token');
     for (const [id, job] of Object.entries(file.jobs)) {
-      const sts = deployers.some(([deployFile, deployId]) => deployFile === file && deployId === id);
+      const sts = deployers.some(
+        ([deployFile, deployId]) => deployFile === file && deployId === id
+      );
       const pinned = file === workers && id === 'deploy-pinned-version';
       const bundleReader =
         (file === workers && id === 'upload-cloud-agent-sentry') ||
@@ -4369,7 +4367,11 @@ test('only deploy-token jobs and isolated bundle readers hold OIDC, with no stor
   for (const [file, id] of deployers) {
     const steps = file.jobs[id].steps;
     if (!ORDERED_WORKER_DEPLOYS.includes(id)) {
-      assert.equal(steps[0].name, 'Check DEPLOY_TOKEN_SOURCE', `${id} checks the exact value first`);
+      assert.equal(
+        steps[0].name,
+        'Check DEPLOY_TOKEN_SOURCE',
+        `${id} checks the exact value first`
+      );
       // The step validates the same value the condition compared.
       assert.equal(
         steps[0].env.DEPLOY_TOKEN_SOURCE,

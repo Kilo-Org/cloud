@@ -481,10 +481,7 @@ describe('Hono Routes', () => {
         expect(response.status).toBe(202);
         const body = await response.json();
         expect(body).toMatchObject({ success: true, data: { requestId: expect.any(String) } });
-        const skipped = await SELF.fetch(`http://localhost${path}`, {
-          method: 'POST',
-          headers: { 'X-Internal-API-Key': 'test-internal-secret' },
-        });
+        const skipped = await invoke({ authorization: `Bearer ${token}` });
         expect(skipped.status).toBe(409);
         expect(await skipped.json()).toMatchObject({ success: false, error: 'RUN_IN_PROGRESS' });
         expect((await stub.listRequests()).requests).toHaveLength(1);

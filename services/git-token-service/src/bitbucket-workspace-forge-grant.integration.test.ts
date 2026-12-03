@@ -9,7 +9,7 @@ import {
   platform_access_token_credentials,
   platform_integrations,
 } from '@kilocode/db/schema';
-import { eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { encryptKeyedEnvelope } from '@kilocode/encryption';
 import { STS_GIT_TOKEN_SERVICE_ROUTES, STS_ISSUERS } from '@kilocode/sts-contracts';
 import {
@@ -411,6 +411,98 @@ describe.skipIf(!databaseUrl)(
 
       env.BITBUCKET_WORKSPACE_TOKEN_BEARER_ACCEPT = 'uts-only';
       expect((await release(await sign(), body)).status).toBe(401);
+    });
+
+    it('runs the whole release lifecycle on one stack: off, on, drift, replacement, revocation', async () => {
+      const body = { integrationId, workspaceUuid: workspace.uuid, workspaceSlug: workspace.slug };
+      const key = await readGitAssertionSigningKey(
+        JSON.stringify({ ...webKey.privateJwk, kid: 'fixture-web-key' })
+      );
+      const legacyAssertion = await signGitUserAssertion(
+        key,
+        { kiloUserId: member, organizationId },
+        { route: RELEASE_PATH, environment: 'staging' },
+        Uint8Array.from(encoder.encode(JSON.stringify(body)))
+      );
+
+      // Off: the workflow token is refused and the legacy assertion releases the exact fixture.
+      env.BITBUCKET_WORKSPACE_TOKEN_BEARER_ACCEPT = undefined;
+      expect((await release(await workflowToken(connector, grantId), body)).status).toBe(401);
+      expect((await release(legacyAssertion, body)).body).toEqual({
+        status: 'available',
+        token: credential,
+        workspace,
+      });
+
+      // On: the same rows release to the stored grant and its connector only.
+      env.BITBUCKET_WORKSPACE_TOKEN_BEARER_ACCEPT = 'legacy-and-uts';
+      expect((await release(await workflowToken(connector, grantId), body)).body).toEqual({
+        status: 'available',
+        token: credential,
+        workspace,
+      });
+      expect(
+        (
+          await release(await workflowToken(connector, grantId), {
+            ...body,
+            workspaceSlug: 'other-workspace',
+          })
+        ).body
+      ).toEqual({ status: 'reconnect_required' });
+      expect(
+        (
+          await release(await workflowToken(connector, grantId), {
+            ...body,
+            workspaceUuid: randomUUID(),
+          })
+        ).body
+      ).toEqual({ status: 'reconnect_required' });
+      expect((await release(await workflowToken(member, grantId), body)).body).toEqual({
+        status: 'reconnect_required',
+      });
+
+      // Org drift: losing the membership ends the release; restoring it restores the same grant.
+      await database.db
+        .delete(organization_memberships)
+        .where(
+          and(
+            eq(organization_memberships.organization_id, organizationId),
+            eq(organization_memberships.kilo_user_id, connector)
+          )
+        );
+      expect((await release(await workflowToken(connector, grantId), body)).body).toEqual({
+        status: 'not_connected',
+      });
+      await database.db.insert(organization_memberships).values({
+        organization_id: organizationId,
+        kilo_user_id: connector,
+        role: 'owner',
+      });
+      expect((await release(await workflowToken(connector, grantId), body)).status).toBe(200);
+
+      // Replacement: the stale grant cannot release the new connection; the new grant can.
+      const stale = grantId;
+      grantId = randomUUID();
+      await connect(grantId);
+      const replacedBody = {
+        integrationId,
+        workspaceUuid: workspace.uuid,
+        workspaceSlug: workspace.slug,
+      };
+      expect((await release(await workflowToken(connector, stale), replacedBody)).body).toEqual({
+        status: 'reconnect_required',
+      });
+      expect((await release(await workflowToken(connector, grantId), replacedBody)).body).toEqual({
+        status: 'available',
+        token: credential,
+        workspace,
+      });
+
+      // Revocation of that very grant in the feed ends the release before any token leaves.
+      await uts.setRevokedSessions([grantId]);
+      const revoked = await release(await workflowToken(connector, grantId), replacedBody);
+      expect(revoked).toMatchObject({ status: 401, cache: 'no-store' });
+      expect(JSON.stringify(revoked.body)).not.toContain(credential);
     });
   }
 );

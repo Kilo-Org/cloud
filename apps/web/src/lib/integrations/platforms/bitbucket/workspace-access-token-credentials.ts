@@ -487,11 +487,6 @@ export async function connectBitbucketWorkspaceAccessToken(
     organizationId,
     credentialVersion,
   });
-  const workflowGrantId = await input.createWorkflowGrant?.(organizationId);
-  const metadata = BitbucketWorkspaceAccessTokenMetadataSchema.parse({
-    displayName: validation.workspace.displayName,
-    ...(workflowGrantId === undefined ? {} : { workflowGrantId }),
-  });
   const repositories = cacheRepositories(validation.repositories);
 
   return db.transaction(async tx => {
@@ -511,6 +506,14 @@ export async function connectBitbucketWorkspaceAccessToken(
     if (currentBitbucketIntegration) {
       throw new BitbucketWorkspaceAccessTokenCredentialError('credential_conflict');
     }
+
+    // Consent is created only once this connection is known to be writable, so a refused
+    // connect never leaves a grant that no integration row binds.
+    const workflowGrantId = await input.createWorkflowGrant?.(organizationId);
+    const metadata = BitbucketWorkspaceAccessTokenMetadataSchema.parse({
+      displayName: validation.workspace.displayName,
+      ...(workflowGrantId === undefined ? {} : { workflowGrantId }),
+    });
 
     await tx.insert(platform_integrations).values({
       id: integrationId,

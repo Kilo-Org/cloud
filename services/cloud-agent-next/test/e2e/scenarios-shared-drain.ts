@@ -123,15 +123,15 @@ async function openDrainSession(
   messageId: string;
   stream: StreamConnection;
 }> {
-  const { config, api = 'unified' } = args;
-  if (!args.env) throw new Error('scenario environment is required');
+  const { config, api = 'unified', env } = args;
+  if (!env) throw new Error('scenario environment is required');
   const tracked = trackStartedSession(config, onSessionStarted);
   const prompt = fakeDirective(directive);
   const session = await deadline.within<
     Pick<StartSessionResult, 'cloudAgentSessionId' | 'kiloSessionId' | 'messageId'>
   >('start', signal => {
     if (!directive.startsWith('wakeup:')) return startSession(tracked, { prompt, signal }, api);
-    const profileId = process.env.E2E_WAKEUP_PROFILE_ID;
+    const profileId = env.cloudWakeups?.profileId;
     if (!profileId) throw new Error('Set E2E_WAKEUP_PROFILE_ID to the test organization profile.');
     return createHostedWorkspace(tracked, { profileId, prompt }, signal);
   });
@@ -495,7 +495,7 @@ export const DRAIN_SHARED_SCENARIOS: Record<string, SharedScenario> = {
   },
   'drain-scheduled-wakeup': {
     name: 'drain-scheduled-wakeup',
-    requires: ['callbacks', 'sessionSandbox', 'kilo2Drain'],
+    requires: ['callbacks', 'sessionSandbox', 'kilo2Drain', 'cloudWakeups'],
     defaultConversation: `wakeup:drainwake:${SCHEDULE_DELAY}`,
     defaultApi: 'unified',
     defaultTimeoutMs: DRAIN_SCENARIO_TIMEOUT_MS,

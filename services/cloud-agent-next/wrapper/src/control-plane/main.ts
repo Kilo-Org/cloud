@@ -731,7 +731,10 @@ async function main(
       turnsRef.current?.registerRoute(spec);
       wakeups.register(spec, runtimeKey(spec));
     },
-    onSupersededRoute: spec => turnsRef.current?.releaseSupersededRoute(spec),
+    onSupersededRoute: spec => {
+      wakeups.release(spec.sessionId);
+      turnsRef.current?.releaseSupersededRoute(spec);
+    },
     runtimeEnvironment: (spec, runtimeEnv) =>
       wakeups.environment(spec, runtimeKey(spec), runtimeEnv),
     runtimes: {

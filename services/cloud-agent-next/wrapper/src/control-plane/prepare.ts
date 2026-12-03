@@ -1475,13 +1475,11 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         const client = await withRuntimeStartRetry(
           key,
           () =>
-            withinStep('kilo_runtime', timers.kiloRuntimeStartMs, signal, async () =>
-              deps.runtimes.ensure({
-                key,
-                directory,
-                env: (await deps.runtimeEnvironment?.(spec, builtEnv)) ?? builtEnv,
-              })
-            ),
+            withinStep('kilo_runtime', timers.kiloRuntimeStartMs, signal, async () => {
+              const env = (await deps.runtimeEnvironment?.(spec, builtEnv)) ?? builtEnv;
+              signal.throwIfAborted();
+              return deps.runtimes.ensure({ key, directory, env });
+            }),
           () => !signal.aborted
         );
         if (!runtimeWasReused) commitWorkspaceMcpGrant(key, cloudAgentMcp);

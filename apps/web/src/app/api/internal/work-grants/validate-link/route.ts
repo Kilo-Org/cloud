@@ -103,7 +103,7 @@ async function pendingWebRevocation(
         : deployment.environment !== environment)
     )
       return false;
-    // The web app retires a GitLab forge grant only once its active integration no longer binds it.
+    // Retire a GitLab forge grant only when its named active integration binds exactly it.
     const integrationId = input.target.slice('gitlab-credential:'.length);
     const [integration] = await db
       .select({
@@ -118,7 +118,7 @@ async function pendingWebRevocation(
         )
       )
       .limit(1);
-    return integration !== undefined && !integration.bound;
+    return integration !== undefined && integration.bound;
   }
   if (input.target.startsWith('installation:')) {
     const environment = utsBrowserSessionServingEnvironment();

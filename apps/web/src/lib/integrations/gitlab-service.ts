@@ -1039,12 +1039,6 @@ export async function enrollSelectedGitLabProjects(owner: AgentConfigOwner, user
       message: 'GitLab authorization changed. Reload the integration and try again.',
     });
   }
-  if (outcome === 'retirement_failed') {
-    throw new TRPCError({
-      code: 'SERVICE_UNAVAILABLE',
-      message: 'GitLab project authorization is temporarily unavailable. Try again.',
-    });
-  }
 }
 
 async function provisionGitLabProjectAccessToken(

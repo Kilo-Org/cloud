@@ -20,7 +20,7 @@ import {
 } from '@kilocode/worker-utils/gitlab-credential';
 import type { AgentConfigOwner } from '@/lib/agent-config/db/agent-configs';
 import { getUnblockedBotUserForOrg } from '@/lib/bot-users/bot-user-service';
-import { createGitForgeGrant, endGitForgeGrant, gitForgeIssuer, mintGitForgeToken } from '../git-forge-grants';
+import { createGitForgeGrant, gitForgeIssuer, mintGitForgeToken } from '../git-forge-grants';
 import type { GitLabCredentialActor } from './credential-broker-client';
 
 const selectionSchema = z.looseObject({
@@ -38,28 +38,7 @@ type GitLabForgeGrantEnrollment =
   | 'not_eligible'
   | 'denied'
   | 'unavailable'
-  | 'connection_changed'
-  | 'retirement_failed';
-
-/** The grant the integration metadata binds, even when the rest of its binding is malformed. */
-const boundGrantSchema = z.object({
-  [GITLAB_FORGE_GRANT_METADATA_KEY]: z.object({ grant_id: z.uuid() }),
-});
-
-function boundGrantId(metadata: unknown): string | null {
-  const parsed = boundGrantSchema.safeParse(metadata);
-  return parsed.success ? parsed.data[GITLAB_FORGE_GRANT_METADATA_KEY].grant_id : null;
-}
-
-/** Ends one grant of this integration; false when UTS did not acknowledge the retirement. */
-async function retireGitLabForgeGrant(grantId: string, integrationId: string): Promise<boolean> {
-  try {
-    await endGitForgeGrant(grantId, `gitlab-credential:${integrationId}`);
-    return true;
-  } catch {
-    return false;
-  }
-}
+  | 'connection_changed';
 
 export async function enrollGitLabForgeGrant(
   owner: AgentConfigOwner,
@@ -115,19 +94,17 @@ export async function enrollGitLabForgeGrant(
   });
   if (grant.kind !== 'created') return grant.kind;
 
-  const retireCreated = () => retireGitLabForgeGrant(grant.grantId, snapshot.integration.id);
   const projectIds = [...new Set(selection.data.selected_repository_ids.map(String))];
   const actor = { userId, ...(organizationId === null ? {} : { organizationId }) };
   const digests = new Map<string, string>();
-  // The grant is live from here on: every exit that does not bind it retires it first.
-  let stored: boolean;
-  try {
-    for (const projectId of projectIds) {
-      const token = await prepareProject(snapshot.integration, projectId, actor);
-      digests.set(projectId, createHash('sha256').update(token).digest('hex'));
-    }
+  // A grant that enrolment does not bind is left to expire: UTS releases a GitLab forge grant
+  // only for the exact binding the web app can attest, so an unbound grant cannot be retired.
+  for (const projectId of projectIds) {
+    const token = await prepareProject(snapshot.integration, projectId, actor);
+    digests.set(projectId, createHash('sha256').update(token).digest('hex'));
+  }
 
-    stored = await db.transaction(async tx => {
+  const stored = await db.transaction(async tx => {
     const [live] = await tx
       .select({ version: sql<string>`${platform_integrations}.xmin::text` })
       .from(platform_integrations)
@@ -194,22 +171,8 @@ export async function enrollGitLabForgeGrant(
       })
       .where(eq(platform_integrations.id, snapshot.integration.id));
     return true;
-    });
-  } catch (error) {
-    if (!(await retireCreated())) return 'retirement_failed';
-    throw error;
-  }
-  if (!stored) return (await retireCreated()) ? 'connection_changed' : 'retirement_failed';
-
-  // A successful re-enrollment replaces the binding: the grant it displaced must not stay live.
-  const displaced = boundGrantId(snapshot.integration.metadata);
-  if (
-    displaced !== null &&
-    displaced !== grant.grantId &&
-    !(await retireGitLabForgeGrant(displaced, snapshot.integration.id))
-  ) {
-    return 'retirement_failed';
-  }
+  });
+  if (!stored) return 'connection_changed';
   return 'enrolled';
 }
 

@@ -30,7 +30,6 @@ beforeAll(async () => {
 const grantId = randomUUID();
 const syntheticToken = 'fixture-project-credential';
 const providerBase = 'https://gitlab.example.test';
-const target = (integrationId: string) => `gitlab-credential:${integrationId}`;
 
 async function selectedProject() {
   const user = await insertTestUser();
@@ -122,7 +121,7 @@ it('pins the enabled project’s provisioned source and binds the one live grant
   );
 });
 
-it('retires the created grant when the connection changes during provisioning', async () => {
+it('returns connection_changed without revoking the created grant when the connection changes', async () => {
   const { owner, integrationId } = await selectedProject();
   process.env.GITLAB_CREDENTIAL_TOKEN_ISSUER = 'enroll';
   mockCreateGitForgeGrant.mockResolvedValue({ kind: 'created', grantId });
@@ -138,13 +137,12 @@ it('retires the created grant when the connection changes during provisioning', 
     .from(platform_integrations)
     .where(eq(platform_integrations.id, integrationId));
   expect(result).toBe('connection_changed');
-  expect(mockEndGitForgeGrant).toHaveBeenCalledTimes(1);
-  expect(mockEndGitForgeGrant).toHaveBeenCalledWith(grantId, target(integrationId));
+  expect(mockEndGitForgeGrant).not.toHaveBeenCalled();
   expect(row.metadata).not.toHaveProperty('uts_forge_grant');
 });
 
-it('retires the created grant when provisioning throws after it was created', async () => {
-  const { owner, integrationId } = await selectedProject();
+it('rethrows the provisioning error without revoking the created grant', async () => {
+  const { owner } = await selectedProject();
   process.env.GITLAB_CREDENTIAL_TOKEN_ISSUER = 'enroll';
   mockCreateGitForgeGrant.mockResolvedValue({ kind: 'created', grantId });
   await expect(
@@ -152,11 +150,10 @@ it('retires the created grant when provisioning throws after it was created', as
       throw new Error('provider refused the project token');
     })
   ).rejects.toThrow('provider refused the project token');
-  expect(mockEndGitForgeGrant).toHaveBeenCalledTimes(1);
-  expect(mockEndGitForgeGrant).toHaveBeenCalledWith(grantId, target(integrationId));
+  expect(mockEndGitForgeGrant).not.toHaveBeenCalled();
 });
 
-it('replaces the binding of a prior grant and retires the displaced one', async () => {
+it('replaces the binding of a prior grant without revoking the displaced one', async () => {
   const { owner, integrationId, configId, credentialId } = await selectedProject();
   const prior = randomUUID();
   await db
@@ -169,15 +166,10 @@ it('replaces the binding of a prior grant and retires the displaced one', async 
     })
     .where(eq(platform_integrations.id, integrationId));
   process.env.GITLAB_CREDENTIAL_TOKEN_ISSUER = 'enroll';
-  const live = new Set<string>([prior]);
   let created = '';
   mockCreateGitForgeGrant.mockImplementation(async () => {
     created = randomUUID();
-    live.add(created);
     return { kind: 'created', grantId: created };
-  });
-  mockEndGitForgeGrant.mockImplementation(async retired => {
-    live.delete(retired);
   });
   const result = await enrollGitLabForgeGrant(owner, owner.id, async () => syntheticToken);
   const [row] = await db
@@ -190,21 +182,5 @@ it('replaces the binding of a prior grant and retires the displaced one', async 
     'uts_forge_grant',
     binding(owner.id, configId, credentialId, created)
   );
-  expect(mockEndGitForgeGrant).toHaveBeenCalledWith(prior, target(integrationId));
-  expect([...live]).toEqual([created]);
-});
-
-it('surfaces a retirement the issuer did not acknowledge as retryable', async () => {
-  const { owner, integrationId } = await selectedProject();
-  process.env.GITLAB_CREDENTIAL_TOKEN_ISSUER = 'enroll';
-  mockCreateGitForgeGrant.mockResolvedValue({ kind: 'created', grantId });
-  mockEndGitForgeGrant.mockRejectedValue(new Error('issuer unavailable'));
-  const result = await enrollGitLabForgeGrant(owner, owner.id, async integration => {
-    await db
-      .update(platform_integrations)
-      .set({ metadata: integration.metadata, updated_at: integration.updated_at })
-      .where(eq(platform_integrations.id, integrationId));
-    return syntheticToken;
-  });
-  expect(result).toBe('retirement_failed');
+  expect(mockEndGitForgeGrant).not.toHaveBeenCalled();
 });

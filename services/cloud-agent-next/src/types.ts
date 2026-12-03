@@ -475,8 +475,6 @@ export type GitTokenService = {
     }
   ): Promise<IssueGitHubSessionCapabilityResult>;
   redeemGitHubSessionCapability(params: {
-    requestContentType?: string;
-    requestBody?: Uint8Array;
     capability: string;
     outboundContainerId: string;
     requestMethod: string;

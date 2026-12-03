@@ -2969,6 +2969,13 @@
       "when": 1796295589561,
       "tag": "0423_work_grant_root_retirements",
       "breakpoints": true
+    },
+    {
+      "idx": 424,
+      "version": "7",
+      "when": 1796303675993,
+      "tag": "0424_user_github_forge_grants",
+      "breakpoints": true
     }
   ]
 }

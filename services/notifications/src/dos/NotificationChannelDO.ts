@@ -428,15 +428,19 @@ export class NotificationChannelDO extends DurableObject<Env> {
     // The grant check repeats right before the provider batch: a grant ended
     // since the token read above must not receive this push.
     const grantOf = new Map(tokens.map(row => [row.token, row]));
-    const messages = (
-      await deliverableRows(
-        builtMessages.map(message => {
-          const row = grantOf.get(String(message.to));
-          return { message, userId: input.userId, utsSid: row?.utsSid ?? 'unlisted' };
-        }),
-        liveness
-      )
-    ).map(row => row.message);
+    // Every attempt Expo retries is checked again the same way.
+    const admit = async (candidates: ExpoPushMessage[]) =>
+      (
+        await deliverableRows(
+          candidates.map(message => ({
+            message,
+            userId: input.userId,
+            utsSid: grantOf.get(String(message.to))?.utsSid ?? 'unlisted',
+          })),
+          liveness
+        )
+      ).map(row => row.message);
+    const messages = await admit(builtMessages);
     if (messages.length === 0) {
       const ts = Date.now();
       await this.ctx.storage.put<IdemRecord>(idemKey, { stage: 'no_tokens', ts });
@@ -446,12 +450,17 @@ export class NotificationChannelDO extends DurableObject<Env> {
     let result: SendResult;
     try {
       if (input.push.data.type === 'agent_briefing') {
-        result = await sendPushNotifications(messages, accessToken, async () => {
-          briefingSuppression = await agentBriefingDispatchGate(db, input);
-          return briefingSuppression === null;
-        });
+        result = await sendPushNotifications(
+          messages,
+          accessToken,
+          async () => {
+            briefingSuppression = await agentBriefingDispatchGate(db, input);
+            return briefingSuppression === null;
+          },
+          admit
+        );
       } else {
-        result = await sendPushNotifications(messages, accessToken);
+        result = await sendPushNotifications(messages, accessToken, undefined, admit);
       }
     } catch (err) {
       // Leave any `pending` marker in place — retries will re-attempt the

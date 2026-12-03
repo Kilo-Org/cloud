@@ -44,7 +44,6 @@ export type ReceiptCheckResult = {
 };
 
 type ExpoClient = InstanceType<typeof Expo>;
-type ExpoPushChunk = Parameters<ExpoClient['sendPushNotificationsAsync']>[0];
 type ExpoPushTicket = Awaited<ReturnType<ExpoClient['sendPushNotificationsAsync']>>[number];
 
 const TRANSIENT_SEND_RETRY_DELAYS_MS = [100, 500];
@@ -59,16 +58,33 @@ function sleep(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
+/**
+ * Narrows a chunk to the messages that may still be sent, right before a retry submits it again.
+ * The first submission is the caller's own, already admitted list.
+ */
+export type ExpoRetryAdmission = (messages: ExpoPushMessage[]) => Promise<ExpoPushMessage[]>;
+
+/** The tickets of one submission, index-aligned with the exact messages it submitted. */
+type Submission = { tickets: ExpoPushTicket[]; submitted: ExpoPushMessage[] };
+
 async function sendChunkWithTransientRetry(
   expo: ExpoClient,
-  chunk: ExpoPushChunk,
-  isCurrent?: () => Promise<boolean>
-): Promise<ExpoPushTicket[]> {
+  chunk: ExpoPushMessage[],
+  isCurrent: (() => Promise<boolean>) | undefined,
+  readmit: ExpoRetryAdmission | undefined,
+  isRetry: boolean
+): Promise<Submission> {
   for (let attempt = 0; ; attempt++) {
     // A newer refresh can supersede this chunk during a retry delay.
-    if (isCurrent && !(await isCurrent())) return [];
+    if (isCurrent && !(await isCurrent())) return { tickets: [], submitted: [] };
+    const submitted =
+      readmit !== undefined && (isRetry || attempt > 0) ? await readmit(chunk) : chunk;
+    if (submitted.length === 0) return { tickets: [], submitted };
     try {
-      return await expo.sendPushNotificationsAsync(chunk);
+      return {
+        tickets: await expo.sendPushNotificationsAsync(submitted),
+        submitted,
+      };
     } catch (err) {
       const delayMs = TRANSIENT_SEND_RETRY_DELAYS_MS[attempt];
       if (delayMs === undefined) throw err;
@@ -87,7 +103,8 @@ function isRetryableTicketError(errorCode: string | undefined): boolean {
 export async function sendPushNotifications(
   messages: ExpoPushMessage[],
   accessToken: string,
-  isCurrent?: () => Promise<boolean>
+  isCurrent?: () => Promise<boolean>,
+  readmit?: ExpoRetryAdmission
 ): Promise<SendResult> {
   if (messages.length === 0) return { ticketTokenPairs: [], staleTokens: [], ticketErrors: [] };
 
@@ -99,15 +116,23 @@ export async function sendPushNotifications(
   const ticketErrors: PushTicketError[] = [];
 
   for (const chunk of chunks) {
-    let pendingChunk = chunk;
+    let pendingChunk: ExpoPushMessage[] = chunk;
 
     for (let attempt = 0; ; attempt++) {
-      const tickets = await sendChunkWithTransientRetry(expo, pendingChunk, isCurrent);
+      // Tickets are matched to the messages this submission actually sent, which a retry's
+      // readmission may have narrowed.
+      const { tickets, submitted } = await sendChunkWithTransientRetry(
+        expo,
+        pendingChunk,
+        isCurrent,
+        readmit,
+        attempt > 0
+      );
       const retryChunk: ExpoPushMessage[] = [];
 
       for (let i = 0; i < tickets.length; i++) {
         const ticket = tickets[i];
-        const message = pendingChunk[i];
+        const message = submitted[i];
         const to = message.to;
         const token = typeof to === 'string' ? to : to[0];
         if (ticket.status === 'ok') {

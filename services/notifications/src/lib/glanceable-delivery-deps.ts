@@ -12,7 +12,7 @@ import { sendLiveActivityApns, type ApnsCredentials } from './apns-live-activity
 import { sendWidgetApns } from './apns-widget';
 import { glanceableSnapshotAuth } from './glanceable-snapshot-auth';
 import { deliverableRows, utsGrantLiveness, type DeliveryGrantRow } from './delivery-grants';
-import { sendPushNotifications } from './expo-push';
+import { sendPushNotifications, type ExpoPushMessage } from './expo-push';
 import type { GlanceableDeliveryDeps, IosActivityToken } from './glanceable-delivery';
 import { skipProviderPush } from './push-gate';
 import { sessionCardSourceSchema, sessionLiveUpdateExpoMessage } from './session-card-delivery';
@@ -283,7 +283,8 @@ export function glanceableDeliveryDeps(
       const result = await sendPushNotifications(
         [sessionLiveUpdateExpoMessage(send)],
         accessToken,
-        isCurrent
+        isCurrent,
+        retried => sendable(retried, () => grantKey(send.token, send.sessionId))
       );
       const accepted = result.ticketTokenPairs.length > 0;
       // An accepted end and an unregistered device both leave nothing to
@@ -479,9 +480,12 @@ export function glanceableDeliveryDeps(
         ctx
       );
       if (isCurrent && !(await isCurrent())) return;
-      const allowed = await sendable(messages, message => grantKey(String(message.to)));
+      const keyOf = (message: ExpoPushMessage) => grantKey(String(message.to));
+      const allowed = await sendable(messages, keyOf);
       if (allowed.length === 0) return;
-      await sendPushNotifications(allowed, accessToken, isCurrent);
+      await sendPushNotifications(allowed, accessToken, isCurrent, retried =>
+        sendable(retried, keyOf)
+      );
     },
   };
 }

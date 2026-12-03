@@ -245,7 +245,7 @@ describe.skipIf(!databaseUrl)('Bitbucket workspace token release to a git-forge 
       STS_ENVIRONMENT: 'staging',
       STS_RESOURCE_ORIGIN: `https://${randomUUID()}.git-token-verifier.test`,
       GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS: JSON.stringify({
-        keys: [{ ...webKey.publicJwk, kid: 'fixture-web-key' }],
+        keys: [{ kty: 'OKP', crv: 'Ed25519', x: webKey.publicJwk.x, kid: 'fixture-web-key' }],
       }),
       BITBUCKET_WORKSPACE_TOKEN_BEARER_ACCEPT: 'legacy-and-uts',
       STS: testSts({
@@ -256,7 +256,9 @@ describe.skipIf(!databaseUrl)('Bitbucket workspace token release to a git-forge 
       BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID: 'active',
       BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY: Buffer.from(rsa.publicKey).toString('base64'),
     };
-    const jwks = { keys: [{ ...stsKey.publicJwk, kid: 'fixture-sts-key' }] };
+    const jwks = {
+      keys: [{ kty: 'OKP', crv: 'Ed25519', x: stsKey.publicJwk.x, kid: 'fixture-sts-key' }],
+    };
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL) => {

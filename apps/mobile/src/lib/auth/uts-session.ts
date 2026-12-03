@@ -128,9 +128,8 @@ function assertSignInNotCancelled(signal: AbortSignal): void {
   }
 }
 
-// The grant write is the cutover: until it succeeds there is no managed owner
-// or local record that can hide the detected legacy credential on restart. The
-// account's delivery journal owes the lookup of the legacy rows before then.
+// The grant write is the cutover; the account's journal owes the legacy rows'
+// lookup first. Until it succeeds nothing can hide the legacy credential.
 export async function persistReconnectedMobileGrant(
   session: MobileUtsSession,
   boundUserId: string,
@@ -199,7 +198,6 @@ export function publishMobileGrant(session: MobileUtsSession, epoch: number): vo
   active = { session, epoch, renewals: new Map() };
 }
 
-/** Whether this process holds a grant in memory. */
 export function hasPublishedGrant(): boolean {
   return active !== undefined;
 }

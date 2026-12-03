@@ -260,7 +260,9 @@ const delivery: GlanceableDelivery = {
     // identity read: the signed-in account, or a cold process's stored grant.
     // A reconnect retirement carries its own owner.
     const ownerRead =
-      MOBILE_USES_UTS && reconnect === undefined ? backgroundDeliveryOwner() : Promise.resolve(null);
+      MOBILE_USES_UTS && reconnect === undefined
+        ? backgroundDeliveryOwner()
+        : Promise.resolve(null);
     const includeScope = lifetime !== 'activity';
     let instance = observation.binding?.instance ?? null;
     if (Platform.OS === 'ios' && instance === null && activityToken === undefined) {

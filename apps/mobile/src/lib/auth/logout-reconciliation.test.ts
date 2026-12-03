@@ -46,6 +46,8 @@ const trpcMock = vi.hoisted(() => ({
 
 const issuer = vi.hoisted(() => ({ uts: false }));
 
+const journalMock = vi.hoisted(() => ({ journalDeliveryVersions: vi.fn() }));
+
 const notificationsMock = vi.hoisted(() => ({
   getDevicePushTokenOutcome: vi.fn(),
 }));
@@ -61,8 +63,10 @@ vi.mock('@/lib/trpc', () => ({
   trpcClient: { user: trpcMock },
 }));
 vi.mock('@/lib/notifications', () => notificationsMock);
+vi.mock('@/lib/auth/delivery-journal', () => journalMock);
 
-import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+import { bumpAuthEpoch, currentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { setManagedAuthOwner } from '@/lib/auth/managed-owner';
 import {
   attemptLogoutReconciliation,
   hasPendingActivityUnregister,
@@ -563,6 +567,8 @@ describe('attemptLogoutReconciliation with a managed session', () => {
       success: true,
       pendingRegistrationIds: [],
     });
+    journalMock.journalDeliveryVersions.mockResolvedValue(true);
+    setManagedAuthOwner({ kind: 'account', userId: 'u1', epoch: currentAuthEpoch() });
   });
 
   afterEach(() => {
@@ -624,7 +630,7 @@ describe('attemptLogoutReconciliation with a managed session', () => {
     });
   });
 
-  it('keeps the obligation when a newer registration kept the row', async () => {
+  it('journals the observed versions a newer registration kept and clears the record', async () => {
     const record = makeRecord({
       pushTokens: ['push-stored'],
       pushLookupPending: false,
@@ -647,7 +653,52 @@ describe('attemptLogoutReconciliation with a managed session', () => {
 
     const outcome = await attemptLogoutReconciliation('u1');
 
+    expect(outcome).toEqual({ kind: 'attempted', tombstoneDeleted: true });
+    expect(journalMock.journalDeliveryVersions).toHaveBeenCalledWith('u1', {
+      expo: { id: 'p1', updatedAt: '4.5' },
+    });
+    expect(journalMock.journalDeliveryVersions).toHaveBeenCalledWith('u1', {
+      activity: [{ id: 'a1', updatedAt: '7.5', token: 'activity-1', sessionId: null }],
+    });
+  });
+
+  it('keeps the obligation when the journal cannot hold the observed versions', async () => {
+    const record = makeRecord({
+      pushTokens: ['push-stored'],
+      pushLookupPending: false,
+      needsActivityUnregister: true,
+      activityTokens: ['activity-1'],
+    });
+    cleanupMock.readState.records = [record];
+    trpcMock.lookupDeliveryRegistrations.query.mockResolvedValue({
+      expo: { id: 'p1', updatedAt: '4.5' },
+      activity: [{ id: 'a1', updatedAt: '7.5', token: 'activity-1', sessionId: null }],
+    });
+    trpcMock.unregisterPushToken.mutate.mockRejectedValue(new Error('network'));
+    trpcMock.unregisterActivityToken.mutate.mockRejectedValue(new Error('network'));
+    journalMock.journalDeliveryVersions.mockResolvedValue(false);
+
+    const outcome = await attemptLogoutReconciliation('u1');
+
     expect(outcome).toEqual({ kind: 'attempted', tombstoneDeleted: false });
+    expect(cleanupMock.writeLogoutCleanupRecords).toHaveBeenCalledWith([record]);
+  });
+
+  it('sends nothing while another account owns the managed session', async () => {
+    const record = makeRecord({
+      userId: null,
+      pushTokens: ['push-stored'],
+      pushLookupPending: false,
+      needsActivityUnregister: true,
+      activityTokens: ['activity-1'],
+    });
+    cleanupMock.readState.records = [record];
+    setManagedAuthOwner({ kind: 'account', userId: 'u2', epoch: currentAuthEpoch() });
+
+    const outcome = await attemptLogoutReconciliation('u1');
+
+    expect(outcome).toEqual({ kind: 'attempted', tombstoneDeleted: false });
+    expect(trpcMock.lookupDeliveryRegistrations.query).not.toHaveBeenCalled();
     expect(cleanupMock.writeLogoutCleanupRecords).toHaveBeenCalledWith([record]);
   });
 

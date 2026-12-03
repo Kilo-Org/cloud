@@ -1,10 +1,7 @@
-import { isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
-import { isSignOutTeardownActive } from '@/lib/auth/auth-transition-state';
-import { getManagedAuthOwner } from '@/lib/auth/managed-owner';
+import { currentDeliveryOwner, retireOwnedActivityTokens } from '@/lib/auth/delivery-versions';
 import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
 import { getAuthTokenForRequest } from '@/lib/auth/token-owner';
 import { isUnauthorizedTrpcError } from '@/lib/auth/trpc-unauthorized';
-import { retireOwnedActivityTokens } from '@/lib/auth/delivery-versions';
 import { trpcClient } from '@/lib/trpc';
 
 /**
@@ -56,8 +53,8 @@ export function unionTokens(records: readonly Set<string>[]): string[] {
  * Delete each token for the authenticated owner and drop every deleted token
  * from the given record sets. Returns the tokens whose delete failed, so the
  * caller keeps them for a later cleanup. A managed session retires the rows an
- * owned lookup observed, only `sessionId`'s rows when given; a row a newer
- * registration rewrote meanwhile stays, and its token stays recorded.
+ * owned lookup observed, only `sessionId`'s rows when given, and journals a row
+ * the retire left at its observed version for the next delivery cleanup.
  */
 export async function deleteActivityTokens(
   tokens: readonly string[],
@@ -68,13 +65,13 @@ export async function deleteActivityTokens(
     return [];
   }
   if (MOBILE_USES_UTS) {
-    const owner = getManagedAuthOwner();
-    if (owner.kind !== 'account' || !isCurrentAuthEpoch(owner.epoch) || isSignOutTeardownActive()) {
+    const owner = currentDeliveryOwner();
+    if (owner === null) {
       return [...tokens];
     }
     let kept: ReadonlySet<string>;
     try {
-      kept = await retireOwnedActivityTokens(trpcClient.user, tokens, sessionId);
+      kept = await retireOwnedActivityTokens(trpcClient.user, owner, tokens, sessionId);
     } catch {
       return [...tokens];
     }

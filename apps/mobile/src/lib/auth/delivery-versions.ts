@@ -1,5 +1,9 @@
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 
+import { isSignOutTeardownActive } from './auth-transition-state';
+import { journalDeliveryVersions } from './delivery-journal';
+import { getManagedAuthOwner } from './managed-owner';
+import { MobileUtsError } from './uts-error';
 import { type DeliveryRetirementClient } from './uts-reconnect';
 
 const BATCH_SIZE = 100;
@@ -55,36 +59,91 @@ export async function retireActivityRegistrations<
   return pending;
 }
 
+/** The managed account a delivery retire runs for, fenced to its auth epoch. */
+export type DeliveryOwner = { userId: string; assertCurrent: () => void };
+
+/** The signed-in managed account, or null when no account may retire now. */
+export function currentDeliveryOwner(): DeliveryOwner | null {
+  const owner = getManagedAuthOwner();
+  if (owner.kind !== 'account' || isSignOutTeardownActive()) {
+    return null;
+  }
+  return {
+    userId: owner.userId,
+    assertCurrent() {
+      const current = getManagedAuthOwner();
+      if (
+        current.kind !== 'account' ||
+        current.userId !== owner.userId ||
+        current.epoch !== owner.epoch ||
+        isSignOutTeardownActive()
+      ) {
+        throw new MobileUtsError('superseded');
+      }
+    },
+  };
+}
+
 /**
- * Retires the caller's rows for each token, or only `sessionId`'s rows when
- * given, at the versions one owned lookup observed. Answers the tokens that
- * still name a row. A lookup or retire failure throws.
+ * Retires the owner's rows for each token, or only `sessionId`'s rows when
+ * given, at the versions one owned lookup observed. A row the retire left (a
+ * newer registration kept it, or the call failed) is journaled at its observed
+ * version, so a retry never resolves a fresher one. Answers the tokens still
+ * owed with no journaled version. Throws when the lookup fails or the owner
+ * changed before the retire.
  */
 export async function retireOwnedActivityTokens(
   client: DeliveryRetirementClient,
+  owner: DeliveryOwner,
   tokens: readonly string[],
   sessionId?: string
 ): Promise<Set<string>> {
   const rows = await readActivityRegistrations(client, tokens);
   const selected =
     sessionId === undefined ? rows : rows.filter(row => row.sessionId === sessionId);
-  const pending = await retireActivityRegistrations(client, selected);
-  return new Set(pending.map(row => row.token));
+  if (selected.length === 0) {
+    return new Set();
+  }
+  owner.assertCurrent();
+  let left: ActivityRegistration[];
+  try {
+    left = await retireActivityRegistrations(client, selected);
+  } catch {
+    // A retried version that already landed answers success.
+    left = selected;
+  }
+  if (left.length === 0) {
+    return new Set();
+  }
+  const journaled = await journalDeliveryVersions(owner.userId, { activity: left }).catch(
+    () => false
+  );
+  return journaled ? new Set() : new Set(left.map(row => row.token));
 }
 
 /**
- * Retires the caller's push row for `token` at the version one owned lookup
- * observed. Answers false when a newer registration kept the row. A lookup or
- * retire failure throws.
+ * Retires the owner's push row for `token` at the version one owned lookup
+ * observed; a row the retire left is journaled at that version. Answers
+ * whether nothing is owed without a journaled version. Throws when the lookup
+ * fails or the owner changed before the retire.
  */
 export async function retireOwnedPushToken(
   client: DeliveryRetirementClient,
+  owner: DeliveryOwner,
   token: string
 ): Promise<boolean> {
   const { expo } = await client.lookupDeliveryRegistrations.query({ expoToken: token });
   if (expo === null) {
     return true;
   }
-  const { success } = await client.unregisterPushToken.mutate({ registration: expo });
-  return success;
+  owner.assertCurrent();
+  const retired = await client.unregisterPushToken
+    .mutate({ registration: expo })
+    .then(({ success }) => success)
+    .catch(() => false);
+  if (retired) {
+    return true;
+  }
+  const journaled = await journalDeliveryVersions(owner.userId, { expo }).catch(() => false);
+  return journaled;
 }

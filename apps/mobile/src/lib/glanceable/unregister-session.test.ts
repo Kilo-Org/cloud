@@ -3,7 +3,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   lookup: vi.fn(),
   unregister: vi.fn(),
+  journal: vi.fn(),
 }));
+
+vi.mock('@/lib/auth/delivery-journal', () => ({ journalDeliveryVersions: mocks.journal }));
 
 vi.mock('@/lib/auth/token-issuer', () => ({ MOBILE_USES_UTS: true }));
 vi.mock('@/lib/auth/token-owner', () => ({ getAuthTokenForRequest: vi.fn() }));
@@ -35,6 +38,7 @@ describe('deleteActivityTokens with a managed session', () => {
     setManagedAuthOwner({ kind: 'account', userId: 'u1', epoch: currentAuthEpoch() });
     mocks.lookup.mockResolvedValue({ expo: null, activity: rows });
     mocks.unregister.mockResolvedValue({ success: true, pendingRegistrationIds: [] });
+    mocks.journal.mockResolvedValue(true);
   });
 
   it('retires one session row at its observed version and never sends a token-only delete', async () => {
@@ -70,8 +74,18 @@ describe('deleteActivityTokens with a managed session', () => {
     );
   });
 
-  it('keeps the token recorded when a newer registration kept its row', async () => {
+  it('journals the observed version of a row a newer registration kept', async () => {
     mocks.unregister.mockResolvedValue({ success: false, pendingRegistrationIds: ['follow-a'] });
+    const record = new Set(['device']);
+
+    await expect(deleteActivityTokens(['device'], [record], 'session-a')).resolves.toEqual([]);
+    expect(mocks.journal).toHaveBeenCalledWith('u1', { activity: [rows[1]] });
+    expect(record.size).toBe(0);
+  });
+
+  it('keeps the token recorded when its observed version cannot be journaled', async () => {
+    mocks.unregister.mockRejectedValue(new Error('network'));
+    mocks.journal.mockResolvedValue(false);
     const record = new Set(['device']);
 
     await expect(deleteActivityTokens(['device'], [record], 'session-a')).resolves.toEqual([

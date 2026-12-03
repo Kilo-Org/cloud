@@ -24,12 +24,11 @@ export const STATUS_CALLBACK_SCOPE = {
 
 /**
  * `CODE_REVIEW_STATUS_CALLBACK_AUTH`, the switch of this Worker's own status writes and their
- * rollback (D59). Each write carries exactly one credential:
+ * rollback (D59). Each write uses one credential mode:
  * - absent, empty or `legacy`: the derived `X-Callback-Token`, exactly as before;
- * - `sts`: only a `STATUS_CALLBACK_SCOPE` service token minted over the `STS` binding, in
- *   `Authorization: Bearer`. Without a token the write is not sent and fails.
- * Any other value sends nothing. The callback target this Worker hands Cloud Agent Next keeps the
- * derived token: Cloud Agent Next delivers that callback itself, with its own credential.
+ * - `sts`: a scoped service bearer plus the private review-attempt proof.
+ * Without a token the write is not sent and fails.
+ * Any other value sends nothing. Cloud Agent Next delivers its callback independently.
  */
 const StatusCallbackAuthSchema = z.preprocess(
   value => (value === '' ? undefined : value),
@@ -59,11 +58,24 @@ export async function derivedCallbackHeaders(
   };
 }
 
+export async function deriveReviewAttemptProof(
+  secret: string,
+  reviewId: string,
+  attemptId: string
+): Promise<string> {
+  return deriveCallbackToken({
+    secret,
+    scope: 'code-review-attempt-proof',
+    resourceParts: [reviewId, attemptId],
+  });
+}
+
 /** Why a status write had no credential; logged and thrown, never a token or a secret. */
 export class StatusCallbackCredentialError extends Error {
   constructor(
     readonly reason:
       | 'invalid_auth'
+      | 'attempt_missing'
       | 'sts_binding_missing'
       | ServiceTokenError['reason']
       | 'unexpected_error',
@@ -83,16 +95,16 @@ function tokensFor(binding: MintBinding): ServiceTokens {
 }
 
 /**
- * The credential of one of this Worker's own status writes: its headers, and under `sts` a redirect
- * policy that never carries the token to another origin. Throws `StatusCallbackCredentialError`, or
- * the secret reader's error in `legacy` mode, rather than send a write without its credential.
+ * The credential of one of this Worker's own status writes: its headers. Throws
+ * `StatusCallbackCredentialError`, or the secret reader's error in `legacy` mode, rather than send a
+ * write without its credential.
  */
 export async function statusCallbackCredential(
   env: StatusCallbackEnv,
   ctx: ServiceTokensExecutionContext,
   reviewId: string,
   attemptId: string | undefined
-): Promise<{ headers: Record<string, string>; redirect?: 'error' }> {
+): Promise<{ headers: Record<string, string> }> {
   const mode = StatusCallbackAuthSchema.safeParse(env.CODE_REVIEW_STATUS_CALLBACK_AUTH);
   if (!mode.success) throw new StatusCallbackCredentialError('invalid_auth');
   if (mode.data === 'legacy') {
@@ -105,6 +117,7 @@ export async function statusCallbackCredential(
     };
   }
   if (env.STS === undefined) throw new StatusCallbackCredentialError('sts_binding_missing');
+  if (!attemptId) throw new StatusCallbackCredentialError('attempt_missing');
   let token: string;
   try {
     token = await tokensFor(env.STS).get(STATUS_CALLBACK_SCOPE, ctx);
@@ -114,5 +127,11 @@ export async function statusCallbackCredential(
     }
     throw new StatusCallbackCredentialError('unexpected_error');
   }
-  return { headers: { Authorization: `Bearer ${token}` }, redirect: 'error' };
+  const secret = await readCodeReviewInfraSecret(env, 'CODE_REVIEW_CALLBACK_TOKEN_SECRET', ctx);
+  return {
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'X-Code-Review-Attempt-Proof': await deriveReviewAttemptProof(secret, reviewId, attemptId),
+    },
+  };
 }

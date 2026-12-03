@@ -2,7 +2,7 @@ import { withDORetry } from '@kilocode/worker-utils';
 import { bytesToBase64url } from '@kilocode/worker-utils/base64url';
 import { ACCESS_TOKEN_ALGORITHM } from '@kilocode/sts-contracts';
 import { DurableObject } from 'cloudflare:workers';
-import { importPKCS8 } from 'jose';
+import { CompactSign, compactVerify, importJWK, importPKCS8 } from 'jose';
 import { z } from 'zod';
 import {
   TOKEN_JWKS_CACHE_MS,
@@ -11,7 +11,13 @@ import {
   TOKEN_SIGNER_DEADLINE_MS,
   TOKEN_SIGNER_SHARDS,
 } from '../constants';
-import { KidSchema, readConfig, type Env, type StsConfig } from '../env';
+import {
+  JwksSnapshotKeyVersionSchema,
+  KidSchema,
+  readConfig,
+  type Env,
+  type StsConfig,
+} from '../env';
 import { signJwksSnapshot } from '../jwks-snapshot';
 import { callWithDeadline } from '../rpc';
 import type { TokenJwk } from '../tokens/key-ring';
@@ -117,6 +123,7 @@ export class TokenKeySetDO extends DurableObject<Env> {
   readonly #documents = new Map<string, KeySetDocument>();
   readonly #rebuilds = new Map<string, Promise<KeySetDocument | null>>();
   #snapshotKey: { version: string; key: CryptoKey } | null = null;
+  #snapshot: { version: string; revokedKids: string; jws: string; expiresAt: number } | null = null;
   /**
    * `invalidate` calls per shard. A build notes each shard's count when that shard answers; a
    * count that moved by the end means the shard changed after its answer, so the build is stale.
@@ -174,10 +181,22 @@ export class TokenKeySetDO extends DurableObject<Env> {
   }
 
   async signSnapshot(
-    version: string,
+    versionInput: unknown,
     revokedKids: readonly string[]
-  ): Promise<{ jws: string | null }> {
+  ): Promise<{ jws: string | null; cacheUntil?: number }> {
+    const parsedVersion = JwksSnapshotKeyVersionSchema.safeParse(versionInput);
+    if (!parsedVersion.success) return { jws: null };
+    const version = parsedVersion.data;
     const issuedAt = Date.now();
+    const revoked = RevokedKidsSchema.parse(revokedKids).join(',');
+    const cached = this.#snapshot;
+    if (
+      cached?.version === version &&
+      cached.revokedKids === revoked &&
+      cached.expiresAt > issuedAt
+    ) {
+      return { jws: cached.jws, cacheUntil: cached.expiresAt };
+    }
     const key = await this.#loadSnapshotKey(version);
     if (key === null) return { jws: null };
     const keySet = await this.read(revokedKids);
@@ -191,6 +210,16 @@ export class TokenKeySetDO extends DurableObject<Env> {
       keys: keySet.keys.filter(jwk => !revokedKids.includes(jwk.kid)),
       signingKey: key,
     });
+    const document = this.#documents.get(revoked);
+    if (jws !== null && document?.builtAt === keySet.builtAt && !document.stale) {
+      this.#snapshot = {
+        version,
+        revokedKids: revoked,
+        jws,
+        expiresAt: Math.min(issuedAt + 5_000, keySet.builtAt + TOKEN_JWKS_CACHE_MS),
+      };
+      return { jws, cacheUntil: this.#snapshot.expiresAt };
+    }
     return { jws };
   }
 
@@ -209,6 +238,15 @@ export class TokenKeySetDO extends DurableObject<Env> {
       const imported = await importPKCS8(pkcs8, ACCESS_TOKEN_ALGORITHM);
       if (!(imported instanceof CryptoKey)) return null;
       key = imported;
+      if (stored === undefined) {
+        const x = this.#config.jwksSnapshotPublicKey;
+        if (x === undefined) return null;
+        const pin = await importJWK({ kty: 'OKP', crv: 'Ed25519', x }, ACCESS_TOKEN_ALGORITHM);
+        const proof = await new CompactSign(new TextEncoder().encode(version))
+          .setProtectedHeader({ alg: ACCESS_TOKEN_ALGORITHM })
+          .sign(key);
+        await compactVerify(proof, pin, { algorithms: [ACCESS_TOKEN_ALGORITHM] });
+      }
     } catch {
       return null;
     }
@@ -220,6 +258,7 @@ export class TokenKeySetDO extends DurableObject<Env> {
   /** Shard `shard` changed its ring: every document stops serving; the alarm rebuilds them now. */
   async invalidate(shardInput: number): Promise<void> {
     const shard = ShardSchema.parse(shardInput);
+    this.#snapshot = null;
     this.#changes[shard] += 1;
     // A change starts a new run of retries for every list.
     for (const document of [...this.#documents.values()]) {

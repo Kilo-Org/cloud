@@ -1,5 +1,5 @@
 import { createExecutionContext } from 'cloudflare:test';
-import { STS_ISSUERS } from '@kilocode/sts-contracts';
+import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import {
   UTS_CLIENT_ASSERTION_TYPE,
   UTS_WORKFLOW_GRANTS_PATH,
@@ -39,7 +39,7 @@ import { config, env } from './test-env';
 
 /**
  * The durable workflow grant API (`workflow-grants.ts`): the form POST with a real `kilo-web`
- * client assertion, and the STS mint with a real staging STS key, a recording grant store and the
+ * client assertion, and the STS mint with a real local STS key, a recording grant store and the
  * pool's real signer.
  */
 
@@ -90,7 +90,7 @@ async function stsToken(workload: string, scope = 'uts:workflow-token.mint') {
   const now = Math.floor(Date.now() / 1000);
   return await new SignJWT({ client_id: workload, req: workload, scope, env: 'staging' })
     .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid: STS_KID })
-    .setIssuer(STS_ISSUERS.staging)
+    .setIssuer(LOCAL_STS_ISSUER)
     .setAudience('uts')
     .setSubject(`service:${workload}`)
     .setJti(crypto.randomUUID())
@@ -222,6 +222,28 @@ describe('POST /account/workflow-grants', () => {
     });
   });
 
+  it('requires a configuration or installation root instead of direct enrollment of an automated job', async () => {
+    await expect(
+      call({
+        scope: 'cloud-agent-next:review-session.start',
+        target: `review-attempt:${crypto.randomUUID()}`,
+      })
+    ).resolves.toMatchObject({ status: 400 });
+    await expect(
+      call({
+        purpose: 'security-auto-analysis',
+        scope: 'cloud-agent-next:security-analysis.control',
+        target: `finding:${crypto.randomUUID()}:${'a'.repeat(64)}`,
+      })
+    ).resolves.toMatchObject({ status: 400 });
+    await expect(
+      call({
+        scope: 'cloud-agent-next:review-session.start',
+        target: `review-installation:${crypto.randomUUID()}`,
+      })
+    ).resolves.toMatchObject({ status: 404 });
+  });
+
   it('answers 404 while no policy is configured', async () => {
     const response = await call({}, grantDeps({ policies: { status: 'off' } }));
     expect(response.status).toBe(404);
@@ -249,6 +271,20 @@ describe('POST /account/workflow-grants', () => {
     expect(
       (await call({ scope: 'git-token-service:github-user-authorizations.disconnect' })).status
     ).toBe(400);
+  });
+
+  it('refuses an account-only scope bound to an organization without writing a grant', async () => {
+    const store = recordingGrants();
+    const response = await call(
+      { scope: 'session-ingest:instances.read', org: ORG },
+      grantDeps({ grants: store.access })
+    );
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({
+      error: 'invalid_scope',
+      error_description: 'a scope cannot be held by a workflow grant',
+    });
+    expect(store.creates).toHaveLength(0);
   });
 
   it('refuses a bad purpose, a repeated scope, a CLI-only scope and a missing assertion', async () => {
@@ -436,6 +472,37 @@ describe('POST /internal/workflow-tokens', () => {
       );
       expect(response.status).toBe(status);
     }
+  });
+
+  it('refuses to sign an account-only scope bound to an organization', async () => {
+    const accountScope = 'session-ingest:instances.read';
+    const accountPolicies = workflowTokenPolicies(
+      {
+        WORKFLOW_TOKEN_POLICIES: JSON.stringify([
+          { workload: WORKLOAD, purpose: 'code-review', scopes: [accountScope] },
+        ]),
+      },
+      utsScopeEntry
+    );
+    if (accountPolicies.status !== 'on') throw new Error('policies did not load');
+    const store = recordingGrants(undefined, async () => ({
+      outcome: 'issued',
+      tokenId: crypto.randomUUID(),
+      subjectId: 'app-user-42',
+      orgId: ORG,
+      purpose: 'code-review',
+      grantId: GRANT,
+    }));
+    const response = await handleWorkflowTokenRequest(
+      mintRequest({ grant_id: GRANT, scope: accountScope }, await stsToken(WORKLOAD)),
+      tokenDeps({ grants: store.access, policies: accountPolicies, sign: unexpectedSigner })
+    );
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({
+      error: 'invalid_scope',
+      error_description: 'the scope is account-only',
+    });
+    expect(store.mints).toHaveLength(1);
   });
 });
 

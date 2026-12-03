@@ -16,7 +16,6 @@ interface __BaseEnv_Env {
 	STS: Service /* entrypoint SecretsBroker from sts-local */ | Service /* entrypoint SecretsBroker from sts */;
 	API_METRICS_STREAM: import("cloudflare:pipelines").Pipeline<import("cloudflare:pipelines").PipelineRecord>;
 	SESSION_METRICS_STREAM: import("cloudflare:pipelines").Pipeline<import("cloudflare:pipelines").PipelineRecord>;
-	SECRETS_SOURCE?: "sts";
 }
 declare namespace Cloudflare {
 	interface GlobalProps {
@@ -46,7 +45,7 @@ type StringifyValues<EnvType extends Record<string, unknown>> = {
 	[Binding in keyof EnvType]: EnvType[Binding] extends string ? EnvType[Binding] : string;
 };
 declare namespace NodeJS {
-	interface ProcessEnv extends StringifyValues<Pick<Cloudflare.Env, "O11Y_CF_ACCOUNT_ID" | "O11Y_API_BASE_URL" | "SECRETS_SOURCE">> {}
+	interface ProcessEnv extends StringifyValues<Pick<Cloudflare.Env, "O11Y_CF_ACCOUNT_ID" | "O11Y_API_BASE_URL">> {}
 }
 declare module "*.sql" {
 	const value: string;

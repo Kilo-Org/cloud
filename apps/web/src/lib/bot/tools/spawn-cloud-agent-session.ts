@@ -30,7 +30,7 @@ import {
 import type { CloudAgentAttachments } from '@/lib/cloud-agent/constants';
 import { linkUploadedAttachments, releaseRefusedAttachments } from '@/lib/bot/attachments';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
-import { deriveBotCallbackToken } from '@/lib/bot/callback-token';
+import { deriveBotCallbackProof, deriveBotCallbackToken } from '@/lib/bot/callback-token';
 import { parseBotCallbackStep } from '@/lib/bot/step-budget';
 import { ownerFromIntegration } from '@/lib/integrations/core/owner';
 import type { Owner } from '@/lib/integrations/core/types';
@@ -279,7 +279,10 @@ export default async function spawnCloudAgentSession(
     };
   }
 
-  const callbackToken = await deriveBotCallbackToken(botRequestId).catch(error => {
+  const [callbackToken, callbackProof] = await Promise.all([
+    deriveBotCallbackToken(botRequestId),
+    deriveBotCallbackProof(botRequestId, parseBotCallbackStep(String(options?.currentStep ?? 0))),
+  ]).catch(error => {
     captureException(error, {
       tags: { component: 'kilo-bot', op: 'spawn-cloud-agent-session' },
       extra: { botRequestId },
@@ -288,7 +291,10 @@ export default async function spawnCloudAgentSession(
   });
   prepareInput.callbackTarget = {
     url: buildBotCallbackUrl(botRequestId, options?.currentStep),
-    headers: { 'X-Bot-Callback-Token': callbackToken },
+    headers: {
+      'X-Bot-Callback-Token': callbackToken,
+      'X-Bot-Callback-Proof': callbackProof,
+    },
   };
 
   // Mirror the web router: free and BYOK-billable models skip the worker-side

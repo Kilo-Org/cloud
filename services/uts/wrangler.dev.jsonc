@@ -32,6 +32,8 @@
     // A run on another port names its origin with `--var WEBAUTHN_ORIGINS:<origin>`.
     "WEBAUTHN_RP_ID": "localhost",
     "WEBAUTHN_ORIGINS": "http://localhost:8800",
+    // Local migrations always include the runtime delegation tables.
+    "UTS_RUNTIME_DELEGATION_MODE": "on",
   },
   "durable_objects": {
     "bindings": [

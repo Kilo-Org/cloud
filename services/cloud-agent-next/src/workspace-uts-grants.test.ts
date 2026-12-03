@@ -12,7 +12,7 @@ const ctx = { waitUntil() {} };
 const admission = 'fixture-parent-admission';
 const authorization: RuntimeAuthorization = {
   version: 1,
-  id: 'ra_fixture',
+  id: '8a345678-1234-4234-8234-123456789abc',
   resourceKind: 'cloud-agent-next',
   resourceId: sessionId,
   userId: 'oauth/fixture-user',

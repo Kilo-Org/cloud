@@ -41,6 +41,14 @@ BEGIN
       grant_id, (p_parent->>'authorizationId')::uuid, owner_id, p_browser_session_id, org_id,
       p_subject_issued_at, p_subject_kid, p_parent, least(cutoff, date_trunc('second', source_deadline))
     ) ON CONFLICT DO NOTHING;
+    -- A later admission from a live browser session of the same owner renews the identical
+    -- binding: the source moves to that session and the deadline to its fresh bound. An ended
+    -- grant stays ended; a different binding or an older admission changes nothing.
+    UPDATE uts.workspace_sidebar_grants AS g
+       SET browser_session_id = p_browser_session_id, subject_issued_at = p_subject_issued_at,
+           subject_kid = p_subject_kid, expires_at = least(cutoff, date_trunc('second', source_deadline))
+     WHERE g.id = grant_id AND g.parent_binding = p_parent AND g.ended_at IS NULL
+       AND g.subject_issued_at < p_subject_issued_at;
   END IF;
 
   SELECT g.* INTO stored FROM uts.workspace_sidebar_grants AS g WHERE g.id = grant_id FOR UPDATE;

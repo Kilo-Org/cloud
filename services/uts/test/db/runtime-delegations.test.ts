@@ -441,13 +441,20 @@ it('mints the organization catalog read only for a live organization worktree gr
 
 it('derives and verifies only the exact sidebar operation from a signed live workspace grant', async () => {
   const account = await insertAccount(owner);
-  const sessionId = await insertBrowserSession(owner, account);
-  await owner.query(
-    `UPDATE uts.browser_sessions
-       SET handle_hash=$2, handle_issued_at=now(), handle_auth_time=now(), handle_amr='{oauth}'
-     WHERE id=$1`,
-    [sessionId, randomHash()]
-  );
+  // A browser session whose handle predates the first admission by a few seconds, so a later
+  // sign-in can admit at a strictly later time within this test.
+  const signIn = async (age: string) => {
+    const id = await insertBrowserSession(owner, account);
+    await owner.query(
+      `UPDATE uts.browser_sessions
+         SET handle_hash=$2, handle_issued_at=now() - $3::interval, handle_auth_time=now(),
+             handle_amr='{oauth}'
+       WHERE id=$1`,
+      [id, randomHash(), age]
+    );
+    return id;
+  };
+  const sessionId = await signIn('10 seconds');
   const issueAt = Math.floor(Date.now() / 1000);
   const parent = {
     workspaceSessionId: `workspace_${randomUUID()}`,
@@ -458,20 +465,22 @@ it('derives and verifies only the exact sidebar operation from a signed live wor
     authorizationId: randomUUID(),
     deadline: issueAt + 120,
   };
-  const admission = await new SignJWT({
-    iss: config.endpoints.issuer,
-    aud: actor,
-    sub: account,
-    client_id: 'kilo-web',
-    scope: WORKSPACE_PARENT_SCOPE,
-    sid: sessionId,
-    jti: randomUUID(),
-    iat: issueAt,
-    exp: issueAt + 60,
-    env: environment,
-  })
-    .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid })
-    .sign(keyPair.privateKey);
+  const admit = (session: string, iat: number) =>
+    new SignJWT({
+      iss: config.endpoints.issuer,
+      aud: actor,
+      sub: account,
+      client_id: 'kilo-web',
+      scope: WORKSPACE_PARENT_SCOPE,
+      sid: session,
+      jti: randomUUID(),
+      iat,
+      exp: iat + 60,
+      env: environment,
+    })
+      .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid })
+      .sign(keyPair.privateKey);
+  const admission = await admit(sessionId, issueAt - 5);
   const call = (request: unknown) =>
     handleWorkspaceSidebarGrant(
       new Request(`${config.endpoints.issuer}${SIDEBAR_GRANT_PATH}`, {
@@ -522,6 +531,32 @@ it('derives and verifies only the exact sidebar operation from a signed live wor
   expect(
     (await call({ ...request, parent: { ...parent, authorizationId: randomUUID() } })).status
   ).toBe(403);
+  // The browser that registered the grant signs out: the grant stops deriving, and that
+  // browser's own admission cannot register it again.
+  await owner.query(
+    "UPDATE uts.browser_sessions SET status='revoked', revoked_at=now(), revoke_reason='sign_out' WHERE id=$1",
+    [sessionId]
+  );
+  expect((await call({ action: 'derive', parent, operation })).status).toBe(403);
+  expect((await call({ action: 'register', parent, admission })).status).toBe(403);
+  // A fresh admission from a new live browser session of the same owner renews the identical
+  // binding; a different binding on the same grant id cannot ride on it.
+  const renewed = await signIn('2 seconds');
+  const fresh = await admit(renewed, issueAt);
+  expect(
+    (await call({ action: 'register', parent: { ...parent, deadline: issueAt + 600 }, admission: fresh }))
+      .status
+  ).toBe(403);
+  expect((await call({ action: 'register', parent, admission: fresh })).status).toBe(204);
+  expect((await call({ action: 'derive', parent, operation })).status).toBe(200);
+  const stored = await owner.query<{ browser_session_id: string; expires_at: Date }>(
+    'SELECT browser_session_id, expires_at FROM uts.workspace_sidebar_grants WHERE id=$1',
+    [parent.grantId]
+  );
+  expect(stored.rows[0]?.browser_session_id).toBe(renewed);
+  expect(stored.rows[0]?.expires_at.getTime()).toBeLessThanOrEqual(parent.deadline * 1000);
+  // The old admission cannot move the source back.
+  expect((await call({ action: 'register', parent, admission })).status).toBe(403);
   expect((await call({ action: 'revoke', parent })).status).toBe(204);
   expect((await call(request)).status).toBe(403);
   expect((await call({ action: 'derive', parent, operation })).status).toBe(403);

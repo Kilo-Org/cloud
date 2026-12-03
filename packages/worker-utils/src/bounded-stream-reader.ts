@@ -37,7 +37,7 @@ export async function readBoundedStream(
   }
 }
 
-async function cancelReader(reader: ReadableStreamDefaultReader<Uint8Array>): Promise<void> {
+async function cancelReader(reader: ReadableStreamDefaultReader<unknown>): Promise<void> {
   try {
     await reader.cancel('stream exceeded ingest byte limit');
   } catch (error) {

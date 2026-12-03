@@ -1,5 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
-import { clientMessageSchema, MAX_CONTEXTS } from '@kilocode/event-service';
+import { clientMessageSchema, MAX_CONTEXTS, type ClientMessage } from '@kilocode/event-service';
 import { eventServiceUserGate, type BearerAuthEnv } from '../auth';
 import {
   readSocketCredential,
@@ -16,7 +16,8 @@ const UNACKED_THRESHOLD = 1000;
 /** Close code for a socket that fell too far behind on acknowledgements. */
 const ZOMBIE_CLOSE_CODE = 4002;
 
-const REVOCATION_CHECK_INTERVAL_MS = 5_000;
+const REVOKED_SOCKET_REASON = 'Socket authorization revoked';
+const EXPIRED_SOCKET_REASON = 'Socket authorization expired';
 
 type SerializedState = {
   contexts: string[];
@@ -29,6 +30,8 @@ type SerializedState = {
 type SessionEnv = Env & Pick<BearerAuthEnv, 'USER_BEARER_ACCEPT' | 'UTS_FEED'>;
 
 export class UserSessionDO extends DurableObject<SessionEnv> {
+  private readonly contextUpdates = new WeakMap<WebSocket, Promise<void>>();
+
   constructor(ctx: DurableObjectState, env: SessionEnv) {
     super(ctx, env);
     this.ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
@@ -55,7 +58,6 @@ export class UserSessionDO extends DurableObject<SessionEnv> {
             headers: denial.status === 503 ? { 'Retry-After': String(denial.retryAfter) } : {},
           });
         }
-        await this.scheduleRevocationCheck();
       }
 
       const pair = new WebSocketPair();
@@ -76,20 +78,34 @@ export class UserSessionDO extends DurableObject<SessionEnv> {
   }
 
   async webSocketMessage(ws: WebSocket, rawMessage: string | ArrayBuffer): Promise<void> {
+    if (typeof rawMessage !== 'string') return;
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawMessage);
+    } catch {
+      return;
+    }
+
+    const result = clientMessageSchema.safeParse(parsed);
+    if (!result.success) return;
+    const msg = result.data;
+    const apply = () => this.applyClientMessage(ws, msg);
+    if (msg.type === 'ack') return apply();
+
+    const pending = this.contextUpdates.get(ws);
+    const next = pending === undefined ? apply() : pending.then(apply, apply);
+    this.contextUpdates.set(ws, next);
+    try {
+      await next;
+    } finally {
+      if (this.contextUpdates.get(ws) === next) this.contextUpdates.delete(ws);
+    }
+  }
+
+  private async applyClientMessage(ws: WebSocket, msg: ClientMessage): Promise<void> {
     return withLogTags({ source: 'UserSessionDO.webSocketMessage' }, async () => {
       configureDevLogging(this.env);
-      if (typeof rawMessage !== 'string') return;
-
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(rawMessage);
-      } catch {
-        return;
-      }
-
-      const result = clientMessageSchema.safeParse(parsed);
-      if (!result.success) return;
-      const msg = result.data;
       let state = this.getState(ws);
       if (state === null) return;
 
@@ -156,15 +172,6 @@ export class UserSessionDO extends DurableObject<SessionEnv> {
     ws.close(1011, 'WebSocket error');
   }
 
-  async alarm(): Promise<void> {
-    let active = false;
-    for (const ws of this.ctx.getWebSockets()) {
-      const state = this.getState(ws);
-      if (state?.uts && (await this.recheckSocket(ws, state.uts))) active = true;
-    }
-    if (active) await this.scheduleRevocationCheck();
-  }
-
   // ── Event push ─────────────────────────────────────────────────────
 
   async pushEvent<Name extends string>(
@@ -221,10 +228,20 @@ export class UserSessionDO extends DurableObject<SessionEnv> {
       let present = false;
       for (const ws of this.ctx.getWebSockets()) {
         const state = this.getState(ws);
-        if (state?.contexts.includes(context)) {
-          present = true;
-          break;
+        if (!state?.contexts.includes(context)) continue;
+        if (state.uts !== null) {
+          if (state.uts.expiresAt <= Date.now() / 1000) {
+            ws.close(1008, EXPIRED_SOCKET_REASON);
+            continue;
+          }
+          const result = eventServiceUserGate.checkHeldSession(state.uts, this.feedEnv);
+          if (!result.ok) {
+            if (result.status === 401) ws.close(1008, REVOKED_SOCKET_REASON);
+            continue;
+          }
         }
+        present = true;
+        break;
       }
       logger.debug('hasContext', { present });
       return present;
@@ -259,10 +276,12 @@ export class UserSessionDO extends DurableObject<SessionEnv> {
     return state;
   }
 
-  private async scheduleRevocationCheck(): Promise<void> {
-    if ((await this.ctx.storage.getAlarm()) === null) {
-      await this.ctx.storage.setAlarm(Date.now() + REVOCATION_CHECK_INTERVAL_MS);
-    }
+  private get feedEnv() {
+    return {
+      mode: this.env.USER_BEARER_ACCEPT,
+      environment: this.env.WORKER_ENV,
+      feed: this.env.UTS_FEED,
+    };
   }
 
   private async checkCredential(
@@ -272,11 +291,9 @@ export class UserSessionDO extends DurableObject<SessionEnv> {
     | { status: 503; reason: string; retryAfter: number }
     | null
   > {
-    const result = await eventServiceUserGate.checkSession(
-      uts,
-      { mode: this.env.USER_BEARER_ACCEPT, environment: this.env.WORKER_ENV, feed: this.env.UTS_FEED },
-      { waitUntil: promise => this.ctx.waitUntil(promise) }
-    );
+    const result = await eventServiceUserGate.checkSession(uts, this.feedEnv, {
+      waitUntil: promise => this.ctx.waitUntil(promise),
+    });
     if (!result.ok && result.status === 503) {
       return {
         status: 503,
@@ -284,9 +301,9 @@ export class UserSessionDO extends DurableObject<SessionEnv> {
         retryAfter: result.retryAfterSeconds ?? 5,
       };
     }
-    if (!result.ok) return { status: 401, reason: 'Socket authorization revoked' };
+    if (!result.ok) return { status: 401, reason: REVOKED_SOCKET_REASON };
     if (uts.expiresAt <= Date.now() / 1000) {
-      return { status: 401, reason: 'Socket authorization expired' };
+      return { status: 401, reason: EXPIRED_SOCKET_REASON };
     }
     return null;
   }

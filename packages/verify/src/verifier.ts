@@ -263,6 +263,8 @@ export type Verifier<RequireAddress extends boolean = true> = {
     record: BrowserSessionRecord,
     ctx: BrowserSessionCheckContext
   ): Promise<RecordCheckResult>;
+  /** Checks only the held verified revocation list, without starting or waiting for a refresh. */
+  checkHeldBrowserSession(record: BrowserSessionRecord): RecordCheckResult;
   /**
    * Checks a UTS token record, as `checkBrowserSession` does, plus its signing key. Never feed it a
    * value the caller did not authenticate. Rejects only when the verifier has no UTS issuer.
@@ -768,6 +770,18 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     return reportHead ? { ok: true, feedHeadAt: read.headAt } : { ok: true };
   }
 
+  function checkHeldRecord(
+    issuer: UtsIssuer,
+    record: BrowserSessionRecord,
+    kid: string | null
+  ): RecordCheckResult {
+    return checkRecordAgainstFeed(
+      issuer.feed.held(FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS),
+      record,
+      kid
+    );
+  }
+
   /** A validated record against the feed: its key when it has one, then the session rule. */
   async function checkRecord(
     issuer: UtsIssuer,
@@ -776,22 +790,14 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     ctx: BrowserSessionCheckContext
   ): Promise<RecordCheckResult> {
     if (ctx.feed === 'held-only') {
-      return checkRecordAgainstFeed(
-        issuer.feed.held(FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS),
-        record,
-        kid
-      );
+      return checkHeldRecord(issuer, record, kid);
     }
     const requireFresh = ctx.feed === 'refresh';
     const scope = newCallScope();
     try {
       const read = await recordFeed(issuer, scope, requireFresh);
       if (read.status === 'unavailable') {
-        const held = checkRecordAgainstFeed(
-          issuer.feed.held(FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS),
-          record,
-          kid
-        );
+        const held = checkHeldRecord(issuer, record, kid);
         if (!held.ok && held.status === 401) return held;
       }
       return checkRecordAgainstFeed(read, record, kid, requireFresh);
@@ -861,6 +867,13 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
       const parsed = BrowserSessionRecordSchema.safeParse(record);
       if (!parsed.success) return refused('invalid_session_record');
       return await checkRecord(issuer, parsed.data, null, ctx);
+    },
+    checkHeldBrowserSession(record) {
+      const issuer = recordIssuer();
+      const parsed = BrowserSessionRecordSchema.safeParse(record);
+      return parsed.success
+        ? checkHeldRecord(issuer, parsed.data, null)
+        : refused('invalid_session_record');
     },
     async checkUtsTokenRecord(record, ctx) {
       const issuer = recordIssuer();

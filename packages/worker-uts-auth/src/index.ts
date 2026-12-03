@@ -218,6 +218,8 @@ export type UtsUserGate<Route extends string> = {
     env: UserBearerEnv,
     ctx: BrowserSessionCheckContext
   ): Promise<RecordCheckResult>;
+  /** Checks the held feed without any network work. */
+  checkHeldSession(record: BrowserSessionRecord, env: UserBearerEnv): RecordCheckResult;
   /** `GET /.well-known/oauth-protected-resource`: RFC 9728 metadata, or 404 while UTS is off. */
   metadata(env: UserBearerEnv): Response;
 };
@@ -437,6 +439,12 @@ export function createUtsUserGate<Route extends string>(
     return { environment, resourceOrigin, feed: env.feed };
   }
 
+  function sessionVerifier(env: UserBearerEnv): Verifier<false> | null {
+    if (!userBearerAcceptance(env.mode)?.uts) return null;
+    const configured = utsConfig(env);
+    return 'error' in configured ? null : verifierFor(configured);
+  }
+
   /**
    * The metadata URL `metadata()` serves for this deployment, or null while it answers 404. It
    * reads configuration only: it builds no verifier and calls no feed.
@@ -501,15 +509,23 @@ export function createUtsUserGate<Route extends string>(
     },
 
     async checkSession(record, env, ctx) {
-      const acceptance = userBearerAcceptance(env.mode);
-      if (acceptance === null || !acceptance.uts) {
-        return { ok: false, status: 401, reason: 'invalid_session_record' };
-      }
-      const configured = utsConfig(env);
-      if ('error' in configured) {
-        return { ok: false, status: 401, reason: 'invalid_session_record' };
-      }
-      return verifierFor(configured).checkBrowserSession(record, ctx);
+      return (
+        sessionVerifier(env)?.checkBrowserSession(record, ctx) ?? {
+          ok: false,
+          status: 401,
+          reason: 'invalid_session_record',
+        }
+      );
+    },
+
+    checkHeldSession(record, env) {
+      return (
+        sessionVerifier(env)?.checkHeldBrowserSession(record) ?? {
+          ok: false,
+          status: 401,
+          reason: 'invalid_session_record',
+        }
+      );
     },
 
     metadata(env) {

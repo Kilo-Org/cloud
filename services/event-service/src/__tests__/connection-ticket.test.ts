@@ -9,6 +9,7 @@ import {
   FIXTURE_SESSION,
 } from '@kilocode/worker-uts-auth/testing';
 import type { ConnectionTicketDO } from '../do/connection-ticket-do';
+import type { UserSessionDO } from '../do/user-session-do';
 import { TICKET_MINT_BUDGET_MS } from '../ticket-mint-budget';
 import { selectAccountRows } from './setup';
 
@@ -179,7 +180,8 @@ describe('event-service WebSocket connection tickets', () => {
         .mockResolvedValueOnce({ status: 'unavailable', retryAfterSeconds: 5 })
         .mockResolvedValueOnce(await staleBootstrap);
       const calls = { ...fixture.calls };
-      const testFeed = { ...fixture.feed, bootstrap };
+      const head = vi.fn(fixture.feed.head);
+      const testFeed = { ...fixture.feed, bootstrap, head };
       Object.defineProperty(env, 'USER_BEARER_ACCEPT', { configurable: true, value: undefined });
       Object.defineProperty(env, 'UTS_FEED', { configurable: true, value: testFeed });
       expect((await metadata()).status).toBe(404);
@@ -296,37 +298,81 @@ describe('event-service WebSocket connection tickets', () => {
         });
         expect((await connect(ticket)).status).toBe(401);
 
+        const refreshing = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        head.mockImplementationOnce(async () => {
+          refreshing.resolve();
+          await release.promise;
+          return await fixture.feed.head();
+        });
+        advanceMs += 31_000;
+        const removedContext = 'fixture:removed-during-refresh';
+        const retainedContext = 'fixture:retained-during-refresh';
+        await runInDurableObject(user, async (instance: UserSessionDO, state) => {
+          const [server] = state.getWebSockets();
+          if (server === undefined) throw new Error('expected an accepted WebSocket');
+          const subscribe = instance.webSocketMessage(
+            server,
+            JSON.stringify({ type: 'context.subscribe', contexts: [removedContext, retainedContext] })
+          );
+          await refreshing.promise;
+          const unsubscribe = instance.webSocketMessage(
+            server,
+            JSON.stringify({ type: 'context.unsubscribe', contexts: [removedContext] })
+          );
+          release.resolve();
+          await Promise.all([subscribe, unsubscribe]);
+        });
+        await expect(user.hasContext(removedContext)).resolves.toBe(false);
+        await expect(user.hasContext(retainedContext)).resolves.toBe(true);
+
+        const shortToken = await fixture.mint({
+          ...claims,
+          exp: Math.floor(Date.now() / 1000) + 5,
+          sid: crypto.randomUUID(),
+        });
+        const shortResponse = await post(shortToken);
+        expect(shortResponse.status).toBe(200);
+        const { ticket: shortTicket } = await shortResponse.json<{ ticket: string }>();
+        const shortSocket = (await connect(shortTicket)).webSocket;
+        if (shortSocket === null) throw new Error('expected an upgraded short-lived WebSocket');
+        shortSocket.accept();
+        try {
+          const shortContext = 'fixture:expires-before-presence';
+          shortSocket.send(JSON.stringify({ type: 'context.subscribe', contexts: [shortContext] }));
+          await expect.poll(() => user.hasContext(shortContext)).toBe(true);
+          const expired = Promise.withResolvers<CloseEvent>();
+          shortSocket.addEventListener('close', expired.resolve, { once: true });
+          advanceMs += 6_000;
+          expect(shortSocket.readyState).toBe(WebSocket.OPEN);
+          const callsBeforePresence = { ...fixture.calls };
+          await expect(user.hasContext(shortContext)).resolves.toBe(false);
+          expect(fixture.calls).toEqual(callsBeforePresence);
+          await expect(expired.promise).resolves.toMatchObject({
+            code: 1008,
+            reason: 'Socket authorization expired',
+          });
+        } finally {
+          shortSocket.close();
+        }
+
         const firstClose = Promise.withResolvers<CloseEvent>();
         const otherClose = Promise.withResolvers<CloseEvent>();
         ws.addEventListener('close', firstClose.resolve, { once: true });
         otherSocket.addEventListener('close', otherClose.resolve, { once: true });
 
-        async function alarmAfter(ms: number) {
-          const due = await runInDurableObject(user, (_instance, state) => state.storage.getAlarm());
-          expect(due).not.toBeNull();
-          expect(due).toBeLessThanOrEqual(Date.now() + 5_000);
-          advanceMs += ms;
-          expect(await runDurableObjectAlarm(user)).toBe(true);
-        }
-
-        async function refresh() {
-          const previousReads = fixture.calls.list;
-          await alarmAfter(10_000);
-          await expect.poll(() => fixture.calls.list).toBeGreaterThan(previousReads);
-          await alarmAfter(5_000);
-        }
-
         await fixture.setRevokedSubjects({ [otherId]: Math.floor(Date.now() / 1000) });
-        await refresh();
+        advanceMs += 31_000;
         await expect(user.pushEvent(context, 'unrelated', {})).resolves.toBe(true);
 
         fixture.setAvailable(false);
-        await alarmAfter(10_000);
+        advanceMs += 11_000;
         await expect(user.pushEvent(context, 'held-feed', {})).resolves.toBe(true);
         fixture.setAvailable(true);
 
         await fixture.setRevokedSessions([FIXTURE_SESSION]);
-        await refresh();
+        advanceMs += 31_000;
+        await expect(user.pushEvent(context, 'revoked-session', {})).resolves.toBe(false);
         await expect(firstClose.promise).resolves.toMatchObject({
           code: 1008,
           reason: 'Socket authorization revoked',
@@ -339,7 +385,18 @@ describe('event-service WebSocket connection tickets', () => {
         const { ticket: pendingTicket } = await pending.json<{ ticket: string }>();
 
         await fixture.setRevokedSubjects({ [userId]: Math.floor(Date.now() / 1000) });
-        await refresh();
+        advanceMs += 11_000;
+        const reader = await fixture.mint({
+          ...claims,
+          sub: 'fixture-feed-refresh',
+          sid: crypto.randomUUID(),
+        });
+        const previousReads = fixture.calls.list;
+        expect((await post(reader)).status).toBe(200);
+        await expect.poll(() => fixture.calls.list).toBeGreaterThan(previousReads);
+        const callsBeforePresence = { ...fixture.calls };
+        await expect.poll(() => user.hasContext(otherContext)).toBe(false);
+        expect(fixture.calls).toEqual(callsBeforePresence);
         await expect(otherClose.promise).resolves.toMatchObject({
           code: 1008,
           reason: 'Socket authorization revoked',

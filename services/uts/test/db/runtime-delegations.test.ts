@@ -27,6 +27,8 @@ import {
   issueBotRuntime,
   type BotRuntime,
 } from '../../src/exchange/bot-runtime';
+import { runMaintenance } from '../../src/audit/maintenance';
+import { withIdentityStore } from '../../src/db/client';
 import { handleRuntimeDelegation } from '../../src/exchange/delegation-route';
 import {
   delegationPepper,
@@ -108,7 +110,13 @@ afterAll(async () => {
   await db.drop();
 });
 
-async function exchange(scope: string, orgId?: string, subjectKid = kid, bundle = cachedBundle) {
+async function exchange(
+  scope: string,
+  orgId?: string,
+  subjectKid = kid,
+  bundle = cachedBundle,
+  enabled = true
+) {
   const accountId = await insertAccount(owner);
   const sessionId = await insertDeviceSession(owner, accountId, 'desktop');
   const grantId = randomUUID();
@@ -138,6 +146,8 @@ async function exchange(scope: string, orgId?: string, subjectKid = kid, bundle 
   const resource = resourceOriginOf(environment, KILO_GATEWAY_AUDIENCE);
   if (resource === undefined || resource === null)
     throw new Error('missing gateway fixture origin');
+  let grantCalls = 0;
+  const grants = grantsAccess(db.url('uts_app_a'), context);
   const response = await handleTokenExchange(
     new Request(`${config.endpoints.issuer}/token`, {
       headers: { Authorization: 'Bearer exchange.fixture' },
@@ -153,7 +163,10 @@ async function exchange(scope: string, orgId?: string, subjectKid = kid, bundle 
     ),
     {
       config,
-      grants: grantsAccess(db.url('uts_app_a'), context),
+      grants: work => {
+        grantCalls += 1;
+        return grants(work);
+      },
       sign,
       scopes: utsScopeEntry,
       exchange: {
@@ -164,11 +177,11 @@ async function exchange(scope: string, orgId?: string, subjectKid = kid, bundle 
         keys: async () => ({ status: 'found', key }),
         windows: newExchangeWindows(),
         now: () => now * 1000,
-        runtime: { store, pepper: id => pepper(id, bundle) },
+        ...(enabled ? { runtime: { store, pepper: (id: string) => pepper(id, bundle) } } : {}),
       },
     }
   );
-  return { accountId, grantId, response };
+  return { accountId, grantId, response, grantCalls };
 }
 
 async function issue(orgId?: string, subjectKid = kid, bundle = cachedBundle) {
@@ -190,6 +203,7 @@ async function act(
     operation?: 'renew' | 'revoke';
     botRuntime?: BotRuntime;
     botRenewalEnabled?: boolean;
+    disabled?: boolean;
   } = {}
 ) {
   const operation = options.operation ?? 'renew';
@@ -206,7 +220,9 @@ async function act(
         header === 'Bearer renew.fixture' && scope === UTS_RUNTIME_DELEGATION_STS_SCOPE
           ? { status: 'verified', workload: options.workload ?? actor }
           : { status: 'invalid' },
-      runtime: { store: options.store ?? store, pepper: id => pepper(id, options.bundle) },
+      runtime: options.disabled
+        ? undefined
+        : { store: options.store ?? store, pepper: id => pepper(id, options.bundle) },
       ...(options.botRuntime === undefined ? {} : { botRuntime: options.botRuntime }),
       botRenewalEnabled: options.botRenewalEnabled ?? true,
       sign,
@@ -370,6 +386,28 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
   expect(publish.mock.calls).toEqual([initialFeedBatch]);
   await invalidGrant(await act(id, { botRuntime }));
   await invalidGrant(await register());
+
+  // With the Cloud Agent runtime selector off, a lease still stops; it cannot renew.
+  const botOnlyId = randomUUID();
+  expect((await register({ jti: botOnlyId, sessionId: `workspace_${botOnlyId}` })).status).toBe(
+    200
+  );
+  publish.mockClear();
+  await invalidGrant(await act(botOnlyId, { botRuntime, disabled: true }));
+  expect(
+    (
+      await act(botOnlyId, {
+        operation: 'revoke',
+        botRuntime,
+        botRenewalEnabled: false,
+        disabled: true,
+      })
+    ).status
+  ).toBe(204);
+  expect(publish).toHaveBeenCalledWith([
+    expect.objectContaining({ kind: 'workflow_grant', id: botOnlyId }),
+  ]);
+  await invalidGrant(await act(botOnlyId, { botRuntime }));
 
   const stoppedId = randomUUID();
   publish.mockClear();
@@ -602,5 +640,76 @@ describe('Cloud Agent runtime delegation', () => {
     const { id, accountId } = await issue();
     await owner.query(sql, [accountId]);
     await invalidGrant(await act(id));
+  });
+
+  it.each([
+    ['absent', false],
+    ['on', true],
+  ] as const)(
+    'maintains expired delegations only when the selector is %s',
+    async (_selector, runtimeDelegations) => {
+      const { id } = await issue();
+      await owner.query(
+        "UPDATE uts.runtime_delegations SET deadline = now() - interval '1 second' WHERE id = $1",
+        [id]
+      );
+      const proof = randomHash();
+      await owner.query(
+        "INSERT INTO uts.dpop_proofs (jkt, jti, expires_at) VALUES ($1, $2, now() - interval '1 second')",
+        [proof, id]
+      );
+      const statements: string[] = [];
+      await withIdentityStore(db.url('uts_app_a'), context, async store => {
+        const rows = store.rows.bind(store);
+        vi.spyOn(store, 'rows').mockImplementation((query, schema) => {
+          statements.push(query.text);
+          return rows(query, schema);
+        });
+        await runMaintenance(store, { runtimeDelegations });
+      });
+      expect(statements.some(text => text.includes('maintain_runtime_delegations'))).toBe(
+        runtimeDelegations
+      );
+      expect(statements.some(text => text.includes('maintain_oauth_rows'))).toBe(true);
+      const left = await owner.query('SELECT 1 FROM uts.runtime_delegations WHERE id = $1', [id]);
+      expect(left.rowCount).toBe(runtimeDelegations ? 0 : 1);
+      const proofs = await owner.query('SELECT 1 FROM uts.dpop_proofs WHERE jti = $1', [id]);
+      expect(proofs.rowCount).toBe(0);
+    }
+  );
+
+  it('serves no Cloud Agent delegation surface and runs no SQL while the selector is off', async () => {
+    const off = await exchange(subjectScope, undefined, kid, cachedBundle, false);
+    expect(off.response.status).toBe(400);
+    expect(await off.response.json()).toEqual({ error: 'unsupported_grant_type' });
+    expect(off.grantCalls).toBe(0);
+    const offRows = await owner.query(
+      'SELECT 1 FROM uts.runtime_delegations WHERE account_id = $1',
+      [off.accountId]
+    );
+    expect(offRows.rowCount).toBe(0);
+
+    const { id } = await issue();
+    const spied: RuntimeDelegations = {
+      create: vi.fn(store.create),
+      renew: vi.fn(store.renew),
+      revoke: vi.fn(store.revoke),
+    };
+    for (const operation of ['renew', 'revoke'] as const) {
+      const response = await act(id, { operation, store: spied, disabled: true });
+      expect(response.status).toBe(404);
+      expect(await response.json()).toEqual({ error: 'not_found' });
+    }
+    expect(spied.renew).not.toHaveBeenCalled();
+    expect(spied.revoke).not.toHaveBeenCalled();
+    const kept = await owner.query('SELECT 1 FROM uts.runtime_delegations WHERE id = $1', [id]);
+    expect(kept.rowCount).toBe(1);
+
+    expect((await act(id, { store: spied })).status).toBe(200);
+    expect((await act(id, { operation: 'revoke', store: spied })).status).toBe(204);
+    expect(spied.renew).toHaveBeenCalledTimes(1);
+    expect(spied.revoke).toHaveBeenCalledTimes(1);
+    const gone = await owner.query('SELECT 1 FROM uts.runtime_delegations WHERE id = $1', [id]);
+    expect(gone.rowCount).toBe(0);
   });
 });

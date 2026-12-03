@@ -13,6 +13,7 @@ import {
   type SubjectOperation,
   type UtsEnvironment,
   UTS_EXACT_MAILBOX_REPLAY,
+  UTS_EXACT_PORTABLE_REPLAY,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import type { IdentityStore } from '../db/client';
@@ -138,6 +139,7 @@ export type AuthorityHoldInput = Caller &
 export type SubjectStore = {
   applyOperation(input: OperationInput): Promise<OperationRow>;
   importAccount(input: ImportInput): Promise<ImportRow>;
+  readGuidedImportStatus(appUserId: string, environment: UtsEnvironment): Promise<boolean | null>;
   syncPrimaryEmail(input: EmailSyncInput): Promise<SyncRow>;
   syncCredentialRemoval(input: CredentialRemovalInput): Promise<SyncRow>;
   syncMembership(input: MembershipSyncInput): Promise<SyncRow>;
@@ -257,6 +259,7 @@ const BULK_BASE_PROVIDERS: Readonly<Record<string, true>> = {
 };
 
 const ReadinessRowSchema = z.object({ ready: z.boolean() });
+const GuidedStatusRowSchema = z.object({ imported: z.boolean().nullable() });
 
 /** Every subject statement over one identity-store connection. */
 export function identityStoreSubjects(
@@ -302,6 +305,17 @@ export function identityStoreSubjects(
       }
     },
 
+    async readGuidedImportStatus(appUserId, environment) {
+      const { imported } = await one(
+        `SELECT CASE WHEN $2::text IS NULL OR uts.bulk_import_ready($2, false) THEN EXISTS (
+           SELECT 1 FROM uts.accounts WHERE id = $1 AND imported_at IS NOT NULL
+         ) END AS imported`,
+        [appUserId, additionalBulkProviders === undefined ? null : environment],
+        GuidedStatusRowSchema
+      );
+      return imported;
+    },
+
     async importAccount({
       environment,
       workload,
@@ -338,7 +352,7 @@ export function identityStoreSubjects(
       const admission = continuity
         ? await continuity.admits(
             request,
-            replayMode === undefined
+            replayMode === undefined || replayMode === UTS_EXACT_PORTABLE_REPLAY
               ? undefined
               : {
                   guidedReplay: true,
@@ -362,6 +376,14 @@ export function identityStoreSubjects(
         rpId,
         request.source_version,
       ];
+      if (replayMode === UTS_EXACT_PORTABLE_REPLAY) {
+        values.push(additionalBulkProviders ?? null);
+        return await one(
+          'SELECT result.outcome, result.error FROM uts.import_portable_account_attested($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) AS result',
+          values,
+          ImportRowSchema
+        );
+      }
       if (replayMode !== undefined) {
         values.push(enforceSsoPolicy ?? false, additionalBulkProviders ?? null, replayMode);
         if (guidedImport !== undefined) {

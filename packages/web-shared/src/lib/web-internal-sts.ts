@@ -10,8 +10,8 @@ import type { StsTokenFailure } from '@kilocode/web-shared/lib/sts-service-token
  * These senders run only in the US region, where only `kilocode-ai-gateway` is deployed; the
  * Frankfurt `kilocode-app` writes and reads its primary directly.
  *
- * `WEB_INTERNAL_SENDER_AUTH` is the rollback switch for usage handoffs only, set per
- * Vercel project. Claude payer-state reads always use STS.
+ * `WEB_INTERNAL_SENDER_AUTH`, the senders' switch and their rollback (decision D59), set per
+ * Vercel project:
  * - absent, empty or `legacy`: the route's legacy `x-internal-api-key`, exactly as before this
  *   switch existed. The switch to `sts` is a later config change, once the receiver accepts both.
  * - `sts`: an STS service token minted from this deployment's own STS environment
@@ -26,12 +26,6 @@ import type { StsTokenFailure } from '@kilocode/web-shared/lib/sts-service-token
 export const STS_WEB_USAGE_RECORD_REGION_HANDOFF = {
   audience: 'web',
   scope: 'web:usage.region-handoff.record',
-} as const satisfies ServiceTokenRequest;
-
-/** The US-region read of a Claude payer state from the Frankfurt app's primary. */
-export const STS_WEB_CLAUDE_BILLING_PAYER_STATE_READ = {
-  audience: 'web',
-  scope: 'web:claude-billing.payer-state.read',
 } as const satisfies ServiceTokenRequest;
 
 /**
@@ -57,8 +51,6 @@ export type WebInternalSenderFailure =
   | 'no_sts_environment'
   /** STS or the Vercel identity gave no token, or none within the caller's `tokenWait`. */
   | 'token_unavailable'
-  /** `tokenWait: 'held'` found no held token; the mint it started serves a later request. */
-  | 'token_not_held'
   /** `legacy` mode with an empty internal secret. */
   | 'secret_missing';
 
@@ -72,11 +64,10 @@ export type WebInternalSenderOptions = {
   /** The switch value; `WEB_INTERNAL_SENDER_AUTH` by default. */
   auth?: string;
   /**
-   * How long a read without a held token may wait under `sts`. `'held'` never waits: it answers
-   * at once and the mint it starts runs on under `waitUntil` for a later request. A number waits
-   * at most that many milliseconds for one mint; the caller counts it inside its own deadline.
+   * How long a request without a held token may wait under `sts` for one mint, in milliseconds;
+   * the caller counts it inside its own deadline.
    */
-  tokenWait: 'held' | number;
+  tokenWait: number;
 };
 
 /**
@@ -99,12 +90,13 @@ export async function webInternalSenderCredential(
   return webInternalStsCredential(target, options.tokenWait);
 }
 
-/** The STS credential for a route that doesn't accept a shared key. */
-export async function webInternalStsCredential(
+async function webInternalStsCredential(
   target: ServiceTokenRequest,
   tokenWait: WebInternalSenderOptions['tokenWait']
 ): Promise<WebInternalSenderCredential> {
   if (process.env.KILO_STS_WORKLOAD !== 'ai-gateway') return unavailable(target, 'not_ai_gateway');
+  // Loaded only under `sts`, so a `legacy` deployment never evaluates the token client, the
+  // secrets transport or the Vercel OIDC exchange.
   const { stsEnvironmentOfDeployment } =
     await import('@kilocode/web-shared/lib/sts-secret-transport');
   let environment: StsEnvironment;
@@ -113,17 +105,8 @@ export async function webInternalStsCredential(
   } catch {
     return unavailable(target, 'no_sts_environment');
   }
-  const { stsServiceToken, stsServiceTokenIfHeld, stsTokenFailure } =
+  const { stsServiceToken, stsTokenFailure } =
     await import('@kilocode/web-shared/lib/sts-service-tokens');
-  if (tokenWait === 'held') {
-    const read = await stsServiceTokenIfHeld(environment, target);
-    if (read.kind === 'token') {
-      return { kind: 'ready', header: 'authorization', value: `Bearer ${read.token}` };
-    }
-    return read.kind === 'not_held'
-      ? unavailable(target, 'token_not_held')
-      : unavailable(target, 'token_unavailable', { failure: stsTokenFailure(read.error) });
-  }
   const expired = Promise.withResolvers<null>();
   const timer = setTimeout(() => expired.resolve(null), tokenWait);
   try {

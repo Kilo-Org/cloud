@@ -4,7 +4,8 @@ import {
   type PlatformIntegration,
 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { and, eq, isNull, or, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
+import { gitLabReviewInstanceCondition } from '../db/gitlab-review-identity';
 import {
   buildGitLabMergeRequestUrl,
   normalizeGitLabInstanceUrl,
@@ -36,6 +37,7 @@ export async function ensureGitLabReviewInstance(
     | 'repo_full_name'
     | 'pr_number'
     | 'platform_integration_id'
+    | 'platform_project_id'
   >
 ): Promise<string | null> {
   if (review.platform_integration_id !== integration.id) return null;
@@ -61,10 +63,11 @@ export async function ensureGitLabReviewInstance(
         eq(cloud_agent_code_reviews.platform, 'gitlab'),
         eq(cloud_agent_code_reviews.platform_integration_id, integration.id),
         eq(cloud_agent_code_reviews.pr_url, review.pr_url),
-        or(
-          isNull(cloud_agent_code_reviews.gitlab_instance_url),
-          eq(cloud_agent_code_reviews.gitlab_instance_url, instanceUrl)
-        )
+        gitLabReviewInstanceCondition(instanceUrl, {
+          platformIntegrationId: integration.id,
+          platformProjectId: review.platform_project_id,
+          prUrl: review.pr_url,
+        })
       )
     )
     .returning({ instanceUrl: cloud_agent_code_reviews.gitlab_instance_url });

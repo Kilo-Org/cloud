@@ -30,30 +30,25 @@ afterEach(() => {
 });
 
 describe('getRedisClient', () => {
-  it.each([undefined, 'env'])(
-    'constructs Redis from only the KV aliases in %s mode',
-    async source => {
-      const url = `https://kv-${source ?? 'unset'}.example.test`;
-      jest.replaceProperty(process, 'env', {
-        ...process.env,
-        SECRETS_SOURCE: source,
-        UPSTASH_REDIS_REST_URL: undefined,
-        UPSTASH_REDIS_REST_TOKEN: undefined,
-        KV_REST_API_URL: url,
-        KV_REST_API_TOKEN: 'fixture-kv-token',
-      });
+  it('constructs Redis from only the KV aliases', async () => {
+    const url = 'https://kv-unset.example.test';
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      UPSTASH_REDIS_REST_URL: undefined,
+      UPSTASH_REDIS_REST_TOKEN: undefined,
+      KV_REST_API_URL: url,
+      KV_REST_API_TOKEN: 'fixture-kv-token',
+    });
 
-      await getRedisClient();
-      expect(MockedRedis).toHaveBeenCalledWith(
-        expect.objectContaining({ url, token: 'fixture-kv-token' })
-      );
-    }
-  );
+    await getRedisClient();
+    expect(MockedRedis).toHaveBeenCalledWith(
+      expect.objectContaining({ url, token: 'fixture-kv-token' })
+    );
+  });
 
   it('prefers the Upstash names when both names are set', async () => {
     jest.replaceProperty(process, 'env', {
       ...process.env,
-      SECRETS_SOURCE: 'env',
       UPSTASH_REDIS_REST_URL: 'https://upstash.example.test',
       UPSTASH_REDIS_REST_TOKEN: 'fixture-upstash-token',
       KV_REST_API_URL: 'https://kv.example.test',

@@ -14,6 +14,7 @@ import {
   type StateDb,
 } from './databases';
 import { SourceReadError, TerminalExportError } from './errors';
+import { dispatchExport } from './dispatch';
 import {
   STS_WEB_USER_DATA_EXPORT_READY,
   webInternalCredential,
@@ -897,8 +898,9 @@ export async function processScheduledExportWork(
     | 'failedMultipartUploads'
     | 'clearMultipartUpload'
     | 'pendingOutbox'
-    | 'markOutboxSent'
-    | 'recordOutboxFailure'
+    | 'claimOutboxGeneration'
+    | 'completeOutboxClaim'
+    | 'releaseOutboxClaim'
   >
 ): Promise<void> {
   for (const item of await state.expiredObjects()) {
@@ -935,24 +937,17 @@ export async function processScheduledExportWork(
     }
   }
   for (const item of await state.pendingOutbox()) {
-    try {
-      await env.EXPORT_QUEUE.send({
-        version: 1,
-        operation: 'generate',
-        exportId: item.export_id,
-        generation: item.generation,
-      });
-      await state.markOutboxSent(item.id);
+    const message = {
+      version: 1,
+      operation: 'generate',
+      exportId: item.export_id,
+      generation: item.generation,
+    } as const;
+    const result = await dispatchExport(message, { kind: 'service' }, state, env.EXPORT_QUEUE);
+    if (result === 'accepted') {
       logExportEvent('info', 'export_outbox_dispatched', {
         exportId: item.export_id,
         generation: item.generation,
-      });
-    } catch (error) {
-      await state.recordOutboxFailure(item.id);
-      logExportEvent('warn', 'export_outbox_dispatch_failed', {
-        exportId: item.export_id,
-        generation: item.generation,
-        ...safeError(error),
       });
     }
   }

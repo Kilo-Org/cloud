@@ -9,6 +9,7 @@ import { observeCodeReviewBinding } from '../internal-caller-auth.js';
 import type { TRPCContext } from '../types.js';
 import { projectTrpcErrorData } from '../trpc-error.js';
 import { validateScopedWorkerPreparation } from '../cloud-agent-authority.js';
+import { PERSONAL_ENVIRONMENT_BUILD_READ_PROCEDURES } from '../environment-build/personal-read.js';
 import { assertCloudAgentManagementRequest } from '../cloud-agent-child-management.js';
 import {
   INTERNAL_API_KEY_HEADER,
@@ -41,7 +42,11 @@ export const publicProcedure = t.procedure.use(opts => {
   return opts.next();
 });
 
-type UtsCustomerPath = 'getPreparationAttempts' | 'getSandboxSelectionOptions' | 'deleteWorktree';
+type UtsCustomerPath =
+  | 'getPreparationAttempts'
+  | 'getSandboxSelectionOptions'
+  | 'deleteWorktree'
+  | 'environment-build';
 
 function utsIdentityFor(path: string, customerPath?: string): boolean {
   return customerPath === path || kiloApiWriteSessionKey(path) !== undefined;
@@ -56,15 +61,19 @@ function customerProcedure(utsPath?: UtsCustomerPath) {
       });
     }
     const scopedUserId =
-      path === utsPath
-        ? utsPath === 'deleteWorktree'
-          ? ctx.utsSoleWorktreeDeleteUserId
-          : utsPath === 'getSandboxSelectionOptions'
-            ? ctx.utsAllocationOffersUserId
-            : ctx.utsSessionReaderUserId
-        : utsIdentityFor(path, utsPath)
-          ? ctx.utsSessionReaderUserId
-          : undefined;
+      utsPath === 'environment-build'
+        ? PERSONAL_ENVIRONMENT_BUILD_READ_PROCEDURES[path] === true
+          ? ctx.utsEnvironmentBuildReadUserId
+          : undefined
+        : path === utsPath
+          ? utsPath === 'deleteWorktree'
+            ? ctx.utsSoleWorktreeDeleteUserId
+            : utsPath === 'getSandboxSelectionOptions'
+              ? ctx.utsAllocationOffersUserId
+              : ctx.utsSessionReaderUserId
+          : utsIdentityFor(path, utsPath)
+            ? ctx.utsSessionReaderUserId
+            : undefined;
     if (scopedUserId === undefined && (!ctx.userId || !ctx.authToken)) {
       throw new TRPCError({
         code: 'UNAUTHORIZED',
@@ -77,6 +86,7 @@ function customerProcedure(utsPath?: UtsCustomerPath) {
 
 export const protectedProcedure = customerProcedure();
 export const cloudAgentPreparationReadProcedure = customerProcedure('getPreparationAttempts');
+export const personalEnvironmentBuildReadProcedure = customerProcedure('environment-build');
 export const cloudAgentSoleWorktreeDeleteProcedure = customerProcedure('deleteWorktree');
 export const cloudAgentAllocationOffersReadProcedure = customerProcedure(
   'getSandboxSelectionOptions'
@@ -88,9 +98,7 @@ export const cloudAgentAllocationOffersReadProcedure = customerProcedure(
  * current canonical parent authorization, and the target child's lineage before
  * the handler runs.
  */
-function managedProcedure(
-  utsPath?: 'getSession' | 'getPendingInteractions' | 'getMessageResult'
-) {
+function managedProcedure(utsPath?: 'getSession' | 'getPendingInteractions' | 'getMessageResult') {
   return t.procedure.use(async ({ ctx, next, path, getRawInput }) => {
     if (ctx.cloudAgentAuthority) {
       await assertCloudAgentManagementRequest({
@@ -116,9 +124,9 @@ function managedProcedure(
 
 export const cloudAgentManagedProcedure = managedProcedure();
 export const cloudAgentSessionReadProcedure = managedProcedure('getSession');
+export const cloudAgentMessageResultReadProcedure = managedProcedure('getMessageResult');
 export const cloudAgentPendingInteractionsReadProcedure =
   managedProcedure('getPendingInteractions');
-export const cloudAgentMessageResultReadProcedure = managedProcedure('getMessageResult');
 
 export const cloudAgentAuthorityProcedure = t.procedure.use(
   async ({ ctx, next, path, getRawInput }) => {

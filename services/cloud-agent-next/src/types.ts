@@ -505,6 +505,8 @@ export type Env = {
   ENVIRONMENT?: string;
   /** Unset is legacy-only; UTS session reads need the matching environment's feed. */
   USER_BEARER_ACCEPT?: string;
+  /** Opts the two personal environment-build reads into the user bearer policy; unset is off. */
+  UTS_ENVIRONMENT_BUILD_READ_ACCEPT?: string;
   /** Enable only after the Web UTS write admission endpoint is deployed and verified. */
   UTS_KILO_API_WRITE_ACCEPT?: string;
   /** Opts only GET /trpc/getPreparationAttempts into the existing user bearer policy. */
@@ -514,6 +516,7 @@ export type Env = {
   UTS_MESSAGE_RESULT_READ_ACCEPT?: string;
   /** Opts only GET /trpc/getSandboxSelectionOptions into the organization-scoped offers read. */
   UTS_ALLOCATION_OFFERS_READ_ACCEPT?: string;
+  UTS_ORG_MESSAGE_RESULT_READ_ACCEPT?: string;
   UTS_SOLE_WORKTREE_DELETE_ACCEPT?: string;
   UTS_FEED?: UtsFeedBinding;
   /**
@@ -725,6 +728,8 @@ export type TRPCContext = {
   /** The verified write grant for the UTS-only billing endpoint, never a runtime token. */
   utsWriteBearer?: string;
   utsAdmittedModelId?: string;
+  /** The scoped browser-session actor of a personal environment-build read. */
+  utsEnvironmentBuildReadUserId?: string;
   /** Set only by the opted-in organization-scoped allocation-offers read. */
   utsAllocationOffersUserId?: string;
   /** The organization that scope names; `null` never reaches this procedure. */

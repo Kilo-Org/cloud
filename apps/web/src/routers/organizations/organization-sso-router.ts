@@ -14,7 +14,7 @@ import {
 import { TRPCError } from '@trpc/server';
 import { GenerateLinkIntent, OrganizationDomainState } from '@workos-inc/node';
 import * as z from 'zod';
-import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { organization_sso_domains, organizations } from '@kilocode/db/schema';
 import { and, eq } from 'drizzle-orm';
 import { OrganizationSSODomainSchema } from '@kilocode/web-shared/lib/organizations/company-domain';

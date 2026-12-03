@@ -98,7 +98,8 @@ import {
   browserSessionCookieNames,
   browserSessionPepperBinding,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
-import type { User } from '@kilocode/db/schema';
+import { platform_integrations, type User } from '@kilocode/db/schema';
+import { db } from '@kilocode/web-shared/lib/drizzle';
 import type * as DbSchema from '@kilocode/db/schema';
 import type * as DrizzleOrm from 'drizzle-orm';
 import type * as FindUserById from '@kilocode/web-shared/lib/user/find-user-by-id';
@@ -339,6 +340,78 @@ describe('/api/trpc with a UTS token', () => {
     expect(item?.error?.data?.bearerRefusal).not.toEqual({ error: 'org_mismatch' });
   });
 
+  test('the extension picker returns only the repositories of its authorized owner', async () => {
+    const user = await insertTestUser();
+    const otherUser = await insertTestUser();
+    const organization = await createTestOrganization(`picker-${crypto.randomUUID()}`, user.id, 0);
+    const otherOrganization = await createTestOrganization(
+      `picker-${crypto.randomUUID()}`,
+      user.id,
+      0
+    );
+    const fresh = new Date().toISOString();
+    await db.insert(platform_integrations).values(
+      [
+        { owned_by_user_id: user.id, name: 'personal' },
+        { owned_by_user_id: otherUser.id, name: 'other-personal' },
+        { owned_by_organization_id: organization.id, name: 'organization' },
+        { owned_by_organization_id: otherOrganization.id, name: 'other-organization' },
+      ].map(({ name, ...owner }, index) => ({
+        ...owner,
+        platform: 'github',
+        integration_type: 'app',
+        integration_status: 'active',
+        github_connection_role: 'workflow' as const,
+        platform_installation_id: `picker-${name}`,
+        repositories_synced_at: fresh,
+        repositories: [{ id: index + 1, name, full_name: `fixture/${name}`, private: true }],
+      }))
+    );
+
+    const claims = {
+      sub: user.id,
+      client_id: KILO_EXTENSION_CLIENT_ID,
+      scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+    };
+    const personal = await fixture.token(claims);
+    const organizationToken = await fixture.token({ ...claims, org: organization.id });
+    const personalPath = ['cloudAgentNext.listGitHubRepositories'];
+    const orgPath = ['organizations.cloudAgentNext.listGitHubRepositories'];
+
+    const personalResponse = await trpcBatch(personalPath, personal, {}, { 0: {} });
+    expect(personalResponse.status).toBe(200);
+    expect(await personalResponse.json()).toMatchObject([
+      { result: { data: { repositories: [{ fullName: 'fixture/personal' }] } } },
+    ]);
+
+    const organizationResponse = await trpcBatch(
+      orgPath,
+      organizationToken,
+      {},
+      { 0: { organizationId: organization.id } }
+    );
+    expect(organizationResponse.status).toBe(200);
+    expect(await organizationResponse.json()).toMatchObject([
+      { result: { data: { repositories: [{ fullName: 'fixture/organization' }] } } },
+    ]);
+
+    expect(
+      (await trpcBatch(orgPath, personal, {}, { 0: { organizationId: organization.id } })).status
+    ).toBe(403);
+    expect(
+      (
+        await trpcBatch(
+          orgPath,
+          organizationToken,
+          {},
+          {
+            0: { organizationId: otherOrganization.id },
+          }
+        )
+      ).status
+    ).toBe(403);
+  });
+
   test('a read token cannot reach a Cloud Agent write procedure', async () => {
     const user = await insertTestUser();
     const token = await fixture.token({
@@ -357,14 +430,19 @@ describe('/api/trpc with a UTS token', () => {
   });
 
   test.each(['cloudAgentNext.prepareSession', 'organizations.cloudAgentNext.prepareSession'])(
-    'does not admit UTS on unsupported %s',
+    'requires a write token before validating %s input',
     async path => {
       const user = await insertTestUser();
-      const token = await fixture.token({
+      const readToken = await fixture.token({
+        sub: user.id,
+        scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+      });
+      const writeToken = await fixture.token({
         sub: user.id,
         scope: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
       });
-      expect((await trpcMutation(path, token)).status).toBe(401);
+      expect((await trpcMutation(path, readToken)).status).toBe(403);
+      expect((await trpcMutation(path, writeToken)).status).toBe(400);
     }
   );
 

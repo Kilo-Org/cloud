@@ -71,6 +71,8 @@ describe('kiloApiUtsProcedurePolicy', () => {
     'cliSessionsV2.getSessionMessagesPage',
     'cloudAgentNext.getSession',
     'organizations.cloudAgentNext.getSession',
+    'cloudAgentNext.listGitHubRepositories',
+    'organizations.cloudAgentNext.listGitHubRepositories',
   ])('%s takes the Cloud Agent read scope', path => {
     expect(kiloApiUtsProcedurePolicy(calls('query', path))).toEqual({
       scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,

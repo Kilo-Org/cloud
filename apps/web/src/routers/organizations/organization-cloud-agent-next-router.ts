@@ -1723,6 +1723,12 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
       })
     )
     .query(async ({ ctx, input }) => {
+      if (ctx.utsVerifiedScope !== undefined && ctx.utsSignedOrganizationId !== input.organizationId) {
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'Organization does not match the credential',
+        });
+      }
       const result = await fetchAllGitHubRepositoriesForOrganization(
         input.organizationId,
         input.forceRefresh,

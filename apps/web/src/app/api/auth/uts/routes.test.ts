@@ -339,11 +339,12 @@ describe('UTS browser session routes', () => {
     expect(head.status).toBe(204);
     expect(head.headers.getSetCookie()).toEqual([]);
     expect(head.headers.get('location')).toBeNull();
-    for (const headers of [
+    const speculativeHeaders: Record<string, string>[] = [
       { 'next-router-prefetch': '1' },
       { 'sec-purpose': 'prefetch' },
       { purpose: 'prerender' },
-    ]) {
+    ];
+    for (const headers of speculativeHeaders) {
       const speculative = await start(navigation(url, headers));
       expect(speculative.status).toBe(204);
       expect(speculative.headers.getSetCookie()).toEqual([]);

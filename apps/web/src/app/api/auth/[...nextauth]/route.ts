@@ -23,6 +23,7 @@ import {
 import {
   browserSessionCookieNames,
   cookieValues,
+  utsBrowserSessionEnvironment,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
 import { NextRequest, NextResponse } from 'next/server';
@@ -304,7 +305,9 @@ async function handler(request: NextRequest, context: { params: Promise<{ nextau
         },
         migration ? 'migration' : link ? 'link' : 'reauth'
       );
-      return cookieValues(cookie, browserSessionCookieNames(environment).session).length === 0
+      const environment = utsBrowserSessionEnvironment();
+      return environment === null ||
+        cookieValues(cookie, browserSessionCookieNames(environment).session).length === 0
         ? response
         : replacingStaleUtsSession(request, response);
     },

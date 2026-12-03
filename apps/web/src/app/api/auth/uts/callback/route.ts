@@ -206,7 +206,7 @@ export async function GET(request: NextRequest): Promise<Response> {
       let endedByStage: Response | null = null;
       if (
         (await stageRequiresInternalAccount()) &&
-        !(await utsBrowserSessionServesAccount(await findUserById(outcome.userId)))
+        !(await utsBrowserSessionServesAccount((await findUserById(outcome.userId)) ?? null))
       ) {
         let endFailure: unknown = undefined;
         if (credential !== undefined) {

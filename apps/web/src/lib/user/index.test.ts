@@ -269,6 +269,7 @@ jest.mock<typeof PostHogModule>('@kilocode/web-shared/lib/posthog', () => {
       debug: jest.fn(),
       isFeatureEnabled: jest.fn(),
       getFeatureFlag: jest.fn(),
+      getFeatureFlagPayload: jest.fn(),
     })),
     flushPostHog: jest.fn(async () => {}),
     shutdownPosthog: jest.fn(async () => {}),

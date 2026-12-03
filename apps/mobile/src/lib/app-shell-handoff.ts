@@ -35,7 +35,7 @@ function appShellBase(): string {
  * sign in first. Opening it again is a fresh start, so a retry never replays a
  * spent hand-off.
  */
-export async function appShellHandoffUrl(target: AppShellTarget): Promise<string> {
+export function appShellHandoffUrl(target: AppShellTarget): Promise<string> {
   const params = new URLSearchParams({ page: target.page });
   if ('platform' in target) {
     params.set('platform', target.platform);
@@ -43,7 +43,7 @@ export async function appShellHandoffUrl(target: AppShellTarget): Promise<string
   if ('organizationId' in target && target.organizationId) {
     params.set('organizationId', target.organizationId);
   }
-  return `${appShellBase()}/app-shell/handoff/start?${params.toString()}`;
+  return Promise.resolve(`${appShellBase()}/app-shell/handoff/start?${params.toString()}`);
 }
 
 /**

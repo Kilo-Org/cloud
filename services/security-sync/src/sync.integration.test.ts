@@ -6,6 +6,7 @@ import {
   github_app_installations,
   kilocode_users,
   platform_integrations,
+  security_analysis_owner_state,
   security_analysis_queue,
   security_findings,
 } from '@kilocode/db/schema';
@@ -1193,6 +1194,13 @@ describe('security sync owner lease in PostgreSQL', () => {
             },
           })
           .where(eq(agent_configs.id, agentConfigId));
+        await client.db
+          .delete(security_analysis_owner_state)
+          .where(eq(security_analysis_owner_state.owned_by_user_id, testUserId));
+        await client.db.insert(security_analysis_owner_state).values({
+          owned_by_user_id: testUserId,
+          auto_analysis_enabled_at: '2020-01-01T00:00:00Z',
+        });
 
         await setInstallationRepos(integrationId, [{ id: 1801, full_name: newName }]);
         stubProvider({
@@ -1203,19 +1211,39 @@ describe('security sync owner lease in PostgreSQL', () => {
 
         expect(result).toMatchObject({ errors: 1, synced: 0 });
         expect(await readRelinkFinding(oldName)).toMatchObject({ id: proven.id, status: 'open' });
-        const jobs = await client.db
-          .select({
-            status: security_analysis_queue.queue_status,
-            failure: security_analysis_queue.failure_code,
-          })
-          .from(security_analysis_queue)
-          .where(eq(security_analysis_queue.finding_id, proven.id));
-        expect(jobs).toEqual([{ status: 'completed', failure: 'SKIPPED_NO_LONGER_ELIGIBLE' }]);
+        const jobsFor = () =>
+          client.db
+            .select({ status: security_analysis_queue.queue_status })
+            .from(security_analysis_queue)
+            .where(eq(security_analysis_queue.finding_id, proven.id));
+        expect(await jobsFor()).toEqual([]);
+
+        // Once the conflict clears, a later sync queues the open finding normally.
+        await client.db
+          .delete(security_findings)
+          .where(
+            and(
+              eq(security_findings.repo_full_name, newName),
+              eq(security_findings.owned_by_user_id, testUserId)
+            )
+          );
+        stubProvider({
+          grants: { [installationId]: [1801] },
+          alertsById: { 1801: [{ ...relinkAlert, updated_at: '2026-03-15T00:00:00Z' }] },
+        });
+        const cleared = await syncOwner({ ...syncDeps(), runId: 'provenance-queue-3' });
+
+        expect(cleared).toMatchObject({ errors: 0, synced: 1 });
+        expect(await readRelinkFinding(newName)).toMatchObject({ id: proven.id, status: 'open' });
+        expect(await jobsFor()).toEqual([{ status: 'queued' }]);
       } finally {
         await client.db
           .update(agent_configs)
           .set({ config: {} })
           .where(eq(agent_configs.id, agentConfigId));
+        await client.db
+          .delete(security_analysis_owner_state)
+          .where(eq(security_analysis_owner_state.owned_by_user_id, testUserId));
         await client.db
           .delete(security_analysis_queue)
           .where(eq(security_analysis_queue.owned_by_user_id, testUserId));

@@ -2920,14 +2920,35 @@ async function syncRepo(params: {
             recipientUserIds: notificationRecipientUserIds,
           });
         }
+
+        if (upserted.repoFullName !== repoFullName) {
+          // The rename could not follow: an older row without an ID holds the new name for this
+          // alert. The state is stored under the previous name, which may now point at another
+          // repository, so drop any unclaimed analysis job in this same transaction; a later
+          // sync re-queues it normally once the conflict clears.
+          await tx
+            .delete(security_analysis_queue)
+            .where(
+              and(
+                eq(security_analysis_queue.finding_id, upserted.findingId),
+                inArray(security_analysis_queue.queue_status, ['queued', 'pending'])
+              )
+            );
+          await tx
+            .update(security_findings)
+            .set({ analysis_status: null, updated_at: sql`now()` })
+            .where(
+              and(
+                eq(security_findings.id, upserted.findingId),
+                eq(security_findings.analysis_status, 'pending')
+              )
+            );
+        }
       });
       if (!upserted) throw new Error('Failed to upsert security finding');
 
       if (upserted.repoFullName !== repoFullName) {
-        // The rename could not follow: an older row without an ID holds the new name for this
-        // alert. The state is stored under the previous name, which may now point at another
-        // repository, so the finding must not be analyzed; the owner needs attention.
-        await dequeueSupersededFindings(database, [upserted.findingId]);
+        // The owner needs attention: never report the blocked rename as a successful sync.
         throw new Error('Renamed repository conflicts with an older finding');
       }
       await syncAutoAnalysisQueueForFinding(database, {

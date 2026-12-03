@@ -37,8 +37,7 @@ through those paths and that no `apps/web` route is shadowed by a rewrite.
 - `next.config.mjs` also inlines `KILO_STS_WORKLOAD=ai-gateway`, the workload
   STS grants the secure-proxy forward scope and the web internal sender scopes
   to; a build without it sends nothing rather than ask for a token it cannot
-  hold. Under `SECURE_PROXY_SENDER_AUTH=sts` the forward to the Secure Proxy
-  sends an STS token only from this build, and the destination is pinned: the
+  hold. The forward to the Secure Proxy uses only an STS token, and the
   forward is refused before any token read unless the proxy URL's origin is
   exactly `SECURE_PROXY_EXPECTED_ORIGIN` (the same value as the proxy's
   `KILO_AI_GATEWAY_SECURE_PROXY_ORIGIN`). The US-region usage handoffs use STS

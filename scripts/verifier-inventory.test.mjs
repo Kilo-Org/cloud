@@ -65,7 +65,7 @@ const SURFACES = [
   {
     entry: 'apps/ai-gateway-secure-proxy',
     dir: 'apps/ai-gateway-secure-proxy',
-    evidence: [['apps/ai-gateway-secure-proxy/src/lib/secure-proxy.ts', 'primitive']],
+    evidence: [['apps/ai-gateway-secure-proxy/src/lib/credential-admission.ts', 'verify-library']],
   },
   {
     entry: 'services/ai-attribution',

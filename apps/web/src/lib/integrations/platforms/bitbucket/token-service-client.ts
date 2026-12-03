@@ -288,6 +288,7 @@ async function callBitbucketCodeReviewTokenService<Result>(
       scope: options.scope,
       userId: grant.kiloUserId,
       org: options.organizationId,
+      destination: GIT_TOKEN_SERVICE_API_URL,
     });
     if (minted.kind === 'refused') return AUTHORIZATION_REQUIRED;
     if (minted.kind === 'unavailable') return TEMPORARILY_UNAVAILABLE;

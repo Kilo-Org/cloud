@@ -4,16 +4,17 @@ import { BITBUCKET_CODE_REVIEW_SCOPES } from '@kilocode/uts-contracts';
 import { bitbucket_code_review_grants } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { and, eq, isNull, sql } from 'drizzle-orm';
-import { createGitForgeGrant } from '../git-forge-grants';
+import { createGitForgeGrant, gitForgeIssuer, type GitForgeIssuer } from '../git-forge-grants';
 import type { BitbucketCodeReviewWorkspaceIdentity } from './token-service-client';
 
 /**
- * The Bitbucket Code Reviewer's token issuer. `uts`: every Code Reviewer operation mints its own
- * scope from the organization's workflow grant, and enabling Code Reviewer gives that grant.
- * Unset or any other value: the legacy internal-service token, and no grant query runs.
+ * The Bitbucket Code Reviewer's issuer selector (`gitForgeIssuer` modes). `enroll`: enabling Code
+ * Reviewer gives and stores the organization's grant, and disabling or disconnecting ends it, while
+ * the operations keep the legacy token. `uts`: the same, and every operation mints its own scope
+ * from that grant. Unset or `legacy`: no grant is created, read or ended.
  */
-export function bitbucketCodeReviewIssuer(): 'legacy' | 'uts' {
-  return process.env.BITBUCKET_CODE_REVIEW_TOKEN_ISSUER === 'uts' ? 'uts' : 'legacy';
+export function bitbucketCodeReviewIssuer(): GitForgeIssuer {
+  return gitForgeIssuer('BITBUCKET_CODE_REVIEW_TOKEN_ISSUER');
 }
 
 export type BitbucketCodeReviewGrant = { grantId: string; kiloUserId: string };

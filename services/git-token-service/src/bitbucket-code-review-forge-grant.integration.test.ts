@@ -1,0 +1,541 @@
+import { testSts } from './sts-test-fixture';
+import { generateKeyPairSync, randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createDrizzleClient } from '@kilocode/db/client';
+import {
+  bitbucket_code_review_grants,
+  kilocode_users,
+  organization_memberships,
+  organizations,
+  platform_access_token_credentials,
+  platform_integrations,
+} from '@kilocode/db/schema';
+import { eq, inArray, sql } from 'drizzle-orm';
+import { encryptKeyedEnvelope } from '@kilocode/encryption';
+import { STS_GIT_TOKEN_SERVICE_ROUTES, STS_ISSUERS } from '@kilocode/sts-contracts';
+import {
+  createUtsFixture,
+  FIXTURE_REVOKED_SESSION,
+  type UtsFixture,
+} from '@kilocode/worker-uts-auth/testing';
+import {
+  BITBUCKET_WORKSPACE_ACCESS_TOKEN_ENVELOPE_SCHEME,
+  buildBitbucketWorkspaceAccessTokenAad,
+} from '@kilocode/worker-utils/bitbucket-workspace-access-token';
+import {
+  readGitAssertionSigningKey,
+  signGitUserAssertion,
+  type GitTokenRoute,
+} from '@kilocode/worker-utils/git-token-assertion';
+import {
+  GIT_TOKEN_USER_ASSERTION_HEADER,
+  INTERNAL_SERVICE_AUTHORIZATION_HEADER,
+} from '@kilocode/worker-utils/internal-auth-observation';
+
+vi.mock('cloudflare:workers', () => ({ WorkerEntrypoint: class {} }));
+vi.mock('@cloudflare/sandbox', () => ({ Sandbox: class {}, ContainerProxy: class {} }));
+vi.mock('../../cloud-agent-next/node_modules/@cloudflare/sandbox/dist/index.js', () => ({
+  Sandbox: class {},
+  ContainerProxy: class {},
+}));
+vi.mock('../../cloud-agent-next/src/container-usage.js', () => ({ MeteredSandbox: class {} }));
+
+import worker from './index.js';
+
+const encoder = new TextEncoder();
+const base64Url = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64url');
+
+async function ed25519() {
+  const pair = await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']);
+  if (!('privateKey' in pair)) throw new Error('no key pair');
+  return {
+    pair,
+    publicJwk: await crypto.subtle.exportKey('jwk', pair.publicKey),
+    privateJwk: await crypto.subtle.exportKey('jwk', pair.privateKey),
+  };
+}
+
+const ORIGIN = 'http://127.0.0.1:8802';
+const PULL_REQUEST = '/internal/bitbucket/code-review/pull-request';
+const ENSURE = '/internal/bitbucket/code-review/webhooks/ensure';
+const DELETE = '/internal/bitbucket/code-review/webhooks/delete';
+const SCOPE = {
+  [PULL_REQUEST]: 'git-token-service:bitbucket.code-review.pull-request',
+  [ENSURE]: 'git-token-service:bitbucket.code-review.webhooks.ensure',
+  [DELETE]: 'git-token-service:bitbucket.code-review.webhooks.delete',
+} as const;
+type CodeReviewPath = keyof typeof SCOPE;
+
+const WORKSPACE_UUID = 'a07d5c40-2d2d-4e79-a812-6a47824a77d6';
+const WORKSPACE_SLUG = 'acme';
+const REPOSITORY_UUID = 'c3f4c0f2-8c0b-4f7e-9d8f-2a6e1e0b5d11';
+const REPOSITORY = `${WORKSPACE_SLUG}/widgets`;
+const SHA = 'a'.repeat(40);
+const HOOK_UUID = '6f9c2a10-3b1e-4c8d-9e7f-5a4b3c2d1e0f';
+const PROVIDER_TOKEN = 'ATCTsynthetic-workspace-token-for-local-tests';
+const HOOK_EVENTS = [
+  'pullrequest:created',
+  'pullrequest:updated',
+  'pullrequest:fulfilled',
+  'pullrequest:rejected',
+];
+
+/*
+ * The Bitbucket Code Reviewer operations through the deployed request path: the web app's STS
+ * workload token and a UTS `git-forge` workflow token (both really signed and verified, the UTS
+ * feed from the fixture), the real handler and the real database, where the token must be the live
+ * Code Reviewer grant stored for the request's integration and workspace. The Bitbucket API is a
+ * loopback stand-in inside this process; every other destination but the STS key set is refused.
+ */
+const databaseUrl = process.env.GITHUB_IDENTITY_TEST_POSTGRES_URL;
+describe.skipIf(!databaseUrl)('Bitbucket Code Reviewer operations under a git-forge grant', () => {
+  const manager = `code-review-manager-${randomUUID()}`;
+  const member = `code-review-member-${randomUUID()}`;
+  const rsa = generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+    privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+  });
+  let database: ReturnType<typeof createDrizzleClient>;
+  let uts: UtsFixture;
+  let stsKey: Awaited<ReturnType<typeof ed25519>>;
+  let webKey: Awaited<ReturnType<typeof ed25519>>;
+  let env: Record<string, unknown>;
+  let organizationId: string;
+  let otherOrganizationId: string;
+  let integrationId: string;
+  let provider: { method: string; path: string; authorization: string | null }[];
+  let hooks: Map<string, object>;
+
+  const workspace = () => ({
+    integrationId,
+    workspaceUuid: WORKSPACE_UUID,
+    workspaceSlug: WORKSPACE_SLUG,
+  });
+  const callbackUrl = () => `https://app.example.test/api/webhooks/bitbucket/${integrationId}`;
+  const bodies = (): Record<CodeReviewPath, object> => ({
+    [PULL_REQUEST]: {
+      ...workspace(),
+      repositoryUuid: REPOSITORY_UUID,
+      repositoryFullName: REPOSITORY,
+      pullRequestId: 7,
+    },
+    [ENSURE]: {
+      ...workspace(),
+      callbackUrl: callbackUrl(),
+      secret: 'fixture-webhook-value-for-local-tests-only',
+    },
+    [DELETE]: { ...workspace(), callbackUrl: callbackUrl() },
+  });
+
+  async function stsToken(path: GitTokenRoute) {
+    const now = Math.floor(Date.now() / 1000);
+    const input = [
+      { alg: 'EdDSA', typ: 'at+jwt', kid: 'fixture-sts-key' },
+      {
+        iss: STS_ISSUERS.staging,
+        aud: 'git-token-service',
+        sub: 'service:web',
+        client_id: 'web',
+        iat: now,
+        exp: now + 300,
+        jti: randomUUID(),
+        scope: STS_GIT_TOKEN_SERVICE_ROUTES[path].scope,
+        req: 'web',
+        env: 'staging',
+      },
+    ]
+      .map(part => base64Url(encoder.encode(JSON.stringify(part))))
+      .join('.');
+    const signature = await crypto.subtle.sign(
+      'Ed25519',
+      stsKey.pair.privateKey,
+      encoder.encode(input)
+    );
+    return `${input}.${base64Url(new Uint8Array(signature))}`;
+  }
+
+  /** A token as UTS mints it from the web app's `git-forge` grant `grant` of `sub`. */
+  function workflowToken(path: CodeReviewPath, sub: string, grant: string, overrides: object = {}) {
+    return uts.mint({
+      aud: 'git-token-service',
+      scope: SCOPE[path],
+      sub,
+      sid: grant,
+      org: organizationId,
+      client_id: 'kilo-web',
+      act: { sub: 'web' },
+      req: 'web',
+      workflow_grant: true,
+      exp: Math.floor(Date.now() / 1000) + 300,
+      ...overrides,
+    });
+  }
+
+  async function send(path: CodeReviewPath, assertion: string, body: object = bodies()[path]) {
+    const response = await worker.fetch(
+      new Request(`${ORIGIN}${path}`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: `Bearer ${await stsToken(path)}`,
+          [GIT_TOKEN_USER_ASSERTION_HEADER]: assertion,
+        },
+        body: JSON.stringify(body),
+      }),
+      env as never
+    );
+    return { status: response.status, body: await response.json() };
+  }
+
+  async function bind(grantId: string, kiloUserId = manager, overrides: object = {}) {
+    await database.db
+      .update(bitbucket_code_review_grants)
+      .set({ revoked_at: sql`now()` })
+      .where(eq(bitbucket_code_review_grants.platform_integration_id, integrationId));
+    await database.db.insert(bitbucket_code_review_grants).values({
+      grant_id: grantId,
+      organization_id: organizationId,
+      platform_integration_id: integrationId,
+      workspace_uuid: WORKSPACE_UUID,
+      kilo_user_id: kiloUserId,
+      ...overrides,
+    });
+  }
+
+  function bitbucketStandIn(url: URL, init: RequestInit | undefined): Response {
+    const method = init?.method ?? 'GET';
+    provider.push({
+      method,
+      path: url.pathname,
+      authorization: new Headers(init?.headers).get('authorization'),
+    });
+    const hooksPath = `/2.0/workspaces/${WORKSPACE_SLUG}/hooks`;
+    if (url.pathname === `/2.0/repositories/${REPOSITORY}/pullrequests/7` && method === 'GET') {
+      const side = {
+        repository: { uuid: `{${REPOSITORY_UUID}}`, full_name: REPOSITORY },
+        branch: { name: 'main' },
+        commit: { hash: SHA },
+      };
+      return Response.json({
+        id: 7,
+        title: 'Synthetic pull request',
+        state: 'OPEN',
+        draft: false,
+        updated_on: '2026-12-01T00:00:00.000000+00:00',
+        author: { uuid: '{5d2b1c3e-0f4a-4b6c-8d7e-9f0a1b2c3d4e}', display_name: 'Synthetic' },
+        source: side,
+        destination: side,
+        links: { html: { href: `https://bitbucket.org/${REPOSITORY}/pull-requests/7` } },
+      });
+    }
+    if (url.pathname === hooksPath && method === 'GET') {
+      return Response.json({ pagelen: 50, values: [...hooks.values()] });
+    }
+    const hook = {
+      uuid: HOOK_UUID,
+      url: callbackUrl(),
+      active: true,
+      events: HOOK_EVENTS,
+      secret_set: true,
+    };
+    if (url.pathname === hooksPath && method === 'POST') {
+      hooks.set(HOOK_UUID, hook);
+      return Response.json(hook, { status: 201 });
+    }
+    if (url.pathname === `${hooksPath}/${HOOK_UUID}` && method === 'PUT') {
+      hooks.set(HOOK_UUID, hook);
+      return Response.json(hook);
+    }
+    if (url.pathname === `${hooksPath}/${HOOK_UUID}` && method === 'DELETE') {
+      hooks.delete(HOOK_UUID);
+      return new Response(null, { status: 204 });
+    }
+    throw new Error(`Unexpected provider request ${method} ${url.pathname}`);
+  }
+
+  beforeAll(async () => {
+    if (!databaseUrl || !['localhost', '127.0.0.1', '::1'].includes(new URL(databaseUrl).hostname))
+      throw new Error('A local test database is required');
+    database = createDrizzleClient({ connectionString: databaseUrl });
+    for (const id of [manager, member]) {
+      await database.db.insert(kilocode_users).values({
+        id,
+        google_user_email: `${id}@example.com`,
+        google_user_name: 'Synthetic identity',
+        google_user_image_url: '',
+        stripe_customer_id: 'synthetic',
+      });
+    }
+    [{ id: organizationId }, { id: otherOrganizationId }] = await database.db
+      .insert(organizations)
+      .values([{ name: 'Synthetic Code Reviewer org' }, { name: 'Synthetic other org' }])
+      .returning({ id: organizations.id });
+    await database.db.insert(organization_memberships).values([
+      { organization_id: organizationId, kilo_user_id: manager, role: 'owner' },
+      { organization_id: organizationId, kilo_user_id: member, role: 'member' },
+      { organization_id: otherOrganizationId, kilo_user_id: manager, role: 'owner' },
+    ]);
+    uts = await createUtsFixture();
+    stsKey = await ed25519();
+    webKey = await ed25519();
+  });
+
+  beforeEach(async () => {
+    await database.db
+      .delete(platform_integrations)
+      .where(inArray(platform_integrations.owned_by_organization_id, [organizationId]));
+    [{ id: integrationId }] = await database.db
+      .insert(platform_integrations)
+      .values({
+        owned_by_organization_id: organizationId,
+        owned_by_user_id: null,
+        created_by_user_id: manager,
+        platform: 'bitbucket',
+        integration_type: 'workspace_access_token',
+        platform_account_id: WORKSPACE_UUID,
+        platform_account_login: WORKSPACE_SLUG,
+        integration_status: 'active',
+      })
+      .returning({ id: platform_integrations.id });
+    const credentialId = randomUUID();
+    const now = new Date().toISOString();
+    await database.db.insert(platform_access_token_credentials).values({
+      id: credentialId,
+      platform_integration_id: integrationId,
+      owned_by_organization_id: organizationId,
+      platform: 'bitbucket',
+      integration_type: 'workspace_access_token',
+      token_encrypted: encryptKeyedEnvelope(
+        PROVIDER_TOKEN,
+        BITBUCKET_WORKSPACE_ACCESS_TOKEN_ENVELOPE_SCHEME,
+        { keyId: 'test', publicKeyPem: rsa.publicKey },
+        buildBitbucketWorkspaceAccessTokenAad({
+          organizationId,
+          integrationId,
+          credentialId,
+          credentialVersion: 1,
+        })
+      ),
+      provider_credential_type: 'workspace_access_token',
+      provider_scopes: ['account', 'pullrequest', 'repository', 'repository:write', 'webhook'],
+      provider_verified_at: now,
+      last_validated_at: now,
+    });
+    provider = [];
+    hooks = new Map();
+    env = {
+      HYPERDRIVE: { connectionString: databaseUrl },
+      WORKER_ENV: uts.environment,
+      UTS_FEED: uts.feed,
+      INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
+      STS_ENVIRONMENT: 'staging',
+      STS_RESOURCE_ORIGIN: `https://${randomUUID()}.git-token-verifier.test`,
+      GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS: JSON.stringify({
+        keys: [{ ...webKey.publicJwk, kid: 'fixture-web-key' }],
+      }),
+      BITBUCKET_CODE_REVIEW_BEARER_ACCEPT: 'legacy-and-uts',
+      STS: testSts({
+        BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY: Buffer.from(rsa.privateKey).toString(
+          'base64'
+        ),
+      }),
+      BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID: 'test',
+      BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY: Buffer.from(rsa.publicKey).toString('base64'),
+    };
+    const jwks = { keys: [{ ...stsKey.publicJwk, kid: 'fixture-sts-key' }] };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input instanceof Request ? input.url : input));
+        if (url.href === `${STS_ISSUERS.staging}/.well-known/jwks.json`) return Response.json(jwks);
+        if (url.origin === 'https://api.bitbucket.org') return bitbucketStandIn(url, init);
+        throw new Error('Unexpected network destination');
+      })
+    );
+  });
+
+  afterAll(async () => {
+    vi.unstubAllGlobals();
+    if (!database) return;
+    await database.db
+      .delete(organizations)
+      .where(inArray(organizations.id, [organizationId, otherOrganizationId]));
+    await database.db.delete(kilocode_users).where(inArray(kilocode_users.id, [manager, member]));
+    await database.pool.end();
+  });
+
+  it('runs each operation with its own scope through the live grant, as the grant subject', async () => {
+    const grant = randomUUID();
+    await bind(grant);
+
+    const read = await send(PULL_REQUEST, await workflowToken(PULL_REQUEST, manager, grant));
+    expect(read).toMatchObject({
+      status: 200,
+      body: { success: true, pullRequest: { id: 7, state: 'OPEN' } },
+    });
+    expect(await send(ENSURE, await workflowToken(ENSURE, manager, grant))).toMatchObject({
+      status: 200,
+      body: { success: true, webhook: { uuid: HOOK_UUID } },
+    });
+    expect(await send(DELETE, await workflowToken(DELETE, manager, grant))).toEqual({
+      status: 200,
+      body: { success: true },
+    });
+    expect(hooks.size).toBe(0);
+    expect(provider.map(call => `${call.method} ${call.path}`)).toEqual([
+      `GET /2.0/repositories/${REPOSITORY}/pullrequests/7`,
+      `GET /2.0/workspaces/${WORKSPACE_SLUG}/hooks`,
+      `POST /2.0/workspaces/${WORKSPACE_SLUG}/hooks`,
+      `GET /2.0/workspaces/${WORKSPACE_SLUG}/hooks`,
+      `PUT /2.0/workspaces/${WORKSPACE_SLUG}/hooks/${HOOK_UUID}`,
+      `GET /2.0/workspaces/${WORKSPACE_SLUG}/hooks`,
+      `GET /2.0/workspaces/${WORKSPACE_SLUG}/hooks`,
+      `DELETE /2.0/workspaces/${WORKSPACE_SLUG}/hooks/${HOOK_UUID}`,
+    ]);
+    expect(new Set(provider.map(call => call.authorization))).toEqual(
+      new Set([`Bearer ${PROVIDER_TOKEN}`])
+    );
+  });
+
+  it('refuses another operation, organization, subject, integration, workspace or grant before any provider request', async () => {
+    const grant = randomUUID();
+    await bind(grant);
+    const refusals = [
+      // An ensure token cannot delete, and a pull request token cannot touch webhooks.
+      send(DELETE, await workflowToken(ENSURE, manager, grant)),
+      send(ENSURE, await workflowToken(PULL_REQUEST, manager, grant)),
+      send(PULL_REQUEST, await workflowToken(DELETE, manager, grant)),
+      // The token's organization is the one the manager also belongs to, not the grant's.
+      send(DELETE, await workflowToken(DELETE, manager, grant, { org: otherOrganizationId })),
+      // Another member presenting the manager's grant, and a grant this integration never held.
+      send(DELETE, await workflowToken(DELETE, member, grant)),
+      send(DELETE, await workflowToken(DELETE, manager, randomUUID())),
+      // The right grant for another integration or workspace in the body.
+      send(DELETE, await workflowToken(DELETE, manager, grant), {
+        ...bodies()[DELETE],
+        integrationId: randomUUID(),
+      }),
+      send(DELETE, await workflowToken(DELETE, manager, grant), {
+        ...bodies()[DELETE],
+        workspaceUuid: randomUUID(),
+      }),
+      // Another workload's delegation, a browser-session token and a token with no organization.
+      send(
+        DELETE,
+        await workflowToken(DELETE, manager, grant, {
+          act: { sub: 'security-auto-analysis' },
+          req: 'security-auto-analysis',
+        })
+      ),
+      send(
+        DELETE,
+        await workflowToken(DELETE, manager, grant, {
+          act: undefined,
+          req: undefined,
+          workflow_grant: undefined,
+        })
+      ),
+      send(DELETE, await workflowToken(DELETE, manager, grant, { org: undefined })),
+    ];
+    for (const refusal of await Promise.all(refusals)) {
+      expect([401, 403]).toContain(refusal.status);
+    }
+    expect(provider).toEqual([]);
+  });
+
+  it('ends the authority on disable, replacement, revocation and integration removal', async () => {
+    const first = randomUUID();
+    await bind(first);
+    const firstToken = await workflowToken(DELETE, manager, first);
+    expect((await send(DELETE, firstToken)).status).toBe(200);
+
+    // Re-enabling by another manager replaces the grant.
+    const second = randomUUID();
+    await bind(second, member);
+    expect(await send(DELETE, firstToken)).toEqual({
+      status: 403,
+      body: { error: 'grant_inactive' },
+    });
+
+    // Disabling Code Reviewer sets revoked_at.
+    await database.db
+      .update(bitbucket_code_review_grants)
+      .set({ revoked_at: sql`now()` })
+      .where(eq(bitbucket_code_review_grants.grant_id, second));
+    expect((await send(DELETE, await workflowToken(DELETE, member, second))).status).toBe(403);
+
+    // A grant UTS revoked is refused by the gate itself.
+    await bind(FIXTURE_REVOKED_SESSION);
+    expect(
+      (await send(DELETE, await workflowToken(DELETE, manager, FIXTURE_REVOKED_SESSION))).status
+    ).toBe(401);
+
+    // Deleting the integration deletes its grants.
+    const third = randomUUID();
+    await bind(third);
+    await database.db.delete(platform_integrations).where(eq(platform_integrations.id, integrationId));
+    expect(
+      await database.db
+        .select()
+        .from(bitbucket_code_review_grants)
+        .where(eq(bitbucket_code_review_grants.grant_id, third))
+    ).toEqual([]);
+    expect((await send(DELETE, await workflowToken(DELETE, manager, third))).status).toBe(403);
+    expect(provider.filter(call => call.method === 'DELETE')).toEqual([]);
+  });
+
+  it('keeps the web assertion path without the grant table, and each accept mode', async () => {
+    const key = await readGitAssertionSigningKey(
+      JSON.stringify({ ...webKey.privateJwk, kid: 'fixture-web-key' })
+    );
+    const assertion = async () => {
+      const body = JSON.stringify(bodies()[DELETE]);
+      return signGitUserAssertion(
+        key,
+        { kiloUserId: manager, organizationId },
+        { route: DELETE, environment: 'staging' },
+        encoder.encode(body)
+      );
+    };
+    const grant = randomUUID();
+    await bind(grant);
+
+    // Unset: today's path, and a UTS token is refused.
+    env.BITBUCKET_CODE_REVIEW_BEARER_ACCEPT = undefined;
+    expect((await send(DELETE, await workflowToken(DELETE, manager, grant))).status).toBe(401);
+    // Only a path that never reads the grant table can answer while it is gone.
+    await database.db.execute(
+      sql`ALTER TABLE bitbucket_code_review_grants RENAME TO bitbucket_code_review_grants_hidden`
+    );
+    try {
+      expect(await send(DELETE, await assertion())).toEqual({
+        status: 200,
+        body: { success: true },
+      });
+      env.BITBUCKET_CODE_REVIEW_BEARER_ACCEPT = 'legacy-and-uts';
+      expect(await send(DELETE, await assertion())).toEqual({
+        status: 200,
+        body: { success: true },
+      });
+      expect((await send(DELETE, await workflowToken(DELETE, manager, grant))).body).toEqual({
+        success: false,
+        reason: 'temporarily_unavailable',
+      });
+    } finally {
+      await database.db.execute(
+        sql`ALTER TABLE bitbucket_code_review_grants_hidden RENAME TO bitbucket_code_review_grants`
+      );
+    }
+
+    // `uts-only` refuses the web assertion and admits the grant.
+    env.BITBUCKET_CODE_REVIEW_BEARER_ACCEPT = 'uts-only';
+    expect((await send(DELETE, await assertion())).status).toBe(401);
+    expect((await send(DELETE, await workflowToken(DELETE, manager, grant))).status).toBe(200);
+    // Enabling another row's variable does not enable this one.
+    env.BITBUCKET_CODE_REVIEW_BEARER_ACCEPT = undefined;
+    env.USER_BEARER_ACCEPT = 'legacy-and-uts';
+    env.GITHUB_USER_TOKEN_BEARER_ACCEPT = 'legacy-and-uts';
+    expect((await send(DELETE, await workflowToken(DELETE, manager, grant))).status).toBe(401);
+  });
+});

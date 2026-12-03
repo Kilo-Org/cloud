@@ -33,6 +33,7 @@ export type GitAssertionEnv = InternalReceiverEnv & {
   GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS?: string;
   USER_BEARER_ACCEPT?: string;
   GITHUB_USER_TOKEN_BEARER_ACCEPT?: string;
+  BITBUCKET_CODE_REVIEW_BEARER_ACCEPT?: string;
   WORKER_ENV?: string;
   ENVIRONMENT?: string;
   UTS_FEED?: UtsFeedBinding;
@@ -81,9 +82,32 @@ const utsGate = createUtsUserGate({
       org: 'forbidden',
       actorWorkloads: FORGE_WORKLOADS,
     },
+    bitbucketCodeReviewPullRequest: {
+      scope: 'git-token-service:bitbucket.code-review.pull-request',
+      requiresSession: true,
+      org: 'required',
+      actorWorkloads: FORGE_WORKLOADS,
+    },
+    bitbucketCodeReviewWebhookEnsure: {
+      scope: 'git-token-service:bitbucket.code-review.webhooks.ensure',
+      requiresSession: true,
+      org: 'required',
+      actorWorkloads: FORGE_WORKLOADS,
+    },
+    bitbucketCodeReviewWebhookDelete: {
+      scope: 'git-token-service:bitbucket.code-review.webhooks.delete',
+      requiresSession: true,
+      org: 'required',
+      actorWorkloads: FORGE_WORKLOADS,
+    },
   },
 });
-type UtsGateRoute = 'disconnect' | 'githubUserToken';
+type UtsGateRoute =
+  | 'disconnect'
+  | 'githubUserToken'
+  | 'bitbucketCodeReviewPullRequest'
+  | 'bitbucketCodeReviewWebhookEnsure'
+  | 'bitbucketCodeReviewWebhookDelete';
 
 /**
  * The routes that accept a UTS user assertion beside the web app's STS workload token. Each row
@@ -97,7 +121,10 @@ const UTS_ASSERTION_ROUTES: Partial<
     GitTokenRoute,
     {
       gate: UtsGateRoute;
-      acceptVar: 'USER_BEARER_ACCEPT' | 'GITHUB_USER_TOKEN_BEARER_ACCEPT';
+      acceptVar:
+        | 'USER_BEARER_ACCEPT'
+        | 'GITHUB_USER_TOKEN_BEARER_ACCEPT'
+        | 'BITBUCKET_CODE_REVIEW_BEARER_ACCEPT';
       workflow: boolean;
     }
   >
@@ -110,6 +137,21 @@ const UTS_ASSERTION_ROUTES: Partial<
   '/internal/github-user-authorizations/token': {
     gate: 'githubUserToken',
     acceptVar: 'GITHUB_USER_TOKEN_BEARER_ACCEPT',
+    workflow: true,
+  },
+  '/internal/bitbucket/code-review/pull-request': {
+    gate: 'bitbucketCodeReviewPullRequest',
+    acceptVar: 'BITBUCKET_CODE_REVIEW_BEARER_ACCEPT',
+    workflow: true,
+  },
+  '/internal/bitbucket/code-review/webhooks/ensure': {
+    gate: 'bitbucketCodeReviewWebhookEnsure',
+    acceptVar: 'BITBUCKET_CODE_REVIEW_BEARER_ACCEPT',
+    workflow: true,
+  },
+  '/internal/bitbucket/code-review/webhooks/delete': {
+    gate: 'bitbucketCodeReviewWebhookDelete',
+    acceptVar: 'BITBUCKET_CODE_REVIEW_BEARER_ACCEPT',
     workflow: true,
   },
 };

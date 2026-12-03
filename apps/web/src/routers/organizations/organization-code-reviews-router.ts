@@ -373,16 +373,16 @@ function manualBitbucketCodeReviewErrorCode(error: ManualBitbucketCodeReviewTrig
 }
 
 /**
- * Ensures the workspace webhook. Under the UTS issuer the signed-in manager first gives the
- * organization's Code Reviewer grant from their own browser session (`keepLive` keeps a live
- * grant for the same integration and workspace), and the webhook is ensured through it.
+ * Ensures the workspace webhook. Under the `enroll` and `uts` issuers the signed-in manager first
+ * gives the organization's Code Reviewer grant from their own browser session (`keepLive` keeps a
+ * live grant for the same integration and workspace).
  */
 async function ensureBitbucketWorkspaceWebhook(input: {
   organizationId: string;
   workspace: BitbucketCodeReviewWebhookWorkspace;
   grant: { headers: Headers | undefined; userId: string; keepLive: boolean };
 }): Promise<void> {
-  if (bitbucketCodeReviewIssuer() === 'uts') {
+  if (bitbucketCodeReviewIssuer() !== 'legacy') {
     const enrollment = await enrollBitbucketCodeReviewGrant({
       headers: input.grant.headers ?? new Headers(),
       userId: input.grant.userId,
@@ -1380,7 +1380,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
             });
           } else if (existingConfig) {
             await setAgentEnabled(input.organizationId, 'code_review', platform, false);
-            if (bitbucketCodeReviewIssuer() === 'uts') {
+            if (bitbucketCodeReviewIssuer() !== 'legacy') {
               await revokeBitbucketCodeReviewGrants(input.organizationId);
             }
           } else {

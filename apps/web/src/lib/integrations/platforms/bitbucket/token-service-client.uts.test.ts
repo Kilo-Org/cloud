@@ -1,6 +1,6 @@
 import type * as ServerConfig from '@kilocode/web-shared/lib/config.server';
 
-const mockIssuer = jest.fn<'legacy' | 'uts', []>();
+const mockIssuer = jest.fn<'legacy' | 'enroll' | 'uts', []>();
 const mockLiveGrant = jest.fn();
 const mockMint = jest.fn();
 const mockAuth = jest.fn();
@@ -96,17 +96,20 @@ afterEach(() => {
   jest.clearAllMocks();
 });
 
-it('keeps the legacy actor and token, and reads no grant, when the issuer is not uts', async () => {
-  mockIssuer.mockReturnValue('legacy');
-  for (const operation of operations) {
-    await operation.call();
+it.each(['legacy', 'enroll'] as const)(
+  'keeps the legacy actor and token, and reads no grant, under the %s issuer',
+  async issuer => {
+    mockIssuer.mockReturnValue(issuer);
+    for (const operation of operations) {
+      await operation.call();
+    }
+    expect(mockLiveGrant).not.toHaveBeenCalled();
+    expect(mockMint).not.toHaveBeenCalled();
+    expect(
+      mockAuth.mock.calls.map(([path, actor, org, , bearer]) => [path, actor, org, bearer])
+    ).toEqual(operations.map(operation => [operation.path, bot, organizationId, undefined]));
   }
-  expect(mockLiveGrant).not.toHaveBeenCalled();
-  expect(mockMint).not.toHaveBeenCalled();
-  expect(mockAuth.mock.calls.map(([path, actor, org, , bearer]) => [path, actor, org, bearer])).toEqual(
-    operations.map(operation => [operation.path, bot, organizationId, undefined])
-  );
-});
+);
 
 it('mints each operation its own scope from the grant, once per call, as the grant subject', async () => {
   mockIssuer.mockReturnValue('uts');
@@ -123,6 +126,7 @@ it('mints each operation its own scope from the grant, once per call, as the gra
         grantId,
         scope: operation.scope,
         userId: manager,
+        destination: 'https://git-token-service.example.test',
         org: organizationId,
       }))
     )

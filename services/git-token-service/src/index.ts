@@ -1936,13 +1936,14 @@ export default {
       // workspace the request names; the check runs before any provider request.
       const inactiveGrant = async (target: { integrationId: string; workspaceUuid: string }) =>
         admission.kind === 'uts' &&
-        !(await isLiveBitbucketCodeReviewGrant(env, {
-          grantId: admission.grantId,
-          organizationId: owner.orgId,
-          kiloUserId: owner.userId,
-          integrationId: target.integrationId,
-          workspaceUuid: target.workspaceUuid,
-        }))
+        (admission.grantId === null ||
+          !(await isLiveBitbucketCodeReviewGrant(env, {
+            grantId: admission.grantId,
+            organizationId: owner.orgId,
+            kiloUserId: owner.userId,
+            integrationId: target.integrationId,
+            workspaceUuid: target.workspaceUuid,
+          })))
           ? Response.json({ error: 'grant_inactive' }, { status: 403 })
           : null;
 

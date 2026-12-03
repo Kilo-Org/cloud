@@ -27,6 +27,7 @@ import {
   type PersonalRuntimeControlScope,
   SESSION_INGEST_LIVE_CONNECT_SCOPE,
   SESSION_INGEST_INSTANCES_READ_SCOPE,
+  SESSION_INGEST_RENAME_NOTIFY_SCOPE,
   type UTS_PATS_MANAGE_SCOPE,
   type UTS_BOT_KEYS_MANAGE_SCOPE,
   UTS_TOKEN_PATH,
@@ -139,6 +140,7 @@ type AccountTokenTarget =
         | 'cloud-agent-next:environment-build.read'
         | 'session-ingest:sessions.read'
         | 'session-ingest:sessions.share'
+        | typeof SESSION_INGEST_RENAME_NOTIFY_SCOPE
         | 'session-ingest:sessions.delete-personal'
         | typeof SESSION_INGEST_LIVE_CONNECT_SCOPE;
       org?: never;
@@ -461,6 +463,7 @@ export function createKiloWebClient(config: {
           break;
         case 'session-ingest:sessions.read':
         case 'session-ingest:sessions.share':
+        case SESSION_INGEST_RENAME_NOTIFY_SCOPE:
         case 'session-ingest:sessions.delete-personal':
         case SESSION_INGEST_LIVE_CONNECT_SCOPE:
           resource = resourceOriginOf(config.environment, SESSION_INGEST_AUDIENCE);

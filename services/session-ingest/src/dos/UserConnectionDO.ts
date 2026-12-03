@@ -1,6 +1,8 @@
 import { Buffer } from 'node:buffer';
 import { DurableObject } from 'cloudflare:workers';
-import { getWorkerDb } from '@kilocode/db/client';
+import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
+import { cli_sessions_v2 } from '@kilocode/db/schema';
+import { and, eq, isNull } from 'drizzle-orm';
 import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils';
 import { z } from 'zod';
 
@@ -406,6 +408,11 @@ type ReadyPushEntry = {
 type RenameEntry = {
   title: string;
   at: number;
+  /** A scoped personal rename: catch-up re-checks the committed title before it replays. */
+  personalKiloUserId?: string;
+  /** A verified organization notice: catch-up re-checks this exact owner and tenant. */
+  organizationId?: string;
+  organizationKiloUserId?: string;
 };
 
 /**
@@ -1237,6 +1244,31 @@ export class UserConnectionDO extends DurableObject<Env> {
     }
   }
 
+  /**
+   * Delete a pending rename only while it is still the entry the caller read. A scoped rename
+   * that replaced the key during an awaited check must survive, so catch-up never deletes the
+   * newer notice by key alone.
+   */
+  private async deleteRenameEntryIfUnchanged(key: string, entry: RenameEntry): Promise<void> {
+    try {
+      const current = await this.ctx.storage.get<RenameEntry>(key);
+      if (current === undefined) return;
+      if (
+        current.title !== entry.title ||
+        current.at !== entry.at ||
+        current.personalKiloUserId !== entry.personalKiloUserId
+      ) {
+        return;
+      }
+      await this.ctx.storage.delete(key);
+    } catch (error: unknown) {
+      console.error('Failed to delete a stale rename entry', {
+        key: key.slice(RENAME_KEY_PREFIX.length),
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
   private findHeartbeatTitle(sessionId: string): string | undefined {
     for (const sessions of this.connectionSessions.values()) {
       for (const session of sessions) {
@@ -1264,28 +1296,36 @@ export class UserConnectionDO extends DurableObject<Env> {
 
       // Prune entries past TTL so finished/ignored renames do not re-emit forever.
       if (typeof entry.at === 'number' && now - entry.at > RENAME_ENTRY_TTL_MS) {
-        try {
-          await this.ctx.storage.delete(key);
-        } catch (error: unknown) {
-          console.error('Failed to delete expired rename entry', {
-            sessionId: session.id,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        }
+        await this.deleteRenameEntryIfUnchanged(key, entry);
         continue;
       }
 
       if (session.title === entry.title) {
-        try {
-          await this.ctx.storage.delete(key);
-        } catch (error: unknown) {
-          console.error('Failed to delete matched rename entry', {
-            sessionId: session.id,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        }
+        await this.deleteRenameEntryIfUnchanged(key, entry);
         continue;
       }
+
+      if (entry.personalKiloUserId !== undefined) {
+        await this.deliverPersonalRename(entry.personalKiloUserId, session.id, entry.title, ws);
+        continue;
+      }
+
+      if (entry.organizationId !== undefined && entry.organizationKiloUserId !== undefined) {
+        await this.deliverOrganizationRename(
+          entry.organizationKiloUserId,
+          entry.organizationId,
+          session.id,
+          entry.title,
+          ws
+        );
+        continue;
+      }
+
+      // An unmarked entry carries no tenant or title policy of its own, so after cutover it is
+      // deferred to its TTL instead of replayed: a current row cannot establish the tenant it
+      // was queued for. The selector-off legacy replay below is unchanged. Only ambiguous
+      // pre-cutover rows reach this branch.
+      if (this.env.SESSION_INGEST_UTS_RENAME_NOTIFY === 'legacy-and-uts') continue;
 
       this.sendToCli(ws, {
         type: 'system',
@@ -2985,26 +3025,205 @@ export class UserConnectionDO extends DurableObject<Env> {
    */
   async notifySessionRenamed(sessionId: string, title: string): Promise<{ delivered: boolean }> {
     this.ensureState();
-    if (this.isSessionDeleted(sessionId)) return { delivered: false };
-    await this.ctx.storage.put(`${RENAME_KEY_PREFIX}${sessionId}`, {
-      title,
-      at: Date.now(),
-    } satisfies RenameEntry);
+    return this.persistAndDeliverRename(sessionId, { title, at: Date.now() });
+  }
 
-    const ownerConnectionId = this.sessionOwners.get(sessionId);
-    if (!ownerConnectionId) {
-      return { delivered: false };
-    }
-    const cliWs = this.findCliByConnectionId(ownerConnectionId);
-    if (!cliWs) {
-      return { delivered: false };
+  /**
+   * The scoped personal arm: a browser bearer may relay only the caller's own
+   * personal session, and only while `title` is the title committed in SQL.
+   * `null` means the session is not a current personal session of this user.
+   */
+  async notifyPersonalSessionRenamed(
+    kiloUserId: string,
+    sessionId: string,
+    title: string
+  ): Promise<{ delivered: boolean } | null> {
+    const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
+    return db.transaction(async tx => {
+      // The committed-title lock spans the pending-entry write and the socket handoff: a late
+      // notice for an older title cannot replace a newer one that committed first.
+      if (!(await this.isCurrentPersonalRename(tx, kiloUserId, sessionId, title))) return null;
+      this.ensureState();
+      if (this.isSessionDeleted(sessionId)) return { delivered: false };
+      await this.ctx.storage.put(`${RENAME_KEY_PREFIX}${sessionId}`, {
+        title,
+        at: Date.now(),
+        personalKiloUserId: kiloUserId,
+      } satisfies RenameEntry);
+      const ws = this.findCliForSession(sessionId);
+      if (!ws) return { delivered: false };
+      const attachment = ws.deserializeAttachment() as WSAttachment | null;
+      if (attachment?.role !== 'cli' || attachment.kiloUserId !== kiloUserId) {
+        return { delivered: false };
+      }
+      return {
+        delivered: await this.trySendToCli(ws, {
+          type: 'system',
+          event: 'session.renamed',
+          data: { sessionId, title },
+        }),
+      };
+    });
+  }
+
+  /**
+   * The grandfathered organization arm: the caller's tenant decision is held through the
+   * pending-entry write and the socket send, so a reclassified session cannot take an
+   * organization delivery. The committed title is checked under the same lock so a late
+   * notice cannot overwrite a newer pending rename.
+   */
+  async notifyOrganizationSessionRenamed(
+    kiloUserId: string,
+    organizationId: string,
+    sessionId: string,
+    title: string
+  ): Promise<{ delivered: boolean } | null> {
+    const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
+    return db.transaction(async tx => {
+      const [row] = await tx
+        .select({ sessionId: cli_sessions_v2.session_id, title: cli_sessions_v2.title })
+        .from(cli_sessions_v2)
+        .where(
+          and(
+            eq(cli_sessions_v2.kilo_user_id, kiloUserId),
+            eq(cli_sessions_v2.session_id, sessionId),
+            eq(cli_sessions_v2.organization_id, organizationId)
+          )
+        )
+        .limit(1)
+        .for('share');
+      if (row === undefined || row.title !== title) return null;
+      this.ensureState();
+      if (this.isSessionDeleted(sessionId)) return { delivered: false };
+      await this.ctx.storage.put(`${RENAME_KEY_PREFIX}${sessionId}`, {
+        title,
+        at: Date.now(),
+        organizationId,
+        organizationKiloUserId: kiloUserId,
+      } satisfies RenameEntry);
+      const ws = this.findCliForSession(sessionId);
+      if (!ws) return { delivered: false };
+      const attachment = ws.deserializeAttachment() as WSAttachment | null;
+      if (attachment?.role !== 'cli' || attachment.kiloUserId !== kiloUserId) {
+        return { delivered: false };
+      }
+      return {
+        delivered: await this.trySendToCli(ws, {
+          type: 'system',
+          event: 'session.renamed',
+          data: { sessionId, title },
+        }),
+      };
+    });
+  }
+
+  /**
+   * Replay a verified organization notice only while the row still belongs to the same owner and
+   * tenant. Runs under the same row lock as live delivery.
+   */
+  private async deliverOrganizationRename(
+    kiloUserId: string,
+    organizationId: string,
+    sessionId: string,
+    title: string,
+    expectedSocket: WebSocket
+  ): Promise<boolean> {
+    const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
+    return db.transaction(async tx => {
+      const [row] = await tx
+        .select({ sessionId: cli_sessions_v2.session_id, title: cli_sessions_v2.title })
+        .from(cli_sessions_v2)
+        .where(
+          and(
+            eq(cli_sessions_v2.kilo_user_id, kiloUserId),
+            eq(cli_sessions_v2.session_id, sessionId),
+            eq(cli_sessions_v2.organization_id, organizationId)
+          )
+        )
+        .limit(1)
+        .for('share');
+      if (row === undefined || row.title !== title) return false;
+      const ws = this.findCliForSession(sessionId);
+      if (ws !== expectedSocket || this.isSessionDeleted(sessionId)) return false;
+      const attachment = ws.deserializeAttachment() as WSAttachment | null;
+      if (attachment?.role !== 'cli' || attachment.kiloUserId !== kiloUserId) return false;
+      return await this.trySendToCli(ws, {
+        type: 'system',
+        event: 'session.renamed',
+        data: { sessionId, title },
+      });
+    });
+  }
+
+  private async isCurrentPersonalRename(
+    db: Pick<WorkerDb, 'select'>,
+    kiloUserId: string,
+    sessionId: string,
+    title: string
+  ): Promise<boolean> {
+    const [row] = await db
+      .select({ sessionId: cli_sessions_v2.session_id })
+      .from(cli_sessions_v2)
+      .where(
+        and(
+          eq(cli_sessions_v2.kilo_user_id, kiloUserId),
+          eq(cli_sessions_v2.session_id, sessionId),
+          isNull(cli_sessions_v2.organization_id),
+          eq(cli_sessions_v2.title, title)
+        )
+      )
+      .for('share');
+    return row !== undefined;
+  }
+
+  private async deliverPersonalRename(
+    kiloUserId: string,
+    sessionId: string,
+    title: string,
+    expectedSocket: WebSocket
+  ): Promise<boolean> {
+    const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
+    return db.transaction(async tx => {
+      // Hold the row lock through the synchronous socket handoff: reclassification or
+      // a newer title cannot commit between the final check and send.
+      if (!(await this.isCurrentPersonalRename(tx, kiloUserId, sessionId, title))) return false;
+      const ws = this.findCliForSession(sessionId);
+      if (ws !== expectedSocket || this.isSessionDeleted(sessionId)) return false;
+      const attachment = ws.deserializeAttachment() as WSAttachment | null;
+      if (attachment?.role !== 'cli' || attachment.kiloUserId !== kiloUserId) return false;
+      return await this.trySendToCli(ws, {
+        type: 'system',
+        event: 'session.renamed',
+        data: { sessionId, title },
+      });
+    });
+  }
+
+  private async persistAndDeliverRename(
+    sessionId: string,
+    entry: RenameEntry
+  ): Promise<{ delivered: boolean }> {
+    if (this.isSessionDeleted(sessionId)) return { delivered: false };
+    await this.ctx.storage.put(`${RENAME_KEY_PREFIX}${sessionId}`, entry);
+
+    const cliWs = this.findCliForSession(sessionId);
+    if (!cliWs) return { delivered: false };
+    if (entry.personalKiloUserId !== undefined) {
+      return {
+        delivered: await this.deliverPersonalRename(
+          entry.personalKiloUserId,
+          sessionId,
+          entry.title,
+          cliWs
+        ),
+      };
     }
 
     return {
       delivered: await this.trySendToCli(cliWs, {
         type: 'system',
         event: 'session.renamed',
-        data: { sessionId, title },
+        data: { sessionId, title: entry.title },
       }),
     };
   }

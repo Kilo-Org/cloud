@@ -187,6 +187,7 @@ app.on('GET', '/api/instances/active', selectUtsUserRoute('instances'));
 app.on(
   'POST',
   '/api/session/:sessionId/rename-notify',
+  selectUtsUserRoute('renameNotify'),
   requireWebRouteCredential('rename', 'POST')
 );
 // After the user routes above, so a runtime Session Ingest token replaces their choice on its four

@@ -1428,7 +1428,6 @@
     },
     "scopeEntry": {
       "connectDescription": "התקן את אפליקציית Kilo ב-GitHub כדי לסנכרן אוטומטית התראות Dependabot ולנהל ממצאי אבטחה בכל המאגרים שלך.",
-      "connectOwnerOnly": "בקש מבעל הארגון או מנהל לחבר את {{platform}}.",
       "connectTitle": "חיבור GitHub לתחילת העבודה",
       "couldNotLoad": "לא ניתן לטעון את סוכן האבטחה.",
       "installApp": "התקנת אפליקציית GitHub",

@@ -7,6 +7,7 @@ import {
   SESSION_INGEST_INSTANCES_READ_SCOPE,
   SESSION_INGEST_LIVE_CONNECT_SCOPE,
   SESSION_INGEST_LIVE_COMMAND_SCOPE,
+  SESSION_INGEST_RENAME_NOTIFY_SCOPE,
   SESSION_INGEST_RUNTIME_ACTOR,
   SESSION_INGEST_RUNTIME_WRITE_SCOPE,
 } from '@kilocode/uts-contracts';
@@ -37,6 +38,7 @@ export type SessionIngestUserRoute =
   | 'connect'
   | 'instances'
   | 'ingest'
+  | 'renameNotify'
   | 'title'
   | 'runtime'
   | 'active-sessions'
@@ -77,6 +79,11 @@ const userGateConfig: UtsUserGateConfig<SessionIngestUserRoute> = {
     },
     instances: {
       scope: SESSION_INGEST_INSTANCES_READ_SCOPE,
+      requiresSession: true,
+      org: 'forbidden',
+    },
+    renameNotify: {
+      scope: SESSION_INGEST_RENAME_NOTIFY_SCOPE,
       requiresSession: true,
       org: 'forbidden',
     },

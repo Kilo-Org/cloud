@@ -1492,9 +1492,11 @@ async function runMcpSelected(
     );
     const confirmation = /name="confirmation" value="([A-Za-z0-9_-]+)"/.exec(html)?.[1];
     check((confirmation !== undefined) === selected, 'selected organization consent is bound');
-    return confirmation === undefined ? {} : { confirmation };
+    const fields: Record<string, string> = {};
+    if (confirmation !== undefined) fields.confirmation = confirmation;
+    return fields;
   };
-  const refuseConsent = async (url: string, consentFields: { confirmation?: string }) => {
+  const refuseConsent = async (url: string, consentFields: Record<string, string>) => {
     const response = await browse(url, formPost({ decision: 'allow', consent, ...consentFields }));
     const location = new URL(response.headers.get('Location') ?? 'about:blank');
     check(

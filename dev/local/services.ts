@@ -966,6 +966,7 @@ function buildServiceDefs(): ServiceDef[] {
         readWranglerPort(path.join(repoRoot, 'services/cloud-agent-next')) + portOffset;
       const sessionIngestPort =
         readWranglerPort(path.join(repoRoot, 'services/session-ingest')) + portOffset;
+      const kiloMcpPort = readWranglerPort(path.join(repoRoot, 'services/kilo-mcp')) + portOffset;
       // The optional fake-LLM port is omitted here and added by
       // `serviceCommand` only when the fake Worker is part of the same
       // selection, so a standalone tunnels start never requires it.
@@ -981,6 +982,7 @@ function buildServiceDefs(): ServiceDef[] {
           String(workerPort),
           String(nextjsTargetPort),
           String(sessionIngestPort),
+          String(kiloMcpPort),
         ],
         group: meta.group,
       });
@@ -1231,7 +1233,7 @@ export function serviceCommand(serviceName: string, serviceNames: readonly strin
  *
  * - `selection` is forwarded to `restartServiceInTmux` so a relaunch or a
  *   recreate keeps the fake-LLM Worker port (`serviceCommand` appends the
- *   fourth tunnel port only when the fake Worker is selected);
+ *   fifth tunnel port only when the fake Worker is selected);
  * - `reloadTarget` is the cloud-agent Worker whose renderer bakes the captured
  *   tunnel URLs into its own config. The HTTP e2e profile also refreshes its
  *   `.wrangler/.dev.vars` copy, so the reload must follow the running variant.

@@ -1,4 +1,9 @@
-import { KILO_CHAT_USE_SCOPE, UTS_PATS_MANAGE_SCOPE } from '@kilocode/uts-contracts';
+import {
+  BFF_ORG_RESOURCE_SCOPES,
+  BFF_PERSONAL_RESOURCE_SCOPES,
+  KILO_CHAT_USE_SCOPE,
+  UTS_PATS_MANAGE_SCOPE,
+} from '@kilocode/uts-contracts';
 import {
   createKiloWebClient,
   USER_DATA_EXPORT_DISPATCH_SCOPE,
@@ -314,6 +319,17 @@ it.each(['pages-dev:tools.use', 'uts:security.read', 'session-ingest:sessions.wr
       clientWith('production', fetchImpl).mintAccountToken(HANDLE, { scope })
     ).resolves.toMatchObject({ kind: 'failed', reason: 'refused', error: 'invalid_target' });
     expect(fetchImpl).not.toHaveBeenCalled();
+  }
+);
+
+it.each([...new Set([...BFF_PERSONAL_RESOURCE_SCOPES, ...BFF_ORG_RESOURCE_SCOPES])])(
+  'mints %s, which the resource-token routes offer, in production',
+  async scope => {
+    const fetchImpl = jest.fn(async () => answer(scope));
+    await expect(
+      clientWith('production', fetchImpl).mintAccountToken(HANDLE, { scope })
+    ).resolves.toEqual({ kind: 'ok', value: 'minted-token' });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
   }
 );
 

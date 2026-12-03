@@ -1373,6 +1373,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       this.env,
       this.ctx,
       admission,
+      this.metadata,
       this.runtimeAuthorization,
       await this.ctx.storage.get('uts_sidebar_parent')
     );

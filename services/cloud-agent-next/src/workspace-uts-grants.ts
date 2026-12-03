@@ -59,19 +59,30 @@ export async function callWorkspaceUtsGrant(
   return response;
 }
 
+// Only a workspace anchor that may start child sessions has a sidebar parent. Web attaches the
+// admission to every browser prepare, so any other prepare (split, clone-only, no worktree)
+// registers nothing and proceeds as before.
+function isSidebarParentCandidate(metadata: SessionMetadata | null | undefined) {
+  return (
+    metadata?.allowSubagentSessions === true &&
+    metadata.identity.botId === undefined &&
+    isWorkspaceAnchorMetadata(metadata) &&
+    Boolean(metadata.workspace?.worktreeId)
+  );
+}
+
+type SidebarEnv = Pick<Env, 'ENVIRONMENT' | 'STS' | 'UTS_WORKSPACE_SIDEBAR_ACCEPT'>;
+
 export async function acceptSidebarParent(
-  env: Env,
+  env: SidebarEnv,
   ctx: ServiceTokensExecutionContext,
   admission: string | undefined,
   metadata: SessionMetadata,
   authorization: RuntimeAuthorization | undefined
 ): Promise<WorkspaceParentBinding | undefined> {
-  if (admission === undefined) return undefined;
+  if (admission === undefined || !isSidebarParentCandidate(metadata)) return undefined;
   if (
     env.UTS_WORKSPACE_SIDEBAR_ACCEPT !== 'true' ||
-    metadata.allowSubagentSessions !== true ||
-    metadata.identity.botId !== undefined ||
-    !isWorkspaceAnchorMetadata(metadata) ||
     !metadata.workspace?.worktreeId ||
     authorization?.state !== 'active'
   ) {
@@ -96,12 +107,14 @@ export async function acceptSidebarParent(
 }
 
 export async function replaySidebarParent(
-  env: Env,
+  env: SidebarEnv,
   ctx: ServiceTokensExecutionContext,
   admission: string,
+  metadata: SessionMetadata | null,
   authorization: RuntimeAuthorization | undefined,
   stored: unknown
 ): Promise<void> {
+  if (!isSidebarParentCandidate(metadata)) return;
   const parent = WorkspaceParentBindingSchema.safeParse(stored);
   if (
     env.UTS_WORKSPACE_SIDEBAR_ACCEPT !== 'true' ||

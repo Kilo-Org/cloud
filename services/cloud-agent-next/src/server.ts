@@ -1078,6 +1078,7 @@ app.use(
       cloudAgentAuthority: c.get('cloudAgentAuthority'),
       utsSessionReaderUserId: c.get('utsSessionReaderUserId'),
       utsSessionReaderOrganizationId: c.get('utsSessionReaderOrganizationId'),
+      utsOrgPendingInteractionsOrganizationId: c.get('utsOrgPendingInteractionsOrganizationId'),
       utsWriteBearer: c.get('utsWriteBearer'),
       utsAdmittedModelId: c.get('utsAdmittedModelId'),
       utsEnvironmentBuildReadUserId: c.get('utsEnvironmentBuildReadUserId'),

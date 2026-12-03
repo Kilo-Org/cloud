@@ -318,6 +318,10 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'kilo-api:organizations.read': firstPartyScope(KILO_API_AUDIENCE, [CLI, MOBILE, EXTENSION], {
     requiresSession: false,
   }),
+  'kilo-api:permission-policy.read': firstPartyScope(KILO_API_AUDIENCE, [CLI], {
+    requiresSession: true,
+    orgRoles: 'any',
+  }),
   // The browser extension's model picker: the user's last-selected model and favorites.
   'kilo-api:model-preferences.read': firstPartyScope(KILO_API_AUDIENCE, [EXTENSION], {
     requiresSession: true,

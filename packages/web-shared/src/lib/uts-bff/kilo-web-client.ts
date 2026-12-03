@@ -406,8 +406,8 @@ export function createKiloWebClient(config: {
         case 'cloud-agent-next:pending-interactions.read':
         case 'cloud-agent-next:worktrees.delete-sole-session':
         case 'cloud-agent-next:allocation-offers.read':
-        case 'cloud-agent-next:environment-build.read':
         case 'cloud-agent-next:org-message-result.read':
+        case 'cloud-agent-next:environment-build.read':
           resource = resourceOriginOf(config.environment, CLOUD_AGENT_NEXT_AUDIENCE);
           break;
         case 'session-ingest:sessions.read':

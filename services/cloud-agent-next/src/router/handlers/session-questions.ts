@@ -285,11 +285,14 @@ export function createSessionQuestionHandlers() {
         })
       )
       .query(async ({ input, ctx }) => {
-        const { env, utsSessionReaderUserId, utsSessionReaderOrganizationId } = ctx;
+        const {
+          env,
+          utsSessionReaderUserId,
+          utsOrgPendingInteractionsOrganizationId: organizationId,
+        } = ctx;
         const userId = utsSessionReaderUserId ?? ctx.userId;
         const sessionId = input.cloudAgentSessionId as SessionId;
-        if (utsSessionReaderUserId !== undefined && utsSessionReaderOrganizationId !== undefined) {
-          const organizationId = utsSessionReaderOrganizationId;
+        if (utsSessionReaderUserId !== undefined && organizationId !== undefined) {
           const expected = expectedOrgSession.safeParse(input);
           if (!expected.success || input.organizationId !== organizationId) {
             throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });

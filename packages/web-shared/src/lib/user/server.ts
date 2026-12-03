@@ -116,6 +116,7 @@ import {
   KILO_API_RESOURCE_METADATA_PATH,
   kiloApiBearerAcceptance,
   type KiloApiUtsPolicy,
+  type KiloApiUtsRoute,
 } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import {
   kiloApiBearerFamily,
@@ -1307,7 +1308,7 @@ const accountBearerClaimNames: ReadonlySet<string> = new Set([
 
 export async function getUserFromAccountBearer(
   requestHeaders: Headers,
-  profileScope?: { organizationHeader: string | null; singleLegacyAudience: boolean }
+  options?: { organizationHeader?: string | null; singleLegacyAudience: boolean }
 ): Promise<GetAuthResponse> {
   const auth = await verifyKiloApiBearer(requestHeaders).catch(() => 'unavailable' as const);
   if (auth === 'unavailable') return authError(503, 'Token verification unavailable', '?');
@@ -1327,7 +1328,7 @@ export async function getUserFromAccountBearer(
   ) {
     return authError(401, 'Unauthorized', userId);
   }
-  if (profileScope?.singleLegacyAudience && Array.isArray(claims.aud) && claims.aud.length > 1) {
+  if (options?.singleLegacyAudience && Array.isArray(claims.aud) && claims.aud.length > 1) {
     return legacyMultipleAudiencesRefused();
   }
 
@@ -1335,14 +1336,16 @@ export async function getUserFromAccountBearer(
   if (!user || user.is_bot || !isKiloUserCredentialPepperCurrent(claims, user.api_token_pepper)) {
     return authError(401, 'Unauthorized', userId);
   }
-  const organizationId = profileScope
-    ? requestOrganizationId(claims.organizationId, profileScope.organizationHeader)
-    : claims.organizationId;
+  const organizationHeader = options?.organizationHeader;
+  const organizationId =
+    organizationHeader === undefined
+      ? claims.organizationId
+      : requestOrganizationId(claims.organizationId, organizationHeader);
   const result = await validateUserAuthorization({
     kiloUserId: userId,
     user,
     opts: { adminOnly: false },
-    organizationId: profileScope ? organizationId : undefined,
+    organizationId: organizationHeader === undefined ? undefined : organizationId,
   });
   if (!result.user) return result;
 
@@ -1363,6 +1366,26 @@ export async function getUserFromAccountBearer(
 
   // Without a profile scope the caller authorizes the route against the signed binding.
   return { ...result, organizationId };
+}
+
+export async function getUserFromAccountBearerOrUts(
+  headers: Headers,
+  policy: KiloApiUtsRoute,
+  organizationMembership: 'route'
+): Promise<GetAuthResponse> {
+  const authorization = headers.get('Authorization');
+  if (authorization === null) {
+    return withUtsDiscoveryChallenge(authError(401, 'Unauthorized', '?'), headers.get('Cookie'));
+  }
+  const resolved = await resolveKiloApiBearer(
+    KILO_API_UTS_ACCOUNT_PERMISSIONS,
+    policy,
+    headers,
+    authorization,
+    organizationMembership
+  );
+  if (typeof resolved !== 'string') return resolved;
+  return getUserFromAccountBearer(headers, { singleLegacyAudience: resolved === 'legacy-and-uts' });
 }
 
 const KILO_API_UTS_ACCOUNT_PERMISSIONS: RequiredPermissions = { adminOnly: false };
@@ -1459,7 +1482,8 @@ async function resolveKiloApiBearer(
   opts: RequiredPermissions,
   uts: KiloApiUtsPolicy,
   headersList: Headers,
-  authorization: string | null
+  authorization: string | null,
+  organizationMembership: 'replica' | 'route' = 'replica'
 ): Promise<GetAuthResponse | LegacyBearerPath> {
   if (opts.adminOnly) throw new Error('an admin route cannot accept UTS tokens');
   if (opts.expectedAudience !== undefined && opts.expectedAudience !== KILO_API_AUDIENCE) {
@@ -1587,8 +1611,8 @@ async function resolveKiloApiBearer(
     return bearerGateRefusal(403, 'org_mismatch', { error: 'org_mismatch' }, {});
   }
 
-  // The global MCP resolvers do not recheck organization access. Read their membership from
-  // the primary so a committed removal takes effect on the next request.
+  // Default to checking membership on the replica. A route may instead authorize with its
+  // own primary snapshot after this gate has verified the signed organization binding.
   let result: GetAuthResponse;
   try {
     const user = await findUserById(subject, readDb);
@@ -1597,7 +1621,10 @@ async function resolveKiloApiBearer(
       user,
       opts: KILO_API_UTS_ACCOUNT_PERMISSIONS,
       isNewUser: false,
-      organizationId: organizationId ?? undefined,
+      organizationId:
+        mcpDelegation || organizationMembership === 'replica'
+          ? (organizationId ?? undefined)
+          : undefined,
       fromDb: mcpDelegation && organizationId !== null ? db : readDb,
       anonymousTelemetry: true,
     });

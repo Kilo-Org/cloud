@@ -27,11 +27,11 @@ type BrowserReadContext = Pick<
 type BrowserReadProcedures = {
   'cloud-agent-next:sessions.read': 'getSession' | 'getPreparationAttempts';
   'cloud-agent-next:pending-interactions.read': 'getPendingInteractions';
+  'cloud-agent-next:org-message-result.read': 'getMessageResult';
+  'cloud-agent-next:allocation-offers.read': 'getSandboxSelectionOptions';
   'cloud-agent-next:environment-build.read':
     | 'getEnvironmentBuildStatus'
     | 'getEnvironmentBuildLogs';
-  'cloud-agent-next:org-message-result.read': 'getMessageResult';
-  'cloud-agent-next:allocation-offers.read': 'getSandboxSelectionOptions';
 };
 
 type OrgReadScope =

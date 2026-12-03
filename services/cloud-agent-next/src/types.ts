@@ -724,6 +724,7 @@ export type TRPCContext = {
   utsSessionReaderUserId?: string;
   /** The organization a scoped UTS read named; absent for a personal read. */
   utsSessionReaderOrganizationId?: string;
+  utsOrgPendingInteractionsOrganizationId?: string;
   /** The verified write grant for the UTS-only billing endpoint, never a runtime token. */
   utsWriteBearer?: string;
   utsAdmittedModelId?: string;

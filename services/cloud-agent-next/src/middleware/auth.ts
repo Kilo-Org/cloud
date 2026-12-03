@@ -226,11 +226,11 @@ function readerMetadataGate(env: HonoContext['Bindings']) {
   if (env.UTS_PENDING_INTERACTIONS_READ_ACCEPT === 'true') {
     routes.getPendingInteractions = pendingInteractionsRead;
   }
-  if (env.UTS_ENVIRONMENT_BUILD_READ_ACCEPT === 'true') {
-    Object.assign(routes, environmentBuildReaderRoutes);
-  }
   if (env.UTS_ORG_MESSAGE_RESULT_READ_ACCEPT === 'true') {
     routes.getMessageResult = orgMessageResultRead;
+  }
+  if (env.UTS_ENVIRONMENT_BUILD_READ_ACCEPT === 'true') {
+    Object.assign(routes, environmentBuildReaderRoutes);
   }
   if (env.UTS_ALLOCATION_OFFERS_READ_ACCEPT === 'true') {
     routes.getSandboxSelectionOptions = allocationOffersRead;
@@ -301,10 +301,6 @@ export const authMiddleware = createMiddleware<HonoContext>(
       const pendingInteractionsReadRoute =
         pathname === '/trpc/getPendingInteractions' &&
         c.env.UTS_PENDING_INTERACTIONS_READ_ACCEPT === 'true';
-      const environmentBuildRead =
-        c.env.UTS_ENVIRONMENT_BUILD_READ_ACCEPT === 'true'
-          ? PERSONAL_ENVIRONMENT_BUILD_READ_PATHS[pathname]
-          : undefined;
       if (
         c.env.UTS_ORG_PENDING_INTERACTIONS_READ_ACCEPT === 'true' &&
         pathname === '/trpc/getPendingInteractions' &&
@@ -339,7 +335,11 @@ export const authMiddleware = createMiddleware<HonoContext>(
           }
           const serviceAuthorization = c.req.header(INTERNAL_SERVICE_AUTHORIZATION_HEADER);
           if (!serviceAuthorization || c.req.raw.headers.has(INTERNAL_API_KEY_HEADER)) {
-            return buildTrpcErrorResponse(401, 'Web service proof required', 'getPendingInteractions');
+            return buildTrpcErrorResponse(
+              401,
+              'Web service proof required',
+              'getPendingInteractions'
+            );
           }
           const service = await verifyServiceToken(
             c.env,
@@ -353,17 +353,25 @@ export const authMiddleware = createMiddleware<HonoContext>(
           const { userId } = decision.caller;
           const account = await findKiloUserPepper(c.env.HYPERDRIVE.connectionString, userId);
           if (!account || account.blocked) {
-            return buildTrpcErrorResponse(401, 'Invalid or expired token', 'getPendingInteractions');
+            return buildTrpcErrorResponse(
+              401,
+              'Invalid or expired token',
+              'getPendingInteractions'
+            );
           }
           c.set('userId', userId);
           c.set('utsSessionReaderUserId', userId);
-          c.set('utsSessionReaderOrganizationId', requestOrg);
+          c.set('utsOrgPendingInteractionsOrganizationId', requestOrg);
           return next();
         }
       }
       const messageResultRead =
         pathname === '/trpc/getMessageResult' &&
         c.env.UTS_ORG_MESSAGE_RESULT_READ_ACCEPT === 'true';
+      const environmentBuildRead =
+        c.env.UTS_ENVIRONMENT_BUILD_READ_ACCEPT === 'true'
+          ? PERSONAL_ENVIRONMENT_BUILD_READ_PATHS[pathname]
+          : undefined;
       const offersRead =
         pathname === '/trpc/getSandboxSelectionOptions' &&
         c.env.UTS_ALLOCATION_OFFERS_READ_ACCEPT === 'true';
@@ -457,7 +465,12 @@ export const authMiddleware = createMiddleware<HonoContext>(
                         readRoute.requestOrg
                       )
                     : environmentBuildRead !== undefined
-                      ? await environmentBuildReaderGate.decide(token, env, environmentBuildRead, waitUntil)
+                      ? await environmentBuildReaderGate.decide(
+                          token,
+                          env,
+                          environmentBuildRead,
+                          waitUntil
+                        )
                       : await pendingInteractionsReaderGate.decide(
                           token,
                           env,

@@ -28,6 +28,7 @@ import {
   runtimeProxyClaimsMatchFence,
   sameRuntimeProxyControlBinding,
   sameRuntimeProxyPhysicalBinding,
+  isUtsRuntimeHandle,
   verifyRuntimeCredentialProxyHandle,
   verifyRuntimeCredentialProxyHandleWithSecret,
   type RuntimeProxyFence,
@@ -109,7 +110,10 @@ export async function confirmRuntimeProxyAuthorizationDenial(input: {
       : input.issuer;
   let claims;
   if (issuer === 'uts') {
-    claims = await verifyRuntimeCredentialProxyHandle(input.env, input.handle, input.ctx);
+    // Only a UTS handle: a Worker-signed one is a bot runtime's, never this session's.
+    claims = isUtsRuntimeHandle(input.handle)
+      ? await verifyRuntimeCredentialProxyHandle(input.env, input.handle, input.ctx)
+      : null;
   } else if (issuer === 'legacy') {
     const secret = await readCloudAgentNextSecret(input.env, 'NEXTAUTH_SECRET', input.ctx);
     if (secret.length === 0) throw new Error('Runtime proxy signing secret is empty');
@@ -393,7 +397,9 @@ export async function resolvePersistedRuntimeProxyCredential(input: {
       : input.issuer;
   const claims =
     issuer === 'uts'
-      ? await verifyRuntimeCredentialProxyHandle(input.env, input.handle, input.ctx)
+      ? isUtsRuntimeHandle(input.handle)
+        ? await verifyRuntimeCredentialProxyHandle(input.env, input.handle, input.ctx)
+        : null
       : issuer === 'legacy'
         ? verifyRuntimeCredentialProxyHandleWithSecret(secret, input.handle)
         : null;

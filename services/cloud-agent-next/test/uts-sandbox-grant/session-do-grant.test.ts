@@ -201,7 +201,7 @@ async function launchBot() {
   const sessionId = `workspace_${crypto.randomUUID()}`;
   const sandboxId = await generateSandboxId(sessionId);
   const kiloSessionId = `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;
-  const initialMessageId = `msg_${crypto.randomUUID().replaceAll('-', '')}`;
+  const initialMessageId = `msg_${crypto.randomUUID().replaceAll('-', '').slice(0, 12)}AbCdEfGhIjKlMn`;
   const now = Math.floor(Date.now() / 1000);
   const kiloToken = `${b64url(JSON.stringify({ alg: 'none', typ: 'JWT' }))}.${b64url(
     JSON.stringify({ aud: ['kilo-gateway'], exp: now + 30 * 60 })
@@ -1345,7 +1345,7 @@ describe('C5 sandbox grant through the Session DO', () => {
         const saved = await state.storage.get<Record<string, unknown>>('bot_runtime_reservation');
         await state.storage.put('bot_runtime_reservation', {
           ...saved,
-          initialMessageId: 'msg_another',
+          initialMessageId: 'msg_0123456789abAbCdEfGhIjKlMn',
         });
       });
       const handle = await stub.issueRuntimeCredentialProxyGrant(fence('alloc_bot'), ATTEMPT);

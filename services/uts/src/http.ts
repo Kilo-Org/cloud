@@ -1,4 +1,5 @@
 import {
+  SESSION_INGEST_RUNTIME_TOKEN_PATH,
   UTS_ACCOUNT_IMPORT_PATH,
   UTS_AUTHORIZATION_SERVER_METADATA_PATH,
   UTS_BOT_TOKEN_PATH,
@@ -60,6 +61,8 @@ import { type BotTokenDeps, handleBotTokenRequest } from './bot-token/route';
 import { botTokenAccess } from './bot-token/store';
 import { handleSandboxRequest, type SandboxRouteDeps, type SandboxRoutes } from './sandbox/routes';
 import { sandboxGrantAccess } from './sandbox/store';
+import { type RuntimeTokenDeps, handleRuntimeTokenRequest } from './session-ingest-runtime/route';
+import { runtimeTokenStore } from './session-ingest-runtime/store';
 import { workflowTokenPolicies } from './workflow-grants/policy';
 import {
   type WorkflowGrantDeps,
@@ -86,6 +89,10 @@ export type MintOptions = {
   scopes: ScopeRegistry;
   recordingMailer: SignInMailer | null;
   serviceTokens: ServiceTokenVerifier;
+  /**
+   * Admits any service workload: the bot-token policies and the runtime Session Ingest mint's one
+   * workload narrow it per route.
+   */
   botTokenCallers: ServiceTokenVerifier;
   metadataFetcher: MetadataFetcher;
   stsCallers: StsCallerVerifier | null;
@@ -159,6 +166,34 @@ function sandboxRouteDeps(
     now: () => Date.now(),
   };
   return { status: 'on', deps };
+}
+
+/**
+ * The runtime Session Ingest mint (src/session-ingest-runtime/), off unless
+ * `UTS_SESSION_INGEST_RUNTIME_MINT` is `on`. Its store waits for the identity store's primary
+ * config; until then a call from the runtime workload answers 503.
+ */
+function runtimeTokenDeps(
+  env: Env,
+  ctx: ExecutionContext,
+  config: UtsConfig,
+  mint: MintOptions
+): RuntimeTokenDeps {
+  const binding = identityStoreBinding(env);
+  return {
+    config,
+    callers: mint.botTokenCallers,
+    sign: mint.signer ?? signerAccess(env, config),
+    mint:
+      env.UTS_SESSION_INGEST_RUNTIME_MINT === 'on'
+        ? {
+            status: 'on',
+            store:
+              binding.kind === 'ready' ? runtimeTokenStore(binding.connectionString, ctx) : null,
+          }
+        : { status: 'off' },
+    nowSeconds: () => Math.floor(Date.now() / 1000),
+  };
 }
 
 /**
@@ -382,6 +417,9 @@ export async function handleRequest(
       sandboxRouteDeps(env, ctx, config, mint)
     );
     if (sandbox !== null) return sandbox;
+  }
+  if (pathname === SESSION_INGEST_RUNTIME_TOKEN_PATH) {
+    return await handleRuntimeTokenRequest(request, runtimeTokenDeps(env, ctx, config, mint));
   }
   if (pathname === UTS_WORKFLOW_GRANTS_PATH) {
     return await handleWorkflowGrantRequest(

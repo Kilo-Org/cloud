@@ -19,6 +19,8 @@ import { userBearerAcceptance, userBearerFamily } from '@kilocode/worker-uts-aut
 import {
   SESSION_INGEST_DELETE_SCOPE,
   SESSION_INGEST_DEV_CONNECTIONS_MANAGE_SCOPE,
+  SESSION_INGEST_RUNTIME_WRITE_SCOPE,
+  SessionIngestRootSessionIdSchema,
   signerOfTokenKid,
 } from '@kilocode/uts-contracts';
 import { MAX_AUTHORIZATION_LENGTH, PAT_PREFIX } from '@kilocode/verify';
@@ -42,6 +44,7 @@ import {
   isActiveSessionsRead,
   observeActiveSessionsAuthRefusal,
 } from '../active-sessions-auth-observation';
+import type { RuntimeIngestSession } from '../runtime-ingest';
 
 /** The verified grant a relay ticket was minted for, as the ticket and its socket keep it. */
 export type TicketSession = { sub: string; sid: string; issuedAt: number; expiresAt: number };
@@ -56,6 +59,8 @@ export type KiloJwtAuthVariables = {
   /** The grant a redeemed relay ticket names, after the redemption re-check. */
   ticketSession?: TicketSession & { confirmedAt: number };
   utsUploadOrganizationId?: string | null;
+  /** The one root session and tenant a verified runtime Session Ingest token is bound to. */
+  runtimeSession?: RuntimeIngestSession;
   cliRelayGrant?: CliRelayGrant;
 };
 
@@ -98,6 +103,30 @@ export function selectUtsUserRoute(route: NonNullable<SessionIngestUserRoute>) {
     const mode = c.env.USER_BEARER_ACCEPT;
     if (route === 'delete' && !deleteScopeEnabled(c.env)) return next();
     if (mode && mode !== 'legacy-only' && c.req.raw.method === method) c.set('utsRoute', route);
+    return next();
+  });
+}
+
+/**
+ * Opts the four runtime routes (`src/runtime-ingest.ts`) into the runtime gate route when a UTS
+ * bearer names the runtime scope. The unverified scope only picks the route; the gate verifies the
+ * token against that route's scope and workload, so a bearer that lies about its scope is refused.
+ * Registered after `selectUtsUserRoute`, it replaces that choice for a runtime token only.
+ */
+export function selectRuntimeIngestRoute(method: 'GET' | 'POST') {
+  return createMiddleware<KiloJwtAuthEnv>((c, next) => {
+    // Hono matches HEAD on a GET route; only the route's own method selects the runtime route.
+    if (
+      c.req.raw.method !== method ||
+      c.env.SESSION_INGEST_RUNTIME_WRITE !== 'on' ||
+      userBearerAcceptance(c.env.USER_BEARER_ACCEPT)?.uts !== true
+    ) {
+      return next();
+    }
+    const token = extractBearerToken(c.req.header('Authorization')) ?? undefined;
+    if (unverifiedScope(token) === SESSION_INGEST_RUNTIME_WRITE_SCOPE) {
+      c.set('utsRoute', 'runtime');
+    }
     return next();
   });
 }
@@ -368,6 +397,18 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
         });
       }
       if (route === 'ingest') c.set('utsUploadOrganizationId', decision.caller.org);
+      if (route === 'runtime') {
+        // The gate verified the signature, scope and workload; the root session is this token's
+        // own claim, which UTS signed only for a parent lease bound to it.
+        const root = SessionIngestRootSessionIdSchema.safeParse(decision.claims.root_session_id);
+        if (!root.success) {
+          return c.json({ success: false, error: 'Invalid or expired token' }, 401, {
+            'cache-control': 'no-store',
+          });
+        }
+        c.set('runtimeSession', { rootSessionId: root.data, organizationId: decision.caller.org });
+        c.set('utsUploadOrganizationId', decision.caller.org);
+      }
       if (cliWebsocketUpgrade && (route === 'connect' || route === 'dev-cli')) {
         const kid = token === null ? undefined : decodeProtectedHeader(token).kid;
         if (kid === undefined) return rejectCliWebsocket('invalid-token');

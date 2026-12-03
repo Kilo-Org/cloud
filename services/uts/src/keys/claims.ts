@@ -1,4 +1,8 @@
-import { UtsEnvironmentSchema } from '@kilocode/uts-contracts';
+import {
+  isValidSessionIngestRuntimeClaims,
+  SessionIngestRootSessionIdSchema,
+  UtsEnvironmentSchema,
+} from '@kilocode/uts-contracts';
 import { z } from 'zod';
 
 /**
@@ -59,10 +63,13 @@ export const SignableClaimsSchema = z
     /** Design 5.3: `true` on a bot token, absent on every other token. */
     bot_user: z.literal(true).optional(),
     sandbox_grant: z.literal(true).optional(),
+    /** The root session of a runtime Session Ingest token, and of no other token. */
+    root_session_id: SessionIngestRootSessionIdSchema.optional(),
     workflow_grant: z.literal(true).optional(),
   })
   .refine(claims => claims.scope.startsWith(`${claims.aud}:`), 'scope must belong to the audience')
   .refine(claims => claims.exp > claims.iat, 'exp must be after iat')
+  .refine(isValidSessionIngestRuntimeClaims, 'malformed runtime Session Ingest token')
   .refine(
     claims => claims.exp - claims.iat <= UTS_MAX_TOKEN_LIFETIME_SECONDS,
     'lifetime over the UTS maximum'

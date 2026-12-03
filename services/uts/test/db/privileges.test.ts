@@ -89,6 +89,8 @@ const FUNCTION_ONLY_TABLES = [
   'code_attestations',
   // Migration 0047: only the sandbox grant end and issue functions reach it.
   'retired_sandbox_sessions',
+  // Only the runtime Session Ingest functions reach it.
+  'session_ingest_runtime_parents',
 ];
 
 /** A column each table has, for the refused UPDATE; `status` unless named here. */
@@ -773,6 +775,7 @@ describe('functions', () => {
       { routine: 'maintain_third_party_client_rows', grantee: 'uts_app' },
       { routine: 'mint_bot_token', grantee: 'uts_app' },
       { routine: 'mint_sandbox_token', grantee: 'uts_app' },
+      { routine: 'mint_session_ingest_runtime_token', grantee: 'uts_app' },
       { routine: 'mint_web_session_token', grantee: 'uts_app' },
       { routine: 'mint_workflow_token', grantee: 'uts_app' },
       { routine: 'open_browser_tier_a_gate_pass', grantee: 'uts_app' },

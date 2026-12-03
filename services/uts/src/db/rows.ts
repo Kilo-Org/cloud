@@ -1,4 +1,9 @@
 import { AuditEventSchema } from '@kilocode/sts-contracts';
+import {
+  SESSION_INGEST_RUNTIME_PARENT_KINDS,
+  SessionIngestRootSessionIdSchema,
+  UtsEnvironmentSchema,
+} from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import * as enums from './enums';
 
@@ -534,6 +539,18 @@ export const SandboxGrantRowSchema = z.strictObject({
   allocation_id: z.string(),
 });
 
+export const SessionIngestRuntimeParentRowSchema = z.strictObject({
+  id: uuid,
+  kind: z.enum(SESSION_INGEST_RUNTIME_PARENT_KINDS),
+  environment: UtsEnvironmentSchema,
+  account_id: z.string(),
+  org_id: uuid.nullable(),
+  root_session_id: SessionIngestRootSessionIdSchema,
+  created_at: timestamp,
+  expires_at: timestamp,
+  ended_at: timestamp.nullable(),
+});
+
 export const WorkflowGrantRowSchema = z.strictObject({
   id: uuid,
   account_id: z.string(),
@@ -760,6 +777,7 @@ export const IDENTITY_STORE_TABLES = {
     allocation_id: z.string(),
     retired_at: timestamp,
   }),
+  session_ingest_runtime_parents: SessionIngestRuntimeParentRowSchema,
   workflow_grants: WorkflowGrantRowSchema,
   revocations: RevocationRowSchema,
   dpop_proofs: DpopProofRowSchema,

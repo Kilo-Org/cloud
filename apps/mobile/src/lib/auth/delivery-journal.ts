@@ -37,18 +37,19 @@ function mergeJournal(
 
 /**
  * Records registrations a retire did not finish at the versions first observed,
- * on `userId`'s grant, so the next delivery cleanup retries exactly those
- * versions. Answers whether the journal holds them.
+ * on the stored grant (only `userId`'s grant when named), so the next delivery
+ * cleanup retries exactly those versions. Answers whether the journal holds
+ * them.
  */
 export async function journalDeliveryVersions(
-  userId: string,
+  userId: string | null,
   update: { expo?: Version; activity?: readonly ActivityVersion[] }
 ): Promise<boolean> {
   // Only a journal write loads the secure grant store.
   const { readRecord, writeRecord } = await import('./uts-grant-store');
   const journaled = await chainSave(DELIVERY_JOURNAL_QUEUE, async () => {
     const stored = await readRecord();
-    if (stored?.kind !== 'grant' || stored.boundUserId !== userId) {
+    if (stored?.kind !== 'grant' || (userId !== null && stored.boundUserId !== userId)) {
       return false;
     }
     const deliveryCleanup = mergeJournal(stored.deliveryCleanup, {

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
 
 const journal = vi.hoisted(() => ({ journalDeliveryVersions: vi.fn() }));
 
@@ -91,8 +91,8 @@ const row = (id: string, token: string, sessionId: string | null = null): Row =>
   sessionId,
 });
 
-function fixedOwner(): DeliveryOwner & { assertCurrent: ReturnType<typeof vi.fn> } {
-  return { userId: 'u1', assertCurrent: vi.fn() };
+function fixedOwner(): DeliveryOwner & { assertCurrent: Mock<() => void> } {
+  return { userId: 'u1', assertCurrent: vi.fn<() => void>() };
 }
 
 beforeEach(() => {
@@ -282,9 +282,23 @@ describe('currentDeliveryOwner', () => {
     const owner = currentDeliveryOwner();
 
     expect(owner?.userId).toBe('u1');
-    expect(() => owner?.assertCurrent()).not.toThrow();
+    owner?.assertCurrent();
     bumpAuthEpoch();
     expect(() => owner?.assertCurrent()).toThrow();
+  });
+
+  it('retires for the stored grant in a process with no signed-in owner yet', () => {
+    bumpAuthEpoch();
+    setManagedAuthOwner({ kind: 'unresolved' });
+    const owner = currentDeliveryOwner();
+
+    expect(owner?.userId).toBeNull();
+    setManagedAuthOwner({ kind: 'account', userId: 'u2', epoch: currentAuthEpoch() });
+    expect(() => owner?.assertCurrent()).toThrow();
+  });
+
+  it('never retires after sign-out', () => {
+    setManagedAuthOwner({ kind: 'signedOut' });
     expect(currentDeliveryOwner()).toBeNull();
   });
 });

@@ -1,5 +1,6 @@
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 
+import { currentAuthEpoch, isCurrentAuthEpoch } from './auth-epoch';
 import { isSignOutTeardownActive } from './auth-transition-state';
 import { journalDeliveryVersions } from './delivery-journal';
 import { getManagedAuthOwner } from './managed-owner';
@@ -59,24 +60,29 @@ export async function retireActivityRegistrations<
   return pending;
 }
 
-/** The managed account a delivery retire runs for, fenced to its auth epoch. */
-export type DeliveryOwner = { userId: string; assertCurrent: () => void };
+/**
+ * Who a delivery retire runs for, fenced to the auth epoch it started in. A
+ * null `userId` is the account of the stored grant: a process with no signed-in
+ * owner yet (a cold background task) retires with that grant's credential.
+ */
+export type DeliveryOwner = { userId: string | null; assertCurrent: () => void };
 
-/** The signed-in managed account, or null when no account may retire now. */
+/** The retiring owner, or null when no account may retire now. */
 export function currentDeliveryOwner(): DeliveryOwner | null {
   const owner = getManagedAuthOwner();
-  if (owner.kind !== 'account' || isSignOutTeardownActive()) {
+  if (owner.kind === 'signedOut' || isSignOutTeardownActive()) {
     return null;
   }
+  const epoch = currentAuthEpoch();
   return {
-    userId: owner.userId,
+    userId: owner.kind === 'account' ? owner.userId : null,
     assertCurrent() {
       const current = getManagedAuthOwner();
       if (
-        current.kind !== 'account' ||
-        current.userId !== owner.userId ||
-        current.epoch !== owner.epoch ||
-        isSignOutTeardownActive()
+        !isCurrentAuthEpoch(epoch) ||
+        isSignOutTeardownActive() ||
+        current.kind !== owner.kind ||
+        (owner.kind === 'account' && current.kind === 'account' && current.userId !== owner.userId)
       ) {
         throw new MobileUtsError('superseded');
       }

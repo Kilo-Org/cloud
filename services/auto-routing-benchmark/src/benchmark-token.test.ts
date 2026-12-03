@@ -207,7 +207,7 @@ describe('direct benchmark catalog bot mint', () => {
   });
 
   it('retires the unsplit mint before reading a credential or calling a host', async () => {
-    const { env, legacy, mintTokens } = fixture('uts');
+    const { env, bundle, mintTokens } = fixture('uts');
     const wire = vi.fn<typeof fetch>();
     await expect(
       fetchBenchmarkUserToken(
@@ -219,12 +219,12 @@ describe('direct benchmark catalog bot mint', () => {
       )
     ).rejects.toBeInstanceOf(UnsplitCliTokenRetired);
     expect(wire).not.toHaveBeenCalled();
-    expect(legacy).not.toHaveBeenCalled();
+    expect(bundle).not.toHaveBeenCalled();
     expect(mintTokens).not.toHaveBeenCalled();
   });
 
   it('mints one credential per debug destination with exactly its audience and scope', async () => {
-    const { env, legacy, mintTokens } = fixture('uts');
+    const { env, bundle, mintTokens } = fixture('uts');
     const gateway = answer(KILO_GATEWAY_AUDIENCE, KILO_GATEWAY_INFERENCE_SCOPE);
     const api = answer(KILO_API_AUDIENCE, KILO_API_AUTO_ROUTING_READ_SCOPE);
     const wire = vi
@@ -244,24 +244,24 @@ describe('direct benchmark catalog bot mint', () => {
     for (const [, options] of wire.mock.calls) {
       expect(options?.headers).toMatchObject({ authorization: 'Bearer sts-fixture' });
     }
-    expect(legacy).not.toHaveBeenCalled();
+    expect(bundle).not.toHaveBeenCalled();
     expect(wire).toHaveBeenCalledTimes(2);
     expect(mintTokens.mock.calls.length).toBeLessThanOrEqual(1);
   });
 
   it('refuses a split destination off the UTS source before any host call', async () => {
-    const { env, legacy, mintTokens } = fixture('legacy');
+    const { env, bundle, mintTokens } = fixture('legacy');
     const wire = vi.fn<typeof fetch>();
     await expect(
       fetchBenchmarkDestinationToken(env, account, org, DEBUG_CLI_GATEWAY_DESTINATION, wire)
     ).rejects.toThrow('BENCHMARK_BOT_TOKEN_SOURCE=uts');
     expect(wire).not.toHaveBeenCalled();
-    expect(legacy).not.toHaveBeenCalled();
+    expect(bundle).not.toHaveBeenCalled();
     expect(mintTokens).not.toHaveBeenCalled();
   });
 
   it('surfaces a destination policy refusal without a two-audience retry', async () => {
-    const { env, legacy } = fixture('uts');
+    const { env, bundle } = fixture('uts');
     const wire = vi
       .fn<typeof fetch>()
       .mockResolvedValueOnce(new Response('denied', { status: 403 }));
@@ -270,6 +270,6 @@ describe('direct benchmark catalog bot mint', () => {
     ).rejects.toThrow('Benchmark UTS mint failed: HTTP 403');
     expect(wire).toHaveBeenCalledTimes(1);
     expect(wire.mock.calls[0][0]).toEqual(new URL('/internal/bot-tokens', issuer));
-    expect(legacy).not.toHaveBeenCalled();
+    expect(bundle).not.toHaveBeenCalled();
   });
 });

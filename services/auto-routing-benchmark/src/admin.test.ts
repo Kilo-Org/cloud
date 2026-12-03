@@ -2003,6 +2003,7 @@ describe('POST /admin/debug-cli', () => {
       idFromName: (name: string) => name,
       get: () => ({ fetch: runnerFetch }),
     };
+    const originalSts = runnerEnv.STS;
     runnerEnv.BENCHMARK_BOT_TOKEN_SOURCE = 'uts';
     runnerEnv.BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER = 'uts';
     runnerEnv.KILO_CLI_API_URL = 'http://localhost:3000';
@@ -2099,7 +2100,7 @@ describe('POST /admin/debug-cli', () => {
       delete runnerEnv.BENCHMARK_BOT_TOKEN_SOURCE;
       delete runnerEnv.BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER;
       delete runnerEnv.KILO_CLI_API_URL;
-      delete runnerEnv.STS;
+      runnerEnv.STS = originalSts;
     }
   });
 });

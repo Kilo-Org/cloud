@@ -1743,7 +1743,6 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
       return item?.error?.data?.code;
     }
 
-
     test('a scoped write records its own sid and returns the version a guarded retire takes', async () => {
       const user = await insertTestUser();
       const token = await mobileToken(user.id, { sid: SID_A });
@@ -1791,17 +1790,27 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
 
     test('a legacy write records no sid, and a newer grant of the same account replaces the sid', async () => {
       const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
-      const legacy = await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
+      const legacy = await generateApiToken(user, undefined, {
+        expiresIn: TOKEN_EXPIRY.thirtyDays,
+      });
       const push = `push-${crypto.randomUUID()}`;
 
       await data(await mutate('user.registerPushToken', pushInput(push), legacy));
       expect(await pushRow(push)).toEqual([{ userId: user.id, utsSid: null }]);
       await data(
-        await mutate('user.registerPushToken', pushInput(push), await mobileToken(user.id, { sid: SID_A }))
+        await mutate(
+          'user.registerPushToken',
+          pushInput(push),
+          await mobileToken(user.id, { sid: SID_A })
+        )
       );
       expect(await pushRow(push)).toEqual([{ userId: user.id, utsSid: SID_A }]);
       await data(
-        await mutate('user.registerPushToken', pushInput(push), await mobileToken(user.id, { sid: SID_A2 }))
+        await mutate(
+          'user.registerPushToken',
+          pushInput(push),
+          await mobileToken(user.id, { sid: SID_A2 })
+        )
       );
       expect(await pushRow(push)).toEqual([{ userId: user.id, utsSid: SID_A2 }]);
       expect(mockGrantLiveness).not.toHaveBeenCalled();
@@ -1864,7 +1873,9 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
         await errorCode(await mutate('user.registerPushToken', pushInput(push), secondToken))
       ).toBe(code);
       expect(
-        await errorCode(await mutate('user.registerActivityToken', deviceCard(activity), secondToken))
+        await errorCode(
+          await mutate('user.registerActivityToken', deviceCard(activity), secondToken)
+        )
       ).toBe(code);
 
       expect(await pushRow(push)).toEqual([{ userId: first.id, utsSid: SID_A }]);
@@ -1918,7 +1929,11 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
       const second = await insertTestUser();
       const push = `push-${crypto.randomUUID()}`;
       await data(
-        await mutate('user.registerPushToken', pushInput(push), await mobileToken(first.id, { sid: SID_A }))
+        await mutate(
+          'user.registerPushToken',
+          pushInput(push),
+          await mobileToken(first.id, { sid: SID_A })
+        )
       );
       // The old owner renews its row between the check and the write.
       mockGrantLiveness.mockImplementation(async () => {
@@ -1942,8 +1957,11 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
     describe('decided inside the token lock', () => {
       const lockKey = (kind: 'push' | 'activity', token: string) =>
         `${kind === 'push' ? 'user-push-token' : 'user-activity-token'}:${token}`;
-      const lockToken = (kind: 'push' | 'activity', tx: Parameters<typeof lockPushToken>[0], token: string) =>
-        kind === 'push' ? lockPushToken(tx, token) : lockActivityToken(tx, token);
+      const lockToken = (
+        kind: 'push' | 'activity',
+        tx: Parameters<typeof lockPushToken>[0],
+        token: string
+      ) => (kind === 'push' ? lockPushToken(tx, token) : lockActivityToken(tx, token));
       /** Whether a transaction other than the caller's holds the token lock right now. */
       async function tokenLockHeld(kind: 'push' | 'activity', token: string): Promise<boolean> {
         const { rows } = await db.transaction(tx =>
@@ -2005,7 +2023,8 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
           const second = await insertTestUser();
           const token = `${kind}-${crypto.randomUUID()}`;
           const input = kind === 'push' ? pushInput(token) : deviceCard(token);
-          const procedure = kind === 'push' ? 'user.registerPushToken' : 'user.registerActivityToken';
+          const procedure =
+            kind === 'push' ? 'user.registerPushToken' : 'user.registerActivityToken';
           await data(await mutate(procedure, input, await mobileToken(first.id, { sid: SID_A })));
           const secondToken = await mobileToken(second.id, { sid: SID_B });
           // The old grant is live until the old account signs out.
@@ -2041,19 +2060,31 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
         const second = await insertTestUser();
         const push = `push-${crypto.randomUUID()}`;
         await data(
-          await mutate('user.registerPushToken', pushInput(push), await mobileToken(first.id, { sid: SID_A }))
+          await mutate(
+            'user.registerPushToken',
+            pushInput(push),
+            await mobileToken(first.id, { sid: SID_A })
+          )
         );
         // SID_A has ended; the old account's newer grant SID_A2 is live.
         mockGrantLiveness.mockImplementation(
           async (pairs: { user_id: string; sid: string }[]) =>
-            new Set(pairs.filter(pair => pair.sid === SID_A2).map(pair => `${pair.user_id}\u0000${pair.sid}`))
+            new Set(
+              pairs
+                .filter(pair => pair.sid === SID_A2)
+                .map(pair => `${pair.user_id}\u0000${pair.sid}`)
+            )
         );
 
         const response = await behindHeldLock(
           'push',
           push,
           async () =>
-            mutate('user.registerPushToken', pushInput(push), await mobileToken(second.id, { sid: SID_B })),
+            mutate(
+              'user.registerPushToken',
+              pushInput(push),
+              await mobileToken(second.id, { sid: SID_B })
+            ),
           () => {},
           // The old account re-registers under its newer grant while the takeover waits.
           tx =>
@@ -2077,7 +2108,11 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
           const second = await insertTestUser();
           const push = `push-${crypto.randomUUID()}`;
           await data(
-            await mutate('user.registerPushToken', pushInput(push), await mobileToken(first.id, { sid: SID_A }))
+            await mutate(
+              'user.registerPushToken',
+              pushInput(push),
+              await mobileToken(first.id, { sid: SID_A })
+            )
           );
           let aborted = false;
           mockGrantLiveness.mockImplementation(

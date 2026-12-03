@@ -1,3 +1,4 @@
+import { testSts } from '../sts-test-fixture';
 import { Hono } from 'hono';
 import { SignJWT } from 'jose';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -51,25 +52,44 @@ vi.mock('@kilocode/db/client', () => ({
   })),
 }));
 
+type TicketSession = { sub: string; sid: string; issuedAt: number; expiresAt: number };
+type StoredTicket = {
+  tenant: 'account';
+  userId: string;
+  expiresAt: number;
+  secret: string;
+  session?: TicketSession;
+};
+
 type TicketStore = {
-  tickets: Map<string, { userId: string; expiresAt: number; secret: string }>;
-  mint: (userId: string, expiresAt: number) => string;
+  tickets: Map<string, StoredTicket>;
+  mint: (userId: string, expiresAt: number, session?: TicketSession) => string;
   namespace: {
     idFromString: (id: string) => string;
-    get: (id: string) => { consume: (secret: string) => Promise<{ userId: string } | null> };
+    get: (id: string) => {
+      consume: (
+        secret: string
+      ) => Promise<{ userId: string; tenant: 'account'; session?: TicketSession } | null>;
+    };
   };
 };
 
 const OBJECT_ID_PATTERN = /^[0-9a-f]{64}$/;
 
 function makeTicketStore(): TicketStore {
-  const tickets = new Map<string, { userId: string; expiresAt: number; secret: string }>();
+  const tickets = new Map<string, StoredTicket>();
   return {
     tickets,
-    mint(userId: string, expiresAt: number): string {
+    mint(userId: string, expiresAt: number, session?: TicketSession): string {
       const objectId = crypto.randomUUID().replaceAll('-', '').repeat(2);
       const secret = crypto.randomUUID();
-      tickets.set(objectId, { userId, expiresAt, secret });
+      tickets.set(objectId, {
+        tenant: 'account',
+        userId,
+        expiresAt,
+        secret,
+        ...(session ? { session } : {}),
+      });
       return `${objectId}.${secret}`;
     },
     namespace: {
@@ -84,7 +104,11 @@ function makeTicketStore(): TicketStore {
           if (!entry || entry.expiresAt <= Date.now() || entry.secret !== secret) {
             return null;
           }
-          return { userId: entry.userId };
+          return {
+            userId: entry.userId,
+            tenant: entry.tenant,
+            ...(entry.session ? { session: entry.session } : {}),
+          };
         },
       }),
     },
@@ -92,9 +116,7 @@ function makeTicketStore(): TicketStore {
 }
 
 type TestEnv = {
-  NEXTAUTH_SECRET_PROD: {
-    get: () => Promise<string | null>;
-  };
+  STS: ReturnType<typeof testSts>;
   HYPERDRIVE: {
     connectionString: string;
   };
@@ -106,9 +128,7 @@ type TestEnv = {
 
 function makeEnv(secret: string | null, ticketStore: TicketStore = makeTicketStore()): TestEnv {
   return {
-    NEXTAUTH_SECRET_PROD: {
-      get: async () => secret,
-    },
+    STS: testSts(secret === null ? {} : { NEXTAUTH_SECRET: secret }),
     HYPERDRIVE: { connectionString: 'postgres://test' },
     CONNECTION_TICKET_DO: ticketStore.namespace,
   };
@@ -117,6 +137,7 @@ function makeEnv(secret: string | null, ticketStore: TicketStore = makeTicketSto
 function makeApp() {
   const app = new Hono<{ Bindings: TestEnv; Variables: KiloJwtAuthVariables }>();
   app.on('GET', '/api/me', selectUtsUserRoute('read'));
+  app.on('POST', '/api/user/web-ticket', selectUtsUserRoute('connect'));
   app.on('GET', '/api/instances/active', selectUtsUserRoute('instances'));
   app.on('GET', '/api/user/cli', selectUtsCliRoute());
   app.use('/api/*', kiloJwtAuthMiddleware);
@@ -124,6 +145,9 @@ function makeApp() {
     dbState.downstreamCalls++;
     return c.json({ user_id: c.get('user_id') });
   });
+  app.post('/api/user/web-ticket', c =>
+    c.json({ user_id: c.get('user_id'), utsSession: c.get('utsSession') ?? null })
+  );
   app.get('/api/instances/active', c => {
     dbState.downstreamCalls++;
     return c.json({ user_id: c.get('user_id'), instances: [] });
@@ -283,7 +307,7 @@ describe('kiloJwtAuthMiddleware', () => {
     });
     const env = {
       ...makeEnv(null),
-      NEXTAUTH_SECRET_PROD: { get: legacySecret },
+      STS: testSts({ NEXTAUTH_SECRET: legacySecret }),
       USER_BEARER_ACCEPT: 'legacy-and-uts',
       WORKER_ENV: 'development',
       UTS_FEED: fixture.feed,
@@ -357,7 +381,8 @@ describe('kiloJwtAuthMiddleware', () => {
       ...claims,
       scope: 'session-ingest:dev-connections.manage',
     });
-    const connected = await request(fixtureConnection, { env, path: cliPath, websocket: true }).response;
+    const connected = await request(fixtureConnection, { env, path: cliPath, websocket: true })
+      .response;
     expect(connected.status).toBe(200);
     expect(await connected.json()).toEqual({ user_id: 'usr_123' });
     expect(dbState.downstreamCalls).toBe(5);
@@ -372,30 +397,71 @@ describe('kiloJwtAuthMiddleware', () => {
     expect(legacySecret).not.toHaveBeenCalled();
   });
 
-  it('admits the deployed live.connect grant as the CLI relay query token', async () => {
+  it('admits the right live.connect client at each relay endpoint and preserves legacy tickets', async () => {
     const fixture = await createUtsFixture('production');
     const env = {
-      ...makeEnv(null),
+      ...makeEnv(TEST_JWT_SECRET),
       USER_BEARER_ACCEPT: 'legacy-and-uts',
       WORKER_ENV: 'production',
       UTS_FEED: fixture.feed,
     };
-    const token = await fixture.mint({
+    userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
+
+    const liveConnect = await fixture.mint({
+      aud: SESSION_INGEST_AUDIENCE,
+      sub: 'usr_123',
+      client_id: 'kilo-web',
+      scope: 'session-ingest:live.connect',
+    });
+    const minted = await request(liveConnect, {
+      env,
+      path: '/api/user/web-ticket',
+      method: 'POST',
+    }).response;
+    expect(minted.status).toBe(200);
+    expect(await minted.json()).toMatchObject({
+      user_id: 'usr_123',
+      utsSession: { sid: expect.any(String) },
+    });
+
+    const cliConnect = await fixture.mint({
       aud: SESSION_INGEST_AUDIENCE,
       sub: 'usr_123',
       scope: 'session-ingest:live.connect',
     });
-    userRowByUserId.set('usr_123', { pepper: null, blockedReason: null });
-
-    // A browser WebSocket cannot set an Authorization header: the bearer is the query token.
-    const admitted = await request(null, {
+    const cliSocket = await request(null, {
       env,
       path: '/api/user/cli',
       websocket: true,
-      query: `?token=${token}`,
+      query: `?token=${cliConnect}`,
     }).response;
-    expect(admitted.status).toBe(200);
-    expect(await admitted.json()).toEqual({ user_id: 'usr_123' });
+    expect(cliSocket.status).toBe(200);
+    expect(await cliSocket.json()).toEqual({ user_id: 'usr_123' });
+
+    const cliTicket = await request(cliConnect, {
+      env,
+      path: '/api/user/web-ticket',
+      method: 'POST',
+    }).response;
+    expect(cliTicket.status).toBe(403);
+
+    // Another session-ingest scope is not this route, and a legacy bearer keeps its arm.
+    const other = await fixture.mint({
+      aud: SESSION_INGEST_AUDIENCE,
+      sub: 'usr_123',
+      client_id: 'kilo-web',
+      scope: 'session-ingest:sessions.read',
+    });
+    const wrongScope = await request(other, { env, path: '/api/user/web-ticket', method: 'POST' })
+      .response;
+    expect(wrongScope.status).toBe(403);
+    const legacy = await signUserToken('pepper-current');
+    const legacyTicket = await request(legacy, {
+      env,
+      path: '/api/user/web-ticket',
+      method: 'POST',
+    }).response;
+    expect(legacyTicket.status).toBe(200);
   });
 
   it('keeps the legacy internal-service bearer on the instances route while both families are accepted', async () => {
@@ -419,12 +485,10 @@ describe('kiloJwtAuthMiddleware', () => {
     expect(await response.json()).toEqual({ user_id: 'usr_123', deletionAudience: false });
   });
 
-  it('returns a retryable 503 when the secret store fails', async () => {
+  it('returns a retryable 503 when the STS read fails', async () => {
     const token = await signUserToken('pepper-current');
     const env = makeEnv(TEST_JWT_SECRET);
-    env.NEXTAUTH_SECRET_PROD.get = async () => {
-      throw new Error('secrets store unavailable');
-    };
+    env.STS = { getBundle: async () => ({ status: 'denied', reason: 'identity_rejected' }) };
 
     const res = await makeApp().fetch(
       new Request('http://local/api/me', { headers: { Authorization: `Bearer ${token}` } }),
@@ -491,15 +555,13 @@ describe('kiloJwtAuthMiddleware', () => {
     [
       'rejects',
       async (env: TestEnv) => {
-        env.NEXTAUTH_SECRET_PROD.get = async () => {
-          throw new Error('secrets store unavailable');
-        };
+        env.STS = { getBundle: async () => ({ status: 'denied', reason: 'identity_rejected' }) };
       },
     ],
     [
       'returns no secret',
       async (env: TestEnv) => {
-        env.NEXTAUTH_SECRET_PROD.get = async () => null;
+        env.STS = testSts({});
       },
     ],
   ])(
@@ -662,6 +724,81 @@ describe('kiloJwtAuthMiddleware', () => {
 
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ user_id: 'usr_123' });
+  });
+
+  it('rechecks a UTS-bound ticket grant against the live feed at redemption', async () => {
+    const fixture = await createUtsFixture();
+    const ticketStore = makeTicketStore();
+    const env = {
+      ...makeEnv(TEST_JWT_SECRET, ticketStore),
+      USER_BEARER_ACCEPT: 'legacy-and-uts',
+      WORKER_ENV: 'development',
+      UTS_FEED: fixture.feed,
+    };
+    const session = {
+      sub: 'usr_123',
+      sid: crypto.randomUUID(),
+      issuedAt: Math.floor(Date.now() / 1000) - 60,
+      expiresAt: Math.floor(Date.now() / 1000) + 600,
+    };
+    const ticket = ticketStore.mint('usr_123', Date.now() + 60_000, session);
+
+    const res = await makeApp().fetch(
+      new Request(`http://local/api/user/web?ticket=${ticket}`, {
+        headers: { Upgrade: 'websocket' },
+      }),
+      env
+    );
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ user_id: 'usr_123' });
+  });
+
+  it('refuses a UTS-bound ticket whose grant the feed revoked before redemption', async () => {
+    const fixture = await createUtsFixture();
+    const ticketStore = makeTicketStore();
+    const env = {
+      ...makeEnv(TEST_JWT_SECRET, ticketStore),
+      USER_BEARER_ACCEPT: 'legacy-and-uts',
+      WORKER_ENV: 'development',
+      UTS_FEED: fixture.feed,
+    };
+    const ticket = ticketStore.mint('usr_123', Date.now() + 60_000, {
+      sub: 'usr_123',
+      sid: FIXTURE_REVOKED_SESSION,
+      issuedAt: Math.floor(Date.now() / 1000) - 60,
+      expiresAt: Math.floor(Date.now() / 1000) + 600,
+    });
+
+    const res = await makeApp().fetch(
+      new Request(`http://local/api/user/web?ticket=${ticket}`, {
+        headers: { Upgrade: 'websocket' },
+      }),
+      env
+    );
+
+    expect(res.status).toBe(401);
+    expect(await res.json()).toEqual({ success: false, error: 'Invalid or expired ticket' });
+  });
+
+  it('never reads the UTS feed for a legacy ticket', async () => {
+    const ticketStore = makeTicketStore();
+    const env: TestEnv = {
+      ...makeEnv(TEST_JWT_SECRET, ticketStore),
+      get UTS_FEED(): UtsFeedBinding {
+        throw new Error('a legacy ticket has no grant to recheck');
+      },
+    };
+    const ticket = ticketStore.mint('usr_123', Date.now() + 60_000);
+
+    const res = await makeApp().fetch(
+      new Request(`http://local/api/user/web?ticket=${ticket}`, {
+        headers: { Upgrade: 'websocket' },
+      }),
+      env
+    );
+
+    expect(res.status).toBe(200);
   });
 
   it('rejects a replay of the same ticket on /api/user/web', async () => {
@@ -957,17 +1094,15 @@ describe('kiloJwtAuthMiddleware', () => {
   // become valid. These failures keep their HTTP status so the CLI keeps retrying.
   it.each([
     [
-      'the secret store rejects',
+      'the STS read fails',
       (env: TestEnv) => {
-        env.NEXTAUTH_SECRET_PROD.get = async () => {
-          throw new Error('secrets store unavailable');
-        };
+        env.STS = { getBundle: async () => ({ status: 'denied', reason: 'identity_rejected' }) };
       },
     ],
     [
       'the secret is missing',
       (env: TestEnv) => {
-        env.NEXTAUTH_SECRET_PROD.get = async () => null;
+        env.STS = testSts({});
       },
     ],
     [

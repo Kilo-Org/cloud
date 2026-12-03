@@ -5,6 +5,7 @@ import { createUtsFixture } from '@kilocode/worker-uts-auth/testing';
 
 import { app } from '../../src/app';
 import type { Env } from '../../src/env';
+import { testSts } from '../../src/sts-test-fixture';
 
 const TEST_JWT_SECRET = 'test-secret-that-is-long-enough-for-hs256';
 const INVALID_TOKEN = 'not-a-jwt';
@@ -15,7 +16,7 @@ const CLI_URL = 'http://local/api/user/cli';
 // a local port nothing listens on, so a token that reaches the lookup meets a
 // database outage. The fixture stands in for the Worker's full binding set.
 const env = {
-  NEXTAUTH_SECRET_PROD: { get: async () => TEST_JWT_SECRET },
+  STS: testSts({ NEXTAUTH_SECRET: TEST_JWT_SECRET }),
   HYPERDRIVE: { connectionString: 'postgres://postgres:postgres@127.0.0.1:1/postgres' },
 } as unknown as Env;
 
@@ -93,7 +94,9 @@ describe('CLI websocket authentication rejection', () => {
       const fixture = await createUtsFixture(environment);
       const token = await fixture.mint({ aud: SESSION_INGEST_AUDIENCE, scope });
       const response = await app.fetch(
-        new Request(`http://local/api/user/cli?token=${token}`, { headers: { Upgrade: 'websocket' } }),
+        new Request(`http://local/api/user/cli?token=${token}`, {
+          headers: { Upgrade: 'websocket' },
+        }),
         {
           ...env,
           USER_BEARER_ACCEPT: 'legacy-and-uts',
@@ -108,23 +111,30 @@ describe('CLI websocket authentication rejection', () => {
     }
   );
 
-  it('closes a CLI websocket whose UTS token holds another personal scope with 4401', async () => {
-    const fixture = await createUtsFixture();
-    const token = await fixture.mint({
-      aud: SESSION_INGEST_AUDIENCE,
-      scope: 'session-ingest:sessions.read',
-    });
-    const response = await app.fetch(new Request(`${CLI_URL}?token=${token}`, {
-      headers: { Upgrade: 'websocket' },
-    }), {
-      ...env,
-      USER_BEARER_ACCEPT: 'legacy-and-uts',
-      WORKER_ENV: 'development',
-      UTS_FEED: fixture.feed,
-    });
+  it.each([
+    { scope: 'session-ingest:sessions.read', client_id: 'kilo-cli' },
+    { scope: 'session-ingest:live.connect', client_id: 'kilo-web' },
+  ])(
+    'requires the CLI client and live.connect on the CLI socket ($client_id, $scope)',
+    async claims => {
+      const fixture = await createUtsFixture();
+      const token = await fixture.mint({ aud: SESSION_INGEST_AUDIENCE, ...claims });
+      const response = await app.fetch(
+        new Request(`${CLI_URL}?token=${token}`, { headers: { Upgrade: 'websocket' } }),
+        {
+          ...env,
+          USER_BEARER_ACCEPT: 'legacy-and-uts',
+          WORKER_ENV: 'development',
+          UTS_FEED: fixture.feed,
+        }
+      );
 
-    await expect(receivedClose(response)).resolves.toEqual({ code: 4401, reason: 'unauthorized' });
-  });
+      await expect(receivedClose(response)).resolves.toEqual({
+        code: 4401,
+        reason: 'unauthorized',
+      });
+    }
+  );
 
   it('does not close a UTS CLI websocket permanently when the feed binding is missing', async () => {
     const fixture = await createUtsFixture();

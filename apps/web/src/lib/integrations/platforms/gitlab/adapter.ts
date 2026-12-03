@@ -1221,15 +1221,19 @@ export async function findKiloWebhook(
   accessToken: string,
   projectId: string | number,
   kiloWebhookUrl: string,
-  instanceUrl: string = DEFAULT_GITLAB_URL
+  instanceUrl: string = DEFAULT_GITLAB_URL,
+  previousWebhookUrl?: string
 ): Promise<GitLabWebhook | null> {
   const webhooks = await listProjectWebhooks(accessToken, projectId, instanceUrl);
 
   const normalizedTargetUrl = normalizeUrlForComparison(kiloWebhookUrl);
 
-  const kiloWebhook = webhooks.find(
-    hook => normalizeUrlForComparison(hook.url) === normalizedTargetUrl
-  );
+  const previousUrl = previousWebhookUrl && normalizeUrlForComparison(previousWebhookUrl);
+  const kiloWebhook =
+    webhooks.find(hook => normalizeUrlForComparison(hook.url) === normalizedTargetUrl) ??
+    (previousUrl
+      ? webhooks.find(hook => normalizeUrlForComparison(hook.url) === previousUrl)
+      : undefined);
 
   if (kiloWebhook) {
     logExceptInTest('[findKiloWebhook] Found existing Kilo webhook', {

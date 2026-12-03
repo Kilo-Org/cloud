@@ -92,6 +92,8 @@ export type UtsFixture = {
   setAvailable(available: boolean): void;
   /** Sets the age of newly signed heads, including the head in the next cold bootstrap. */
   setHeadAgeSeconds(age: number): void;
+  /** Replaces the extra revoked sessions in the next signed feed snapshot. */
+  setRevokedSessions(sids: readonly string[]): Promise<void>;
   /** A UTS access token signed with the fixture's token key. */
   mint(claims: FixtureClaims): Promise<string>;
   /** The same token, signed with a key the key set does not hold. */
@@ -112,16 +114,20 @@ export async function createUtsFixture(
   const jwks = {
     keys: [tokenKey, feedKey].map(key => key.publicJwk),
   };
-  const list = encoder.encode(
-    JSON.stringify({
-      revoked_before: { [FIXTURE_REVOKED_SUBJECT]: 4_000_000_000 },
-      revoked_sids: [FIXTURE_REVOKED_SESSION],
-      revoked_kids: [],
-      revoked_pat_ids: [],
-      blocked_accounts: [FIXTURE_BLOCKED_SUBJECT],
-    })
-  );
-  const listHash = base64Url(new Uint8Array(await crypto.subtle.digest('SHA-256', list)));
+  async function encodeList(sids: readonly string[]) {
+    const bytes = encoder.encode(
+      JSON.stringify({
+        revoked_before: { [FIXTURE_REVOKED_SUBJECT]: 4_000_000_000 },
+        revoked_sids: [FIXTURE_REVOKED_SESSION, ...sids],
+        revoked_kids: [],
+        revoked_pat_ids: [],
+        blocked_accounts: [FIXTURE_BLOCKED_SUBJECT],
+      })
+    );
+    const hash = base64Url(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)));
+    return { bytes, hash };
+  }
+  let list = await encodeList([]);
   const keyAges = { newest: 0, oldest: 0 };
   const calls = { head: 0, list: 0, bootstrap: 0, jwks: 0 };
   let available = true;
@@ -132,7 +138,7 @@ export async function createUtsFixture(
     signJws(
       feedKey,
       { alg: 'EdDSA', typ: 'kilo-feed-head+jwt' },
-      { iat: Math.floor(Date.now() / 1000) - headAgeSeconds, list_hash: listHash }
+      { iat: Math.floor(Date.now() / 1000) - headAgeSeconds, list_hash: list.hash }
     );
 
   const feed: UtsFeedBinding = {
@@ -143,12 +149,15 @@ export async function createUtsFixture(
     async list(hash: string) {
       calls.list++;
       if (!available) return unavailable;
-      return hash === listHash ? { status: 'ok', list: list.slice() } : { status: 'not_found' };
+      return hash === list.hash
+        ? { status: 'ok', list: list.bytes.slice() }
+        : { status: 'not_found' };
     },
     async bootstrap() {
       calls.bootstrap++;
       if (!available) return unavailable;
-      return { status: 'ok', jwks, keyAges, head: await head(), list: list.slice() };
+      const { bytes } = list;
+      return { status: 'ok', jwks, keyAges, head: await head(), list: bytes.slice() };
     },
     async jwks() {
       calls.jwks++;
@@ -184,6 +193,9 @@ export async function createUtsFixture(
     },
     setHeadAgeSeconds(age) {
       headAgeSeconds = age;
+    },
+    async setRevokedSessions(sids) {
+      list = await encodeList(sids);
     },
     mint: claims => signJws(tokenKey, header, payload(claims)),
     mintWithUnknownKey: claims => signJws(unknownKey, header, payload(claims)),

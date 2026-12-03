@@ -41,6 +41,12 @@ const allocationSchema = z.object({
   attemptedIdleAt: z.number().optional(),
   captureId: z.uuid().optional(),
   lastMutationAt: z.number().nonnegative().default(0),
+  /**
+   * A route for the owner directory reached ready on this allocation. The
+   * wrapper stamps the workspace with its allocation before it reports ready,
+   * so only a prepared allocation can become the next retained restore source.
+   */
+  prepared: z.literal(true).optional(),
   restore: z
     .object({
       sourceAllocationId: z.string().min(1),
@@ -49,6 +55,11 @@ const allocationSchema = z.object({
       attempt: z.union([z.literal(1), z.literal(2)]).optional(),
       selected: descriptorSchema.optional(),
       retryAfterStop: z.literal(true).optional(),
+      /**
+       * The source is the provider's retained disk, not a captured descriptor,
+       * so a failed restore has no capture time to offer.
+       */
+      retained: z.literal(true).optional(),
     })
     .optional(),
   /**
@@ -138,6 +149,61 @@ export function writeWorkspaceSnapshotAllocation(db: RouteDatabase, value: unkno
     .values({ id: 'current', data })
     .onConflictDoUpdate({ target: workspaceDiskAllocation.id, set: { data } })
     .run();
+}
+
+/**
+ * The restore a new allocation inherits from a retained disk. The wrapper
+ * accepts it only when the workspace stamp names the source allocation. A
+ * prepared allocation restamped the workspace, so it is the source if it went
+ * idle. An allocation that never prepared left the stamp unchanged, so its own
+ * confirmed source carries forward.
+ */
+export function retainedWorkspaceRestore(
+  previous: WorkspaceSnapshotAllocation | undefined,
+  owner: WorkspaceSnapshotIdentity
+): { sourceAllocationId: string; confirmed: true } | undefined {
+  if (previous === undefined || !sameWorkspaceSnapshotIdentity(previous.owner, owner))
+    return undefined;
+  if (previous.prepared === true) {
+    return previous.idleConnectionId === undefined
+      ? undefined
+      : { sourceAllocationId: previous.allocationId, confirmed: true };
+  }
+  return previous.restore?.confirmed === true
+    ? { sourceAllocationId: previous.restore.sourceAllocationId, confirmed: true }
+    : undefined;
+}
+
+/**
+ * The disk record after "Start fresh": no restore source, no recovery offer,
+ * and no prepared mark, so the next allocation inherits no restore.
+ */
+export function discardedWorkspaceDisk(
+  disk: WorkspaceSnapshotAllocation
+): WorkspaceSnapshotAllocation {
+  return { ...disk, restore: undefined, recovery: undefined, prepared: undefined };
+}
+
+/** Record that a ready route on this allocation stamped the owner workspace. */
+export function markWorkspaceSnapshotPrepared(
+  db: RouteDatabase,
+  allocationId: string | null,
+  route: RouteRecord | null
+): void {
+  const disk = readWorkspaceSnapshotAllocation(db);
+  if (
+    disk === undefined ||
+    disk.prepared === true ||
+    disk.allocationId !== allocationId ||
+    route === null ||
+    route.credentialSource === null ||
+    !sameWorkspaceSnapshotIdentity(
+      disk.owner,
+      workspaceSnapshotIdentity(disk.owner.sandboxId, route.spec.directory, route.credentialSource)
+    )
+  )
+    return;
+  writeWorkspaceSnapshotAllocation(db, { ...disk, prepared: true });
 }
 
 export function clearWorkspaceSnapshotAllocation(db: RouteDatabase): void {

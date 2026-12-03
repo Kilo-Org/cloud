@@ -18,6 +18,7 @@ import {
   awsEnrollmentSchema,
   awsInstructionsSchema,
   awsPublicConfigurationSchema,
+  awsSetupValidationSchema,
   awsVerificationSchema,
 } from '@kilocode/worker-utils/aws-onboarding-api';
 import { awsSetupRequest } from '@/lib/cloud-agent-next/aws-setup-client';
@@ -172,13 +173,18 @@ export async function getAwsComputeInstructions(owner: AwsSetupOwner) {
     changed();
   return instructions;
 }
-export async function validateAwsCompute(owner: AwsSetupOwner, roleArn: string) {
+/**
+ * Checks a ready connection, or polls a draft until its stack completes. A draft needs no role
+ * ARN: the Worker derives it from the setup. A ready connection uses its saved role.
+ */
+export async function validateAwsCompute(owner: AwsSetupOwner) {
   const row = await find(owner);
   if (!row) changed();
-  const input = { ...binding(owner, row), envelope: row.credentials_encrypted, roleArn, provider };
+  const input = { ...binding(owner, row), envelope: row.credentials_encrypted, provider };
   const now = () => new Date().toISOString();
   if (row.setup_status === 'ready') {
-    await awsSetupRequest({ action: 'revalidate', ...input }, awsVerificationSchema);
+    const { roleArn } = awsPublicConfigurationSchema.parse(row.config);
+    await awsSetupRequest({ action: 'revalidate', ...input, roleArn }, awsVerificationSchema);
     const updated = await db
       .update(byoc_connections)
       .set({
@@ -196,10 +202,9 @@ export async function validateAwsCompute(owner: AwsSetupOwner, roleArn: string) 
     if (!updated[0]) changed();
     return awsStatusFromRow(updated[0]);
   }
-  const configuration = await awsSetupRequest(
-    { action: 'validate', ...input },
-    awsEc2ByocConfigurationSchema
-  );
+  const result = await awsSetupRequest({ action: 'validate', ...input }, awsSetupValidationSchema);
+  if (result.state === 'waiting') return { state: 'waiting' as const, reason: result.reason };
+  const configuration = awsEc2ByocConfigurationSchema.parse(result.configuration);
   const purpose = awsEc2ConfigurationEnvelope(owner, row.id);
   const verifiedAt = now();
   const updated = await db

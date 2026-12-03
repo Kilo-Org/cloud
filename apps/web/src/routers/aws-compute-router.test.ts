@@ -84,6 +84,7 @@ const ec2Release = {
   customerAccounts: [accountId],
 };
 let wrongEngineReply = false;
+let validationWaiting = false;
 let user: User;
 let admin: User;
 let member: User;
@@ -116,6 +117,7 @@ beforeEach(async () => {
       )
     );
   wrongEngineReply = false;
+  validationWaiting = false;
   requests = [];
   remoteFailure = undefined;
   beforeReply = async () => {};
@@ -137,14 +139,20 @@ beforeEach(async () => {
         release: ec2Release,
       });
     if (input.action === 'validate')
-      return Response.json(wrongEngineReply ? ecsConfiguration : ec2Configuration);
+      return Response.json(
+        validationWaiting
+          ? { state: 'waiting', reason: 'stack_in_progress' }
+          : {
+              state: 'connected',
+              configuration: wrongEngineReply ? ecsConfiguration : ec2Configuration,
+            }
+      );
     if (input.action === 'revalidate') return Response.json({ verified: true });
     return Response.json({
       launchUrl: 'https://us-east-1.console.aws.amazon.com/cloudformation/home',
       accountId,
       stackName: `kilo-${String(input.credentialId).replaceAll('-', '')}`,
       templateVersion: 1,
-      expiresAt: new Date(Date.now() + 900_000).toISOString(),
     });
   });
 });
@@ -209,7 +217,7 @@ describe('EC2 owner and persistence contracts', () => {
   it('saves ready credentials with the runtime purpose and exposes only public metadata', async () => {
     const caller = personalCaller({ user });
     await caller.prepare({ accountId });
-    const status = await caller.validate({ roleArn });
+    const status = await caller.validate();
     const stored = await row();
     expect(status.state).toBe('ready');
     const purpose = awsEc2ConfigurationEnvelope({ userId: user.id }, stored.id);
@@ -227,15 +235,39 @@ describe('EC2 owner and persistence contracts', () => {
     ]);
     expect(JSON.stringify(status)).not.toContain(configuration.externalId);
   });
+  it('a draft poll waits for the stack without a role ARN and keeps the draft', async () => {
+    const caller = personalCaller({ user });
+    await caller.prepare({ accountId });
+    const previous = await row();
+    validationWaiting = true;
+    await expect(caller.validate()).resolves.toEqual({
+      state: 'waiting',
+      reason: 'stack_in_progress',
+    });
+    expect(requests.at(-1)).not.toHaveProperty('roleArn');
+    expect(await row()).toMatchObject({
+      setup_status: 'pending',
+      credentials_encrypted: previous.credentials_encrypted,
+    });
+    validationWaiting = false;
+    await expect(caller.validate()).resolves.toMatchObject({ state: 'ready' });
+  });
+  it('ready revalidation sends the saved role ARN', async () => {
+    const caller = personalCaller({ user });
+    await caller.prepare({ accountId });
+    await caller.validate();
+    await caller.validate();
+    expect(requests.at(-1)).toMatchObject({ action: 'revalidate', roleArn });
+  });
   it('failed validation preserves the draft and returns fixed recovery text', async () => {
     const caller = personalCaller({ user });
     await caller.prepare({ accountId });
     const previous = await row();
     remoteFailure = 'byoc_aws_external_id_not_enforced';
-    await expect(caller.validate({ roleArn })).rejects.toThrow('must require the ExternalId');
+    await expect(caller.validate()).rejects.toThrow('must require the ExternalId');
     expect((await row()).credentials_encrypted).toEqual(previous.credentials_encrypted);
     remoteFailure = undefined;
-    await expect(caller.validate({ roleArn })).resolves.toMatchObject({ state: 'ready' });
+    await expect(caller.validate()).resolves.toMatchObject({ state: 'ready' });
   });
   it('generation CAS refuses a stale validation response', async () => {
     const caller = personalCaller({ user });
@@ -247,7 +279,7 @@ describe('EC2 owner and persistence contracts', () => {
           .set({ build_generation: crypto.randomUUID() })
           .where(eq(byoc_connections.user_id, user.id));
     };
-    await expect(caller.validate({ roleArn })).rejects.toMatchObject({
+    await expect(caller.validate()).rejects.toMatchObject({
       code: 'CONFLICT',
     });
     expect((await row()).setup_status).toBe('pending');
@@ -255,21 +287,19 @@ describe('EC2 owner and persistence contracts', () => {
   it('ready revalidation preserves ciphertext and pins, including on failure', async () => {
     const caller = personalCaller({ user });
     await caller.prepare({ accountId });
-    await caller.validate({ roleArn });
+    await caller.validate();
     const ready = await row();
-    await caller.validate({ roleArn });
+    await caller.validate();
     expect((await row()).credentials_encrypted).toEqual(ready.credentials_encrypted);
     expect((await row()).config).toEqual(ready.config);
     remoteFailure = 'byoc_aws_setup_changed';
-    await expect(caller.validate({ roleArn })).rejects.toThrow(
-      AWS_SETUP_ERRORS.byoc_aws_setup_changed
-    );
+    await expect(caller.validate()).rejects.toThrow(AWS_SETUP_ERRORS.byoc_aws_setup_changed);
     expect((await row()).credentials_encrypted).toEqual(ready.credentials_encrypted);
   });
   it('ready revalidation keeps runtime keys written during the AWS check', async () => {
     const caller = personalCaller({ user });
     await caller.prepare({ accountId });
-    await caller.validate({ roleArn });
+    await caller.validate();
     beforeReply = async input => {
       if (input.action === 'revalidate')
         await db
@@ -279,7 +309,7 @@ describe('EC2 owner and persistence contracts', () => {
             and(eq(byoc_connections.provider, 'aws-ec2'), eq(byoc_connections.user_id, user.id))
           );
     };
-    await caller.validate({ roleArn });
+    await caller.validate();
     const runtime = (await row()).runtime;
     expect(runtime.concurrent).toBe('kept');
     expect(runtime.last_verified_at).not.toBe('2000-01-01T00:00:00.000Z');
@@ -287,7 +317,7 @@ describe('EC2 owner and persistence contracts', () => {
   it('normalizes production PostgreSQL verification timestamps', async () => {
     const caller = personalCaller({ user });
     await caller.prepare({ accountId });
-    await caller.validate({ roleArn });
+    await caller.validate();
     const stored = await row();
     expect(
       awsStatusFromRow({ ...stored, runtime: { last_verified_at: '2026-04-29 01:16:12.945+00' } })
@@ -302,7 +332,7 @@ describe('EC2 owner and persistence contracts', () => {
     await caller.discardDraft({ generation: status.generation });
     expect(await caller.getStatus()).toBeNull();
     const next = await caller.prepare({ accountId });
-    await caller.validate({ roleArn });
+    await caller.validate();
     await expect(caller.discardDraft({ generation: next.generation })).rejects.toMatchObject({
       code: 'CONFLICT',
     });
@@ -339,7 +369,7 @@ describe('EC2 owner and persistence contracts', () => {
     await caller.prepare({ accountId });
     const previous = await row();
     wrongEngineReply = true;
-    await expect(caller.validate({ roleArn })).rejects.toThrow();
+    await expect(caller.validate()).rejects.toThrow();
     expect((await row()).credentials_encrypted).toEqual(previous.credentials_encrypted);
     expect((await row()).setup_status).toBe('pending');
   });
@@ -357,7 +387,7 @@ it('sends only EC2 setup requests and rejects a browser-selected ECS provider', 
   await caller.getEnrollment();
   await caller.prepare({ accountId });
   await caller.instructions();
-  await caller.validate({ roleArn });
+  await caller.validate();
   expect(requests.map(request => request.provider)).toEqual([
     'aws-ec2',
     'aws-ec2',

@@ -18,6 +18,7 @@ import {
   type WorkspaceParentBinding,
 } from '@kilocode/worker-utils/workspace-sidebar-grant';
 import { backendUrlForSandbox } from './kilo/kilo-targets.js';
+import { controlPlaneCloudAgentMcpUrlSchema } from './shared/control-plane-protocol.js';
 import { environmentReferenceSchema } from './environment-build/reference.js';
 import { SessionProfileBundleSchema } from './persistence/schemas.js';
 import {
@@ -293,15 +294,20 @@ export function matchesWorkspaceMcpBinding(
   );
 }
 
-export function resolveCloudAgentMcpUrl(override?: string): string {
+/** Names the setting in logs and errors. Its value can hold a private URL, so it is never logged. */
+export const CLOUD_AGENT_MCP_URL_OVERRIDE_KEY = 'CLOUD_AGENT_MCP_URL_OVERRIDE';
+export const INVALID_CLOUD_AGENT_MCP_URL_OVERRIDE = `${CLOUD_AGENT_MCP_URL_OVERRIDE_KEY} is not a Cloud Agent MCP URL the sandbox accepts`;
+
+/**
+ * The MCP URL the sandbox receives. Unset uses production. A set value must
+ * match the prepare frame schema after the sandbox host rewrite; otherwise
+ * this returns null and the caller fails with `invalid_configuration`, because
+ * a frame with that URL can never parse.
+ */
+export function resolveCloudAgentMcpUrl(override?: string): string | null {
   if (!override) return CLOUD_AGENT_MCP_URL;
-  try {
-    const url = new URL(override);
-    if (url.protocol !== 'http:' && url.protocol !== 'https:') return CLOUD_AGENT_MCP_URL;
-    return backendUrlForSandbox(override);
-  } catch {
-    return CLOUD_AGENT_MCP_URL;
-  }
+  const url = controlPlaneCloudAgentMcpUrlSchema.safeParse(backendUrlForSandbox(override));
+  return url.success ? url.data : null;
 }
 
 /** Signs the workspace MCP credential. Its lifetime ends with the workspace delegation. */
@@ -312,6 +318,8 @@ export async function signWorkspaceMcpGrant(input: {
   mcpUrl?: string;
   now: number;
 }): Promise<{ url: string; token: string; expiresAt: number }> {
+  const url = resolveCloudAgentMcpUrl(input.mcpUrl);
+  if (url === null) throw new Error(INVALID_CLOUD_AGENT_MCP_URL_OVERRIDE);
   const scope = workspaceAuthorityScope(input.record);
   const issuedAt = Math.floor(input.now / 1000);
   const { token } = await signModernKiloToken({
@@ -329,7 +337,7 @@ export async function signWorkspaceMcpGrant(input: {
     },
     now: new Date(issuedAt * 1000),
   });
-  return { url: resolveCloudAgentMcpUrl(input.mcpUrl), token, expiresAt: scope.expiresAt };
+  return { url, token, expiresAt: scope.expiresAt };
 }
 
 /**

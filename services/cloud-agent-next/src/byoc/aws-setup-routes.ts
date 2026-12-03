@@ -52,7 +52,7 @@ export function registerAwsSetupRoutes(app: Hono<HonoContext>) {
         case 'instructions':
           return c.json(await service.instructions(binding, input.envelope));
         case 'validate':
-          return c.json(await service.validate(binding, input.envelope, input.roleArn));
+          return c.json(await service.validate(binding, input.envelope));
         case 'revalidate':
           await service.revalidate(binding, input.envelope, input.roleArn);
           return c.json({ verified: true });

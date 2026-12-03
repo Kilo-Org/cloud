@@ -95,3 +95,39 @@ export function classifyWorkspace(input: {
   // A stamp beside a directory that has no repository has nothing to adopt.
   return hasGit ? 'foreign' : 'empty';
 }
+
+/** The first workspace snapshot provenance check that a stamp fails. */
+export type SnapshotProvenanceMismatch =
+  | 'stamp_missing'
+  | 'workspace_id'
+  | 'directory'
+  | 'snapshot_directory'
+  | 'scope'
+  | 'allocation';
+
+/**
+ * A workspace tail snapshot restores only over the workspace it was captured
+ * from: the stamp names that workspace and directory, and it comes from the
+ * source allocation or from this one (a wrapper restart). Returns null when
+ * every check passes.
+ */
+export function snapshotProvenanceMismatch(input: {
+  stamp: WorkspaceStamp | null;
+  snapshot: { sourceAllocationId: string; workspaceId: string; directory: string };
+  directory: string;
+  scopeId: string | undefined;
+  allocationId: string;
+}): SnapshotProvenanceMismatch | null {
+  const { stamp, snapshot } = input;
+  if (stamp === null) return 'stamp_missing';
+  if (stamp.workspaceId !== snapshot.workspaceId) return 'workspace_id';
+  if (stamp.directory !== input.directory) return 'directory';
+  if (snapshot.directory !== input.directory) return 'snapshot_directory';
+  if (input.scopeId !== snapshot.workspaceId) return 'scope';
+  if (
+    stamp.allocationId !== snapshot.sourceAllocationId &&
+    stamp.allocationId !== input.allocationId
+  )
+    return 'allocation';
+  return null;
+}

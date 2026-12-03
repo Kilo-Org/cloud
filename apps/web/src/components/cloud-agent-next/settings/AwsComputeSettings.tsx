@@ -2,6 +2,7 @@
 import { useAwsComputeAccess } from '@/hooks/useAwsComputeAccess';
 import { useEffect, useId, useState, type FormEvent } from 'react';
 import { ExternalLink, Loader2 } from 'lucide-react';
+import type { ReactNode } from 'react';
 import { useAwsComputeData } from '@/hooks/useAwsComputeData';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import {
@@ -19,6 +20,37 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { awsAccessPortalLink } from '@/lib/byoc/aws-access-portal';
+import { AwsAccessPortalFields, useAwsAccessPortal } from './AwsAccessPortalFields';
+
+/** Kilo checks a launched stack this often, for this long, before it asks the user to check again. */
+const POLL_INTERVAL_MS = 15_000;
+const POLL_WINDOW_MS = 20 * 60_000;
+
+function SetupStep({
+  step,
+  title,
+  children,
+}: {
+  step: number;
+  title: string;
+  children: ReactNode;
+}) {
+  return (
+    <li className="flex gap-3">
+      <span
+        aria-hidden
+        className="bg-muted text-muted-foreground flex size-6 shrink-0 items-center justify-center rounded-full text-xs font-medium"
+      >
+        {step}
+      </span>
+      <div className="min-w-0 flex-1 space-y-2">
+        <h3 className="text-sm font-medium">{title}</h3>
+        {children}
+      </div>
+    </li>
+  );
+}
 
 export function AwsComputeSettings({ organizationId }: { organizationId?: string }) {
   const hasAccess = useAwsComputeAccess({ organizationId, enabled: true });
@@ -28,15 +60,16 @@ export function AwsComputeSettings({ organizationId }: { organizationId?: string
 function AwsComputeForm({ organizationId }: { organizationId?: string }) {
   const id = useId();
   const [accountId, setAccountId] = useState('');
-  const [roleArn, setRoleArn] = useState('');
   const [accountTouched, setAccountTouched] = useState(false);
   const [discardOpen, setDiscardOpen] = useState(false);
   const data = useAwsComputeData(organizationId);
   const status = data.status.data;
+  const pending = status?.state === 'pending';
+  // A background poll of a pending draft must not disable the setup controls every 15 seconds.
   const busy =
     data.prepare.isPending ||
     data.instructions.isPending ||
-    data.validate.isPending ||
+    (data.validate.isPending && !pending) ||
     data.discard.isPending;
   const enrolled = data.enrollment.data?.enrolled === true;
   const error = [data.prepare, data.instructions, data.validate, data.discard].sort(
@@ -51,35 +84,72 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
     candidate.accountId === status.accountId
       ? candidate
       : undefined;
-  const [expiredLaunchUrl, setExpiredLaunchUrl] = useState<string | null>(null);
-  const launchExpired = launch ? expiredLaunchUrl === launch.launchUrl : false;
-  // The signed template link expires. Re-render at expiry so the browser never offers a stale link.
-  const launchUrl = launch?.launchUrl;
-  const launchExpiresAt = launch?.expiresAt;
+  const [portal, setPortal] = useAwsAccessPortal();
+  const portalLaunchUrl =
+    launch &&
+    awsAccessPortalLink({
+      ...portal,
+      accountId: launch.accountId,
+      destination: launch.launchUrl,
+    });
+
+  // Poll a pending draft until its stack completes. A failed check stops polling until the user
+  // checks again, so a final error stays visible after AWS deletes the rolled-back role.
+  const [pollUntil, setPollUntil] = useState<number | null>(() => Date.now() + POLL_WINDOW_MS);
+  const checkAgain = () => {
+    data.validate.reset();
+    setPollUntil(Date.now() + POLL_WINDOW_MS);
+  };
+  const validateMutate = data.validate.mutate;
+  const validateIdle = data.validate.isIdle;
+  const validatePending = data.validate.isPending;
+  const validateFailed = data.validate.isError;
+  const validatedAt = data.validate.submittedAt;
   useEffect(() => {
-    if (!launchUrl || !launchExpiresAt) return;
+    if (!pending || !enrolled || pollUntil === null || validatePending || validateFailed) return;
+    const remaining = Math.max(0, pollUntil - Date.now());
     const timer = setTimeout(
-      () => setExpiredLaunchUrl(launchUrl),
-      Math.max(0, Date.parse(launchExpiresAt) - Date.now())
+      () => (Date.now() >= pollUntil ? setPollUntil(null) : validateMutate()),
+      validateIdle ? 0 : Math.min(POLL_INTERVAL_MS, remaining)
     );
     return () => clearTimeout(timer);
-  }, [launchUrl, launchExpiresAt]);
+  }, [
+    pending,
+    enrolled,
+    pollUntil,
+    validateIdle,
+    validatePending,
+    validateFailed,
+    validatedAt,
+    validateMutate,
+  ]);
+  // A new draft starts a new polling window, even when the form was open for a long time.
+  useEffect(() => {
+    if (pending) setPollUntil(Date.now() + POLL_WINDOW_MS);
+  }, [pending]);
+  // Keep the launch link ready, so Launch stack never needs an extra click.
+  const instructionsMutate = data.instructions.mutate;
+  const instructionsBlocked = data.instructions.isPending || data.instructions.isError;
+  const needsLaunchLink = data.instructions.data === undefined;
+  useEffect(() => {
+    if (pending && enrolled && needsLaunchLink && !instructionsBlocked) instructionsMutate();
+  }, [pending, enrolled, needsLaunchLink, instructionsBlocked, instructionsMutate]);
+  const waitingReason = data.validate.data?.state === 'waiting' ? data.validate.data.reason : null;
 
   async function prepare(event: FormEvent) {
     event.preventDefault();
     setAccountTouched(true);
     if (!validAccount) return;
     try {
+      // The pending draft fetches its launch link by itself.
       await data.prepare.mutateAsync(accountId.trim());
-      await data.instructions.mutateAsync();
     } catch {
       /* The mutation displays the fixed server error. */
     }
   }
-  async function validate(event: FormEvent) {
+  function validate(event: FormEvent) {
     event.preventDefault();
-    const value = status?.state === 'ready' ? status.roleArn : roleArn.trim();
-    if (value) data.validate.mutate(value);
+    data.validate.mutate();
   }
 
   return (
@@ -175,75 +245,108 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
               </>
             ) : status?.state === 'pending' ? (
               <>
-                <p className="text-sm">
-                  Account <span className="min-h-11 font-mono sm:min-h-9">{status.accountId}</span>{' '}
-                  · Template {status.templateVersion}
-                </p>
                 <p className="text-muted-foreground text-sm break-all">
-                  Stack: <span className="min-h-11 font-mono sm:min-h-9">{status.stackName}</span>
+                  Account <span className="font-mono">{status.accountId}</span> · Stack{' '}
+                  <span className="font-mono">{status.stackName}</span>
                 </p>
-                <p className="text-muted-foreground text-sm">
-                  Launch the stack with an AWS identity that can create every resource in the
-                  template, including IAM roles. Wait for completion, then copy its
-                  ControllerRoleArn output.
-                </p>
-                <div className="flex flex-wrap gap-2">
-                  {launch && !launchExpired ? (
-                    <Button className="min-h-11 sm:min-h-9" asChild variant="outline">
-                      <a href={launch.launchUrl} target="_blank" rel="noopener noreferrer">
-                        Launch stack
-                        <ExternalLink className="size-4" />
-                      </a>
-                    </Button>
-                  ) : (
-                    <Button
-                      className="min-h-11 sm:min-h-9"
-                      variant="outline"
-                      disabled={busy || !enrolled}
-                      onClick={() => data.instructions.mutate()}
-                    >
-                      {data.instructions.isPending && <Loader2 className="size-4 animate-spin" />}
-                      Prepare launch link
-                    </Button>
-                  )}
-                  {launch && (
-                    <Button
-                      className="min-h-11 sm:min-h-9"
-                      variant="ghost"
-                      disabled={busy || !enrolled}
-                      onClick={() => data.instructions.mutate()}
-                    >
-                      Refresh link
-                    </Button>
-                  )}
-                </div>
-                <form onSubmit={validate} className="space-y-3">
-                  <div className="space-y-1.5">
-                    <Label htmlFor={`${id}-role`}>Role ARN</Label>
-                    <Input
-                      id={`${id}-role`}
-                      className="min-h-11 font-mono sm:min-h-9"
-                      value={roleArn}
-                      onChange={event => {
-                        setRoleArn(event.target.value);
-                        data.validate.reset();
-                      }}
-                      autoComplete="off"
-                      placeholder="arn:aws:iam::123456789012:role/…"
-                      required
-                      disabled={busy || !enrolled}
-                      aria-describedby={error ? `${id}-error` : undefined}
-                    />
-                  </div>
-                  <Button
-                    className="min-h-11 sm:min-h-9"
-                    type="submit"
-                    disabled={busy || !enrolled || !roleArn.trim()}
-                  >
-                    {data.validate.isPending && <Loader2 className="size-4 animate-spin" />}Validate
-                    connection
-                  </Button>
-                </form>
+                <ol className="space-y-4">
+                  <SetupStep step={1} title="Sign in to AWS">
+                    <p className="text-sm">
+                      AWS creates the stack in account{' '}
+                      <span className="font-mono">{status.accountId}</span> with the console session
+                      in this browser. Use a role that can create IAM roles, such as
+                      AdministratorAccess.
+                    </p>
+                    <p className="text-muted-foreground text-sm">
+                      If your company uses AWS IAM Identity Center, enter your access portal and
+                      role. Launch stack then signs you in first. Kilo keeps these values in this
+                      browser only. Otherwise, sign in to the AWS console in this browser now.
+                    </p>
+                    <AwsAccessPortalFields portal={portal} onChange={setPortal} disabled={busy} />
+                  </SetupStep>
+                  <SetupStep step={2} title="Create the stack">
+                    <div className="flex flex-wrap gap-2">
+                      {launch ? (
+                        <>
+                          <Button className="min-h-11 sm:min-h-9" asChild>
+                            <a
+                              href={portalLaunchUrl ?? launch.launchUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              onClick={checkAgain}
+                            >
+                              {portalLaunchUrl ? 'Sign in and launch stack' : 'Launch stack'}
+                              <ExternalLink className="size-4" />
+                            </a>
+                          </Button>
+                          {portalLaunchUrl && (
+                            <Button className="min-h-11 sm:min-h-9" variant="outline" asChild>
+                              <a
+                                href={launch.launchUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                onClick={checkAgain}
+                              >
+                                Launch stack without the portal
+                                <ExternalLink className="size-4" />
+                              </a>
+                            </Button>
+                          )}
+                        </>
+                      ) : (
+                        <Button
+                          className="min-h-11 sm:min-h-9"
+                          disabled={busy || !enrolled}
+                          onClick={() => data.instructions.mutate()}
+                        >
+                          {data.instructions.isPending && (
+                            <Loader2 className="size-4 animate-spin" />
+                          )}
+                          Prepare launch link
+                        </Button>
+                      )}
+                    </div>
+                    <p className="text-muted-foreground text-sm">
+                      AWS opens with every value filled in. At the bottom of the page, select the
+                      IAM acknowledgement, then select Create stack. If AWS shows a sign-in page,
+                      complete step 1 and launch the stack again.
+                    </p>
+                  </SetupStep>
+                  <SetupStep step={3} title="Kilo connects">
+                    {data.validate.isError ? (
+                      <Button
+                        className="min-h-11 sm:min-h-9"
+                        variant="outline"
+                        disabled={busy || !enrolled}
+                        onClick={checkAgain}
+                      >
+                        Check again
+                      </Button>
+                    ) : pollUntil !== null && enrolled ? (
+                      <p role="status" className="text-muted-foreground flex gap-2 text-sm">
+                        <Loader2 className="mt-0.5 size-4 shrink-0 animate-spin" />
+                        {waitingReason === 'stack_in_progress'
+                          ? 'AWS is creating the stack. This usually takes about 4 minutes.'
+                          : 'Waiting for the stack. Kilo connects as soon as AWS finishes.'}
+                      </p>
+                    ) : (
+                      <div className="space-y-2">
+                        <p className="text-muted-foreground text-sm">
+                          Kilo did not find a finished stack in 20 minutes. Make sure the stack
+                          exists in US East (N. Virginia) and shows CREATE_COMPLETE.
+                        </p>
+                        <Button
+                          className="min-h-11 sm:min-h-9"
+                          variant="outline"
+                          disabled={busy || !enrolled}
+                          onClick={checkAgain}
+                        >
+                          Check again
+                        </Button>
+                      </div>
+                    )}
+                  </SetupStep>
+                </ol>
                 <Button
                   className="min-h-11 sm:min-h-9"
                   variant="ghost"

@@ -83,20 +83,27 @@ describe('buildNativeEgressAllowlist', () => {
       expect(policy).not.toContain(host);
   });
 
-  it('allows the configured MCP and R2 hosts only for MCP-enabled workspaces', () => {
+  it('allows the MCP and R2 hosts only for MCP-enabled workspaces', () => {
     const config = {
       allowlist: [],
-      env: {
-        ...env,
-        CLOUD_AGENT_MCP_URL_OVERRIDE: 'https://mcp.example.com/mcp',
-        R2_ENDPOINT: 'https://account.r2.cloudflarestorage.com',
-      },
+      env: { ...env, R2_ENDPOINT: 'https://account.r2.cloudflarestorage.com' },
     };
     expect(buildNativeEgressAllowlist({ ...config, cloudAgentMcp: true })).toEqual(
-      expect.arrayContaining(['mcp.example.com', 'account.r2.cloudflarestorage.com'])
+      expect.arrayContaining(['mcp.kiloapps.io', 'account.r2.cloudflarestorage.com'])
+    );
+    expect(buildNativeEgressAllowlist(config)).not.toContain('mcp.kiloapps.io');
+    expect(buildNativeEgressAllowlist(config)).not.toContain('account.r2.cloudflarestorage.com');
+  });
+
+  it('rejects an MCP-enabled workspace when the MCP URL override is not one the sandbox accepts', () => {
+    const config = {
+      allowlist: [],
+      env: { ...env, CLOUD_AGENT_MCP_URL_OVERRIDE: 'https://mcp.example.com/mcp' },
+    };
+    expect(() => buildNativeEgressAllowlist({ ...config, cloudAgentMcp: true })).toThrow(
+      'Sandbox configuration is invalid or unsupported'
     );
     expect(buildNativeEgressAllowlist(config)).not.toContain('mcp.example.com');
-    expect(buildNativeEgressAllowlist(config)).not.toContain('account.r2.cloudflarestorage.com');
   });
 
   it('supports the full public list plus mandatory domains', () => {
@@ -189,7 +196,7 @@ describe('active deployed egress pins', () => {
     ).toBe(false);
   });
   it('accepts an MCP-enabled old baseline only with delegation on', () => {
-    const mcpEnv = { ...env, CLOUD_AGENT_MCP_URL_OVERRIDE: 'https://mcp.example.com/mcp' };
+    const mcpEnv = { ...env, R2_ENDPOINT: 'https://account.r2.cloudflarestorage.com' };
     const mcpSelected = {
       egressAllowlist: buildNativeEgressAllowlist({
         allowlist: request.egressAllowlist,
@@ -200,7 +207,11 @@ describe('active deployed egress pins', () => {
     };
     const mcpStored = {
       ...stored,
-      egressAllowlist: [...stored.egressAllowlist, 'mcp.example.com'].sort(),
+      egressAllowlist: [
+        ...stored.egressAllowlist,
+        'account.r2.cloudflarestorage.com',
+        'mcp.kiloapps.io',
+      ].sort(),
     };
     const input = { stored: mcpStored, selected: mcpSelected, request, env: mcpEnv };
     expect(matchesActiveEgressPolicy({ ...input, cloudAgentMcp: true })).toBe(true);

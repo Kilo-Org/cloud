@@ -25,7 +25,9 @@ Workspace and environment snapshots can contain private files, so keep them in t
 3. Bake a private AL2023 x86-64 AMI with Node, Docker, nftables, dnsmasq, OpenSSL, and ext4 tools.
 4. Verify the bundle SHA-256 and run `deploy/aws/ec2-host/install <bundle>` in the AMI build.
 5. Share the approved AMI and its encrypted root snapshot with the authorized customer accounts.
-6. Publish `deploy/aws/template.ec2.json` in the private release bucket and set the EC2 release manifest and AMI allowlist.
+6. Publish `deploy/aws/template.ec2.json` in the release bucket and set the EC2 release manifest and AMI allowlist.
+   CloudFormation reads the template with the customer's console session, so allow public `s3:GetObject` on the template prefix only.
+   Keep all other release objects private. Setup reads the template without credentials and checks its SHA-256 before it offers the link.
 7. Enable the owner in `BYOC_AWS_IDS`. In Cloud Agent Compute settings, create and verify the customer CloudFormation stack.
 
 Set `AWS_EC2_BYOC_RELEASE` to JSON with `format`, `templateVersion`, `template`, `imageId`, and `customerAccounts`.

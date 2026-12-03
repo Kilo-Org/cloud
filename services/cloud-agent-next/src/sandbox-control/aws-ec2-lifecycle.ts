@@ -237,13 +237,16 @@ export function createAwsEc2Lifecycle(deps: {
     if (workspace.allocation.document === 'pending') {
       if (!(await objects.launchExists(key))) {
         if (!startup || deadlineAt <= now()) return undefined;
+        // The launch deadline bounds the AWS calls. The host boots after them and can start the
+        // workload until the startup command itself expires.
+        const startDeadlineAt = startup.value.command.deadlineAt ?? deadlineAt;
         const host = awsEc2HostLaunchSchema.parse(await deps.prepareHost(workspace));
         if (
           host.instanceId !== vm.id ||
           host.dataVolumeId !== volumes.data ||
           host.sandboxId !== deps.sandboxId ||
           host.allocationId !== workspace.allocation.id ||
-          host.expiresAt <= deadlineAt ||
+          host.expiresAt <= startDeadlineAt ||
           host.identity.generation !== workspace.generation ||
           host.identity.stackId !== workspace.config.stackId
         )
@@ -263,7 +266,7 @@ export function createAwsEc2Lifecycle(deps: {
           renderAwsLaunchDocument({
             startup: startup.value,
             providerRef: awsEc2Ref(workspace),
-            deadlineAt,
+            deadlineAt: startDeadlineAt,
             host,
           })
         );

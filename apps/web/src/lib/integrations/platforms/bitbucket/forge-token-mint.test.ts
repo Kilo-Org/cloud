@@ -84,6 +84,9 @@ beforeEach(() => {
     touchSession: jest.fn(),
     mintAccountToken: jest.fn(),
     mintAccountTokenWithDeadline,
+    mintAccountTicket: jest.fn(),
+    createWorkflowGrant: jest.fn(),
+    endAllSessions: jest.fn(),
     endSession: jest.fn(),
   };
   const setup: BrowserSessionSetup = {

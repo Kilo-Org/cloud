@@ -66,7 +66,11 @@ export type BitbucketWorkspaceAccessTokenAuthorizationStore = {
     userId: string;
     organizationId: string;
   }): Promise<BitbucketWorkspaceAccessTokenAuthorizationCandidate | null>;
-  markUsed(fence: BitbucketWorkspaceAccessTokenAuthorizationFence, at: string): Promise<boolean>;
+  markUsed(
+    fence: BitbucketWorkspaceAccessTokenAuthorizationFence,
+    at: string,
+    requireCurrent?: boolean
+  ): Promise<boolean>;
   invalidate(
     fence: BitbucketWorkspaceAccessTokenAuthorizationFence,
     reason: BitbucketWorkspaceAccessTokenInvalidationReason,
@@ -360,10 +364,18 @@ class DrizzleBitbucketWorkspaceAccessTokenAuthorizationStore implements Bitbucke
 
   async markUsed(
     fence: BitbucketWorkspaceAccessTokenAuthorizationFence,
-    at: string
+    at: string,
+    requireCurrent = false
   ): Promise<boolean> {
     const updated = await buildBitbucketWorkspaceAccessTokenMarkUsedQuery(this.db, fence, at);
-    return updated.length === 1;
+    if (updated.length === 1) return true;
+    if (!requireCurrent) return false;
+    // A concurrent use can win the timestamp update without replacing the credential.
+    const [current] = await buildBitbucketWorkspaceAccessTokenCredentialGenerationQuery(
+      this.db,
+      fence
+    );
+    return current !== undefined;
   }
 
   async invalidate(
@@ -412,11 +424,12 @@ export class BitbucketWorkspaceAccessTokenAuthorizationService {
   async getAuthorization(input: {
     userId: string;
     orgId?: string;
-    /**
-     * A UTS release admitted with this grant id (`sid`): the row must hold exactly this grant and
-     * the token's subject must be the member who connected it, or the release is refused.
-     */
-    workflowGrantId?: string;
+    workflow?: {
+      grantId: string | null;
+      integrationId: string;
+      workspaceUuid: string;
+      workspaceSlug: string;
+    };
   }): Promise<BitbucketWorkspaceAccessTokenAuthorizationResult> {
     const organizationId = input.orgId ? normalizeOrganizationId(input.orgId) : null;
     if (!organizationId) return { status: 'invalid_request' };
@@ -433,10 +446,15 @@ export class BitbucketWorkspaceAccessTokenAuthorizationService {
       return temporarilyUnavailable('lookup_failed');
     }
     if (!candidate) return { status: 'not_connected' };
+    const workflow = input.workflow;
     if (
-      input.workflowGrantId !== undefined &&
-      (candidate.workflowGrantId !== input.workflowGrantId ||
-        candidate.createdByUserId !== input.userId)
+      workflow &&
+      (workflow.grantId === null ||
+        candidate.workflowGrantId !== workflow.grantId ||
+        candidate.createdByUserId !== input.userId ||
+        candidate.integrationId !== workflow.integrationId ||
+        candidate.accountId !== workflow.workspaceUuid ||
+        candidate.accountLogin !== workflow.workspaceSlug)
     ) {
       return { status: 'reconnect_required' };
     }
@@ -472,7 +490,12 @@ export class BitbucketWorkspaceAccessTokenAuthorizationService {
     }
 
     try {
-      await store.markUsed(authorizationFence(candidate), currentTime.toISOString());
+      const current = await store.markUsed(
+        authorizationFence(candidate),
+        currentTime.toISOString(),
+        workflow !== undefined
+      );
+      if (workflow && !current) return { status: 'reconnect_required' };
     } catch {
       return temporarilyUnavailable('mark_used_failed');
     }

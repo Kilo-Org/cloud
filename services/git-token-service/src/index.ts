@@ -1844,8 +1844,9 @@ export default {
           await authorizationService.getAuthorization({
             userId: authorization.kiloUserId,
             orgId: authorization.organizationId,
-            // A UTS release must name the grant bound to the row; a missing one never matches.
-            ...(admission.kind === 'uts' ? { workflowGrantId: admission.grantId ?? '' } : {}),
+            ...(admission.kind === 'uts'
+              ? { workflow: { ...requested, grantId: admission.grantId } }
+              : {}),
           });
         if (workspaceAuthorization.status !== 'available') {
           return Response.json(
@@ -1861,6 +1862,12 @@ export default {
           return Response.json(
             { status: 'reconnect_required' },
             { headers: privateNoStoreHeaders }
+          );
+        }
+        if (admission.kind === 'uts' && admission.expiresAt <= Math.floor(Date.now() / 1000)) {
+          return Response.json(
+            { error: 'unauthorized' },
+            { status: 401, headers: privateNoStoreHeaders }
           );
         }
         return Response.json(

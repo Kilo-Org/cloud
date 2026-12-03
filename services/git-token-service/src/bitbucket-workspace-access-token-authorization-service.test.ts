@@ -320,7 +320,11 @@ describe('BitbucketWorkspaceAccessTokenAuthorizationService', () => {
     const grantId = '7d4a0f8e-2c3b-4f6a-9b1d-5e8c7a6b4d21';
     const bound = candidate({ createdByUserId: 'member-1', workflowGrantId: grantId });
     const release = (store: StatefulAuthorizationStore, userId: string, workflowGrantId: string) =>
-      service(store).getAuthorization({ userId, orgId: organizationId, workflowGrantId });
+      service(store).getAuthorization({
+        userId,
+        orgId: organizationId,
+        workflow: { grantId: workflowGrantId, integrationId, workspaceUuid, workspaceSlug: 'acme' },
+      });
 
     await expect(
       release(new StatefulAuthorizationStore(bound), 'member-1', grantId)
@@ -476,6 +480,25 @@ describe('BitbucketWorkspaceAccessTokenAuthorizationService', () => {
       providerScopes: ['account', 'pullrequest', 'repository', 'repository:write', 'webhook'],
       workspace: { uuid: workspaceUuid, slug: 'acme' },
     });
+  });
+
+  it('refuses a workflow release when the credential is replaced before its last-use fence', async () => {
+    const grantId = 'c3e1599e-4917-4290-8545-53eb8599f17f';
+    const original = candidate({ workflowGrantId: grantId });
+    const store = new StatefulAuthorizationStore(original);
+    const markUsed = store.markUsed.bind(store);
+    store.markUsed = async (authorizationFence, at) => {
+      store.current = candidate({ credentialVersion: original.credentialVersion + 1 });
+      return markUsed(authorizationFence, at);
+    };
+
+    await expect(
+      service(store).getAuthorization({
+        userId: 'member-1',
+        orgId: organizationId,
+        workflow: { grantId, integrationId, workspaceUuid, workspaceSlug: 'acme' },
+      })
+    ).resolves.toEqual({ status: 'reconnect_required' });
   });
 
   it('does not let a stale generation invalidate a rotated credential', async () => {

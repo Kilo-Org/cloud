@@ -129,6 +129,7 @@ async function spendPendingLinkCode(
   if (result === 'locked') {
     return new DeviceAuthRefusalError(DEVICE_AUTH_REFUSAL_CODES.pendingLinkCodeLocked, requestId);
   }
+  return undefined;
 }
 
 const CODE_LENGTH = 8;

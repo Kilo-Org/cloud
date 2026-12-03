@@ -4,6 +4,7 @@ export function legacyCredentialIssuanceRefusal(): Response | undefined {
   if (process.env.RETIRE_LEGACY_DEVICE_ISSUANCE === 'on') {
     return retiredLegacyCredentialIssuanceResponse();
   }
+  return undefined;
 }
 
 export function retiredLegacyCredentialIssuanceResponse(): Response {

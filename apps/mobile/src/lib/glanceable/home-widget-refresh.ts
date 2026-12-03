@@ -65,6 +65,7 @@ let revokedCredential: {
 export function _resetHomeWidgetRefreshForTests(): void {
   configurationEpoch = 0;
   clearPromise = null;
+  legacyCredential = null;
   revokedCredential = null;
   lastClearedOrgEpoch = 0;
 }
@@ -78,11 +79,7 @@ const legacyRefreshState: LegacyRefreshState = {
   setEpoch: epoch => {
     configurationEpoch = epoch;
   },
-  awaitClear: async () => {
-    if (clearPromise !== null) {
-      await clearPromise;
-    }
-  },
+  pendingClear: () => clearPromise,
   clear: () => clearHomeWidgetRefresh(),
   getRevoked: () => revokedCredential,
   setRevoked: value => {
@@ -123,6 +120,7 @@ async function disableBackground(): Promise<void> {
 /** Clears protected native state even when no publisher remains mounted. */
 export async function clearHomeWidgetRefresh(): Promise<void> {
   configurationEpoch += 1;
+  legacyCredential = null;
   clearPromise ??= clearNativeRefresh();
   await clearPromise;
 }

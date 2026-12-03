@@ -45,7 +45,8 @@ export type LegacyRefreshState = {
   module: HomeWidgetRefreshModule | null;
   getEpoch(): number;
   setEpoch(epoch: number): void;
-  awaitClear(): Promise<void>;
+  /** The pending clear, read without yielding so a later clear still wins the epoch race. */
+  pendingClear(): Promise<void> | null;
   clear(): Promise<void>;
   getRevoked(): LegacyRefreshRevocation | null;
   setRevoked(value: LegacyRefreshRevocation | null): void;
@@ -65,7 +66,10 @@ export async function syncLegacyHomeWidgetRefresh(
   if (native === null || isGlanceableFixtureHeld()) {
     return;
   }
-  await state.awaitClear();
+  const pendingClear = state.pendingClear();
+  if (pendingClear !== null) {
+    await pendingClear;
+  }
   const data = getLastHomeWidgetData();
   if (
     data === null ||

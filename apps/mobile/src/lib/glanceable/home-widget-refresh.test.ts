@@ -26,6 +26,21 @@ describe('syncHomeWidgetRefresh without a UTS session', () => {
     });
   });
 
+  it('lets a clear that starts while provisioning win the operation epoch', async () => {
+    const pending = syncHomeWidgetRefresh(CONTEXT);
+    await clearHomeWidgetRefresh();
+    await pending;
+    expect(mocks.configure).not.toHaveBeenCalled();
+  });
+
+  it('drops the cached legacy credential when the widget is cleared', async () => {
+    await syncHomeWidgetRefresh(CONTEXT);
+    await clearHomeWidgetRefresh();
+    await syncHomeWidgetRefresh(CONTEXT);
+    expect(mocks.legacyCredential).toHaveBeenCalledTimes(2);
+    expect(mocks.configure).toHaveBeenCalledTimes(2);
+  });
+
   it('releases a native org-loss refusal after an authoritative reconfirmation', async () => {
     mocks.uts = true;
     mocks.utsSupported = true;

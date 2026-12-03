@@ -4,9 +4,9 @@ import { z } from 'zod';
 import { callerOf } from './callers';
 import { withIdentityStore } from './db/client';
 import { FEED_DEPLOYMENTS, readConfig, type Env } from './env';
+import { revokedWidgetGrants } from './widget-grant-status';
 
 const SidsSchema = z.array(z.uuid()).min(1).max(200);
-const RowSchema = z.object({ id: z.string() });
 
 /**
  * The feed Worker's read of widget-grant state (bound as `UTS_WIDGET_GRANTS`). A widget grant
@@ -26,18 +26,11 @@ export class WidgetGrantReads extends WorkerEntrypoint<Env> {
     if (binding === undefined) return { status: 'unavailable' };
     try {
       const revoked = await withIdentityStore(binding.connectionString, this.ctx, store =>
-        store.rows(
-          {
-            text: `SELECT id::text AS id FROM uts.refresh_grants
-                   WHERE id = ANY($1::uuid[]) AND status <> 'active'`,
-            values: [parsed.data],
-          },
-          RowSchema
-        )
+        revokedWidgetGrants(store, parsed.data)
       );
       return WidgetGrantRevocationsSchema.parse({
         status: 'ok',
-        revoked: revoked.map(row => row.id),
+        revoked,
       });
     } catch (error) {
       console.error(

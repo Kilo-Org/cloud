@@ -899,6 +899,9 @@ keep environment snapshots and existing history/worktree recovery.
   provider restore adds `spec.workspaceSnapshot: { workspaceId, directory, sourceAllocationId }` to
   authorized route frames. Every later sibling receives the same provenance. Registration rejects
   supplied provenance. A wrapper without the `workspaceSnapshots` capability fails the restore.
+  One failure keeps its own cause: a wrapper HEAD-read timeout inside the restore step reports
+  `commit_read_timeout` (when the launch opted in) instead of `workspace_snapshot_start_failed`.
+  The recovery record, the "Start fresh" offer and the no-relaunch behavior are unchanged.
 - **Start fresh.** `getWorkspaceSnapshotRecovery` returns the descriptor's capture time only when
   the session's route failed a tail start on the current allocation. `removeWorkspaceSnapshot`
   deletes the caller's own workspace descriptor only while that recovery state exists, fences
@@ -1381,6 +1384,17 @@ the legacy profile restrictions.
   releases dispatch through an uncertain abort. Only known cleanup interruption signals are suppressed.
   Successful cleanup releases the barrier and re-arms confirmation from the original eligible close
   when no newer intake exists.
+- A GitLab code review carries a trusted publication target, derived at launch from the credential
+  repository's merge request IID and the issued grant's project path. Its summary is posted directly
+  with `glab`, so the wrapper's recovery signal is a completed `bash` (v1) or `shell` (v2) tool whose
+  own command is one canonical `glab api --method POST` to the target merge request's notes, or a
+  `--method PUT` on one of its notes, exiting 0. Quoted paths and backslash-newline continuations are
+  accepted, and the JSON body may come from `--input <path>` or a `--input -` here-doc whose body is
+  never read; a compound shell line, trailing command, read-only call, discussion, redirect or
+  another project or merge request keeps no signal. A missing signal buys the same single 15-second recovery prompt as
+  GitHub, with GitLab wording and no GitHub tool name. A rejected or timed-out submission and an
+  unverified summary warn with stable, countable text and continue ordinary finalization; the command
+  text is never logged or persisted. GitHub behavior and its MCP-based verification are unchanged.
 - Native deadline and quiet-drain failures are reported immediately. The wrapper parks later prompts
   while interruption is pending, even without auto-commit, and suppresses cancellation errors from
   that runtime until a new root turn opens. With auto-commit enabled, the wrapper commits and pushes
@@ -2083,6 +2097,26 @@ allocation/provider instance and wrapper identity; the attestation `resourceId` 
 served it. A socket reconnect on the same wrapper keeps the handle valid; allocation or wrapper
 replacement and authorization revocation invalidate it. Renewal checks current principal and
 organization membership bindings and never extends the delegation lifetime.
+
+A contained handle can also be bound to the sandbox egress that sends it. The platform adds
+`x-kilo-runtime-proxy-origin`, an HMAC of the sandbox egress ID, outside the sandbox. The
+Containers outbound handler sets it on facade API requests and Session Sync `/v1/` requests,
+and replaces any value from the sandbox. On Vercel, each runtime-proxy injection rule injects
+it with the handle, including Session Sync. Session Sync forwards the proof through its
+authorization binding to the same Sandbox DO check. The Sandbox
+DO denies a handle without its own proof, so a copied handle fails from another host or through
+another sandbox. The check applies only to providers whose platform egress adds the proof.
+AWS BYOC retains its existing authorization checks until its egress adds the proof.
+`RUNTIME_PROXY_ORIGIN_ENFORCE_IDS` lists the sandbox owner's user ID or the paying organization ID
+(the Containers billing payer or the Vercel BYOC organization). `*` covers every owner on
+Cloudflare Containers and Vercel. Empty or unset enforces nothing. The Sandbox DO reads
+the list on each request, so removing an ID stops enforcement at once, also for running
+allocations. Allocations that started before this check are exempt until they stop. A local
+HTTP development facade (`http://host.docker.internal:<port>`) is also exempt: local workerd
+intercepts container egress only on ports 80 and 443, so local facade requests never get a proof.
+HTTPS local facades still require a proof. The facade removes the header before the upstream call.
+Deploy Session Sync proof forwarding before the Cloud Agent origin gate. Requests without a
+proof omit the new binding field, so older Cloud Agent bindings still accept their request shape.
 
 Because the handle is scope-wide, revoking one member's handle no longer stops another member's
 in-flight model calls while a surviving member can still serve; that member's **new** sends are still
@@ -2949,8 +2983,11 @@ before merging the enforcement release. A PR merge alone is not the deployment g
    Allocations do not require proof yet. Session Sync still omits the proof when
    it calls the authorization binding, so its deployment order does not matter.
 2. **Enforcement:** Deploy Session Sync proof forwarding before Cloud Agent.
-   Cloud Agent then marks new allocations and requires their platform proof.
-   Existing allocations remain exempt until they stop.
+   Cloud Agent then marks new allocations and requires their platform proof
+   for owners in `RUNTIME_PROXY_ORIGIN_ENFORCE_IDS` on providers whose egress adds it.
+   Existing allocations remain exempt until they stop. Production `wrangler.jsonc`
+   does not set the list, so the release enforces nothing until an operator sets it.
+   Enroll a test user or organization first, then set `*`.
 
 Before the enforcement release, verify that every active Cloud Agent version has
 the compatibility readers and outbound proof injection. Search Worker logs for
@@ -2961,6 +2998,12 @@ Readers treat a value that is not exactly one proof, such as a joined duplicate,
 as absent. Keep the releases separate;
 deploying both PRs together removes the compatibility boundary. For a rollback after
 enforcement, use the compatibility release as the Cloud Agent rollback target.
+
+Automatic deployments run Session Sync before Cloud Agent when both services change.
+Cloud Agent also waits for Session Ingest when that dependency is selected.
+A failed prerequisite blocks Cloud Agent. For single-Worker manual deployments,
+deploy Session Sync first.
+Keep Session Sync proof forwarding active until Cloud Agent has rolled back.
 
 ### Containers allowlist and runtime facade
 

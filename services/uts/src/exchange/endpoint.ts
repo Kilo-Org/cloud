@@ -7,6 +7,7 @@ import {
   UTS_ACCESS_TOKEN_TYPE_URN,
   UTS_EXCHANGED_TOKEN_MAX_LIFETIME_SECONDS,
   UTS_EXCHANGE_MIN_SUBJECT_SECONDS,
+  UTS_RUNTIME_DELEGATION_MAX_SECONDS,
   UTS_WORK_GRANT_TOKEN_TYPE,
   UTS_TOKEN_EXCHANGE_STS_SCOPE,
   UtsAccessTokenClaimsSchema,
@@ -207,8 +208,16 @@ export async function handleTokenExchange(
   }
   const actor = checked.caller.workload;
   const rules = utsExchangeRules(actor);
-  if (!rules.some(rule => rule.environments.includes(config.environment))) {
+  const environmentRules = rules.filter(rule => rule.environments.includes(config.environment));
+  if (environmentRules.length === 0) {
     return invalidClient('the STS token does not allow this exchange');
+  }
+  // Cloud Agent delegation stays off until `UTS_RUNTIME_DELEGATION_MODE` supplies its store.
+  if (
+    exchange.runtime === undefined &&
+    environmentRules.every(rule => rule.source === 'access_token' && rule.renewable)
+  ) {
+    return oauthError('unsupported_grant_type', 400);
   }
   const callerWait = exchangeRetryAfter(exchange.windows, 'caller', actor, exchange.now());
   if (callerWait !== null) return slowDown('caller', callerWait);
@@ -257,6 +266,9 @@ export async function handleTokenExchange(
   if (resourceOriginOf(config.environment, audienceOfScope(scope)) !== resource) {
     return oauthError('invalid_target', 400, 'resource must be the exact resource of the scope');
   }
+  if (policy.source === 'access_token' && policy.renewable && exchange.runtime === undefined) {
+    return oauthError('unsupported_grant_type', 400);
+  }
 
   // 3. The subject token.
   const nowSeconds = Math.floor(exchange.now() / 1000);
@@ -277,12 +289,8 @@ export async function handleTokenExchange(
     const service = exchange.work;
     if (service === undefined)
       return oauthError('invalid_grant', 400, 'work source exchange is disabled');
-    const subjectWait = exchangeRetryAfter(
-      exchange.windows,
-      'subject',
-      parsedId.data,
-      exchange.now()
-    );
+    const grantId = parsedId.data.toLowerCase();
+    const subjectWait = exchangeRetryAfter(exchange.windows, 'subject', grantId, exchange.now());
     if (subjectWait !== null) return slowDown('subject', subjectWait);
     return await exchangeWorkSource({
       config,
@@ -290,7 +298,7 @@ export async function handleTokenExchange(
       maximumLifetime: scopeEntry.maxLifetimeSeconds,
       actor,
       rule: policy,
-      grantId: parsedId.data,
+      grantId,
       target: target.data,
       service,
       sign: deps.sign,
@@ -302,7 +310,7 @@ export async function handleTokenExchange(
     if (!parsed.success || parsed.data <= nowSeconds) {
       return oauthError('invalid_request', 400, 'session_deadline must be a future Unix timestamp');
     }
-    deadline = parsed.data;
+    deadline = Math.min(parsed.data, nowSeconds + UTS_RUNTIME_DELEGATION_MAX_SECONDS);
   }
   const verified = await verifySubject(
     subjectToken,
@@ -346,6 +354,8 @@ export async function handleTokenExchange(
     remaining,
     (deadline ?? claims.exp) - nowSeconds
   );
+  // The one `exp` of the issued token: stored-deadline check and signer both use it.
+  const expiresAt = nowSeconds + lifetime;
 
   // 6. The statement.
   const input: DelegatedExchangeInput = {
@@ -370,7 +380,7 @@ export async function handleTokenExchange(
       stored = await deps.grants(grants => grants.exchangeDelegated(input));
     } else {
       const runtime = exchange.runtime;
-      if (runtime === undefined) return temporarilyUnavailable();
+      if (runtime === undefined) return oauthError('unsupported_grant_type', 400);
       delegationId = crypto.randomUUID();
       const pepper = await runtime.pepper(delegationId);
       if (pepper === null) return temporarilyUnavailable();
@@ -379,6 +389,7 @@ export async function handleTokenExchange(
         id: delegationId,
         deadline: new Date(deadline * 1000),
         pepper,
+        tokenExpiresAt: new Date(expiresAt * 1000),
       });
     }
   } catch (error) {
@@ -394,7 +405,7 @@ export async function handleTokenExchange(
   // 7. The signer call.
   const issued = UtsAccessTokenClaimsSchema.parse({
     iss: config.endpoints.issuer,
-    exp: nowSeconds + lifetime,
+    exp: expiresAt,
     aud: audienceOfScope(scope),
     sub: claims.sub,
     client_id: claims.client_id,

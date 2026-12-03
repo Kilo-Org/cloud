@@ -32,7 +32,7 @@ async function insertCustomLlm(credentials: CustomLlmCredentials) {
   await insertCustomLlmForTest(
     PUBLIC_ID,
     definition,
-    testCustomLlmCredentialsEnvelope(credentials)
+    testCustomLlmCredentialsEnvelope(JSON.stringify(credentials))
   );
 }
 
@@ -60,10 +60,9 @@ describe('getProvider custom LLM credentials', () => {
     await cleanupDbForTest();
   });
 
-  it('routes secure_proxy credentials through the proxy in base_url', async () => {
+  it('routes a secure proxy custom LLM', async () => {
     await insertCustomLlm({
       type: 'secure_proxy',
-      proxy_secret: 'proxy-secret',
       config: {
         url: 'https://llm.example.com/v1/chat/completions',
         extra_headers: { Authorization: 'Bearer upstream-key' },
@@ -79,7 +78,7 @@ describe('getProvider custom LLM credentials', () => {
         type: 'custom',
         apiUrl: 'https://llm.example.com/v1/chat/completions',
         disableUrlSuffix: true,
-        apiKey: 'proxy-secret',
+        apiKey: '',
         secureProxy: {
           url: 'https://secure-proxy.example.com/api/proxy',
           upstreamAuthHeaders: { Authorization: 'Bearer upstream-key' },

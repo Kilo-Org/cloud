@@ -1,5 +1,7 @@
 import {
   BOT_LAUNCH_PURPOSES,
+  BOT_RUNTIME_PROVIDER_BY_PURPOSE,
+  BotRuntimePurposeSchema,
   BotRuntimeIssueSchema,
   BotRuntimeLinkSchema,
   KILO_GATEWAY_AUDIENCE,
@@ -13,6 +15,7 @@ import {
   type BotRuntimeLink,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
+import { runtimeAuthorizationMaximumLifetimeMs } from '@kilocode/worker-utils/runtime-authorization-contract';
 import { z } from 'zod';
 import type { AccessTokenKeys } from '../account/bearer';
 import { withIdentityStore, type WaitUntil } from '../db/client';
@@ -33,12 +36,18 @@ const Registered = z.object({
   status: z.enum(['registered', 'invalid_grant', 'pepper_unavailable']),
 });
 const Issued = z.object({
+  outcome: z.literal('issued'),
   grant_id: z.uuid(),
   subject: z.string(),
   organization_id: z.uuid().nullable(),
+  purpose: BotRuntimePurposeSchema,
   token_id: z.uuid(),
   lifetime_seconds: z.number().int().positive(),
 });
+const IssueResult = z.discriminatedUnion('outcome', [
+  Issued,
+  z.object({ outcome: z.literal('pepper_unavailable') }),
+]);
 const Revoked = z.object({ entries: StatementFeedEntriesSchema });
 
 export type ValidateBotRuntimeLink = (
@@ -60,7 +69,7 @@ export type BotRuntimeStore = {
   read(input: Lease): Promise<BotRuntimeLink | null>;
   issue(
     input: Lease & { pepper: PepperProof; issuedAt: Date }
-  ): Promise<z.infer<typeof Issued> | null>;
+  ): Promise<z.infer<typeof IssueResult> | null>;
   revoke(input: Lease): Promise<z.infer<typeof Revoked> | null>;
 };
 
@@ -103,7 +112,7 @@ export function botRuntimeDelegations(connection: string, context: WaitUntil): B
       return statement(
         'SELECT * FROM uts.renew_bot_runtime_delegation($1, $2, $3, $4, $5)',
         [environment, id, pepper.generation, pepper.tag, issuedAt],
-        Issued
+        IssueResult
       );
     },
     revoke({ environment, id }: Lease) {
@@ -140,6 +149,7 @@ async function botRuntimeToken(
     issuedAt: new Date(now * 1000),
   });
   if (row === null) return invalidGrant();
+  if (row.outcome === 'pepper_unavailable') return temporarilyUnavailable();
   const claims = UtsAccessTokenClaimsSchema.parse({
     iss: runtime.config.endpoints.issuer,
     aud: KILO_GATEWAY_AUDIENCE,
@@ -154,6 +164,8 @@ async function botRuntimeToken(
     req: UTS_RUNTIME_DELEGATION_ACTOR,
     workflow_grant: true,
     workflow_root: row.grant_id,
+    bot_purpose: row.purpose,
+    bot_provider: BOT_RUNTIME_PROVIDER_BY_PURPOSE[row.purpose],
     target: `workspace_${id}`,
     ...(row.organization_id === null ? {} : { org: row.organization_id }),
     env: runtime.config.environment,
@@ -256,6 +268,13 @@ export async function issueBotRuntime(
       organizationId: claims.org ?? null,
     });
     if (!link.success) return invalidGrant();
+    if (
+      session_id !== `workspace_${claims.jti}` ||
+      session_deadline !==
+        claims.iat + runtimeAuthorizationMaximumLifetimeMs('cloud-agent-next') / 1000
+    ) {
+      return invalidGrant();
+    }
     const subjectWait = exchangeRetryAfter(deps.windows, 'subject', claims.sid, nowMs);
     if (subjectWait !== null)
       return jsonResponse({ error: 'slow_down', limit: 'subject' }, 429, {

@@ -9,7 +9,7 @@
     "predev:prod-db": "pnpm run copy:swagger-ui-assets",
     "dev:prod-db": "USE_PRODUCTION_DB=true bash ../../scripts/dev.sh",
     "prebuild": "pnpm run copy:swagger-ui-assets",
-    "build": "node ../../scripts/secrets-migration/batch-copy/vercel-export-build.mjs kilocode-app && pnpm -s script src/scripts/check-admin-allowed-networks.ts && next build",
+    "build": "pnpm -s script src/scripts/check-admin-allowed-networks.ts && next build",
     "start": "next start",
     "stripe": "stripe listen --all-snapshot --forward-to http://localhost:${STRIPE_FORWARD_PORT:-$(cat ../../.dev-port 2>/dev/null || echo 3000)}/api/stripe/webhook",
     "lint": "pnpm -w exec oxlint --config .oxlintrc.json apps/web/src",
@@ -190,6 +190,7 @@
   "devDependencies": {
     "@chromatic-com/playwright": "0.12.8",
     "@jest/globals": "30.3.0",
+    "@kilocode/worker-uts-auth": "workspace:*",
     "@octokit/graphql-schema": "15.26.1",
     "@playwright/test": "1.65.0",
     "@swc/jest": "0.2.39",

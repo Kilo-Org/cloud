@@ -2,7 +2,6 @@ import type {
   AutoRouter,
   BenchmarkKind,
   BenchmarkModelSummary,
-  BenchmarkProfileFailureClass,
   BenchmarkProfileStatus,
   BenchmarkRegistryFailedEntry,
   BenchmarkRun,
@@ -73,6 +72,7 @@ import {
   profileFailureAssignments,
   profileFailureResetAssignments,
   wireProfileFailure,
+  type BenchmarkLaneFailureClass,
   type ProfileFailure,
 } from './profile-failure';
 
@@ -3113,7 +3113,7 @@ export function recordLaneFailureStatement(
     rep: number;
     chunk: number;
     shard: number;
-    failureClass: BenchmarkProfileFailureClass;
+    failureClass: BenchmarkLaneFailureClass;
     failedAtIso: string;
   }
 ) {
@@ -3143,7 +3143,7 @@ export async function recordLaneFailure(
     rep: number;
     chunk: number;
     shard: number;
-    failureClass: BenchmarkProfileFailureClass;
+    failureClass: BenchmarkLaneFailureClass;
   },
   failedAtIso: string = new Date().toISOString()
 ): Promise<void> {

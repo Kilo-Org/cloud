@@ -16,16 +16,19 @@ jest.mock('@/lib/glanceable-agents-snapshot-server', () => ({
   buildHomeWidgetResponseForUser: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
-  db: { insert: jest.fn(), delete: jest.fn() },
+  db: { insert: jest.fn(), delete: jest.fn(), transaction: jest.fn() },
 }));
 
-type MockDb = { insert: jest.Mock; delete: jest.Mock };
+type MockDb = { insert: jest.Mock; delete: jest.Mock; transaction: jest.Mock };
 const mockDb = db as unknown as MockDb;
 
 const token = 'ab'.repeat(32);
 const principal = {
   userId: 'oauth/widget-user',
   organizationId: '11111111-1111-4111-8111-111111111111',
+  grantId: null,
+  grantRevision: null,
+  grantExpiresAt: null,
 };
 const auth = jest.mocked(authenticateHomeWidget);
 const source = jest.mocked(buildHomeWidgetResponseForUser);
@@ -33,6 +36,8 @@ const values = jest.fn();
 const conflict = jest.fn();
 const returning = jest.fn();
 const where = jest.fn();
+const execute = jest.fn();
+const foreignRows = jest.fn();
 
 beforeEach(() => {
   jest.clearAllMocks();
@@ -49,6 +54,14 @@ beforeEach(() => {
   mockDb.insert.mockReturnValue({ values });
   where.mockResolvedValue(undefined);
   mockDb.delete.mockReturnValue({ where });
+  foreignRows.mockResolvedValue([]);
+  mockDb.transaction.mockImplementation(async (run: (tx: unknown) => Promise<unknown>) =>
+    run({
+      execute,
+      select: () => ({ from: () => ({ where: () => ({ limit: foreignRows }) }) }),
+      insert: mockDb.insert,
+    })
+  );
 });
 
 function post(body: unknown): NextRequest {

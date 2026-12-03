@@ -21,6 +21,9 @@ export const UtsWorkGrantTargetSchema = z
   .max(512)
   .regex(/^[^\s\p{Cc}]+$/u);
 export const UtsFindingTargetSchema = z.templateLiteral(['finding:', z.uuid()]);
+const SecurityAttemptTargetSchema = z
+  .templateLiteral(['finding:', z.uuid(), ':', z.string().regex(/^[0-9a-f]{64}$/)])
+  .refine(target => target === target.toLowerCase());
 export const UtsInstallationTargetSchema = z.templateLiteral(['installation:', z.uuid()]);
 export const BotRuntimeSessionIdSchema = z.templateLiteral(['workspace_', z.uuid()]);
 export const BotRuntimeIssueSchema = z.strictObject({
@@ -33,10 +36,38 @@ export const BOT_LAUNCH_PURPOSES = {
   'cloud-agent-next:github-bot.session.launch': 'github-bot',
   'cloud-agent-next:discord.session.launch': 'discord-bot',
 } as const;
+export const BOT_RUNTIME_PROVIDER_BY_PURPOSE = {
+  'slack-bot': 'slack',
+  'github-bot': 'github',
+  'discord-bot': 'discord',
+} as const;
+export const BotRuntimePurposeSchema = z.enum(['slack-bot', 'github-bot', 'discord-bot']);
+export const BotRuntimeClaimFields = {
+  bot_purpose: BotRuntimePurposeSchema.optional(),
+  bot_provider: z.enum(['slack', 'github', 'discord']).optional(),
+};
+
+export function isValidBotRuntimeBinding(claims: {
+  bot_purpose?: z.infer<typeof BotRuntimePurposeSchema> | undefined;
+  bot_provider?: string | undefined;
+  scope: string;
+  req?: string | undefined;
+  workflow_root?: string | undefined;
+  target?: string | undefined;
+}) {
+  if (claims.bot_purpose === undefined) return claims.bot_provider === undefined;
+  return (
+    claims.bot_provider === BOT_RUNTIME_PROVIDER_BY_PURPOSE[claims.bot_purpose] &&
+    claims.scope === 'kilo-gateway:inference' &&
+    claims.req === 'cloud-agent-next' &&
+    claims.workflow_root !== undefined &&
+    BotRuntimeSessionIdSchema.safeParse(claims.target).success
+  );
+}
 export const BotRuntimeLinkSchema = z.strictObject({
   grantId: z.uuid(),
   subject: z.string().min(1).max(255),
-  purpose: z.enum(['slack-bot', 'github-bot', 'discord-bot']),
+  purpose: BotRuntimePurposeSchema,
   target: UtsInstallationTargetSchema,
   organizationId: z.uuid().nullable(),
 });
@@ -46,8 +77,6 @@ export const UtsSecurityConfigTargetSchema = z.templateLiteral(['security-config
 export const UtsReviewInstallationTargetSchema = z.templateLiteral([
   'review-installation:',
   z.uuid(),
-  ':',
-  z.union([z.string().regex(/^[1-9][0-9]{0,19}$/), z.uuid()]),
 ]);
 export const UtsReviewAttemptTargetSchema = z.templateLiteral(['review-attempt:', z.uuid()]);
 
@@ -58,7 +87,7 @@ export const UtsWorkGrantRootTargetSchema = z.union([
 
 const SecurityRunInput = z.strictObject({
   grant_id: z.uuid(),
-  target: UtsFindingTargetSchema,
+  target: SecurityAttemptTargetSchema,
   scope: z.enum([
     'cloud-agent-next:security-analysis.control',
     'kilo-gateway:security-analysis.inference',
@@ -81,6 +110,12 @@ export const WorkGrantLinkSchema = z.union([
 export const WorkGrantRevokeSchema = z.strictObject({
   grant_id: z.uuid(),
   target: UtsWorkGrantTargetSchema,
+});
+export const WorkGrantRootRevokeSchema = WorkGrantRevokeSchema.extend({
+  target: UtsWorkGrantRootTargetSchema,
+});
+export const WebWorkGrantRevokeSchema = WorkGrantRevokeSchema.extend({
+  target: UtsWorkGrantRootTargetSchema.or(UtsInstallationTargetSchema),
 });
 
 export const SecurityPrincipalRequestSchema = z.strictObject({

@@ -1,5 +1,5 @@
 import 'server-only';
-import { eq, and, sql } from 'drizzle-orm';
+import { eq, and, inArray, sql } from 'drizzle-orm';
 import {
   kilocode_users,
   uts_web_authority_outbox,
@@ -63,7 +63,7 @@ type WebAuthorityKind = keyof typeof webAuthorityPayloads;
 type WebAuthorityEvent = {
   [Kind in WebAuthorityKind]: { kind: Kind; body: z.input<(typeof webAuthorityPayloads)[Kind]> };
 }[WebAuthorityKind];
-type UserAuthorityEvent = Exclude<WebAuthorityEvent, { kind: 'sso-organization' }>;
+export type UserAuthorityEvent = Exclude<WebAuthorityEvent, { kind: 'sso-organization' }>;
 type OrganizationAuthorityEvent = Extract<WebAuthorityEvent, { kind: 'sso-organization' }>;
 type UserAuthorityInput = UserAuthorityEvent & { subject: string };
 type AuthorityInput = WebAuthorityEvent & { subject: string };
@@ -72,6 +72,27 @@ export function webAuthorityEnabled(): boolean {
   return (
     process.env.UTS_WEB_AUTHORITY_SCRUB === 'on' && process.env.UTS_WEB_AUTHORITY_OUTBOX === 'on'
   );
+}
+
+/**
+ * The sender generation shared by the heartbeat renewal, the outbox enqueue and
+ * the hold reservation.
+ *
+ * A writer takes the lock shared and keeps it to commit; renewal takes it
+ * exclusive, so no writer can insert work between the emptiness read and the
+ * heartbeat acceptance. A renewal that already returned false cannot undo a
+ * later accepted one — it never publishes.
+ */
+const senderFenceKey = 'web-uts-authority-sender';
+
+export async function acquireWebAuthoritySenderFence(tx: DrizzleTransaction): Promise<void> {
+  await tx.execute(
+    sql`SELECT pg_advisory_xact_lock_shared(hashtextextended(${senderFenceKey}, 0))`
+  );
+}
+
+export async function lockWebAuthoritySenderFence(tx: DrizzleTransaction): Promise<void> {
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${senderFenceKey}, 0))`);
 }
 
 export function userAuthorityActor(id: string | null | undefined, fallback: string): string {
@@ -180,15 +201,17 @@ export async function enqueueOrganizationAuthority(
 
 export async function advanceUserAuthorityVersion(tx: DrizzleTransaction, subject: string) {
   if (!webAuthorityEnabled()) return;
-  await tx.execute(sql`
+  const updated = await tx.execute(sql`
     INSERT INTO ${uts_web_authority_versions} AS v (stream, subject, source_version)
     SELECT 'user', u.id, 1 + greatest(floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint,
       floor(extract(epoch FROM u.updated_at) * 1000)::bigint)
     FROM ${kilocode_users} u WHERE u.id = ${subject}
     ON CONFLICT (stream, subject) DO UPDATE
       SET source_version = greatest(v.source_version + 1, excluded.source_version)
-      WHERE NOT v.deleted
+      WHERE NOT v.deleted AND NOT v.hold_required
+    RETURNING subject
   `);
+  if (updated.rowCount !== 1) throw new Error('Enrolled authority mutation has no prepared hold');
 }
 
 export async function captureDeletedUserAuthority(
@@ -219,9 +242,17 @@ export async function captureDeletedUserAuthority(
 async function enqueue(
   tx: DrizzleTransaction,
   stream: 'user' | 'organization',
-  events: readonly AuthorityInput[]
+  input: readonly AuthorityInput[]
 ): Promise<void> {
-  if (events.length === 0) return;
+  if (input.length === 0) return;
+  // The version and outbox keys are text; the organization row and every hold
+  // key use the canonical lowercase spelling, so an uppercase caller cannot
+  // open a second subject beside the enrolled one.
+  const events =
+    stream === 'organization'
+      ? input.map(event => ({ ...event, subject: event.subject.toLowerCase() }))
+      : input;
+  if (webAuthorityEnabled()) await acquireWebAuthoritySenderFence(tx);
   const rows = events.map(event => ({
     ...event,
     terminal:
@@ -250,7 +281,7 @@ async function enqueue(
       ON CONFLICT (stream, subject) DO UPDATE SET
         source_version = greatest(v.source_version + (SELECT size FROM batch WHERE batch.subject = excluded.subject), excluded.source_version),
         deleted = excluded.deleted
-      WHERE NOT v.deleted
+      WHERE NOT v.deleted AND NOT v.hold_required
       RETURNING subject, source_version
     ), ordered AS (
       SELECT *, row_number() OVER (PARTITION BY subject ORDER BY ordinal) AS item FROM input
@@ -262,6 +293,22 @@ async function enqueue(
     FROM ordered JOIN versions USING (subject) JOIN batch USING (subject)
     WHERE NOT batch.terminal OR ordered.terminal
   `);
+  const [held] = await tx
+    .select({ subject: uts_web_authority_versions.subject })
+    .from(uts_web_authority_versions)
+    .where(
+      and(
+        eq(uts_web_authority_versions.stream, stream),
+        eq(uts_web_authority_versions.hold_required, true),
+        eq(uts_web_authority_versions.deleted, false),
+        inArray(uts_web_authority_versions.subject, [
+          ...new Set(events.map(event => event.subject)),
+        ])
+      )
+    )
+    .limit(1);
+  if (held) throw new Error('Enrolled authority mutation has no prepared hold');
+
   const terminalSubjects = rows.filter(row => row.terminal).map(row => row.subject);
   if (terminalSubjects.length > 0) {
     // Deletion subsumes all prior operations and removes any queued email or credential data.

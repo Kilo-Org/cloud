@@ -5,10 +5,13 @@
   "compatibility_date": "2026-10-01",
   "compatibility_flags": ["nodejs_compat"],
   "vars": {
-    "ENVIRONMENT": "production",
+    // Not production: this fixture binds no STS bundle. Only `development` changes a runtime
+    // token's env claim, so `test` keeps production semantics while reading the plain secret below.
+    "ENVIRONMENT": "test",
     "CLOUD_AGENT_CONTAINER_CONCURRENCY_DISABLED": "true",
     "WORKER_URL": "https://worker.example.com",
     "NEXTAUTH_SECRET": "cloud-agent-integration-test-secret",
+    "RUNTIME_PROXY_ORIGIN_ENFORCE_IDS": "*",
   },
   "rules": [{ "type": "Text", "globs": ["**/*.sql"], "fallthrough": true }],
   "durable_objects": {

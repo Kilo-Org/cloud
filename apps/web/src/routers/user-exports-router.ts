@@ -227,10 +227,10 @@ function requireSignedInSession(ctx: Pick<TRPCContext, 'authViaToken' | 'deviceS
  * `kilo_user_id` is the requester in both cases. For an organization export it records
  * who asked, not whose data it holds.
  */
-async function createExportRequest(subject: {
-  kiloUserId: string;
-  organizationId: string | null;
-}): Promise<UserExportRow> {
+async function createExportRequest(
+  subject: { kiloUserId: string; organizationId: string | null },
+  browserSession?: TRPCContext
+): Promise<UserExportRow> {
   const isOrg = subject.organizationId !== null;
   // Serialises concurrent requests for the same subject. Keyed on the organization for
   // an org export so two different admins contend on the same lock.
@@ -309,6 +309,10 @@ async function createExportRequest(subject: {
       exportId: row.id,
       generation: row.dispatch_generation,
       kiloUserId: subject.kiloUserId,
+      // Only a personal export dispatched from a UTS browser session names that session, so
+      // the Worker can authenticate the owner from it. An organization export, and every
+      // other cohort, keeps the service assertion the retry paths use.
+      ...(browserSession?.scopedUtsBrowserSession === true ? { browserSession } : {}),
     });
   return row;
 }
@@ -447,7 +451,7 @@ export const userExportsRouter = createTRPCRouter({
 
   request: baseProcedure.mutation(async ({ ctx }) => {
     requireSignedInSession(ctx);
-    const row = await createExportRequest({ kiloUserId: ctx.user.id, organizationId: null });
+    const row = await createExportRequest({ kiloUserId: ctx.user.id, organizationId: null }, ctx);
     return serialize(row);
   }),
 

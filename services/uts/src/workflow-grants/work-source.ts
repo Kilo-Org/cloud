@@ -9,15 +9,14 @@ import {
   UTS_WORK_GRANT_DERIVE_SCOPE,
   UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS,
   UtsAccessTokenClaimsSchema,
-  UtsFindingTargetSchema,
   UtsInstallationTargetSchema,
-  UtsReviewAttemptTargetSchema,
   UtsReviewInstallationTargetSchema,
   UtsSecurityConfigTargetSchema,
   WorkGrantDeriveSchema,
   WorkGrantLinkSchema,
   WorkflowGrantResponseSchema,
   WorkGrantRevokeSchema,
+  WebWorkGrantRevokeSchema,
   type WorkGrantExchangeRule,
   audienceOfScope,
 } from '@kilocode/uts-contracts';
@@ -50,14 +49,7 @@ export function workSourceEnrollment(input: {
     (purpose === 'security-auto-analysis' &&
       UtsSecurityConfigTargetSchema.safeParse(target).success) ||
     (purpose === 'code-review' && UtsReviewInstallationTargetSchema.safeParse(target).success);
-  if (
-    !root &&
-    purpose === 'security-auto-analysis' &&
-    !UtsFindingTargetSchema.safeParse(target).success
-  )
-    return null;
-  if (!root && purpose === 'code-review' && !UtsReviewAttemptTargetSchema.safeParse(target).success)
-    return null;
+  if (!root && (purpose === 'security-auto-analysis' || purpose === 'code-review')) return null;
   if (
     (purpose === 'slack-bot' || purpose === 'github-bot' || purpose === 'discord-bot') &&
     !UtsInstallationTargetSchema.safeParse(target).success
@@ -101,6 +93,7 @@ export type WorkGrantService = {
   store: WorkSources;
   resolvePrincipal: SecurityPrincipalResolver;
   validateLink: WorkGrantLinkValidator;
+  securityEnabled: boolean;
 };
 
 export type WorkGrantLinkValidator = (
@@ -129,6 +122,7 @@ export async function handleWorkSourceDerive(
     callers: ServiceTokenVerifier;
     store: WorkSources;
     validateLink: WorkGrantLinkValidator;
+    securityEnabled: boolean;
   }
 ): Promise<Response> {
   if (request.method !== 'POST') {
@@ -151,6 +145,8 @@ export async function handleWorkSourceDerive(
       rule.environments.includes(environment)
   );
   if (rule === undefined) return jsonResponse({ error: 'insufficient_scope' }, 403);
+  if (rule.purpose === 'security-auto-analysis' && !deps.securityEnabled)
+    return jsonResponse({ error: 'not_found' }, 404);
   const lookup = { environment, actor: caller.workload, rule, grantId: grant_id };
   const invalid = () => oauthError('invalid_grant', 400, 'the root or job is invalid or revoked');
   try {
@@ -188,6 +184,7 @@ export async function exchangeWorkSource(input: {
 }): Promise<Response> {
   const { service, config, actor, rule, grantId, target } = input;
   const invalid = () => oauthError('invalid_grant', 400, 'the work source is invalid or revoked');
+  if (rule.purpose === 'security-auto-analysis' && !service.securityEnabled) return invalid();
   const lookup = { environment: config.environment, actor, rule, grantId, target };
   try {
     let linkValidated = false;
@@ -210,7 +207,7 @@ export async function exchangeWorkSource(input: {
     if (stored.outcome === 'resolve_principal') {
       const request = SecurityPrincipalRequestSchema.parse({
         org: stored.org_id,
-        target,
+        target: target.split(':', 2).join(':'),
         grant_id: grantId,
       });
       const resolved = await service.resolvePrincipal(request);
@@ -260,6 +257,10 @@ export async function exchangeWorkSource(input: {
   }
 }
 
+export type WebWorkGrantRevokeValidator = (
+  input: z.infer<typeof WebWorkGrantRevokeSchema>
+) => Promise<'valid' | 'not_found' | 'unavailable'>;
+
 export async function handleWorkSourceRevoke(
   request: Request,
   deps: {
@@ -267,6 +268,7 @@ export async function handleWorkSourceRevoke(
     callers: ServiceTokenVerifier;
     store: WorkSources;
     publish: FeedPublish;
+    validateWebRevocation: WebWorkGrantRevokeValidator;
   }
 ): Promise<Response> {
   if (request.method !== 'POST') {
@@ -280,10 +282,20 @@ export async function handleWorkSourceRevoke(
   const body = WorkGrantRevokeSchema.safeParse(await request.json().catch(() => null));
   if (!body.success) return oauthError('invalid_request', 400, 'grant_id and target are required');
   try {
+    if (caller.workload === 'web') {
+      const revocation = WebWorkGrantRevokeSchema.safeParse(body.data);
+      if (!revocation.success) return jsonResponse({ error: 'not_found' }, 404);
+      const verified = await deps.validateWebRevocation({
+        ...revocation.data,
+        grant_id: revocation.data.grant_id.toLowerCase(),
+      });
+      if (verified === 'unavailable') return temporarilyUnavailable();
+      if (verified !== 'valid') return jsonResponse({ error: 'not_found' }, 404);
+    }
     const result = await deps.store.revoke({
       environment: deps.config.environment,
       actor: caller.workload,
-      grantId: body.data.grant_id,
+      grantId: body.data.grant_id.toLowerCase(),
       target: body.data.target,
     });
     if (result.outcome === 'not_found') return jsonResponse({ error: 'not_found' }, 404);

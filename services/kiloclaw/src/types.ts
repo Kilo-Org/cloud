@@ -21,6 +21,7 @@ export type KiloClawEnv = {
   SNAPSHOT_RESTORE_QUEUE?: Queue<SnapshotRestoreMessage>;
 
   STS?: BundleBinding;
+  PROVIDER_SECRETS_SOURCE?: string;
   SECRETS_COMPARE_ENABLED?: string;
 
   // Backend app origin for internal API calls (e.g. instance-ready email)

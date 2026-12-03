@@ -68,6 +68,12 @@
       "entrypoint": "FeedReads",
       "props": { "caller": "uts-feed" },
     },
+    {
+      "binding": "UTS_WIDGET_GRANTS",
+      "service": "uts",
+      "entrypoint": "WidgetGrantReads",
+      "props": { "caller": "uts-feed" },
+    },
   ],
   "env": {
     "staging": {
@@ -104,6 +110,12 @@
           "entrypoint": "FeedReads",
           "props": { "caller": "uts-feed-staging" },
         },
+        {
+          "binding": "UTS_WIDGET_GRANTS",
+          "service": "uts-staging",
+          "entrypoint": "WidgetGrantReads",
+          "props": { "caller": "uts-feed-staging" },
+        },
       ],
     },
     // Local development only; no deploy workflow targets this name.
@@ -130,6 +142,12 @@
           "binding": "UTS_FEED_READS",
           "service": "uts-local",
           "entrypoint": "FeedReads",
+          "props": { "caller": "uts-feed-local" },
+        },
+        {
+          "binding": "UTS_WIDGET_GRANTS",
+          "service": "uts-local",
+          "entrypoint": "WidgetGrantReads",
           "props": { "caller": "uts-feed-local" },
         },
       ],

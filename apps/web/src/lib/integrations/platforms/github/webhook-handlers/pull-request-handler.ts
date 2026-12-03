@@ -40,6 +40,8 @@ import { isNonTerminalCodeReviewStatus } from '@/lib/code-reviews/dispatch/dispa
 import { codeReviewWorkerClient } from '@/lib/code-reviews/client/code-review-worker-client';
 import { updateCheckRunId } from '@/lib/code-reviews/db/code-reviews';
 import { resolvePullRequestCheckoutRef } from './pull-request-checkout-ref';
+import { automatedReviewBranchExclusion } from '@/lib/code-reviews/core/branch-exclusions';
+import { logBranchExclusionSkip } from '@/lib/code-reviews/core/branch-exclusion-log';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { getCodeReviewActionRequiredState } from '@/lib/code-reviews/action-required';
 
@@ -141,6 +143,16 @@ export async function handlePullRequestCodeReview(
     const skipBotPullRequests = config.skip_bot_pull_requests ?? true;
     const isBotPullRequestSkip = skipBotPullRequests && pull_request.user.type === 'Bot';
 
+    // Branch exclusions skip automatic admission the same way bots do. Computed here so
+    // the merge-commit path defers to it too: a merge head on an excluded branch must not be
+    // re-pointed to a new SHA with a fresh check run, which would keep alive a review the
+    // exclusion is meant to skip. Manual reviews and direct user retries never reach this
+    // handler, so a person's explicit request is unaffected.
+    const branchExclusionScope = automatedReviewBranchExclusion(config, {
+      repositoryId: repository.id,
+      headBranch: pull_request.head.ref,
+    });
+
     if (
       config?.repository_selection_mode === 'selected' &&
       Array.isArray(config?.selected_repository_ids)
@@ -183,6 +195,7 @@ export async function handlePullRequestCodeReview(
     const mergeHeadContent =
       payload.action === GITHUB_ACTION.SYNCHRONIZE &&
       !isBotPullRequestSkip &&
+      branchExclusionScope === null &&
       headOwner &&
       headRepoName
         ? await resolveMergeHeadContent({
@@ -318,6 +331,13 @@ export async function handlePullRequestCodeReview(
             }
           })
       );
+    }
+
+    // Branch exclusion runs after supersession so an update to an excluded pull request still
+    // cancels any stale in-flight review and resolves its check run, instead of leaving it stuck.
+    if (branchExclusionScope !== null) {
+      logBranchExclusionSkip(reviewScope, branchExclusionScope);
+      return NextResponse.json({ message: 'Skipped excluded branch' }, { status: 200 });
     }
 
     // Feature-level guardrail: by default, skip automated reviews of bot-authored PRs

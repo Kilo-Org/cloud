@@ -1349,8 +1349,10 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
       )
     );
     await data(await mutate('user.unregisterPushToken', { registration: owned.expo }, otherToken));
-    await data(await mutate('user.unregisterPushToken', { token: push }, otherToken));
-    await data(await mutate('user.unregisterActivityToken', { token: activity }, otherToken));
+    expect((await mutate('user.unregisterPushToken', { token: push }, otherToken)).status).toBe(400);
+    expect(
+      (await mutate('user.unregisterActivityToken', { token: activity }, otherToken)).status
+    ).toBe(400);
     const claim = await mutate(
       'user.registerPushToken',
       { token: push, platform: 'ios' },
@@ -1383,8 +1385,27 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
     expect(await pushOwners(push)).toEqual([{ userId: first.id }]);
     expect(await activityOwners(activity)).toEqual([{ userId: first.id }]);
 
-    await data(await mutate('user.unregisterPushToken', { token: push }, firstToken));
-    await data(await mutate('user.unregisterActivityToken', { token: activity }, firstToken));
+    expect((await mutate('user.unregisterPushToken', { token: push }, firstToken)).status).toBe(400);
+    expect(
+      (await mutate('user.unregisterActivityToken', { token: activity }, firstToken)).status
+    ).toBe(400);
+    expect(await pushOwners(push)).toEqual([{ userId: first.id }]);
+    expect(await activityOwners(activity)).toEqual([{ userId: first.id }]);
+    const owned = (await data(
+      await query(
+        'user.lookupDeliveryRegistrations',
+        { expoToken: push, activityTokens: [activity] },
+        firstToken
+      )
+    )) as Lookup;
+    await data(await mutate('user.unregisterPushToken', { registration: owned.expo }, firstToken));
+    await data(
+      await mutate(
+        'user.unregisterActivityToken',
+        { registrations: owned.activity.map(({ id, updatedAt }) => ({ id, updatedAt })) },
+        firstToken
+      )
+    );
     await registerBoth(secondToken, push, activity);
 
     expect(await pushOwners(push)).toEqual([{ userId: second.id }]);
@@ -1430,6 +1451,24 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
     useRegisteredPolicy();
     expect((await mutate('user.registerPushToken', input, valid)).status).toBe(401);
     expect(await pushOwners(push)).toEqual([]);
+  });
+
+  test('a legacy bearer still takes over another account\'s activity token', async () => {
+    const first = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
+    const second = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
+    const activity = `activity-${crypto.randomUUID()}`;
+    const input = { token: activity, kind: 'android_ongoing', platform: 'android', organizationId: null };
+    const legacy = (user: typeof first) =>
+      generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
+
+    await data(await mutate('user.registerActivityToken', input, await legacy(first)));
+    await data(await mutate('user.registerActivityToken', input, await legacy(second)));
+
+    expect(await activityOwners(activity)).toEqual([{ userId: second.id }]);
+    const scoped = await mutate('user.registerActivityToken', input, await mobileToken(first.id));
+    const [item] = (await scoped.json()) as BatchItem[];
+    expect(item?.error?.data?.code).toBe('CONFLICT');
+    expect(await activityOwners(activity)).toEqual([{ userId: second.id }]);
   });
 
   test('a legacy bearer keeps registering and retiring as before', async () => {

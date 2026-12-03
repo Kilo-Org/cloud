@@ -36,7 +36,12 @@ import {
   DEVELOPMENT_FIXTURE_SCOPES,
   developmentScopes,
 } from '../../src/scopes/development-fixtures';
-import { clientScopeRefusal, credentialScopeCheck, orgScopeRefusal } from '../../src/scopes/policy';
+import {
+  accountOnlyRefusal,
+  clientScopeRefusal,
+  credentialScopeCheck,
+  orgScopeRefusal,
+} from '../../src/scopes/policy';
 import { importClosure } from './import-graph';
 import { firstPartyClientProblems, scopeRegistryProblems } from './scope-registry';
 
@@ -456,9 +461,12 @@ describe('the UTS scope registry', () => {
     expect(utsScopeEntry(scope)).toMatchObject({
       allowedClients: ['kilo-mobile'],
       requiresSession: true,
+      accountOnly: true,
       delegable: false,
     });
     expect(credentialScopeCheck(scope, null)).toEqual({ status: 'not_pat_eligible' });
+    expect(accountOnlyRefusal([scope], 'org-synthetic', utsScopeEntry)).toBe(scope);
+    expect(accountOnlyRefusal([scope], null, utsScopeEntry)).toBeNull();
   });
 
   it('lists the Kilo MCP catalog scope for third-party clients and the CLI, delegating only the Kilo API MCP read', () => {

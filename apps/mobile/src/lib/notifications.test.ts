@@ -214,6 +214,9 @@ vi.mock('@/lib/trpc', async () => {
     },
   };
 });
+vi.mock('@/lib/auth/uts-stored-grant-owner', () => ({
+  loadStoredGrantOwner: () => Promise.resolve(null),
+}));
 vi.mock('@/lib/auth/delivery-journal', () => ({
   journalDeliveryVersions: () => Promise.resolve(),
   settleDeliveryVersions: () => Promise.resolve(),
@@ -2422,7 +2425,7 @@ describe('a headless session_live_update push', () => {
 
     await deliver('session-9');
 
-    expect(sessionPush.releaseAndroidSessionToken).toHaveBeenCalledExactlyOnceWith('session-9');
+    expect(sessionPush.releaseAndroidSessionToken).toHaveBeenCalledExactlyOnceWith('session-9', null);
   });
 
   it('awaits the end release without starting a second release that supersedes it', async () => {

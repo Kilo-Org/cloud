@@ -1242,7 +1242,10 @@ describe('guided same-account reconnect', () => {
         await mounted.ctx.reconnectWithUts(new AbortController().signal);
       });
       expect(mounted.getCtx().utsUserId).toBe(incumbentUserId);
-      expect(storage.records.get(utsStorageKey)?.includes('"expo":null')).toBe(!hasRegistration);
+      // Only a lookup that proved no registration exists resolves the push part.
+      expect(storage.records.get(deliveryJournalKey)?.includes('"expoLookup":true') ?? false).toBe(
+        hasRegistration
+      );
     }
   );
 
@@ -1274,9 +1277,9 @@ describe('guided same-account reconnect', () => {
       await mounted.ctx.reconnectWithUts(new AbortController().signal);
     });
     expect(mounted.getCtx().utsUserId).toBe(incumbentUserId);
-    expect(storage.records.get(utsStorageKey)).toContain(
-      '"expo":{"id":"fixture-expo-row","updatedAt":"1"}'
-    );
+    expect(JSON.parse(storage.records.get(deliveryJournalKey) ?? '{}')).toMatchObject({
+      [incumbentUserId]: { expo: [{ id: 'fixture-expo-row', updatedAt: '1' }] },
+    });
   });
 
   it('keeps native legacy detachment pending across a relaunch until the widget can clear it', async () => {

@@ -58,6 +58,7 @@ vi.mock('./session-notification', () => ({
 vi.mock('@/lib/glanceable/session-activity-tokens-android', () => ({
   registerAndroidSessionToken: mocks.registerAndroidSessionToken,
   releaseAndroidSessionToken: mocks.releaseAndroidSessionToken,
+  retryUnfollowedSessionReleases: () => Promise.resolve(),
   retryAndroidSessionTokens: mocks.retryAndroidSessionTokens,
   setAndroidSessionScope: mocks.setAndroidSessionScope,
 }));

@@ -31,6 +31,11 @@ const mocks = vi.hoisted(() => ({
   unregister: vi.fn(),
 }));
 
+vi.mock('expo-secure-store', () => ({
+  getItemAsync: vi.fn().mockResolvedValue(null),
+  setItemAsync: vi.fn(),
+  deleteItemAsync: vi.fn(),
+}));
 vi.mock('@/lib/auth/delivery-journal', () => ({
   journalDeliveryVersions: () => Promise.resolve(),
   settleDeliveryVersions: () => Promise.resolve(),

@@ -32,13 +32,12 @@ function parseJournal(raw: string | null): Journal {
   if (raw === null) {
     return {};
   }
-  let value: unknown = null;
   try {
-    value = JSON.parse(raw);
+    return journalSchema.safeParse(JSON.parse(raw)).data ?? {};
   } catch {
     // A payload this build cannot parse names no version it could retire.
+    return {};
   }
-  return journalSchema.safeParse(value).data ?? {};
 }
 
 function isSettled(entry: DeliveryJournalEntry): boolean {

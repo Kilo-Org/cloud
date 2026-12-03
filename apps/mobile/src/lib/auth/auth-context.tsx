@@ -34,8 +34,7 @@ import {
 import { resolveIncomingUrl } from '@kilocode/app-shared/universal-links';
 import { writeSignedOutSnapshotAndEnd } from '@/lib/glanceable/cleanup';
 import { pauseActivityUpserts } from '@/lib/glanceable/token-mutation-queue';
-import { openDeliveryLookups } from '@/lib/auth/delivery-journal';
-import { retireManagedDelivery } from '@/lib/auth/managed-delivery-retirement';
+import { retireSignedOutDelivery } from '@/lib/auth/managed-delivery-retirement';
 import { deleteAccountMetadata } from '@/lib/auth/account-metadata-write';
 import { queryClient } from '@/lib/query-client';
 import { bumpAuthEpoch, currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
@@ -696,26 +695,16 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         const release = pauseActivityUpserts(signOutEpoch);
         try {
           if (managedOwner.kind === 'account' && !ended) {
-            // The journal owes the device's rows before anything is looked up
-            // and outlives the grant revoked below, so this account's next
-            // start retries whatever the retire does not complete.
-            try {
-              const journal = await openDeliveryLookups(managedOwner.userId);
-              await retireManagedDelivery({
-                userId: managedOwner.userId,
-                getToken: () => store.mobileDeliveryRetirementToken(signOutEpoch),
-                assertCurrent: () => {
-                  if (!isCurrentAuthEpoch(signOutEpoch)) {
-                    throw new MobileUtsError('superseded');
-                  }
-                },
-                restoreUsing: () => undefined,
-                journal,
-                lookups: true,
-              });
-            } catch {
-              // The journal keeps what did not complete.
-            }
+            // Journaled first, so the account's next start retries what this leaves.
+            await retireSignedOutDelivery({
+              userId: managedOwner.userId,
+              getToken: () => store.mobileDeliveryRetirementToken(signOutEpoch),
+              assertCurrent: () => {
+                if (!isCurrentAuthEpoch(signOutEpoch)) {
+                  throw new MobileUtsError('superseded');
+                }
+              },
+            });
           }
           await store.retireMobileGrant();
           writeSignedOutSnapshotAndEnd();

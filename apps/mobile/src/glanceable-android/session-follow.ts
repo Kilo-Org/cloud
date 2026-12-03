@@ -198,9 +198,7 @@ export function restoreFollowedSessionCards(
     void registerAndroidSessionToken({ sessionId, ...ctx });
   }
   // A release that could not authorize then (a cold notification task) retries here.
-  void retryUnfollowedSessionReleases(ctx, sessionId => followed.has(sessionId)).catch(
-    () => undefined
-  );
+  void retryUnfollowedSessionReleases(ctx, sessionId => followed.has(sessionId));
 }
 
 /** Follow one session from the row the session screen shows. */

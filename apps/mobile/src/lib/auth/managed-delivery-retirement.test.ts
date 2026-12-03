@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   order: [] as string[],
   journal: vi.fn(),
+  open: vi.fn(),
   settle: vi.fn(),
   lookup: vi.fn(),
   unregisterPush: vi.fn(),
@@ -29,6 +30,7 @@ vi.mock('./push-registration-queue', () => ({
 vi.mock('./delivery-journal', () => ({
   journalDeliveryVersions: mocks.journal,
   settleDeliveryVersions: mocks.settle,
+  openDeliveryLookups: mocks.open,
 }));
 vi.mock('./uts-reconnect', () => ({
   createDeliveryRetirementClient: () => ({
@@ -39,7 +41,7 @@ vi.mock('./uts-reconnect', () => ({
 }));
 
 // eslint-disable-next-line import/first -- the module under test loads after its mocks
-import { retireManagedDelivery } from './managed-delivery-retirement';
+import { retireManagedDelivery, retireSignedOutDelivery } from './managed-delivery-retirement';
 
 const PUSH = { id: 'push', updatedAt: 'push-v1' };
 const ACTIVITY = { id: 'row', updatedAt: 'row-v1', token: 'activity-token', sessionId: null };
@@ -65,6 +67,7 @@ beforeEach(() => {
   mocks.settle.mockResolvedValue(undefined);
   mocks.lookup.mockImplementation(async (input: { expoToken?: string }) => {
     await Promise.resolve();
+    mocks.order.push('lookup');
     return input.expoToken === undefined
       ? { expo: null, activity: [ACTIVITY] }
       : { expo: PUSH, activity: [] };
@@ -156,5 +159,31 @@ describe('retireManagedDelivery', () => {
     ).rejects.toThrow('keychain locked');
     expect(mocks.unregisterPush).not.toHaveBeenCalled();
     expect(mocks.unregisterActivity).not.toHaveBeenCalled();
+  });
+});
+
+describe('retireSignedOutDelivery', () => {
+  const owner = { userId: 'u1', getToken: () => 'delivery-token', assertCurrent: vi.fn() };
+
+  it('owes the lookups in the journal before it looks anything up', async () => {
+    mocks.open.mockImplementation(async () => {
+      await Promise.resolve();
+      mocks.order.push('open');
+      return { expoLookup: true, activityLookup: true, expo: [], activity: [] };
+    });
+
+    await retireSignedOutDelivery(owner);
+
+    expect(mocks.open).toHaveBeenCalledWith('u1');
+    expect(mocks.order[0]).toBe('open');
+    expect(mocks.order).toEqual(expect.arrayContaining(['lookup', 'push', 'activity']));
+  });
+
+  it('sends nothing and never rejects when the journal cannot be written', async () => {
+    mocks.open.mockRejectedValue(new Error('keychain locked'));
+
+    await expect(retireSignedOutDelivery(owner)).resolves.toBeUndefined();
+    expect(mocks.lookup).not.toHaveBeenCalled();
+    expect(mocks.unregisterPush).not.toHaveBeenCalled();
   });
 });

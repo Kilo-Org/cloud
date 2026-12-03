@@ -1,6 +1,6 @@
 import { audienceOfScope, resourceOriginOf } from '@kilocode/uts-contracts';
 import { WEB_BASE_URL } from '@/lib/config';
-import { currentAuthEpoch, isCurrentAuthEpoch } from './auth-epoch';
+import { isCurrentAuthEpoch } from './auth-epoch';
 import { isSignOutTeardownActive } from './auth-transition-state';
 import { openDeliveryLookups } from './delivery-journal';
 import { DELIVERY_SCOPE, MOBILE_SCOPES, mobileUtsConfig, PROFILE_SCOPE } from './uts-config';
@@ -203,25 +203,9 @@ export function publishMobileGrant(session: MobileUtsSession, epoch: number): vo
   active = { session, epoch, renewals: new Map() };
 }
 
-/**
- * Loads the stored grant into a process with no grant in memory (a cold
- * background task), so its delivery cleanup can authorize. Only a grant bound
- * to an account qualifies. Answers that account and the auth epoch it serves,
- * or null when there is none or it cannot be confirmed now.
- */
-export async function loadStoredGrantOwner(): Promise<{ userId: string; epoch: number } | null> {
-  const epoch = currentAuthEpoch();
-  const record = await readRecord();
-  if (active !== undefined || record?.kind !== 'grant' || record.boundUserId === undefined) {
-    return null;
-  }
-  const loadable = () => active === undefined && isCurrentAuthEpoch(epoch);
-  const restored = await restoreMobileGrant(epoch, loadable);
-  if (restored.kind !== 'grant' || !loadable()) {
-    return null;
-  }
-  publishMobileGrant(restored.session, epoch);
-  return { userId: restored.session.subject.userId, epoch };
+/** Whether this process holds a grant in memory. */
+export function hasPublishedGrant(): boolean {
+  return active !== undefined;
 }
 
 export async function retireMobileGrant(): Promise<void> {

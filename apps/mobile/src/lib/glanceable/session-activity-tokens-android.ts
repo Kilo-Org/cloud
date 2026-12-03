@@ -273,12 +273,10 @@ async function deleteSessionRow(
     ) {
       return;
     }
-    remaining = await deleteActivityTokens(
-      tokens,
-      [androidSessionActivityTokens],
-      release.owner,
-      sessionId
-    );
+    remaining = await deleteActivityTokens(tokens, [androidSessionActivityTokens], {
+      owner: release.owner,
+      sessionId,
+    });
   });
   return remaining;
 }
@@ -357,22 +355,27 @@ export async function releaseAndroidSessionToken(
  * Retry every release an earlier run could not finish for this account and
  * organization: a session whose identity is still recorded while nothing
  * follows it. A release that could not authorize (a cold task whose stored
- * grant could not be loaded) leaves exactly that identity behind.
+ * grant could not be loaded) leaves exactly that identity behind. Never
+ * rejects: an unreadable identity store keeps every record for the next pass.
  */
 export async function retryUnfollowedSessionReleases(
   scope: { userId: string; organizationId: string | null },
   isFollowed: (sessionId: string) => boolean
 ): Promise<void> {
-  const recorded = await readSessionTokenIdentitiesForScope({ userId: scope.userId });
-  await Promise.all(
-    recorded.map(async ({ sessionId }) => {
-      const identity = await readSessionTokenIdentity(sessionId, scope);
-      // A follow made meanwhile owns its session; only an unfollowed one is released.
-      if (identity !== null && !isFollowed(sessionId) && !pending.has(sessionId)) {
-        await releaseAndroidSessionToken(sessionId);
-      }
-    })
-  );
+  try {
+    const recorded = await readSessionTokenIdentitiesForScope({ userId: scope.userId });
+    await Promise.all(
+      recorded.map(async ({ sessionId }) => {
+        const identity = await readSessionTokenIdentity(sessionId, scope);
+        // A follow made meanwhile owns its session; only an unfollowed one is released.
+        if (identity !== null && !isFollowed(sessionId) && !pending.has(sessionId)) {
+          await releaseAndroidSessionToken(sessionId);
+        }
+      })
+    );
+  } catch {
+    // Every identity a release did not retire stays recorded.
+  }
 }
 
 export function forgetRetiredAndroidActivityTokens(retired: ReadonlySet<string>): void {

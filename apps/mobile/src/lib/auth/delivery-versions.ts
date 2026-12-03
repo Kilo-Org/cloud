@@ -107,7 +107,7 @@ export async function backgroundDeliveryOwner(): Promise<DeliveryOwner | null> {
     return signedIn;
   }
   // A cold task loads the grant store only when it has a row to retire.
-  const { loadStoredGrantOwner } = await import('./uts-session');
+  const { loadStoredGrantOwner } = await import('./uts-stored-grant-owner');
   const loaded = await loadStoredGrantOwner().catch(() => null);
   return loaded === null
     ? null

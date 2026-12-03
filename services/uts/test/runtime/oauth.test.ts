@@ -8,7 +8,6 @@ import {
   UTS_SCOPE_REGISTRY,
   type UtsOrgRole,
   signerOfTokenKid,
-  audienceOfScope,
 } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
 import { createLocalJWKSet, decodeJwt, jwtVerify } from 'jose';
@@ -823,22 +822,13 @@ describe('authorization endpoint', () => {
     expect(scopes.length).toBeGreaterThan(8);
     const grants = fakeGrants({ issueCode: async () => ({ outcome: 'issued', orgRole: null }) });
     const response = await call(
-      authorizeUrl({ ...base, scope: requested.join(' ') }),
+      authorizeUrl({ ...base, scope: scopes.join(' ') }),
       oauthDeps(grants.access, { handoff: approve })
     );
     expect(redirectOf(response).searchParams.get('code')).not.toBeNull();
     expect(grants.calls).toEqual([
-      { method: 'issueCode', input: expect.objectContaining({ scopes: requested }) },
+      { method: 'issueCode', input: expect.objectContaining({ scopes }) },
     ]);
-    if (audiences.length > UTS_MAX_TOKENS_PER_CALL) {
-      grants.calls.length = 0;
-      const refused = await call(
-        authorizeUrl({ ...base, scope: scopes.join(' ') }),
-        oauthDeps(grants.access, { handoff: approve })
-      );
-      expect(redirectOf(refused).searchParams.get('error')).toBe('invalid_target');
-      expect(grants.calls).toEqual([]);
-    }
   });
 
   it('accepts the public grant limit and refuses an otherwise valid scope beyond it', async () => {

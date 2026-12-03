@@ -48,6 +48,7 @@ export const BENCHMARK_CASE_STOP_REASONS = [
   // re-admitted normally. `costUsd` stays truthful so a caller can tell whether this attempt
   // already billed.
   'infra_unavailable',
+  'server_misconfigured',
   // The exact model is permanently failed. Terminal for the pair without a new attempt or
   // another permanent-failure vote.
   'model_permanently_failed',

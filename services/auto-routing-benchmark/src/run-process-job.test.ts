@@ -544,6 +544,7 @@ beforeEach(async () => {
   vi.mocked(listLaneFailures).mockResolvedValue([]);
   vi.mocked(recordLaneFailure).mockResolvedValue(undefined);
   vi.mocked(markProfilesFailedForEntries).mockResolvedValue(undefined);
+  vi.mocked(failChunk).mockResolvedValue(true);
   vi.mocked(failScheduledEntry).mockResolvedValue(undefined);
   vi.mocked(getExistingCaseResultIds).mockResolvedValue(new Set());
   vi.mocked(getPendingDeciderOutput).mockResolvedValue(null);
@@ -1274,10 +1275,11 @@ describe('processJob — scheduler-owned execution', () => {
       await processJob(env, deciderMessage());
 
       // No container exists on this path, so nothing can deliver the reply later.
-      expect(failChunk).toHaveBeenCalledWith(env.BENCH_DB, 'chunk-1', 'token-1');
-      expect(recordLaneFailure).toHaveBeenCalledWith(
+      expect(failChunk).toHaveBeenCalledWith(
         env.BENCH_DB,
-        expect.objectContaining({ failureClass: 'ambiguous_execution' })
+        'chunk-1',
+        'token-1',
+        'ambiguous_execution'
       );
       expect(upsertCaseResult).not.toHaveBeenCalled();
       expect(deferChunk).not.toHaveBeenCalled();
@@ -1294,7 +1296,12 @@ describe('processJob — scheduler-owned execution', () => {
       await processJob(env, deciderMessage());
 
       expect(runCancellableProbeCase).not.toHaveBeenCalled();
-      expect(failChunk).toHaveBeenCalledWith(env.BENCH_DB, 'chunk-1', 'token-1');
+      expect(failChunk).toHaveBeenCalledWith(
+        env.BENCH_DB,
+        'chunk-1',
+        'token-1',
+        'ambiguous_execution'
+      );
       expect(deferChunk).not.toHaveBeenCalled();
       expect(queueSend).not.toHaveBeenCalledWith(
         expect.objectContaining({ claimId: 'chunk-1' }),
@@ -1622,6 +1629,30 @@ describe('processJob — scheduler-owned execution', () => {
         { delaySeconds: 15 }
       );
       expect(deferThrottledChunk).not.toHaveBeenCalled();
+    });
+
+    it('fails a misconfigured Gateway chunk without retrying or grading it', async () => {
+      vi.mocked(runDeciderCaseViaCli).mockResolvedValueOnce({
+        ...successfulCliResult,
+        text: '',
+        exitCode: 1,
+        costUsd: 0,
+        stop: { reason: 'server_misconfigured', status: 500 },
+      });
+
+      await processJob(env, deciderMessage());
+
+      expect(failChunk).toHaveBeenCalledWith(
+        env.BENCH_DB,
+        'chunk-1',
+        'token-1',
+        'server_misconfigured'
+      );
+      expect(deferChunk).not.toHaveBeenCalled();
+      expect(restartPaidCase).not.toHaveBeenCalled();
+      expect(savePendingDeciderOutput).not.toHaveBeenCalled();
+      expect(upsertCaseResult).not.toHaveBeenCalled();
+      expect(runDeciderCaseViaCli).toHaveBeenCalledTimes(1);
     });
 
     it('keeps the ledger and stops without a grade when an infra stop already billed', async () => {
@@ -2256,11 +2287,7 @@ describe('processJob — scheduler waits and paid-call safety', () => {
     });
     await processJob(env, deciderMessage());
     expect(deferCatalogChunk).not.toHaveBeenCalled();
-    expect(failChunk).toHaveBeenCalledWith(env.BENCH_DB, 'chunk-1', 'token-1');
-    expect(recordLaneFailure).toHaveBeenCalledWith(
-      env.BENCH_DB,
-      expect.objectContaining({ model, failureClass: 'catalog_load' })
-    );
+    expect(failChunk).toHaveBeenCalledWith(env.BENCH_DB, 'chunk-1', 'token-1', 'catalog_load');
   });
 
   it('defers an unbilled gateway model rejection instead of scoring it', async () => {
@@ -2848,10 +2875,11 @@ describe('processJob — scheduler waits and paid-call safety', () => {
     });
     await processJob(env, deciderMessage());
     expect(deferThrottledChunk).not.toHaveBeenCalled();
-    expect(failChunk).toHaveBeenCalledWith(env.BENCH_DB, 'chunk-1', 'token-1');
-    expect(recordLaneFailure).toHaveBeenCalledWith(
+    expect(failChunk).toHaveBeenCalledWith(
       env.BENCH_DB,
-      expect.objectContaining({ model, failureClass: 'provider_unavailable' })
+      'chunk-1',
+      'token-1',
+      'provider_unavailable'
     );
   });
 
@@ -2899,16 +2927,12 @@ describe('processJob — scheduler waits and paid-call safety', () => {
     expect(warmUpCliContainer).not.toHaveBeenCalled();
     expect(runDeciderCaseViaCli).not.toHaveBeenCalled();
     expect(upsertCaseResult).not.toHaveBeenCalled();
-    expect(failChunk).toHaveBeenCalledWith(env.BENCH_DB, 'chunk-1', 'token-1');
-    expect(recordLaneFailure).toHaveBeenCalledWith(env.BENCH_DB, {
-      runId,
-      model,
-      variant: '',
-      rep: 0,
-      chunk: 0,
-      shard: 0,
-      failureClass: 'ambiguous_execution',
-    });
+    expect(failChunk).toHaveBeenCalledWith(
+      env.BENCH_DB,
+      'chunk-1',
+      'token-1',
+      'ambiguous_execution'
+    );
     expect(deferChunk).not.toHaveBeenCalled();
     expect(finishChunk).not.toHaveBeenCalled();
   });

@@ -3,6 +3,8 @@
 # usage receipts and the production routing profile, and records its grader's own LLM usage at the
 # web app, one scope each. It reads its runtime secrets over the same binding. All three resolve
 # from /shared. The Node CLI scripts under src/ read OPENROUTER_API_KEY from process.env.
+# `uts:bot-token.mint` lets it ask UTS for its one-audience, one-scope bot tokens; the UTS
+# `BOT_TOKEN_POLICIES` entry for this workload limits them to the benchmark bot and organization.
 workload: auto-routing-benchmark
 environments:
   - production
@@ -13,9 +15,13 @@ secrets:
   - INTERNAL_API_SECRET
   - OPENROUTER_API_KEY
 audiences:
+  - uts
   - web
+  - ai-gateway
 scopes:
+  - uts:bot-token.mint
   - web:auto-routing.pool-pins.write
   - web:usage.receipts.read
   - web:auto-routing.production-profile.read
   - web:usage.benchmark-grader.record
+  - ai-gateway:benchmark-case.inference

@@ -23,6 +23,8 @@ export type Env = Omit<
   /** The scoped personal user API defaults to `legacy-only`. */
   USER_BEARER_ACCEPT?: string;
   SESSION_INGEST_UTS_INGEST?: string;
+  /** `legacy-and-uts` admits the CLI's scoped `sessions.write` bearer on the title report. Unset: legacy only. */
+  SESSION_INGEST_UTS_TITLE?: string;
   WORKER_ENV?: string;
   UTS_FEED?: UtsFeedBinding;
   /**

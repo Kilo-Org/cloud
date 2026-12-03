@@ -1792,8 +1792,10 @@ describe('phase 2 C1 grants of the shipped policies', () => {
       }
       if (workload === 'auto-routing-benchmark') own.unshift('uts:bot-token.mint');
       own.push(...(UTS_LOCAL_CREDENTIAL_SCOPES[workload] ?? []));
-      if (workload === 'cloud-agent-next')
+      if (workload === 'cloud-agent-next') {
+        own.splice(own.indexOf('web:bot-session.callback') + 1, 0, 'web:bot-link.validate');
         own.push('uts:token-exchange', 'uts:delegation-renew', 'uts:work-grant.runtime');
+      }
       expect(policyFor('production', workload)?.scopes).toEqual(own);
     }
   });

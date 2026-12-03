@@ -969,7 +969,8 @@ describe('C5 sandbox grant through the Session DO', () => {
     // Settled from status, with no attempt id.
     await runInDurableObject(stub, instance =>
       Reflect.apply(Reflect.get(instance, 'enqueue'), instance, [
-        () => Reflect.apply(Reflect.get(instance, 'settleWorkspaceStop'), instance, [1, Date.now()]),
+        () =>
+          Reflect.apply(Reflect.get(instance, 'settleWorkspaceStop'), instance, [1, Date.now()]),
       ])
     );
     const after = await runInDurableObject(stub, (_instance, storage) =>
@@ -1009,12 +1010,13 @@ describe('C5 sandbox grant through the Session DO', () => {
     const mints: string[] = [];
     const announce = SandboxSessionV2.prototype.onRestartedAttempt;
     const issue = SandboxSessionV2.prototype.issueRuntimeCredentialProxyGrant;
-    vi.spyOn(SandboxSessionV2.prototype, 'onRestartedAttempt').mockImplementation(
-      async function (this: SandboxSessionV2, input) {
-        await held;
-        return announce.call(this, input);
-      }
-    );
+    vi.spyOn(SandboxSessionV2.prototype, 'onRestartedAttempt').mockImplementation(async function (
+      this: SandboxSessionV2,
+      input
+    ) {
+      await held;
+      return announce.call(this, input);
+    });
     vi.spyOn(SandboxSessionV2.prototype, 'issueRuntimeCredentialProxyGrant').mockImplementation(
       async function (this: SandboxSessionV2, fenceArg, issuance) {
         mints.push(issuance?.attemptId ?? 'none');

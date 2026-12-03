@@ -42,14 +42,20 @@ describe('kiloApiUtsProcedurePolicy', () => {
     ).toEqual({ scope: KILO_API_MCP_READ_SCOPE, requiresSession: true });
   });
 
-  test.each([
-    ['an app-called read', calls('query', 'models.preferred', 'models.list')],
-    ['a first-party read', calls('query', 'models.providerNames', 'user.getMe')],
-  ])('a global model read beside %s takes the mobile session scope', (_label, info) => {
-    expect(kiloApiUtsProcedurePolicy(info)).toEqual({
-      scope: KILO_API_UTS_SCOPES.mobileSession,
-      allowedClients: ['kilo-mobile'],
-    });
+  test('a global model read beside a listed mobile read needs two scopes', () => {
+    // `models.preferred` is not a path the mobile app calls, so its schema-only scope stays.
+    expect(kiloApiUtsProcedurePolicy(calls('query', 'models.preferred', 'models.list'))).toBe(
+      KILO_API_UTS_MIXED_SCOPES
+    );
+  });
+
+  test('a global model read beside a first-party read takes the mobile session scope', () => {
+    expect(kiloApiUtsProcedurePolicy(calls('query', 'models.providerNames', 'user.getMe'))).toEqual(
+      {
+        scope: KILO_API_UTS_SCOPES.mobileSession,
+        allowedClients: ['kilo-mobile'],
+      }
+    );
   });
 
   test('a mutation request never takes the MCP read scope', () => {

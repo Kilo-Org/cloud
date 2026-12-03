@@ -269,7 +269,11 @@ describe('an unknown switch value', () => {
 
 describe('code review callbacks', () => {
   it.each([
-    ['kilo-code-review-worker', 'web:code-review.status-callback', 'web:code-review.agent-callback'],
+    [
+      'kilo-code-review-worker',
+      'web:code-review.status-callback',
+      'web:code-review.agent-callback',
+    ],
     ['cloud-agent-next', 'web:code-review.agent-callback', 'web:code-review.status-callback'],
   ])('requires the exact callback scope for %s', async (workload, scope, foreignScope) => {
     process.env.CODE_REVIEW_STATUS_RECEIVER_AUTH = 'dual';

@@ -234,6 +234,7 @@ export type Env = {
    */
   UTS_BROWSER_SESSIONS?: string;
   UTS_GUIDED_WEB_ORIGIN?: string;
+  UTS_LAZY_SIGN_IN_IMPORT?: string;
   /** Development only: origin of a stand-in Cloudflare API for the local end-to-end run. */
   CLOUDFLARE_API_BASE_URL?: string;
   /** Development only: the rotation period in seconds. */

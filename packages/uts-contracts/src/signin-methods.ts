@@ -51,3 +51,41 @@ export const UTS_SIGNED_IN_PATH = '/signin/done';
 /** Design 5.3: a sign-in email's link and code live 10 minutes; a code takes 5 wrong entries. */
 export const UTS_EMAIL_SIGN_IN_LIFETIME_SECONDS = 600;
 export const UTS_EMAIL_CODE_ENTRIES = 5;
+
+export const UTS_SIGN_IN_RESOLVE_SCOPE = 'web:uts-sign-in.resolve';
+export const UTS_SIGN_IN_RESOLVE_PATH = '/api/internal/uts/sign-in/resolve';
+
+const ExactSubject = z.string().min(1).max(1024);
+export const UtsSignInResolveRequestSchema = z.union([
+  z.strictObject({ provider: UtsOAuthProviderSchema, subject: ExactSubject }),
+  z.strictObject({ provider: z.literal('email'), subject: z.email().max(254) }),
+  z.strictObject({
+    provider: z.literal('workos'),
+    subject: ExactSubject,
+    connection: ExactSubject,
+    organization: ExactSubject,
+    domain: z.string().min(1).max(253),
+  }),
+  z.strictObject({
+    provider: z.literal('passkey'),
+    subject: z.base64url().max(2048),
+    rpId: z.string().min(1).max(253),
+    phase: z.enum(['verify', 'settle']),
+  }),
+]);
+export type UtsSignInResolveRequest = z.output<typeof UtsSignInResolveRequestSchema>;
+
+export const UtsSignInResolveResponseSchema = z.discriminatedUnion('outcome', [
+  z.object({ outcome: z.literal('missing') }),
+  z.object({ outcome: z.literal('refused') }),
+  z.object({ outcome: z.literal('retry') }),
+  z.object({ outcome: z.literal('ready'), accountId: z.string().min(1) }),
+  z.object({
+    outcome: z.literal('credential'),
+    accountId: z.string().min(1),
+    publicKey: z.base64url(),
+    userHandle: z.base64url(),
+    signCount: z.number().int().nonnegative(),
+  }),
+]);
+export type UtsSignInResolveResponse = z.output<typeof UtsSignInResolveResponseSchema>;

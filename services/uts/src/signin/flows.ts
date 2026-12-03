@@ -26,6 +26,7 @@ import {
   unavailablePage,
 } from './pages';
 import type { GuidedSignInAccess } from './guided-store';
+import type { SignInResolver } from './lazy-import';
 import type { SignInConfig } from './providers/config';
 import type { FlowValues, IdentityResult } from './providers/exchange';
 import type { FlowIntent, FlowProvider, ProviderSignInAccess } from './providers/store';
@@ -41,6 +42,7 @@ export type SignInMethods = {
   store: ProviderSignInAccess;
   email: EmailSignIn;
   guided?: GuidedSignInAccess;
+  resolve?: SignInResolver;
 };
 
 const PROVIDER_NAMES: Readonly<Record<UtsOAuthProvider, string>> = {
@@ -534,12 +536,23 @@ export async function finishFlow(
     response.headers.append('Set-Cookie', cleared);
     return response;
   };
+  const resolve = methods.resolve;
   const binder = flowBinder(request, cookieName);
   if (binder === null) {
     logSignInOutcome('flow', provider, 'no_binder');
     return withCleared(refusalPage('invalid_state', null));
   }
   const secrets = await flowSecrets(binder);
+  const binderHash = await sha256(binder);
+  let flow;
+  if (resolve !== undefined) {
+    try {
+      flow = await methods.store(store => store.readFlow(stateHash, binderHash, provider));
+    } catch (error) {
+      return withCleared(unavailablePage(classifyFailure(error, 'signin_flow_read') === 'retryable'));
+    }
+    if (flow === null) return withCleared(refusalPage('invalid_state', null));
+  }
   const identity = await identityOf(secrets);
   if (identity.status === 'failed') {
     console.error(
@@ -552,6 +565,30 @@ export async function finishFlow(
     );
     return withCleared(upstreamFailurePage(identity.failure.kind === 'retryable', null));
   }
+  let expectedAccount: string | undefined;
+  if (resolve !== undefined && flow?.intent === 'sign_in') {
+    const proved = identity.identity;
+    let result;
+    if (provider === 'workos') {
+      const domain = proved.email?.split('@')[1];
+      if (!domain || !proved.workosConnectionId || !proved.workosOrganizationId) {
+        return withCleared(refusalPage('sso_refused', plainReturnPath(flow.returnTo)));
+      }
+      result = await resolve({
+        provider,
+        subject: proved.subject,
+        connection: proved.workosConnectionId,
+        organization: proved.workosOrganizationId,
+        domain,
+      });
+    } else {
+      result = await resolve({ provider, subject: proved.subject });
+    }
+    if (result.outcome !== 'ready') {
+      return withCleared(lazyImportRefusal(result.outcome, flow.returnTo));
+    }
+    expectedAccount = result.accountId;
+  }
   const sessionToken = randomCredential();
   let result;
   try {
@@ -559,11 +596,12 @@ export async function finishFlow(
       store.completeFlow({
         environment: methods.config.environment,
         stateHash,
-        binderHash: await sha256(binder),
+        binderHash,
         provider,
         identity: identity.identity,
         sessionTokenHash: await sha256(sessionToken),
         newAccountId: legacyNewAccountId(methods.config),
+        expectedAccount,
         network: requestNetwork(request),
       })
     );
@@ -581,6 +619,7 @@ export async function finishFlow(
       return redirectWithCookies(back.returnTo, [cleared, ...back.cookies]);
     }
     case 'migration_required':
+      if (resolve !== undefined) return withCleared(lazyImportRefusal('refused', result.returnTo));
       return withCleared(await guidedMigrationPage(methods, result.returnTo));
     case 'invalid_state':
       logSignInOutcome('flow', provider, result.outcome);
@@ -589,4 +628,15 @@ export async function finishFlow(
       logSignInOutcome('flow', provider, result.outcome);
       return withCleared(refusalPage(result.outcome, plainReturnPath(result.returnTo)));
   }
+}
+
+export function lazyImportRefusal(outcome: string, returnTo: string): Response {
+  if (outcome === 'retry') return unavailablePage(true);
+  if (outcome !== 'missing') return refusalPage('link_required', plainReturnPath(returnTo));
+  return messagePage(
+    'Create or recover your Kilo account',
+    'This sign-in method is not linked to a Kilo account. Create an account on Kilo, or recover an existing account with a method you already linked.',
+    404,
+    plainReturnPath(returnTo)
+  );
 }

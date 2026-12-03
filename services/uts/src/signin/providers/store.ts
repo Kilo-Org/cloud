@@ -60,6 +60,7 @@ export type CompleteFlowInput = {
   sessionTokenHash: Uint8Array;
   network: NetworkContext;
   /** The id an account created by this sign-in takes (`newAccountId`, src/signin/flows.ts). */
+  expectedAccount?: string;
   newAccountId: string;
 };
 
@@ -151,6 +152,11 @@ export type EmailLinkRead = { email: string; binderHash: Uint8Array; returnTo: s
 
 export type ProviderSignInStore = {
   startFlow(input: StartFlowInput): Promise<StartFlowResult>;
+  readFlow(
+    stateHash: Uint8Array,
+    binderHash: Uint8Array,
+    provider: FlowProvider
+  ): Promise<{ intent: 'sign_in' | 'link'; returnTo: string; connection: string | null } | null>;
   completeFlow(input: CompleteFlowInput): Promise<CompleteFlowResult>;
   startEmail(input: StartEmailInput): Promise<StartEmailResult>;
   verifyEmailCode(input: VerifyCodeInput): Promise<VerifyCodeResult>;
@@ -293,9 +299,25 @@ export function identityStoreProviderSignIn(store: IdentityStore): ProviderSignI
       return { outcome: 'started', workosConnectionId: row.workos_connection_id };
     },
 
+    async readFlow(stateHash, binderHash, provider) {
+      return store.maybeOne(
+        {
+          text: 'SELECT * FROM uts.read_exact_sign_in_flow($1, $2, $3)',
+          values: [stateHash, binderHash, provider],
+        },
+        z.object({
+          intent: z.enum(['sign_in', 'link']),
+          returnTo: z.string(),
+          connection: z.string().nullable(),
+        })
+      );
+    },
+
     async completeFlow(input) {
       const row = await one(
-        'SELECT * FROM uts.complete_provider_sign_in($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)',
+        input.expectedAccount === undefined
+          ? 'SELECT * FROM uts.complete_provider_sign_in($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)'
+          : 'SELECT * FROM uts.complete_exact_provider_sign_in($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)',
         [
           input.environment,
           input.stateHash,
@@ -307,7 +329,7 @@ export function identityStoreProviderSignIn(store: IdentityStore): ProviderSignI
           input.identity.workosConnectionId,
           input.identity.workosOrganizationId,
           input.sessionTokenHash,
-          ...networkValues(input.network),
+          input.expectedAccount ?? input.newAccountId,
           input.newAccountId,
         ],
         CompleteFlowRowSchema

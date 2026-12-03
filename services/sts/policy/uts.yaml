@@ -32,5 +32,6 @@ environmentGrants:
       - web:security-analysis.principal.resolve
       - web:work-grant-link.validate
       - web:bot-link.validate
+      - web:uts-sign-in.resolve
     secrets:
       - UTS_RUNTIME_DELEGATION_PEPPER

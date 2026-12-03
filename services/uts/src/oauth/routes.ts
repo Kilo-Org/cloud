@@ -57,6 +57,7 @@ import { handleEmailRequest } from '../signin/email/routes';
 import { signInChoices } from '../signin/flows';
 import { handleGuidedContinuation, handleGuidedLaunch } from '../signin/guided-routes';
 import { identityStoreGuidedSignIn } from '../signin/guided-store';
+import { signInResolver } from '../signin/lazy-import';
 import { withIdentityStore } from '../db/client';
 import { requestSession, signInHandoff } from '../signin/handoff';
 import { anonymousWriteRetryAfter } from '../signin/limits';
@@ -228,6 +229,9 @@ export function oauthService(
         config,
         settings,
         store: methodStore,
+        ...(env.UTS_LAZY_SIGN_IN_IMPORT === 'on'
+          ? { resolve: signInResolver(env.STS, config, ctx) }
+          : {}),
         ...(config.guidedMigration === undefined
           ? {}
           : {

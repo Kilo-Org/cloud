@@ -2805,29 +2805,113 @@
     {
       "idx": 400,
       "version": "7",
-      "when": 1796124656652,
+      "when": 1796126193632,
       "tag": "0400_uts_account_import",
       "breakpoints": true
     },
     {
       "idx": 401,
       "version": "7",
-      "when": 1796124821427,
-      "tag": "0401_uts_auth_method_proof",
+      "when": 1796133581887,
+      "tag": "0401_drop_leaderboard_hourly_tables",
       "breakpoints": true
     },
     {
       "idx": 402,
       "version": "7",
-      "when": 1796144891027,
-      "tag": "0402_uts_guided_subject_reservations",
+      "when": 1796147322457,
+      "tag": "0402_uts_auth_method_proof",
       "breakpoints": true
     },
     {
       "idx": 403,
       "version": "7",
-      "when": 1796144893488,
-      "tag": "0403_uts_guided_subject_write_fence",
+      "when": 1796147338119,
+      "tag": "0403_uts_auth_pending_handoff",
+      "breakpoints": true
+    },
+    {
+      "idx": 404,
+      "version": "7",
+      "when": 1796153198155,
+      "tag": "0404_desktop_poll_token_provenance",
+      "breakpoints": true
+    },
+    {
+      "idx": 405,
+      "version": "7",
+      "when": 1796163973995,
+      "tag": "0405_uts_web_authority",
+      "breakpoints": true
+    },
+    {
+      "idx": 406,
+      "version": "7",
+      "when": 1796214499195,
+      "tag": "0406_worktree_deletion_sole_root",
+      "breakpoints": true
+    },
+    {
+      "idx": 407,
+      "version": "7",
+      "when": 1796224239735,
+      "tag": "0407_routing_usage_metadata",
+      "breakpoints": true
+    },
+    {
+      "idx": 408,
+      "version": "7",
+      "when": 1796227378019,
+      "tag": "0408_secret_midnight",
+      "breakpoints": true
+    },
+    {
+      "idx": 409,
+      "version": "7",
+      "when": 1796239498271,
+      "tag": "0409_organization_policy_lock",
+      "breakpoints": true
+    },
+    {
+      "idx": 410,
+      "version": "7",
+      "when": 1796246572170,
+      "tag": "0410_uts_web_authority_intents",
+      "breakpoints": true
+    },
+    {
+      "idx": 411,
+      "version": "7",
+      "when": 1796248163313,
+      "tag": "0411_cli_session_ingest_publications",
+      "breakpoints": true
+    },
+    {
+      "idx": 412,
+      "version": "7",
+      "when": 1796250727954,
+      "tag": "0412_gitlab_publisher_instance",
+      "breakpoints": true
+    },
+    {
+      "idx": 413,
+      "version": "7",
+      "when": 1796250740231,
+      "tag": "0413_drop_superseded_review_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 414,
+      "version": "7",
+      "when": 1796257259841,
+      "tag": "0414_uts_guided_subject_reservations",
+      "breakpoints": true
+    },
+    {
+      "idx": 415,
+      "version": "7",
+      "when": 1796257281081,
+      "tag": "0415_uts_guided_subject_write_fence",
       "breakpoints": true
     }
   ]

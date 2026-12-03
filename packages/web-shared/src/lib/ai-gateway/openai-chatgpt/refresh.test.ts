@@ -795,12 +795,12 @@ describe('resolveOpenAiChatGptAccessToken', () => {
   describe('with KMS envelopes', () => {
     const connectionOf = (row: StoredRow) => decryptOpenAiChatGptConnection(row);
 
-    /** Resolves a refresh that must fail and returns everything it logged to `console.error`. */
-    async function resolveFailedAndCaptureLogs(): Promise<string> {
+    /** Resolves a refresh that needs the unavailable KMS service and returns what it logged to `console.error`. */
+    async function resolveKmsUnavailableAndCaptureLogs(): Promise<string> {
       const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
       try {
         await expect(resolveOpenAiChatGptAccessToken(USER_OWNER)).resolves.toEqual({
-          kind: 'failed',
+          kind: 'kms_unavailable',
         });
         return JSON.stringify(errorSpy.mock.calls);
       } finally {
@@ -954,7 +954,7 @@ describe('resolveOpenAiChatGptAccessToken', () => {
     it('fails without calling OpenAI or writing when the KMS service cannot create a data key', async () => {
       storedRow = encryptedRow(buildConnection());
       kms.fail('/data-key');
-      const logged = await resolveFailedAndCaptureLogs();
+      const logged = await resolveKmsUnavailableAndCaptureLogs();
 
       expect(fetchMock).not.toHaveBeenCalled();
       expect(mockDb.transaction).not.toHaveBeenCalled();
@@ -968,7 +968,7 @@ describe('resolveOpenAiChatGptAccessToken', () => {
       storedRow = encryptedRow(buildConnection());
       // Non-empty, so the KMS client accepts it, but not a 32-byte AES key.
       kms.issueDataKey(Buffer.alloc(8, 1).toString('base64'));
-      const logged = await resolveFailedAndCaptureLogs();
+      const logged = await resolveKmsUnavailableAndCaptureLogs();
 
       expect(fetchMock).not.toHaveBeenCalled();
       expect(txUpdateSetCalls).toHaveLength(0);
@@ -981,7 +981,7 @@ describe('resolveOpenAiChatGptAccessToken', () => {
       // The replica has not shown the row yet, so no data key was created before the lock.
       replicaOverride = null;
       kms.fail('/data-key');
-      const logged = await resolveFailedAndCaptureLogs();
+      const logged = await resolveKmsUnavailableAndCaptureLogs();
 
       expect(mockDb.transaction).toHaveBeenCalledTimes(1);
       expect(fetchMock).not.toHaveBeenCalled();
@@ -1009,7 +1009,7 @@ describe('resolveOpenAiChatGptAccessToken', () => {
     it('fails without calling OpenAI or writing when the KMS service refuses to decrypt the stored payload', async () => {
       storedRow = encryptedRow(buildConnection());
       kms.fail('/decrypt');
-      const logged = await resolveFailedAndCaptureLogs();
+      const logged = await resolveKmsUnavailableAndCaptureLogs();
 
       expect(fetchMock).not.toHaveBeenCalled();
       expect(txUpdateSetCalls).toHaveLength(0);
@@ -1021,7 +1021,7 @@ describe('resolveOpenAiChatGptAccessToken', () => {
       storedRow = encryptedRow(buildConnection());
       replicaOverride = null;
       kms.fail('/decrypt');
-      await resolveFailedAndCaptureLogs();
+      await resolveKmsUnavailableAndCaptureLogs();
 
       expect(fetchMock).not.toHaveBeenCalled();
       expect(txUpdateSetCalls).toHaveLength(0);

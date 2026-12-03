@@ -1,4 +1,8 @@
-import { AccountImportRequestSchema } from '@kilocode/uts-contracts';
+import {
+  AccountImportRequestSchema,
+  type ImportContinuityAttestation,
+  type ImportRegistration,
+} from '@kilocode/uts-contracts';
 import {
   CONTINUITY_PROVIDERS,
   parseApprovedContinuityProviders,
@@ -17,31 +21,45 @@ const TEAM_ID = 'TEAM123456';
 const LINKED_AT = '2026-01-02T03:04:05.000Z';
 const OBSERVED_AT = '2026-01-03T04:05:06.000Z';
 
+const apple = { issuer: APPLE_ISSUER, clientId: 'test.apple.services', teamId: TEAM_ID };
+const openai = { issuer: OPENAI_ISSUER, clientId: 'oaiapp_test', teamId: null };
+const anaconda = { issuer: ANACONDA_ISSUER, clientId: 'anaconda-test-client', teamId: null };
+const gitlab = { issuer: 'https://gitlab.com', clientId: 'gitlab-test-client', teamId: null };
+const claude = { issuer: CLAUDE_ISSUER, clientId: 'claude-test-client', teamId: null };
 const registrations: ContinuityContext['registrations'] = {
-  apple: {
-    issuer: APPLE_ISSUER,
-    clientId: 'test.apple.services',
-    utsClientId: 'test.apple.services',
-    teamId: TEAM_ID,
-    utsTeamId: TEAM_ID,
-  },
-  openai: { issuer: OPENAI_ISSUER, clientId: 'oaiapp_test', utsClientId: 'oaiapp_test' },
-  anaconda: {
-    issuer: ANACONDA_ISSUER,
-    clientId: 'anaconda-test-client',
-    utsClientId: 'anaconda-test-client',
-  },
-  claude: {
-    issuer: CLAUDE_ISSUER,
-    clientId: 'claude-test-client',
-    utsClientId: 'claude-test-client',
-  },
-  linkedin: {
-    issuer: 'https://www.linkedin.com/oauth',
-    clientId: 'linkedin-test-client',
-    utsClientId: 'linkedin-test-client',
-  },
-  workos: { clientId: 'workos-test-client', utsClientId: 'workos-test-client' },
+  apple,
+  openai,
+  anaconda,
+  gitlab,
+  claude,
+  linkedin: { issuer: 'https://www.linkedin.com/oauth', clientId: 'linkedin-test-client' },
+  workos: { clientId: 'workos-test-client' },
+};
+
+function attested(
+  legacy: ImportRegistration,
+  uts = legacy,
+  basis: ImportContinuityAttestation['basis'] = 'same_registration'
+) {
+  return {
+    status: 'attested',
+    pair: {
+      sourceEnvironment: 'production',
+      legacy,
+      uts,
+      basis,
+      evidence: 'fixture-evidence',
+      utsRegistrationVersion: `sha256:${'a'.repeat(64)}`,
+    },
+  } as const;
+}
+
+const uts = {
+  apple: attested(apple),
+  openai: attested(openai, { ...openai, clientId: 'openai-uts' }, 'public_oidc_subject'),
+  anaconda: attested(anaconda, { ...anaconda, clientId: 'anaconda-uts' }, 'public_oidc_subject'),
+  gitlab: attested(gitlab, { ...gitlab, clientId: 'gitlab-uts' }, 'gitlab_rest_id_equals_oidc_sub'),
+  anthropic: attested(claude),
 };
 
 const workosAuthority = {
@@ -75,6 +93,7 @@ function proof(
     verifiedEmail: null,
     workosConnectionId: null,
     workosOrganizationId: null,
+    sourceEnvironment: 'production',
     observedAt: OBSERVED_AT,
     ...overrides,
   };
@@ -87,12 +106,14 @@ function context(
   return {
     approvedProviders: new Set(approved),
     registrations,
+    sourceEnvironment: 'production',
+    uts,
     ...overrides,
   };
 }
 
 it('leaves providers outside the continuity matrix to the existing snapshot rules', () => {
-  for (const provider of ['google', 'github', 'gitlab', 'discord', 'email']) {
+  for (const provider of ['google', 'github', 'discord', 'email']) {
     expect(resolveContinuityIdentity(row(provider, 'subject'), null, context([]))).toEqual({
       status: 'not_applicable',
     });
@@ -140,9 +161,11 @@ it('imports OpenAI only after stripping the one exact issuer prefix', () => {
     identity: {
       provider: 'openai',
       provider_subject: 'openai-subject',
+      legacy_provider_subject: accountId,
       verified_email: 'fixture@example.test',
       workos_connection_id: null,
       linked_at: LINKED_AT,
+      continuity: uts.openai.pair,
     },
   });
 });
@@ -159,9 +182,68 @@ it('treats an absent or unverified OpenAI mailbox as no mailbox rather than gues
     identity: {
       provider: 'openai',
       provider_subject: 'openai-subject',
+      legacy_provider_subject: accountId,
       verified_email: null,
       workos_connection_id: null,
       linked_at: LINKED_AT,
+      continuity: uts.openai.pair,
+    },
+  });
+});
+
+it.each([
+  ['openai', 'openai', OPENAI_ISSUER],
+  ['claude', 'anthropic', CLAUDE_ISSUER],
+] as const)(
+  'exports the exact Web-stored %s key beside the normalized UTS subject',
+  (provider, exported, issuer) => {
+    const subject = `${provider}-subject`;
+    const accountId = `${issuer}#${subject}`;
+    const decision = resolveContinuityIdentity(
+      row(provider, accountId),
+      proof(provider, accountId, subject),
+      context([provider])
+    );
+    if (decision.status !== 'importable') throw new Error('expected an importable identity');
+    expect(decision.identity).toEqual({
+      provider: exported,
+      provider_subject: subject,
+      legacy_provider_subject: accountId,
+      verified_email: null,
+      workos_connection_id: null,
+      linked_at: LINKED_AT,
+      continuity: provider === 'claude' ? uts.anthropic.pair : uts.openai.pair,
+    });
+    expect(
+      AccountImportRequestSchema.safeParse({
+        app_user_id: `oauth/${provider}:fixture`,
+        primary_email: 'fixture@example.test',
+        status: 'active',
+        verified_identities: [decision.identity],
+        sso_authority: null,
+        passkeys: [],
+        source_version: 1,
+      }).success
+    ).toBe(true);
+  }
+);
+
+it('keeps the legacy key absent when the exported subject is the stored key', () => {
+  const subject = 'apple-subject';
+  const decision = resolveContinuityIdentity(
+    row('apple', subject),
+    proof('apple', subject),
+    context(['apple'])
+  );
+  expect(decision).toEqual({
+    status: 'importable',
+    identity: {
+      provider: 'apple',
+      provider_subject: subject,
+      verified_email: null,
+      workos_connection_id: null,
+      linked_at: LINKED_AT,
+      continuity: uts.apple.pair,
     },
   });
 });
@@ -227,16 +309,7 @@ it('maps Claude to the UTS anthropic provider under the expected issuer', () => 
   const decision = resolveContinuityIdentity(
     row('claude', accountId),
     proof('claude', accountId, 'pairwise-subject'),
-    context(['claude'], {
-      registrations: {
-        ...registrations,
-        claude: {
-          issuer: CLAUDE_ISSUER,
-          clientId: 'claude-test-client',
-          utsClientId: 'claude-test-client',
-        },
-      },
-    })
+    context(['claude'])
   );
   expect(decision).toMatchObject({
     status: 'importable',
@@ -244,24 +317,16 @@ it('maps Claude to the UTS anthropic provider under the expected issuer', () => 
   });
 });
 
-it('refuses Claude under a different configured issuer', () => {
-  const accountId = `${CLAUDE_ISSUER}#pairwise-subject`;
+it('refuses even a matching Web override and proof for the wrong Claude issuer', () => {
+  const issuer = 'https://identity.staging.test/users';
+  const accountId = `${issuer}#pairwise-subject`;
   expect(
     resolveContinuityIdentity(
       row('claude', accountId),
-      proof('claude', accountId, 'pairwise-subject'),
-      context(['claude'], {
-        registrations: {
-          ...registrations,
-          claude: {
-            issuer: 'https://identity.staging.test/users',
-            clientId: 'claude-test-client',
-            utsClientId: 'claude-test-client',
-          },
-        },
-      })
+      proof('claude', accountId, 'pairwise-subject', { issuer }),
+      context(['claude'], { registrations: { ...registrations, claude: { ...claude, issuer } } })
     )
-  ).toEqual({ status: 'refused', reason: 'registration_mismatch' });
+  ).toEqual({ status: 'refused', reason: 'uts_registration_mismatch' });
 });
 
 it('imports Anaconda with the raw public subject under the exact issuer', () => {
@@ -315,52 +380,91 @@ it('refuses Apple after a different team or an unproven team', () => {
       context(['apple'], {
         registrations: {
           ...registrations,
-          apple: { issuer: APPLE_ISSUER, clientId: 'x', utsClientId: 'x' },
+          apple: { issuer: APPLE_ISSUER, clientId: apple.clientId },
         },
       })
     )
   ).toEqual({ status: 'refused', reason: 'registration_mismatch' });
 });
 
-it('refuses when the attested UTS registration differs from the Web one', () => {
-  const accountId = `${OPENAI_ISSUER}#openai-subject`;
+it.each([
+  ['openai', `${OPENAI_ISSUER}#subject`, 'subject', 'subject_portability_unproven'],
+  ['anaconda', 'subject', 'subject', 'subject_portability_unproven'],
+  ['gitlab', '917', '917', 'gitlab_subject_parity_unproven'],
+] as const)(
+  'refuses %s without owned-test evidence for the exact distinct client pair',
+  (provider, id, subject, reason) => {
+    expect(
+      resolveContinuityIdentity(
+        row(provider, id),
+        proof(provider, id, subject),
+        context([provider], {
+          uts: { ...uts, [provider]: { status: 'unattested' } },
+        })
+      )
+    ).toEqual({ status: 'refused', reason });
+  }
+);
+
+it('imports an attested GitLab decimal key but does not treat the REST email as proof', () => {
+  const mapping = context(['gitlab']);
   expect(
     resolveContinuityIdentity(
-      row('openai', accountId),
-      proof('openai', accountId, 'openai-subject'),
-      context(['openai'], {
-        registrations: {
-          ...registrations,
-          openai: {
-            issuer: OPENAI_ISSUER,
-            clientId: 'oaiapp_test',
-            utsClientId: 'oaiapp_uts_other',
-          },
-        },
-      })
+      row('gitlab', '917'),
+      proof('gitlab', '917', '917', {
+        verifiedEmail: 'fixture@example.test',
+      }),
+      mapping
     )
-  ).toEqual({ status: 'refused', reason: 'registration_mismatch' });
+  ).toMatchObject({
+    status: 'importable',
+    identity: {
+      provider: 'gitlab',
+      provider_subject: '917',
+      verified_email: null,
+      continuity: uts.gitlab.pair,
+    },
+  });
+  expect(
+    resolveContinuityIdentity(row('gitlab', '0917'), proof('gitlab', '0917'), mapping)
+  ).toEqual({
+    status: 'refused',
+    reason: 'subject_mismatch',
+  });
 });
 
-it('refuses when the attested Apple team differs from the Web team', () => {
+it.each(['staging', undefined] as const)(
+  'refuses a %s proof even on a matching production registration',
+  sourceEnvironment => {
+    const accountId = `${OPENAI_ISSUER}#openai-subject`;
+    expect(
+      resolveContinuityIdentity(
+        row('openai', accountId),
+        proof('openai', accountId, 'openai-subject', {
+          sourceEnvironment,
+        }),
+        context(['openai'])
+      )
+    ).toEqual({
+      status: 'refused',
+      reason:
+        sourceEnvironment === undefined
+          ? 'mailbox_proof_refresh_required'
+          : 'proof_environment_mismatch',
+    });
+  }
+);
+
+it('does not equate an Apple relay mailbox with the real mailbox', () => {
   expect(
     resolveContinuityIdentity(
-      row('apple', 'apple-subject'),
-      proof('apple', 'apple-subject'),
-      context(['apple'], {
-        registrations: {
-          ...registrations,
-          apple: {
-            issuer: APPLE_ISSUER,
-            clientId: 'test.apple.services',
-            utsClientId: 'test.apple.services',
-            teamId: TEAM_ID,
-            utsTeamId: 'OTHERTEAM1',
-          },
-        },
-      })
+      row('apple', 'apple-subject', 'real@example.test'),
+      proof('apple', 'apple-subject', 'apple-subject', {
+        verifiedEmail: 'relay@privaterelay.appleid.com',
+      }),
+      context(['apple'])
     )
-  ).toEqual({ status: 'refused', reason: 'registration_mismatch' });
+  ).toEqual({ status: 'refused', reason: 'proof_mailbox_mismatch' });
 });
 
 it('refuses a team identifier on a non-Apple method', () => {

@@ -460,9 +460,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (ChatGPT দিয়ে সাইন-ইন করুন)",
         "xiaomi": "Xiaomi (ব্যবহার অনুযায়ী পেমেন্ট)",
-        "zai": "Z.ai (ব্যবহার অনুযায়ী পেমেন্ট)",
-        "bedrockByok": "Amazon Bedrock (সরাসরি)",
-        "vertexByok": "Google Vertex AI (সরাসরি)"
+        "zai": "Z.ai (ব্যবহার অনুযায়ী পেমেন্ট)"
       },
       "modelMappings": "মডেল ম্যাপিং",
       "modelMappingsDescription": "একটি গেটওয়ে মডেলকে কাস্টম ডিপ্লয়মেন্ট নামে পাঠান।",
@@ -4985,9 +4983,9 @@
     "topModels": "শীর্ষ মডেল",
     "topFeatures": "শীর্ষ ফিচার",
     "emptyTitle": "এই সময়ে কোনো ব্যবহার নেই",
-    "unavailableTitle": "ব্যবহার উপলব্ধ নয়",
-    "unavailableDescription": "এই ওয়ার্কস্পেসের জন্য ব্যবহার সেট আপ করা হয়নি। এখানে ব্যবহার দেখতে পাওয়ার কথা থাকলে সহায়তা টিমের সাথে যোগাযোগ করুন।",
     "orgSelfNotice": "আপনি এই সংস্থায় আপনার নিজের ব্যবহার দেখছেন।",
+    "historyPartialNotice": "{{date}}-এর আগের ব্যবহার এখনও পাওয়া যায় না, তাই এই মোটগুলো অসম্পূর্ণ হতে পারে।",
+    "historyNotBuiltNotice": "ব্যবহারের ইতিহাস এখনও পাওয়া যায় না।",
     "viewDetails": "ব্যবহারের বিস্তারিত দেখুন",
     "orgSelfEntryTitle": "আপনার ব্যবহার"
   },

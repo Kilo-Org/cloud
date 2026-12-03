@@ -31,6 +31,10 @@ on:
         description: 'The commit deploy-workers deployed'
         required: true
         type: string
+    secrets:
+      KILO_MAINTAINER_APP_SECRET:
+        description: 'Rollback App key from the tag job release environment'
+        required: false
 
 permissions:
   contents: read

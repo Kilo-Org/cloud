@@ -8,7 +8,11 @@ import { readCodeReviewInfraSecret } from '../../../code-review-infra/src/secret
 import { readKiloclawBillingSecret } from '../../../kiloclaw-billing/src/secrets';
 import { readScimSyncSecret } from '../../../scim-sync/src/secrets';
 import { readSessionSyncSecret } from '../../../session-sync/src/secrets';
-import { readUserDataExportSecret } from '../../../user-data-export/src/secrets';
+import {
+  BINDINGS as exportBindings,
+  readUserDataExportSecret,
+} from '../../../user-data-export/src/secrets';
+import { testSts as exportSts } from '../../../user-data-export/src/sts-test-fixture';
 import { PolicySchema, type Policy } from '../../src/policy/schema';
 import { repoRoot, SHARED_SECRET_NAMES, shippedPolicyDocuments } from './repo';
 import { parseWorkerConfig } from './worker-configs';
@@ -82,10 +86,6 @@ const PUBLISHED_PATHS: Record<string, string> = {
   'cloudflare-scim-sync|WORKOS_CLIENT_ID': '/workloads/cloudflare-scim-sync/WORKOS_CLIENT_ID',
   'cloudflare-scim-sync|INTERNAL_API_SECRET': '/shared/INTERNAL_API_SECRET',
   'kiloclaw-billing|INTERNAL_API_SECRET': '/shared/INTERNAL_API_SECRET',
-  'kiloclaw-billing|SNOWFLAKE_PRIVATE_KEY_PEM':
-    '/workloads/kiloclaw-billing/SNOWFLAKE_PRIVATE_KEY_PEM',
-  'kiloclaw-billing|SNOWFLAKE_PUBLIC_KEY_FINGERPRINT':
-    '/workloads/kiloclaw-billing/SNOWFLAKE_PUBLIC_KEY_FINGERPRINT',
 };
 
 /**
@@ -184,7 +184,7 @@ describe('the secrets copier table for the Workers that read STS', () => {
         workload: 'session-sync',
         configPath: 'services/session-sync/wrangler.jsonc',
         names: ['NEXTAUTH_SECRET', 'SESSION_SYNC_SECRET', 'INTERNAL_API_SECRET'],
-        read: readSessionSyncSecret,
+        read: (env, name) => readSessionSyncSecret({ ...env, ENVIRONMENT: 'staging' }, name),
       })),
       ...(await proveWorker({
         workload: 'user-data-export',
@@ -195,7 +195,11 @@ describe('the secrets copier table for the Workers that read STS', () => {
           'R2_ACCESS_KEY_ID',
           'R2_SECRET_ACCESS_KEY',
         ],
-        read: readUserDataExportSecret,
+        read: async (env, name) => {
+          const value = env[exportBindings[name]];
+          if (value === undefined) throw new Error('No matching manifest binding');
+          return readUserDataExportSecret({ STS: exportSts({ [name]: value }) }, name);
+        },
       })),
       ...(await proveWorker({
         workload: 'kilo-code-review-worker',
@@ -216,7 +220,7 @@ describe('the secrets copier table for the Workers that read STS', () => {
         configPath: 'services/ai-attribution/wrangler.jsonc',
         names: ['NEXTAUTH_SECRET', 'AI_ATTRIBUTION_ADMIN_SECRET'],
         additionalGrants: ['ADMIN_SECRET'],
-        read: readAiAttributionSecret,
+        read: (env, name) => readAiAttributionSecret({ ...env, ENVIRONMENT: 'development' }, name),
       })),
       ...(await proveWorker({
         workload: 'auto-routing',
@@ -240,16 +244,12 @@ describe('the secrets copier table for the Workers that read STS', () => {
         workload: 'cloudflare-scim-sync',
         configPath: 'services/scim-sync/wrangler.jsonc',
         names: ['WORKOS_API_KEY', 'WORKOS_CLIENT_ID', 'INTERNAL_API_SECRET'],
-        read: readScimSyncSecret,
+        read: (env, name) => readScimSyncSecret({ ...env, ENVIRONMENT: 'staging' }, name),
       })),
       ...(await proveWorker({
         workload: 'kiloclaw-billing',
         configPath: 'services/kiloclaw-billing/wrangler.jsonc',
-        names: [
-          'INTERNAL_API_SECRET',
-          'SNOWFLAKE_PRIVATE_KEY_PEM',
-          'SNOWFLAKE_PUBLIC_KEY_FINGERPRINT',
-        ],
+        names: ['INTERNAL_API_SECRET'],
         read: readKiloclawBillingSecret,
       })),
     ];
@@ -260,7 +260,7 @@ describe('the secrets copier table for the Workers that read STS', () => {
     expect(rows.map(row => `${row.workload}|${row.oldBinding}`)).toEqual([
       ...new Set(rows.map(row => `${row.workload}|${row.oldBinding}`)),
     ]);
-    expect(rows).toHaveLength(3 + 4 + 3 + 2 + 5 + 3 + 3 + 3);
+    expect(rows).toHaveLength(3 + 4 + 3 + 2 + 5 + 3 + 3 + 1);
     for (const row of rows) {
       expect(policies.get(row.workload)?.secrets, row.workload).toContain(row.policyEntry);
     }
@@ -281,8 +281,6 @@ describe('the secrets copier table for the Workers that read STS', () => {
       'CODE_REVIEW_CALLBACK_TOKEN_SECRET',
       'CODE_REVIEW_WORKER_AUTH_TOKEN',
       'INTERNAL_API_SECRET',
-      'SNOWFLAKE_PRIVATE_KEY_PEM',
-      'SNOWFLAKE_PUBLIC_KEY_FINGERPRINT',
     ]);
   });
 });

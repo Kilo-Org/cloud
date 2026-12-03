@@ -1,4 +1,5 @@
 import { eq, inArray } from 'drizzle-orm';
+import { randomUUID } from 'node:crypto';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users, pending_auth_links, user_auth_provider } from '@kilocode/db/schema';
 import {
@@ -25,6 +26,7 @@ import {
   resolveStoredPendingLinkForUser,
 } from './pending-link';
 import type * as UserModule from '@/lib/user';
+import { scheduleUtsAuthObservation } from './uts-account-import';
 
 jest.mock('@kilocode/web-shared/lib/email', () => ({
   sendNewSignInMethodEmail: jest.fn(async () => ({ sent: true })),
@@ -100,6 +102,18 @@ describe('pending auth link attach rule', () => {
     });
   });
 
+  it('keeps pending link insert failures free of bound identity data', async () => {
+    await expect(
+      createPendingLink({
+        kiloUserId: randomUUID(),
+        kind: 'explicit_link',
+        identity: githubIdentity('rejected-insert@example.test'),
+        emailCodeAllowed: false,
+        utsImportHandoffId: randomUUID(),
+      })
+    ).rejects.toThrow(/^Failed to create pending auth link$/);
+  });
+
   it('reports EXPIRED after the expiry time', async () => {
     const user = await makeUser('pending-expired@example.com');
     const { secret, pendingLink } = await createPendingLink({
@@ -164,13 +178,15 @@ describe('pending auth link attach rule', () => {
         verifiedEmail: identity.google_user_email,
         observedAt: new Date(Date.now() - 30_000).toISOString(),
       } as const;
+      const handoffId = randomUUID();
       const { secret } = await createPendingLink({
         kiloUserId: owner.id,
         kind: 'explicit_link',
         identity,
         emailCodeAllowed: false,
-        utsImportObservation: proof,
+        utsImportHandoffId: handoffId,
       });
+      await scheduleUtsAuthObservation(handoffId, owner.id, async () => proof);
       await expect(completePendingLink(secret, other.id)).resolves.toEqual({
         status: 'failed',
         reason: 'WRONG_ACCOUNT',

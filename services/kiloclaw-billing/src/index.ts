@@ -7,9 +7,6 @@ import {
   BILLING_QUEUE_MAX_RETRIES,
   BILLING_SWEEP_ORDER,
   INSTANCE_DESTRUCTION_QUARTER_HOURLY_CRON,
-  TRIAL_INACTIVITY_DAILY_CRON,
-  TRIAL_INACTIVITY_STOP_CANDIDATE_SWEEP,
-  TRIAL_INACTIVITY_SWEEP,
   type BillingQueueMessage,
   type BillingSweepKind,
   type LifecycleQueueMessage,
@@ -21,7 +18,6 @@ import {
   processCreditRenewalItem,
   processOrganizationTrialExpiryPage,
   processTrialExpiryPage,
-  processTrialInactivityStopCandidate,
   recordCreditRenewalTerminalFailure,
   runSweep,
 } from './lifecycle.js';
@@ -50,21 +46,6 @@ const StandaloneInstanceDestructionQueueMessageSchema = z.object({
   kind: z.literal('standalone_instance_destruction'),
   runId: z.string().uuid(),
   sweep: z.literal('instance_destruction'),
-});
-
-const TrialInactivityQueueMessageSchema = z.object({
-  kind: z.literal('trial_inactivity_stop'),
-  runId: z.string().uuid(),
-  sweep: z.literal(TRIAL_INACTIVITY_SWEEP),
-});
-
-const TrialInactivityStopCandidateQueueMessageSchema = z.object({
-  kind: z.literal('trial_inactivity_stop_candidate'),
-  runId: z.string().uuid(),
-  sweep: z.literal(TRIAL_INACTIVITY_STOP_CANDIDATE_SWEEP),
-  subscriptionId: z.string().uuid(),
-  userId: z.string().min(1),
-  instanceId: z.string().uuid(),
 });
 
 const CreditRenewalDiscoveryQueueMessageSchema = z.object({
@@ -186,8 +167,6 @@ const CreditRenewalTerminalFailureQueueMessageSchema = z.object({
 const BillingQueueMessageSchema = z.discriminatedUnion('kind', [
   LifecycleQueueMessageSchema,
   StandaloneInstanceDestructionQueueMessageSchema,
-  TrialInactivityQueueMessageSchema,
-  TrialInactivityStopCandidateQueueMessageSchema,
   CreditRenewalDiscoveryQueueMessageSchema,
   CreditRenewalDiscoveryContinuationQueueMessageSchema,
   CommitRetirementGuardPageQueueMessageSchema,
@@ -218,15 +197,6 @@ function log(level: 'info' | 'warn' | 'error', message: string, fields: BillingL
     return;
   }
   logger.withFields(fields).info(message);
-}
-
-function isEnvFlagEnabled(value: string | undefined): boolean {
-  if (!value) {
-    return false;
-  }
-
-  const normalized = value.trim().toLowerCase();
-  return normalized === '1' || normalized === 'true' || normalized === 'yes' || normalized === 'on';
 }
 
 /**
@@ -362,46 +332,6 @@ export const handler: ExportedHandler<BillingWorkerEnv, BillingQueueMessage> = {
   async scheduled(controller, env) {
     const runId = crypto.randomUUID();
 
-    if (controller.cron === TRIAL_INACTIVITY_DAILY_CRON) {
-      const message = {
-        kind: 'trial_inactivity_stop',
-        runId,
-        sweep: TRIAL_INACTIVITY_SWEEP,
-      } satisfies BillingQueueMessage;
-
-      await withLogTags(
-        {
-          source: 'scheduled',
-          tags: {
-            billingFlow: BILLING_FLOW,
-            billingComponent: 'worker',
-            billingRunId: runId,
-            billingSweep: message.sweep,
-          },
-        },
-        async () => {
-          if (!isEnvFlagEnabled(env.TRIAL_INACTIVITY_STOP_ENABLED)) {
-            log('info', 'Skipping daily trial inactivity kickoff because feature is disabled', {
-              event: 'run_skipped',
-              outcome: 'discarded',
-              cron: controller.cron,
-            });
-            return;
-          }
-
-          await env.TRIAL_INACTIVITY_QUEUE.send(message);
-
-          log('info', 'Enqueued daily trial inactivity kickoff', {
-            event: 'run_started',
-            outcome: 'started',
-            cron: controller.cron,
-            dryRun: isEnvFlagEnabled(env.TRIAL_INACTIVITY_STOP_DRY_RUN),
-          });
-        }
-      );
-      return;
-    }
-
     if (controller.cron === INSTANCE_DESTRUCTION_QUARTER_HOURLY_CRON) {
       const message = {
         kind: 'standalone_instance_destruction',
@@ -520,16 +450,7 @@ export const handler: ExportedHandler<BillingWorkerEnv, BillingQueueMessage> = {
         },
         async () => {
           try {
-            if (parsed.data.kind === 'trial_inactivity_stop_candidate') {
-              await processTrialInactivityStopCandidate(env, parsed.data, message.attempts, ctx);
-              log('info', 'Completed trial inactivity stop candidate', {
-                event: 'run_completed',
-                outcome: 'completed',
-                subscriptionId: parsed.data.subscriptionId,
-                userId: parsed.data.userId,
-                instanceId: parsed.data.instanceId,
-              });
-            } else if (
+            if (
               parsed.data.kind === 'credit_renewal_discovery' ||
               parsed.data.kind === 'credit_renewal_discovery_continuation'
             ) {

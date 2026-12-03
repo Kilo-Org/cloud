@@ -460,9 +460,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (د ChatGPT له لارې ننوځئ)",
         "xiaomi": "Xiaomi (د کارونې پر بنسټ تادیه)",
-        "zai": "Z.ai (د کارونې پر بنسټ تادیه)",
-        "bedrockByok": "Amazon Bedrock (مستقیم)",
-        "vertexByok": "Google Vertex AI (مستقیم)"
+        "zai": "Z.ai (د کارونې پر بنسټ تادیه)"
       },
       "modelMappings": "د ماډلونو نښلونې",
       "modelMappingsDescription": "د gateway یو ماډل یو دودیز deployment name ته واستوئ.",
@@ -4985,9 +4983,9 @@
     "topModels": "مخکښ ماډلونه",
     "topFeatures": "مخکښې ځانګړنې",
     "emptyTitle": "په دې موده کې کارونه نشته",
-    "unavailableTitle": "کارونه د لاسرسي وړ نه ده",
-    "unavailableDescription": "د دې کار ځای لپاره کارونه نه ده تنظیم شوې. که تمه لرئ چې دلته کارونه ووینئ، له ملاتړ سره اړیکه ونیسئ.",
     "orgSelfNotice": "تاسو په دې سازمان کې خپله کارونه وینئ.",
+    "historyPartialNotice": "د {{date}} څخه مخکې کارونه تر اوسه شتون نلري، نو دا مجموعې ښايي بشپړې نه وي.",
+    "historyNotBuiltNotice": "د کارونې تاریخچه تر اوسه شتون نلري.",
     "viewDetails": "د کارونې جزئیات وګورئ",
     "orgSelfEntryTitle": "ستاسو کارونه"
   },

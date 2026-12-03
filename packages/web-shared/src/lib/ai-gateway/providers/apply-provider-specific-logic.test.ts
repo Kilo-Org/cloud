@@ -24,12 +24,6 @@ import { GEMMA_4_26B_A4B_IT_FREE_ID } from '@kilocode/web-shared/lib/ai-gateway/
 import { EmptyFraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
 import { EMPTY_PREFERRED_PROVIDER_ORDER_CONFIG } from '@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-order';
 import type { PreferredProviderOrderConfig } from '@kilocode/db/schema-types';
-import { getCustomPricing } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing.constants';
-import { TEST_CUSTOM_PRICING_CONFIG } from '@kilocode/web-shared/tests/helpers/custom-pricing.helper';
-
-function customPricingFor(model: string) {
-  return getCustomPricing(TEST_CUSTOM_PRICING_CONFIG, model);
-}
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/vercel', () => ({
   applyVercelSettings: jest.fn(),
@@ -99,21 +93,13 @@ function makeMessagesRequest(model: string): Extract<GatewayRequest, { kind: 'me
 }
 
 describe('removeUnsupportedRequestServiceTier', () => {
-  it.each([
-    {
-      model: 'google/gemini-3.8-flash',
-      reason: 'non-fallback custom pricing',
-    },
-    {
-      model: GEMMA_4_26B_A4B_IT_FREE_ID,
-      reason: 'auto small free model',
-    },
-  ])('removes and logs the request-level tier for $reason', ({ model, reason }) => {
+  it('removes and logs the request-level tier for the auto small free model', () => {
+    const model = GEMMA_4_26B_A4B_IT_FREE_ID;
     const request = makeRequest(model);
     request.body.service_tier = 'priority';
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
 
-    removeUnsupportedRequestServiceTier(model, request, customPricingFor(model));
+    removeUnsupportedRequestServiceTier(model, request);
 
     expect(request.body.service_tier).toBeUndefined();
     expect(warn).toHaveBeenCalledWith(
@@ -122,7 +108,7 @@ describe('removeUnsupportedRequestServiceTier', () => {
         model,
         requestKind: 'chat_completions',
         serviceTier: 'priority',
-        reason,
+        reason: 'auto small free model',
       }
     );
     warn.mockRestore();
@@ -131,12 +117,12 @@ describe('removeUnsupportedRequestServiceTier', () => {
   it.each(['auto', 'default', 'flex', 'priority', 'scale'] as const)(
     'records the recognized tier verbatim (%s)',
     tier => {
-      const model = 'google/gemini-3.8-flash';
+      const model = GEMMA_4_26B_A4B_IT_FREE_ID;
       const request = makeRequest(model);
       request.body.service_tier = tier;
       const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
 
-      removeUnsupportedRequestServiceTier(model, request, customPricingFor(model));
+      removeUnsupportedRequestServiceTier(model, request);
 
       expect(request.body.service_tier).toBeUndefined();
       expect(warn).toHaveBeenCalledWith(
@@ -150,12 +136,12 @@ describe('removeUnsupportedRequestServiceTier', () => {
   it.each(['unrecognized-tier', 'constructor', '__proto__', 42, null] as const)(
     'records only a recognized tier value (%s)',
     tier => {
-      const model = 'google/gemini-3.8-flash';
+      const model = GEMMA_4_26B_A4B_IT_FREE_ID;
       const request = makeRequest(model);
       request.body.service_tier = tier as unknown as typeof request.body.service_tier;
       const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
 
-      removeUnsupportedRequestServiceTier(model, request, customPricingFor(model));
+      removeUnsupportedRequestServiceTier(model, request);
 
       expect(request.body.service_tier).toBeUndefined();
       expect(warn).toHaveBeenCalledWith(
@@ -164,20 +150,20 @@ describe('removeUnsupportedRequestServiceTier', () => {
           model,
           requestKind: 'chat_completions',
           serviceTier: 'unrecognized',
-          reason: 'non-fallback custom pricing',
+          reason: 'auto small free model',
         }
       );
       warn.mockRestore();
     }
   );
 
-  it.each(['moonshotai/kimi-k3', 'vendor/standard-model'])(
+  it.each(['google/gemini-3.8-flash', 'vendor/standard-model'])(
     'preserves the request-level tier for %s',
     model => {
       const request = makeRequest(model);
       request.body.service_tier = 'priority';
 
-      removeUnsupportedRequestServiceTier(model, request, customPricingFor(model));
+      removeUnsupportedRequestServiceTier(model, request);
 
       expect(request.body.service_tier).toBe('priority');
     }
@@ -334,7 +320,7 @@ describe('applyProviderSpecificLogic recursive tool schemas', () => {
 });
 
 describe('applyProviderSpecificLogic top-level tool schema combinators', () => {
-  async function applyToTool(model: string) {
+  async function applyToTool(model: string, modelFamilyId?: string) {
     const request = makeMessagesRequest(model);
     request.body.tools = [
       {
@@ -349,7 +335,7 @@ describe('applyProviderSpecificLogic top-level tool schema combinators', () => {
     ];
 
     await applyProviderSpecificLogic({
-      provider: makeProvider(null),
+      provider: { ...makeProvider(null), ...(modelFamilyId !== undefined && { modelFamilyId }) },
       requestedModel: model,
       requestToMutate: request,
       extraHeaders: {},
@@ -365,6 +351,15 @@ describe('applyProviderSpecificLogic top-level tool schema combinators', () => {
 
     return request.body.tools[0];
   }
+
+  it('classifies a private provider model by the model family id its provider names', async () => {
+    const claude = await applyToTool('private-a1b2c3d4e5/prod-sonnet', 'claude-sonnet-5-5@default');
+    const other = await applyToTool('private-a1b2c3d4e5/claude-lookalike', 'vendor/model');
+
+    expect(claude).toMatchObject({ input_schema: { required: ['notebook_id'] } });
+    expect(claude).not.toHaveProperty('input_schema.oneOf');
+    expect(other).toHaveProperty('input_schema.oneOf');
+  });
 
   it('removes top-level combinators for Claude models', async () => {
     const tool = await applyToTool('anthropic/claude-opus-5.5');

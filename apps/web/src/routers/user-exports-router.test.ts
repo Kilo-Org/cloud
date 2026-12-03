@@ -42,11 +42,15 @@ jest.mock('@/lib/user-data-export-worker-client', () => {
 
 import { isDataExportDownloadCodeRateLimited } from '@/lib/auth/data-export-download-code-rate-limit';
 import { sendDataExportDownloadCodeEmail } from '@kilocode/web-shared/lib/email';
-import { requestUserDataExportDownload } from '@/lib/user-data-export-worker-client';
+import {
+  dispatchUserDataExport,
+  requestUserDataExportDownload,
+} from '@/lib/user-data-export-worker-client';
 
 const mockRateLimited = jest.mocked(isDataExportDownloadCodeRateLimited);
 const mockSendCode = jest.mocked(sendDataExportDownloadCodeEmail);
 const mockWorkerDownload = jest.mocked(requestUserDataExportDownload);
+const mockWorkerDispatch = jest.mocked(dispatchUserDataExport);
 
 const OWNER_EMAIL = 'data-export-owner@admin.example.com';
 
@@ -824,6 +828,84 @@ describe('user exports router guards and serialization', () => {
     ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
     expect(mockWorkerDownload).toHaveBeenCalledTimes(1);
   });
+
+  it.each([
+    ['user', true],
+    ['user', false],
+    ['organization', true],
+  ] as const)(
+    'selects browser authority for a %s export with scoped session=%s only after the emailed code',
+    async (subject, scoped) => {
+      const exportId =
+        subject === 'user'
+          ? await insertReadyExport(owner.id)
+          : await insertReadyOrganizationExport(
+              owner.id,
+              (await createTestOrganization('Export Browser Authority', owner.id, 0)).id
+            );
+      const { challengeId, code } = await requestCode(owner.id, exportId);
+      const session = {
+        browserSessionFamily: 'uts' as const,
+        ...(scoped ? { scopedUtsBrowserSession: true as const } : {}),
+        webSessionId: crypto.randomUUID(),
+        headersList: new Headers({ cookie: 'fixture=browser' }),
+        webSessionPepper: null,
+      };
+      const caller = userExportsRouter.createCaller({ user: owner, ...session });
+      await expect(caller.createDownload({ exportId, challengeId, code })).resolves.toMatchObject({
+        downloadUrl: 'https://r2.example.com/signed-export',
+      });
+      expect(mockWorkerDownload).toHaveBeenCalledWith({
+        exportId,
+        kiloUserId: owner.id,
+        ...(subject === 'user' && scoped
+          ? { browserSession: expect.objectContaining(session) }
+          : {}),
+      });
+    }
+  );
+
+  it.each([
+    'personal scoped session',
+    'personal fixed-cookie session',
+    'organization from a scoped session',
+  ] as const)(
+    'dispatches an export with the requesting browser session only for a personal scoped session: %s',
+    async arm => {
+      const session =
+        arm === 'personal fixed-cookie session'
+          ? {
+              browserSessionFamily: 'uts' as const,
+              webSessionId: crypto.randomUUID(),
+              headersList: new Headers({ cookie: 'fixture=browser' }),
+              webSessionPepper: null,
+            }
+          : {
+              browserSessionFamily: 'uts' as const,
+              scopedUtsBrowserSession: true as const,
+              webSessionId: crypto.randomUUID(),
+              headersList: new Headers({ cookie: 'fixture=browser' }),
+              webSessionPepper: null,
+            };
+      const caller = userExportsRouter.createCaller({ user: owner, ...session });
+      const requested =
+        arm === 'organization from a scoped session'
+          ? await caller.requestOrganization({
+              organizationId: (
+                await createTestOrganization('Export Dispatch Provenance', owner.id, 0)
+              ).id,
+            })
+          : await caller.request();
+      expect(mockWorkerDispatch).toHaveBeenCalledWith({
+        exportId: requested.id,
+        generation: expect.any(Number),
+        kiloUserId: owner.id,
+        ...(arm === 'personal scoped session'
+          ? { browserSession: expect.objectContaining(session) }
+          : {}),
+      });
+    }
+  );
 
   it('does not accept a code minted for a different export', async () => {
     const targetExportId = await insertReadyExport(owner.id);

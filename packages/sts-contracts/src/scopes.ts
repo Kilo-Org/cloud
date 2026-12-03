@@ -29,6 +29,16 @@ export const STS_SECURE_PROXY_FORWARD = {
   scope: 'ai-gateway-secure-proxy:request.forward',
 } as const;
 
+export const STS_BYOK_KMS_CREATE = {
+  audience: 'byok-kms',
+  scope: 'byok-kms:envelope.create',
+} as const;
+
+export const STS_BYOK_KMS_DECRYPT = {
+  audience: 'byok-kms',
+  scope: 'byok-kms:envelope.decrypt',
+} as const;
+
 /** A publisher (the AI Gateway or the web app) sends usage to Usage Ingest's publisher routes. */
 export const STS_USAGE_PUBLISH = {
   audience: 'usage-ingest',
@@ -55,6 +65,25 @@ export const STS_O11Y_ALERTING_READ = { audience: 'o11y', scope: 'o11y:alerting.
 
 /** The web app's admin alerts router changes O11y's alerting configuration and baselines. */
 export const STS_O11Y_ALERTING_WRITE = { audience: 'o11y', scope: 'o11y:alerting.write' } as const;
+
+/**
+ * The web app's AI attribution debug page reads one file's attribution events and debug data
+ * (`GET /admin/attribution-events`, `GET /admin/debug-data`) from the AI Attribution Worker
+ * (`apps/web/src/lib/ai-attribution-service.ts`). Only the `web` workload may send it.
+ */
+export const STS_AI_ATTRIBUTION_ADMIN_READ = {
+  audience: 'ai-attribution',
+  scope: 'ai-attribution:admin.read',
+} as const;
+
+/**
+ * The same debug page deletes one attribution and its line records
+ * (`DELETE /admin/attribution/{id}`). Only the `web` workload may send it.
+ */
+export const STS_AI_ATTRIBUTION_ADMIN_WRITE = {
+  audience: 'ai-attribution',
+  scope: 'ai-attribution:admin.write',
+} as const;
 
 /** The web app asks Security Sync to enqueue a manual sync. Only the `web` workload may send it. */
 export const STS_SECURITY_SYNC_MANUAL_SYNC = {
@@ -84,6 +113,11 @@ export const STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH = {
 export const STS_GITHUB_RELAY_MIGRATION_PROXY_READ = {
   audience: 'github-relay',
   scope: 'github-relay:migration-proxy.read',
+} as const;
+
+export const STS_GITHUB_RELAY_MIGRATION_PROXY_MINT = {
+  audience: 'github-relay',
+  scope: 'github-relay:migration-proxy.mint',
 } as const;
 
 export const STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF = {
@@ -338,6 +372,18 @@ export const STS_CODE_REVIEW_RETRY_FRESH = {
   scope: 'code-review:review.retry-fresh',
 } as const;
 
+/** The web app dispatches a user data export; the user assertion is verified separately. */
+export const STS_USER_DATA_EXPORT_DISPATCH = {
+  audience: 'user-data-export',
+  scope: 'user-data-export:internal.dispatch',
+} as const;
+
+/** The web app requests a download URL for a user data export. */
+export const STS_USER_DATA_EXPORT_DOWNLOAD = {
+  audience: 'user-data-export',
+  scope: 'user-data-export:internal.download',
+} as const;
+
 /**
  * The web app invalidates a user's session access at Session Ingest's service-only
  * `POST /internal/session-access/invalidate`. Only the `web` workload may send it. UTS's user
@@ -348,6 +394,30 @@ export const STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE = {
   audience: 'session-ingest',
   scope: 'session-ingest:session-access.invalidate',
 } as const;
+
+export const STS_SESSION_INGEST_ACCOUNT_ERASURE = {
+  audience: 'session-ingest',
+  scope: 'session-ingest:account-erasure.delete-leaf',
+} as const;
+
+/** Web reads the active-session list; the user assertion is verified separately. */
+export const STS_SESSION_INGEST_ACTIVE_SESSIONS_READ = {
+  audience: 'session-ingest',
+  scope: 'session-ingest:active-sessions.read',
+} as const;
+
+/** Web notifies a CLI connection of a rename; the user assertion is verified separately. */
+export const STS_SESSION_INGEST_SESSION_RENAME_NOTIFY = {
+  audience: 'session-ingest',
+  scope: 'session-ingest:session-rename.notify',
+} as const;
+
+export const STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ = {
+  audience: 'session-ingest',
+  scope: 'session-ingest:security-analysis.result.read',
+} as const;
+
+export const SESSION_INGEST_PRODUCTION_ORIGIN = 'https://ingest.kilosessions.ai';
 
 /**
  * The web app calls Security Auto Analysis's web-called `/internal/*` routes, except the Cloud
@@ -448,6 +518,12 @@ export const STS_AUTO_ROUTING_DECIDE = {
   scope: 'auto-routing:decide',
 } as const;
 
+/** Auto Routing reads the gateway's organization model policy for a member. */
+export const STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ = {
+  audience: 'ai-gateway',
+  scope: 'ai-gateway:auto-routing.denied-models.read',
+} as const;
+
 /**
  * Reads the Auto Routing Benchmark's routing tables. Only the `web`, `ai-gateway` and
  * `auto-routing` workloads may send it: Auto Routing from
@@ -460,6 +536,12 @@ export const STS_AUTO_ROUTING_DECIDE = {
 export const STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ = {
   audience: 'auto-routing-benchmark',
   scope: 'auto-routing-benchmark:routing-tables.read',
+} as const;
+
+/** Auto Routing forwards an authenticated client's evaluation request to the benchmark Worker. */
+export const STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL = {
+  audience: 'auto-routing-benchmark',
+  scope: 'auto-routing-benchmark:client-eval.execute',
 } as const;
 
 /** The web app reads the Auto Routing Benchmark's admin routes. Only the `web` workload may send it. */
@@ -652,9 +734,27 @@ export const STS_WEB_MCP_CATALOG_TOKEN_MINT = {
   scope: 'web:mcp-catalog-token.mint',
 } as const;
 
+export const STS_WEB_MODELS_HEALTH_READ = {
+  audience: 'web',
+  scope: 'web:models-health.read',
+} as const;
+
+export const MODELS_HEALTH_OUTCOME_HEADER = 'x-kilo-models-health-outcome';
+
+/** Lets Bouncer Watch request its own short-lived CLI credential from the web app. */
+export const STS_WEB_WATCH_BOT_TOKEN_MINT = {
+  audience: 'web',
+  scope: 'web:bot-token.watch.mint',
+} as const;
+
+/** Lets Auto Routing Benchmark request its approved bot's existing token from Web. */
+export const STS_WEB_BENCHMARK_BOT_TOKEN_MINT = {
+  audience: 'web',
+  scope: 'web:bot-token.benchmark.mint',
+} as const;
+
 /**
- * Kilo-Org/kilocode's watch-opencode-releases job asks the community contributions dashboard to
- * sync a new upstream opencode release (`POST /api/opencode/sync`).
+ * The OpenCode release watcher is retired. `opencode.sync` remains registered but ungranted.
  */
 export const STS_COMMUNITY_CONTRIBUTIONS_DASHBOARD_OPENCODE_SYNC = {
   audience: 'community-contributions-dashboard',
@@ -749,6 +849,9 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_WEB_CODE_REVIEW_AGENT_CALLBACK.scope,
       STS_WEB_CODE_REVIEW_STATUS_CALLBACK.scope,
       STS_WEB_MCP_CATALOG_TOKEN_MINT.scope,
+      STS_WEB_MODELS_HEALTH_READ.scope,
+      STS_WEB_WATCH_BOT_TOKEN_MINT.scope,
+      STS_WEB_BENCHMARK_BOT_TOKEN_MINT.scope,
     ],
   },
   'usage-ingest': { scopes: ['usage-ingest:sts.canary', STS_USAGE_PUBLISH.scope] },
@@ -770,6 +873,9 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
     ],
   },
   [STS_SECURE_PROXY_FORWARD.audience]: { scopes: [STS_SECURE_PROXY_FORWARD.scope] },
+  [STS_BYOK_KMS_CREATE.audience]: {
+    scopes: [STS_BYOK_KMS_CREATE.scope, STS_BYOK_KMS_DECRYPT.scope],
+  },
   o11y: {
     scopes: [
       STS_O11Y_API_METRICS_WRITE.scope,
@@ -777,12 +883,16 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_O11Y_ALERTING_WRITE.scope,
     ],
   },
+  'ai-attribution': {
+    scopes: [STS_AI_ATTRIBUTION_ADMIN_READ.scope, STS_AI_ATTRIBUTION_ADMIN_WRITE.scope],
+  },
   'security-sync': {
     scopes: [STS_SECURITY_SYNC_MANUAL_SYNC.scope, STS_SECURITY_SYNC_DISMISS_FINDING.scope],
   },
   [STS_GITHUB_RELAY_MIGRATION_PROXY_READ.audience]: {
     scopes: [
       STS_GITHUB_RELAY_MIGRATION_PROXY_READ.scope,
+      STS_GITHUB_RELAY_MIGRATION_PROXY_MINT.scope,
       STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF.scope,
     ],
   },
@@ -815,8 +925,17 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_CODE_REVIEW_RETRY_FRESH.scope,
     ],
   },
+  'user-data-export': {
+    scopes: [STS_USER_DATA_EXPORT_DISPATCH.scope, STS_USER_DATA_EXPORT_DOWNLOAD.scope],
+  },
   'session-ingest': {
-    scopes: [STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE.scope],
+    scopes: [
+      STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE.scope,
+      STS_SESSION_INGEST_ACCOUNT_ERASURE.scope,
+      STS_SESSION_INGEST_ACTIVE_SESSIONS_READ.scope,
+      STS_SESSION_INGEST_SESSION_RENAME_NOTIFY.scope,
+      STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ.scope,
+    ],
   },
   'model-eval-ingest': {
     scopes: [STS_MODEL_EVAL_INGEST_INTERNAL_CALL.scope],
@@ -833,12 +952,14 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_AUTO_ROUTING_DECIDE.scope,
     ],
   },
+  'ai-gateway': { scopes: [STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ.scope] },
   'auto-routing-benchmark': {
     scopes: [
       STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ.scope,
       STS_AUTO_ROUTING_BENCHMARK_ADMIN_READ.scope,
       STS_AUTO_ROUTING_BENCHMARK_ADMIN_WRITE.scope,
       STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE.scope,
+      STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL.scope,
     ],
   },
   'cloud-agent-next': {

@@ -14,5 +14,11 @@ secrets:
   - CODE_REVIEW_WORKER_AUTH_TOKEN
 audiences:
   - web
+  - cloud-agent-next
+  - uts
 scopes:
   - web:code-review.status-callback
+  - cloud-agent-next:session.prepare
+  - cloud-agent-next:session.update
+  - cloud-agent-next:balance.bypass
+  - uts:token-exchange

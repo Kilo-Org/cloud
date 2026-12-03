@@ -120,23 +120,6 @@ export const DirectUserByokInferenceProviderIdSchema = z.enum([
   'codestral',
 ]);
 
-/**
- * Direct BYOK providers in proof of concept. Keys for them can only be added
- * where `isExperimentalByokEnabled` allows it.
- */
-export const ExperimentalByokProviderIdSchema = DirectUserByokInferenceProviderIdSchema.extract([
-  'bedrock-byok',
-  'vertex-byok',
-]);
-
-export type ExperimentalByokProviderId = z.infer<typeof ExperimentalByokProviderIdSchema>;
-
-export function isExperimentalByokProviderId(
-  providerId: string
-): providerId is ExperimentalByokProviderId {
-  return ExperimentalByokProviderIdSchema.safeParse(providerId).success;
-}
-
 export type DirectUserByokInferenceProviderId = z.infer<
   typeof DirectUserByokInferenceProviderIdSchema
 >;
@@ -188,7 +171,6 @@ export const UserByokTestModels = {
   [VercelUserByokInferenceProviderIdSchema.enum.xiaomi]: 'xiaomi/mimo-v2-flash',
   [VercelUserByokInferenceProviderIdSchema.enum.zai]: 'zai/glm-4.7-flash',
   [DirectUserByokInferenceProviderIdSchema.enum['alibaba-token-plan']]: 'deepseek-v3.2',
-  [DirectUserByokInferenceProviderIdSchema.enum['bedrock-byok']]: 'openai.gpt-oss-120b-1:0',
   [DirectUserByokInferenceProviderIdSchema.enum['byteplus-coding']]: 'bytedance-seed-code',
   [DirectUserByokInferenceProviderIdSchema.enum['chutes-byok']]: 'Qwen/Qwen3-30B-A3B',
   [DirectUserByokInferenceProviderIdSchema.enum.codestral]: 'mistral/codestral',
@@ -203,7 +185,6 @@ export const UserByokTestModels = {
   [DirectUserByokInferenceProviderIdSchema.enum['synthetic']]: 'hf:zai-org/GLM-5.1',
   [DirectUserByokInferenceProviderIdSchema.enum['ollama-cloud']]: 'kimi-k2.6:cloud',
   [DirectUserByokInferenceProviderIdSchema.enum['opencode-go']]: 'qwen3.7-plus',
-  [DirectUserByokInferenceProviderIdSchema.enum['vertex-byok']]: 'google/gemini-3.5-flash-lite',
   [DirectUserByokInferenceProviderIdSchema.enum['xiaomi-token-plan-ams']]: 'mimo-v2-flash',
   [DirectUserByokInferenceProviderIdSchema.enum['xiaomi-token-plan-sgp']]: 'mimo-v2-flash',
   [DirectUserByokInferenceProviderIdSchema.enum['zai-coding']]: 'glm-4.7',

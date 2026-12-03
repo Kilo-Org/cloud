@@ -1,7 +1,11 @@
 import { z } from 'zod';
 
 import { isStoreDeadlineError, withStoreDeadline } from '@/lib/iap/store-call-deadline';
-import { TELEMETRY_DESCRIPTION_KEY, type TelemetryDescription } from '@/lib/telemetry/error-sink';
+import {
+  addTelemetryBreadcrumb,
+  TELEMETRY_DESCRIPTION_KEY,
+  type TelemetryDescription,
+} from '@/lib/telemetry/error-sink';
 
 import {
   type BackendStoreCreditProductsResponse,
@@ -55,7 +59,11 @@ export type StoreCreditProductsDiagnostics = {
 const StoreFailureFieldsSchema = z.object({
   name: z.unknown().optional(),
   code: z.unknown().optional(),
+  responseCode: z.unknown().optional(),
 });
+
+/** The numeric Billing response code a product query carries on failure. */
+const StoreFailureResponseCodeSchema = z.number();
 
 /** One SDK-provided field, bounded before it becomes a report token. */
 const StoreFailureFieldSchema = z.string().max(120);
@@ -85,18 +93,71 @@ function storeFailureToken(value: unknown): string | undefined {
   return STORE_FAILURE_TOKEN_PATTERN.test(slug) ? slug : undefined;
 }
 
+/** The parsed, bounded identity and Billing response code of one store failure. */
+type StoreFailureDetails = {
+  identity: StoreFailureIdentity;
+  responseCode: number | undefined;
+};
+
 /**
- * The store failure's name and code, or the placeholders that say the SDK gave
- * neither. Total: a non-object rejection, a cause shaped like nothing, or a
- * value that is not a bounded token keeps the report readable and its
- * cardinality bounded. The SDK's `[package]: PurchaseError` name slugs to
- * `purchase-error`.
+ * Parses one store failure once: the message, the telemetry and the Play
+ * environment check all read these fields, so the schema runs a single time per
+ * constructed error. Total: a non-object rejection, a cause shaped like
+ * nothing, or a value that is not a bounded token keeps the report readable and
+ * its cardinality bounded; absent fields become the placeholders.
  */
-function storeFailureIdentity(cause: unknown): StoreFailureIdentity {
+function storeFailureDetails(cause: unknown): StoreFailureDetails {
   const fields = StoreFailureFieldsSchema.safeParse(cause);
-  const name = fields.success ? storeFailureToken(fields.data.name) : undefined;
-  const code = fields.success ? storeFailureToken(fields.data.code) : undefined;
-  return { name: name ?? 'unknown', code: code ?? 'uncoded' };
+  if (!fields.success) {
+    return { identity: { name: 'unknown', code: 'uncoded' }, responseCode: undefined };
+  }
+  const name = storeFailureToken(fields.data.name);
+  const code = storeFailureToken(fields.data.code);
+  const responseCode = StoreFailureResponseCodeSchema.safeParse(fields.data.responseCode);
+  return {
+    identity: { name: name ?? 'unknown', code: code ?? 'uncoded' },
+    responseCode: responseCode.success ? responseCode.data : undefined,
+  };
+}
+
+/**
+ * The environment Billing response code on one Play query failure, or
+ * undefined when the failure is not one of the device/store conditions: Play
+ * `BillingResponseCode` FEATURE_NOT_SUPPORTED (-2), BILLING_UNAVAILABLE (3)
+ * and NETWORK_ERROR (12). A failed product-details query rejects through
+ * openiap's `QueryProduct.withDiagnostics`, so expo-iap carries the raw Billing
+ * code on `PurchaseError.responseCode`. Reads the already-parsed code; the
+ * caller reuses the result for the breadcrumb and the report.
+ */
+function storeEnvironmentResponseCode(
+  storefront: Storefront,
+  responseCode: number | undefined
+): number | undefined {
+  if (storefront !== 'play') {
+    return undefined;
+  }
+  return responseCode === -2 || responseCode === 3 || responseCode === 12
+    ? responseCode
+    : undefined;
+}
+
+/**
+ * Records an environment failure on the diagnostic trail instead of reporting
+ * it: the store could not answer from this device's store environment, the
+ * screen already shows the store failure card, and there is nothing for the
+ * catalog or the app to fix. The breadcrumb keeps the typed Billing code next
+ * to whatever else the session reports.
+ */
+function recordStoreEnvironmentBreadcrumb(storefront: Storefront, responseCode: number): void {
+  addTelemetryBreadcrumb({
+    category: 'credits.store-products',
+    message: 'Store credit pack query failed for the store environment',
+    level: 'warning',
+    data: {
+      'credits.storefront': storefront,
+      'credits.store-error-response-code': responseCode,
+    },
+  });
 }
 
 /** The length at which the report scrubber treats an unbroken run as a token. */
@@ -137,16 +198,18 @@ function storeProductsOutcome(cause: unknown): StoreProductsOutcome {
  * The report and issue title for one outcome. It names what the store did,
  * never the catalog key: the key is this app's copy handle, not a defect name.
  */
-function storeProductsMessage(outcome: StoreProductsOutcome, cause: unknown): string {
+function storeProductsMessage(
+  outcome: StoreProductsOutcome,
+  identity: StoreFailureIdentity | undefined
+): string {
   if (outcome === 'store-unavailable') {
     return 'Store answered with no matching credit pack';
   }
   if (outcome === 'store-timeout') {
     return 'Store did not answer the credit pack lookup in time';
   }
-  const identity = storeFailureIdentity(cause);
-  const name = storeFailureTitleText(identity.name);
-  const code = storeFailureTitleText(identity.code);
+  const name = storeFailureTitleText(identity?.name ?? 'unknown');
+  const code = storeFailureTitleText(identity?.code ?? 'uncoded');
   return `Store credit pack lookup failed: ${name} (${code})`;
 }
 
@@ -181,26 +244,43 @@ export class StoreCreditProductsError extends Error {
   ) {
     const cause = options?.cause;
     const outcome = storeProductsOutcome(cause);
-    super(storeProductsMessage(outcome, cause), options);
+    const details = outcome === 'store-error' ? storeFailureDetails(cause) : undefined;
+    super(storeProductsMessage(outcome, details?.identity), options);
     this.name = 'StoreCreditProductsError';
     this.key = key;
     this.diagnostics = diagnostics;
-    this[TELEMETRY_DESCRIPTION_KEY] = StoreCreditProductsError.telemetry(key, diagnostics, cause);
+    const environmentResponseCode =
+      details === undefined
+        ? undefined
+        : storeEnvironmentResponseCode(diagnostics.storefront, details.responseCode);
+    this[TELEMETRY_DESCRIPTION_KEY] = StoreCreditProductsError.telemetry(key, diagnostics, {
+      outcome,
+      identity: details?.identity,
+      environmentFailure: environmentResponseCode !== undefined,
+    });
+    if (environmentResponseCode !== undefined) {
+      recordStoreEnvironmentBreadcrumb(diagnostics.storefront, environmentResponseCode);
+    }
   }
 
   private static telemetry(
     key: string,
     diagnostics: StoreCreditProductsDiagnostics,
-    cause: unknown
+    {
+      outcome,
+      identity,
+      environmentFailure,
+    }: {
+      outcome: StoreProductsOutcome;
+      identity: StoreFailureIdentity | undefined;
+      environmentFailure: boolean;
+    }
   ): TelemetryDescription {
-    const outcome = storeProductsOutcome(cause);
-    // A store that answered with a failure is the one real error here, and the
-    // store SDK's own name and code are that defect's identity: without them
-    // every failure of one storefront merged into one issue. The expected
-    // answers keep their own outcome and level.
-    const identity = outcome === 'store-error' ? storeFailureIdentity(cause) : undefined;
     return {
       level: outcome === 'store-error' ? 'error' : 'warning',
+      // An environment rejection is already the card the screen renders: leave
+      // it on the breadcrumb trail instead of filing it as an app error.
+      ...(environmentFailure ? { report: 'none' as const } : {}),
       fingerprint: [
         'credit-catalog-query',
         outcome,

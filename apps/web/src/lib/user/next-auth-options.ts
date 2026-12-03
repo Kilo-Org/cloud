@@ -10,8 +10,13 @@ import { createOrUpdateUser, findAndSyncExistingUser } from '@/lib/user';
 import { getTrustedSignupClientIp } from '@/lib/auth/trusted-signup-ip';
 import { scheduleNewSignInCheck } from '@/lib/auth/new-sign-in-check';
 import {
+  discardUtsAuthHandoff,
+  noteUtsAuthMethodReceipt,
   observeUtsAuthMethod,
   recordAcceptedUtsAccountImport,
+  scheduleUtsAuthObservation,
+  utsAuthMethodReceipt,
+  utsAuthReceiptHandoffId,
 } from '@/lib/auth/uts-account-import';
 import { claimWebSignInDevice } from '@/lib/auth/web-sign-in-device';
 import type { NextAuthOptions, Account, User as NextUser, Profile } from 'next-auth';
@@ -746,6 +751,27 @@ async function githubCallbackProvesEmail(account: Account, email: string): Promi
   return githubEmailsProveOwnership(await githubEmailsForCallback(account), email);
 }
 
+function readImportObservation(
+  method: CreateOrUpdateUserArgs,
+  account: Account,
+  profile: Profile | undefined
+) {
+  const receipt = utsAuthMethodReceipt(account);
+  if (!receipt) return undefined;
+  return async () => {
+    const received = await receipt;
+    return received === undefined
+      ? undefined
+      : observeUtsAuthMethod(
+          method,
+          account,
+          profile,
+          () => githubEmailsForCallback(account),
+          received
+        );
+  };
+}
+
 /**
  * Whether an OAuth/OIDC profile proves ownership of its email. The generic
  * rule is the provider-asserted `email_verified` claim (Apple delivers the
@@ -1383,6 +1409,7 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
     // any string returned from here is a redirect URL and returning "true" is considered a successful login.
     // next-auth is...special.
     async signIn({ user, account, profile }) {
+      let receiptHandoff = noteUtsAuthMethodReceipt(account);
       let accountInfo: CreateOrUpdateUserArgs | undefined;
       let isAccountLinking: boolean | null = null;
       let linkingSession: AccountLinkingSession | null = null;
@@ -1459,6 +1486,7 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
         // normalize the account, user, and profile objects into a single object
         // why does next-auth have 3 separate objects for this? who knows.
         accountInfo = createAccountInfo(account, user, profile);
+        const readProof = readImportObservation(accountInfo, account, profile);
 
         if (
           movingAccount &&
@@ -1559,19 +1587,21 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
               if (targetProviders.some(p => p.provider === 'apple')) {
                 return redirectUrlForCode('PROVIDER-ALREADY-LINKED');
               }
+              const handoffId = receiptHandoff;
               const created = await createPendingLink({
                 kiloUserId: linkingSession.existingUserId,
                 kind: 'explicit_link',
                 identity: accountInfo,
                 emailCodeAllowed: false,
-                utsImportObservation: await observeUtsAuthMethod(
-                  accountInfo,
-                  account,
-                  profile,
-                  () => githubEmailsForCallback(account)
-                ),
+                utsImportHandoffId: handoffId,
               });
               await setPendingLinkCookie(created.secret);
+              if (handoffId && readProof)
+                await scheduleUtsAuthObservation(
+                  handoffId,
+                  linkingSession.existingUserId,
+                  readProof
+                );
               decision = { outcome: 'deferred' };
               return pendingLinkCompleteUrl;
             }
@@ -1693,6 +1723,7 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
               }
             }
           }
+          const handoffId = receiptHandoff;
           const facts = legacyBrowserFactsSchema.safeParse({
             ...(accountInfo.provider === 'workos' && guidedMigrationEnvironment() !== null
               ? { guidedWorkosProfile: guidedWorkosProfile.safeParse(profile).data }
@@ -1700,9 +1731,7 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
             account: accountInfo,
             verifiedEmail,
             githubMailboxProof,
-            utsImportObservation: await observeUtsAuthMethod(accountInfo, account, profile, () =>
-              githubEmailsForCallback(account)
-            ),
+            utsImportHandoffId: handoffId,
             returnPath: legacyBrowserReturnPath(
               await readCallbackUrlCookie(),
               attempt.request.nextUrl.origin
@@ -1718,6 +1747,31 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
           if (continuation === null) {
             refuse('legacy_authority_unavailable');
             return `${SSO_SIGNIN_PATH}?error=SIGN-IN-UNFINISHED`;
+          }
+          if (handoffId && readProof) {
+            const authenticatedMethod = accountInfo;
+            await scheduleUtsAuthObservation(handoffId, existingId ?? null, async () => {
+              const owner = existingId
+                ? await findUserById(existingId)
+                : await findUserByEmail(authenticatedMethod.google_user_email);
+              if ((existingId && !owner) || (owner && isBlockedAccount(owner))) return;
+              if (await isEmailBlacklisted(authenticatedMethod.google_user_email)) return;
+              const domain = getLowerDomainFromEmail(
+                owner?.google_user_email ?? authenticatedMethod.google_user_email
+              );
+              if (
+                !domain ||
+                (!owner && (await isBlockedTLD(authenticatedMethod.google_user_email)))
+              )
+                return;
+              if (
+                domain !== 'gmail.com' &&
+                authenticatedMethod.provider !== 'workos' &&
+                (await resolveSsoAuthorityForDomain(domain)).status !== 'not_required'
+              )
+                return;
+              return readProof();
+            });
           }
           decision = { outcome: 'deferred' };
           return continuation;
@@ -2001,16 +2055,22 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
             !isAccountLinking &&
             !result.providerAlreadyPresent
           ) {
+            const handoffId = receiptHandoff;
             const created = await createPendingLinkForDifferentOAuth(
               accountInfo,
               result,
               redirectContext.callbackPath ?? null,
-              await observeUtsAuthMethod(accountInfo, account, profile, () =>
-                githubEmailsForCallback(account)
-              )
+              handoffId
             );
             if (created) {
               await setPendingLinkCookie(created.secret);
+              if (handoffId && readProof)
+                await scheduleUtsAuthObservation(
+                  handoffId,
+                  created.pendingLink.kilo_user_id,
+                  readProof
+                );
+              receiptHandoff = undefined;
               refuse('DIFFERENT-OAUTH');
               return pendingLinkPageUrl;
             }
@@ -2084,9 +2144,11 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
               await persistOpenAiChatGptConnection(result.user.id, account, profile, owner);
             }
           }
-          const linked = accountInfo;
-          await recordAcceptedUtsAccountImport(result.user.id, linked, () =>
-            observeUtsAuthMethod(linked, account, profile, () => githubEmailsForCallback(account))
+          await recordAcceptedUtsAccountImport(
+            result.user.id,
+            accountInfo,
+            readProof,
+            receiptHandoff
           );
           decision = { outcome: 'success' };
           if (openAiLink?.kind === 'connect' && browserAttempt?.returnPath)
@@ -2140,6 +2202,8 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
         refuse('unexpected_error');
         return redirect;
       } finally {
+        if (decision?.outcome !== 'success' && decision?.outcome !== 'deferred')
+          await discardUtsAuthHandoff(receiptHandoff);
         await recordSignInDecision(decision, {
           linking: Boolean(isAccountLinking),
           method: account?.provider ?? null,
@@ -2241,12 +2305,15 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
               headers: webSignIn.headers,
             });
           }
-          const signedIn = accountInfo;
-          await recordAcceptedUtsAccountImport(existingUser.id, signedIn, () =>
-            observeUtsAuthMethod(signedIn, account, profile, () => githubEmailsForCallback(account))
+          await recordAcceptedUtsAccountImport(
+            existingUser.id,
+            accountInfo,
+            readImportObservation(accountInfo, account, profile),
+            utsAuthReceiptHandoffId(account)
           );
         }
       } catch (error) {
+        if (account) await discardUtsAuthHandoff(utsAuthReceiptHandoffId(account));
         captureException(error, {
           tags: {
             operation: 'user_sync_jwt',

@@ -33,6 +33,7 @@ Updated 2026-05-18 -- organization hard-expiry suspension and recovery contract.
 Updated 2026-05-28 -- exceptional personal Stripe EFW cancellation and suspension contract.
 Updated 2026-06-05 -- retirement of new and renewing Commit subscriptions.
 Updated 2026-08-05 -- closed fresh KiloClaw instance provisioning.
+Updated 2026-12-01 -- retired the trial inactivity stop.
 
 ## Conventions
 
@@ -1038,35 +1039,15 @@ rows renew.
    cadence or operational isolation requirements. Such jobs MUST still
    follow rules 1–3.
 
-### Trial Inactivity Stop
+### Trial Inactivity Marker
 
-1. The system MUST evaluate personal trial inactivity at most once per
-   day, not as part of the hourly lifecycle sweep order.
-2. The inactivity job MUST consider only the current personal
-   subscription row whose plan is `trial`, whose status is `trialing`,
-   whose price-version trial duration is longer than 1 day, and whose
-   associated instance is active, personal, and older than 48 hours.
-3. The activity check MUST use qualifying KiloClaw usage from the last
-   2 days using the product-approved Snowflake semantics. If the
-   activity source is unavailable or ambiguous for a user, the system
-   MUST fail open for that user.
-4. When a qualifying personal trial row has no qualifying usage in the
-   last 2 days, the system MUST stop the instance.
-5. The system MUST NOT change the subscription status, trial dates,
-   suspension timestamp, destruction deadline, or other billing
-   entitlement fields when applying a trial inactivity stop.
-6. The operational inactivity marker MAY be cleared when the instance
-   is explicitly restarted or when the current personal subscription
-   row is no longer both plan `trial` and status `trialing`.
-7. The system MUST NOT send an email for a trial inactivity stop.
-8. Restart after a trial inactivity stop MUST require an explicit user
-   or admin start action; trialing access remains governed by the
-   normal access rules.
-9. The operational inactivity marker is only meaningful while the
-   current personal subscription row remains a live personal trial.
-   When that row leaves the `plan = trial` / `status = trialing`
-   state — including trial expiry or paid activation — the marker
-   MUST be cleared.
+1. The system MUST NOT stop a personal trial instance because of
+   inactivity. The daily trial inactivity stop is retired.
+2. An instance may still carry the operational inactivity marker that
+   the retired job set. The marker MAY be cleared when the instance is
+   explicitly restarted. It MUST be cleared when the current personal
+   subscription row leaves the `plan = trial` / `status = trialing`
+   state, including trial expiry or paid activation.
 
 ### Credit Renewal
 
@@ -1544,6 +1525,11 @@ rows renew.
    requirements on credit transaction records.
 
 ### Changelog
+
+#### 2026-12-01 -- Retire trial inactivity stop
+
+- Removed the daily trial inactivity stop and its Snowflake activity check. Its usage source no longer distinguished OpenClaw heartbeat calls from user activity, so every running instance counted as active.
+- Kept the rules for clearing an inactivity marker that the retired job left on an instance.
 
 #### 2026-11-19 -- End stranded final Commit subscriptions
 

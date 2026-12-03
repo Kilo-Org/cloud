@@ -460,9 +460,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (ورود با ChatGPT)",
         "xiaomi": "Xiaomi (پرداخت به‌ازای مصرف)",
-        "zai": "Z.ai (پرداخت به‌ازای مصرف)",
-        "bedrockByok": "Amazon Bedrock (مستقیم)",
-        "vertexByok": "Google Vertex AI (مستقیم)"
+        "zai": "Z.ai (پرداخت به‌ازای مصرف)"
       },
       "modelMappings": "نگاشت‌های مدل",
       "modelMappingsDescription": "یک مدل درگاه را به یک نام استقرار سفارشی هدایت کنید.",
@@ -4985,9 +4983,9 @@
     "topModels": "مدل‌های پرکاربرد",
     "topFeatures": "قابلیت‌های پرکاربرد",
     "emptyTitle": "مصرفی در این بازه ثبت نشده است",
-    "unavailableTitle": "مصرف در دسترس نیست",
-    "unavailableDescription": "مصرف برای این فضای کار تنظیم نشده است. اگر انتظار دارید مصرف را اینجا ببینید، با پشتیبانی تماس بگیرید.",
     "orgSelfNotice": "شما مصرف خودتان در این سازمان را می‌بینید.",
+    "historyPartialNotice": "مصرف پیش از {{date}} هنوز در دسترس نیست، بنابراین ممکن است این مجموع‌ها کامل نباشند.",
+    "historyNotBuiltNotice": "سابقه مصرف هنوز در دسترس نیست.",
     "viewDetails": "مشاهده جزئیات مصرف",
     "orgSelfEntryTitle": "مصرف شما"
   },

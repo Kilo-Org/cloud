@@ -52,7 +52,7 @@ import type * as CustomRouters from '@kilocode/web-shared/lib/ai-gateway/custom-
 import { PRIMARY_DEFAULT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/models';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 
-const { resolveAutoModel, applyResolvedAutoModel } =
+const { resolveAutoModel, applyResolvedAutoModel, applyResolvedModel } =
   jest.requireActual<typeof AutoModelResolution>('./resolution');
 
 const baseParams = {
@@ -133,6 +133,56 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
     );
 
     expect(result).toEqual({ kind: 'ok', resolved: { model: 'anthropic/claude-haiku-4' } });
+  });
+
+  it.each([
+    ['efficient', KILO_AUTO_EFFICIENT_MODEL.id],
+    ['frontier', KILO_AUTO_FRONTIER_MODEL.id],
+  ])('never forwards the %s routing record to the upstream request', async (_, model) => {
+    const decision: AutoRoutingDecision = {
+      ...sampleDecision,
+      routing: {
+        labelSource: 'cached',
+        switched: false,
+        mode: {
+          configured: 'cost_per_accuracy',
+          source: 'default',
+          effective: 'cost_per_accuracy',
+          override: null,
+        },
+        freshPick: { model: sampleDecision.model, variant: null },
+        candidates: [
+          {
+            model: sampleDecision.model,
+            variant: null,
+            accuracy: 0.9,
+            avgCostUsd: 0.002,
+            estimatedRequestCostUsd: null,
+          },
+        ],
+        candidateCount: 1,
+      },
+    };
+    const result = await resolveAutoModel(
+      {
+        ...baseParams,
+        model,
+        apiKind: 'chat_completions',
+        efficientDecision: async () => decision,
+        frontierDecision: async () => decision,
+      },
+      nullUserPromise,
+      zeroBalancePromise
+    );
+    expect(result).toEqual({ kind: 'ok', resolved: { model: sampleDecision.model } });
+    const request = {
+      kind: 'chat_completions',
+      body: { model, messages: [{ role: 'user', content: 'hi' }] },
+    } as unknown as Parameters<typeof applyResolvedModel>[0];
+    if (result.kind === 'ok') applyResolvedModel(request, result.resolved);
+    expect(JSON.stringify(request)).not.toContain('labelSource');
+    expect(JSON.stringify(request)).not.toContain('candidateCount');
+    expect(request.body).not.toHaveProperty('routing');
   });
 
   it('applies the decision reasoningEffort as a reasoning config', async () => {

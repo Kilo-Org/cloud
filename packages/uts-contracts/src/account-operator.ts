@@ -1,4 +1,9 @@
 import {
+  type AccountImportContinuityRead,
+  AccountImportContinuitySchema,
+  UTS_ACCOUNT_IMPORT_CONTINUITY_PATH,
+} from './account-import-continuity';
+import {
   AccountCheckAnswerSchema,
   AccountImportAnswerSchema,
   AccountImportRequestSchema,
@@ -12,15 +17,15 @@ import {
   type AccountImportRequest,
   type AccountImportAnswer,
   type ImportReplayMode,
-  type UTS_EXACT_MAILBOX_REPLAY,
 } from './subjects';
 import { UTS_ENDPOINTS } from './environment';
+import { GuidedAccountImportRequestSchema, type GuidedImportEvidence } from './guided-migration';
 
 type OperatorScope = typeof UTS_ACCOUNT_IMPORT_SCOPE | typeof UTS_ACCOUNT_CHECK_SCOPE;
 
 export type AccountImportResult =
-  | { outcome: 'imported'; replay_attestation?: typeof UTS_EXACT_MAILBOX_REPLAY }
-  | { outcome: 'already_imported'; replay_attestation?: ImportReplayMode }
+  | Omit<Extract<AccountImportAnswer, { outcome: 'imported' }>, 'account_id'>
+  | Omit<Extract<AccountImportAnswer, { outcome: 'already_imported' }>, 'account_id'>
   | Extract<AccountImportAnswer, { outcome: 'refused' | 'retry_later' }>
   | { outcome: 'unsupported_snapshot' | 'unavailable' };
 
@@ -88,10 +93,15 @@ export function createUtsAccountOperator({
   async function deliverImport(
     snapshot: AccountImportRequest,
     deadline?: AbortSignal,
-    exactReplay?: ImportReplayMode
+    exactReplay?: ImportReplayMode,
+    guidedImport?: GuidedImportEvidence
   ): Promise<AccountImportDelivery> {
-    const request = AccountImportRequestSchema.safeParse(snapshot);
+    const request =
+      exactReplay !== undefined && guidedImport !== undefined
+        ? GuidedAccountImportRequestSchema.safeParse({ ...snapshot, guided_import: guidedImport })
+        : AccountImportRequestSchema.safeParse(snapshot);
     if (
+      (guidedImport !== undefined && exactReplay === undefined) ||
       !request.success ||
       (exactReplay === UTS_EXACT_IMPORT_REPLAY &&
         !request.data.verified_identities.some(
@@ -126,11 +136,39 @@ export function createUtsAccountOperator({
     deliverAccountImport(snapshot: AccountImportRequest, deadline?: AbortSignal) {
       return deliverImport(snapshot, deadline);
     },
+    async readImportContinuity(
+      this: void,
+      deadline?: AbortSignal
+    ): Promise<AccountImportContinuityRead> {
+      const timeout = AbortSignal.timeout(8_000);
+      const signal = deadline === undefined ? timeout : AbortSignal.any([deadline, timeout]);
+      if (signal.aborted) return { status: 'unavailable', retryAfterMs: 0 };
+      const aborted = Promise.withResolvers<null>();
+      const onAbort = () => aborted.resolve(null);
+      signal.addEventListener('abort', onAbort, { once: true });
+      try {
+        const response = await Promise.race([
+          send(UTS_ACCOUNT_IMPORT_CONTINUITY_PATH, UTS_ACCOUNT_IMPORT_SCOPE, {}, signal),
+          aborted.promise,
+        ]);
+        if (response === null || response.status === 429 || response.status >= 500) {
+          return { status: 'unavailable', retryAfterMs: response?.retryAfterMs ?? 0 };
+        }
+        if (response.status !== 200) return { status: 'invalid' };
+        const registrations = AccountImportContinuitySchema.safeParse(response.body).data;
+        return registrations ? { status: 'read', registrations } : { status: 'invalid' };
+      } finally {
+        signal.removeEventListener('abort', onAbort);
+      }
+    },
     async importAccount(
       snapshot: AccountImportRequest,
-      { exactReplay }: { exactReplay?: ImportReplayMode } = {}
+      {
+        exactReplay,
+        guidedImport,
+      }: { exactReplay?: ImportReplayMode; guidedImport?: GuidedImportEvidence | undefined } = {}
     ) {
-      return (await deliverImport(snapshot, undefined, exactReplay)).result;
+      return (await deliverImport(snapshot, undefined, exactReplay, guidedImport)).result;
     },
     async checkAccount(appUserId: string) {
       const response = await send(UTS_ACCOUNT_CHECK_PATH, UTS_ACCOUNT_CHECK_SCOPE, {

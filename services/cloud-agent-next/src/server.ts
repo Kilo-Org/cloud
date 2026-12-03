@@ -14,7 +14,7 @@ import { readCloudAgentNextSecret } from './secrets.js';
 import { requestContext } from './request-context.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { consumeStreamTicketNonce } from './persistence/StreamTicketNonceDO.js';
-import { createNotFoundHandler } from '@kilocode/worker-utils';
+import { createNotFoundHandler, isTransientDurableObjectFailure } from '@kilocode/worker-utils';
 import { internalCallerMiddleware } from './internal-caller-auth.js';
 import { internalResourceMetadata, requireInternalApi } from './internal-route-auth.js';
 import { INTERNAL_RESOURCE_METADATA_PATH } from './internal-service-auth.js';
@@ -85,7 +85,7 @@ import {
   forwardCloudAgentSessionScopeRequest,
   forwardCloudAgentSessionScopeV2Request,
 } from './cloud-agent-session-scope-proxy.js';
-import type { ScopeGrantView } from './control-plane/sandbox/scope-view.js';
+import type { RuntimeProxyGrantResolution } from './runtime-credential-proxy-rpc.js';
 import {
   issueRuntimeProxyAttestation,
   RUNTIME_PROXY_ATTESTATION_HEADER,
@@ -157,6 +157,22 @@ function createTerminalForwardRequest(
   if (authorization !== undefined) headers.set('Authorization', authorization);
 
   return new Request(url, { method: 'GET', headers });
+}
+
+function webSocketUnavailable(
+  error: unknown,
+  route: '/stream' | '/terminal',
+  stage: 'ticket' | 'upgrade'
+): Response {
+  if (!isTransientDurableObjectFailure(error)) throw error;
+
+  const message =
+    stage === 'ticket'
+      ? 'WebSocket ticket verification temporarily unavailable'
+      : 'WebSocket upgrade temporarily unavailable';
+  logger.withFields({ route, stage }).warn(message);
+  captureCloudAgentException(error, { operation: `${route}:${stage}` });
+  return new Response(message, { status: 503 });
 }
 
 // TODO: the name is not very clear. I thought it is a termination of a websocket, not that websocket is for PTY
@@ -256,7 +272,12 @@ async function handleTerminalWebSocket(
     logger.withFields({ cloudAgentSessionId, userId }).warn('/terminal: Missing ticket nonce');
     return new Response('Missing ticket nonce', { status: 401 });
   }
-  const consumed = await consumeStreamTicketNonce(env, nonce, ticketResult.payload.exp * 1000);
+  let consumed: boolean;
+  try {
+    consumed = await consumeStreamTicketNonce(env, nonce, ticketResult.payload.exp * 1000);
+  } catch (error) {
+    return webSocketUnavailable(error, '/terminal', 'ticket');
+  }
   if (!consumed) {
     logger.withFields({ cloudAgentSessionId, userId }).warn('/terminal: Ticket nonce already used');
     return new Response('Ticket nonce already used', { status: 401 });
@@ -264,9 +285,12 @@ async function handleTerminalWebSocket(
 
   logger.withFields({ cloudAgentSessionId, userId, ptyId }).info('/terminal: WebSocket authorized');
 
-  return getSandboxSessionStub(env, userId, cloudAgentSessionId).fetch(
-    createTerminalForwardRequest(request, '/terminal/browser', ptyId)
-  );
+  const forwardRequest = createTerminalForwardRequest(request, '/terminal/browser', ptyId);
+  try {
+    return await getSandboxSessionStub(env, userId, cloudAgentSessionId).fetch(forwardRequest);
+  } catch (error) {
+    return webSocketUnavailable(error, '/terminal', 'upgrade');
+  }
 }
 
 app.use('*', async (c: Context<HonoContext>, next: Next) => {
@@ -645,16 +669,11 @@ async function forwardRuntimeCredentialProxy(
     bodyText = (await readBoundedBody(c.req.raw, 8192)) ?? undefined;
     if (bodyText === undefined) return rejectRoute(undefined);
   }
-  let credential: {
-    token: string;
-    organizationId?: string;
-    runtimeAuthorization: { userId: string; authorizationId: string; resourceId: string };
-    scopeView?: ScopeGrantView;
-  } | null;
+  let credential: RuntimeProxyGrantResolution;
   try {
     credential = await withDORetry(
       () => getSandboxSessionStub(c.env, claims.userId, claims.sessionId),
-      session =>
+      async session =>
         session.resolveRuntimeCredentialProxyGrant(
           handle,
           parseRuntimeProxyOriginProof(c.req.header(RUNTIME_PROXY_ORIGIN_HEADER)),
@@ -666,6 +685,13 @@ async function forwardRuntimeCredentialProxy(
     return c.text('Credential unavailable', 503);
   }
   if (!credential) return c.text('Unauthorized', 401);
+  if ('type' in credential) {
+    return c.json(
+      { error: { code: 'runtime_authorization_denied', message: 'Runtime authorization denied' } },
+      403,
+      { 'Cache-Control': 'no-store' }
+    );
+  }
   if (!runtimeTokenFitsDestination(credential.token, destination)) {
     logRuntimeProxyRequestFailed({
       upstreamAttempted: false,
@@ -916,7 +942,12 @@ app.get('/stream', async (c: Context<HonoContext>) => {
     logger.withFields({ cloudAgentSessionId, userId }).warn('/stream: Missing ticket nonce');
     return c.text('Missing ticket nonce', 401);
   }
-  const consumed = await consumeStreamTicketNonce(c.env, nonce, ticketResult.payload.exp * 1000);
+  let consumed: boolean;
+  try {
+    consumed = await consumeStreamTicketNonce(c.env, nonce, ticketResult.payload.exp * 1000);
+  } catch (error) {
+    return webSocketUnavailable(error, '/stream', 'ticket');
+  }
   if (!consumed) {
     logger.withFields({ cloudAgentSessionId, userId }).warn('/stream: Ticket nonce already used');
     return c.text('Ticket nonce already used', 401);
@@ -924,7 +955,11 @@ app.get('/stream', async (c: Context<HonoContext>) => {
 
   logger.withFields({ cloudAgentSessionId, userId }).info('/stream: WebSocket upgrade authorized');
 
-  return getSandboxSessionStub(c.env, userId, cloudAgentSessionId).fetch(c.req.raw);
+  try {
+    return await getSandboxSessionStub(c.env, userId, cloudAgentSessionId).fetch(c.req.raw);
+  } catch (error) {
+    return webSocketUnavailable(error, '/stream', 'upgrade');
+  }
 });
 
 app.get('/terminal', async (c: Context<HonoContext>) => {
@@ -1042,6 +1077,13 @@ app.use(
       authToken: c.get('authToken'),
       cloudAgentAuthority: c.get('cloudAgentAuthority'),
       utsSessionReaderUserId: c.get('utsSessionReaderUserId'),
+      utsSessionReaderOrganizationId: c.get('utsSessionReaderOrganizationId'),
+      utsWriteBearer: c.get('utsWriteBearer'),
+      utsAdmittedModelId: c.get('utsAdmittedModelId'),
+      utsEnvironmentBuildReadUserId: c.get('utsEnvironmentBuildReadUserId'),
+      utsAllocationOffersUserId: c.get('utsAllocationOffersUserId'),
+      utsAllocationOffersOrganizationId: c.get('utsAllocationOffersOrganizationId'),
+      utsSoleWorktreeDeleteUserId: c.get('utsSoleWorktreeDeleteUserId'),
       botId: c.get('botId'),
       validatedSessionAccess: c.get('validatedSessionAccess'),
       request: c.req.raw,

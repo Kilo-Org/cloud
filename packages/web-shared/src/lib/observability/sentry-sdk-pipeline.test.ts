@@ -152,6 +152,30 @@ describe('initServerSentry through the real SDK pipeline', () => {
     ]);
   });
 
+  test('filters unlisted request header values during SDK collection', async () => {
+    let collectedHeaders: NonNullable<Event['request']>['headers'];
+
+    withIsolationScope(scope => {
+      scope.setSDKProcessingMetadata({
+        normalizedRequest: {
+          headers: { host: 'example.com', 'x-example': 'unlisted-value' },
+        },
+      });
+      scope.addEventProcessor(event => {
+        collectedHeaders = { ...event.request?.headers };
+        return event;
+      });
+      captureException(new Error('request failed'));
+    });
+
+    await flush(2000);
+
+    expect(collectedHeaders).toEqual({
+      host: 'example.com',
+      'x-example': '[Filtered]',
+    });
+  });
+
   test('drops a token nested in a callbackPath query value', async () => {
     const callbackPath = `/pages-auth?audience=pages&state=${FAKE_SECRET}`;
     const query = new URLSearchParams({ callbackPath, plan: 'pro' }).toString();

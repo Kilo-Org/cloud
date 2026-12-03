@@ -427,10 +427,13 @@ export class BundleDO extends DurableObject<Env> {
     for (const name of policy.secrets) {
       const secret = stored.secrets[name];
       const required = secret?.aliasTarget ?? secret?.sharedTarget;
+      const approved = policy.aliases?.[name];
       if (
         secret === undefined ||
         secret.value.includes('${') ||
-        (required !== undefined && policy.aliases?.[name] !== required)
+        (policy.localOnlySecrets?.includes(name) &&
+          (secret.source !== 'own' || secret.sharedTarget !== approved)) ||
+        (required !== undefined && approved !== required)
       ) {
         missing.push(name);
       } else {

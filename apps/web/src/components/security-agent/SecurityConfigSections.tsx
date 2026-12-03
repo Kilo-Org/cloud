@@ -465,7 +465,7 @@ export function AgentStatusSection({
       ? `Sync Dependabot alerts every 6 hours for ${repositoryCount} ${repositoryCount === 1 ? 'repository' : 'repositories'}${slaEnabled ? ' and track SLAs' : ''}.`
       : 'Choose repositories below to begin syncing Dependabot alerts.'
     : availableRepositoryCount > 0
-      ? 'Turn on Security Agent to choose repositories and start syncing Dependabot alerts.'
+      ? 'Choose repositories below, then turn on Security Agent to start syncing Dependabot alerts.'
       : 'No repositories are available. Ensure GitHub App has access to your repositories.';
 
   return (

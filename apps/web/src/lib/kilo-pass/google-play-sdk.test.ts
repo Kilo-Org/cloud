@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import type * as GooglePlaySdk from './google-play-sdk';
 
@@ -46,6 +46,10 @@ describe('google-play-sdk', () => {
       private_key: 'private-key',
     });
     jest.clearAllMocks();
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
   });
 
   it('reuses the Android Publisher client for unchanged JSON', async () => {
@@ -206,7 +210,13 @@ describe('google-play-sdk', () => {
     );
   });
 
-  it('uses the installed secret read over the environment value', async () => {
+  it('uses the installed secret read without reading the legacy environment value', async () => {
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      get GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON(): never {
+        throw new Error('legacy publisher credential was read');
+      },
+    });
     installServerSecretRead(
       Object.assign(
         async (name: string, envValue: string) =>

@@ -11,8 +11,9 @@
  *   - Days 8-90: multiple records per day per user
  *   - Months 4-13: sparser — a few days per month per user
  *
- * Inserts into microdollar_usage only. Usage Analytics reads from Snowflake
- * (DBT_BACKEND_SANDBOX for local dev); no rollup step is needed.
+ * Inserts into microdollar_usage only. Usage Analytics reads `usage_hourly`,
+ * which the usage-hourly-rollup cron builds from it; only hours not yet recorded
+ * in `usage_hourly_hours` get built.
  */
 import { randomUUID } from 'node:crypto';
 import { createUsageId } from '@kilocode/worker-utils/usage-id';

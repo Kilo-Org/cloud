@@ -3,6 +3,7 @@ import { NextResponse } from 'next/server';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { isCronAuthorizationValid } from '@/lib/cron-auth';
+import { withCronRunLock } from '@/lib/cron-run-lock';
 import { buildUsageHourlyHours } from '@/lib/usage-hourly-rollup';
 import {
   logExceptInTest,
@@ -15,6 +16,12 @@ export const maxDuration = 300;
 // Leaves room for the slice in progress (60s statement timeout) and the hour's
 // write to finish inside `maxDuration`.
 const BUILD_BUDGET_MS = 200_000;
+
+// A run must not be joined by another, such as a manual trigger or a schedule
+// shortened to speed up a backfill. The TTL stays above `maxDuration`, so a run
+// that is killed without releasing the lock still frees it.
+const RUN_LOCK_NAME = 'usage-hourly-rollup';
+const RUN_LOCK_TTL_MS = 330_000;
 
 // During a backfill `remaining` holds every unbuilt hour, ~14k from the start
 // date, and a widespread failure fills `failed` or `overBudget` the same way,
@@ -46,11 +53,23 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
-  const summary = await buildUsageHourlyHours({
-    db,
-    now: new Date(),
-    deadline: Date.now() + BUILD_BUDGET_MS,
-  });
+  const run = await withCronRunLock(RUN_LOCK_NAME, RUN_LOCK_TTL_MS, () =>
+    buildUsageHourlyHours({
+      db,
+      now: new Date(),
+      deadline: Date.now() + BUILD_BUDGET_MS,
+    })
+  );
+  if (run.locked) {
+    const skipped = { skipped: 'locked' };
+    logExceptInTest(JSON.stringify({ type: 'usage_hourly_rollup', ...skipped }));
+    return NextResponse.json({
+      success: true,
+      summary: skipped,
+      timestamp: new Date().toISOString(),
+    });
+  }
+  const summary = run.value;
 
   const built = listed(summary.built);
   const failed = listed(summary.failed);

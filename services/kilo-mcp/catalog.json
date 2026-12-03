@@ -3975,7 +3975,6 @@
                       "type": "string",
                       "enum": [
                         "alibaba-token-plan",
-                        "bedrock-byok",
                         "byteplus-coding",
                         "chutes-byok",
                         "edenai",
@@ -3988,7 +3987,6 @@
                         "opencode-go",
                         "orcarouter",
                         "synthetic",
-                        "vertex-byok",
                         "xiaomi-token-plan-ams",
                         "xiaomi-token-plan-sgp",
                         "zai-coding",
@@ -4053,6 +4051,14 @@
               "type": "string",
               "format": "uri"
             },
+            "request_format": {
+              "type": "string",
+              "enum": [
+                "standard",
+                "vertex-anthropic",
+                "vertex-mistral"
+              ]
+            },
             "api_kinds": {
               "minItems": 1,
               "type": "array",
@@ -4084,6 +4090,63 @@
             },
             "send_prompt_cache_key": {
               "type": "boolean"
+            },
+            "disable_url_suffix": {
+              "type": "boolean"
+            },
+            "extra_headers": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1000,
+                "pattern": "^[\\x20-\\x7e]+$"
+              }
+            },
+            "extra_body": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            },
+            "remove_from_body": {
+              "maxItems": 20,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "maxLength": 200
+              }
+            },
+            "reasoning_effort_map": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string",
+                "enum": [
+                  "none",
+                  "minimal",
+                  "low",
+                  "medium",
+                  "high",
+                  "xhigh",
+                  "max"
+                ]
+              },
+              "additionalProperties": {
+                "type": "string",
+                "enum": [
+                  "none",
+                  "minimal",
+                  "low",
+                  "medium",
+                  "high",
+                  "xhigh",
+                  "max"
+                ]
+              }
             },
             "models": {
               "minItems": 1,
@@ -4133,9 +4196,77 @@
                   "serve_catalog_models": {
                     "type": "boolean"
                   },
+                  "reasoning_options": {
+                    "minItems": 1,
+                    "maxItems": 2,
+                    "type": "array",
+                    "items": {
+                      "oneOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "type": {
+                              "type": "string",
+                              "const": "toggle"
+                            }
+                          },
+                          "required": [
+                            "type"
+                          ]
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "type": {
+                              "type": "string",
+                              "const": "effort"
+                            },
+                            "values": {
+                              "type": "array",
+                              "items": {
+                                "anyOf": [
+                                  {
+                                    "type": "null"
+                                  },
+                                  {
+                                    "type": "string",
+                                    "enum": [
+                                      "none",
+                                      "minimal",
+                                      "low",
+                                      "medium",
+                                      "high",
+                                      "xhigh",
+                                      "max"
+                                    ]
+                                  },
+                                  {
+                                    "type": "string",
+                                    "const": "default"
+                                  }
+                                ]
+                              }
+                            }
+                          },
+                          "required": [
+                            "type",
+                            "values"
+                          ]
+                        }
+                      ]
+                    }
+                  },
                   "base_url": {
                     "type": "string",
                     "format": "uri"
+                  },
+                  "request_format": {
+                    "type": "string",
+                    "enum": [
+                      "standard",
+                      "vertex-anthropic",
+                      "vertex-mistral"
+                    ]
                   },
                   "api_kinds": {
                     "minItems": 1,
@@ -4168,6 +4299,63 @@
                   },
                   "send_prompt_cache_key": {
                     "type": "boolean"
+                  },
+                  "disable_url_suffix": {
+                    "type": "boolean"
+                  },
+                  "extra_headers": {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 1000,
+                      "pattern": "^[\\x20-\\x7e]+$"
+                    }
+                  },
+                  "extra_body": {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  },
+                  "remove_from_body": {
+                    "maxItems": 20,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 200
+                    }
+                  },
+                  "reasoning_effort_map": {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string",
+                      "enum": [
+                        "none",
+                        "minimal",
+                        "low",
+                        "medium",
+                        "high",
+                        "xhigh",
+                        "max"
+                      ]
+                    },
+                    "additionalProperties": {
+                      "type": "string",
+                      "enum": [
+                        "none",
+                        "minimal",
+                        "low",
+                        "medium",
+                        "high",
+                        "xhigh",
+                        "max"
+                      ]
+                    }
                   }
                 },
                 "required": [
@@ -4361,28 +4549,6 @@
       "id"
     ],
     "searchBlob": "byok.delete Remove a stored BYOK provider API key belonging to the current user or an organization. Deletes the saved credential so it can no longer be used for inference. byok delete organizationid id organizationId id"
-  },
-  "byok.experimentalByokEnabled": {
-    "path": "byok.experimentalByokEnabled",
-    "kind": "query",
-    "summary": "Check whether experimental BYOK providers, such as direct Amazon Bedrock and Google Vertex AI, can be added for the current user or a specified organization. Use before offering those providers when adding a key.",
-    "inputSchema": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "object",
-      "properties": {
-        "organizationId": {
-          "type": "string",
-          "format": "uuid",
-          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-        }
-      }
-    },
-    "tags": [
-      "byok",
-      "experimentalbyokenabled",
-      "organizationid"
-    ],
-    "searchBlob": "byok.experimentalByokEnabled Check whether experimental BYOK providers, such as direct Amazon Bedrock and Google Vertex AI, can be added for the current user or a specified organization. Use before offering those providers when adding a key. byok experimentalbyokenabled organizationid organizationId"
   },
   "byok.list": {
     "path": "byok.list",
@@ -4643,7 +4809,7 @@
   "byok.listProviders": {
     "path": "byok.listProviders",
     "kind": "query",
-    "summary": "List the AI model providers you can connect with your own API key (bring your own key), optionally scoped to an organization. Includes experimental providers only when experimental BYOK is enabled.",
+    "summary": "List the AI model providers you can connect with your own API key (bring your own key), optionally scoped to an organization.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -4660,7 +4826,7 @@
       "listproviders",
       "organizationid"
     ],
-    "searchBlob": "byok.listProviders List the AI model providers you can connect with your own API key (bring your own key), optionally scoped to an organization. Includes experimental providers only when experimental BYOK is enabled. byok listproviders organizationid organizationId"
+    "searchBlob": "byok.listProviders List the AI model providers you can connect with your own API key (bring your own key), optionally scoped to an organization. byok listproviders organizationid organizationId"
   },
   "byok.listSupportedModels": {
     "path": "byok.listSupportedModels",
@@ -4980,6 +5146,14 @@
               "type": "string",
               "format": "uri"
             },
+            "request_format": {
+              "type": "string",
+              "enum": [
+                "standard",
+                "vertex-anthropic",
+                "vertex-mistral"
+              ]
+            },
             "api_kinds": {
               "minItems": 1,
               "type": "array",
@@ -5011,6 +5185,63 @@
             },
             "send_prompt_cache_key": {
               "type": "boolean"
+            },
+            "disable_url_suffix": {
+              "type": "boolean"
+            },
+            "extra_headers": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1000,
+                "pattern": "^[\\x20-\\x7e]+$"
+              }
+            },
+            "extra_body": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            },
+            "remove_from_body": {
+              "maxItems": 20,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "maxLength": 200
+              }
+            },
+            "reasoning_effort_map": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string",
+                "enum": [
+                  "none",
+                  "minimal",
+                  "low",
+                  "medium",
+                  "high",
+                  "xhigh",
+                  "max"
+                ]
+              },
+              "additionalProperties": {
+                "type": "string",
+                "enum": [
+                  "none",
+                  "minimal",
+                  "low",
+                  "medium",
+                  "high",
+                  "xhigh",
+                  "max"
+                ]
+              }
             },
             "models": {
               "minItems": 1,
@@ -5060,9 +5291,77 @@
                   "serve_catalog_models": {
                     "type": "boolean"
                   },
+                  "reasoning_options": {
+                    "minItems": 1,
+                    "maxItems": 2,
+                    "type": "array",
+                    "items": {
+                      "oneOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "type": {
+                              "type": "string",
+                              "const": "toggle"
+                            }
+                          },
+                          "required": [
+                            "type"
+                          ]
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "type": {
+                              "type": "string",
+                              "const": "effort"
+                            },
+                            "values": {
+                              "type": "array",
+                              "items": {
+                                "anyOf": [
+                                  {
+                                    "type": "null"
+                                  },
+                                  {
+                                    "type": "string",
+                                    "enum": [
+                                      "none",
+                                      "minimal",
+                                      "low",
+                                      "medium",
+                                      "high",
+                                      "xhigh",
+                                      "max"
+                                    ]
+                                  },
+                                  {
+                                    "type": "string",
+                                    "const": "default"
+                                  }
+                                ]
+                              }
+                            }
+                          },
+                          "required": [
+                            "type",
+                            "values"
+                          ]
+                        }
+                      ]
+                    }
+                  },
                   "base_url": {
                     "type": "string",
                     "format": "uri"
+                  },
+                  "request_format": {
+                    "type": "string",
+                    "enum": [
+                      "standard",
+                      "vertex-anthropic",
+                      "vertex-mistral"
+                    ]
                   },
                   "api_kinds": {
                     "minItems": 1,
@@ -5095,6 +5394,63 @@
                   },
                   "send_prompt_cache_key": {
                     "type": "boolean"
+                  },
+                  "disable_url_suffix": {
+                    "type": "boolean"
+                  },
+                  "extra_headers": {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 1000,
+                      "pattern": "^[\\x20-\\x7e]+$"
+                    }
+                  },
+                  "extra_body": {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  },
+                  "remove_from_body": {
+                    "maxItems": 20,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 200
+                    }
+                  },
+                  "reasoning_effort_map": {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string",
+                      "enum": [
+                        "none",
+                        "minimal",
+                        "low",
+                        "medium",
+                        "high",
+                        "xhigh",
+                        "max"
+                      ]
+                    },
+                    "additionalProperties": {
+                      "type": "string",
+                      "enum": [
+                        "none",
+                        "minimal",
+                        "low",
+                        "medium",
+                        "high",
+                        "xhigh",
+                        "max"
+                      ]
+                    }
                   }
                 },
                 "required": [
@@ -19132,6 +19488,9 @@
             "member",
             "shared_services"
           ]
+        },
+        "cloudAgentSelectedModel": {
+          "type": "string"
         }
       }
     },
@@ -19139,9 +19498,10 @@
       "models",
       "selectorlist",
       "organizationid",
-      "audience"
+      "audience",
+      "cloudagentselectedmodel"
     ],
-    "searchBlob": "models.selectorList List the models available for a model selector: returns the personal model list for a user, or the models available to a specific organization filtered by audience (member or shared services). Use when an agent needs to populate a model picker or check which models a user or organization can access. models selectorlist organizationid audience organizationId audience"
+    "searchBlob": "models.selectorList List the models available for a model selector: returns the personal model list for a user, or the models available to a specific organization filtered by audience (member or shared services). Use when an agent needs to populate a model picker or check which models a user or organization can access. models selectorlist organizationid audience cloudagentselectedmodel organizationId audience cloudAgentSelectedModel"
   },
   "moderation.acceptTerms": {
     "path": "moderation.acceptTerms",
@@ -24331,6 +24691,112 @@
                 }
               ]
             },
+            "userIds": {
+              "maxItems": 1000,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "namedPolicyAssignments": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string",
+                "enum": [
+                  "agent_permissions",
+                  "client_configuration"
+                ]
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "namedPolicyDrafts": {
+              "maxItems": 20,
+              "type": "array",
+              "items": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                      },
+                      "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 80
+                      },
+                      "document": {},
+                      "restrictToOrganization": {
+                        "type": "boolean"
+                      },
+                      "type": {
+                        "type": "string",
+                        "const": "create"
+                      },
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "agent_permissions",
+                          "client_configuration"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "name",
+                      "document",
+                      "type",
+                      "kind"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                      },
+                      "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 80
+                      },
+                      "document": {},
+                      "restrictToOrganization": {
+                        "type": "boolean"
+                      },
+                      "type": {
+                        "type": "string",
+                        "const": "update"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "name",
+                      "document",
+                      "type"
+                    ],
+                    "additionalProperties": false
+                  }
+                ]
+              }
+            },
             "policies": {
               "default": [],
               "maxItems": 20,
@@ -24434,9 +24900,12 @@
       "organizationid",
       "name",
       "description",
+      "userids",
+      "namedpolicyassignments",
+      "namedpolicydrafts",
       "policies"
     ],
-    "searchBlob": "organizations.groups.create Create a user group in an organization with policies. Use to add an organization group. organizations groups create organizationid name description policies organizationId name description policies"
+    "searchBlob": "organizations.groups.create Create a user group in an organization with policies. Use to add an organization group. organizations groups create organizationid name description userids namedpolicyassignments namedpolicydrafts policies organizationId name description userIds namedPolicyAssignments namedPolicyDrafts policies"
   },
   "organizations.groups.delete": {
     "path": "organizations.groups.delete",
@@ -25195,6 +25664,193 @@
                 "type": "string",
                 "minLength": 1
               }
+            },
+            "modelPolicy": {
+              "anyOf": [
+                {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "const": "model_access"
+                        },
+                        "data": {
+                          "oneOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "mode": {
+                                  "type": "string",
+                                  "const": "all"
+                                }
+                              },
+                              "required": [
+                                "mode"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "mode": {
+                                  "type": "string",
+                                  "const": "none"
+                                }
+                              },
+                              "required": [
+                                "mode"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "mode": {
+                                  "type": "string",
+                                  "const": "selected"
+                                },
+                                "model_allow_list": {
+                                  "maxItems": 2000,
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 200
+                                  }
+                                },
+                                "provider_allow_list": {
+                                  "maxItems": 500,
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 64
+                                  }
+                                }
+                              },
+                              "required": [
+                                "mode",
+                                "model_allow_list",
+                                "provider_allow_list"
+                              ],
+                              "additionalProperties": false,
+                              "description": "Together the allow lists must serialize to at most 2097152 bytes of UTF-8 JSON."
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "data"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "namedPolicyAssignments": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string",
+                "enum": [
+                  "agent_permissions",
+                  "client_configuration"
+                ]
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "namedPolicyDrafts": {
+              "maxItems": 20,
+              "type": "array",
+              "items": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                      },
+                      "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 80
+                      },
+                      "document": {},
+                      "restrictToOrganization": {
+                        "type": "boolean"
+                      },
+                      "type": {
+                        "type": "string",
+                        "const": "create"
+                      },
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "agent_permissions",
+                          "client_configuration"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "name",
+                      "document",
+                      "type",
+                      "kind"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                      },
+                      "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 80
+                      },
+                      "document": {},
+                      "restrictToOrganization": {
+                        "type": "boolean"
+                      },
+                      "type": {
+                        "type": "string",
+                        "const": "update"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "name",
+                      "document",
+                      "type"
+                    ],
+                    "additionalProperties": false
+                  }
+                ]
+              }
             }
           },
           "required": [
@@ -25215,9 +25871,12 @@
       "groupid",
       "name",
       "description",
-      "userids"
+      "userids",
+      "modelpolicy",
+      "namedpolicyassignments",
+      "namedpolicydrafts"
     ],
-    "searchBlob": "organizations.groups.updateDetails Update a group's details including its members. Use to edit a group and its membership. organizations groups updatedetails organizationid groupid name description userids organizationId groupId name description userIds"
+    "searchBlob": "organizations.groups.updateDetails Update a group's details including its members. Use to edit a group and its membership. organizations groups updatedetails organizationid groupid name description userids modelpolicy namedpolicyassignments namedpolicydrafts organizationId groupId name description userIds modelPolicy namedPolicyAssignments namedPolicyDrafts"
   },
   "organizations.groups.updateMetadata": {
     "path": "organizations.groups.updateMetadata",
@@ -28709,6 +29368,39 @@
     ],
     "searchBlob": "organizations.members.resendInvite Resend a pending organization invitation email. Use when an invited person did not receive the original invite. organizations members resendinvite organizationid inviteid organizationId inviteId"
   },
+  "organizations.members.search": {
+    "path": "organizations.members.search",
+    "kind": "query",
+    "summary": "Search members of an organization the caller belongs to by name only, matching the start of any word of a member's name, and return id, name and avatar for at most 10 active members. Email addresses are never matched or returned, and members whose name is empty or contains an @ are left out. Fails if the caller is not a direct member of the organization.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "query": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        }
+      },
+      "required": [
+        "organizationId",
+        "query"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "members",
+      "search",
+      "organizationid",
+      "query"
+    ],
+    "searchBlob": "organizations.members.search Search members of an organization the caller belongs to by name only, matching the start of any word of a member's name, and return id, name and avatar for at most 10 active members. Email addresses are never matched or returned, and members whose name is empty or contains an @ are left out. Fails if the caller is not a direct member of the organization. organizations members search organizationid query organizationId query"
+  },
   "organizations.members.setChildMemberships": {
     "path": "organizations.members.setChildMemberships",
     "kind": "mutation",
@@ -29872,6 +30564,50 @@
             ]
           }
         },
+        "excludedBaseBranches": {
+          "maxItems": 100,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          }
+        },
+        "repositoryExcludedBaseBranches": {
+          "maxItems": 1000,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "repositoryId": {
+                "description": "GitHub/GitLab: numeric repository ID. Bitbucket: canonical lowercase UUID string.",
+                "type": [
+                  "number",
+                  "string"
+                ]
+              },
+              "repoFullName": {
+                "type": "string",
+                "maxLength": 511
+              },
+              "branches": {
+                "minItems": 1,
+                "maxItems": 100,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 255
+                }
+              }
+            },
+            "required": [
+              "repositoryId",
+              "repoFullName",
+              "branches"
+            ]
+          }
+        },
         "disableReviewMd": {
           "type": "boolean"
         },
@@ -30042,6 +30778,8 @@
       "selectedrepositorydelta",
       "manuallyaddedrepositories",
       "repositorymodeloverrides",
+      "excludedbasebranches",
+      "repositoryexcludedbasebranches",
       "disablereviewmd",
       "reviewguidelinesourcerepositories",
       "skipbotpullrequests",
@@ -30050,7 +30788,7 @@
       "councilenabledrepositoryids",
       "autoconfigurewebhooks"
     ],
-    "searchBlob": "organizations.reviewAgent.patchReviewConfig Update specific settings on an existing organization code review agent configuration. Use to tweak the review agent without replacing the whole config. organizations reviewagent patchreviewconfig organizationid platform reviewstyle focusareas custominstructions modelslug thinkingeffort repositoryselectionmode selectedrepositoryids selectedrepositorydelta manuallyaddedrepositories repositorymodeloverrides disablereviewmd reviewguidelinesourcerepositories skipbotpullrequests gatethreshold council councilenabledrepositoryids autoconfigurewebhooks organizationId platform reviewStyle focusAreas customInstructions modelSlug thinkingEffort repositorySelectionMode selectedRepositoryIds selectedRepositoryDelta manuallyAddedRepositories repositoryModelOverrides disableReviewMd reviewGuidelineSourceRepositories skipBotPullRequests gateThreshold council councilEnabledRepositoryIds autoConfigureWebhooks"
+    "searchBlob": "organizations.reviewAgent.patchReviewConfig Update specific settings on an existing organization code review agent configuration. Use to tweak the review agent without replacing the whole config. organizations reviewagent patchreviewconfig organizationid platform reviewstyle focusareas custominstructions modelslug thinkingeffort repositoryselectionmode selectedrepositoryids selectedrepositorydelta manuallyaddedrepositories repositorymodeloverrides excludedbasebranches repositoryexcludedbasebranches disablereviewmd reviewguidelinesourcerepositories skipbotpullrequests gatethreshold council councilenabledrepositoryids autoconfigurewebhooks organizationId platform reviewStyle focusAreas customInstructions modelSlug thinkingEffort repositorySelectionMode selectedRepositoryIds selectedRepositoryDelta manuallyAddedRepositories repositoryModelOverrides excludedBaseBranches repositoryExcludedBaseBranches disableReviewMd reviewGuidelineSourceRepositories skipBotPullRequests gateThreshold council councilEnabledRepositoryIds autoConfigureWebhooks"
   },
   "organizations.reviewAgent.rotateGitLabWebhookSecret": {
     "path": "organizations.reviewAgent.rotateGitLabWebhookSecret",
@@ -30212,6 +30950,50 @@
               "repositoryId",
               "repoFullName",
               "modelSlug"
+            ]
+          }
+        },
+        "excludedBaseBranches": {
+          "maxItems": 100,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          }
+        },
+        "repositoryExcludedBaseBranches": {
+          "maxItems": 1000,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "repositoryId": {
+                "description": "GitHub/GitLab: numeric repository ID. Bitbucket: canonical lowercase UUID string.",
+                "type": [
+                  "number",
+                  "string"
+                ]
+              },
+              "repoFullName": {
+                "type": "string",
+                "maxLength": 511
+              },
+              "branches": {
+                "minItems": 1,
+                "maxItems": 100,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 255
+                }
+              }
+            },
+            "required": [
+              "repositoryId",
+              "repoFullName",
+              "branches"
             ]
           }
         },
@@ -30388,6 +31170,8 @@
       "selectedrepositoryids",
       "manuallyaddedrepositories",
       "repositorymodeloverrides",
+      "excludedbasebranches",
+      "repositoryexcludedbasebranches",
       "disablereviewmd",
       "reviewguidelinesourcerepositories",
       "skipbotpullrequests",
@@ -30396,7 +31180,7 @@
       "councilenabledrepositoryids",
       "autoconfigurewebhooks"
     ],
-    "searchBlob": "organizations.reviewAgent.saveReviewConfig Save the full configuration for an organization's code review agent, including repositories, model, and review style. Use to set up the review agent. organizations reviewagent savereviewconfig organizationid platform reviewstyle focusareas custominstructions modelslug thinkingeffort repositoryselectionmode selectedrepositoryids manuallyaddedrepositories repositorymodeloverrides disablereviewmd reviewguidelinesourcerepositories skipbotpullrequests gatethreshold council councilenabledrepositoryids autoconfigurewebhooks organizationId platform reviewStyle focusAreas customInstructions modelSlug thinkingEffort repositorySelectionMode selectedRepositoryIds manuallyAddedRepositories repositoryModelOverrides disableReviewMd reviewGuidelineSourceRepositories skipBotPullRequests gateThreshold council councilEnabledRepositoryIds autoConfigureWebhooks"
+    "searchBlob": "organizations.reviewAgent.saveReviewConfig Save the full configuration for an organization's code review agent, including repositories, model, and review style. Use to set up the review agent. organizations reviewagent savereviewconfig organizationid platform reviewstyle focusareas custominstructions modelslug thinkingeffort repositoryselectionmode selectedrepositoryids manuallyaddedrepositories repositorymodeloverrides excludedbasebranches repositoryexcludedbasebranches disablereviewmd reviewguidelinesourcerepositories skipbotpullrequests gatethreshold council councilenabledrepositoryids autoconfigurewebhooks organizationId platform reviewStyle focusAreas customInstructions modelSlug thinkingEffort repositorySelectionMode selectedRepositoryIds manuallyAddedRepositories repositoryModelOverrides excludedBaseBranches repositoryExcludedBaseBranches disableReviewMd reviewGuidelineSourceRepositories skipBotPullRequests gateThreshold council councilEnabledRepositoryIds autoConfigureWebhooks"
   },
   "organizations.reviewAgent.toggleReviewAgent": {
     "path": "organizations.reviewAgent.toggleReviewAgent",
@@ -32129,6 +32913,33 @@
             "type": "string"
           }
         },
+        "model_changes": {
+          "type": "object",
+          "properties": {
+            "enable": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "disable": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "enable",
+            "disable"
+          ]
+        },
+        "model_allow_list": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "model_deny_list": {
           "type": "array",
           "items": {
@@ -32146,9 +32957,11 @@
       "updateallowlists",
       "organizationid",
       "provider_allow_list",
+      "model_changes",
+      "model_allow_list",
       "model_deny_list"
     ],
-    "searchBlob": "organizations.settings.updateAllowLists Set which model providers are allowed and which models are blocked for an organization. Use to restrict model access for enterprise plans. organizations settings updateallowlists organizationid provider_allow_list model_deny_list organizationId provider_allow_list model_deny_list"
+    "searchBlob": "organizations.settings.updateAllowLists Set which model providers are allowed and which models are blocked for an organization. Use to restrict model access for enterprise plans. organizations settings updateallowlists organizationid provider_allow_list model_changes model_allow_list model_deny_list organizationId provider_allow_list model_changes model_allow_list model_deny_list"
   },
   "organizations.settings.updateDataCollection": {
     "path": "organizations.settings.updateDataCollection",
@@ -33931,6 +34744,50 @@
             ]
           }
         },
+        "excludedBaseBranches": {
+          "maxItems": 100,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          }
+        },
+        "repositoryExcludedBaseBranches": {
+          "maxItems": 1000,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "repositoryId": {
+                "description": "GitHub/GitLab: numeric repository ID. Bitbucket: canonical lowercase UUID string.",
+                "type": [
+                  "number",
+                  "string"
+                ]
+              },
+              "repoFullName": {
+                "type": "string",
+                "maxLength": 511
+              },
+              "branches": {
+                "minItems": 1,
+                "maxItems": 100,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 255
+                }
+              }
+            },
+            "required": [
+              "repositoryId",
+              "repoFullName",
+              "branches"
+            ]
+          }
+        },
         "disableReviewMd": {
           "type": "boolean"
         },
@@ -33974,13 +34831,15 @@
       "selectedrepositorydelta",
       "manuallyaddedrepositories",
       "repositorymodeloverrides",
+      "excludedbasebranches",
+      "repositoryexcludedbasebranches",
       "disablereviewmd",
       "reviewguidelinesourcerepositories",
       "skipbotpullrequests",
       "gatethreshold",
       "autoconfigurewebhooks"
     ],
-    "searchBlob": "personalReviewAgent.patchReviewConfig Update individual fields of an existing personal code review agent configuration without replacing the whole config. Use it to change one or a few settings, including adding or removing selected repositories. personalreviewagent patchreviewconfig platform reviewstyle focusareas custominstructions modelslug thinkingeffort repositoryselectionmode selectedrepositoryids selectedrepositorydelta manuallyaddedrepositories repositorymodeloverrides disablereviewmd reviewguidelinesourcerepositories skipbotpullrequests gatethreshold autoconfigurewebhooks platform reviewStyle focusAreas customInstructions modelSlug thinkingEffort repositorySelectionMode selectedRepositoryIds selectedRepositoryDelta manuallyAddedRepositories repositoryModelOverrides disableReviewMd reviewGuidelineSourceRepositories skipBotPullRequests gateThreshold autoConfigureWebhooks"
+    "searchBlob": "personalReviewAgent.patchReviewConfig Update individual fields of an existing personal code review agent configuration without replacing the whole config. Use it to change one or a few settings, including adding or removing selected repositories. personalreviewagent patchreviewconfig platform reviewstyle focusareas custominstructions modelslug thinkingeffort repositoryselectionmode selectedrepositoryids selectedrepositorydelta manuallyaddedrepositories repositorymodeloverrides excludedbasebranches repositoryexcludedbasebranches disablereviewmd reviewguidelinesourcerepositories skipbotpullrequests gatethreshold autoconfigurewebhooks platform reviewStyle focusAreas customInstructions modelSlug thinkingEffort repositorySelectionMode selectedRepositoryIds selectedRepositoryDelta manuallyAddedRepositories repositoryModelOverrides excludedBaseBranches repositoryExcludedBaseBranches disableReviewMd reviewGuidelineSourceRepositories skipBotPullRequests gateThreshold autoConfigureWebhooks"
   },
   "personalReviewAgent.saveReviewConfig": {
     "path": "personalReviewAgent.saveReviewConfig",
@@ -34107,6 +34966,50 @@
             ]
           }
         },
+        "excludedBaseBranches": {
+          "maxItems": 100,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          }
+        },
+        "repositoryExcludedBaseBranches": {
+          "maxItems": 1000,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "repositoryId": {
+                "description": "GitHub/GitLab: numeric repository ID. Bitbucket: canonical lowercase UUID string.",
+                "type": [
+                  "number",
+                  "string"
+                ]
+              },
+              "repoFullName": {
+                "type": "string",
+                "maxLength": 511
+              },
+              "branches": {
+                "minItems": 1,
+                "maxItems": 100,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 255
+                }
+              }
+            },
+            "required": [
+              "repositoryId",
+              "repoFullName",
+              "branches"
+            ]
+          }
+        },
         "disableReviewMd": {
           "type": "boolean"
         },
@@ -34155,13 +35058,15 @@
       "selectedrepositoryids",
       "manuallyaddedrepositories",
       "repositorymodeloverrides",
+      "excludedbasebranches",
+      "repositoryexcludedbasebranches",
       "disablereviewmd",
       "reviewguidelinesourcerepositories",
       "skipbotpullrequests",
       "gatethreshold",
       "autoconfigurewebhooks"
     ],
-    "searchBlob": "personalReviewAgent.saveReviewConfig Save or replace the personal code review agent settings, such as review style, focus areas, custom instructions, model, and which repositories to review. Use it to create the review configuration for a user. personalreviewagent savereviewconfig platform reviewstyle focusareas custominstructions modelslug thinkingeffort repositoryselectionmode selectedrepositoryids manuallyaddedrepositories repositorymodeloverrides disablereviewmd reviewguidelinesourcerepositories skipbotpullrequests gatethreshold autoconfigurewebhooks platform reviewStyle focusAreas customInstructions modelSlug thinkingEffort repositorySelectionMode selectedRepositoryIds manuallyAddedRepositories repositoryModelOverrides disableReviewMd reviewGuidelineSourceRepositories skipBotPullRequests gateThreshold autoConfigureWebhooks"
+    "searchBlob": "personalReviewAgent.saveReviewConfig Save or replace the personal code review agent settings, such as review style, focus areas, custom instructions, model, and which repositories to review. Use it to create the review configuration for a user. personalreviewagent savereviewconfig platform reviewstyle focusareas custominstructions modelslug thinkingeffort repositoryselectionmode selectedrepositoryids manuallyaddedrepositories repositorymodeloverrides excludedbasebranches repositoryexcludedbasebranches disablereviewmd reviewguidelinesourcerepositories skipbotpullrequests gatethreshold autoconfigurewebhooks platform reviewStyle focusAreas customInstructions modelSlug thinkingEffort repositorySelectionMode selectedRepositoryIds manuallyAddedRepositories repositoryModelOverrides excludedBaseBranches repositoryExcludedBaseBranches disableReviewMd reviewGuidelineSourceRepositories skipBotPullRequests gateThreshold autoConfigureWebhooks"
   },
   "personalReviewAgent.toggleReviewAgent": {
     "path": "personalReviewAgent.toggleReviewAgent",
@@ -38879,6 +39784,10 @@
             "maxLength": 256
           }
         },
+        "allowPartialHistory": {
+          "description": "Accept totals that leave out usage before the built history starts. Without it, a startDate before getCoverage.startDate fails with PRECONDITION_FAILED when the account or organization existed before then.",
+          "type": "boolean"
+        },
         "excludedFeatures": {
           "maxItems": 500,
           "type": "array",
@@ -38975,6 +39884,7 @@
       "providers",
       "inferenceproviders",
       "projects",
+      "allowpartialhistory",
       "excludedfeatures",
       "excludedmodels",
       "excludedautomodels",
@@ -38985,7 +39895,7 @@
       "excludedprojects",
       "poollimit"
     ],
-    "searchBlob": "usageAnalytics.getBenchmarkCharges Read benchmark usage charges by custom pool and concrete model. usageanalytics getbenchmarkcharges startdate enddate granularity costsource organizationid organizationids personalscope viewas features models automodels modes userids providers inferenceproviders projects excludedfeatures excludedmodels excludedautomodels excludedmodes excludeduserids excludedproviders excludedinferenceproviders excludedprojects poollimit startDate endDate granularity costSource organizationId organizationIds personalScope viewAs features models autoModels modes userIds providers inferenceProviders projects excludedFeatures excludedModels excludedAutoModels excludedModes excludedUserIds excludedProviders excludedInferenceProviders excludedProjects poolLimit"
+    "searchBlob": "usageAnalytics.getBenchmarkCharges Read benchmark usage charges by custom pool and concrete model. usageanalytics getbenchmarkcharges startdate enddate granularity costsource organizationid organizationids personalscope viewas features models automodels modes userids providers inferenceproviders projects allowpartialhistory excludedfeatures excludedmodels excludedautomodels excludedmodes excludeduserids excludedproviders excludedinferenceproviders excludedprojects poollimit startDate endDate granularity costSource organizationId organizationIds personalScope viewAs features models autoModels modes userIds providers inferenceProviders projects allowPartialHistory excludedFeatures excludedModels excludedAutoModels excludedModes excludedUserIds excludedProviders excludedInferenceProviders excludedProjects poolLimit"
   },
   "usageAnalytics.getBreakdown": {
     "path": "usageAnalytics.getBreakdown",
@@ -39119,6 +40029,10 @@
         "benchmarkProjects": {
           "type": "boolean"
         },
+        "allowPartialHistory": {
+          "description": "Accept totals that leave out usage before the built history starts. Without it, a startDate before getCoverage.startDate fails with PRECONDITION_FAILED when the account or organization existed before then.",
+          "type": "boolean"
+        },
         "excludedFeatures": {
           "maxItems": 500,
           "type": "array",
@@ -39240,6 +40154,7 @@
       "inferenceproviders",
       "projects",
       "benchmarkprojects",
+      "allowpartialhistory",
       "excludedfeatures",
       "excludedmodels",
       "excludedautomodels",
@@ -39252,7 +40167,39 @@
       "metric",
       "limit"
     ],
-    "searchBlob": "usageAnalytics.getBreakdown Rank a dimension (model, feature, project, provider, user, mode) by an aggregate metric to show top contributors and their percentages. usageanalytics getbreakdown startdate enddate granularity costsource organizationid organizationids personalscope viewas features models automodels modes userids providers inferenceproviders projects benchmarkprojects excludedfeatures excludedmodels excludedautomodels excludedmodes excludeduserids excludedproviders excludedinferenceproviders excludedprojects dimension metric limit startDate endDate granularity costSource organizationId organizationIds personalScope viewAs features models autoModels modes userIds providers inferenceProviders projects benchmarkProjects excludedFeatures excludedModels excludedAutoModels excludedModes excludedUserIds excludedProviders excludedInferenceProviders excludedProjects dimension metric limit"
+    "searchBlob": "usageAnalytics.getBreakdown Rank a dimension (model, feature, project, provider, user, mode) by an aggregate metric to show top contributors and their percentages. usageanalytics getbreakdown startdate enddate granularity costsource organizationid organizationids personalscope viewas features models automodels modes userids providers inferenceproviders projects benchmarkprojects allowpartialhistory excludedfeatures excludedmodels excludedautomodels excludedmodes excludeduserids excludedproviders excludedinferenceproviders excludedprojects dimension metric limit startDate endDate granularity costSource organizationId organizationIds personalScope viewAs features models autoModels modes userIds providers inferenceProviders projects benchmarkProjects allowPartialHistory excludedFeatures excludedModels excludedAutoModels excludedModes excludedUserIds excludedProviders excludedInferenceProviders excludedProjects dimension metric limit"
+  },
+  "usageAnalytics.getCoverage": {
+    "path": "usageAnalytics.getCoverage",
+    "kind": "query",
+    "summary": "Get the date range covered by usage analytics data, returning the earliest and latest available dates, or null when no data exists. Use this to check what time period usage and cost statistics are available for.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "organizationIds": {
+          "maxItems": 1000,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          }
+        }
+      }
+    },
+    "tags": [
+      "usageanalytics",
+      "getcoverage",
+      "organizationid",
+      "organizationids"
+    ],
+    "searchBlob": "usageAnalytics.getCoverage Get the date range covered by usage analytics data, returning the earliest and latest available dates, or null when no data exists. Use this to check what time period usage and cost statistics are available for. usageanalytics getcoverage organizationid organizationids organizationId organizationIds"
   },
   "usageAnalytics.getScopeOrganizations": {
     "path": "usageAnalytics.getScopeOrganizations",
@@ -39411,6 +40358,10 @@
         "benchmarkProjects": {
           "type": "boolean"
         },
+        "allowPartialHistory": {
+          "description": "Accept totals that leave out usage before the built history starts. Without it, a startDate before getCoverage.startDate fails with PRECONDITION_FAILED when the account or organization existed before then.",
+          "type": "boolean"
+        },
         "excludedFeatures": {
           "maxItems": 500,
           "type": "array",
@@ -39502,6 +40453,7 @@
       "inferenceproviders",
       "projects",
       "benchmarkprojects",
+      "allowpartialhistory",
       "excludedfeatures",
       "excludedmodels",
       "excludedautomodels",
@@ -39511,7 +40463,7 @@
       "excludedinferenceproviders",
       "excludedprojects"
     ],
-    "searchBlob": "usageAnalytics.getSummary Fetch aggregate usage totals (cost, requests, tokens, errors, latency, active users) over a date range for a user or organization, optionally filtered by model/feature/project/provider. usageanalytics getsummary startdate enddate granularity costsource organizationid organizationids personalscope viewas features models automodels modes userids providers inferenceproviders projects benchmarkprojects excludedfeatures excludedmodels excludedautomodels excludedmodes excludeduserids excludedproviders excludedinferenceproviders excludedprojects startDate endDate granularity costSource organizationId organizationIds personalScope viewAs features models autoModels modes userIds providers inferenceProviders projects benchmarkProjects excludedFeatures excludedModels excludedAutoModels excludedModes excludedUserIds excludedProviders excludedInferenceProviders excludedProjects"
+    "searchBlob": "usageAnalytics.getSummary Fetch aggregate usage totals (cost, requests, tokens, errors, latency, active users) over a date range for a user or organization, optionally filtered by model/feature/project/provider. usageanalytics getsummary startdate enddate granularity costsource organizationid organizationids personalscope viewas features models automodels modes userids providers inferenceproviders projects benchmarkprojects allowpartialhistory excludedfeatures excludedmodels excludedautomodels excludedmodes excludeduserids excludedproviders excludedinferenceproviders excludedprojects startDate endDate granularity costSource organizationId organizationIds personalScope viewAs features models autoModels modes userIds providers inferenceProviders projects benchmarkProjects allowPartialHistory excludedFeatures excludedModels excludedAutoModels excludedModes excludedUserIds excludedProviders excludedInferenceProviders excludedProjects"
   },
   "usageAnalytics.getTable": {
     "path": "usageAnalytics.getTable",
@@ -39645,6 +40597,10 @@
         "benchmarkProjects": {
           "type": "boolean"
         },
+        "allowPartialHistory": {
+          "description": "Accept totals that leave out usage before the built history starts. Without it, a startDate before getCoverage.startDate fails with PRECONDITION_FAILED when the account or organization existed before then.",
+          "type": "boolean"
+        },
         "excludedFeatures": {
           "maxItems": 500,
           "type": "array",
@@ -39760,6 +40716,7 @@
       "inferenceproviders",
       "projects",
       "benchmarkprojects",
+      "allowpartialhistory",
       "excludedfeatures",
       "excludedmodels",
       "excludedautomodels",
@@ -39771,7 +40728,7 @@
       "groupby",
       "limit"
     ],
-    "searchBlob": "usageAnalytics.getTable Return a tabular grid of usage rows (cost, tokens, errors) grouped by any combination of feature, model, mode, user, provider, and project dimensions over time. usageanalytics gettable startdate enddate granularity costsource organizationid organizationids personalscope viewas features models automodels modes userids providers inferenceproviders projects benchmarkprojects excludedfeatures excludedmodels excludedautomodels excludedmodes excludeduserids excludedproviders excludedinferenceproviders excludedprojects groupby limit startDate endDate granularity costSource organizationId organizationIds personalScope viewAs features models autoModels modes userIds providers inferenceProviders projects benchmarkProjects excludedFeatures excludedModels excludedAutoModels excludedModes excludedUserIds excludedProviders excludedInferenceProviders excludedProjects groupBy limit"
+    "searchBlob": "usageAnalytics.getTable Return a tabular grid of usage rows (cost, tokens, errors) grouped by any combination of feature, model, mode, user, provider, and project dimensions over time. usageanalytics gettable startdate enddate granularity costsource organizationid organizationids personalscope viewas features models automodels modes userids providers inferenceproviders projects benchmarkprojects allowpartialhistory excludedfeatures excludedmodels excludedautomodels excludedmodes excludeduserids excludedproviders excludedinferenceproviders excludedprojects groupby limit startDate endDate granularity costSource organizationId organizationIds personalScope viewAs features models autoModels modes userIds providers inferenceProviders projects benchmarkProjects allowPartialHistory excludedFeatures excludedModels excludedAutoModels excludedModes excludedUserIds excludedProviders excludedInferenceProviders excludedProjects groupBy limit"
   },
   "usageAnalytics.getTimeseries": {
     "path": "usageAnalytics.getTimeseries",
@@ -39905,6 +40862,10 @@
         "benchmarkProjects": {
           "type": "boolean"
         },
+        "allowPartialHistory": {
+          "description": "Accept totals that leave out usage before the built history starts. Without it, a startDate before getCoverage.startDate fails with PRECONDITION_FAILED when the account or organization existed before then.",
+          "type": "boolean"
+        },
         "excludedFeatures": {
           "maxItems": 500,
           "type": "array",
@@ -40027,6 +40988,7 @@
       "inferenceproviders",
       "projects",
       "benchmarkprojects",
+      "allowpartialhistory",
       "excludedfeatures",
       "excludedmodels",
       "excludedautomodels",
@@ -40038,7 +41000,7 @@
       "metric",
       "splitby"
     ],
-    "searchBlob": "usageAnalytics.getTimeseries Get a metric (requests, cost, tokens, latency, etc.) bucketed over time for a date range, optionally split into per-dimension series. usageanalytics gettimeseries startdate enddate granularity costsource organizationid organizationids personalscope viewas features models automodels modes userids providers inferenceproviders projects benchmarkprojects excludedfeatures excludedmodels excludedautomodels excludedmodes excludeduserids excludedproviders excludedinferenceproviders excludedprojects metric splitby startDate endDate granularity costSource organizationId organizationIds personalScope viewAs features models autoModels modes userIds providers inferenceProviders projects benchmarkProjects excludedFeatures excludedModels excludedAutoModels excludedModes excludedUserIds excludedProviders excludedInferenceProviders excludedProjects metric splitBy"
+    "searchBlob": "usageAnalytics.getTimeseries Get a metric (requests, cost, tokens, latency, etc.) bucketed over time for a date range, optionally split into per-dimension series. usageanalytics gettimeseries startdate enddate granularity costsource organizationid organizationids personalscope viewas features models automodels modes userids providers inferenceproviders projects benchmarkprojects allowpartialhistory excludedfeatures excludedmodels excludedautomodels excludedmodes excludeduserids excludedproviders excludedinferenceproviders excludedprojects metric splitby startDate endDate granularity costSource organizationId organizationIds personalScope viewAs features models autoModels modes userIds providers inferenceProviders projects benchmarkProjects allowPartialHistory excludedFeatures excludedModels excludedAutoModels excludedModes excludedUserIds excludedProviders excludedInferenceProviders excludedProjects metric splitBy"
   },
   "usageAnalytics.resolveOrgUsers": {
     "path": "usageAnalytics.resolveOrgUsers",

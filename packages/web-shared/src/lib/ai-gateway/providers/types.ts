@@ -111,6 +111,12 @@ export type Provider = {
   claudeBillingConnectedAt?: string;
   /** The caller's key that serves a direct BYOK provider (`getDirectByokKeyLabel`). */
   directByokKeyLabel?: string;
+  /**
+   * The id model-specific request fixes classify the request by, such as the Claude tool schema
+   * repairs, when the requested id does not name the served model: the upstream id of a private
+   * provider model requested under its private provider id, which the organization names freely.
+   */
+  modelFamilyId?: string;
   apiUrl: string;
   apiUrlOverrides: ProviderApiUrlOverrides;
   disableUrlSuffix: boolean;

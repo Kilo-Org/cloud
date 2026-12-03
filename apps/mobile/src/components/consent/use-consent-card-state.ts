@@ -41,8 +41,8 @@ export function useConsentCardState(mode: ConsentMode) {
   const stackSafeRouter = useStackSafeReplace();
   const { t } = useTranslation();
   const { confirm, dialog } = useConfirmDialog();
-  const { signOut, token } = useAuth();
-  const { userId } = useCurrentUserId({ enabled: token != null });
+  const { signOut, token, utsUserId } = useAuth();
+  const { userId } = useCurrentUserId({ enabled: token != null || utsUserId != null });
   const [pendingAction, setPendingAction] = useState<'primary' | 'secondary' | null>(null);
   // The catalogue key of the latest ACTION failure, not the copy: the card
   // translates it at render, so the line follows an applied language instead

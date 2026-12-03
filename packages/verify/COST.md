@@ -40,9 +40,13 @@ While an isolate serves traffic, under the request's `waitUntil`; an idle isolat
 | UTS key set | 1 per 4 min ±20 % minus the response's `Age` (at most 17 s while every signer read succeeds) ≈ 0.25/min; at most 1 per 2.9 min | 550/min = 9.2/s | 1,250/min = 21/s |
 | STS key set (STS-token traffic) | 1 per 4 min ±20 % ≈ 0.25/min; at most 1 per 3.2 min | 550/min = 9.2/s | 1,250/min = 21/s |
 
-- The feed Worker keeps the head in each data center's cache for 5 s, so the feed objects see at
-  most one head read per data center per 5 s, whatever the isolate count; design 5.7 sets the proof
-  bound at 300 requests per second per feed object.
+- The feed Worker caches heads for 5 s per data center; concurrent cache misses in different
+  isolates can still race. HTTPS misses in the same isolate share one fill for the head or a
+  given list hash. Production HTTPS also budgets 40 fills per 10 s per location, shared across
+  the head and all hashes. One fill can call each feed object at most once, with up to three DO
+  attempts including retries: nominally up to 120 head/list attempts per 10 s per object per
+  location (12/s averaged over the window). The native limit is approximate, not a hard peak
+  or global cap. RPC is unchanged; design 5.7 sets a combined target of 300 requests/s per object.
 - These totals depend on the number of warm instances, not on the client count: 10,000, 50,000 or
   200,000 clients only change how many instances are warm. The table is the upper bound for all
   three, at the peak instance counts above.
@@ -81,7 +85,7 @@ so cancelling requests cannot raise any rate below.
 | STS key set, set expired (it never serves past 5 min, so STS routes get 503) | 5 s ±20 % | 12/min | 1,000/s | 440/s |
 | Either key set, cold isolate (no set) | 5 s ±20 % | 12/min | only cold isolates | only cold instances |
 | Revocation feed, copy serving short tokens (head up to 10 min) | 5, 10, 20, 30, 30 … s | 2/min, after about 1 min | 167/s | 73/s |
-| Bootstrap, cold isolate | 5 s fixed | 12/min | only cold isolates | only cold instances |
+| Bootstrap, cold isolate | 5 s default; HTTPS 429/503 can request 1–60 s | 12/min at the default | only cold isolates | only cold instances |
 
 A UTS outage longer than 24 hours keeps the 60 s cadence: once the held set passes its limit,
 requests get 503, and the first fetch after UTS recovers comes at most about 60 s later (72 s with

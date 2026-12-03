@@ -8,6 +8,7 @@ import {
   type ByokPrivateProviderDefinition,
   type ByokPrivateModel,
   type ByokPrivateProviderId,
+  type ByokPrivateProviderRequestFormat,
   type CustomLlmApiKind,
   type ReasoningDetailsTransform,
 } from '@kilocode/db/schema-types';
@@ -45,6 +46,14 @@ export function getByokPrivateModelBaseUrl(
   return model.base_url ?? definition.base_url;
 }
 
+/** How requests for `model` reach the upstream; `standard` unless set. */
+export function getByokPrivateModelRequestFormat(
+  definition: ByokPrivateProviderDefinition,
+  model: ByokPrivateModel
+): ByokPrivateProviderRequestFormat {
+  return model.request_format ?? definition.request_format ?? 'standard';
+}
+
 /** The gateway APIs the private provider serves `model` over. */
 export function getByokPrivateModelApiKinds(
   definition: ByokPrivateProviderDefinition,
@@ -75,6 +84,42 @@ export function getByokPrivateModelSendsPromptCacheKey(
   model: ByokPrivateModel
 ): boolean {
   return model.send_prompt_cache_key ?? definition.send_prompt_cache_key ?? false;
+}
+
+/**
+ * `baseUrl` with the API path `path` (such as `/chat/completions` or `/models`) appended to its
+ * path, before any query, such as Azure OpenAI's `?api-version=…`. Only the path changes, so the
+ * URL keeps the base URL's origin.
+ */
+export function appendByokPrivateProviderApiPath(baseUrl: string, path: string): string {
+  const query = baseUrl.indexOf('?');
+  return query === -1
+    ? `${baseUrl}${path}`
+    : `${baseUrl.slice(0, query)}${path}${baseUrl.slice(query)}`;
+}
+
+/** Whether requests for `model` go to its base URL itself, without an API path. */
+export function getByokPrivateModelDisablesUrlSuffix(
+  definition: ByokPrivateProviderDefinition,
+  model: ByokPrivateModel
+): boolean {
+  return model.disable_url_suffix ?? definition.disable_url_suffix ?? false;
+}
+
+/** The request customizations for `model`; each one a model sets replaces the private provider's. */
+export function getByokPrivateModelRequestOptions(
+  definition: ByokPrivateProviderDefinition,
+  model: ByokPrivateModel
+): Pick<
+  ByokPrivateModel,
+  'extra_headers' | 'extra_body' | 'remove_from_body' | 'reasoning_effort_map'
+> {
+  return {
+    extra_headers: model.extra_headers ?? definition.extra_headers,
+    extra_body: model.extra_body ?? definition.extra_body,
+    remove_from_body: model.remove_from_body ?? definition.remove_from_body,
+    reasoning_effort_map: model.reasoning_effort_map ?? definition.reasoning_effort_map,
+  };
 }
 
 export function parseByokPrivateProviderCredentials(

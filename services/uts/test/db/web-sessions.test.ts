@@ -7,6 +7,7 @@ import { z } from 'zod';
 import type { JtiUse } from '../../src/bff/client-auth';
 import { browserRecoveryCodeChallenge } from '../../src/bff/client-auth';
 import {
+  type MintResult,
   type WebCodeInput,
   type WebSessionStore,
   identityStoreWebSessions,
@@ -150,6 +151,54 @@ const handleInput = (handle: string) => ({
   assertion: assertion(),
 });
 
+it('denies an acknowledged authority hold at token mint and code exchange', async () => {
+  const { accountId: subject, sessionId, handle } = await webSession();
+  const pendingCode = await issueWebCode(subject, sessionId);
+  const mint = () =>
+    sessions.mint({ ...handleInput(handle), scope: SCOPE, stepUp: false, orgId: null });
+  expect((await mint()).outcome).toBe('issued');
+  const workload = 'web';
+  const held = await subjects.authorityHold({
+    environment,
+    workload,
+    action: 'prepare',
+    request: {
+      intent_id: randomUUID(),
+      subject,
+      predecessor_version: 0,
+      mutation_digest: 'a'.repeat(64),
+      effects: [
+        {
+          kind: 'email',
+          body: {
+            operation_id: randomUUID(),
+            subject,
+            actor: 'system:test',
+            primary_email: 'new@example.test',
+            source_version: 1,
+          },
+        },
+      ],
+    },
+  });
+  if (held.outcome !== 'prepared') throw new Error('expected an accepted hold');
+  expect((await mint()).outcome).toBe('invalid_session');
+  expect((await exchange(pendingCode, token())).outcome).toBe('invalid_grant');
+  expect(
+    await subjects.authorityHold({
+      environment,
+      workload,
+      action: 'abort',
+      request: {
+        intent_id: held.intent_id,
+        subject,
+        batch_digest: held.batch_digest,
+      },
+    })
+  ).toMatchObject({ outcome: 'aborted' });
+  expect((await mint()).outcome).toBe('issued');
+});
+
 async function firstPartyGrant(accountId: string, clientClass: 'desktop' | 'mobile') {
   const device = await owner.query<{ id: string }>(
     `INSERT INTO uts.device_sessions (account_id, client_class, device_label, platform, auth_time, amr)
@@ -182,6 +231,26 @@ async function grantStatus(grantId: string): Promise<string> {
 }
 
 describe('kilo-web code exchange', () => {
+  it('audits the scope lifetime separately from the cap on a code exchange near expiry', async () => {
+    const accountId = await insertAccount(owner);
+    const sessionId = await insertBrowserSession(owner, accountId);
+    const code = await issueWebCode(accountId, sessionId);
+    await owner.query(
+      `UPDATE uts.browser_sessions SET expires_at = now() + interval '30 seconds',
+         idle_expires_at = now() + interval '30 seconds' WHERE id = $1`,
+      [sessionId]
+    );
+    const result = await exchange(code, token());
+    if (result.outcome !== 'issued') throw new Error(`unexpected ${result.outcome}`);
+    const lifetime =
+      Math.floor(result.session.expiresAt.getTime() / 1000) -
+      Math.floor(result.session.issuedAt.getTime() / 1000);
+    expect((await auditRows(accountId)).at(-1)?.event.data.attributes).toMatchObject({
+      tokenLifetimeSeconds: ['600'],
+      tokenLifetimeCapSeconds: [String(lifetime)],
+    });
+  });
+
   it('leaves the code and old handle unchanged on a recovery binding or same-second freshness refusal', async () => {
     const prior = await webSession();
     const freshAfter = new Date(Math.floor(Date.now() / 1000) * 1000 - 1_000 + 500);
@@ -476,11 +545,77 @@ describe('read and token', () => {
       scopes: [SCOPE],
     });
     const after = await sessionRow(sessionId);
+    expect(minted).toMatchObject({ sessionDeadline: after.idle_expires_at });
     expect(after.idle_expires_at.getTime()).toBeGreaterThan(Date.now() + 13.9 * 86_400_000);
     expect((await auditRows(accountId)).at(-1)?.event.data.attributes).toMatchObject({
       grantType: 'browser_session',
       sessionId,
     });
+  });
+
+  it('caps the idle refresh and mint deadline at the absolute expiry', async () => {
+    const { accountId, sessionId, handle } = await webSession();
+    const { rows } = await owner.query<{ expires_at: Date }>(
+      `UPDATE uts.browser_sessions SET last_seen_at = now() - interval '6 minutes',
+         idle_expires_at = now() + interval '15 seconds', expires_at = now() + interval '30 seconds'
+       WHERE id = $1 RETURNING expires_at`,
+      [sessionId]
+    );
+    const result = await sessions.mint({
+      ...handleInput(handle),
+      scope: SCOPE,
+      stepUp: false,
+      orgId: null,
+    });
+    expect(result).toMatchObject({ outcome: 'issued', sessionDeadline: rows[0].expires_at });
+    const audit = (await auditRows(accountId)).at(-1)?.event.data.attributes;
+    if (result.outcome !== 'issued') throw new Error(`unexpected ${result.outcome}`);
+    const lifetime =
+      Math.floor(result.sessionDeadline.getTime() / 1000) -
+      Math.floor(result.mintTime.getTime() / 1000);
+    expect(audit).toMatchObject({
+      tokenLifetimeSeconds: ['600'],
+      tokenLifetimeCapSeconds: [String(lifetime)],
+    });
+  });
+
+  it('returns the refreshed deadline when another transaction wins the idle refresh', async () => {
+    const { sessionId, handle } = await webSession();
+    await owner.query(
+      `UPDATE uts.browser_sessions SET last_seen_at = now() - interval '6 minutes',
+         idle_expires_at = now() + interval '13 days' WHERE id = $1`,
+      [sessionId]
+    );
+    const monitor = await db.connect();
+    await owner.query('BEGIN');
+    let pending: Promise<MintResult> | undefined;
+    try {
+      const { rows } = await owner.query<{ pid: number; idle_expires_at: Date }>(
+        `UPDATE uts.browser_sessions SET last_seen_at = now(),
+           idle_expires_at = least(expires_at, now() + interval '14 days')
+         WHERE id = $1 RETURNING pg_backend_pid() AS pid, idle_expires_at`,
+        [sessionId]
+      );
+      pending = sessions.mint({ ...handleInput(handle), scope: SCOPE, stepUp: false, orgId: null });
+      let waiting = false;
+      for (let attempt = 0; attempt < 200 && !waiting; attempt += 1) {
+        const blocked = await monitor.query(
+          `SELECT 1 FROM pg_stat_activity
+           WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid))`,
+          [rows[0].pid]
+        );
+        waiting = blocked.rowCount === 1;
+      }
+      expect(waiting).toBe(true);
+      await owner.query('COMMIT');
+      expect(await pending).toMatchObject({
+        outcome: 'issued',
+        sessionDeadline: rows[0].idle_expires_at,
+      });
+    } finally {
+      await owner.query('ROLLBACK');
+      await pending;
+    }
   });
 
   it('refuses a step-up scope without a recent passkey and writes nothing', async () => {
@@ -828,6 +963,8 @@ describe('legacy bridge', () => {
     expect((await auditRows(accountId)).at(-1)?.event.data.attributes).toMatchObject({
       method: 'legacy_session',
       ssoVerified: false,
+      tokenLifetimeSeconds: ['600'],
+      tokenLifetimeCapSeconds: ['600'],
     });
   });
 

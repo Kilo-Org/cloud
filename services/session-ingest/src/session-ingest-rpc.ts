@@ -143,6 +143,7 @@ import { applyReportedSessionTitle, reportSessionTitleSchema } from './services/
 import { applyMetadataChanges } from './ingest/metadata';
 import { laterLastActivityAt } from './ingest/last-activity';
 import { higherTotalCostMicrodollars } from './ingest/total-cost';
+import { errorClass } from './util/error-class';
 
 const MAX_CLOUD_AGENT_ROOT_SESSION_TITLE_CHARACTERS = 512;
 const CLOUD_AGENT_ROOT_SESSION_IDENTITY_CONFLICT_ERROR =
@@ -257,6 +258,39 @@ function destinationIdentityConflicts(
   );
 }
 
+function worktreeDeletionSqlState(error: unknown): string | null {
+  let current = error;
+  for (let depth = 0; depth < 5 && typeof current === 'object' && current !== null; depth++) {
+    const code = 'code' in current ? current.code : undefined;
+    if (typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code)) return code;
+    current = 'cause' in current ? current.cause : undefined;
+  }
+  return null;
+}
+
+async function withWorktreeDeletionDiagnostic<T>(
+  method: keyof SessionIngestRpcMethods,
+  worktreeId: string,
+  run: () => Promise<T>
+): Promise<T> {
+  try {
+    return await run();
+  } catch (error) {
+    try {
+      console.error({
+        event: 'cloud_agent_worktree_deletion_failed',
+        method,
+        worktreeId,
+        errorClass: errorClass(error),
+        sqlState: worktreeDeletionSqlState(error),
+      });
+    } catch {
+      // A thrown value can have getters that throw. Do not replace the RPC failure.
+    }
+    throw error;
+  }
+}
+
 export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIngestRpcMethods {
   #authorize(): void {
     const mode = this.env.SESSION_INGEST_RPC_CALLER_ACCEPT;
@@ -268,37 +302,51 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
 
   async beginCloudAgentWorktreeDeletion(params: BeginCloudAgentWorktreeDeletionParams) {
     this.#authorize();
-    return beginWorktreeDeletion(this.env, beginCloudAgentWorktreeDeletionSchema.parse(params));
+    const parsed = beginCloudAgentWorktreeDeletionSchema.parse(params);
+    return withWorktreeDeletionDiagnostic(
+      'beginCloudAgentWorktreeDeletion',
+      parsed.worktreeId,
+      () => beginWorktreeDeletion(this.env, parsed)
+    );
   }
 
   async recordCloudAgentWorktreeCleanup(params: RecordCloudAgentWorktreeCleanupParams) {
     this.#authorize();
-    return recordWorktreeCleanup(this.env, recordCloudAgentWorktreeCleanupSchema.parse(params));
+    const parsed = recordCloudAgentWorktreeCleanupSchema.parse(params);
+    return withWorktreeDeletionDiagnostic(
+      'recordCloudAgentWorktreeCleanup',
+      parsed.worktreeId,
+      () => recordWorktreeCleanup(this.env, parsed)
+    );
   }
 
   async completeCloudAgentWorktreeDeletion(params: CloudAgentWorktreeDeletionParams) {
     this.#authorize();
-    return completeWorktreeDeletion(
-      this.env,
-      cloudAgentWorktreeDeletionSchema.parse(params),
-      this.ctx
+    const parsed = cloudAgentWorktreeDeletionSchema.parse(params);
+    return withWorktreeDeletionDiagnostic(
+      'completeCloudAgentWorktreeDeletion',
+      parsed.worktreeId,
+      () => completeWorktreeDeletion(this.env, parsed, this.ctx)
     );
   }
 
   async deleteCloudAgentWorktreeContent(params: CloudAgentWorktreeDeletionParams) {
     this.#authorize();
-    return deleteWorktreeContent(
-      this.env,
-      cloudAgentWorktreeDeletionSchema.parse(params),
-      this.ctx
+    const parsed = cloudAgentWorktreeDeletionSchema.parse(params);
+    return withWorktreeDeletionDiagnostic(
+      'deleteCloudAgentWorktreeContent',
+      parsed.worktreeId,
+      () => deleteWorktreeContent(this.env, parsed, this.ctx)
     );
   }
 
   async canDestroyCloudAgentWorktreeSandbox(params: CanDestroyCloudAgentWorktreeSandboxParams) {
     this.#authorize();
-    return canDestroyWorktreeSandbox(
-      this.env,
-      canDestroyCloudAgentWorktreeSandboxSchema.parse(params)
+    const parsed = canDestroyCloudAgentWorktreeSandboxSchema.parse(params);
+    return withWorktreeDeletionDiagnostic(
+      'canDestroyCloudAgentWorktreeSandbox',
+      parsed.worktreeId,
+      () => canDestroyWorktreeSandbox(this.env, parsed)
     );
   }
 
@@ -1017,7 +1065,8 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
         organizationId: cli_sessions_v2.organization_id,
         name: cloud_agent_worktrees.name,
         gitUrl: canonicalGitUrl,
-        gitBranch: sql<
+        worktreeGitBranch: cloud_agent_worktrees.git_branch,
+        rootSessionGitBranch: sql<
           string | null
         >`(array_agg(${cli_sessions_v2.git_branch} order by ${cli_sessions_v2.created_at}, ${cli_sessions_v2.session_id}) filter (where ${cli_sessions_v2.git_branch} is not null))[1]`,
         profileId: sql<
@@ -1056,6 +1105,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
         cli_sessions_v2.kilo_user_id,
         cli_sessions_v2.organization_id,
         cloud_agent_worktrees.name,
+        cloud_agent_worktrees.git_branch,
         cloud_agent_worktrees.created_at,
         cloud_agent_worktrees.updated_at,
         cloud_agent_worktrees.deletion_started_at
@@ -1089,7 +1139,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
         name: row.name,
         repositoryProvider: repositoryProvider(row.gitUrl),
         gitUrl: safeGitUrl(row.gitUrl),
-        gitBranch: safeGitBranch(row.gitBranch),
+        gitBranch: safeGitBranch(row.worktreeGitBranch) ?? safeGitBranch(row.rootSessionGitBranch),
         profileId: row.profileId,
         deletionState: row.deletionStartedAt === null ? 'active' : 'deleting',
         created: databaseTimestampToMilliseconds(row.createdAt),

@@ -325,6 +325,7 @@ describe('creator Cloud Agent dispatch', () => {
       getConfig: vi.fn(async () => config),
       updateRequest: vi.fn(async () => ({ success: true })),
       claimDispatch: vi.fn(async (): Promise<DispatchClaimResult> => ({ outcome: 'claimed' })),
+      settleExecutionCallback: vi.fn(async () => 'settled'),
       failUnclaimedRequest: vi.fn(async () => ({ failed: true })),
     };
     const cache = { get: vi.fn(async () => 'cached-bot-token'), put: vi.fn() };
@@ -345,7 +346,7 @@ describe('creator Cloud Agent dispatch', () => {
       CLOUD_AGENT: { fetch },
     } as unknown as Env;
     const ack = vi.fn();
-    const retry = vi.fn();
+    const retry = vi.fn<(options?: { delaySeconds?: number }) => void>();
     const batch = {
       queue: 'webhook-delivery',
       messages: [{ body: { ...makeWebhook(), namespace: 'org/org-1' }, attempts: 1, ack, retry }],
@@ -399,6 +400,97 @@ describe('creator Cloud Agent dispatch', () => {
     );
   });
 
+  it.each([
+    [503, 'rpc_error'],
+    [400, 'repository_not_installed'],
+  ] as const)(
+    'handles GitHub preflight HTTP %s without starting a session',
+    async (status, reason) => {
+      const h = harness();
+      const message = `GitHub repository authorization failed (${reason})`;
+      h.fetch.mockResolvedValueOnce(Response.json({ error: { message } }, { status }));
+
+      await handleWebhookDeliveryBatch(h.batch, h.env);
+
+      expect(h.fetch).toHaveBeenCalledOnce();
+      const [request] = h.fetch.mock.calls[0];
+      expect(request.url).toContain('/trpc/prepareSession');
+      expect(await request.json()).not.toHaveProperty('githubIntegrationId');
+      if (status === 503) {
+        expect(h.retry).toHaveBeenCalledOnce();
+        expect(h.retry).toHaveBeenCalledWith();
+        expect(h.ack).not.toHaveBeenCalled();
+        expect(h.stub.failUnclaimedRequest).not.toHaveBeenCalled();
+      } else {
+        expect(h.retry).not.toHaveBeenCalled();
+        expect(h.ack).toHaveBeenCalledOnce();
+        expect(h.stub.failUnclaimedRequest).toHaveBeenCalledWith(
+          'req-1',
+          expect.objectContaining({ process_status: 'failed', error_message: message }),
+          null
+        );
+      }
+    }
+  );
+
+  it('starts the same delivery after an incomplete login repair cools down', async () => {
+    const h = harness();
+    const message = h.batch.messages[0];
+    let nowSeconds = 0;
+    let cooldownUntil = 0;
+    const repair = vi.fn<() => boolean>().mockReturnValueOnce(false).mockReturnValue(true);
+    h.fetch.mockImplementation(async request => {
+      h.calls.push(request);
+      if (!request.url.endsWith('/prepareSession')) {
+        return Response.json({ result: { data: { status: 'running' } } });
+      }
+      if (nowSeconds >= cooldownUntil) {
+        cooldownUntil = nowSeconds + 15 * 60;
+        if (repair()) {
+          return Response.json({ result: { data: { cloudAgentSessionId: 'session-1' } } });
+        }
+      }
+      return Response.json(
+        {
+          error: {
+            message:
+              'GitHub repository authorization failed (installation_login_repair_incomplete)',
+          },
+        },
+        { status: 503 }
+      );
+    });
+
+    const deliver = (attempts: number) =>
+      handleWebhookDeliveryBatch(
+        {
+          ...h.batch,
+          messages: [{ ...message, attempts }],
+        },
+        h.env
+      );
+    await deliver(1);
+    expect(h.ack).not.toHaveBeenCalled();
+    expect(h.stub.claimDispatch).not.toHaveBeenCalled();
+
+    for (const attempt of [2, 3]) {
+      nowSeconds += h.retry.mock.calls.at(-1)?.[0]?.delaySeconds ?? 0;
+      await deliver(attempt);
+      if (h.ack.mock.calls.length) break;
+    }
+
+    expect(repair).toHaveBeenCalledTimes(2);
+    expect(h.retry).toHaveBeenCalledExactlyOnceWith({ delaySeconds: 15 * 60 });
+    expect(h.stub.claimDispatch).toHaveBeenCalledExactlyOnceWith(
+      message.body.requestId,
+      expect.objectContaining({ cloudAgentSessionId: 'session-1' })
+    );
+    expect(h.calls.at(-1)?.url).toContain('/trpc/initiateFromKilocodeSessionV2');
+    expect(await h.calls.at(-1)?.json()).toEqual({ cloudAgentSessionId: 'session-1' });
+    expect(h.ack).toHaveBeenCalledOnce();
+    expect(h.stub.failUnclaimedRequest).not.toHaveBeenCalled();
+  });
+
   it('allows user GitHub authorization for scheduled creator dispatch', async () => {
     const h = harness('captured', null, 'profile-1', 'SCHEDULED');
     await handleWebhookDeliveryBatch(h.batch, h.env);
@@ -439,7 +531,7 @@ describe('creator Cloud Agent dispatch', () => {
         expect(h.stub.failUnclaimedRequest).toHaveBeenCalledWith('req-1', failed, null);
         expect(h.stub.updateRequest).not.toHaveBeenCalled();
       } else {
-        expect(h.stub.updateRequest).toHaveBeenCalledWith('req-1', failed);
+        expect(h.stub.settleExecutionCallback).toHaveBeenCalledWith('req-1', 'session-1', failed);
       }
       expect(h.fetch).not.toHaveBeenCalled();
       expect(h.cache.get).not.toHaveBeenCalled();
@@ -706,6 +798,13 @@ describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
     expect(stored?.capabilityHash).toBe(await hashCallbackCapability(sent));
     expect(stored?.capabilityHash).not.toContain(sent);
     expect(stored?.capabilityExpiresAt).toBeGreaterThan(Date.now());
+    expect(prepareBody).toMatchObject({
+      callbackTarget: {
+        headers: {
+          'x-webhook-callback-capability-expires-at': String(stored?.capabilityExpiresAt),
+        },
+      },
+    });
     expect(stub.updateRequest).not.toHaveBeenCalled();
     expect(ack).toHaveBeenCalledTimes(1);
     expect(retry).not.toHaveBeenCalled();

@@ -461,9 +461,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Iniciar sesión con ChatGPT)",
         "xiaomi": "Xiaomi (pago por uso)",
-        "zai": "Z.ai (pago por uso)",
-        "bedrockByok": "Amazon Bedrock (directo)",
-        "vertexByok": "Google Vertex AI (directo)"
+        "zai": "Z.ai (pago por uso)"
       },
       "modelMappings": "Asignaciones de modelos",
       "modelMappingsDescription": "Dirige un modelo del gateway a un nombre de implementación personalizado.",
@@ -5079,9 +5077,9 @@
     "topModels": "Modelos más usados",
     "topFeatures": "Funciones más usadas",
     "emptyTitle": "Sin uso en este periodo",
-    "unavailableTitle": "Uso no disponible",
-    "unavailableDescription": "El uso no está configurado para este espacio de trabajo. Contacta con soporte si esperas ver el uso aquí.",
     "orgSelfNotice": "Estás viendo tu propio uso en esta organización.",
+    "historyPartialNotice": "El uso anterior al {{date}} aún no está disponible, por lo que estos totales pueden estar incompletos.",
+    "historyNotBuiltNotice": "El historial de uso aún no está disponible.",
     "viewDetails": "Ver detalles de uso",
     "orgSelfEntryTitle": "Tu uso"
   },

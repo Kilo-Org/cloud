@@ -1780,29 +1780,70 @@ describe('createWorktreeChat registration rollback and unknown-outcome reconcili
     expect(destinationStub.registerSessionFromMetadata).not.toHaveBeenCalled();
   });
 
-  it('rolls back only the empty ownership row after an explicit registration rejection', async () => {
-    const { caller, input, destinationStub } = fixture();
-    destinationStub.registerSessionFromMetadata.mockResolvedValueOnce({
-      success: false,
-      error: 'sensitive internal registration detail',
-    });
+  it.each([
+    ['intent_mismatch', 'intent_mismatch'],
+    ['authorization_unavailable', 'authorization_unavailable'],
+    [undefined, 'unknown'],
+    ['unexpected_internal_detail', 'unknown'],
+    [{ detail: 'unexpected_internal_detail' }, 'unknown'],
+  ])(
+    'logs a safe reason for a registration rejection (%j) and preserves the failure behavior',
+    async (rejectionReason, expectedReason) => {
+      const { context, input, db, destinationStub } = fixture();
+      const rawError = 'sensitive internal registration detail';
+      destinationStub.registerSessionFromMetadata.mockResolvedValueOnce({
+        success: false,
+        code: 'BAD_REQUEST',
+        error: rawError,
+        ...(rejectionReason === undefined ? {} : { rejectionReason }),
+      });
 
-    await expect(caller.createWorktreeChat(input)).rejects.toMatchObject({
-      code: 'INTERNAL_SERVER_ERROR',
-      message: 'worktree_chat_registration_failed',
-    });
-    expect(deleteSessionForCloudAgentMock).toHaveBeenCalledWith({
-      sessionId: DESTINATION_KILO_SESSION_ID,
-      kiloUserId: USER_ID,
-      onlyIfEmpty: true,
-    });
-    expect(settleOperationMock).toHaveBeenCalledWith(expect.anything(), {
-      rowId: LEDGER_ROW_ID,
-      status: 'failed',
-      outcomeCode: 'registration_rejected',
-    });
-    expect(markReconcilePendingMock).not.toHaveBeenCalled();
-  });
+      const req = new Request('https://example.com/trpc/createWorktreeChat', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(input),
+      });
+      const response = await fetchRequestHandler({
+        endpoint: '/trpc',
+        req,
+        router,
+        createContext: () => ({ ...context, request: req }),
+      });
+
+      expect(response.status).toBe(500);
+      const body: unknown = await response.json();
+      expect(body).toMatchObject({
+        error: {
+          message: 'worktree_chat_registration_failed',
+          data: { code: 'INTERNAL_SERVER_ERROR' },
+        },
+      });
+      expect(logControlDiagnosticMock).toHaveBeenCalledWith(
+        'worktree_chat_result',
+        expect.objectContaining({
+          result: 'rejected',
+          stage: 'registration',
+          reason: 'registration_rejected',
+          rejectionReason: expectedReason,
+        }),
+        'warn'
+      );
+      const output = JSON.stringify([body, logControlDiagnosticMock.mock.calls]);
+      expect(output).not.toContain(rawError);
+      expect(output).not.toContain('unexpected_internal_detail');
+      expect(deleteSessionForCloudAgentMock).toHaveBeenCalledExactlyOnceWith({
+        sessionId: DESTINATION_KILO_SESSION_ID,
+        kiloUserId: USER_ID,
+        onlyIfEmpty: true,
+      });
+      expect(settleOperationMock).toHaveBeenCalledExactlyOnceWith(db, {
+        rowId: LEDGER_ROW_ID,
+        status: 'failed',
+        outcomeCode: 'registration_rejected',
+      });
+      expect(markReconcilePendingMock).not.toHaveBeenCalled();
+    }
+  );
 
   it.each([true, false, undefined])(
     'reconciles ambiguous registration without changing stored autoCommit=%s',

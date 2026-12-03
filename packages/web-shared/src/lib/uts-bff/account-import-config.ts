@@ -6,6 +6,12 @@ export type UtsImportConfig = { scan: UtsImportScan | null; drain: UtsImportScop
 
 const off: UtsImportConfig = { scan: null, drain: null };
 
+export function isUtsAccountImportScrubEnabled(
+  env: Readonly<Record<string, string | undefined>> = process.env
+): boolean {
+  return env.UTS_ACCOUNT_IMPORT_SCRUB === 'on';
+}
+
 export function utsAccountImportConfig(
   env: Readonly<Record<string, string | undefined>>
 ): UtsImportConfig {
@@ -25,6 +31,12 @@ export function utsAccountImportConfig(
 
   const scanName = env.UTS_ACCOUNT_IMPORT_SCAN ?? 'initial';
   if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(scanName)) return off;
+
+  if (!isUtsAccountImportScrubEnabled(env)) {
+    return backfill === 'dry-run'
+      ? { scan: { mode: 'dry-run', scan: scanName }, drain: null }
+      : off;
+  }
 
   const cohort = AccountCheckRequestSchema.safeParse({
     app_user_id: env.UTS_ACCOUNT_IMPORT_CANARY_ID,

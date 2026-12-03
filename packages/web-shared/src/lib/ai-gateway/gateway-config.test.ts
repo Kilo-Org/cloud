@@ -204,7 +204,6 @@ describe('GatewayConfigInputSchema', () => {
 describe('GatewayOrganizationFeaturesConfigSchema', () => {
   test('enables no feature for a configuration without organization features', () => {
     expect(GatewayOrganizationFeaturesConfigSchema.parse({}).organization_features).toEqual({
-      experimental_byok: [],
       byok_private_providers: [],
       enkrypt_output_guardrail: [],
       gateway_settings: [],
@@ -215,11 +214,10 @@ describe('GatewayOrganizationFeaturesConfigSchema', () => {
   test('fills features missing from a saved configuration', () => {
     expect(
       GatewayOrganizationFeaturesConfigSchema.parse({
-        organization_features: { experimental_byok: ['00000000-0000-4000-8000-000000000001'] },
+        organization_features: { byok_private_providers: ['00000000-0000-4000-8000-000000000001'] },
       }).organization_features
     ).toEqual({
-      experimental_byok: ['00000000-0000-4000-8000-000000000001'],
-      byok_private_providers: [],
+      byok_private_providers: ['00000000-0000-4000-8000-000000000001'],
       enkrypt_output_guardrail: [],
       gateway_settings: [],
       org_permission_policy: [],
@@ -230,13 +228,12 @@ describe('GatewayOrganizationFeaturesConfigSchema', () => {
     expect(
       GatewayOrganizationFeaturesConfigSchema.parse({
         organization_features: {
-          experimental_byok: [],
           byok_private_providers: [],
+          experimental_byok: ['00000000-0000-4000-8000-000000000001'],
           request_logs: ['00000000-0000-4000-8000-000000000001'],
         },
       }).organization_features
     ).toEqual({
-      experimental_byok: [],
       byok_private_providers: [],
       enkrypt_output_guardrail: [],
       gateway_settings: [],
@@ -254,7 +251,6 @@ test('lowercases stored organization IDs', () => {
       },
     }).organization_features
   ).toEqual({
-    experimental_byok: [],
     byok_private_providers: [],
     enkrypt_output_guardrail: ['9d278969-5453-4ae3-a51f-a8d2274a7b56'],
     gateway_settings: ['9d278969-5453-4ae3-a51f-a8d2274a7b56'],
@@ -266,11 +262,10 @@ describe('OrganizationFeaturesInputSchema', () => {
   test('lowercases and deduplicates organization IDs', () => {
     expect(
       OrganizationFeaturesInputSchema.parse({
-        experimental_byok: [
+        byok_private_providers: [
           '9D278969-5453-4AE3-A51F-A8D2274A7B56',
           '9d278969-5453-4ae3-a51f-a8d2274a7b56',
         ],
-        byok_private_providers: ['9D278969-5453-4AE3-A51F-A8D2274A7B56'],
         enkrypt_output_guardrail: ['9D278969-5453-4AE3-A51F-A8D2274A7B56'],
         gateway_settings: [],
         org_permission_policy: [
@@ -279,7 +274,6 @@ describe('OrganizationFeaturesInputSchema', () => {
         ],
       })
     ).toEqual({
-      experimental_byok: ['9d278969-5453-4ae3-a51f-a8d2274a7b56'],
       byok_private_providers: ['9d278969-5453-4ae3-a51f-a8d2274a7b56'],
       enkrypt_output_guardrail: ['9d278969-5453-4ae3-a51f-a8d2274a7b56'],
       gateway_settings: [],
@@ -290,8 +284,7 @@ describe('OrganizationFeaturesInputSchema', () => {
   test('rejects an entry that is not an organization ID', () => {
     expect(
       OrganizationFeaturesInputSchema.safeParse({
-        experimental_byok: ['kilo'],
-        byok_private_providers: [],
+        byok_private_providers: ['kilo'],
         enkrypt_output_guardrail: [],
         gateway_settings: [],
         org_permission_policy: [],

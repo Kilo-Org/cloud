@@ -45,7 +45,7 @@ it('installs once per isolate', () => {
   expect(globalThis.__kilocodeServerSecretRead).toBe(installed);
 });
 
-it.each(['NEXTAUTH_SECRET', 'DATA_EXPORT_POSTGRES_URL', 'WEB_SNOWFLAKE_PRIVATE_KEY_PEM'])(
+it.each(['NEXTAUTH_SECRET', 'DATA_EXPORT_POSTGRES_URL', 'MODELS_HEALTH_SECRET'])(
   'selects %s on a production selector flip',
   name => {
     jest.replaceProperty(process, 'env', {
@@ -59,7 +59,7 @@ it.each(['NEXTAUTH_SECRET', 'DATA_EXPORT_POSTGRES_URL', 'WEB_SNOWFLAKE_PRIVATE_K
     expect(serverSecretFromSts(name)).toBe(false);
     process.env.SECRETS_SOURCE = 'sts';
     expect(serverSecretFromSts(name)).toBe(true);
-    expect(serverSecretFromSts('SNOWFLAKE_PRIVATE_KEY_PEM')).toBe(false);
+    expect(serverSecretFromSts('UNENROLLED_TEST_SECRET')).toBe(false);
   }
 );
 
@@ -71,7 +71,7 @@ it('reads a selected Web secret without falling back when STS denies it', async 
     VERCEL_TARGET_ENV: 'production',
   });
   installWebRuntimeSecrets();
-  const read = () => readServerSecret('WEB_SNOWFLAKE_PRIVATE_KEY_PEM', 'legacy-fixture');
+  const read = () => readServerSecret('MODELS_HEALTH_SECRET', 'legacy-fixture');
   await expect(read()).resolves.toBe('legacy-fixture');
   expect(mockReadSts).not.toHaveBeenCalled();
 
@@ -80,7 +80,7 @@ it('reads a selected Web secret without falling back when STS denies it', async 
   mockReadSts.mockResolvedValueOnce('selected-fixture').mockRejectedValueOnce(denied);
   await expect(read()).resolves.toBe('selected-fixture');
   await expect(read()).rejects.toBe(denied);
-  expect(mockReadSts).toHaveBeenLastCalledWith('WEB_SNOWFLAKE_PRIVATE_KEY_PEM');
+  expect(mockReadSts).toHaveBeenLastCalledWith('MODELS_HEALTH_SECRET');
 });
 
 it('keeps production-only runtime names on the environment in staging', async () => {
@@ -99,13 +99,82 @@ it('keeps production-only runtime names on the environment in staging', async ()
   );
 });
 
+it('selects the cohort key on the exact production target', () => {
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    SECRETS_SOURCE: 'env',
+    VERCEL_ENV: 'production',
+    VERCEL_TARGET_ENV: 'production',
+  });
+  installWebRuntimeSecrets();
+
+  expect(serverSecretFromSts('UTS_BROWSER_COHORT_KEY')).toBe(false);
+  process.env.SECRETS_SOURCE = 'sts';
+  expect(serverSecretFromSts('UTS_BROWSER_COHORT_KEY')).toBe(true);
+});
+
+it('selects the cohort key only in the staging custom environment', async () => {
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    SECRETS_SOURCE: 'sts',
+    VERCEL_ENV: 'preview',
+    VERCEL_TARGET_ENV: 'staging',
+  });
+  installWebRuntimeSecrets();
+
+  expect(serverSecretFromSts('UTS_BROWSER_COHORT_KEY')).toBe(true);
+  mockReadSts.mockResolvedValueOnce('custom-staging-fixture');
+  await expect(readServerSecret('UTS_BROWSER_COHORT_KEY', 'env-fallback')).resolves.toBe(
+    'custom-staging-fixture'
+  );
+  expect(mockReadSts).toHaveBeenCalledWith('UTS_BROWSER_COHORT_KEY');
+});
+
+it.each([
+  ['a preview target', { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' }],
+  ['a development target', { VERCEL_ENV: 'development', VERCEL_TARGET_ENV: 'development' }],
+  ['a staging target under production', { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'staging' }],
+  ['no deployment labels', { VERCEL_ENV: undefined, VERCEL_TARGET_ENV: undefined }],
+])('leaves the cohort key unselected on %s', async (_label, labels) => {
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    UTS_BROWSER_COHORT_KEY: 'legacy-fixture',
+    SECRETS_SOURCE: 'sts',
+    ...labels,
+  });
+  installWebRuntimeSecrets();
+
+  expect(serverSecretFromSts('UTS_BROWSER_COHORT_KEY')).toBe(false);
+  await expect(readServerSecret('UTS_BROWSER_COHORT_KEY')).resolves.toBe('legacy-fixture');
+  expect(mockReadSts).not.toHaveBeenCalled();
+});
+
+it('keeps the cohort key on the environment without STS I/O when the selector is off', async () => {
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    UTS_BROWSER_COHORT_KEY: 'legacy-fixture',
+    SECRETS_SOURCE: undefined,
+    VERCEL_ENV: 'production',
+    VERCEL_TARGET_ENV: 'production',
+  });
+  installWebRuntimeSecrets();
+
+  await expect(readServerSecret('UTS_BROWSER_COHORT_KEY')).resolves.toBe('legacy-fixture');
+  expect(mockReadSts).not.toHaveBeenCalled();
+});
+
 it.each(['lib/web-config.server.ts', '../../../packages/web-shared/src/lib/config.server.ts'])(
   'keeps enrolled names out of the eager server config module %s',
   relativePath => {
     const path = resolve(__dirname, relativePath);
     const text = readFileSync(path, 'utf8');
     const identifiers = new Set(text.match(/\b[A-Z][A-Z0-9_]*\b/g) ?? []);
-    expect(WEB_PRODUCTION_SECRET_NAMES.filter(name => identifiers.has(name))).toEqual([]);
+    const productionCredentialNames = [
+      ...WEB_PRODUCTION_SECRET_NAMES,
+      'GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY',
+      'GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON',
+    ];
+    expect(productionCredentialNames.filter(name => identifiers.has(name))).toEqual([]);
   }
 );
 

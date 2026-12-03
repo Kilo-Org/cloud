@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { sendRefreshRequest } from '@/lib/auth/refresh-request';
-import { reportNetworkError } from '@/lib/telemetry/network-errors';
+import { reportNetworkError, reportNetworkTransportFailure } from '@/lib/telemetry/network-errors';
 
 // The transport owns the reporting the wrapped global `fetch` used to provide
 // for this route, so these cases observe the reporter itself: spy mode keeps
@@ -9,6 +9,7 @@ import { reportNetworkError } from '@/lib/telemetry/network-errors';
 vi.mock('@/lib/telemetry/network-errors', { spy: true });
 
 const reporter = vi.mocked(reportNetworkError);
+const transportReporter = vi.mocked(reportNetworkTransportFailure);
 
 /**
  * The refresh answer must be readable at the response head, because a 401
@@ -88,6 +89,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
   FakeXhr.instances = [];
   reporter.mockClear();
+  transportReporter.mockClear();
 });
 
 describe('sendRefreshRequest over XMLHttpRequest', () => {
@@ -255,18 +257,20 @@ describe('refresh request telemetry', () => {
     expect(reporter).not.toHaveBeenCalled();
   });
 
-  it('reports a pre-head failure as a transport failure and still rejects', async () => {
+  it('records a pre-head failure as a transport breadcrumb, not an event, and still rejects', async () => {
     vi.stubGlobal('XMLHttpRequest', FakeXhr);
 
     const answerPromise = sendRefreshRequest(request());
     FakeXhr.instances[0]?.fail();
 
     await expect(answerPromise).rejects.toThrow('refresh request failed');
-    expect(reporter).toHaveBeenCalledTimes(1);
-    const context = reporter.mock.lastCall?.[0];
+    // No HTTP response arrived: the caller treats the rejection as transient,
+    // so it takes the wrapped fetch's no-response breadcrumb treatment. The
+    // event reporter stays silent; an answered 500 below still files its event.
+    expect(reporter).not.toHaveBeenCalled();
+    expect(transportReporter).toHaveBeenCalledTimes(1);
+    const context = transportReporter.mock.lastCall?.[0];
     expect(context).toMatchObject({ source: 'fetch', method: 'POST' });
-    // A failure before the head has no status to name, so it is reported as the
-    // endpoint's `failed` outcome with the rejection attached.
     expect(context).not.toHaveProperty('status');
     expect(context?.error).toBeInstanceOf(Error);
   });
@@ -300,7 +304,7 @@ describe('refresh request telemetry', () => {
     expect(reporter).toHaveBeenCalledTimes(1);
   });
 
-  it('reports a 500 answer and a rejection on the fetch route too', async () => {
+  it('reports a 500 answer on the fetch route, and a rejection only as a transport breadcrumb', async () => {
     vi.stubGlobal('XMLHttpRequest', undefined);
     const fetchMock = vi
       .fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>()
@@ -317,8 +321,9 @@ describe('refresh request telemetry', () => {
     fetchMock.mockRejectedValueOnce(new Error('network down'));
 
     await expect(sendRefreshRequest(request())).rejects.toThrow('network down');
-    expect(reporter).toHaveBeenCalledTimes(1);
-    const context = reporter.mock.lastCall?.[0];
+    expect(reporter).not.toHaveBeenCalled();
+    expect(transportReporter).toHaveBeenCalledTimes(1);
+    const context = transportReporter.mock.lastCall?.[0];
     expect(context).not.toHaveProperty('status');
     expect(context?.error).toBeInstanceOf(Error);
   });

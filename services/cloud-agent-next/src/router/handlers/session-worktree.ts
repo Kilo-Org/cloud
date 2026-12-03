@@ -43,6 +43,7 @@ import {
 import { logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
 import { sameSandboxProviderBinding } from '../../sandbox-provider-binding.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
+import { registrationRejectionReasonSchema } from '../../control-plane/session/registration-rejection.js';
 import { getWorkspaceStub } from '../../control-plane/workspace/workspace-stub.js';
 import { generateSessionId } from '../../session-identity.js';
 import { buildControlPlaneSandboxSelection } from '../../session/control-plane-session-input.js';
@@ -187,7 +188,13 @@ const ingestResultSchema = z.discriminatedUnion('status', [
 
 const registrationResultSchema = z.discriminatedUnion('success', [
   z.object({ success: z.literal(true) }).strip(),
-  z.object({ success: z.literal(false), error: z.string().optional() }).strip(),
+  z
+    .object({
+      success: z.literal(false),
+      error: z.string().optional(),
+      rejectionReason: registrationRejectionReasonSchema.catch('unknown'),
+    })
+    .strip(),
 ]);
 
 type WorktreeInput = z.infer<typeof CreateWorktreeChatInput>;
@@ -1229,6 +1236,7 @@ async function registerWorktreeSession(
         result: 'rejected',
         stage: 'registration',
         reason: 'registration_rejected',
+        rejectionReason: result.data.rejectionReason,
         durationMs: Date.now() - startedAt,
       },
       'warn'

@@ -464,9 +464,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Mewngofnodi gyda ChatGPT)",
         "xiaomi": "Xiaomi (talu wrth fynd)",
-        "zai": "Z.ai (talu wrth fynd)",
-        "bedrockByok": "Amazon Bedrock (uniongyrchol)",
-        "vertexByok": "Google Vertex AI (uniongyrchol)"
+        "zai": "Z.ai (talu wrth fynd)"
       },
       "modelMappings": "Mapiadau model",
       "modelMappingsDescription": "Anfon model porth at enw gosodiad personol.",
@@ -5361,9 +5359,9 @@
     "topModels": "Prif fodelau",
     "topFeatures": "Prif nodweddion",
     "emptyTitle": "Dim defnydd yn y cyfnod hwn",
-    "unavailableTitle": "Nid yw defnydd ar gael",
-    "unavailableDescription": "Nid yw defnydd wedi'i osod ar gyfer y weithfan hon. Cysylltwch â'r tîm cymorth os ydych yn disgwyl gweld defnydd yma.",
     "orgSelfNotice": "Rydych chi'n gweld eich defnydd eich hun yn y sefydliad hwn.",
+    "historyPartialNotice": "Dydy'r defnydd cyn {{date}} ddim ar gael eto, felly gall y cyfansymiau hyn fod yn anghyflawn.",
+    "historyNotBuiltNotice": "Dydy hanes defnydd ddim ar gael eto.",
     "viewDetails": "Gweld manylion defnydd",
     "orgSelfEntryTitle": "Eich defnydd"
   },

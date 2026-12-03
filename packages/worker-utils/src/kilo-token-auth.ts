@@ -68,7 +68,16 @@ type KiloBearerVerificationParams = {
   connectionString: string;
   getUserPepper?: GetKiloUserPepper;
   allowBlocked?: boolean;
+  onRefusal?: (reason: KiloBearerRefusal) => void;
 } & KiloBearerAudienceOptions;
+
+export type KiloBearerRefusal =
+  | 'missing_token'
+  | 'token_verification_failed'
+  | 'environment_mismatch'
+  | 'account_not_found'
+  | 'account_blocked'
+  | 'pepper_mismatch';
 
 type PepperRule = (
   claims: KiloTokenPepperClaims,
@@ -109,7 +118,10 @@ async function verifyKiloBearer(
   if (params.audience !== undefined && params.resourceAudience !== undefined) {
     throw new Error('Bearer audience and resource audience policies are mutually exclusive');
   }
-  if (!params.token) return null;
+  if (!params.token) {
+    params.onRefusal?.('missing_token');
+    return null;
+  }
 
   const getUserPepper = params.getUserPepper ?? findKiloUserPepper;
 
@@ -129,27 +141,32 @@ async function verifyKiloBearer(
           )
         : await verifyKiloTokenForResource(params.token, secret, params.resourceAudience);
   } catch {
+    params.onRefusal?.('token_verification_failed');
     return null;
   }
 
   // Env check is skipped only when the caller does not pass a workerEnv.
   // When workerEnv is set, a token without env (or with a mismatched env) fails.
   if (params.workerEnv && payload.env !== params.workerEnv) {
+    params.onRefusal?.('environment_mismatch');
     return null;
   }
 
   const result = await getUserPepper(params.connectionString, payload.kiloUserId);
   if (!result) {
+    params.onRefusal?.('account_not_found');
     return null;
   }
 
   if (result.blocked && !params.allowBlocked) {
+    params.onRefusal?.('account_blocked');
     return null;
   }
 
   // The projected payload drops `tokenPurpose` and `aud`; the signature is already verified.
   const claims = { ...decodeJwt(params.token), ...payload };
   if (!isPepperCurrent(claims, result.pepper, Math.floor(Date.now() / 1000))) {
+    params.onRefusal?.('pepper_mismatch');
     return null;
   }
 

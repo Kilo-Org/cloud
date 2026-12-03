@@ -10,6 +10,7 @@ import {
 import { useAuth } from '@/lib/auth/auth-context';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import { useOrganization } from '@/lib/organization-context';
+import { subscribeToProtectedDataAvailable } from '@/lib/protected-data';
 import {
   getHydrationSnapshot,
   useSessionAttentionHydration,
@@ -214,10 +215,14 @@ export function GlanceablePublisherMount(): null {
       }
     };
     const unsubscribe = subscribeHomeWidgetData(sync);
+    // The foreground fetch may leave the snapshot unchanged, so a locked
+    // configure needs the existing protected-data wakeup too.
+    const unsubscribeUnlock = subscribeToProtectedDataAvailable(sync);
     i18n.on('languageChanged', sync);
     sync();
     return () => {
       unsubscribe();
+      unsubscribeUnlock();
       i18n.off('languageChanged', sync);
     };
   }, [

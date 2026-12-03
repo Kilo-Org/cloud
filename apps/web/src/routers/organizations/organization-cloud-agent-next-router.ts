@@ -5,6 +5,7 @@ import {
   createCloudAgentNextClient,
   createCloudAgentNextClientForModel,
   rethrowCloudAgentError,
+  rethrowCloudAgentInterruptError,
 } from '@/lib/cloud-agent-next/cloud-agent-client';
 import { computeCloudAgentNextBalanceCheckEligibility } from '@/lib/cloud-agent-next/balance-check-eligibility';
 import { isPublicRepoUrlEnabled } from '@/lib/cloud-agent-next/public-repo-url';
@@ -423,7 +424,10 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         modelId: input.model,
         organizationId: input.organizationId,
       });
-      const client = createCloudAgentNextClientForModel(authToken, eligibility);
+      const client = createCloudAgentNextClientForModel(authToken, {
+        ...eligibility,
+        ...(ctx.cloudAgentAuthority && { delegatedAuthority: true }),
+      });
 
       const {
         gitlabProject,
@@ -733,17 +737,17 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
           modelId = undefined;
         }
       }
-      const client = createCloudAgentNextClientForModel(
-        authToken,
-        modelId
+      const client = createCloudAgentNextClientForModel(authToken, {
+        ...(modelId
           ? await computeCloudAgentNextBalanceCheckEligibility({
               fromDb: db,
               user: ctx.user,
               modelId,
               organizationId: input.organizationId,
             })
-          : { isFree: false, hasUserByokAvailable: false }
-      );
+          : { isFree: false, hasUserByokAvailable: false }),
+        ...(ctx.cloudAgentAuthority && { delegatedAuthority: true }),
+      });
 
       // Tokens are refreshed inside cloud-agent-next (GitHub App installation
       // for GitHub, GIT_TOKEN_SERVICE for managed GitLab). organizationId is
@@ -1255,7 +1259,9 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
       const workerOrganizationId =
         ctx.cloudAgentAuthority === undefined ? undefined : input.organizationId;
 
-      return await client.interruptSession(input.sessionId, workerOrganizationId);
+      return client
+        .interruptSession(input.sessionId, workerOrganizationId)
+        .catch(rethrowCloudAgentInterruptError);
     }),
 
   /**
@@ -1341,12 +1347,16 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         input.organizationId
       );
       const client = createCloudAgentNextClient(authToken);
-      return await client.answerQuestion({
-        sessionId: input.sessionId,
-        questionId: input.questionId,
-        answers: input.answers,
-        organizationId: ctx.cloudAgentAuthority ? input.organizationId : undefined,
-      });
+      try {
+        return await client.answerQuestion({
+          sessionId: input.sessionId,
+          questionId: input.questionId,
+          answers: input.answers,
+          organizationId: ctx.cloudAgentAuthority ? input.organizationId : undefined,
+        });
+      } catch (error) {
+        rethrowCloudAgentError(error);
+      }
     }),
 
   rejectQuestion: organizationMemberMutationProcedure
@@ -1364,11 +1374,15 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         input.organizationId
       );
       const client = createCloudAgentNextClient(authToken);
-      return await client.rejectQuestion({
-        sessionId: input.sessionId,
-        questionId: input.questionId,
-        organizationId: ctx.cloudAgentAuthority ? input.organizationId : undefined,
-      });
+      try {
+        return await client.rejectQuestion({
+          sessionId: input.sessionId,
+          questionId: input.questionId,
+          organizationId: ctx.cloudAgentAuthority ? input.organizationId : undefined,
+        });
+      } catch (error) {
+        rethrowCloudAgentError(error);
+      }
     }),
 
   answerPermission: organizationMemberMutationProcedure
@@ -1614,9 +1628,17 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
           message: 'Session not found or access denied',
         });
       }
-      return await createCloudAgentNextClient(
-        await createCloudAgentControlToken(ctx.user, ctx.headersList, input.organizationId)
-      ).getSandboxStatus(input.cloudAgentSessionId);
+      const authToken = await createCloudAgentControlToken(
+        ctx.user,
+        ctx.headersList,
+        input.organizationId
+      );
+      const client = createCloudAgentNextClient(authToken);
+      return await withControlPlaneReadBudget({
+        clock: ctx,
+        message: 'Sandbox status is temporarily unavailable. Try again.',
+        read: () => client.getSandboxStatus(input.cloudAgentSessionId),
+      });
     }),
 
   checkEligibility: organizationMemberProcedure

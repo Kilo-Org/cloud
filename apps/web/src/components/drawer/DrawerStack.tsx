@@ -11,6 +11,7 @@ import {
 } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { ChevronLeft, X } from 'lucide-react';
+import { useDrawerToastOffset } from '@/components/ui/sonner';
 
 // ── Public types ─────────────────────────────────────────────────────────
 
@@ -118,6 +119,10 @@ export function createDrawerStack<T>() {
       setStack(prev => (prev.length > 0 ? prev.slice(0, -1) : prev));
     }, []);
 
+    const popEntry = useCallback((key: string) => {
+      setStack(prev => (prev.at(-1)?.key === key ? prev.slice(0, -1) : prev));
+    }, []);
+
     const closeAll = useCallback(() => {
       setStack([]);
     }, []);
@@ -142,6 +147,7 @@ export function createDrawerStack<T>() {
         <DrawerStackRenderer
           stack={stack}
           pop={pop}
+          popEntry={popEntry}
           closeAll={closeAll}
           push={push}
           replace={replace}
@@ -157,6 +163,7 @@ export function createDrawerStack<T>() {
   function DrawerStackRenderer({
     stack,
     pop,
+    popEntry,
     closeAll,
     push,
     replace,
@@ -167,6 +174,7 @@ export function createDrawerStack<T>() {
   }: {
     stack: Entry[];
     pop: () => void;
+    popEntry: (key: string) => void;
     closeAll: () => void;
     push: (value: T) => void;
     replace: (value: T) => void;
@@ -176,6 +184,7 @@ export function createDrawerStack<T>() {
     rightOffset: number;
   }) {
     const isOpen = stack.length > 0;
+    useDrawerToastOffset(isOpen ? width + rightOffset + (stack.length - 1) * depthOffset : 0);
     const previousFocusRef = useRef<HTMLElement | null>(null);
     const wasOpenRef = useRef(false);
 
@@ -228,12 +237,13 @@ export function createDrawerStack<T>() {
             {stack.map((entry, index) => {
               const depth = stack.length - 1 - index; // 0 = top
               const isTop = depth === 0;
+              const popCurrent = () => popEntry(entry.key);
               const rendered = splitRenderResult(
                 renderContent(entry.value, {
                   push,
                   replace,
-                  pop,
-                  close: isTop ? pop : closeAll,
+                  pop: popCurrent,
+                  close: isTop ? popCurrent : closeAll,
                   closeAll,
                 })
               );

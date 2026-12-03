@@ -33,6 +33,7 @@ import {
   isExpectedHttpStatus,
   normalizeUrlPath,
   reportNetworkError,
+  reportNetworkTransportFailure,
 } from '@/lib/telemetry/network-errors';
 
 /** One refresh answer, available at the response head. */
@@ -196,8 +197,13 @@ function viaXhr(
     // An answer already reported at its head owns the exchange: a failure while
     // its body is read is the caller's `text()` returning null, which is what
     // the wrapped `fetch` left to the caller too, so it adds no second report.
+    // A failure before the head got no HTTP response at all: the caller
+    // classifies the rejection as transient and retries, so it records the
+    // transport breadcrumb the wrapped `fetch` kept for no-response failures,
+    // never a fresh event naming the network as a defect. An answered error
+    // status still files its event at the head above.
     if (!headSeen) {
-      reportNetworkError({
+      reportNetworkTransportFailure({
         source: 'fetch',
         url,
         method: 'POST',
@@ -226,9 +232,10 @@ async function viaFetch({ url, body, signal }: RefreshRequest): Promise<RefreshA
     body,
     signal,
   }).catch((error: unknown) => {
-    // The rejection still reaches the caller unchanged; the report records the
-    // request as the endpoint's `failed` outcome, as the wrapped `fetch` did.
-    reportNetworkError({
+    // The rejection still reaches the caller unchanged; a request that got no
+    // HTTP response records the same transport breadcrumb as the XHR route,
+    // as the wrapped `fetch` did for its no-response failures.
+    reportNetworkTransportFailure({
       source: 'fetch',
       url,
       method: 'POST',

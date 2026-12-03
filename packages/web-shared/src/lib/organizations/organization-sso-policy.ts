@@ -1,5 +1,5 @@
 import { organizations } from '@kilocode/db/schema';
-import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 
 import {
@@ -113,6 +113,7 @@ async function loadLiveDomainAuthorities(
     .where(
       and(
         inArray(sql`lower(${organizations.sso_domain})`, [...domains]),
+        isNotNull(organizations.sso_domain),
         isNull(organizations.deleted_at)
       )
     );

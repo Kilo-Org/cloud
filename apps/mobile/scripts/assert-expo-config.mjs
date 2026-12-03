@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -26,7 +27,8 @@ import {
 // source.
 const BUNDLE_IDENTIFIER = 'com.kilocode.kiloapp';
 const ANDROID_PACKAGE = 'com.kilocode.kiloapp';
-const SCHEME = 'kiloapp';
+const LEGACY_SCHEME = 'kiloapp';
+const UTS_CALLBACK_SCHEME = 'com.kilocode.kiloapp';
 // The one host this app claims on the web. The universal-link claim, the
 // passkey relying-party claim and the Expo Head origin below derive from it, so
 // the three forms cannot name different hosts.
@@ -211,9 +213,16 @@ if (args.config !== undefined) {
   }
 } else {
   try {
+    const childEnv = { ...process.env };
+    const fromApp = createRequire(join(mobileDir, 'package.json'));
+    const fromExpo = createRequire(fromApp.resolve('expo/package.json'));
+    const cliDir = dirname(fromExpo.resolve('@expo/cli/package.json'));
+    const { getConfigEnvMode, loadEnvFiles } = fromExpo(join(cliDir, 'build/src/utils/nodeEnv.js'));
+    loadEnvFiles(mobileDir, { mode: getConfigEnvMode(), silent: true });
     raw = execFileSync('npx', ['expo', 'config', '--json'], {
       cwd: mobileDir,
       encoding: 'utf8',
+      env: childEnv,
       stdio: ['ignore', 'pipe', 'inherit'],
     });
   } catch (error) {
@@ -266,7 +275,18 @@ check(
   `ios.bundleIdentifier must be "${BUNDLE_IDENTIFIER}"`
 );
 check(config.android?.package === ANDROID_PACKAGE, `android.package must be "${ANDROID_PACKAGE}"`);
-check(config.scheme === SCHEME, `scheme must be "${SCHEME}"`);
+const useUts = process.env.EXPO_PUBLIC_MOBILE_TOKEN_ISSUER === 'uts';
+check(
+  useUts
+    ? Array.isArray(config.scheme) &&
+        config.scheme.length === 2 &&
+        config.scheme[0] === LEGACY_SCHEME &&
+        config.scheme[1] === UTS_CALLBACK_SCHEME
+    : config.scheme === LEGACY_SCHEME,
+  useUts
+    ? 'UTS builds must register both schemes, with Kilo links first'
+    : 'legacy builds must register only the Kilo link scheme'
+);
 
 // Rotation and resizing contract: all device orientations enabled (portrait +
 // both landscapes on iOS, all orientations on Android) and continuous window

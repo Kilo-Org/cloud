@@ -11,6 +11,11 @@ import {
 } from '@kilocode/db/schema';
 import type { db, DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { revokeStepUpProofs } from '@kilocode/web-shared/lib/admin/step-up-store';
+import {
+  credentialRemovalAuthorityEvent,
+  enqueueUserAuthority,
+  webAuthorityEnabled,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 
 /**
  * Revokes live sessions for one user or a batch, other than the pepper-bound
@@ -86,13 +91,14 @@ export async function revokeUserSessions(
  * verified, so every ticket naming the user is deleted with the credentials.
  */
 export async function deleteUserPasskeys(
-  tx: typeof db | DrizzleTransaction,
-  kiloUserId: string
+  tx: DrizzleTransaction,
+  kiloUserId: string,
+  authorityActor?: string
 ): Promise<number> {
   const removed = await tx
     .delete(passkey_credentials)
     .where(eq(passkey_credentials.kilo_user_id, kiloUserId))
-    .returning({ id: passkey_credentials.id });
+    .returning({ credential_id: passkey_credentials.credential_id });
   await tx
     .delete(passkey_challenges)
     .where(
@@ -101,5 +107,14 @@ export async function deleteUserPasskeys(
   await tx
     .delete(passkey_sign_in_tickets)
     .where(eq(passkey_sign_in_tickets.kilo_user_id, kiloUserId));
+  if (authorityActor && webAuthorityEnabled()) {
+    await enqueueUserAuthority(
+      tx,
+      kiloUserId,
+      ...removed.map(({ credential_id }) =>
+        credentialRemovalAuthorityEvent({ kind: 'passkey', credential_id }, authorityActor)
+      )
+    );
+  }
   return removed.length;
 }

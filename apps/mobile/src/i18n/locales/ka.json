@@ -460,9 +460,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (ChatGPT-ით შესვლა)",
         "xiaomi": "Xiaomi (გამოყენების მიხედვით გადახდა)",
-        "zai": "Z.ai (გამოყენების მიხედვით გადახდა)",
-        "bedrockByok": "Amazon Bedrock (პირდაპირი ანგარიშსწორება)",
-        "vertexByok": "Google Vertex AI (პირდაპირი ანგარიშსწორება)"
+        "zai": "Z.ai (გამოყენების მიხედვით გადახდა)"
       },
       "modelMappings": "მოდელების შესაბამისობები",
       "modelMappingsDescription": "Gateway-ის მოდელის გადამისამართება deployment-ის მორგებულ სახელზე.",
@@ -4985,9 +4983,9 @@
     "topModels": "ტოპ მოდელები",
     "topFeatures": "ტოპ ფუნქციები",
     "emptyTitle": "ამ პერიოდში გამოყენება არ არის",
-    "unavailableTitle": "გამოყენება მიუწვდომელია",
-    "unavailableDescription": "ამ სამუშაო სივრცისთვის გამოყენება არ არის დაყენებული. თუ აქ გამოყენების ნახვას ელოდებით, დაუკავშირდით მხარდაჭერის სამსახურს.",
     "orgSelfNotice": "თქვენ ხედავთ თქვენს გამოყენებას ამ ორგანიზაციაში.",
+    "historyPartialNotice": "{{date}}-მდე გამოყენება ჯერ მიუწვდომელია, ამიტომ ეს ჯამები შეიძლება არასრული იყოს.",
+    "historyNotBuiltNotice": "გამოყენების ისტორია ჯერ მიუწვდომელია.",
     "viewDetails": "გამოყენების დეტალების ნახვა",
     "orgSelfEntryTitle": "თქვენი გამოყენება"
   },

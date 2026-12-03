@@ -460,9 +460,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Најави се со ChatGPT)",
         "xiaomi": "Xiaomi (плаќање по користење)",
-        "zai": "Z.ai (плаќање по користење)",
-        "bedrockByok": "Amazon Bedrock (директно)",
-        "vertexByok": "Google Vertex AI (директно)"
+        "zai": "Z.ai (плаќање по користење)"
       },
       "modelMappings": "Мапирања на модели",
       "modelMappingsDescription": "Насочи модел од gateway кон прилагодено име на deployment.",
@@ -4985,9 +4983,9 @@
     "topModels": "Најкористени модели",
     "topFeatures": "Најкористени функции",
     "emptyTitle": "Нема користење во овој период",
-    "unavailableTitle": "Користењето не е достапно",
-    "unavailableDescription": "Користењето не е поставено за овој работен простор. Контактирајте ја поддршката ако очекувате тука да се прикажува користење.",
     "orgSelfNotice": "Го гледате вашето користење во оваа организација.",
+    "historyPartialNotice": "Користењето пред {{date}} сè уште не е достапно, па овие збирови може да бидат нецелосни.",
+    "historyNotBuiltNotice": "Историјата на користење сè уште не е достапна.",
     "viewDetails": "Прикажи детали за користењето",
     "orgSelfEntryTitle": "Вашето користење"
   },

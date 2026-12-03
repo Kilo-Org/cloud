@@ -1,3 +1,4 @@
+import type { UtsTarget } from './uts-target';
 import {
   authorize,
   generateDeviceKey,
@@ -7,7 +8,7 @@ import {
   UtsAuthError,
 } from './uts-auth-wire';
 import type { UtsAuthFailure } from './uts-auth-wire';
-import { readSession, UTS_SESSION_STORE, writeSession } from './uts-session-store';
+import { readSession, utsSessionStore, writeSession } from './uts-session-store';
 
 export type UtsSessionStatus =
   | { kind: 'signedOut'; reason?: UtsAuthFailure }
@@ -15,8 +16,8 @@ export type UtsSessionStatus =
   | { kind: 'unavailable'; canSignOut: boolean }
   | { kind: 'revocationPending' };
 
-async function checkStoredSession(): Promise<UtsSessionStatus> {
-  const current = await readSession();
+async function checkStoredSession(target: UtsTarget): Promise<UtsSessionStatus> {
+  const current = await readSession(target.environment);
   if (current === undefined) {
     return { kind: 'signedOut' };
   }
@@ -27,7 +28,7 @@ async function checkStoredSession(): Promise<UtsSessionStatus> {
     return { canSignOut: true, kind: 'unavailable' };
   }
   try {
-    const token = await mintProfileToken(current.keys, {
+    const token = await mintProfileToken(target, current.keys, {
       grant_type: 'refresh_token',
       refresh_token: current.refreshToken,
     });
@@ -38,53 +39,62 @@ async function checkStoredSession(): Promise<UtsSessionStatus> {
       throw new UtsAuthError('issuer');
     }
     return {
-      email: await readProfile(token.accessToken, current.account),
+      email: await readProfile(target, token.accessToken, current.account),
       kind: 'signedIn',
       recheckAt: token.expiresAt,
     };
   } catch (error) {
     if (error instanceof UtsAuthError && error.reason === 'expired') {
-      await writeSession();
+      await writeSession(target.environment);
       return { kind: 'signedOut', reason: 'expired' };
     }
     return { canSignOut: true, kind: 'unavailable' };
   }
 }
 
-export function checkUtsSession(signal: AbortSignal): Promise<UtsSessionStatus> {
-  return navigator.locks.request(UTS_SESSION_STORE, { signal }, checkStoredSession);
+export function checkUtsSession(target: UtsTarget, signal: AbortSignal): Promise<UtsSessionStatus> {
+  return navigator.locks.request(utsSessionStore(target.environment), { signal }, () =>
+    checkStoredSession(target)
+  );
 }
 
 export function signInUts(
-  identity: Parameters<typeof authorize>[0],
+  target: UtsTarget,
+  identity: Parameters<typeof authorize>[1],
   signal: AbortSignal
 ): Promise<UtsSessionStatus> {
-  return navigator.locks.request(UTS_SESSION_STORE, { signal }, async () => {
-    if ((await readSession()) !== undefined) {
-      return checkStoredSession();
+  const store = utsSessionStore(target.environment);
+  return navigator.locks.request(store, { signal }, async () => {
+    if ((await readSession(target.environment)) !== undefined) {
+      return checkStoredSession(target);
     }
     signal.throwIfAborted();
     try {
       const keys = await generateDeviceKey();
-      const code = await authorize(identity, keys, signal);
+      const code = await authorize(target, identity, keys, signal);
       signal.throwIfAborted();
       // Let the bounded exchange finish so we can revoke a grant the issuer already created.
-      const { account, accessToken, refreshToken, expiresAt } = await mintProfileToken(keys, {
-        grant_type: 'authorization_code',
-        ...code,
-      });
+      const { account, accessToken, refreshToken, expiresAt } = await mintProfileToken(
+        target,
+        keys,
+        { grant_type: 'authorization_code', ...code }
+      );
       if (refreshToken === undefined) {
         throw new UtsAuthError('issuer');
       }
       try {
         signal.throwIfAborted();
-        await writeSession({ account, keys, kind: 'active', refreshToken }, signal);
+        await writeSession(
+          target.environment,
+          { account, keys, kind: 'active', refreshToken },
+          signal
+        );
       } catch {
         // We still hold the same lock and started with an empty slot. Nothing newer can be here.
         try {
-          await revokeGrant(refreshToken);
+          await revokeGrant(target, refreshToken);
         } catch {
-          await writeSession({ kind: 'revoking', refreshToken });
+          await writeSession(target.environment, { kind: 'revoking', refreshToken });
           return { kind: 'revocationPending' };
         }
         if (signal.aborted) {
@@ -94,7 +104,7 @@ export function signInUts(
       }
       try {
         return {
-          email: await readProfile(accessToken, account),
+          email: await readProfile(target, accessToken, account),
           kind: 'signedIn',
           recheckAt: expiresAt,
         };
@@ -107,19 +117,22 @@ export function signInUts(
   });
 }
 
-export function signOutUts(): Promise<UtsSessionStatus> {
-  return navigator.locks.request(UTS_SESSION_STORE, async () => {
-    const current = await readSession();
+export function signOutUts(target: UtsTarget): Promise<UtsSessionStatus> {
+  return navigator.locks.request(utsSessionStore(target.environment), async () => {
+    const current = await readSession(target.environment);
     if (current === undefined) {
       return { kind: 'signedOut' };
     }
     if (current.kind === 'active') {
       // Stop local use before contacting UTS. Keep only the data needed for an idempotent retry.
-      await writeSession({ kind: 'revoking', refreshToken: current.refreshToken });
+      await writeSession(target.environment, {
+        kind: 'revoking',
+        refreshToken: current.refreshToken,
+      });
     }
     try {
-      await revokeGrant(current.refreshToken);
-      await writeSession();
+      await revokeGrant(target, current.refreshToken);
+      await writeSession(target.environment);
       return { kind: 'signedOut' };
     } catch {
       return { kind: 'revocationPending' };

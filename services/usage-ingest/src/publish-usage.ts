@@ -29,7 +29,7 @@ export type Env = Omit<
   | 'USAGE_INGEST_HEDGE_MODE'
   | 'USAGE_INGEST_HEDGE_DELAY_MS'
   | 'USAGE_INGEST_HEDGE_PERCENT'
-  | 'USAGE_INGEST_DEDICATED_TAGGED_QUEUE_ENABLED'
+  | 'USAGE_INGEST_PUBLISH_AUTH'
   | 'USAGE_WRITER_AUTH'
   // `StsEnv` (sts.ts) types the STS binding and vars, `StsCanaryEnv` (sts-canary.ts) the canary's.
   | 'STS'
@@ -43,11 +43,6 @@ export type Env = Omit<
     USAGE_INGEST_HEDGE_QUEUE?: Queue<UsageQueueMessage>;
     /** Enkrypt usage and Exa fallback usage; the name predates Exa joining it. */
     USAGE_INGEST_ENKRYPT_QUEUE: Queue<EnkryptUsageQueueMessage | ExaUsageQueueMessage>;
-    /**
-     * A Wrangler var per environment. Exactly `true` sends tagged usage to the dedicated queue;
-     * anything else, including absent, keeps the shared queue.
-     */
-    USAGE_INGEST_DEDICATED_TAGGED_QUEUE_ENABLED?: string;
     USAGE_INGEST_PARALLELISM?: string;
     USAGE_INGEST_HEDGE_MODE?: string;
     USAGE_INGEST_HEDGE_DELAY_MS?: string;

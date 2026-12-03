@@ -536,6 +536,54 @@ describe('BYOK private providers', () => {
       );
     });
 
+    test('checks the host of a base URL with a query, not its query', async () => {
+      const created = await createPrivateProvider();
+      const caller = await createCallerForUser(owner.id);
+
+      await expect(
+        caller.byok.updatePrivateProvider({
+          organizationId: organization.id,
+          id: created.id,
+          definition: {
+            ...DEFINITION,
+            base_url: 'https://attacker.example.com/v1?origin=https://llm.example.com',
+          },
+        })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: 'Enter the credentials again to use a different host',
+      });
+
+      const definition = {
+        ...DEFINITION,
+        base_url:
+          'https://llm.example.com/openai/deployments/gpt/chat/completions?api-version=2025-04-01',
+        disable_url_suffix: true,
+      };
+      await caller.byok.updatePrivateProvider({
+        organizationId: organization.id,
+        id: created.id,
+        definition,
+      });
+      const row = await storedRow(created.id);
+      expect(row.settings.private_provider).toEqual(definition);
+      expect(JSON.parse(decryptStoredKey(row))).toEqual(API_KEY_CREDENTIALS);
+    });
+
+    test('rejects a header outside the allow-list', async () => {
+      const created = await createPrivateProvider();
+      const caller = await createCallerForUser(owner.id);
+
+      await expect(
+        caller.byok.updatePrivateProvider({
+          organizationId: organization.id,
+          id: created.id,
+          definition: { ...DEFINITION, extra_headers: { Authorization: 'Bearer sk-x' } },
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      expect((await storedRow(created.id)).settings.private_provider).toEqual(DEFINITION);
+    });
+
     describe('with model base URLs', () => {
       const RUNTIME_URL = 'https://runtime.example.com/anthropic/v1';
       const withModelUrl = (base_url: string, providerUrl = DEFINITION.base_url) => ({
@@ -848,6 +896,7 @@ describe('BYOK private providers', () => {
           context_length: 64000,
           max_completion_tokens: 32000,
           flags: ['reasoning'],
+          guessed: ['max_completion_tokens', 'vision', 'reasoning'],
         },
       ]);
       expect(upstream.calls).toHaveLength(1);
@@ -880,11 +929,30 @@ describe('BYOK private providers', () => {
       expect(headers.has('authorization')).toBe(false);
     });
 
+    test('uses the stored credentials for a base URL with a query on the stored host', async () => {
+      const created = await createPrivateProvider();
+      const upstream = mockUpstream(() => Response.json(MODELS_RESPONSE));
+      restoreFetch = upstream.restore;
+      const caller = await createCallerForUser(owner.id);
+
+      await caller.byok.listModelsFromPrivateProvider({
+        organizationId: organization.id,
+        base_url: 'https://llm.example.com/v1?api-version=preview',
+        id: created.id,
+      });
+
+      expect(upstream.calls[0].url).toBe('https://llm.example.com/v1/models?api-version=preview');
+    });
+
     test.each([
       ['another host', 'https://attacker.example.com/v1'],
       ['another port', 'https://llm.example.com:8443/v1'],
       ['another scheme', 'http://llm.example.com/v1'],
       ['a host that only looks the same', 'https://llm.example.com.attacker.example/v1'],
+      [
+        'another host with the stored host in its query',
+        'https://attacker.example.com/v1?h=https://llm.example.com',
+      ],
     ])('does not send the stored credentials to %s', async (_case, base_url) => {
       const created = await createPrivateProvider();
       const upstream = mockUpstream(() => Response.json(MODELS_RESPONSE));
@@ -1087,6 +1155,105 @@ describe('BYOK private providers', () => {
       expect(headersOf(upstream.calls[0]).get('anthropic-version')).toBe('2023-06-01');
       const body = bodyOf(upstream.calls[0]);
       expect(body).toMatchObject({ model: 'claude/sonnet', max_tokens: 256 });
+    });
+
+    test.each([
+      [
+        'vertex-anthropic',
+        'claude-sonnet-4-5@20250929',
+        ['messages'],
+        'https://aiplatform.googleapis.com/v1/projects/p/locations/global/publishers/anthropic/models/claude-sonnet-4-5@20250929:rawPredict',
+      ],
+      [
+        'vertex-mistral',
+        'mistral-medium-3',
+        ['chat_completions'],
+        'https://us-central1-aiplatform.googleapis.com/v1/projects/p/locations/us-central1/publishers/mistralai/models/mistral-medium-3:rawPredict',
+      ],
+    ] as const)(
+      'sends a %s model to its rawPredict URL',
+      async (request_format, internal_id, api_kinds, url) => {
+        const created = await createPrivateProvider({
+          ...DEFINITION,
+          base_url: url.slice(0, url.indexOf('/publishers/')),
+          models: [
+            {
+              id: 'vertex-model',
+              internal_id,
+              context_length: 200000,
+              max_completion_tokens: 64000,
+              request_format,
+              api_kinds: [...api_kinds],
+              client_provider: api_kinds[0] === 'messages' ? 'anthropic' : 'openrouter',
+            },
+          ],
+        });
+        const upstream = mockUpstream(() => Response.json({ content: [], choices: [] }));
+        restoreFetch = upstream.restore;
+        const caller = await createCallerForUser(owner.id);
+
+        await expect(
+          caller.byok.testApiKey({ organizationId: organization.id, id: created.id })
+        ).resolves.toMatchObject({ outcome: 'ok' });
+        expect(upstream.calls[0].url).toBe(url);
+        const body = bodyOf(upstream.calls[0]);
+        if (request_format === 'vertex-anthropic') {
+          expect(body).not.toHaveProperty('model');
+          expect(body).toMatchObject({ anthropic_version: 'vertex-2023-10-16', max_tokens: 256 });
+        } else {
+          expect(body).toEqual({
+            model: 'mistral-medium-3',
+            messages: [{ role: 'user', content: 'Say hi' }],
+            max_tokens: 256,
+          });
+        }
+      }
+    );
+
+    test('applies the request URL, headers and body options as the gateway does', async () => {
+      const created = await createPrivateProvider({
+        ...DEFINITION,
+        base_url: 'https://acme.openai.azure.com/openai/v1?api-version=preview',
+        extra_headers: { 'OpenAI-Project': 'proj-1' },
+        extra_body: { temperature: 0.2 },
+        remove_from_body: ['max_tokens'],
+        models: [
+          DEFINITION.models[0],
+          {
+            id: 'deployment',
+            internal_id: 'gpt',
+            context_length: 1000,
+            max_completion_tokens: 100,
+            base_url:
+              'https://acme.openai.azure.com/openai/deployments/gpt/chat/completions?api-version=2025-04-01',
+            disable_url_suffix: true,
+            extra_headers: { 'x-title': 'Acme' },
+          },
+        ],
+      });
+      const upstream = mockUpstream(() => Response.json({ choices: [] }));
+      restoreFetch = upstream.restore;
+      const caller = await createCallerForUser(owner.id);
+
+      await caller.byok.testApiKey({ organizationId: organization.id, id: created.id });
+      await caller.byok.testApiKey({
+        organizationId: organization.id,
+        id: created.id,
+        modelId: 'deployment',
+      });
+
+      expect(upstream.calls.map(call => call.url)).toEqual([
+        'https://acme.openai.azure.com/openai/v1/chat/completions?api-version=preview',
+        'https://acme.openai.azure.com/openai/deployments/gpt/chat/completions?api-version=2025-04-01',
+      ]);
+      const first = headersOf(upstream.calls[0]);
+      expect(first.get('openai-project')).toBe('proj-1');
+      expect(first.get('authorization')).toBe('Bearer private-provider-secret');
+      expect(bodyOf(upstream.calls[0])).toMatchObject({ temperature: 0.2 });
+      expect(bodyOf(upstream.calls[0])).not.toHaveProperty('max_tokens');
+      const second = headersOf(upstream.calls[1]);
+      expect(second.get('x-title')).toBe('Acme');
+      expect(second.get('openai-project')).toBeNull();
     });
 
     test('reports the upstream error', async () => {

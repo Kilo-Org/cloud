@@ -1,3 +1,4 @@
+import type { BundleBinding } from '@kilocode/secrets-client';
 import {
   isKiloExtensionRedirect,
   UTS_ENDPOINTS,
@@ -45,6 +46,8 @@ const EnvVarsSchema = z
       .transform(value => value.split(','))
       .pipe(z.array(z.string().refine(isKiloExtensionRedirect)).min(1).max(2))
       .optional(),
+    /** Registers the released extension builds' callbacks (design 5.5). Off unless `on`. */
+    UTS_EXTENSION_RELEASE_CLIENT: z.enum(['on', 'off']).optional(),
     DO_JURISDICTION: z.enum(['eu', 'none']),
     PAT_LOOKUP_CONNECTIONS: z
       .string()
@@ -73,6 +76,10 @@ const EnvVarsSchema = z
     vars =>
       vars.UTS_ENVIRONMENT === 'development' || vars.UTS_EXTENSION_REDIRECT_URIS === undefined,
     'only development may enroll browser extension redirects'
+  )
+  .refine(
+    vars => vars.UTS_EXTENSION_RELEASE_CLIENT !== 'on' || vars.UTS_ENVIRONMENT === 'production',
+    'only production registers the released browser extension client; staging has no separate identity and development keeps its own'
   )
   .refine(
     vars => vars.UTS_ENVIRONMENT === 'development' || vars.PAT_LOOKUP_CONNECTIONS !== undefined,
@@ -118,6 +125,8 @@ export type UtsConfig = {
   jurisdiction: 'eu' | 'none';
   relyingParty: RelyingParty;
   extensionRedirectUris?: readonly string[];
+  /** Admits the released Chrome and Firefox extension callbacks; only production can set it. */
+  extensionReleaseClient: boolean;
   /** When enabled, unknown subjects cannot attach or create. A missing Web origin fails closed. */
   guidedMigration?: { webOrigin: string | null };
   /** Development only: the stand-in manager's origin (src/manager/config.ts). */
@@ -139,6 +148,8 @@ export type Env = {
   DO_JURISDICTION: string;
   /** Exact browser-owned callbacks from the installed local proof extensions. */
   UTS_EXTENSION_REDIRECT_URIS?: string;
+  /** `on` registers the released extension builds' callbacks; absent is off. */
+  UTS_EXTENSION_RELEASE_CLIENT?: string;
   /** Required in staging and production (`EnvVarsSchema`). */
   PAT_LOOKUP_CONNECTIONS?: string;
   UTS_SIGNER_DO: DurableObjectNamespace<UtsSignerDO>;
@@ -156,18 +167,29 @@ export type Env = {
   UTS_MANAGER_AUTH_DO: DurableObjectNamespace<UtsManagerAuthDO>;
   /** The one identity-store login rotation object (src/dos/UtsLoginRotationDO.ts). */
   UTS_LOGIN_ROTATION_DO: DurableObjectNamespace<UtsLoginRotationDO>;
+  STS_ROTATION?: BundleBinding;
+  UTS_LOCAL_ROTATION_SECRETS?: string;
   /** `on` runs the login rotation job from the cron; absent or `off` keeps it off. */
   LOGIN_ROTATION?: string;
   /** `on` admits account import and authority sync; every other value leaves them paused. */
   UTS_AUTHORITY_SYNC_MODE?: string;
-  /** `on` admits production imports outside the canary; the authority gate must also be on. */
-  UTS_ACCOUNT_IMPORT_BULK_RECEIVER?: string;
   /** `on` additionally admits Web credential removals; absent or `off` keeps them paused. */
   UTS_CREDENTIAL_REMOVAL_SYNC_MODE?: string;
+  /** `on` lets Web prepare and resolve a durable subject authority hold. */
+  UTS_AUTHORITY_HOLD_MODE?: string;
+  UTS_ORGANIZATION_AUTHORITY_HOLD_MODE?: string;
+  /** `on` admits the Web lifecycle scopes at UTS; STS grants remain independent. */
+  UTS_WEB_AUTHORITY_CALLERS?: string;
+  UTS_ACCOUNT_IMPORT_BULK_RECEIVER?: string;
+  UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS?: string;
   /** `on` enforces the synced SSO domain policy at the account import boundary. */
   UTS_ACCOUNT_IMPORT_SSO_POLICY_MODE?: string;
+  /** Exact production registration pairs with approved owned-account evidence. Unset disables continuity. */
+  UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS?: string;
+  /** Digests of the reviewed registration evidence for the registrations this Worker serves. */
+  UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS?: string;
   /**
-   * The one app user id the production account read and, unless bulk is enabled, import admit.
+   * The one app user id the production account read and import admit.
    * This is the same `UTS_ACCOUNT_IMPORT_CANARY_ID` Web uses.
    */
   UTS_ACCOUNT_IMPORT_CANARY_ID?: string;
@@ -267,6 +289,7 @@ export function readConfig(env: Env): UtsConfig {
     ...(vars.UTS_EXTENSION_REDIRECT_URIS === undefined
       ? {}
       : { extensionRedirectUris: vars.UTS_EXTENSION_REDIRECT_URIS }),
+    extensionReleaseClient: vars.UTS_EXTENSION_RELEASE_CLIENT === 'on',
     managerBaseUrl: vars.MANAGER_BASE_URL ?? null,
     loginRotation:
       vars.LOGIN_ROTATION === 'on'

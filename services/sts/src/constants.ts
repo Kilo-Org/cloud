@@ -315,6 +315,7 @@ export const CLOUDFLARE_DEPLOY_PINS: CloudflareDeployPins = {
     { id: 'e086da7e2179491d91ee5f35b3ca210a', scope: 'account' }, // Workers Scripts Write
     { id: 'bdbcd690c763475a985e8641dddc09f7', scope: 'account' }, // Workers Containers Write
     { id: '28f4b596e7d643029c524985477ae49a', scope: 'zone' }, // Workers Routes Write
+    { id: '2072033d694d415a936eaeb94e6405b8', scope: 'zone' }, // Workers Routes Read
     { id: 'c8fed203ed3043cba015a93ad1616f1f', scope: 'zone' }, // Zone Read
     // Kilo-Org/cloud's deploys (README "Cloudflare deploy tokens", cloud deploy policies). Taken
     // 2026-11-27 from Cloudflare's global permission-group list as published in
@@ -334,6 +335,7 @@ export const CLOUDFLARE_DEPLOY_PINS: CloudflareDeployPins = {
     production: [
       '9f7103cbcadbe93a052c120f231e8507', // kiloapps.io
       '1417bcc629d528e478b1da6615ea3799', // kiloapps.ai (cloud-agent-next's zone route; Igor, 2026-11-27)
+      '3edc43fcb932d0f7678af035a2dc1faf', // kiloclaw.ai
       '947a49e543b03ac79e48ac4d37159165', // kilosessions.ai
       'c37507f74abf24160449831e998a03cc', // kilousercontent.com
     ],

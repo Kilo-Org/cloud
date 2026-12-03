@@ -3,6 +3,8 @@ import { billingFailureFromAdmission } from '../../billing-failure.js';
 import { isContainersLaunchInterrupted } from '../../sandbox-containers/launch-interrupted.js';
 import {
   parseRuntimeHarness,
+  REVIEW_PUBLICATION_HEADER,
+  REVIEW_PUBLICATION_VERSION,
   RUNTIME_HARNESS_HEADER,
   RUNTIME_HARNESSES,
   RUNTIME_INSTRUCTIONS_HEADER,
@@ -71,6 +73,7 @@ import {
 import { commandFailureNote, promptWithCommandFailureNote } from './command-failure-note.js';
 import type { CustomerBillingFailure } from '@kilocode/session-ingest-contracts';
 import {
+  gitLabReviewRecoveryWarningSchema,
   nativeBillingStopRequestSchema,
   type NativeBillingStopRequest,
 } from '../../shared/control-plane-protocol.js';
@@ -182,6 +185,7 @@ import {
   sameRuntimeProxyControlBinding,
   verifyRuntimeCredentialProxyHandle,
   verifyRuntimeCredentialProxyHandleExpiresAt,
+  verifyRuntimeCredentialProxyHandleWithSecretReader,
 } from '../../runtime-credential-proxy.js';
 import {
   ACCEPTED_HANDLES_MAX,
@@ -230,6 +234,7 @@ import {
   selectScopeHandleCandidates,
 } from './scope-handle-resolution.js';
 import { buildScopeGrantView, type ScopeGrantView } from './scope-view.js';
+import type { RuntimeProxyGrantIssuance } from '../../runtime-credential-proxy-rpc.js';
 import { readScopeGrantView } from './scope-view-store.js';
 import {
   SANDBOX_CONTROL_ATTACH_TIMEOUT_MS,
@@ -292,6 +297,7 @@ import {
   type ControlPlaneRequestError,
   type ControlPlaneRouteSpec,
   type ControlPlaneRouteUpdate,
+  type ControlPlaneRouteNotification,
   type ControlPlaneRouteView,
   type ControlPlaneSessionCredentialsPayload,
   type ControlPlaneSessionRefPayload,
@@ -354,6 +360,7 @@ import {
   listRoutes,
   notifyPreparingRoutes,
   notifyReadyRoutes,
+  notifyWorkspacePreparationSettled,
   onRouteFailed,
   onRouteProgress,
   onRouteReady,
@@ -570,6 +577,8 @@ const wrapperSocketAttachmentSchema = z.object({
   runtimeWebSearch: z.literal(true).optional(),
   runtimeCapability: z.literal('worktree').optional(),
   runtimeHarness: z.enum(RUNTIME_HARNESSES).optional(),
+  /** The wrapper advertised review-publication target support on the upgrade. */
+  reviewPublication: z.literal(true).optional(),
   kiloCliVersion: SandboxRuntimeVersionSchema.optional(),
   wrapperVersion: SandboxRuntimeVersionSchema.optional(),
   billingCheckedAt: z.number().finite().nonnegative().optional(),
@@ -738,7 +747,7 @@ function materializationStage(error: unknown): PrepareFrameMaterializationStage 
 export type CloudAgentMcpGrant = { url: string; token: string; expiresAt: number };
 
 export type ControlPlaneSessionPeer = HistoryPageSession & {
-  onRoute(update: ControlPlaneRouteUpdate): Promise<void>;
+  onRoute(update: ControlPlaneRouteNotification): Promise<void>;
   /** The whole workspace stopped during preparation; settle this chat. */
   onWorkspaceStopped(payload: ControlPlaneWorkspaceStoppedPayload): Promise<void>;
   onEvents(notification: ControlPlaneEventsNotification): Promise<void>;
@@ -753,7 +762,7 @@ export type ControlPlaneSessionPeer = HistoryPageSession & {
    */
   issueRuntimeCredentialProxyGrant(
     fence: ControlRuntimeCredentialProxyFence
-  ): Promise<string | null>;
+  ): Promise<RuntimeProxyGrantIssuance>;
   /**
    * Renews this member's own backing token without matching the caller's handle
    * against its stored grant; the Sandbox DO has already authorized the scope.
@@ -1696,6 +1705,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
     // alias retirement and wrapper replacement still rebuild fail-closed.
     const sharedHandleSurvives = sharedCanonicalHandleSurvivesRelease(released.grant, sessionId);
     await deleteRoute(this.db, this.ctx.storage.kv, sessionId);
+    if (released.state === 'preparing') {
+      await notifyWorkspacePreparationSettled(this.routeContext(await this.readAllocation()));
+    }
     if (!sharedHandleSurvives) {
       // Rebuild the policy inside the queue; if it cannot apply, stop the
       // sandbox as a platform failure so the alias is not left injected.
@@ -2811,7 +2823,14 @@ export class SandboxControlV2 extends DurableObject<Env> {
     ) {
       return { type: 'denied' };
     }
-    const claims = await verifyRuntimeCredentialProxyHandle(this.env, input.handle, this.ctx);
+    const claims = await verifyRuntimeCredentialProxyHandleWithSecretReader(
+      input.handle,
+      async () => {
+        const secret = await readCloudAgentNextSecret(this.env, 'NEXTAUTH_SECRET', this.ctx);
+        if (secret.length === 0) throw new Error('Runtime proxy signing secret is empty');
+        return secret;
+      }
+    );
     if (!claims) return { type: 'denied' };
     const owner = await this.requireOwner();
     if (owner === null || owner !== claims.userId) return { type: 'denied' };
@@ -3060,6 +3079,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
           : {}),
         ...(request.headers.get(RUNTIME_WEB_SEARCH_HEADER) === RUNTIME_WEB_SEARCH_VERSION
           ? { runtimeWebSearch: true as const }
+          : {}),
+        ...(request.headers.get(REVIEW_PUBLICATION_HEADER) === REVIEW_PUBLICATION_VERSION
+          ? { reviewPublication: true as const }
           : {}),
         ...runtimeHarnessField(parseRuntimeHarness(request.headers.get(RUNTIME_HARNESS_HEADER))),
         ...(observedRuntime.kiloCliVersion === null
@@ -3608,10 +3630,17 @@ export class SandboxControlV2 extends DurableObject<Env> {
       now: () => Date.now(),
       routePreparationMs: this.sandboxTimers().routePreparationMs,
       sendPrepare: route => this.sendSessionPrepare(state, route),
+      releasePreparation: sessionId => {
+        const socket = this.boundWrapperSocket(state);
+        if (socket !== null) this.trySendFrame(socket, { type: 'session.release', sessionId });
+      },
       notify: async (sessionId, update) => {
         this.notifications.enqueue(sessionId, {
           kind: 'route',
-          payload: await this.withContainer(update, state),
+          payload:
+            update.state === 'workspace-preparation-settled'
+              ? update
+              : await this.withContainer(update, state),
         });
       },
       issueGrant: (spec, source, environment, diagnostic) =>
@@ -4009,6 +4038,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       git?: SessionAttachPayload['git'];
       kilo: NonNullable<SessionAttachPayload['kilo']>;
       githubReviewTarget?: ControlPlaneRouteSpec['githubReviewTarget'];
+      reviewPublicationTarget?: ControlPlaneRouteSpec['reviewPublicationTarget'];
     }
   ): ControlPlaneRouteSpec {
     // Explicit projection: token-bearing fields come only from the issued grant,
@@ -4030,6 +4060,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
       ...(payload.githubReviewTarget === undefined
         ? {}
         : { githubReviewTarget: payload.githubReviewTarget }),
+      ...(payload.reviewPublicationTarget === undefined
+        ? {}
+        : { reviewPublicationTarget: payload.reviewPublicationTarget }),
       env: payload.env ?? {},
       ...(payload.setupCommands === undefined ? {} : { setupCommands: payload.setupCommands }),
       ...(payload.startCommands === undefined ? {} : { startCommands: payload.startCommands }),
@@ -4416,6 +4449,10 @@ export class SandboxControlV2 extends DurableObject<Env> {
       return { grant, adopted: true };
     }
     const minted = await this.canonicalHandleMints.direct(peer, fence);
+    if (minted !== null && 'type' in minted) {
+      this.logScopeHandleMaintenance(grant.scopeId, 'runtime_authorization_denied');
+      return { grant, adopted: true };
+    }
     if (minted === null || minted.exp <= now || minted.issuerSessionId !== candidate.sessionId) {
       this.logScopeHandleMaintenance(grant.scopeId, 'mint_failed');
       return { grant, adopted: true };
@@ -4489,6 +4526,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       | 'no_live_member'
       | 'set_full'
       | 'mint_failed'
+      | 'runtime_authorization_denied'
       | 'rotated'
       | 'expired_recovered'
   ): void {
@@ -4887,6 +4925,20 @@ export class SandboxControlV2 extends DurableObject<Env> {
     current: boolean
   ): void {
     if (!current) return;
+    for (const event of frame.events) {
+      if (event.type !== 'error' || event.properties.fatal !== false) continue;
+      const reason = gitLabReviewRecoveryWarningSchema.safeParse(
+        event.properties.gitLabReviewRecoveryWarning
+      );
+      if (reason.success) {
+        logger
+          .withFields({
+            event: 'code_review_gitlab_publication_recovery_warning',
+            reason: reason.data,
+          })
+          .warn('GitLab review publication recovery warning');
+      }
+    }
     this.notifications.enqueue(frame.sessionId, {
       kind: 'events',
       payload: { events: frame.events },
@@ -5015,6 +5067,10 @@ export class SandboxControlV2 extends DurableObject<Env> {
       delete wireSpec.webSearchDisabled;
       delete wireSpec.webSearchProvider;
     }
+    // The stored route keeps the trusted target; only a wrapper that advertised
+    // support receives it. The same boundary covers session.prepare, session.attach
+    // and every repreparation after reconnect or credential renewal.
+    if (attachment?.reviewPublication !== true) delete wireSpec.reviewPublicationTarget;
     // A restored workspace tail runs no commands, so the frame carries none. A
     // non-tail start sends the environment build boundary and start list.
     if (snapshotFrame.workspaceSnapshot !== undefined) {
@@ -5197,8 +5253,12 @@ export class SandboxControlV2 extends DurableObject<Env> {
       // Fence-keyed and idempotent: the same allocation/wrapper returns the same
       // persisted grant, a restart or reallocation returns a new one.
       const handle = await this.mintRuntimeProxyGrant(peer, fence);
-      if (handle === null) {
-        await this.failPrepareAttempt(sessionId, attemptId);
+      if (typeof handle !== 'string') {
+        await this.failPrepareAttempt(
+          sessionId,
+          attemptId,
+          handle === null ? undefined : 'runtime_authorization_denied'
+        );
         return;
       }
       // A wrapper restart or reallocation during the mint means another task
@@ -5267,7 +5327,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
     const mintKey = canonicalMintKey(scopeGrantId(grant), fence);
     let candidate = needsMint ? await this.canonicalHandleMints.shared(mintKey, peer, fence) : null;
     if (needsMint && candidate === null) {
-      candidate = await this.canonicalHandleMints.direct(peer, fence);
+      const own = await this.canonicalHandleMints.direct(peer, fence);
+      candidate = own !== null && 'handle' in own ? own : null;
     }
     let claim = await this.claimAdoptedScopeHandle({
       sessionId,
@@ -5278,6 +5339,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       mintFence: fence,
     });
     if (claim.kind === 'per-session') return 'per-session';
+    let failureStage: 'runtime_authorization_denied' | undefined;
     if (claim.kind === 'remint') {
       const own = await this.canonicalHandleMints.direct(peer, fence);
       claim = await this.claimAdoptedScopeHandle({
@@ -5285,16 +5347,19 @@ export class SandboxControlV2 extends DurableObject<Env> {
         attemptId,
         ownerId,
         kiloSessionId: route.spec.kiloSessionId,
-        candidate: own,
+        candidate: own !== null && 'handle' in own ? own : null,
         mintFence: fence,
       });
       if (claim.kind === 'per-session') return 'per-session';
       // A remint that still cannot mint leaves no handle to serve.
-      if (claim.kind === 'remint') claim = { kind: 'fail' };
+      if (claim.kind === 'remint') {
+        claim = { kind: 'fail' };
+        if (own !== null && 'type' in own) failureStage = 'runtime_authorization_denied';
+      }
     }
     if (claim.kind === 'stale') return 'done';
     if (claim.kind === 'fail') {
-      await this.failPrepareAttempt(sessionId, attemptId);
+      await this.failPrepareAttempt(sessionId, attemptId, failureStage);
       return 'done';
     }
     await this.sendPreparedRouteFrame(sessionId, attemptId, fence);
@@ -5648,7 +5713,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   private async mintRuntimeProxyGrant(
     peer: ControlPlaneSessionPeer,
     fence: ControlRuntimeCredentialProxyFence
-  ): Promise<string | null> {
+  ): Promise<RuntimeProxyGrantIssuance> {
     try {
       return await withTimeout(
         peer.issueRuntimeCredentialProxyGrant(fence),
@@ -7378,6 +7443,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       ...(attachment?.workspaceConfiguration ? { workspaceConfiguration: true } : {}),
       ...(attachment?.runtimeInstructions ? { runtimeInstructions: true } : {}),
       ...(attachment?.runtimeWebSearch ? { runtimeWebSearch: true } : {}),
+      ...(attachment?.reviewPublication ? { reviewPublication: true } : {}),
       ...runtimeHarnessField(attachment?.runtimeHarness),
     });
     logControlDiagnostic('workspace_snapshot_capability', {

@@ -1,3 +1,4 @@
+import { testSts } from '../sts-test-fixture';
 import { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { Hono } from 'hono';
@@ -79,7 +80,7 @@ type TestBindings = {
   };
   DIRECT_INGEST_PERCENT: string;
   DIRECT_INGEST_MAX_BYTES: string;
-  SESSION_SHARE_JWT_SECRET_PROD: { get(): Promise<string> };
+  STS: ReturnType<typeof testSts>;
   SESSION_SHARE_TOKEN_MIN_IAT: string;
 };
 
@@ -101,9 +102,7 @@ function makeTestEnv(overrides: Partial<TestBindings> = {}): TestBindings {
     },
     DIRECT_INGEST_PERCENT: '0',
     DIRECT_INGEST_MAX_BYTES: '4194304',
-    SESSION_SHARE_JWT_SECRET_PROD: {
-      get: vi.fn(async () => 'session-share-secret-for-tests-32-bytes'),
-    },
+    STS: testSts({ SESSION_SHARE_JWT_SECRET: 'session-share-secret-for-tests-32-bytes' }),
     SESSION_SHARE_TOKEN_MIN_IAT: '0',
     ...overrides,
   };
@@ -2407,6 +2406,7 @@ describe('api routes', () => {
     // Page-shaped but unreadable: the stored page itself, which a retry cannot
     // fix, so the terminal kind survives.
     const readKiloSdkMessages = vi.fn(async () => ({ messages: [], nextCursor: 42 }));
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     vi.mocked(getSessionIngestDO).mockReturnValue({ readKiloSdkMessages } as never);
 
     const res = await makeApiApp().fetch(
@@ -2419,6 +2419,10 @@ describe('api routes', () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({ success: true, history: { kind: 'invalid_data' } });
     expect(readKiloSdkMessages).toHaveBeenCalledTimes(2);
+    expect(log).toHaveBeenCalledWith(
+      expect.objectContaining({ outcome: 'invalid_data', stage: 'history_page_contract' })
+    );
+    log.mockRestore();
   });
 
   it('serves the page when the same read answers it on the confirming read', async () => {
@@ -2527,6 +2531,7 @@ describe('api routes', () => {
           sessionId: 'ses_12345678901234567890123456',
           limit: 10,
           outcome: 'invalid_data',
+          stage: 'history_do_read',
           messageCount: 0,
           omittedItemCount: 0,
           hasNextCursor: false,
@@ -2535,7 +2540,7 @@ describe('api routes', () => {
       log.mockRestore();
     });
 
-    it('logs a thrown read at warn with its error and still surfaces the failure', async () => {
+    it('attributes a rejected DO read without logging its raw error or hiding the failure', async () => {
       const { db, fns } = makeDbFakes();
       vi.mocked(getWorkerDb).mockReturnValue(db);
       fns.selectResult.mockResolvedValue([{ session_id: 'ses_12345678901234567890123456' }]);
@@ -2557,18 +2562,49 @@ describe('api routes', () => {
       );
 
       expect(res.status).toBe(500);
-      expect(warn).toHaveBeenCalledWith(
-        expect.objectContaining({
-          event: 'kilo_sdk_history_read_failed',
-          sessionId: 'ses_12345678901234567890123456',
-          limit: 10,
-          hasCursor: false,
-          error: 'Durable Object is overloaded',
-        })
-      );
+      expect(warn).toHaveBeenCalledWith({
+        event: 'kilo_sdk_history_read_failed',
+        stage: 'history_do_read',
+        budget: 'session_history_read',
+        outcome: 'rejected',
+      });
       expect(log).not.toHaveBeenCalled();
       log.mockRestore();
       warn.mockRestore();
+    });
+
+    it('identifies the history DO deadline without turning it into terminal invalid data', async () => {
+      const { db, fns } = makeDbFakes();
+      vi.mocked(getWorkerDb).mockReturnValue(db);
+      fns.selectResult.mockResolvedValue([{ session_id: 'ses_12345678901234567890123456' }]);
+      vi.mocked(getSessionIngestDO).mockReturnValue({
+        readKiloSdkMessages: vi.fn(() => new Promise<never>(() => {})),
+        readKiloSdkSessionSnapshot: vi.fn(async () => null),
+      } as never);
+
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      vi.useFakeTimers();
+      try {
+        const pending = makeApiApp().fetch(
+          new Request('http://local/session/ses_12345678901234567890123456/messages'),
+          makeTestEnv()
+        );
+        await vi.advanceTimersByTimeAsync(5_000);
+        const res = await pending;
+        expect(res.status).toBe(200);
+        expect(await res.json()).toMatchObject({
+          history: { kind: 'retryable_failure', phase: 'message_scan' },
+        });
+        expect(warn).toHaveBeenCalledWith({
+          event: 'kilo_sdk_history_read_failed',
+          stage: 'history_do_read',
+          budget: 'session_history_read',
+          outcome: 'timeout',
+        });
+      } finally {
+        vi.useRealTimers();
+        warn.mockRestore();
+      }
     });
   });
 
@@ -3700,11 +3736,7 @@ describe('api routes', () => {
         method: 'POST',
       }),
       makeTestEnv({
-        SESSION_SHARE_JWT_SECRET_PROD: {
-          get: vi.fn(async () => {
-            throw new Error('secret unavailable');
-          }),
-        },
+        STS: { getBundle: async () => ({ status: 'denied', reason: 'identity_rejected' }) },
       })
     );
 
@@ -4131,25 +4163,41 @@ describe('api routes', () => {
     expect(env.CONNECTION_TICKET_DO.newUniqueId).toHaveBeenCalledTimes(1);
   });
 
-  it('POST /user/web-ticket answers 503 when the mint hop is transiently unavailable', async () => {
-    const overloaded = new Error('Durable Object is overloaded. Too much data queued.');
-    const mint = vi.fn().mockRejectedValue(overloaded);
-    const env = makeTestEnv();
-    env.CONNECTION_TICKET_DO.newUniqueId.mockReturnValue({ toString: () => 'c'.repeat(64) });
-    env.CONNECTION_TICKET_DO.get.mockReturnValue({ mint });
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-
-    const res = await makeApiApp().fetch(
-      new Request('http://local/user/web-ticket', { method: 'POST' }),
-      env
-    );
-    warn.mockRestore();
-
-    // Nothing was minted, so the caller can retry instead of receiving a 500
-    // it cannot classify.
-    expect(res.status).toBe(503);
-    expect(await res.json()).toEqual({ success: false, error: 'ticket_mint_unavailable' });
-  });
+  it.each(['transient_failure', 'timeout'] as const)(
+    'POST /user/web-ticket identifies %s while keeping the answer retryable',
+    async outcome => {
+      const mint = vi.fn<() => Promise<void>>();
+      if (outcome === 'timeout') {
+        mint.mockImplementation(() => new Promise<never>(() => {}));
+      } else {
+        mint.mockRejectedValue(new Error('Durable Object is overloaded. Too much data queued.'));
+      }
+      const env = makeTestEnv();
+      env.CONNECTION_TICKET_DO.newUniqueId.mockReturnValue({ toString: () => 'c'.repeat(64) });
+      env.CONNECTION_TICKET_DO.get.mockReturnValue({ mint });
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      vi.useFakeTimers();
+      try {
+        const pending = makeApiApp().fetch(
+          new Request('http://local/user/web-ticket', { method: 'POST' }),
+          env
+        );
+        await vi.advanceTimersByTimeAsync(3_000);
+        const res = await pending;
+        expect(res.status).toBe(503);
+        expect(await res.json()).toEqual({ success: false, error: 'ticket_mint_unavailable' });
+        expect(warn).toHaveBeenCalledWith({
+          event: 'web_ticket_mint_unavailable',
+          stage: 'web_ticket_do_mint',
+          budget: 'session_ingest_web_ticket_mint',
+          outcome,
+        });
+      } finally {
+        vi.useRealTimers();
+        warn.mockRestore();
+      }
+    }
+  );
 
   describe('GET /instances/active', () => {
     it('returns connected instances from the UserConnectionDO', async () => {

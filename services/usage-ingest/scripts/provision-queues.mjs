@@ -52,10 +52,9 @@ export async function prepareQueues(
     { binding: 'USAGE_INGEST_ENKRYPT_QUEUE', queue: enkryptSource },
     { binding: 'USAGE_INGEST_ENKRYPT_DLQ', queue: enkryptDlq },
   ];
-  // This revision's tagged ingress publishes to the dedicated EU pair whenever its cutover switch
-  // is on, and the pair's consumer must keep draining after the switch is turned off, so every
-  // supported topology, including a global routing rollback, keeps it. Earlier revisions deploy
-  // with their own copy of this helper.
+  // This revision's tagged ingress publishes to the dedicated EU pair only, and the pair's
+  // consumer must keep draining, so every supported topology, including a global routing
+  // rollback, keeps it. Earlier revisions deploy with their own copy of this helper.
   const expectedConsumers = [
     { queue: eu ? euSource : globalSource, dead_letter_queue: dlq },
     ...(hedged ? [{ queue: globalSource, dead_letter_queue: globalDlq }] : []),

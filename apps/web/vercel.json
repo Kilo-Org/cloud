@@ -242,11 +242,6 @@
       "path": "/api/cron/prune-spend-alert-hourly",
       "requestMethod": "GET"
     },
-    "leaderboard-usage-hourly-rollup": {
-      "schedule": "*/15 * * * *",
-      "path": "/api/cron/leaderboard-usage-hourly-rollup",
-      "requestMethod": "GET"
-    },
     "usage-hourly-rollup": {
       "schedule": "7,22,37,52 * * * *",
       "path": "/api/cron/usage-hourly-rollup",
@@ -260,11 +255,6 @@
     "backfill-users": {
       "schedule": "20 2 * * *",
       "path": "/api/cron/backfill-users",
-      "requestMethod": "GET"
-    },
-    "uts-account-import": {
-      "schedule": "* * * * *",
-      "path": "/api/cron/uts-account-import",
       "requestMethod": "GET"
     },
     "recover-code-reviews": {

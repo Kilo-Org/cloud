@@ -53,9 +53,6 @@ jest.mock('@/lib/trpc/utils', () => ({
             queryFn: async () => [],
           }),
         },
-        experimentalByokEnabled: {
-          queryOptions: () => ({ queryKey: ['byok', 'experimental'], queryFn: async () => false }),
-        },
         privateProvidersEnabled: {
           queryOptions: (input: ListInput) => ({
             queryKey: ['byok', 'private providers-enabled', input],
@@ -162,9 +159,7 @@ describe('getStructuredCredentialKind', () => {
   it.each([
     ['azure', 'azure'],
     ['bedrock', 'bedrock'],
-    ['bedrock-byok', 'bedrock'],
     ['vertex', 'vertex'],
-    ['vertex-byok', 'vertex'],
   ] as const)('maps %s to %s JSON credentials', (providerId, kind) => {
     expect(getStructuredCredentialKind(providerId)).toBe(kind);
   });

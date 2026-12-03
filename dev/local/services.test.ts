@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
+import { authDir, stsOrigin } from './auth/paths';
 import {
   applyPortOffset,
   candidatePortOffsets,
@@ -18,9 +18,7 @@ import {
   readPersistedPortOffset,
   resolveGroups,
   resolveDeletionMockSessionEnv,
-  resolveE2eInternalSecretSessionEnv,
   resolveFakeLlmWorkerPort,
-  resolveFakeLlmSessionEnv,
   resolveSessionNextAuthUrl,
   resolveTargets,
   serviceCommand,
@@ -30,10 +28,6 @@ import {
 
 import { buildStartCommand } from './runner';
 import { restartSelection } from './manifest';
-import { shellQuote } from './shell';
-import { caBundlePath } from '../mock-snowflake/tls-env';
-import { LOCAL_FAKE_LLM_ADMIN_TOKEN } from '../../services/cloud-agent-next/test/e2e/fake-llm-admin';
-import { LOCAL_E2E_INTERNAL_API_SECRET } from '../../services/cloud-agent-next/test/e2e/e2e-internal-secret';
 
 test('uses an automatic port offset for secondary worktrees by default', () => {
   assert.equal(
@@ -217,166 +211,22 @@ test('runs the AI gateway app with the core services', () => {
     'env',
     `AI_GATEWAY_PORT=${3010 + portOffset}`,
     `AI_GATEWAY_WEB_PORT=${getService('nextjs').port}`,
+    `STS_URL=${stsOrigin}`,
+    `STS_LOCAL_IDENTITY_FILE=${path.join(authDir, 'ai-gateway.identity')}`,
+    'STS_LOCAL_WORKLOAD=ai-gateway',
     'pnpm',
     'run',
     'dev',
   ]);
-  assert.deepEqual(service.dependsOn, ['postgres', 'redis', 'redis-http']);
+  assert.deepEqual(service.dependsOn, ['postgres', 'redis', 'redis-http', 'uts-feed']);
   assert.ok(resolveGroups(getAlwaysOnGroupIds()).includes('ai-gateway'));
 });
 
-test('starts the Snowflake mock before the web app on the offset port', () => {
-  const service = getService('mock-snowflake');
-
-  assert.equal(service.group, 'core');
-  assert.equal(service.type, 'process');
-  assert.equal(service.dir, 'dev/mock-snowflake');
-  assert.equal(service.port, 4792 + portOffset);
-  assert.deepEqual(service.command, [
-    'env',
-    `MOCK_SNOWFLAKE_PORT=${4792 + portOffset}`,
-    'pnpm',
-    'exec',
-    'tsx',
-    'stack-service.ts',
-  ]);
-  assert.deepEqual(service.dependsOn, []);
-  assert.ok(getService('nextjs').dependsOn.includes('mock-snowflake'));
-
-  const appTargets = resolveTargets(['app']);
-  assert.ok(appTargets.includes('mock-snowflake'));
-  assert.ok(appTargets.indexOf('mock-snowflake') < appTargets.indexOf('nextjs'));
-});
-
-/**
- * The value the pane's shell ends up with when it runs `env <assignment>
- * <command>`, which is the shape `buildStartCommand` produces for the web app.
- */
-function exportedCaValue(assignment: string): string {
-  return execFileSync('sh', ['-c', `env ${assignment} sh -c 'printf %s "$NODE_EXTRA_CA_CERTS"'`], {
-    encoding: 'utf8',
-  });
-}
-
-test('exports the mock CA bundle to the web app only when the mock is selected', () => {
-  const withMock = serviceCommand('nextjs', ['mock-snowflake', 'nextjs']);
-  const trusted = withMock.find(arg => arg.startsWith('NODE_EXTRA_CA_CERTS='));
-  assert.ok(trusted);
-  const exported = exportedCaValue(trusted);
-  assert.equal(path.isAbsolute(exported), true);
-  assert.equal(exported, caBundlePath());
-  // `buildStartCommand` joins argv with spaces and tmux runs the result through
-  // `/bin/sh -lc`, so the assignment is one quoted shell word.
-  assert.equal(trusted, `NODE_EXTRA_CA_CERTS=${shellQuote(caBundlePath())}`);
-  // The variable joins the `env` prefix the web app command already has.
-  assert.deepEqual(withMock.slice(0, 2), ['env', trusted]);
-  assert.ok(withMock.includes('pnpm'));
-
-  const withoutMock = serviceCommand('nextjs', ['nextjs']);
-  assert.equal(
-    withoutMock.some(arg => arg.startsWith('NODE_EXTRA_CA_CERTS=')),
-    false
-  );
-  assert.deepEqual(withoutMock, getService('nextjs').command);
-});
-
-test('the quoted CA export survives a checkout path with a space in it', () => {
-  // The bundle this checkout ships sits under a path without a space; this one
-  // stands in for a checkout directory that has one, which is the case the
-  // unquoted export broke (`env NODE_EXTRA_CA_CERTS=/Users/kilo work/...`).
-  const spaced = path.join(os.tmpdir(), 'kilo checkout', 'ca-bundle.pem');
-  assert.equal(exportedCaValue(`NODE_EXTRA_CA_CERTS=${shellQuote(spaced)}`), spaced);
-});
-
-test('a restart derives the web app command from the manifest the stack wrote', () => {
-  // Covers `restartSelection` — the derivation `dev:restart` uses — and the
-  // command it feeds: the same `buildStartCommand` output a relaunch types into
-  // the pane and a recreate rebuilds from. What stays at the call site is
-  // forwarding that selection to `restartServiceInTmux`, which needs a live tmux
-  // session. Without the mock in the selection the web app comes back without
-  // the CA export: Node reads `NODE_EXTRA_CA_CERTS` at startup, `scripts/dev.sh`
-  // lets an exported value win over every `.env*` line, and a shell that exports
-  // its own CA leaves the mock's certificate untrusted.
+test('a restart derives its selection from the manifest the stack wrote', () => {
+  // Covers `restartSelection`, the derivation `dev:restart` uses, and the command
+  // it feeds: the same `buildStartCommand` output a relaunch types into the pane
+  // and a recreate rebuilds from.
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-manifest-selection-'));
-  const withoutMockRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-manifest-no-mock-'));
-  try {
-    for (const [repoRoot, names] of [
-      [root, ['mock-snowflake', 'nextjs']],
-      [withoutMockRoot, ['nextjs']],
-    ] as const) {
-      fs.mkdirSync(path.join(repoRoot, 'dev', 'logs'), { recursive: true });
-      fs.writeFileSync(
-        path.join(repoRoot, 'dev', 'logs', 'manifest.json'),
-        JSON.stringify({
-          session: 'kilo-dev-test',
-          portOffset,
-          wranglerRegistryPath: path.join(repoRoot, 'dev', 'logs', 'wrangler-registry.json'),
-          services: names.map(name => ({
-            name,
-            port: (name === 'nextjs' ? 3000 : 4792) + portOffset,
-            group: 'core',
-            type: name === 'nextjs' ? 'nextjs' : 'process',
-          })),
-        })
-      );
-    }
-
-    assert.deepEqual(restartSelection(root), ['mock-snowflake', 'nextjs']);
-
-    const restarted = buildStartCommand('nextjs', restartSelection(root));
-    assert.ok(restarted.includes(`NODE_EXTRA_CA_CERTS=${shellQuote(caBundlePath())}`));
-    // The selection a `dev:start app` really records builds that same command,
-    // whatever else the group adds around it.
-    assert.equal(buildStartCommand('nextjs', resolveTargets(['app'])), restarted);
-
-    // A stack started with `--without=mock-snowflake` restarts bare, which is
-    // the command that was correct for its own start.
-    assert.deepEqual(restartSelection(withoutMockRoot), ['nextjs']);
-    assert.equal(
-      buildStartCommand('nextjs', restartSelection(withoutMockRoot)).includes(
-        'NODE_EXTRA_CA_CERTS='
-      ),
-      false
-    );
-    // The omission this guards against: the command a restart used to build.
-    assert.equal(buildStartCommand('nextjs').includes('NODE_EXTRA_CA_CERTS='), false);
-  } finally {
-    fs.rmSync(root, { recursive: true, force: true });
-    fs.rmSync(withoutMockRoot, { recursive: true, force: true });
-  }
-});
-
-test('a restart without a manifest derives the always-on core selection', () => {
-  // A start interrupted before `writeManifest` (dev/logs cleared, crash) leaves
-  // a live session with no record of what it started. Every start runs the
-  // always-on core group, so the fallback derives that selection: the web app
-  // keeps its mock CA export instead of silently losing it, and `dashboard`'s
-  // per-service rebuild keeps targeting the group's own services.
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-manifest-missing-'));
-  try {
-    const fallback = restartSelection(root);
-    assert.ok(Array.isArray(fallback));
-    assert.ok(fallback.length > 0);
-    assert.deepEqual(fallback, resolveGroups(getAlwaysOnGroupIds()));
-
-    // The core group carries the mock (always on) and `nextjs` depends on it,
-    // so the derived web app command carries the CA export exactly as a real
-    // start's selection does.
-    assert.ok(fallback.includes('mock-snowflake'));
-    assert.ok(fallback.includes('nextjs'));
-    const command = buildStartCommand('nextjs', fallback);
-    assert.equal(command, buildStartCommand('nextjs', resolveTargets(['app'])));
-    assert.ok(command.includes(`NODE_EXTRA_CA_CERTS=${shellQuote(caBundlePath())}`));
-  } finally {
-    fs.rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test('a restart keeps the manifest selection when the manifest exists', () => {
-  // The fallback must not outrank the real record: a start narrowed with
-  // `--without=mock-snowflake` recorded that narrower selection, and a restart
-  // has to rebuild exactly what that start ran.
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-manifest-narrow-'));
   try {
     fs.mkdirSync(path.join(root, 'dev', 'logs'), { recursive: true });
     fs.writeFileSync(
@@ -388,13 +238,28 @@ test('a restart keeps the manifest selection when the manifest exists', () => {
         services: [{ name: 'nextjs', port: 3000 + portOffset, group: 'core', type: 'nextjs' }],
       })
     );
-    // Narrower than the always-on core group, so a group fallback would show.
-    assert.notDeepEqual(restartSelection(root), resolveGroups(getAlwaysOnGroupIds()));
+
     assert.deepEqual(restartSelection(root), ['nextjs']);
     assert.equal(
-      buildStartCommand('nextjs', restartSelection(root)).includes('NODE_EXTRA_CA_CERTS='),
-      false
+      buildStartCommand('nextjs', restartSelection(root)),
+      buildStartCommand('nextjs', resolveTargets(['app']))
     );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a restart without a manifest derives the always-on core selection', () => {
+  // A start interrupted before `writeManifest` (dev/logs cleared, crash) leaves
+  // a live session with no record of what it started. Every start runs the
+  // always-on core group, so the fallback derives that selection.
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-manifest-missing-'));
+  try {
+    const fallback = restartSelection(root);
+    assert.ok(Array.isArray(fallback));
+    assert.ok(fallback.length > 0);
+    assert.deepEqual(fallback, resolveGroups(getAlwaysOnGroupIds()));
+    assert.ok(fallback.includes('nextjs'));
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -448,6 +313,19 @@ test('starts the AI gateway app before the web app that rewrites to it', () => {
   assert.deepEqual(web.command, [
     'env',
     `AI_GATEWAY_URL=http://localhost:${gateway.port}`,
+    `STS_URL=${stsOrigin}`,
+    `STS_LOCAL_IDENTITY_FILE=${path.join(authDir, 'web.identity')}`,
+    'SESSION_INGEST_READ_TOKEN_ISSUER=uts',
+    'SESSION_INGEST_SHARE_TOKEN_ISSUER=uts',
+    'KILO_CHAT_TOKEN_ISSUER=uts',
+    'USER_DATA_EXPORT_SENDER_AUTH=sts',
+    'USER_DATA_EXPORT_READY_RECEIVER_AUTH=sts',
+    'SECURITY_NOTIFICATIONS_RECEIVER_AUTH=sts',
+    'AUTO_ROUTING_POOL_PINS_RECEIVER_AUTH=sts',
+    'AUTO_ROUTING_PRODUCTION_PROFILE_RECEIVER_AUTH=sts',
+    'USAGE_RECEIPTS_RECEIVER_AUTH=sts',
+    'STS_LOCAL_WORKLOAD=web',
+    'UTS_BROWSER_SESSIONS=on',
     'pnpm',
     'run',
     'dev',
@@ -489,16 +367,19 @@ test('registers user data export with worktree-aware ports and dependencies', ()
   // SCIM endpoints, so it declares `postgres` and `nextjs` and the topological
   // order places it accordingly.
   assert.deepEqual(resolveTargets(['data-export']), [
-    'mock-snowflake',
+    'local-secret-manager',
     'local-kms',
     'postgres',
     'redis',
     'stripe',
+    'sts',
     'byok-kms',
-    'cloudflare-git-token-service',
-    'cloudflare-session-ingest',
     'redis-http',
+    'uts',
+    'cloudflare-git-token-service',
+    'uts-feed',
     'ai-gateway',
+    'cloudflare-session-ingest',
     'nextjs',
     'user-data-export',
     'cloudflare-scim-sync',
@@ -521,7 +402,7 @@ test('starts the session-ingest worker whenever the web app starts', () => {
   const worker = getService('cloudflare-session-ingest');
   assert.equal(worker.type, 'worker');
   assert.equal(worker.dir, 'services/session-ingest');
-  assert.equal(worker.port, 8800 + portOffset);
+  assert.equal(worker.port, 8821 + portOffset);
 });
 
 test('registers native session sync as an optional local service with an isolated database target', () => {
@@ -530,9 +411,13 @@ test('registers native session sync as an optional local service with an isolate
   assert.equal(worker.type, 'worker');
   assert.equal(worker.dir, 'services/session-sync');
   assert.equal(worker.port, 8817 + portOffset);
-  assert.deepEqual(worker.dependsOn, ['postgres']);
+  assert.deepEqual(worker.dependsOn, ['postgres', 'uts-feed']);
   assert.deepEqual(resolveTargets(['cloudflare-session-sync']), [
+    'local-secret-manager',
     'postgres',
+    'sts',
+    'uts',
+    'uts-feed',
     'cloudflare-session-sync',
   ]);
   assert.ok(resolveTargets(['session-sync']).includes('cloudflare-session-sync'));
@@ -741,78 +626,6 @@ test('keeps existing deletion provider keys when injecting deletion-mock hosts',
   assert.equal(env?.POSTHOG_HOST, 'http://127.0.0.1:4010');
 });
 
-test('propagates the fake-llm admin token through the session environment', () => {
-  assert.equal(
-    resolveFakeLlmSessionEnv({
-      serviceNames: ['nextjs'],
-      env: { FAKE_LLM_ADMIN_TOKEN: 'custom-admin-token' },
-    }),
-    undefined
-  );
-
-  assert.deepEqual(
-    resolveFakeLlmSessionEnv({
-      serviceNames: ['fake-llm'],
-      env: { FAKE_LLM_ADMIN_TOKEN: 'custom-admin-token' },
-    }),
-    { FAKE_LLM_ADMIN_TOKEN: 'custom-admin-token' }
-  );
-
-  assert.deepEqual(resolveFakeLlmSessionEnv({ serviceNames: ['fake-llm'], env: {} }), {
-    FAKE_LLM_ADMIN_TOKEN: LOCAL_FAKE_LLM_ADMIN_TOKEN,
-  });
-});
-
-test('gives the fake-llm Worker the same NEXTAUTH_SECRET as the main Worker', () => {
-  assert.deepEqual(
-    resolveFakeLlmSessionEnv({
-      serviceNames: ['fake-llm-worker'],
-      env: { FAKE_LLM_ADMIN_TOKEN: 'worker-admin-token' },
-      devVars: new Map([['NEXTAUTH_SECRET', 'worker-nextauth-secret']]),
-    }),
-    {
-      FAKE_LLM_ADMIN_TOKEN: 'worker-admin-token',
-      NEXTAUTH_SECRET: 'worker-nextauth-secret',
-    }
-  );
-
-  // The shell environment wins when it already carries a secret.
-  assert.deepEqual(
-    resolveFakeLlmSessionEnv({
-      serviceNames: ['fake-llm-worker'],
-      env: { NEXTAUTH_SECRET: 'shell-secret' },
-      devVars: new Map([['NEXTAUTH_SECRET', 'file-secret']]),
-    }),
-    {
-      FAKE_LLM_ADMIN_TOKEN: LOCAL_FAKE_LLM_ADMIN_TOKEN,
-      NEXTAUTH_SECRET: 'shell-secret',
-    }
-  );
-});
-
-test('publishes the e2e internal secret into the HTTP e2e session environment only', () => {
-  assert.equal(
-    resolveE2eInternalSecretSessionEnv({
-      serviceNames: ['nextjs'],
-      env: { E2E_INTERNAL_API_SECRET: 'e2e-internal-secret-0123456789' },
-    }),
-    undefined
-  );
-  assert.deepEqual(
-    resolveE2eInternalSecretSessionEnv({
-      serviceNames: ['cloud-agent-next-http'],
-      env: { E2E_INTERNAL_API_SECRET: 'e2e-internal-secret-0123456789' },
-    }),
-    { E2E_INTERNAL_API_SECRET: 'e2e-internal-secret-0123456789' }
-  );
-  // The development default is published too; the renderer rejects it, so an
-  // unexported value fails the group start loudly instead of silently.
-  assert.deepEqual(
-    resolveE2eInternalSecretSessionEnv({ serviceNames: ['cloud-agent-next-http'], env: {} }),
-    { E2E_INTERNAL_API_SECRET: LOCAL_E2E_INTERNAL_API_SECRET }
-  );
-});
-
 test('keeps the e2e internal secret out of the HTTP worker command string', () => {
   const command = getService('cloud-agent-next-http').command.join(' ');
   assert.doesNotMatch(command, /E2E_INTERNAL_API_SECRET/);
@@ -842,14 +655,28 @@ test('runs the HTTP e2e Worker from the rendered local config', () => {
   assert.match(packageJson.scripts?.dev ?? '', /--env dev/);
 });
 
-test('starts the fake LLM as a Worker with shell-referenced secrets', () => {
+test('starts the fake LLM Worker from its strict local profile', () => {
   const service = getService('fake-llm-worker');
-  const command = service.command.join(' ');
-  assert.match(command, /wrangler dev --config test\/e2e\/wrangler\.fake-llm\.jsonc/);
-  // The secret values are shell references, so they never enter the command
-  // string (which tmux mirrors into dev/logs).
-  assert.match(command, /--var NEXTAUTH_SECRET:\$NEXTAUTH_SECRET/);
-  assert.match(command, /--var FAKE_LLM_ADMIN_TOKEN:\$FAKE_LLM_ADMIN_TOKEN/);
+  const workerPort = resolveFakeLlmWorkerPort();
+  assert.deepEqual(service.command, [
+    'pnpm',
+    'exec',
+    'tsx',
+    '../../dev/local/auth/worker.ts',
+    '--fake-llm',
+    '--port',
+    String(workerPort),
+    '--inspector-port',
+    String(workerPort + 10000),
+  ]);
+  // The strict profile renders `test/e2e/wrangler.fake-llm.jsonc` and takes
+  // secrets from the local STS, so no secret value enters the shell command
+  // (which tmux mirrors into dev/logs).
+  assert.equal(service.command.includes('--var'), false);
+  assert.equal(
+    service.command.some(part => part.includes('SECRET')),
+    false
+  );
 });
 
 test('publishes the fake-LLM tunnel only when the fake Worker is selected', () => {

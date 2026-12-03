@@ -463,9 +463,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Sínigh isteach le ChatGPT)",
         "xiaomi": "Xiaomi (íoc de réir úsáide)",
-        "zai": "Z.ai (íoc de réir úsáide)",
-        "bedrockByok": "Amazon Bedrock (díreach)",
-        "vertexByok": "Google Vertex AI (díreach)"
+        "zai": "Z.ai (íoc de réir úsáide)"
       },
       "modelMappings": "Mapálacha samhlacha",
       "modelMappingsDescription": "Seol samhail ón ngeata chuig ainm imscartha saincheaptha.",
@@ -5267,9 +5265,9 @@
     "topModels": "Samhlacha is mó úsáid",
     "topFeatures": "Gnéithe is mó úsáid",
     "emptyTitle": "Níl aon úsáid sa tréimhse seo",
-    "unavailableTitle": "Níl úsáid ar fáil",
-    "unavailableDescription": "Níl úsáid socraithe don spás oibre seo. Déan teagmháil leis an tacaíocht má tá súil agat úsáid a fheiceáil anseo.",
     "orgSelfNotice": "Tá d'úsáid féin san eagraíocht seo á feiceáil agat.",
+    "historyPartialNotice": "Níl an úsáid roimh {{date}} ar fáil go fóill, mar sin d'fhéadfadh na suimeanna seo a bheith neamhiomlán.",
+    "historyNotBuiltNotice": "Níl stair úsáide ar fáil go fóill.",
     "viewDetails": "Féach ar shonraí úsáide",
     "orgSelfEntryTitle": "D'úsáid féin"
   },

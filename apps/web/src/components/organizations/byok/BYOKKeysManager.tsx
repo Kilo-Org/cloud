@@ -42,12 +42,9 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
-  DirectUserByokInferenceProviderIdSchema,
   UserByokProviderIdSchema,
-  isExperimentalByokProviderId,
   isGatewayUserByokProviderId,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
-import { DirectVertexCredentialsSchema } from '@kilocode/web-shared/lib/ai-gateway/byok/direct-vertex-credentials';
 import {
   checkStructuredCredential,
   getStructuredCredentialKind,
@@ -419,14 +416,8 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
   const { data: catalogModeSupportedModels } = useQuery(
     trpc.byok.listCatalogModeSupportedModels.queryOptions()
   );
-  const { data: experimentalByokEnabled = false } = useQuery(
-    trpc.byok.experimentalByokEnabled.queryOptions(listQueryInput)
-  );
   const { data: privateProvidersEnabled = false } = useQuery(
     trpc.byok.privateProvidersEnabled.queryOptions(listQueryInput)
-  );
-  const addableProviders = ADD_BYOK_PROVIDERS.filter(
-    provider => experimentalByokEnabled || !isExperimentalByokProviderId(provider.id)
   );
   const showsCodingPlanKey =
     !organizationId && (keys?.some(key => key.management_source === 'coding_plan') ?? false);
@@ -554,10 +545,7 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
   const validateStructuredCredentials = (providerId: string, value: string): string | null => {
     if (!value) return null;
     const kind = getStructuredCredentialKind(providerId);
-    const schema =
-      providerId === DirectUserByokInferenceProviderIdSchema.enum['vertex-byok']
-        ? DirectVertexCredentialsSchema
-        : structuredCredentialSchema(providerId);
+    const schema = structuredCredentialSchema(providerId);
     if (!schema) return null;
     let parsed: unknown;
     try {
@@ -779,8 +767,6 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
     : [];
   const structuredCredentialKind = getStructuredCredentialKind(selectedProvider);
   const usesStructuredCredentials = structuredCredentialKind !== null;
-  const isDirectVertex =
-    selectedProvider === DirectUserByokInferenceProviderIdSchema.enum['vertex-byok'];
   return (
     <div className="space-y-4">
       <BYOKDescription showsCodingPlanKey={showsCodingPlanKey} />
@@ -1028,7 +1014,7 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
                     <SelectValue placeholder="Select provider" />
                   </SelectTrigger>
                   <SelectContent>
-                    {(editingKeyId ? BYOK_PROVIDERS : addableProviders).map(provider => {
+                    {(editingKeyId ? BYOK_PROVIDERS : ADD_BYOK_PROVIDERS).map(provider => {
                       const isDisabled = !editingKeyId && hasExistingKey(provider.id);
                       return (
                         <SelectItem
@@ -1090,9 +1076,7 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
                             ? '{"apiKey": "...", "resourceName": "..."}'
                             : structuredCredentialKind === 'bedrock'
                               ? '{"accessKeyId": "...", "secretAccessKey": "...", "region": "us-east-1"}'
-                              : isDirectVertex
-                                ? '{"type": "service_account", "project_id": "...", "client_email": "...", "private_key": "..."}'
-                                : '{"project": "...", "location": "global", "googleCredentials": {"clientEmail": "...", "privateKey": "..."}}'
+                              : '{"project": "...", "location": "global", "googleCredentials": {"clientEmail": "...", "privateKey": "..."}}'
                         }
                         className={cn(
                           'border-input bg-background placeholder:text-muted-foreground focus-visible:ring-ring flex min-h-20 w-full rounded-md border px-3 py-2 pr-10 text-sm focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50',
@@ -1198,52 +1182,11 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
                         Your IAM user needs <code className="text-xs">bedrock:InvokeModel</code> and{' '}
                         <code className="text-xs">bedrock:InvokeModelWithResponseStream</code>{' '}
                         permissions.
-                        {selectedProvider ===
-                        DirectUserByokInferenceProviderIdSchema.enum['bedrock-byok'] ? (
-                          <>
-                            {' '}
-                            Models served by the <code className="text-xs">
-                              bedrock-mantle
-                            </code>{' '}
-                            endpoint also need the matching{' '}
-                            <code className="text-xs">bedrock-mantle</code> permissions.
-                          </>
-                        ) : null}
                       </p>
                     </AlertDescription>
                   </Alert>
                 )}
-                {isDirectVertex && (
-                  <Alert>
-                    <Info className="size-4" />
-                    <AlertDescription>
-                      <p>Paste a service account key file as JSON:</p>
-                      <code className="mt-1 block text-xs break-all">
-                        {
-                          '{"type": "service_account", "project_id": "...", "client_email": "...", "private_key": "...", "location": "global"}'
-                        }
-                      </code>
-                      <p className="mt-1">
-                        <code className="text-xs">location</code> is optional and defaults to{' '}
-                        <code className="text-xs">global</code>. JSON with{' '}
-                        <code className="text-xs">project</code>,{' '}
-                        <code className="text-xs">location</code>, and{' '}
-                        <code className="text-xs">googleCredentials</code> also works.
-                      </p>
-                      <p className="mt-1">
-                        Enable the Vertex AI API and grant the service account the Vertex AI User
-                        role. Claude and partner models must also be enabled in Model Garden.
-                      </p>
-                      <p className="mt-1">
-                        Mistral models only run in <code className="text-xs">us-central1</code> and{' '}
-                        <code className="text-xs">europe-west4</code>; requests use{' '}
-                        <code className="text-xs">europe-west4</code> when the location is in
-                        Europe.
-                      </p>
-                    </AlertDescription>
-                  </Alert>
-                )}
-                {structuredCredentialKind === 'vertex' && !isDirectVertex && (
+                {structuredCredentialKind === 'vertex' && (
                   <Alert>
                     <Info className="size-4" />
                     <AlertDescription>

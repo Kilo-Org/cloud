@@ -5,6 +5,8 @@ import {
   createCloudAgentNextClient,
   createCloudAgentNextClientForModel,
   rethrowCloudAgentError,
+  rethrowCloudAgentInterruptError,
+  type GetSessionOutput,
 } from '@/lib/cloud-agent-next/cloud-agent-client';
 import { computeCloudAgentNextBalanceCheckEligibility } from '@/lib/cloud-agent-next/balance-check-eligibility';
 import { isPublicRepoUrlEnabled } from '@/lib/cloud-agent-next/public-repo-url';
@@ -13,6 +15,11 @@ import { rethrowAsTerminalError } from '@/lib/cloud-agent-next/terminal-errors';
 import { createWorktreeChat } from '@/lib/cloud-agent-next/worktree-chat';
 import { assertSessionWorktree } from '@/lib/cloud-agent-next/worktree-review-access';
 import { createCloudAgentControlToken } from '@/lib/cloud-agent-next/request-control-token';
+import {
+  readPersonalUtsSession,
+  usesPersonalUtsRuntimeRead,
+} from '@/lib/cloud-agent-next/personal-session-read';
+import { readScopedPendingInteractions } from '@/lib/cloud-agent-next/pending-interactions';
 import { fetchGitHubRepositoriesForUser } from '@/lib/cloud-agent/github-integration-helpers';
 import { resolveGitHubPrepareParams } from '@/lib/cloud-agent-next/github-prepare-params';
 import {
@@ -247,7 +254,10 @@ export const cloudAgentNextRouter = createTRPCRouter({
         user: ctx.user,
         modelId: input.model,
       });
-      const client = createCloudAgentNextClientForModel(authToken, eligibility);
+      const client = createCloudAgentNextClientForModel(authToken, {
+        ...eligibility,
+        ...(ctx.cloudAgentAuthority && { delegatedAuthority: true }),
+      });
 
       const {
         gitlabProject,
@@ -488,16 +498,16 @@ export const cloudAgentNextRouter = createTRPCRouter({
           modelId = undefined;
         }
       }
-      const client = createCloudAgentNextClientForModel(
-        authToken,
-        modelId
+      const client = createCloudAgentNextClientForModel(authToken, {
+        ...(modelId
           ? await computeCloudAgentNextBalanceCheckEligibility({
               fromDb: db,
               user: ctx.user,
               modelId,
             })
-          : { isFree: false, hasUserByokAvailable: false }
-      );
+          : { isFree: false, hasUserByokAvailable: false }),
+        ...(ctx.cloudAgentAuthority && { delegatedAuthority: true }),
+      });
 
       // Tokens are refreshed inside cloud-agent-next (GitHub App installation
       // for GitHub, GIT_TOKEN_SERVICE for managed GitLab).
@@ -893,7 +903,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
       const authToken = await createCloudAgentControlToken(ctx.user, ctx.headersList);
       const client = createCloudAgentNextClient(authToken);
 
-      return await client.interruptSession(input.sessionId);
+      return client.interruptSession(input.sessionId).catch(rethrowCloudAgentInterruptError);
     }),
 
   /**
@@ -953,7 +963,11 @@ export const cloudAgentNextRouter = createTRPCRouter({
       await assertUserOwnsSession(ctx.user.id, input.sessionId);
       const authToken = await createCloudAgentControlToken(ctx.user, ctx.headersList);
       const client = createCloudAgentNextClient(authToken);
-      return await client.answerQuestion(input);
+      try {
+        return await client.answerQuestion(input);
+      } catch (error) {
+        rethrowCloudAgentError(error);
+      }
     }),
 
   rejectQuestion: baseProcedure
@@ -963,7 +977,11 @@ export const cloudAgentNextRouter = createTRPCRouter({
       await assertUserOwnsSession(ctx.user.id, input.sessionId);
       const authToken = await createCloudAgentControlToken(ctx.user, ctx.headersList);
       const client = createCloudAgentNextClient(authToken);
-      return await client.rejectQuestion(input);
+      try {
+        return await client.rejectQuestion(input);
+      } catch (error) {
+        rethrowCloudAgentError(error);
+      }
     }),
 
   answerPermission: baseProcedure
@@ -984,17 +1002,25 @@ export const cloudAgentNextRouter = createTRPCRouter({
     .input(baseGetSessionNextSchema)
     .output(baseGetSessionNextOutputSchema)
     .query(async ({ ctx, input }) => {
-      const [, authToken] = await Promise.all([
-        assertUserOwnsSession(ctx.user.id, input.cloudAgentSessionId),
-        createCloudAgentControlToken(ctx.user, ctx.headersList),
-      ]);
-      const client = createCloudAgentNextClient(authToken);
+      const ownership = assertUserOwnsSession(ctx.user.id, input.cloudAgentSessionId);
+      let read: (signal: AbortSignal) => Promise<GetSessionOutput>;
+      if (usesPersonalUtsRuntimeRead(ctx, null)) {
+        await ownership;
+        read = signal => readPersonalUtsSession(ctx, input.cloudAgentSessionId, signal);
+      } else {
+        const [, authToken] = await Promise.all([
+          ownership,
+          createCloudAgentControlToken(ctx.user, ctx.headersList),
+        ]);
+        const client = createCloudAgentNextClient(authToken);
+        read = () => client.getSession(input.cloudAgentSessionId);
+      }
 
       try {
         return await withControlPlaneReadBudget({
           clock: ctx,
           message: SESSION_STATE_UNAVAILABLE_MESSAGE,
-          read: () => client.getSession(input.cloudAgentSessionId),
+          read,
         });
       } catch (error) {
         throw (
@@ -1078,9 +1104,13 @@ export const cloudAgentNextRouter = createTRPCRouter({
           message: 'Session not found or access denied',
         });
       });
-      return await createCloudAgentNextClient(
-        await createCloudAgentControlToken(ctx.user, ctx.headersList)
-      ).getSandboxStatus(input.cloudAgentSessionId);
+      const authToken = await createCloudAgentControlToken(ctx.user, ctx.headersList);
+      const client = createCloudAgentNextClient(authToken);
+      return await withControlPlaneReadBudget({
+        clock: ctx,
+        message: 'Sandbox status is temporarily unavailable. Try again.',
+        read: () => client.getSandboxStatus(input.cloudAgentSessionId),
+      });
     }),
 
   /**
@@ -1092,6 +1122,14 @@ export const cloudAgentNextRouter = createTRPCRouter({
     .output(baseGetPendingInteractionsNextOutputSchema)
     .query(async ({ ctx, input }) => {
       await assertUserOwnsSession(ctx.user.id, input.cloudAgentSessionId);
+      if (
+        process.env.CLOUD_AGENT_PENDING_INTERACTIONS_TOKEN_ISSUER === 'uts' &&
+        'scopedUtsBrowserSession' in ctx &&
+        ctx.scopedUtsBrowserSession === true &&
+        ctx.cloudAgentAuthority === undefined
+      ) {
+        return await readScopedPendingInteractions(ctx, input.cloudAgentSessionId);
+      }
       const authToken = await createCloudAgentControlToken(ctx.user, ctx.headersList);
       const client = createCloudAgentNextClient(authToken);
       return await client.getPendingInteractions(input.cloudAgentSessionId);

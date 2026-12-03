@@ -217,6 +217,40 @@ try {
     409
   );
 
+  const lateSubject = `late-removal-e2e:${randomUUID()}`;
+  await expectImport(
+    {
+      ...snapshot,
+      app_user_id: lateSubject,
+      primary_email: `${randomUUID()}@example.test`,
+      source_version: 9,
+      verified_identities: [
+        {
+          provider: 'google',
+          provider_subject: randomUUID(),
+          verified_email: null,
+          workos_connection_id: null,
+          linked_at: '2025-01-02T03:04:05Z',
+        },
+      ],
+    },
+    { outcome: 'imported', account_id: lateSubject }
+  );
+  const lateRemoval = {
+    ...first,
+    operation_id: randomUUID(),
+    subject: lateSubject,
+    source_version: 8,
+    credential: { kind: 'passkey', credential_id: randomBytes(32).toString('base64url') },
+  };
+  const lateAnswer = await postRevocation(path, lateRemoval);
+  assert.equal(lateAnswer.status, 409);
+  assert.deepEqual(lateAnswer.body, {
+    outcome: 'refused',
+    error: 'credential_recovery_required',
+    operation_id: lateRemoval.operation_id,
+  });
+
   const mailboxSubject = `mailbox-move-e2e:${randomUUID()}`;
   const oldEmail = `${randomUUID()}@example.test`;
   await expectImport(

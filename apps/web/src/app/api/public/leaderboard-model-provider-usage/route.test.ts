@@ -1,21 +1,9 @@
 import { cleanupDbForTest } from '@kilocode/web-shared/lib/drizzle';
-import type { RedisClient } from '@kilocode/web-shared/lib/redis';
 import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import { insertLeaderboardUsage, utcDaysAgo } from '@/tests/helpers/leaderboard-usage.helper';
 import { GET } from './route';
 
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
-
-jest.mock('@kilocode/web-shared/lib/redis', () => {
-  const redisClient = {
-    get: jest.fn(),
-    set: jest.fn(),
-  };
-  return { redisClient, getRedisClient: async () => redisClient };
-});
-const { redisClient } = jest.requireMock<{ redisClient: RedisClient }>(
-  '@kilocode/web-shared/lib/redis'
-);
 
 // Without the in-process cache, every GET reads the rows the test inserted.
 jest.mock('@kilocode/web-shared/lib/cached-fetch', () => ({
@@ -37,8 +25,6 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', 
 describe('GET /api/public/leaderboard-model-provider-usage', () => {
   beforeEach(async () => {
     await cleanupDbForTest();
-    jest.mocked(redisClient.get).mockReset().mockResolvedValue(null);
-    jest.mocked(redisClient.set).mockReset().mockResolvedValue('OK');
     jest
       .mocked(resolveOpenRouterModelAlias)
       .mockReset()
@@ -99,8 +85,6 @@ describe('GET /api/public/leaderboard-model-provider-usage', () => {
         percentageOfModel: 100,
       },
     ]);
-    expect(redisClient.get).not.toHaveBeenCalled();
-    expect(redisClient.set).not.toHaveBeenCalled();
   });
 
   test('leaves out a day with an hour that was not built', async () => {

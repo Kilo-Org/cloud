@@ -459,9 +459,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Jiri ChatGPT banye)",
         "xiaomi": "Xiaomi (kwụọ ụgwọ ka ị na-eji)",
-        "zai": "Z.ai (kwụọ ụgwọ ka ị na-eji)",
-        "bedrockByok": "Amazon Bedrock (kpọmkwem)",
-        "vertexByok": "Google Vertex AI (kpọmkwem)"
+        "zai": "Z.ai (kwụọ ụgwọ ka ị na-eji)"
       },
       "modelMappings": "Njikọ model",
       "modelMappingsDescription": "Zipu model gateway gaa n'aha deployment ahaziri ahazi.",
@@ -4903,9 +4901,9 @@
     "topModels": "Ụdị a kacha eji",
     "topFeatures": "Njirimara a kacha eji",
     "emptyTitle": "Enweghị ojiji n'oge a",
-    "unavailableTitle": "Ojiji adịghị",
-    "unavailableDescription": "E debebeghị ojiji maka oghere ọrụ a. Kpọtụrụ ndị nkwado ma ọ bụrụ na ị na-atụ anya ịhụ ojiji ebe a.",
     "orgSelfNotice": "Ị na-ahụ ojiji nke gị n'ime nzukọ a.",
+    "historyPartialNotice": "Ojiji tupu {{date}} adịbeghị ugbu a, ya mere ọnụ ọgụgụ ndị a nwere ike ịbụ nke zughị ezu.",
+    "historyNotBuiltNotice": "Akụkọ ojiji adịbeghị ugbu a.",
     "viewDetails": "Lee nkọwa ojiji",
     "orgSelfEntryTitle": "Ojiji gị"
   },

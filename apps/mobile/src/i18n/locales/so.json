@@ -460,9 +460,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Ku soo gal ChatGPT)",
         "xiaomi": "Xiaomi (bixi inta aad isticmaalayso)",
-        "zai": "Z.ai (bixi inta aad isticmaalayso)",
-        "bedrockByok": "Amazon Bedrock (tooska ah)",
-        "vertexByok": "Google Vertex AI (tooska ah)"
+        "zai": "Z.ai (bixi inta aad isticmaalayso)"
       },
       "modelMappings": "Isku-xidhka moodellada",
       "modelMappingsDescription": "U dir moodel gateway ah magac deployment oo gaar ah.",
@@ -4985,9 +4983,9 @@
     "topModels": "Moodeellada ugu badan",
     "topFeatures": "Astaamaha ugu badan",
     "emptyTitle": "Isticmaal kuma jiro muddadan",
-    "unavailableTitle": "Isticmaalka lama heli karo",
-    "unavailableDescription": "Isticmaalka looma habeyn hawlwadeenkan. La xiriir taageerada haddii aad filayso inaad halkan ku aragto isticmaal.",
     "orgSelfNotice": "Waxaad arkaysaa isticmaalkaaga gaarka ah ee ururkan.",
+    "historyPartialNotice": "Isticmaalka ka hor {{date}} weli ma diyaar aha, sidaa darteed wadarahan waxay noqon karaan kuwo aan dhammaystirnayn.",
+    "historyNotBuiltNotice": "Taariikhda isticmaalka weli ma diyaar aha.",
     "viewDetails": "Eeg faahfaahinta isticmaalka",
     "orgSelfEntryTitle": "Isticmaalkaaga"
   },

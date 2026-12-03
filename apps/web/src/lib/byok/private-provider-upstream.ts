@@ -1,7 +1,6 @@
-import {
-  type ByokPrivateProviderCredentials,
-  type ByokPrivateModel,
-} from '@kilocode/db/schema-types';
+import { type ByokPrivateProviderCredentials } from '@kilocode/db/schema-types';
+import { appendByokPrivateProviderApiPath } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider';
+import type { ImportedByokPrivateModel } from '@/lib/byok/types';
 import { resolveByokPrivateProviderUpstreamAuth } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider/direct-provider';
 import {
   MAX_LISTED_MODELS,
@@ -205,15 +204,15 @@ function nextModelsPageUrl({
   if (!isRecord(page) || page.has_more !== true) return null;
   const lastId = stringField(page, 'last_id');
   if (!lastId) return undefined;
-  const url = new URL(`${baseUrl}/models`);
-  url.searchParams.set('after_id', lastId);
-  url.searchParams.set('limit', String(MODEL_PAGE_SIZE));
-  return url.href;
+  // Appended as text, so the base URL's own query is sent as it was entered.
+  const url = appendByokPrivateProviderApiPath(baseUrl, '/models');
+  const pageQuery = new URLSearchParams({ after_id: lastId, limit: String(MODEL_PAGE_SIZE) });
+  return `${url}${url.includes('?') ? '&' : '?'}${pageQuery}`;
 }
 
 /**
- * The models the private provider lists at `GET <base_url>/models`, following pagination within a
- * bounded number of pages, models and time. `truncated` is set when the list is known or likely
+ * The models the private provider lists at `GET <base_url>/models` (before any query of the base
+ * URL), following pagination within a bounded number of pages, models and time. `truncated` is set when the list is known or likely
  * to hold more models than were read.
  */
 export async function fetchByokPrivateProviderModels({
@@ -222,12 +221,12 @@ export async function fetchByokPrivateProviderModels({
 }: {
   baseUrl: string;
   credentials: ByokPrivateProviderCredentials;
-}): Promise<{ models: ByokPrivateModel[]; truncated: boolean }> {
+}): Promise<{ models: ImportedByokPrivateModel[]; truncated: boolean }> {
   const deadline = Date.now() + MODEL_LIST_BUDGET_MS;
   const entries: unknown[] = [];
   const visited = new Set<string>();
   let truncated = false;
-  let url = `${baseUrl}/models`;
+  let url = appendByokPrivateProviderApiPath(baseUrl, '/models');
 
   for (let pageNumber = 1; ; pageNumber++) {
     visited.add(url);

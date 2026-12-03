@@ -21,11 +21,11 @@ import type { NormalizedOpenRouterResponse } from '@kilocode/web-shared/lib/ai-g
 import { computeSnapshotDiff, type SnapshotDiff } from '@/lib/providers/openrouter/snapshot-diff';
 import {
   isSnapshotSuperseded,
-  modelAllowListAfterSync,
-  modelAllowListsEqual,
-  readModelAllowList,
+  modelAccessListsAfterSync,
+  modelIdListsEqual,
   withModelAllowList,
 } from '@/lib/organizations/model-allow-list';
+import { readModelAllowList } from '@kilocode/web-shared/lib/organizations/organization-model-allow-list';
 
 export type RelevantChanges = {
   /** providerSlug -> sorted list of normalized model ids newly accessible via that provider */
@@ -46,6 +46,13 @@ type PrecomputedRestrictions = {
   providerAllowSet: Set<string> | undefined;
 };
 
+/**
+ * Changes are judged against the deny list, which is derived from the allow list: it holds every
+ * catalog model the organization has seen and that is off the allow list (see
+ * `model-allow-list.ts`). A model new to the catalog is on neither list, so it counts as available
+ * until this step or the reconcile pass that follows it classifies it, which is how the audit
+ * reports it: as added, or with `disable_new_models` as disabled.
+ */
 function precompute(restrictions: ModelRestrictions): PrecomputedRestrictions {
   return {
     modelDenySet: new Set(restrictions.modelDenyList.map(normalizeModelId)),
@@ -213,12 +220,6 @@ export type LogResult = {
   /** Organizations whose changes are audited. */
   orgCount: number;
   logCount: number;
-  /**
-   * Organizations with `disable_new_models` whose `model_allow_list` was written on its own.
-   * Organizations that had new models disabled get theirs written with the deny list and are
-   * counted in `logCount`. Other organizations are left to `reconcileModelAllowLists`.
-   */
-  allowListUpdateCount: number;
 };
 
 const orgHasModelRestrictions = sql<boolean>`(
@@ -260,16 +261,18 @@ function auditDetails(changes: RelevantChanges, addedModelsDisabled: boolean) {
 type SyncContext = {
   previousCatalog: ReadonlySet<string>;
   currentCatalog: ReadonlySet<string>;
+  /** Providers serving each model of `currentCatalog`. */
+  currentModelProvidersIndex: ReadonlyMap<string, Set<string>>;
   /** The `models_by_provider` row this sync published, when known. */
   snapshotId: number | undefined;
 };
 
 /**
- * The organization's settings after one sync: when `modelsToDisable` is non-empty they are added
- * to the deny list, and the allow list follows the catalog change and the resulting deny list
- * (`modelAllowListAfterSync`), written with its marker. An unmarked list counts as uninitialized.
- * Returns `settings` itself when nothing changes, which `mutateOrganizationSettings` treats as a
- * no-op.
+ * The organization's settings after one sync: `modelsToDisable` are added to the deny list, and
+ * both lists follow the catalog change (`modelAccessListsAfterSync`), the allow list written with
+ * its marker. An unmarked list counts as uninitialized. A default model the write disables is
+ * cleared. Returns `settings` itself when nothing changes, which `mutateOrganizationSettings`
+ * treats as a no-op.
  */
 function settingsAfterSync(
   settings: OrganizationSettings,
@@ -277,33 +280,81 @@ function settingsAfterSync(
   sync: SyncContext,
   superseded: boolean
 ): OrganizationSettings {
-  let next = settings;
-  if (modelsToDisable.length > 0) {
-    const defaultModel = settings.default_model;
-    const defaultModelDisabled =
-      defaultModel !== undefined && modelsToDisable.includes(normalizeModelId(defaultModel));
-    next = {
-      ...next,
-      model_deny_list: [...new Set([...(settings.model_deny_list ?? []), ...modelsToDisable])],
-      ...(defaultModelDisabled ? { default_model: undefined } : {}),
-    };
-  }
+  const storedModelDenyList = settings.model_deny_list ?? [];
   const currentModelAllowList = readModelAllowList(settings);
-  const modelAllowList = modelAllowListAfterSync({
+  const lists = modelAccessListsAfterSync({
     modelAllowList: currentModelAllowList,
-    modelDenyList: next.model_deny_list,
+    modelDenyList:
+      modelsToDisable.length > 0
+        ? [...new Set([...storedModelDenyList, ...modelsToDisable])]
+        : settings.model_deny_list,
     disablesNewModels: settings.disable_new_models === true,
     superseded,
     previousCatalog: sync.previousCatalog,
     currentCatalog: sync.currentCatalog,
   });
+  let next = settings;
+  const modelDenyList = lists.modelDenyList ?? [];
+  if (!modelIdListsEqual(storedModelDenyList, modelDenyList)) {
+    const previouslyDenied = new Set(storedModelDenyList.map(normalizeModelId));
+    const defaultModel = settings.default_model;
+    const defaultModelDisabled =
+      defaultModel !== undefined &&
+      !previouslyDenied.has(normalizeModelId(defaultModel)) &&
+      modelDenyList.some(modelId => normalizeModelId(modelId) === normalizeModelId(defaultModel));
+    next = {
+      ...next,
+      model_deny_list: [...modelDenyList],
+      ...(defaultModelDisabled ? { default_model: undefined } : {}),
+    };
+  }
   if (
-    modelAllowList !== undefined &&
-    !modelAllowListsEqual(currentModelAllowList, modelAllowList)
+    lists.modelAllowList !== undefined &&
+    !modelIdListsEqual(currentModelAllowList, lists.modelAllowList)
   ) {
-    next = withModelAllowList(next, modelAllowList);
+    next = withModelAllowList(next, lists.modelAllowList);
   }
   return next;
+}
+
+/**
+ * `changes` plus the other models the write from `organization`'s settings to `nextSettings`
+ * disabled that the organization can reach. A write disables every catalog model the organization
+ * has not seen yet, which includes models an overlapping sync added that this sync's diff does not
+ * name; that sync then finds them already disabled and does not audit them, so this write names
+ * them.
+ */
+function withAllDisabledAdditions(
+  organization: Organization,
+  changes: RelevantChanges,
+  nextSettings: OrganizationSettings,
+  sync: SyncContext
+): RelevantChanges {
+  const previouslyDenied = new Set(
+    (organization.settings.model_deny_list ?? []).map(normalizeModelId)
+  );
+  const audited = new Set([...changes.addedByReasonProvider.values()].flat());
+  const precomputed = precompute(getEffectiveModelRestrictions(organization));
+  const addedByReasonProvider = new Map(
+    [...changes.addedByReasonProvider].map(([provider, models]) => [provider, [...models]])
+  );
+  for (const modelId of new Set((nextSettings.model_deny_list ?? []).map(normalizeModelId))) {
+    if (previouslyDenied.has(modelId) || audited.has(modelId)) continue;
+    const { allowed, reasonProvider } = checkAvailability(
+      sync.currentModelProvidersIndex.get(modelId),
+      modelId,
+      precomputed
+    );
+    if (!allowed || !reasonProvider) continue;
+    addedByReasonProvider.set(reasonProvider, [
+      ...(addedByReasonProvider.get(reasonProvider) ?? []),
+      modelId,
+    ]);
+  }
+  for (const models of addedByReasonProvider.values()) {
+    models.sort((a, b) => a.localeCompare(b));
+  }
+  return { ...changes, addedByReasonProvider };
 }
 
 /**
@@ -322,6 +373,7 @@ async function disableAddedModelsAndLog(
     // Same lock order as `updateAllowLists`: the group policy revision, then the organization row.
     await bumpOrganizationGroupPolicyRevision(tx, organizationId, null);
     let addedModelsDisabled = false;
+    let auditedChanges = changes;
     await mutateOrganizationSettings(
       organizationId,
       async organization => {
@@ -329,12 +381,16 @@ async function disableAddedModelsAndLog(
           return organization.settings;
         }
         addedModelsDisabled = organization.settings.disable_new_models === true;
-        return settingsAfterSync(
+        const nextSettings = settingsAfterSync(
           organization.settings,
           addedModelsDisabled ? addedModels : [],
           sync,
           await isSnapshotSuperseded(tx, sync.snapshotId)
         );
+        if (addedModelsDisabled) {
+          auditedChanges = withAllDisabledAdditions(organization, changes, nextSettings, sync);
+        }
+        return nextSettings;
       },
       tx
     );
@@ -343,35 +399,11 @@ async function disableAddedModelsAndLog(
       actor_id: null,
       actor_email: null,
       actor_name: null,
-      details: auditDetails(changes, addedModelsDisabled),
-      message: buildAutoChangeMessage(changes, { addedModelsDisabled }),
+      details: auditDetails(auditedChanges, addedModelsDisabled),
+      message: buildAutoChangeMessage(auditedChanges, { addedModelsDisabled }),
       organization_id: organizationId,
       tx,
     });
-  });
-}
-
-/**
- * Update only the allow list of an organization with `disable_new_models`. It is not read for
- * access decisions yet, so the group policy revision is left alone.
- */
-async function updateModelAllowListAfterSync(organizationId: string, sync: SyncContext) {
-  await db.transaction(async tx => {
-    await mutateOrganizationSettings(
-      organizationId,
-      async organization => {
-        if (organization.plan !== 'enterprise') {
-          return organization.settings;
-        }
-        return settingsAfterSync(
-          organization.settings,
-          [],
-          sync,
-          await isSnapshotSuperseded(tx, sync.snapshotId)
-        );
-      },
-      tx
-    );
   });
 }
 
@@ -395,13 +427,14 @@ const ORGANIZATION_PAGE_SIZE = 500;
  * Attributed to `System` via null actor fields.
  *
  * An enterprise organization with the `disable_new_models` advanced policy is
- * always included, whatever its restrictions or entitlement, and the models that
- * become available to it are also added to its deny list. Its `model_allow_list`
- * follows the catalog change in its own row-locked write (see `model-allow-list.ts`);
- * only organizations whose list changes are written. `snapshotId` is the
- * `models_by_provider` row holding `newSnapshot`, so a sync that finishes after a
- * newer one does not undo its allow lists. The allow lists of other organizations
- * are left to `reconcileModelAllowLists`, which the sync runs after this.
+ * always included, whatever its restrictions or entitlement. The models that
+ * become available to it are recorded on its deny list, and both of its lists
+ * follow the catalog change, in the same row-locked write as the audit row (see
+ * `model-allow-list.ts`). They were never on its allow list, so if that write
+ * fails they stay disabled. `snapshotId` is the `models_by_provider` row holding
+ * `newSnapshot`, so a sync that finishes after a newer one does not undo its
+ * lists. Every other list update is left to `reconcileModelAllowLists`, which the
+ * sync runs after this.
  *
  * Safe to call from inside a background job; individual per-org failures are
  * reported to Sentry and do not break the rest of the loop.
@@ -414,18 +447,18 @@ export async function logAutoModelChangesForAllOrgs(
   const diff = computeSnapshotDiff(oldSnapshot, newSnapshot);
 
   if (diff.addedByProvider.size === 0 && diff.removedByProvider.size === 0) {
-    return { orgCount: 0, logCount: 0, allowListUpdateCount: 0 };
+    return { orgCount: 0, logCount: 0 };
   }
 
   const sync: SyncContext = {
     previousCatalog: new Set(diff.oldModelProvidersIndex.keys()),
     currentCatalog: new Set(diff.newModelProvidersIndex.keys()),
+    currentModelProvidersIndex: diff.newModelProvidersIndex,
     snapshotId,
   };
 
   let orgCount = 0;
   let logCount = 0;
-  let allowListUpdateCount = 0;
   let afterId: string | null = null;
   for (;;) {
     const page: Organization[] = await db
@@ -479,18 +512,8 @@ export async function logAutoModelChangesForAllOrgs(
           reportOrganizationFailure(organization.id, err, message);
         }
       }
-
-      if (!disablesNewModels) continue;
-      const nextSettings = settingsAfterSync(organization.settings, [], sync, false);
-      if (nextSettings === organization.settings) continue;
-      try {
-        await updateModelAllowListAfterSync(organization.id, sync);
-        allowListUpdateCount++;
-      } catch (err) {
-        reportOrganizationFailure(organization.id, err, null);
-      }
     }
   }
 
-  return { orgCount, logCount, allowListUpdateCount };
+  return { orgCount, logCount };
 }

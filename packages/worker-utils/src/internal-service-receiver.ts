@@ -1,6 +1,15 @@
 import { STS_ISSUERS, StsEnvironmentSchema, type StsEnvironment } from '@kilocode/sts-contracts';
-import { createVerifier, failureResponse, httpJwksSource, type Verifier } from '@kilocode/verify';
+import {
+  createVerifier,
+  failureResponse,
+  httpJwksSource,
+  type BearerInspection,
+  type FailureReason,
+  type Verifier,
+} from '@kilocode/verify';
 import { observeInternalAuth, type InternalAuthSink } from './internal-auth-observation';
+
+export { inspectBearerScope, type BearerInspection } from '@kilocode/verify';
 
 /**
  * The receiving side of a web -> Worker internal route (design 6.5, decision D59): the shared
@@ -9,12 +18,12 @@ import { observeInternalAuth, type InternalAuthSink } from './internal-auth-obse
  * (`services/o11y/src/admin-middleware.ts`):
  * - absent, empty or `legacy-only`: the Worker's own legacy check, exactly as before. No verifier
  *   is built, no key set is fetched and no new header is read;
- * - `legacy-and-sts`: a request with `Authorization` must carry a valid STS token; one without it
- *   runs the legacy check;
+ * - `legacy-and-sts`: a request with the STS bearer header (default `Authorization`) needs a
+ *   valid STS token; one without it runs the legacy check;
  * - `sts-only`: only an STS token; the legacy secret is never read;
  * - `disabled`: every request is refused.
  * Any other value refuses every request with 500, never a default. A request that carries both the
- * legacy header and `Authorization` is refused in the STS modes, and a refused STS token is never
+ * legacy and STS bearer headers is refused in the STS modes, and a refused STS token is never
  * retried as legacy. Rollback is a redeploy with the value set back to `legacy-only`.
  */
 export const INTERNAL_CREDENTIAL_ACCEPT_MODES = [
@@ -79,6 +88,8 @@ export type InternalServiceReceiverConfig = {
   audience: string;
   /** Every route family of this Worker, for the metadata document. */
   routes: readonly InternalRouteContract[];
+  /** The STS bearer header when Authorization is reserved for an independent user proof. */
+  authorizationHeader?: string;
   /**
    * The path of this resource under the Worker's origin, such as `/internal`, for a Worker whose
    * origin root already names another protected resource (UTS). The resource becomes
@@ -91,10 +102,24 @@ export type InternalServiceReceiverConfig = {
 /** Runs the Worker's legacy check, unchanged: null admits, a response refuses. */
 export type LegacyCheck = () => Promise<Response | null>;
 
+type ReceiverConfigurationFailure = 'accept_mode' | 'sts_environment' | 'resource_origin';
+
+export type InternalServiceRefusalReason =
+  | FailureReason
+  | ReceiverConfigurationFailure
+  | 'receiver_disabled'
+  | 'mixed_credentials'
+  | 'workload_not_allowed';
+
 export type AdmitOptions = {
   waitUntil: (promise: Promise<unknown>) => void;
   /** A Worker without Logpush passes its Analytics Engine sink, as its legacy counter does. */
   sink?: InternalAuthSink;
+  bearerInspection?: BearerInspection;
+  /** A caller with further authorization requirements records acceptance after those checks. */
+  onStsVerified?: (workload: string) => void;
+  /** Attach diagnostics to a receiver refusal. The caller still owns legacy checks. */
+  onRefusal?: (response: Response, reason: InternalServiceRefusalReason) => Response;
 };
 
 const NO_STORE = { 'cache-control': 'no-store' };
@@ -107,7 +132,9 @@ const LOOPBACK_HOSTS: Readonly<Record<string, true>> = {
   '[::1]': true,
 };
 
-function stsRouteConfig(env: InternalReceiverEnv): StsRouteConfig | { error: string } {
+function stsRouteConfig(
+  env: InternalReceiverEnv
+): StsRouteConfig | { error: ReceiverConfigurationFailure } {
   const environment = StsEnvironmentSchema.safeParse(env.STS_ENVIRONMENT);
   if (!environment.success) return { error: 'sts_environment' };
   const configured = env.STS_RESOURCE_ORIGIN;
@@ -123,6 +150,14 @@ function stsRouteConfig(env: InternalReceiverEnv): StsRouteConfig | { error: str
     (url.protocol === 'http:' && Object.hasOwn(LOOPBACK_HOSTS, url.hostname));
   if (!allowed || url.origin !== configured) return { error: 'resource_origin' };
   return { environment: environment.data, origin: configured };
+}
+
+function observeRefusal(
+  options: AdmitOptions,
+  response: Response,
+  reason: InternalServiceRefusalReason
+): Response {
+  return options.onRefusal?.(response, reason) ?? response;
 }
 
 export type InternalServiceReceiver = {
@@ -157,8 +192,9 @@ export function createInternalServiceReceiver(
   const verifiers = new Map<string, Verifier<false>>();
   const resourcePath = config.resourcePath ?? '';
   const metadataPath = `${RESOURCE_METADATA_PATH}${resourcePath}`;
+  const authorizationHeader = config.authorizationHeader ?? 'authorization';
 
-  function misconfigured(reason: string): Response {
+  function misconfigured(reason: ReceiverConfigurationFailure, options: AdmitOptions): Response {
     console.error(
       JSON.stringify({
         event: 'internal_receiver_misconfigured',
@@ -166,20 +202,30 @@ export function createInternalServiceReceiver(
         reason,
       })
     );
-    return Response.json({ error: 'server_misconfigured' }, { status: 500, headers: NO_STORE });
+    return observeRefusal(
+      options,
+      Response.json({ error: 'server_misconfigured' }, { status: 500, headers: NO_STORE }),
+      reason
+    );
   }
 
-  function refused(route: InternalRouteContract, status: number, reason: string): void {
+  function refused(
+    route: InternalRouteContract,
+    response: Response,
+    reason: InternalServiceRefusalReason,
+    options: AdmitOptions
+  ): Response {
     // Never the credential: the route family, the status and the rule only.
     console.warn(
       JSON.stringify({
         event: 'internal_receiver_sts_refused',
         receiver: config.receiver,
         route: route.label,
-        status,
+        status: response.status,
         reason,
       })
     );
+    return observeRefusal(options, response, reason);
   }
 
   function verifierFor({ environment, origin }: StsRouteConfig): Verifier<false> {
@@ -207,44 +253,56 @@ export function createInternalServiceReceiver(
     options: AdmitOptions
   ): Promise<Response | null> {
     const metadata = `resource_metadata="${sts.origin}${metadataPath}"`;
-    if (request.headers.has('authorization') && request.headers.has(route.legacyHeader)) {
+    if (request.headers.has(authorizationHeader) && request.headers.has(route.legacyHeader)) {
       // Two credentials: answer neither, so no request is decided by the weaker one.
-      refused(route, 400, 'mixed_credentials');
-      return Response.json(
-        { error: 'invalid_request' },
-        {
-          status: 400,
-          headers: {
-            ...NO_STORE,
-            'www-authenticate': `Bearer error="invalid_request", ${metadata}`,
-          },
-        }
+      return refused(
+        route,
+        Response.json(
+          { error: 'invalid_request' },
+          {
+            status: 400,
+            headers: {
+              ...NO_STORE,
+              'www-authenticate': `Bearer error="invalid_request", ${metadata}`,
+            },
+          }
+        ),
+        'mixed_credentials',
+        options
       );
     }
     const result = await verifierFor(sts).verify(
-      request.headers.get('authorization'),
+      request.headers.get(authorizationHeader),
       { issuer: 'sts', scope: route.scope },
-      { waitUntil: options.waitUntil }
+      { waitUntil: options.waitUntil },
+      options.bearerInspection
     );
     if (!result.ok) {
-      refused(route, result.status, result.reason);
-      return failureResponse(result);
+      return refused(route, failureResponse(result), result.reason, options);
     }
     const workload = result.caller.kind === 'service' ? result.caller.workload : null;
     if (workload === null || !route.workloads.includes(workload)) {
-      refused(route, 403, 'workload_not_allowed');
-      return Response.json(
-        { error: 'insufficient_scope', scope: route.scope },
-        {
-          status: 403,
-          headers: {
-            ...NO_STORE,
-            'www-authenticate': `Bearer error="insufficient_scope", scope="${route.scope}", ${metadata}`,
-          },
-        }
+      return refused(
+        route,
+        Response.json(
+          { error: 'insufficient_scope', scope: route.scope },
+          {
+            status: 403,
+            headers: {
+              ...NO_STORE,
+              'www-authenticate': `Bearer error="insufficient_scope", scope="${route.scope}", ${metadata}`,
+            },
+          }
+        ),
+        'workload_not_allowed',
+        options
       );
     }
-    observeInternalAuth(config.receiver, route.label, 'sts', workload, options.sink);
+    if (options.onStsVerified === undefined) {
+      observeInternalAuth(config.receiver, route.label, 'sts', workload, options.sink);
+    } else {
+      options.onStsVerified(workload);
+    }
     return null;
   }
 
@@ -253,16 +311,20 @@ export function createInternalServiceReceiver(
 
     async admit(request, env, route, legacy, options) {
       const acceptance = internalCredentialAcceptance(env.INTERNAL_CREDENTIAL_ACCEPT);
-      if (acceptance === null) return misconfigured('accept_mode');
+      if (acceptance === null) return misconfigured('accept_mode', options);
       // The default: exactly the legacy path. No verifier, key set or new header read.
       if (acceptance.legacy && !acceptance.sts) return legacy();
       if (!acceptance.legacy && !acceptance.sts) {
-        return Response.json({ error: 'Unauthorized' }, { status: 401, headers: NO_STORE });
+        return observeRefusal(
+          options,
+          Response.json({ error: 'Unauthorized' }, { status: 401, headers: NO_STORE }),
+          'receiver_disabled'
+        );
       }
-      // An STS bearer arrives only in `Authorization`, the shared secret only in its own header.
-      if (acceptance.legacy && !request.headers.has('authorization')) return legacy();
+      // The STS bearer and the shared secret each have their own header.
+      if (acceptance.legacy && !request.headers.has(authorizationHeader)) return legacy();
       const sts = stsRouteConfig(env);
-      if ('error' in sts) return misconfigured(sts.error);
+      if ('error' in sts) return misconfigured(sts.error, options);
       return stsCheck(request, route, sts, options);
     },
 

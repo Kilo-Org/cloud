@@ -25,9 +25,10 @@ The wire schema comes from `@kilocode/usage-contracts` through its package expor
 That package depends only on Zod at runtime; the Worker does not depend on
 web-shared or database modules in its bundle.
 
-Send `Authorization: Bearer <USAGE_INGEST_PUBLISH_SECRET>`, or, once
-`USAGE_INGEST_PUBLISH_AUTH` allows it, an STS service token
-([STS service tokens for publish and write](#sts-service-tokens-for-publish-and-write)).
+Send an STS service token
+([STS service tokens for publish and write](#sts-service-tokens-for-publish-and-write));
+production accepts only that token. Elsewhere `USAGE_INGEST_PUBLISH_AUTH` selects the
+credential, and absent or `legacy` keeps the shared Bearer secret.
 Authentication runs before body reads; under the default a missing/empty configured
 secret returns 503, and missing/wrong
 auth returns 401. Invalid JSON/schema returns 400, requests or serialized events
@@ -36,14 +37,12 @@ Unrelated paths return 404; other methods on `/usage` return 405.
 
 Authenticated `POST /enkrypt-usage` accepts one bare Enkrypt usage record that
 parses under `EnkryptUsageWriteSchema` and sends exactly one
-`{kind: 'enkrypt_usage', v: 1, record}` message: to the dedicated `USAGE_INGEST_ENKRYPT_QUEUE`
-when the cutover switch is on, otherwise to `USAGE_INGEST_QUEUE` (see
-[Cutover switch](#cutover-switch)).
+`{kind: 'enkrypt_usage', v: 1, record}` message to the dedicated `USAGE_INGEST_ENKRYPT_QUEUE` (see
+[Dedicated tagged queue](#dedicated-tagged-queue-enkrypt-and-exa-fallback)).
 The path names the kind, so this ingress is the only place that builds the
 envelope; an envelope-shaped body, an LLM usage body, or any other unknown key
-returns 400, and an Enkrypt record on `/usage` returns 400. It uses the same
-`USAGE_INGEST_PUBLISH_SECRET`, checked before the body is read, because the
-gateway is the only Enkrypt producer and already holds it. Bodies over 8,192
+returns 400, and an Enkrypt record on `/usage` returns 400. Production requires a scoped
+STS service token from the Gateway before reading the body. Bodies over 8,192
 bytes return 413; other statuses and the `usage_ingest_rejected`,
 `usage_ingest_enqueue_start` and `usage_ingest_enqueue` events match `/usage`,
 with an added `usage_kind: "enkrypt_usage"`. Body read and send failures also
@@ -53,13 +52,11 @@ messages before this ingress, and this ingress before any gateway publishes to i
 
 Authenticated `POST /exa-usage` works the same way for Exa: it accepts one bare record that
 parses under `ExaUsageRecordSchema` and sends exactly one `{kind: 'exa_usage', v: 1, record}`
-message to the same queue `/enkrypt-usage` selects. An envelope-shaped body, an LLM usage body, an Enkrypt record or
+message to the same dedicated `USAGE_INGEST_ENKRYPT_QUEUE` `/enkrypt-usage` uses. An envelope-shaped body, an LLM usage body, an Enkrypt record or
 any other unknown key returns 400, and an Exa record on `/usage` or `/enkrypt-usage` returns 400.
-The organization id stays a strict UUID, as the Exa contract defines. It uses the same
-`USAGE_INGEST_PUBLISH_SECRET`, checked before the body is read. The web app, the only Exa
-producer, already holds `INTERNAL_API_SECRET`, which writes usage directly to the writer
-routes, so also holding the publish secret adds little. The 8,192-byte cap, statuses and logs
-match `/enkrypt-usage`, with `usage_kind: "exa_usage"`. Schema rejections name top-level
+The organization id stays a strict UUID, as the Exa contract defines. Production requires
+a scoped STS service token from the Web app before reading the body. The 8,192-byte cap,
+statuses and logs match `/enkrypt-usage`, with `usage_kind: "exa_usage"`. Schema rejections name top-level
 fields, but Exa log values never include the user, organization, path, cost, feature, type or
 `occurredAt`. See [Exa usage rollout](#exa-usage-rollout).
 
@@ -193,13 +190,11 @@ read is not released again.
 
 ### Tagged Enkrypt and Exa usage
 
-Enkrypt guardrail usage and Exa fallback usage go to the shared queue until the
-[cutover switch](#cutover-switch) is on, and then only to the
-[dedicated tagged queue](#enkrypt-usage-queue). The same consumer code processes both queues, so
-either keeps draining whatever it already accepted. **Do not merge the change that turns the
-switch on** until the dedicated consumer's attachment is verified in both environments and a
-separate stall alert on the production dedicated source is deployed and verified; see
-[Rollout](#rollout). Such a
+Enkrypt guardrail usage and Exa fallback usage go only to the
+[dedicated tagged queue](#dedicated-tagged-queue-enkrypt-and-exa-fallback). The same consumer
+code processes the shared and dedicated queues, so the shared queue keeps draining tagged
+messages it already accepted, while new tagged traffic has its own consumer, cap and launch
+budget. Such a
 message is a tagged envelope: `{"kind":"enkrypt_usage","v":1,"record":<EnkryptUsageWrite>}`
 (`EnkryptUsageQueueMessageSchema` in `@kilocode/usage-contracts`) or
 `{"kind":"exa_usage","v":1,"record":<ExaUsageRecord>}` (`ExaUsageQueueMessageSchema`).
@@ -231,9 +226,9 @@ untouched; its ceiling rejection is a recognized `queue_limit` 429 carrying the
 `x-usage-class-limit: non_llm` header.
 
 "Consumer settings" above means the existing shared consumer, which keeps its settings and still
-drains tagged messages published to it. With the cutover switch on, new tagged traffic has its
-own consumer, cap and launch budget on the dedicated queue; with it off, new tagged traffic still
-uses this shared consumer (the global source after a routing rollback). See
+drains tagged messages published to it before the dedicated queue became the only tagged
+destination, or redelivered to it by a replay. New tagged traffic has its own consumer, cap and
+launch budget on the dedicated queue. See
 [Dedicated tagged queue](#dedicated-tagged-queue-enkrypt-and-exa-fallback).
 
 The Enkrypt and Exa writer URLs are `USAGE_WRITER_URL` with its documented
@@ -262,14 +257,13 @@ source as described in Exa usage rollout — and let the consumer drain.
 
 `usage_record_completion` is a persistence event for lasting
 diagnosis and log-derived counts/latency. `entrypoint` is `gateway`,
-`writer_endpoint`, or `unknown`; `writer_caller` is `queue`, `queue_vercel`,
+`writer_endpoint`, or `unknown`; `writer_caller` is `queue`,
 `region_handoff`, or `unknown`. These finite fields separate concurrent paths:
 
 | Persistence path | `entrypoint` | `writer_caller` |
 |---|---|---|
 | Frankfurt gateway direct write or SFO local fallback | `gateway` | `unknown` |
 | Queue consumer through HTTP writer | `writer_endpoint` | `queue` |
-| Retired staging Vercel queue consumer, in older deployments only | `writer_endpoint` | `queue_vercel` |
 | SFO gateway handoff through HTTP writer | `writer_endpoint` | `region_handoff` |
 | HTTP writer without a classified caller, including classifier/grader writes | `writer_endpoint` | `unknown` |
 | Unclassified local caller | `unknown` | `unknown` |
@@ -277,12 +271,14 @@ diagnosis and log-derived counts/latency. `entrypoint` is `gateway`,
 The Queue consumer explicitly opts into `x-usage-write-source: queue`; the SFO
 handoff client sets `region_handoff`. Other shared-client users, including the
 classifier and benchmark grader, omit the marker. After internal API authentication,
-the writer route accepts only `queue`, `queue_vercel`, or `region_handoff`; missing
+the writer route accepts only `queue` or `region_handoff`; missing
 or other values map to `unknown` without logging the raw header. This is caller-supplied diagnostic
-context, not an authorization or accounting input. Older clients remain compatible.
+context, not an authorization or accounting input. Unclassified clients remain accepted.
 The staging Vercel queue prototype is retired and new gateway builds no longer
-publish to it. The writer keeps accepting `queue_vercel` so older staging
-deployments that still contain its consumer can finish any retained work.
+publish to it. The retired `queue_vercel` marker is treated as `unknown`, including bypassing queue
+admission like other unclassified callers. Deploy this cleanup only after the old
+staging queue has no retained work and supported rollback builds no longer contain
+the Vercel prototype consumer. Do not roll back to that consumer after this cleanup.
 `execution_region` identifies the persistence function's region when available:
 SFO HTTP handoffs record `fra1`; a local fallback in SFO records `sfo1`.
 Missing or unrecognized `VERCEL_REGION` values are reported as `unknown`.
@@ -518,8 +514,8 @@ or authorize a production rollout, capacity increase, or replay.
 ### Writer admission protection
 
 The Frankfurt LLM HTTP writer (`/api/internal/usage/record`) authenticates and
-validates the request before applying one admission guard to `queue` and
-`queue_vercel` callers. Both transports share a
+validates the request before applying one admission guard to `queue`
+callers. These calls share a
 per-runtime active-call limit of `max(1, pool.options.max - 2)`, currently **8**
 with the unchanged pool maximum of 10. The writer returns HTTP **429** before usage
 database work as follows:
@@ -772,10 +768,24 @@ that continue after that mean the DLQ is missing.
 ### Who receives it
 
 Whoever triages #kilo-o11y-alerts, who hands it to the DLQ replay owner:
-**`<replay owner, to be named>`**. On an alert, find the usage IDs from
-`usage_ingest_final_attempt_failed` in Workers Logs for `usage-ingest`, reconcile
-by stable usage ID, and replay only as described under [Queue policy](#queue-policy),
-within the DLQ's retention.
+**`<replay owner, to be named>`**. No owner has been named yet. Until one is, the triager owns
+the alert: they keep the DLQ intact and escalate to the usage-ingest maintainers. They do not
+replay on their own authority.
+
+On an alert, find the usage IDs from `usage_ingest_final_attempt_failed` in Workers Logs for
+`usage-ingest`. Recover them only as [Usage DLQ recovery](dlq-recovery.md) describes, within the
+DLQ's retention. In short:
+
+- Replay the original body unchanged. The writer identity is `core.id` with `core.kilo_user_id`
+  for LLM records, and `record.id` with `record.occurredAt` for tagged records.
+- Send each message to the source queue that currently processes its kind.
+- Send small batches, and confirm each one before sending more.
+- Remove an original only after the writer confirms it as `recorded` or `duplicate`, and a
+  read-only query on the primary finds its exact ledger row.
+- Leave anything unresolved in the DLQ.
+
+A successful push is not a recorded write. Afterwards, check the source DLQ, the destination
+queue and the destination's DLQ.
 
 ## STS canary
 
@@ -970,9 +980,9 @@ holds or encrypted shared entries (design 4.4) come first.
 ## STS service tokens for publish and write
 
 Design section 6.5 replaces `USAGE_INGEST_PUBLISH_SECRET` and `USAGE_WRITER_SECRET` with STS
-service tokens. Each leg has its own switch, so each rolls back on its own. Both switches are
-absent from `wrangler.jsonc`, which selects `legacy`: the Worker then behaves exactly as before
-them. The scopes come from `@kilocode/sts-contracts`; the canary scopes are not reused.
+service tokens. The production publish receiver accepts only the STS token; the production
+queue writer defaults to `legacy`. The named staging writer already selects `sts`. The scopes
+come from `@kilocode/sts-contracts`; the canary scopes are not reused.
 
 | Leg | Caller (STS workload) | Receiver | Scope (audience) |
 |---|---|---|---|
@@ -995,6 +1005,10 @@ any other workload gets 403 `{"error":"insufficient_scope"}` before the body is 
   credential gets the secret's answers: 503 without a configured secret, else 401.
 - `sts`: only an STS token. The secret gets the verifier's 401.
 - Any other value: 503 for every publish, logged as `usage_ingest_publish_auth_misconfigured`.
+
+The production block selects `sts`; the named staging block leaves the setting absent and keeps
+`legacy`. Each setting is a deployment-time choice, and only `dual` or `sts` serves the protected
+resource metadata below.
 
 Under `dual` and `sts` the `usage_ingest_enqueue_start` line adds `auth` (`legacy` or `sts`) and,
 for STS, `auth_caller` (the workload). That counts the publishes the secret still
@@ -1037,11 +1051,29 @@ writer's admission and route provenance stay the same.
 
 ### Rollout and rollback
 
-Order per environment, staging first, then production: STS contract and grants; publish
-callers mint and the Worker runs `dual`; the receiver moves to `sts` once its counts show no
-secret-authenticated publish. The writer moves to `sts` only after the web record routes accept
-`web:usage.record`. Roll back one leg by setting its switch to `legacy` and deploying; the
-secrets stay in place until the kill date.
+1. Verify the production broker serves the existing publish and record grants. Take a 15-minute
+   baseline and pin the current serving versions and legacy settings before each change.
+2. Deploy the Worker with `USAGE_INGEST_PUBLISH_AUTH=dual` and its writer still on `legacy`.
+   Separately deploy the Web app with `USAGE_RECORD_AUTH=dual`. Verify each receiver is dual on
+   all serving production versions before changing any sender. Both expose their protected-resource
+   metadata in dual mode; the setting readback distinguishes dual from STS-only.
+3. Set `USAGE_PUBLISHER_AUTH=sts` separately on the Gateway for LLM and Enkrypt and on Web for Exa.
+   The destination must match the production Usage Ingest endpoint exactly. Set
+   `USAGE_WRITER_AUTH=sts` separately on the Worker after the Web receiver is dual. Verify the
+   serving version and compare 15 minutes of publish and record failures and STS refusals against
+   the baseline after each sender change. Use organic traffic; do not send test usage to production.
+4. Retain the legacy credentials until the rollback window ends. Before rolling back a publish
+   sender, restore `USAGE_INGEST_PUBLISH_AUTH=dual` through the normal Usage Ingest deployment
+   and verify it is serving. Only then restore the sender's legacy setting or known-good version.
+   Returning the Web publisher to legacy restores direct Exa recording when no publish secret is
+   configured. For a writer rollback, first verify the Web record receiver is dual. Do not move
+   either receiver to legacy while it still has STS senders, or move the Web record receiver to
+   STS-only until its other writers are accounted for.
+
+Production has completed the publish leg: the Gateway publishers send STS tokens and the
+production block admits only those, so the shared publish secret is refused there. The Web app's
+Exa publisher is unconfigured until its deployment selects `sts`; enabling it sends only STS
+tokens.
 
 ## Deploy
 
@@ -1132,8 +1164,9 @@ the existing DLQ alerting must cover it.
 
 ### Dedicated tagged queue (Enkrypt and Exa fallback)
 
-When the [cutover switch](#cutover-switch) is on, `/enkrypt-usage` and `/exa-usage` each send
-their envelope once, only to `USAGE_INGEST_ENKRYPT_QUEUE`. The queue, DLQ and binding names say
+`/enkrypt-usage` and `/exa-usage` each send their envelope once, only to
+`USAGE_INGEST_ENKRYPT_QUEUE`; there is no other tagged destination and no selector. The queue,
+DLQ and binding names say
 Enkrypt because they predate Exa fallback joining the queue; they also carry Exa fallback usage.
 
 | Environment | Source | DLQ |
@@ -1141,23 +1174,23 @@ Enkrypt because they predate Exa fallback joining the queue; they also carry Exa
 | Production | `usage-ingest-enkrypt-eu` | `usage-ingest-enkrypt-dlq-eu` |
 | Staging | `usage-ingest-enkrypt-staging-eu` | `usage-ingest-enkrypt-dlq-staging-eu` |
 
-The pair, its consumer and its DLQ alert are provisioned and attached on every deployment,
-whatever the switch says. Authentication, validation, the envelopes, usage IDs and every
+The pair, its consumer and its DLQ alert are provisioned and attached on every deployment.
+Authentication, validation, the envelopes, usage IDs and every
 response are unchanged. Exa keeps its direct Frankfurt write as the normal path and posts to
 `/exa-usage` only when that write fails, exactly as before. A failed or ambiguous send still
 returns 503, and the producer resends the same usage ID within its existing publisher budget
 (four attempts, 40 seconds) before it logs the record as dropped; there is no later durable
-retry. Tagged ingress is never hedged and never falls back from one queue to the other or to a
-direct write, including when the switch is on and the dedicated binding is missing. With the
-switch on it has no global destination; with it off it uses whatever `USAGE_INGEST_QUEUE` binds,
-which is the global source only after a routing rollback. LLM `/usage` keeps `USAGE_INGEST_QUEUE` and its stall hedge to the global
+retry. Tagged ingress is never hedged and never falls back to the shared queue or to a
+direct write, including when the dedicated binding is missing: a missing binding fails closed
+with the same 503 and no send to any other queue. LLM `/usage` keeps `USAGE_INGEST_QUEUE` and its stall hedge to the global
 queue, unchanged.
 
 The same Worker consumes the dedicated queue with the same handler, so the writer protocol,
 ACK and retry rules, admission and class-only handling, overload invocation failure and the
 final-attempt log are identical for both kinds; an exhausted message goes to the tagged DLQ,
-while the shared DLQ can still hold tagged messages published to the shared queue. With the
-switch on, what changes is the failure domain on the queue side: a tagged batch never contains
+while the shared DLQ can still hold tagged messages published to the shared queue before the
+dedicated queue became the only tagged destination. The dedicated queue is its own failure
+domain: a tagged batch never contains
 LLM messages, so a tagged writer 503 or unmarked 429 (the explicitly marked class-only 429 still
 does not fail an invocation) fails only a tagged invocation and only affects Cloudflare's scaling
 of this consumer, and tagged backlog and retries do not delay the shared queue. Enkrypt and Exa
@@ -1175,7 +1208,7 @@ These are configured ceilings, not measured database capacity:
   message, and `USAGE_INGEST_PARALLELISM` has no effect.
 - The cap bounds this consumer's concurrent tagged writer calls at 50 in production and 10 in
   staging, across Enkrypt and Exa fallback together. It is not a fleet-wide tagged limit: while
-  the switch is off, after a rollback, or while legacy tagged messages drain, the shared
+  legacy tagged messages drain, the shared
   consumer (up to 450 writer calls, shared with LLM) can process tagged messages at the same
   time. Writer admission still bounds tagged writes independently: a call beyond a writer
   runtime's tagged (`non_llm`) ceiling gets the marked class-only 429 and retries on the
@@ -1190,97 +1223,55 @@ These are configured ceilings, not measured database capacity:
 - Retries and `retry_delay` match the shared consumer, so the retry budget and delivery 21 as
   the final attempt are unchanged.
 
-### Cutover switch
+### Tagged routing is permanent
 
-`USAGE_INGEST_DEDICATED_TAGGED_QUEUE_ENABLED` is an optional Worker environment string.
-Exactly `true` sends both tagged routes to the dedicated queue. Absent, `false` or any other
-value sends them to `USAGE_INGEST_QUEUE`, which is the shared EU source, or the global source
-after a routing rollback. It only selects the producer's queue: both consumers, the dedicated
-pair's preparation and its DLQ alert stay in place for every value, and it never affects LLM
-`/usage`, the hedge or Exa's direct write.
+Tagged routing has no switch after this change deploys. `/enkrypt-usage` and `/exa-usage` then
+always publish to the
+dedicated tagged queue; the `USAGE_INGEST_DEDICATED_TAGGED_QUEUE_ENABLED` variable is removed
+from `wrangler.jsonc` and the Worker never reads a value with that name, so no value of it
+changes routing. Until that deployment lands, deployed Workers still read the committed value
+(`"true"` in both environments, so tagged routing stays on the dedicated queue); a deployed
+Worker with the selector not `"true"` would still publish tagged usage to the shared queue,
+exactly as before this change. Both consumers stay attached throughout. `src/queue-budget.test.ts`
+pins the variable's absence from both environments. A leftover
+Worker **secret** with that name from the earlier runbook is inert and is not required; check
+`wrangler versions secret list` and `wrangler versions secret list --latest-version` (`--env
+staging` for staging) and delete it for hygiene with
+`wrangler secret delete USAGE_INGEST_DEDICATED_TAGGED_QUEUE_ENABLED`, not because routing depends
+on it. Do not register the name as a required secret.
 
-It is a plaintext `vars` entry in `wrangler.jsonc`, so the normal code deployment of each
-environment applies it and Git review owns every change:
+To stop tagged traffic, roll the producer back — revert the Enkrypt source, or remove the web
+app's Exa publisher configuration or revert its producer source — and let the dedicated consumer
+drain. Moving tagged traffic back to the shared queue is not a configuration change.
 
-| Environment | Worker | Committed value | Tagged route |
-|---|---|---|---|
-| production | `usage-ingest` | `"true"` | `usage-ingest-enkrypt-eu` |
-| staging | `usage-ingest-staging` | `"true"` | `usage-ingest-enkrypt-staging-eu` |
-
-Staging does not inherit top-level `vars`, so each environment states its own value, and
-`src/queue-budget.test.ts` pins both. Change it only in `wrangler.jsonc`, not in the dashboard:
-a deployment replaces dashboard plaintext variables with the committed `vars`. See Cloudflare's
-[source of truth](https://developers.cloudflare.com/workers/wrangler/configuration/#source-of-truth)
-notes.
-
-The same name must not also exist as a Worker **secret** binding. An earlier version of this
-runbook set the switch as a dashboard secret, and normal deployments keep secrets, so a leftover
-secret would sit beside the committed var under one binding name. Do not rely on either value
-winning; Cloudflare is expected to reject the upload for the duplicate binding name. Before the
-first deployment that carries the committed value in an environment, check both
-`wrangler versions secret list` (deployed versions) and
-`wrangler versions secret list --latest-version` (the latest uploaded version, whose secrets the
-next deployment carries forward); add `--env staging` for staging. Secret values are never
-shown, only whether a binding exists. If either lists
-`USAGE_INGEST_DEDICATED_TAGGED_QUEUE_ENABLED`, remove it before that deployment with
-`wrangler secret delete USAGE_INGEST_DEDICATED_TAGGED_QUEUE_ENABLED` (`--env staging` for
-staging), which deploys a version without it at once, so tagged routing falls back to the
-shared queue until the code deployment applies the committed value. Then repeat both listings
-and confirm neither shows it. Do not register the name as a required secret.
-
-To confirm a change is live, check that the version created by that deployment is the
+To confirm a deployment is live, check that the version created by that deployment is the
 one serving 100% of traffic on the Worker's **Deployments** page, or with
 `wrangler deployments status` (`--env staging` for staging).
 
-### Rollout
+### Deployment verification
 
-One change commits `"true"` for staging and production together. **Do not merge it** until the
-dedicated consumer's attachment is verified in both environments, the separate stall alert on
-the production dedicated source is deployed and verified, and neither Worker has a same-name
-secret binding. A deployment with the switch not `true` provisions and attaches the dedicated
-infrastructure and keeps the existing producer routing.
+Preparation provisions and attaches the dedicated pair beside the shared and hedge pairs on
+every deployment. After each environment's deployment, read back, read-only: both dedicated
+queues exist with jurisdiction `eu`; the DLQ has no consumer and `message_retention_period`
+`1209600`; the dedicated source is not paused, keeps at least `345600` seconds, and has exactly
+one consumer, the `usage-ingest` (or `usage-ingest-staging`) Worker, with the settings above; the
+shared and hedge consumers are unchanged. Preparation stops before any write if an existing
+member fails those checks or the source's `delivery_paused` value is explicitly `true` or
+malformed; an omitted `delivery_paused` response or explicit `false` is accepted, which is
+API-shape compatibility, not proof of active delivery.
 
-1. Before each environment's first deployment that carries the committed switch, confirm no
-   same-name secret binding exists there, and remove it if one does, as described under
-   [Cutover switch](#cutover-switch).
-2. Deploy usage-ingest normally. Preparation inspects every queue, then creates or reuses the
-   dedicated DLQ (EU, 14-day retention, no consumer, read back) and then the source (EU,
-   at least the four-day default retention, read back), after the shared and hedge
-   pairs, and detaches nothing. It stops before any write if an existing member fails those
-   checks or the source's `delivery_paused` value is explicitly `true` or malformed. An omitted
-   `delivery_paused` response or explicit `false` is accepted; omission is API-shape compatibility,
-   not proof of active delivery. Operator verification of attachment and the production source
-   stall alert below still gates merging the switch-on change.
-   Wrangler then uploads the Worker with provisioning disabled and attaches the dedicated
-   consumer beside the existing two. With the switch not `true`, tagged usage still goes to the
-   shared queue.
-3. o11y deploys from the same merge, possibly in parallel, and enrolls the production tagged
-   DLQ in the [dead-letter alert](#dead-letter-alert); its tagged DLQ evaluation errors until step
-   2 has created the DLQ. If the o11y deployment fails while usage-ingest succeeds, the tagged DLQ
-   is unwatched until o11y is redeployed; rerun its deployment.
-4. Read back, read-only, in each environment: both dedicated queues exist with jurisdiction
-   `eu`; the DLQ has no consumer and `message_retention_period` `1209600`; the dedicated source
-   is not paused, keeps at least `345600` seconds, and has exactly one consumer, the
-   `usage-ingest` (or `usage-ingest-staging`) Worker, with the settings above; the shared and
-   hedge consumers are unchanged.
-5. Deploy the separate stall alert on `usage-ingest-enkrypt-eu` and verify it, for example that
-   it fires on a stalled source and stays quiet on an empty one. The queue already exists after
-   step 2; no manual preparation is needed.
-6. Immediately before merging the change that commits `"true"` for both environments, repeat
-   step 1 in both. After merge, the normal staging and production deployments apply it; confirm
-   each new version serves 100% of traffic. Then verify processing in each environment:
-   `usage_ingest_processing` lines with `usage_kind` `enkrypt_usage` or `exa_usage` show
-   `queue: "usage-ingest-enkrypt-staging-eu"` in staging and `queue: "usage-ingest-enkrypt-eu"`
-   in production, with `queue_action: "ack"`.
+Verify processing in each environment: `usage_ingest_processing` lines with `usage_kind`
+`enkrypt_usage` or `exa_usage` show `queue: "usage-ingest-enkrypt-staging-eu"` in staging and
+`queue: "usage-ingest-enkrypt-eu"` in production, with `queue_action: "ack"`.
 
-Instances that started before the switching deployment can still publish to the previous queue
+Instances that started before the retirement deployment can still publish to the shared queue
 while traffic turns over; both consumers process them. Tagged messages on the shared queue keep
 their processing there, with unchanged idempotency and dispositions. No new shared
 `enkrypt_usage` or `exa_usage` processing for longer than the source retry window (see
 [Retention](#retention)) is only a supporting signal: a paused or backlogged consumer is also
 silent, and logs can be dropped. Before treating them as drained, also confirm from queue state
-that the shared consumer is attached and healthy and the shared backlog has turned over since
-the switch. Nothing moves, purges or replays messages between queues.
+that the shared consumer is attached and healthy and the shared backlog has turned over. Nothing
+moves, purges or replays messages between queues.
 
 ### Replay identity and partial failure
 
@@ -1299,19 +1290,19 @@ it.
   (only after confirming why it was paused), then rerun the deployment. Preparation never
   resumes it. A present malformed `delivery_paused` value also stops preparation; investigate the
   response before rerunning. An omitted value or explicit `false` is accepted, but omission does
-  not prove active delivery or waive attachment or production source stall alert verification
-  before merging the switch-on change.
-- The Worker uploads but the dedicated consumer is not attached: with the switch on, tagged usage
-  waits undrained in the dedicated source for up to its retention. Commit `"false"` for that
-  environment and deploy it, then rerun the deployment and repeat the readback before turning the
-  switch back on.
+  not prove active delivery or waive attachment or production source stall alert verification.
+- The Worker uploads but the dedicated consumer is not attached: tagged usage
+  waits undrained in the dedicated source for up to its retention. Rerun the deployment and
+  repeat the readback.
 
 ### Rollback
 
-To move tagged usage back to the shared queue, commit `"false"` for that environment in
-`wrangler.jsonc` and deploy it normally; do not add a secret or dashboard variable instead. Keep
-the dedicated consumer and its alert active so work the queue already accepted drains. Only the
-switch value changes; do not revert the queue routing code.
+There is no tagged routing switch: tagged usage cannot be moved back to the shared queue by
+configuration. To stop tagged traffic, roll the producer back — revert the Enkrypt source, or
+remove the web app's Exa publisher configuration or revert its producer source — and deploy it
+normally. Keep
+the dedicated consumer and its alert active so work the queue already accepted drains. Do not
+revert the queue routing code.
 
 Do not revert this change, or deploy a revision without the dedicated consumer, while the
 dedicated queue or its retries may hold messages: that revision does not declare a consumer for
@@ -1325,7 +1316,8 @@ are not watched, as for the shared queue.
 ## Exa usage rollout
 
 Exa usage keeps its direct Frankfurt write as the normal path. The queue is only a durable
-fallback, published to the queue the [cutover switch](#cutover-switch) selects: when the direct write fails, the web app posts the same bare record, with the same
+fallback to the [dedicated tagged queue](#dedicated-tagged-queue-enkrypt-and-exa-fallback):
+when the direct write fails, the web app posts the same bare record, with the same
 `id` and `occurredAt`, to `/exa-usage`, and the ingress wraps it in the tagged envelope. The
 Exa writer is idempotent by the `id`/`occurredAt` pair, so a queued copy of a write that did
 commit returns `duplicate` and makes no second debit; a replay must keep both values. The
@@ -1682,3 +1674,7 @@ reconcile unresolved IDs; do not purge or replay as part of the comparison.
 Rollback is a small follow-up PR restoring the first admission window to 1–2
 seconds, followed by the normal review/deployment process. Already scheduled
 delayed deliveries remain scheduled. There is no runtime switch for rollback.
+
+## Additive routing metadata
+
+The [routing usage contract](../../packages/usage-contracts/routing-metadata.md) defines nullable routing fields, stable smallint codes, expected blanks and schema/reader-first rollout. Deploy the updated usage ingest and Frankfurt writer before new gateway writers; old ingest schemas strip these fields. Legacy messages remain readable and are not backfilled.

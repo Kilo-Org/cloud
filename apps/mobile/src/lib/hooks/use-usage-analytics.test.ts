@@ -1,6 +1,11 @@
 import { describe, expect, test } from 'vitest';
 
-import { fillDailySeries, isSameUtcDay, usageRangeWindow } from './usage-window';
+import {
+  clampWindowToCoverage,
+  fillDailySeries,
+  isSameUtcDay,
+  usageRangeWindow,
+} from './usage-window';
 
 // 2026-11-12T15:30:00Z: a mid-day moment, so a window that forgot to snap to
 // UTC midnight would show up as a different start.
@@ -75,5 +80,49 @@ describe('fillDailySeries', () => {
     ]);
     expect(series[3]?.value).toBe(2);
     expect(series.filter(point => point.value === 0)).toHaveLength(6);
+  });
+});
+
+describe('clampWindowToCoverage', () => {
+  const window = {
+    startDate: '2026-11-06T00:00:00.000Z',
+    endDate: '2026-11-12T15:30:00.000Z',
+  };
+
+  test('keeps the window when coverage starts before it', () => {
+    expect(clampWindowToCoverage(window, '2026-10-01T05:00:00.000Z')).toBe(window);
+  });
+
+  test('keeps the window when coverage starts during its first day', () => {
+    expect(clampWindowToCoverage(window, '2026-11-06T09:00:00.000Z')).toBe(window);
+  });
+
+  test('moves the start to the UTC day holding the coverage start', () => {
+    expect(clampWindowToCoverage(window, '2026-11-09T14:00:00.000Z')).toEqual({
+      startDate: '2026-11-09T00:00:00.000Z',
+      endDate: window.endDate,
+    });
+  });
+
+  test('is null when nothing is built', () => {
+    expect(clampWindowToCoverage(window, null)).toBeNull();
+  });
+
+  test('is null when coverage starts after the window ends', () => {
+    expect(clampWindowToCoverage(window, '2026-11-13T00:00:00.000Z')).toBeNull();
+  });
+
+  test('fills only the covered days of a clamped window', () => {
+    const covered = clampWindowToCoverage(window, '2026-11-10T14:00:00.000Z');
+    expect(covered).not.toBeNull();
+    if (covered === null) {
+      return;
+    }
+    const series = fillDailySeries(covered, [{ datetime: '2026-11-11', value: 4 }]);
+    expect(series).toEqual([
+      { datetime: '2026-11-10', value: 0 },
+      { datetime: '2026-11-11', value: 4 },
+      { datetime: '2026-11-12', value: 0 },
+    ]);
   });
 });

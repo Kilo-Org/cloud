@@ -22,6 +22,29 @@ export function usageRangeWindow(range: UsageRange, now: Date = new Date()): Usa
 }
 
 /**
+ * The part of a window the built history covers, or null when none of it does.
+ * Days before the coverage start were never built, so they have no data to
+ * show, not zero usage: the window's start moves up to the UTC day holding the
+ * coverage start. A null coverage start means nothing is built at all.
+ */
+export function clampWindowToCoverage(
+  window: UsageWindow,
+  coverageStart: string | null
+): UsageWindow | null {
+  if (coverageStart === null) {
+    return null;
+  }
+  const startDay = coverageStart.slice(0, 10);
+  if (startDay > window.endDate.slice(0, 10)) {
+    return null;
+  }
+  if (startDay <= window.startDate.slice(0, 10)) {
+    return window;
+  }
+  return { startDate: `${startDay}T00:00:00.000Z`, endDate: window.endDate };
+}
+
+/**
  * Whether two moments fall on the same UTC bucketing day, the granularity the
  * window is asked for.
  */

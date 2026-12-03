@@ -460,9 +460,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (ChatGPT ilə daxil ol)",
         "xiaomi": "Xiaomi (istifadəyə görə ödəniş)",
-        "zai": "Z.ai (istifadəyə görə ödəniş)",
-        "bedrockByok": "Amazon Bedrock (birbaşa)",
-        "vertexByok": "Google Vertex AI (birbaşa)"
+        "zai": "Z.ai (istifadəyə görə ödəniş)"
       },
       "modelMappings": "Model uyğunlaşdırmaları",
       "modelMappingsDescription": "Gateway modelini xüsusi deployment adına yönləndir.",
@@ -4985,9 +4983,9 @@
     "topModels": "Əsas modellər",
     "topFeatures": "Əsas funksiyalar",
     "emptyTitle": "Bu dövrdə istifadə yoxdur",
-    "unavailableTitle": "İstifadə mövcud deyil",
-    "unavailableDescription": "Bu iş sahəsi üçün istifadə qurulmayıb. Burada istifadəni görməyi gözləyirsinizsə, dəstək xidməti ilə əlaqə saxlayın.",
     "orgSelfNotice": "Bu təşkilatda öz istifadənizi görürsünüz.",
+    "historyPartialNotice": "{{date}} tarixindən əvvəlki istifadə hələ mövcud deyil, ona görə bu cəmlər tam olmaya bilər.",
+    "historyNotBuiltNotice": "İstifadə tarixçəsi hələ mövcud deyil.",
     "viewDetails": "İstifadə təfərrüatlarına baxın",
     "orgSelfEntryTitle": "Sizin istifadəniz"
   },

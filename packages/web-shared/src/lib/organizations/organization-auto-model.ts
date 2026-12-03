@@ -34,6 +34,7 @@ import {
 import { isReleaseToggleEnabled } from '@kilocode/web-shared/lib/posthog-feature-flags';
 import { TRPCError } from '@trpc/server';
 import { getOrganizationGroupPolicyContext } from '@kilocode/web-shared/lib/organizations/organization-group-policy-context.server';
+import { getEnforcedModelAllowList } from '@kilocode/web-shared/lib/organizations/organization-model-allow-list';
 import {
   evaluateEffectiveModelAccessPolicy,
   getEffectiveModelDecision,
@@ -282,6 +283,7 @@ export async function validateOrganizationAutoTarget(
       organization.plan === 'enterprise' ? organization.settings.provider_allow_list : undefined,
     modelDenyList:
       organization.plan === 'enterprise' ? (organization.settings.model_deny_list ?? []) : [],
+    modelAllowList: getEnforcedModelAllowList(organization),
   };
 
   if (normalizedModelId.startsWith('kilo-auto/')) {

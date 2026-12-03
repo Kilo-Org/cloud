@@ -460,9 +460,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (ChatGPT арқылы кіру)",
         "xiaomi": "Xiaomi (пайдаланғанына қарай төлеу)",
-        "zai": "Z.ai (пайдаланғанына қарай төлеу)",
-        "bedrockByok": "Amazon Bedrock (тікелей)",
-        "vertexByok": "Google Vertex AI (тікелей)"
+        "zai": "Z.ai (пайдаланғанына қарай төлеу)"
       },
       "modelMappings": "Модель сәйкестіктері",
       "modelMappingsDescription": "Шлюз моделін теңшелген deployment атауына бағыттаңыз.",
@@ -4985,9 +4983,9 @@
     "topModels": "Жиі қолданылатын модельдер",
     "topFeatures": "Жиі қолданылатын функциялар",
     "emptyTitle": "Бұл кезеңде пайдалану жоқ",
-    "unavailableTitle": "Пайдалану қолжетімсіз",
-    "unavailableDescription": "Бұл жұмыс кеңістігі үшін пайдалану бапталмаған. Мұнда пайдалануды көруді күтсеңіз, қолдау қызметіне хабарласыңыз.",
     "orgSelfNotice": "Сіз осы ұйымдағы өз пайдалануыңызды көріп отырсыз.",
+    "historyPartialNotice": "{{date}} күніне дейінгі пайдалану деректері әзірге қолжетімсіз, сондықтан бұл жиынтықтар толық болмауы мүмкін.",
+    "historyNotBuiltNotice": "Пайдалану тарихы әзірге қолжетімсіз.",
     "viewDetails": "Пайдалану мәліметтерін көру",
     "orgSelfEntryTitle": "Сіздің пайдалануыңыз"
   },

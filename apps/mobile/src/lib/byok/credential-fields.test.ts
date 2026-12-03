@@ -26,7 +26,7 @@ describe('credentialForm', () => {
   });
 
   it('offers the IAM key pair and its region for the access-key Bedrock method', () => {
-    const form = credentialForm('bedrock-byok', 'accessKeys');
+    const form = credentialForm('bedrock', 'accessKeys');
     expect(form?.fields.map(field => field.id)).toEqual([
       'accessKeyId',
       'secretAccessKey',
@@ -41,7 +41,7 @@ describe('credentialForm', () => {
   });
 
   it('offers Vertex its project, location and service account', () => {
-    const form = credentialForm('vertex-byok', 'apiKey');
+    const form = credentialForm('vertex', 'apiKey');
     expect(form?.fields.map(field => field.id)).toEqual([
       'project',
       'location',

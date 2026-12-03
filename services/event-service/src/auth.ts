@@ -104,6 +104,8 @@ export type BearerAuthEnv = AuthEnv & {
   UTS_FEED?: UtsFeedBinding;
 };
 
+export type BearerAuthStage = 'bearer_gate' | 'legacy_auth' | 'uts_account';
+
 export type BearerAuthResult =
   | { outcome: 'user'; userId: string }
   | { outcome: 'unauthorized' }
@@ -119,10 +121,14 @@ export type BearerAuthResult =
 export async function authenticateBearer(
   token: string | null,
   env: BearerAuthEnv,
-  options: AuthenticateTokenOptions & { gate?: UtsUserGate<'connectTicket'> } = {}
+  options: AuthenticateTokenOptions & {
+    gate?: UtsUserGate<'connectTicket'>;
+    onStage?: (stage: BearerAuthStage) => void;
+  } = {}
 ): Promise<BearerAuthResult> {
   const gate = options.gate ?? eventServiceUserGate;
   const { ctx } = options;
+  options.onStage?.('bearer_gate');
   const decision = await gate.decide(
     token,
     { mode: env.USER_BEARER_ACCEPT, environment: env.WORKER_ENV, feed: env.UTS_FEED },
@@ -131,10 +137,12 @@ export async function authenticateBearer(
   );
   if (decision.kind === 'refused') return { outcome: 'refused', response: decision.response };
   if (decision.kind === 'legacy') {
+    options.onStage?.('legacy_auth');
     const auth = await authenticateToken(token, env, options);
     return auth ? { outcome: 'user', userId: auth.userId } : { outcome: 'unauthorized' };
   }
 
+  options.onStage?.('uts_account');
   const userId = decision.caller.userId;
   let account: KiloUserPepperResult | null | undefined;
   try {

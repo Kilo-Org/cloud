@@ -1,4 +1,6 @@
 import {
+  GATEWAY_CI_INFERENCE,
+  isGatewayCiClientId,
   UTS_CI_TOKEN_MAX_LIFETIME_SECONDS,
   UtsScopeSchema,
   type UtsEnvironment,
@@ -50,9 +52,9 @@ export const CI_PRODUCTION_REF = 'refs/heads/main';
  * load rule.
  */
 export const CI_LEGACY_SUBJECT_REPOSITORY = {
-  repository: 'Kilo-Org/kilocode',
-  repositoryId: '946087422',
-  repositoryOwnerId: '201822503',
+  repository: GATEWAY_CI_INFERENCE.repository,
+  repositoryId: GATEWAY_CI_INFERENCE.repositoryId,
+  repositoryOwnerId: GATEWAY_CI_INFERENCE.repositoryOwnerId,
 } as const;
 
 const NumericIdSchema = z.string().regex(/^[0-9]{1,20}$/);
@@ -99,6 +101,26 @@ export function workflowFile(jobWorkflowRef: string): string {
   return jobWorkflowRef.slice(0, jobWorkflowRef.indexOf('@'));
 }
 
+function isGatewayInferencePolicy(policy: CiPolicy): boolean {
+  if (!isGatewayCiClientId(policy.name)) return false;
+  const approved = GATEWAY_CI_INFERENCE.policies[policy.name];
+  return (
+    policy.repository === GATEWAY_CI_INFERENCE.repository &&
+    policy.repositoryId === GATEWAY_CI_INFERENCE.repositoryId &&
+    policy.repositoryOwnerId === GATEWAY_CI_INFERENCE.repositoryOwnerId &&
+    policy.environment === GATEWAY_CI_INFERENCE.environment &&
+    policy.refs.length === 1 &&
+    policy.refs[0] === GATEWAY_CI_INFERENCE.ref &&
+    policy.jobWorkflowRefs.length === 1 &&
+    policy.jobWorkflowRefs[0] === approved.workflowRef &&
+    policy.events.length === approved.events.length &&
+    approved.events.every(event => policy.events.includes(event)) &&
+    policy.scopes.length === 1 &&
+    policy.scopes[0] === GATEWAY_CI_INFERENCE.scope &&
+    policy.lifetimeSeconds === GATEWAY_CI_INFERENCE.lifetimeSeconds
+  );
+}
+
 /** The rules one policy breaks, each as a message that names no value. */
 function policyProblems(
   policy: CiPolicy,
@@ -113,6 +135,12 @@ function policyProblems(
   }
   if (hasDuplicates(policy.events)) problems.push(`${at}: events contains a duplicate`);
   if (hasDuplicates(policy.scopes)) problems.push(`${at}: scopes contains a duplicate`);
+  if (
+    (isGatewayCiClientId(policy.name) || policy.scopes.includes(GATEWAY_CI_INFERENCE.scope)) &&
+    !isGatewayInferencePolicy(policy)
+  ) {
+    problems.push(`${at}: Gateway CI inference requires its exact approved workflow policy`);
+  }
   for (const entry of policy.jobWorkflowRefs) {
     if (!entry.startsWith(`${policy.repository}/.github/workflows/`)) {
       problems.push(`${at}: a job workflow is not a workflow file of the repository`);
@@ -160,6 +188,15 @@ export function ciPolicyProblems(
   const problems = policies.flatMap(policy => policyProblems(policy, environment, scopes));
   if (hasDuplicates(policies.map(policy => policy.name))) {
     problems.push('two policies share a name');
+  }
+  const inferenceSubjects = new Set(
+    policies.filter(policy => isGatewayCiClientId(policy.name)).map(policy => policy.subject)
+  );
+  const dedicatedSubjects = policies
+    .filter(policy => inferenceSubjects.has(policy.subject))
+    .map(policy => policy.subject);
+  if (hasDuplicates(dedicatedSubjects)) {
+    problems.push('a Gateway CI inference subject is shared by multiple policies');
   }
   const selectors = policies.flatMap(policy =>
     policy.jobWorkflowRefs.map(

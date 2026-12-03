@@ -9,7 +9,7 @@
   // (panva/jose#892). The staging block inherits it.
   "compatibility_flags": ["nodejs_compat", "unhandled_rejection_after_microtask_checkpoint"],
   "dev": {
-    "port": 8800,
+    "port": 8821,
     "local_protocol": "http",
     "ip": "0.0.0.0",
   },
@@ -27,25 +27,11 @@
     "DIRECT_INGEST_PERCENT": "100",
     "DIRECT_INGEST_MAX_BYTES": "4194304",
     "SESSION_SHARE_TOKEN_MIN_IAT": "0",
-    // Where every runtime secret read goes: `secrets-store` (the Secrets Store binding below) or
-    // `sts` (the bundle over the `STS` binding). An absent value means `secrets-store`; any other
-    // value refuses every read. The `sts` source never falls back to the Secrets Store.
-    "SECRETS_SOURCE": "sts",
-    // Background check that the STS bundle and the Secrets Store hold the same
-    // SESSION_SHARE_JWT_SECRET bytes, under either source (src/secrets-compare.ts): once per
-    // isolate, on the first share token signed or accepted with this request's own read. Only
-    // `true` turns it on; it never changes the serving source or a response. Rollback is `false`
-    // and a redeploy.
-    "SECRETS_COMPARE_ENABLED": "true",
     "KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED": "true",
     "WORKER_ENV": "production",
     "USER_BEARER_ACCEPT": "legacy-and-uts",
-    // SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT is unset, which means `legacy-only`:
-    // POST /internal/session-access/invalidate accepts only X-Internal-Secret, exactly as before
-    // (src/session-access-invalidate-auth.ts). Accepting STS tokens needs the
-    // `session-ingest:session-access.invalidate` scope registered and granted to `web`, then a
-    // separate change that sets it and STS_ENVIRONMENT `production`. Rollback is a redeploy with
-    // it unset or `legacy-only` (README, "Session access invalidation credentials").
+    "SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT": "legacy-and-sts",
+    "STS_ENVIRONMENT": "production",
   },
   "observability": {
     "enabled": true,
@@ -142,8 +128,6 @@
     // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
     // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
     // session-ingest.yaml grants NEXTAUTH_SECRET, INTERNAL_API_SECRET and SESSION_SHARE_JWT_SECRET.
-    // While SECRETS_SOURCE is `secrets-store`, the only reader is the background comparison that
-    // SECRETS_COMPARE_ENABLED turns on.
     {
       "binding": "STS",
       "service": "sts",

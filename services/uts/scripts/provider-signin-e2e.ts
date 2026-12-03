@@ -377,6 +377,7 @@ async function main() {
           UTS_AUTHORITY_SYNC_MODE: 'on',
         }
       : {}),
+    SIGNIN_APPLE_ENABLED: 'true',
     SIGNIN_APPLE_CLIENT_ID: 'e2e-apple',
     SIGNIN_APPLE_TEAM_ID: 'E2ETEAM',
     SIGNIN_APPLE_KEY_ID: 'E2EKEY',

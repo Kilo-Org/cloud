@@ -199,6 +199,19 @@ index 8e3db51b445ff1826368354c355e2c46142b5f3c..dfc5c9fd12dbd8f16abd97d1287604e9
                  }, refHolder: refHolder, onSizeChanged: onSizeChanged, target: "Cell", renderItem: renderItem, extraData: extraData, CellRendererComponent: CellRendererComponent, ItemSeparatorComponent: ItemSeparatorComponent, horizontal: horizontal, hidden: hideStickyHeaderRelatedCell && currentStickyIndex === index, inverted: inverted }));
          })));
  };
+diff --git a/dist/recyclerview/viewability/ViewabilityManager.js b/dist/recyclerview/viewability/ViewabilityManager.js
+index 67e342b5669223330d2c72554759729cd14fde81..022a2a49299cef504e009f94fa175f034423b396 100644
+--- a/dist/recyclerview/viewability/ViewabilityManager.js
++++ b/dist/recyclerview/viewability/ViewabilityManager.js
+@@ -33,7 +33,7 @@ export default class ViewabilityManager {
+                 this.rvManager.firstItemOffset;
+             this.viewabilityHelpers.forEach((viewabilityHelper) => {
+                 var _a;
+-                viewabilityHelper.updateViewableItems((_a = this.rvManager.props.horizontal) !== null && _a !== void 0 ? _a : false, scrollOffset, listSize, (index) => this.rvManager.getLayout(index), newViewableIndices);
++                viewabilityHelper.updateViewableItems((_a = this.rvManager.props.horizontal) !== null && _a !== void 0 ? _a : false, scrollOffset, listSize, (index) => this.rvManager.tryGetLayout(index), newViewableIndices);
+             });
+         };
+         this.clearLastReportedViewableIndices = () => {
 diff --git a/src/recyclerview/RecyclerView.tsx b/src/recyclerview/RecyclerView.tsx
 index 3c25e7e893004932b8a13072e01fe2a940d365d4..a0196ee3aae62dec5a2f0f0a4015b18abcdc60c6 100644
 --- a/src/recyclerview/RecyclerView.tsx
@@ -411,3 +424,16 @@ index a652beb166da2f4b8f2bfdb796e06a0501ea09d3..456964c7162482dbc5c92c5fbc4dccfc
                }}
                refHolder={refHolder}
                onSizeChanged={onSizeChanged}
+diff --git a/src/recyclerview/viewability/ViewabilityManager.ts b/src/recyclerview/viewability/ViewabilityManager.ts
+index 972c20f7bd2c4bc480c02f5d5dac407ead23c9fd..8e58002fab70c3916a814391d1d2f6af8a76e09e 100644
+--- a/src/recyclerview/viewability/ViewabilityManager.ts
++++ b/src/recyclerview/viewability/ViewabilityManager.ts
+@@ -83,7 +83,7 @@ export default class ViewabilityManager<T> {
+         this.rvManager.props.horizontal ?? false,
+         scrollOffset,
+         listSize,
+-        (index: number) => this.rvManager.getLayout(index),
++        (index: number) => this.rvManager.tryGetLayout(index),
+         newViewableIndices
+       );
+     });

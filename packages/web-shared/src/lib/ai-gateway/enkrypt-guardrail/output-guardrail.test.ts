@@ -27,7 +27,7 @@ import {
   type EnkryptOutputScan,
 } from './output-guardrail';
 
-const mockedFlushCalls = jest.fn(async () => {});
+const mockedWrittenCalls = jest.fn(async () => {});
 
 jest.mock('next/server', () => ({
   ...jest.requireActual<Record<string, unknown>>('next/server'),
@@ -49,13 +49,13 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/limits', () => 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/call-counter', () => ({
   countEnkryptCalls: () => ({
     fetch: (...args: Parameters<typeof fetch>) => fetch(...args),
-    flush: mockedFlushCalls,
+    written: mockedWrittenCalls,
   }),
   enkryptCallRateLimiter: { tryAcquire: jest.fn(() => true) },
 }));
 
 const mockedAfter = jest.mocked(after);
-const mockedFlush = jest.mocked(mockedFlushCalls);
+const mockedWritten = jest.mocked(mockedWrittenCalls);
 const mockedRecordUsage = jest.mocked(recordEnkryptUsage);
 
 const KINDS = ['chat_completions', 'messages', 'responses'] as const;
@@ -395,7 +395,7 @@ beforeEach(() => {
   jest.replaceProperty(process, 'env', { ...process.env, ENKRYPT_API_KEY: 'test-enkrypt-key' });
   mockedAfter.mockReset();
   mockedRecordUsage.mockReset().mockResolvedValue(undefined);
-  mockedFlush.mockClear();
+  mockedWritten.mockClear();
   jest.spyOn(console, 'debug').mockImplementation(() => {});
   jest.spyOn(console, 'warn').mockImplementation(() => {});
 });
@@ -1230,7 +1230,7 @@ describe('guardEnkryptOutput', () => {
         await new Promise(resolve => setImmediate(resolve));
 
         expect(mockedRecordUsage).toHaveBeenCalled();
-        expect(mockedFlush).toHaveBeenCalledTimes(1);
+        expect(mockedWritten).toHaveBeenCalledTimes(1);
       }
     );
 

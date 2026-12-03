@@ -15,6 +15,7 @@ import {
   UTS_GUIDED_RESUME_SCOPE,
   UTS_GUIDED_START_PATH,
   UTS_GUIDED_START_SCOPE,
+  type GuidedImportBinding,
   type UtsGuidedProvider,
 } from '@kilocode/uts-contracts';
 import type { GuidedWorkosBinding } from '@kilocode/web-shared/lib/uts-bff/guided-method-key';
@@ -81,13 +82,15 @@ export async function startGuidedProvider(
   provider: UtsGuidedProvider,
   expiresAt: number,
   workos?: GuidedWorkosBinding,
-  flowId?: string
+  flowId?: string,
+  importBinding?: GuidedImportBinding
 ) {
   const request = GuidedStartRequestSchema.safeParse({
     intent_id: intentId,
     provider,
     expires_at: new Date(expiresAt).toISOString(),
     ...(flowId ? { flow_id: flowId } : {}),
+    ...(importBinding ? { import_binding: importBinding } : {}),
     ...(provider === 'workos' && workos
       ? {
           sso_authority: {

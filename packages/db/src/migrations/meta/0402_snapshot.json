@@ -1,6 +1,6 @@
 {
-  "id": "d6c97f82-3e8a-4a12-a8c3-b2f383ba993c",
-  "prevId": "f5ff6cdc-79dc-4101-af14-2bda0467b5f1",
+  "id": "64cad28c-4d4a-4618-a3c3-8a949a190de9",
+  "prevId": "62810895-141e-47db-907d-3220b282edfb",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -25078,152 +25078,6 @@
       },
       "isRLSEnabled": false
     },
-    "public.leaderboard_usage_hourly": {
-      "name": "leaderboard_usage_hourly",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true,
-          "default": "pg_catalog.gen_random_uuid()"
-        },
-        "hour_start": {
-          "name": "hour_start",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "provider": {
-          "name": "provider",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "requested_model": {
-          "name": "requested_model",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "model": {
-          "name": "model",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "inference_provider": {
-          "name": "inference_provider",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "mode": {
-          "name": "mode",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "is_user_byok": {
-          "name": "is_user_byok",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "input_tokens": {
-          "name": "input_tokens",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "output_tokens": {
-          "name": "output_tokens",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "cache_hit_tokens": {
-          "name": "cache_hit_tokens",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "cost_microdollars": {
-          "name": "cost_microdollars",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "request_count": {
-          "name": "request_count",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "error_count": {
-          "name": "error_count",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": true
-        }
-      },
-      "indexes": {
-        "IDX_leaderboard_usage_hourly_hour_start": {
-          "name": "IDX_leaderboard_usage_hourly_hour_start",
-          "columns": [
-            {
-              "expression": "hour_start",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.leaderboard_usage_hours": {
-      "name": "leaderboard_usage_hours",
-      "schema": "",
-      "columns": {
-        "hour_start": {
-          "name": "hour_start",
-          "type": "timestamp with time zone",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "rows": {
-          "name": "rows",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "built_at": {
-          "name": "built_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
     "public.magic_link_tokens": {
       "name": "magic_link_tokens",
       "schema": "",
@@ -29644,6 +29498,22 @@
           "method": "btree",
           "with": {}
         },
+        "IDX_organizations_live_normalized_sso_domain": {
+          "name": "IDX_organizations_live_normalized_sso_domain",
+          "columns": [
+            {
+              "expression": "lower(\"sso_domain\")",
+              "asc": true,
+              "isExpression": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"organizations\".\"deleted_at\" IS NULL AND \"organizations\".\"sso_domain\" IS NOT NULL",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
         "IDX_organizations_parent_organization_id": {
           "name": "IDX_organizations_parent_organization_id",
           "columns": [
@@ -30697,12 +30567,6 @@
         "hosted_domain": {
           "name": "hosted_domain",
           "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "uts_import_proof": {
-          "name": "uts_import_proof",
-          "type": "jsonb",
           "primaryKey": false,
           "notNull": false
         },
@@ -44743,9 +44607,9 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
-    "public.uts_account_import_checkpoint": {
+    "web_uts_import.uts_account_import_checkpoint": {
       "name": "uts_account_import_checkpoint",
-      "schema": "",
+      "schema": "web_uts_import",
       "columns": {
         "mode": {
           "name": "mode",
@@ -44761,7 +44625,7 @@
         },
         "cursor": {
           "name": "cursor",
-          "type": "text",
+          "type": "integer",
           "primaryKey": false,
           "notNull": false
         },
@@ -44817,14 +44681,14 @@
       "checkConstraints": {
         "uts_import_checkpoint_mode_check": {
           "name": "uts_import_checkpoint_mode_check",
-          "value": "\"uts_account_import_checkpoint\".\"mode\" IN ('dry-run', 'canary', 'all')"
+          "value": "\"web_uts_import\".\"uts_account_import_checkpoint\".\"mode\" IN ('dry-run', 'canary', 'all')"
         }
       },
       "isRLSEnabled": false
     },
-    "public.uts_account_import_drain_state": {
+    "web_uts_import.uts_account_import_drain_state": {
       "name": "uts_account_import_drain_state",
-      "schema": "",
+      "schema": "web_uts_import",
       "columns": {
         "singleton": {
           "name": "singleton",
@@ -44862,20 +44726,26 @@
       "checkConstraints": {
         "uts_import_drain_state_singleton_check": {
           "name": "uts_import_drain_state_singleton_check",
-          "value": "\"uts_account_import_drain_state\".\"singleton\""
+          "value": "\"web_uts_import\".\"uts_account_import_drain_state\".\"singleton\""
         }
       },
       "isRLSEnabled": false
     },
-    "public.uts_account_import_outbox": {
+    "web_uts_import.uts_account_import_outbox": {
       "name": "uts_account_import_outbox",
-      "schema": "",
+      "schema": "web_uts_import",
       "columns": {
-        "user_id": {
-          "name": "user_id",
+        "subject_key": {
+          "name": "subject_key",
           "type": "text",
           "primaryKey": true,
           "notNull": true
+        },
+        "user_id": {
+          "name": "user_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
         },
         "status": {
           "name": "status",
@@ -44936,14 +44806,14 @@
               "nulls": "last"
             },
             {
-              "expression": "user_id",
+              "expression": "subject_key",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
             }
           ],
           "isUnique": false,
-          "where": "\"uts_account_import_outbox\".\"status\" = 'pending'",
+          "where": "\"web_uts_import\".\"uts_account_import_outbox\".\"status\" = 'pending'",
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -44959,7 +44829,7 @@
             }
           ],
           "isUnique": false,
-          "where": "\"uts_account_import_outbox\".\"status\" = 'pending'",
+          "where": "\"web_uts_import\".\"uts_account_import_outbox\".\"status\" = 'pending'",
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -44967,68 +44837,180 @@
       },
       "foreignKeys": {},
       "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
+      "uniqueConstraints": {
+        "uts_account_import_outbox_user_id_unique": {
+          "name": "uts_account_import_outbox_user_id_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "user_id"
+          ]
+        }
+      },
       "policies": {},
       "checkConstraints": {
         "uts_import_outbox_status_check": {
           "name": "uts_import_outbox_status_check",
-          "value": "\"uts_account_import_outbox\".\"status\" IN ('pending', 'completed', 'deleted', 'refused', 'conflict')"
+          "value": "\"web_uts_import\".\"uts_account_import_outbox\".\"status\" IN ('pending', 'completed', 'deleted', 'refused', 'conflict')"
+        },
+        "uts_import_outbox_deleted_id_check": {
+          "name": "uts_import_outbox_deleted_id_check",
+          "value": "(\"web_uts_import\".\"uts_account_import_outbox\".\"status\" = 'deleted') = (\"web_uts_import\".\"uts_account_import_outbox\".\"user_id\" IS NULL)"
         },
         "uts_import_outbox_claim_check": {
           "name": "uts_import_outbox_claim_check",
-          "value": "(\"uts_account_import_outbox\".\"status\" = 'pending' OR \"uts_account_import_outbox\".\"claim_id\" IS NULL)\n          AND (NOT \"uts_account_import_outbox\".\"signaled_during_claim\" OR \"uts_account_import_outbox\".\"claim_id\" IS NOT NULL)"
+          "value": "(\"web_uts_import\".\"uts_account_import_outbox\".\"status\" = 'pending' OR \"web_uts_import\".\"uts_account_import_outbox\".\"claim_id\" IS NULL)\n          AND (NOT \"web_uts_import\".\"uts_account_import_outbox\".\"signaled_during_claim\" OR \"web_uts_import\".\"uts_account_import_outbox\".\"claim_id\" IS NOT NULL)"
         }
       },
       "isRLSEnabled": false
     },
-    "public.uts_guided_subject_reservations": {
-      "name": "uts_guided_subject_reservations",
-      "schema": "",
+    "web_uts_import.uts_auth_import_handoffs": {
+      "name": "uts_auth_import_handoffs",
+      "schema": "web_uts_import",
       "columns": {
-        "subject_digest": {
-          "name": "subject_digest",
-          "type": "text",
+        "id": {
+          "name": "id",
+          "type": "uuid",
           "primaryKey": true,
           "notNull": true
         },
-        "kilo_user_id": {
-          "name": "kilo_user_id",
+        "user_id": {
+          "name": "user_id",
           "type": "text",
           "primaryKey": false,
           "notNull": false
         },
-        "attempt_id": {
-          "name": "attempt_id",
-          "type": "uuid",
+        "observation": {
+          "name": "observation",
+          "type": "jsonb",
           "primaryKey": false,
           "notNull": false
         },
-        "dispatch_replayed": {
-          "name": "dispatch_replayed",
+        "settlement": {
+          "name": "settlement",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "settlement_attempted_at": {
+          "name": "settlement_attempted_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "cancelled": {
+          "name": "cancelled",
           "type": "boolean",
           "primaryKey": false,
           "notNull": true,
           "default": false
         },
-        "confirmed_at": {
-          "name": "confirmed_at",
+        "receipt_provider": {
+          "name": "receipt_provider",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "receipt_method": {
+          "name": "receipt_method",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "receipt_at": {
+          "name": "receipt_at",
           "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
         },
-        "quarantined_at": {
-          "name": "quarantined_at",
+        "receipt_order": {
+          "name": "receipt_order",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "hold_until": {
+          "name": "hold_until",
           "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
         }
       },
       "indexes": {
-        "idx_uts_guided_subject_reservations_user": {
-          "name": "idx_uts_guided_subject_reservations_user",
+        "IDX_uts_auth_import_handoffs_expiry": {
+          "name": "IDX_uts_auth_import_handoffs_expiry",
           "columns": [
             {
-              "expression": "kilo_user_id",
+              "expression": "expires_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_uts_auth_import_handoffs_settlement_sweep": {
+          "name": "IDX_uts_auth_import_handoffs_settlement_sweep",
+          "columns": [
+            {
+              "expression": "coalesce(\"settlement_attempted_at\", \"expires_at\")",
+              "asc": true,
+              "isExpression": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"web_uts_import\".\"uts_auth_import_handoffs\".\"settlement\" IS NOT NULL",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_uts_auth_import_handoffs_user": {
+          "name": "IDX_uts_auth_import_handoffs_user",
+          "columns": [
+            {
+              "expression": "user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_uts_auth_import_handoffs_method": {
+          "name": "IDX_uts_auth_import_handoffs_method",
+          "columns": [
+            {
+              "expression": "receipt_provider",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "receipt_method",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "receipt_at",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -45040,7 +45022,126 @@
           "with": {}
         }
       },
-      "foreignKeys": {},
+      "foreignKeys": {
+        "FK_uts_auth_import_handoffs_method": {
+          "name": "FK_uts_auth_import_handoffs_method",
+          "tableFrom": "uts_auth_import_handoffs",
+          "tableTo": "user_auth_provider",
+          "columnsFrom": [
+            "receipt_provider",
+            "receipt_method"
+          ],
+          "columnsTo": [
+            "provider",
+            "provider_account_id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "web_uts_import.uts_mailbox_proof_corrections": {
+      "name": "uts_mailbox_proof_corrections",
+      "schema": "web_uts_import",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "user_id": {
+          "name": "user_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "provider": {
+          "name": "provider",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "provider_account_id": {
+          "name": "provider_account_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "expected_verified_email": {
+          "name": "expected_verified_email",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "observed_at": {
+          "name": "observed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "IDX_uts_mailbox_proof_corrections_user": {
+          "name": "IDX_uts_mailbox_proof_corrections_user",
+          "columns": [
+            {
+              "expression": "user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_uts_mailbox_proof_corrections_method": {
+          "name": "IDX_uts_mailbox_proof_corrections_method",
+          "columns": [
+            {
+              "expression": "provider",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "provider_account_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "FK_uts_mailbox_proof_corrections_method": {
+          "name": "FK_uts_mailbox_proof_corrections_method",
+          "tableFrom": "uts_mailbox_proof_corrections",
+          "tableTo": "user_auth_provider",
+          "columnsFrom": [
+            "provider",
+            "provider_account_id"
+          ],
+          "columnsTo": [
+            "provider",
+            "provider_account_id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
@@ -45818,7 +45919,9 @@
     }
   },
   "enums": {},
-  "schemas": {},
+  "schemas": {
+    "web_uts_import": "web_uts_import"
+  },
   "sequences": {
     "public.kilocode_users_user_numeric_id_seq": {
       "name": "kilocode_users_user_numeric_id_seq",
@@ -45837,6 +45940,16 @@
       "startWith": "1",
       "minValue": "1",
       "maxValue": "2147483647",
+      "cache": "1",
+      "cycle": false
+    },
+    "web_uts_import.uts_auth_import_receipt_seq": {
+      "name": "uts_auth_import_receipt_seq",
+      "schema": "web_uts_import",
+      "increment": "1",
+      "startWith": "1",
+      "minValue": "1",
+      "maxValue": "9223372036854775807",
       "cache": "1",
       "cycle": false
     }

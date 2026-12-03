@@ -2,6 +2,7 @@ import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { listDirectoriesOnConnection } from '@kilocode/cloud-agent-sdk/list-directories';
+import { CommandDeliveredError } from '@kilocode/cloud-agent-sdk/user-web-connection';
 
 import { createKiloAppQueryClient } from '@/lib/query-client';
 import { setTelemetrySink, type TelemetryEvent } from '@/lib/telemetry/error-sink';
@@ -134,6 +135,23 @@ describe('useListDirectories error reporting', () => {
     await waitForRealTimers(() => api().state?.phase === 'unsupported');
 
     expect(api().state).toEqual({ phase: 'unsupported', path: 'src' });
+    expect(events).toEqual([]);
+    unmount();
+  });
+
+  it('sends no event when the session owner is gone: the picker renders its retryable state', async () => {
+    listFn.mockResolvedValue({
+      ok: false,
+      reason: 'transport',
+      cause: new CommandDeliveredError('Session owner not found'),
+    });
+    const { api, unmount } = await mount();
+
+    act(() => {
+      api().list('src');
+    });
+    await waitForRealTimers(() => api().state?.phase === 'retryable');
+
     expect(events).toEqual([]);
     unmount();
   });

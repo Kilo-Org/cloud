@@ -7,6 +7,7 @@ import {
 import * as z from 'zod';
 
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
+import { getEnforcedModelAllowList } from '@kilocode/web-shared/lib/organizations/organization-model-allow-list';
 import {
   normalizeInferenceProviderId,
   normalizeInferenceProviderIds,
@@ -208,6 +209,7 @@ function organizationAccessCacheKey(
   defaultPolicies?: OrganizationGroupPolicies
 ) {
   const settings = OrganizationSettingsSchema.parse(organization.settings);
+  const modelAllowList = getEnforcedModelAllowList(organization);
   return JSON.stringify({
     plan: organization.plan,
     providerAllowList:
@@ -215,6 +217,7 @@ function organizationAccessCacheKey(
         ? null
         : normalizeInferenceProviderIds(settings.provider_allow_list).toSorted(),
     modelDenyList: (settings.model_deny_list ?? []).map(normalizeModelId).toSorted(),
+    modelAllowList: modelAllowList ? [...modelAllowList].toSorted() : null,
     defaultPolicies: defaultPolicies ?? null,
   });
 }

@@ -108,8 +108,13 @@ export function initSentry(optionalConsented: boolean, extras?: SentryInitExtras
         }),
         // Registered explicitly (not via the default list) under a name
         // unique per init — see the integrations lifecycle note above.
+        // Android's platform profiler is the ART method-tracing sampler; the
+        // SDK stops it through `Debug.stopMethodTracing`, and on some devices
+        // that path aborts with `invalid pthread_t … passed to
+        // pthread_getcpuclockid` (KILO-APP-1Q). Hermes JS profiling is
+        // unaffected and stays on both platforms.
         {
-          ...Sentry.hermesProfilingIntegration(),
+          ...Sentry.hermesProfilingIntegration({ platformProfilers: Platform.OS !== 'android' }),
           name: `HermesProfiling#${(profilerRegistrations += 1)}`,
         },
       ]

@@ -73,21 +73,40 @@ enum HomeWidgetRefreshStore {
     return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
   }
 
+  struct KeychainError: Error {
+    let status: OSStatus
+
+    var isUnavailable: Bool {
+      status == errSecInteractionNotAllowed || status == errSecNotAvailable
+    }
+  }
+
   static func configure(_ config: [String: Any]) throws {
+    var reloadTimeline = false
+    defer { if reloadTimeline { WidgetCenter.shared.reloadTimelines(ofKind: widgetName) } }
     let stored: Void? = try locked { defaults in
+      let data = try JSONSerialization.data(withJSONObject: config)
       let previous = context()
       if previous?["scopeKey"] as? String != config["scopeKey"] as? String ||
-         previous?["accountEpoch"] as? Int != config["accountEpoch"] as? Int { clearLocked(defaults) }
-      let data = try JSONSerialization.data(withJSONObject: config)
-      var query = keyQuery
-      query[kSecValueData as String] = data
-      query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-      SecItemDelete(keyQuery as CFDictionary)
-      guard SecItemAdd(query as CFDictionary, nil) == errSecSuccess else {
-        throw NSError(domain: service, code: 1, userInfo: [NSLocalizedDescriptionKey: "Cannot protect widget authentication"])
+         previous?["accountEpoch"] as? Int != config["accountEpoch"] as? Int {
+        // An unreadable credential cannot prove it belongs to the new scope.
+        // Retire its display and generation, without deleting the keychain item.
+        reloadTimeline = defaults.object(forKey: timelineKey) != nil ||
+          defaults.string(forKey: "homeWidgetGeneration") != nil
+        clearWidgetDataLocked(defaults)
       }
+      let query = keyQuery
+      let attributes: [String: Any] = [
+        kSecValueData as String: data,
+        kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+      ]
+      var status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+      if status == errSecItemNotFound {
+        status = SecItemAdd(query.merging(attributes) { _, attribute in attribute } as CFDictionary, nil)
+      }
+      guard status == errSecSuccess else { throw KeychainError(status: status) }
+      reloadTimeline = true
       defaults.set(UUID().uuidString, forKey: "homeWidgetGeneration")
-      defaults.removeObject(forKey: "homeWidgetTerminalFence")
       saveJSON(defaults, config["data"], key: "homeWidgetData")
       saveJSON(defaults, config["home"], key: "homeWidgetPresentation")
       defaults.set(config["refreshAt"], forKey: "homeWidgetRefreshAt")
@@ -98,13 +117,16 @@ enum HomeWidgetRefreshStore {
     guard stored != nil else {
       throw NSError(domain: service, code: 3, userInfo: [NSLocalizedDescriptionKey: "Widget storage unavailable"])
     }
-    WidgetCenter.shared.reloadTimelines(ofKind: widgetName)
   }
 
   static func clearLocked(_ defaults: UserDefaults) {
     SecItemDelete(keyQuery as CFDictionary)
-    defaults.set(UUID().uuidString, forKey: "homeWidgetGeneration")
-    for key in ["homeWidgetData", "homeWidgetPresentation", "homeWidgetRefreshAt", "homeWidgetRefreshDelay", "homeWidgetTerminalFence", timelineKey] {
+    clearWidgetDataLocked(defaults)
+  }
+
+  private static func clearWidgetDataLocked(_ defaults: UserDefaults) {
+    defaults.removeObject(forKey: "homeWidgetGeneration")
+    for key in ["homeWidgetData", "homeWidgetPresentation", "homeWidgetRefreshAt", "homeWidgetRefreshDelay", timelineKey] {
       defaults.removeObject(forKey: key)
     }
     defaults.synchronize()
@@ -117,7 +139,9 @@ enum HomeWidgetRefreshStore {
   static func fixture(_ enabled: Bool) {
     locked { defaults in
       defaults.set(enabled, forKey: "homeWidgetFixture")
-      defaults.set(UUID().uuidString, forKey: "homeWidgetGeneration")
+      if defaults.string(forKey: "homeWidgetGeneration") != nil {
+        defaults.set(UUID().uuidString, forKey: "homeWidgetGeneration")
+      }
       defaults.synchronize()
     }
   }
@@ -134,7 +158,7 @@ enum HomeWidgetRefreshStore {
   static func current(_ defaults: UserDefaults, _ config: [String: Any], _ generation: String) -> Bool {
     guard !defaults.bool(forKey: "homeWidgetFixture"),
           defaults.string(forKey: "homeWidgetGeneration") == generation,
-          let latest = context() ?? defaults.dictionary(forKey: "homeWidgetTerminalFence") else { return false }
+          let latest = context() else { return false }
     return latest["scopeKey"] as? String == config["scopeKey"] as? String &&
       latest["accountEpoch"] as? Int == config["accountEpoch"] as? Int
   }
@@ -206,7 +230,6 @@ enum HomeWidgetRefreshStore {
         locked { defaults in
           if current(defaults, config, generation) {
             clearLocked(defaults)
-            defaults.set(["scopeKey": config["scopeKey"]!, "accountEpoch": config["accountEpoch"]!], forKey: "homeWidgetTerminalFence")
             let copy = config["copy"] as? [String: String] ?? [:]
             let status = copy["privacy"].flatMap { $0.isEmpty ? nil : $0 } ?? copy["signed_out"] ?? ""
             var props: [String: Any] = ["statusLine": status, "countLines": [], "primaryCount": 0,

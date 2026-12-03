@@ -75,6 +75,17 @@ ALTER FUNCTION uts.import_account(text, text, text, text, uts.account_status, js
 REVOKE EXECUTE ON FUNCTION uts.import_account_rows(text, text, text, text, uts.account_status, jsonb, jsonb, jsonb, text, bigint)
   FROM uts_app;
 
+CREATE FUNCTION uts.has_qualifying_sso_method(p_connection_id uuid, p_email text) RETURNS boolean
+LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp
+AS $$
+  SELECT EXISTS (
+    SELECT 1 FROM uts.sso_connections AS connection
+    JOIN uts.sso_domains AS domain ON domain.org_id = connection.org_id
+    WHERE connection.id = p_connection_id AND connection.status = 'active' AND domain.status = 'verified'
+      AND domain.domain = split_part(p_email, '@', 2)
+  )
+$$;
+
 CREATE FUNCTION uts.import_account(
   p_environment text, p_workload text, p_app_user_id text, p_primary_email text,
   p_status uts.account_status, p_identities jsonb, p_sso_authority jsonb, p_passkeys jsonb,
@@ -141,10 +152,14 @@ BEGIN
     SELECT 1 FROM uts.credential_removal_fences AS fence
     WHERE fence.subject = p_app_user_id AND (
       (jsonb_array_length(p_identities) = 0 AND jsonb_array_length(p_passkeys) = 0)
-      OR (jsonb_array_length(p_passkeys) = 0 AND (
-        fence.legacy_class = 'passkey' OR (fence.legacy_class = 'sso' AND NOT EXISTS (
-          SELECT 1 FROM jsonb_array_elements(p_identities) AS identity WHERE identity ->> 'provider' = 'workos'
-        ))
+      OR (fence.legacy_class = 'passkey' AND jsonb_array_length(p_passkeys) = 0)
+      OR (fence.legacy_class = 'sso' AND (
+        jsonb_array_length(p_passkeys) = 0 OR uts.sso_required_for(p_primary_email)
+      ) AND NOT EXISTS (
+        SELECT 1 FROM jsonb_array_elements(p_identities) AS identity
+        JOIN uts.sso_connections AS connection ON connection.workos_connection_id = identity ->> 'workos_connection_id'
+        WHERE identity ->> 'provider' = 'workos'
+          AND uts.has_qualifying_sso_method(connection.id, coalesce(identity ->> 'verified_email', p_primary_email))
       ))
     )
   ) THEN
@@ -456,6 +471,7 @@ BEGIN
   ELSE
     -- Lock order matches import: subject, then primary email. Take the row lock before revoking
     -- or evaluating the remaining methods; no Web email sync can run under this subject lock.
+    PERFORM pg_advisory_xact_lock_shared(uts.sso_domain_lock_key(split_part(holder.primary_email, '@', 2)));
     PERFORM pg_advisory_xact_lock(hashtextextended('uts.primary_email:' || holder.primary_email, 0));
     PERFORM 1 FROM uts.accounts AS account WHERE account.id = p_subject FOR UPDATE;
     outcome := 'already_applied';
@@ -474,23 +490,27 @@ BEGIN
         RETURNING uts.identity_credential_ref(method.provider, method.provider_subject) INTO effective_ref_value;
         removed := FOUND;
       END IF;
-      IF removed THEN
-        -- The Tier A gate requires a passkey if held, then SSO if linked, else any method.
-        IF notice_method IN ('passkey', 'workos') AND NOT EXISTS (
+    END IF;
+    IF holder.credential_import_version IS NOT NULL THEN
+      -- The snapshot can already omit the exact old key if it followed the Web unlink.
+      -- A newer import protects its keys from deletion, not a weaker proof class from containment.
+      IF notice_method = 'passkey' AND NOT EXISTS (
+        SELECT 1 FROM uts.passkey_credentials AS key WHERE key.account_id = p_subject
+      ) THEN
+        strongest_class_lost := 'passkey';
+      ELSIF notice_method = 'workos' AND (
+        uts.sso_required_for(holder.primary_email) OR NOT EXISTS (
           SELECT 1 FROM uts.passkey_credentials AS key WHERE key.account_id = p_subject
-        ) THEN
-          IF notice_method = 'passkey' THEN
-            strongest_class_lost := 'passkey';
-          ELSIF NOT EXISTS (
-            SELECT 1 FROM uts.sign_in_methods AS method WHERE method.account_id = p_subject AND method.provider = 'workos'
-          ) THEN
-            strongest_class_lost := 'sso';
-          END IF;
-        END IF;
-        quarantine := NOT holder.credential_recovery_required AND (
-          strongest_class_lost IS NOT NULL OR NOT uts.has_usable_sign_in_method(p_subject, holder.primary_email)
-        );
+        )
+      ) AND NOT EXISTS (
+        SELECT 1 FROM uts.sign_in_methods AS method WHERE method.account_id = p_subject AND method.provider = 'workos'
+          AND uts.has_qualifying_sso_method(method.sso_connection_id, coalesce(method.verified_email, holder.primary_email))
+      ) THEN
+        strongest_class_lost := 'sso';
       END IF;
+      quarantine := NOT holder.credential_recovery_required AND (
+        strongest_class_lost IS NOT NULL OR NOT uts.has_usable_sign_in_method(p_subject, holder.primary_email)
+      );
     END IF;
   END IF;
 

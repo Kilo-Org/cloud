@@ -436,6 +436,9 @@ describe('the UTS configs themselves', () => {
       expect.stringContaining(
         '(top level): binds STS as sts-staging/SecretsBroker/uts; expected sts/SecretsBroker/uts'
       ),
+      expect.stringContaining(
+        '(top level): binds STS_ROTATION as nothing; expected sts/SecretsBroker/uts-login-rotation'
+      ),
     ]);
   });
 
@@ -668,13 +671,13 @@ describe('the UTS configs themselves', () => {
     }
   });
 
-  it('leave the HTTPS feed off in production, and on in staging and the local block, each naming its own STS issuer', () => {
+  it('enables the HTTPS feed in each block with its own STS issuer', () => {
     const feed = configAt(FEED_CONFIG).config;
     const varsOf = (vars: Record<string, unknown> | undefined) => ({
       enabled: vars?.FEED_HTTPS_ENABLED,
       sts: vars?.STS_URL,
     });
-    expect(varsOf(feed.vars)).toEqual({ enabled: undefined, sts: undefined });
+    expect(varsOf(feed.vars)).toEqual({ enabled: 'true', sts: STS_ISSUERS.production });
     expect(varsOf(feed.env?.staging?.vars)).toEqual({
       enabled: 'true',
       sts: STS_ISSUERS.staging,
@@ -683,6 +686,24 @@ describe('the UTS configs themselves', () => {
       enabled: 'true',
       sts: LOCAL_STS_ISSUER,
     });
+  });
+
+  it('binds the HTTPS rate limiters only to the deployed production feed', () => {
+    const feed = configAt(FEED_CONFIG).config;
+    expect(feed.ratelimits).toEqual([
+      {
+        name: 'HTTPS_FEED_LIMITER',
+        namespace_id: '1035',
+        simple: { limit: 3600, period: 10 },
+      },
+      {
+        name: 'HTTPS_FEED_UPSTREAM_LIMITER',
+        namespace_id: '1036',
+        simple: { limit: 40, period: 10 },
+      },
+    ]);
+    expect(feed.env?.staging?.ratelimits).toBeUndefined();
+    expect(feed.env?.local?.ratelimits).toBeUndefined();
   });
 
   it('keeps one distinct kilo-web public key per deployed environment', async () => {
@@ -829,6 +850,17 @@ describe('the UTS configs themselves', () => {
       };
     });
     expect(utsConfigProblems(withLocal)).toEqual([]);
+  });
+
+  it('configures Apple credentials for production with its sign-in switch off', () => {
+    const mint = configAt(MINT_CONFIG).config;
+    expect(mint.vars).toMatchObject({
+      SIGNIN_APPLE_ENABLED: 'false',
+      SIGNIN_APPLE_CLIENT_ID: 'ai.kilo.web',
+      SIGNIN_APPLE_TEAM_ID: expect.any(String),
+      SIGNIN_APPLE_KEY_ID: expect.any(String),
+    });
+    expect(mint.env?.staging?.vars?.SIGNIN_APPLE_ENABLED).toBeUndefined();
   });
 
   it('leave the home-widget exchange off in every mint block, and fail a malformed or production switch', () => {

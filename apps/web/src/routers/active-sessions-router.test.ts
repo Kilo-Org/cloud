@@ -1,5 +1,7 @@
 import { describe, expect, it, jest, beforeAll, afterEach } from '@jest/globals';
 import jwt from 'jsonwebtoken';
+import { SignJWT } from 'jose';
+import { randomUUID } from 'node:crypto';
 import { TRPCError } from '@trpc/server';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { and, eq } from 'drizzle-orm';
@@ -12,8 +14,35 @@ import {
   organization_memberships,
 } from '@kilocode/db/schema';
 import type { User, Organization } from '@kilocode/db/schema';
-import type { createCallerForUser as CreateCallerForUser } from '@/routers/test-utils';
+import type {
+  createCallerForUser as CreateCallerForUser,
+  createSessionCallerForUser as CreateSessionCallerForUser,
+} from '@/routers/test-utils';
 import { CONTROL_PLANE_UPSTREAM_BUDGET_MS } from '@/lib/bounded-service-fetch';
+
+let mockWorkerUrl = 'http://localhost:8821';
+const mockBrowserSessionSetup = jest.fn<(...args: unknown[]) => unknown>();
+const mockReadBrowserAuthority = jest.fn<(...args: unknown[]) => Promise<unknown>>();
+const mockMintAccountToken = jest.fn<(...args: unknown[]) => Promise<unknown>>();
+
+jest.mock('@kilocode/web-shared/lib/config.server', () => ({
+  ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/config.server'),
+  get SESSION_INGEST_WORKER_URL() {
+    return mockWorkerUrl;
+  },
+}));
+jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
+  ...jest.requireActual<Record<string, unknown>>(
+    '@kilocode/web-shared/lib/uts-bff/browser-session'
+  ),
+  browserSessionSetup: (...args: unknown[]) => mockBrowserSessionSetup(...args),
+}));
+jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
+  ...jest.requireActual<Record<string, unknown>>(
+    '@kilocode/web-shared/lib/uts-bff/web-browser-authority'
+  ),
+  readBrowserAuthority: (...args: unknown[]) => mockReadBrowserAuthority(...args),
+}));
 
 // NOTE: `activeSessionSchema` validation is covered in the sibling
 // `active-sessions-router.schema.test.ts`. It is deliberately NOT imported
@@ -37,8 +66,9 @@ import { CONTROL_PLANE_UPSTREAM_BUDGET_MS } from '@/lib/bounded-service-fetch';
 // — after the env var is set below — lets `config.server.ts` pick up the
 // test value on its one evaluation, without the repo-lint-forbidden
 // `require()`.
-process.env.SESSION_INGEST_WORKER_URL = 'https://test-ingest.example.com';
+process.env.SESSION_INGEST_WORKER_URL = 'http://localhost:8821';
 let createCallerForUser: typeof CreateCallerForUser;
+let createSessionCallerForUser: typeof CreateSessionCallerForUser;
 
 let regularUser: User;
 let testOrganization: Organization;
@@ -103,7 +133,7 @@ function expectSessionIngestAssertion(
 
 describe('active-sessions-router', () => {
   beforeAll(async () => {
-    ({ createCallerForUser } = await import('@/routers/test-utils'));
+    ({ createCallerForUser, createSessionCallerForUser } = await import('@/routers/test-utils'));
 
     regularUser = await insertTestUser({
       google_user_email: 'active-sessions-user@example.com',
@@ -186,7 +216,7 @@ describe('active-sessions-router', () => {
 
       const result = await invoke(caller);
 
-      expect(fetchSpy.mock.calls[0]?.[0]).toBe(`https://test-ingest.example.com${path}`);
+      expect(fetchSpy.mock.calls[0]?.[0]).toBe(`http://localhost:8821${path}`);
       const token = authorizationToken(fetchSpy);
       expectSessionIngestAssertion(token, secret, enabled);
       if (path === '/api/user/web-ticket') {
@@ -211,7 +241,7 @@ describe('active-sessions-router', () => {
       expect(result).toEqual({ token: 'ticket-abc', expiresAt: 1_700_000_060 });
 
       const [calledUrl, init] = fetchSpy.mock.calls[0] as unknown as [string, RequestInit];
-      expect(calledUrl).toBe('https://test-ingest.example.com/api/user/web-ticket');
+      expect(calledUrl).toBe('http://localhost:8821/api/user/web-ticket');
       expect(init.method).toBe('POST');
       expect((init.headers as Record<string, string>).Authorization).toContain('Bearer ');
     });
@@ -469,7 +499,7 @@ describe('active-sessions-router', () => {
       });
       // Verify it actually called the worker with the right path.
       const calledUrl = fetchSpy.mock.calls[0][0] as unknown as string;
-      expect(calledUrl).toBe('https://test-ingest.example.com/api/instances/active');
+      expect(calledUrl).toBe('http://localhost:8821/api/instances/active');
     });
 
     it('returns the empty `instances` array when the worker has no live CLIs', async () => {
@@ -780,6 +810,12 @@ describe('active-sessions-router', () => {
         });
         await jest.advanceTimersByTimeAsync(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
         await assertion;
+        expect(warn).toHaveBeenCalledWith({
+          event: 'active_sessions_upstream_timeout',
+          operation: 'instances',
+          stage: 'response_body',
+          budget: 'control_plane_upstream',
+        });
       } finally {
         jest.useRealTimers();
         warn.mockRestore();
@@ -885,6 +921,449 @@ describe('active-sessions-router', () => {
       await expect(caller.activeSessions.listInstances()).rejects.toMatchObject({
         code: 'BAD_GATEWAY',
       });
+    });
+  });
+
+  describe('listInstances with LIVE_INSTANCES_READ_ISSUER', () => {
+    const UTS_ISSUER = 'http://localhost:8800';
+    const UTS_COOKIE = 'kilo-uts-session=test-session';
+    const HANDLE = 'A'.repeat(43);
+    const utsSessionId = randomUUID();
+
+    function utsCaller(headers: Record<string, string> = { cookie: UTS_COOKIE }) {
+      return createSessionCallerForUser(regularUser.id, {
+        webSessionId: utsSessionId,
+        webSessionPepper: null,
+        browserSessionFamily: 'uts',
+        interactiveUtsBrowser: true,
+        headers,
+      });
+    }
+
+    function nowSeconds() {
+      return Math.floor(Date.now() / 1000);
+    }
+
+    async function instancesToken(overrides: Record<string, unknown> = {}) {
+      const now = Math.floor(Date.now() / 1000);
+      return new SignJWT({
+        iss: UTS_ISSUER,
+        aud: 'session-ingest',
+        sub: regularUser.id,
+        client_id: 'kilo-web',
+        sid: utsSessionId,
+        scope: 'session-ingest:instances.read',
+        env: 'development',
+        iat: now,
+        exp: now + 600,
+        jti: randomUUID(),
+        ...overrides,
+      })
+        .setProtectedHeader({ alg: 'HS256' })
+        .sign(new Uint8Array(32));
+    }
+
+    beforeEach(() => {
+      delete process.env.LIVE_INSTANCES_READ_ISSUER;
+      mockBrowserSessionSetup.mockReset();
+      mockReadBrowserAuthority.mockReset();
+      mockMintAccountToken.mockReset();
+      mockBrowserSessionSetup.mockReturnValue({
+        environment: 'development',
+        issuer: UTS_ISSUER,
+        client: {
+          mintAccountToken: mockMintAccountToken,
+          mintAccountTokenWithDeadline: mockMintAccountToken,
+        },
+      });
+      mockReadBrowserAuthority.mockResolvedValue({
+        kind: 'current',
+        credential: `${HANDLE}.none`,
+        authority: {
+          user_id: regularUser.id,
+          family: 'uts',
+          generation: randomUUID(),
+          expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+        },
+      });
+    });
+
+    afterEach(() => {
+      delete process.env.LIVE_INSTANCES_READ_ISSUER;
+      mockWorkerUrl = 'http://localhost:8821';
+    });
+
+    it('keeps the HS256 token for a UTS browser session while the switch is off', async () => {
+      const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue(
+        new Response(JSON.stringify({ instances: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      );
+
+      const caller = await utsCaller();
+      await caller.activeSessions.listInstances();
+
+      expect(mockMintAccountToken).not.toHaveBeenCalled();
+      const token = authorizationToken(fetchSpy);
+      expect(
+        jwt.verify(token, getEnvVariable('NEXTAUTH_SECRET'), { algorithms: ['HS256'] })
+      ).toBeTruthy();
+    });
+
+    it('mints one account-wide instances.read bearer and sends it to the worker', async () => {
+      process.env.LIVE_INSTANCES_READ_ISSUER = 'uts';
+      const minted = await instancesToken();
+      mockMintAccountToken.mockResolvedValue({
+        kind: 'ok',
+        value: { token: minted, sessionDeadline: nowSeconds() + 600 },
+      });
+      const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            instances: [
+              { connectionId: 'cli-A', name: 'laptop-A', projectName: 'kilo', version: '0.1.2' },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      );
+
+      const caller = await utsCaller();
+      const result = await caller.activeSessions.listInstances();
+
+      expect(result).toEqual({
+        instances: [
+          {
+            connectionId: 'cli-A',
+            name: 'laptop-A',
+            projectName: 'kilo',
+            version: '0.1.2',
+            kind: 'cli',
+            startedAt: null,
+            gitBranch: null,
+          },
+        ],
+      });
+      expect(mockBrowserSessionSetup).toHaveBeenCalledWith(undefined, undefined, 'existing');
+      expect(mockMintAccountToken).toHaveBeenCalledTimes(1);
+      expect(mockMintAccountToken).toHaveBeenCalledWith(
+        HANDLE,
+        { scope: 'session-ingest:instances.read' },
+        expect.any(AbortSignal)
+      );
+      expect(authorizationToken(fetchSpy)).toBe(minted);
+      const budgetSignal = mockMintAccountToken.mock.calls[0]?.[2];
+      expect(budgetSignal).toBeInstanceOf(AbortSignal);
+      const transport = fetchSpy.mock.calls[0]?.[1];
+      expect(transport?.redirect).toBe('error');
+      expect(transport?.signal).toBeInstanceOf(AbortSignal);
+    });
+
+    it('stops a stalled authority lookup at the shared deadline with no mint and no Worker call', async () => {
+      process.env.LIVE_INSTANCES_READ_ISSUER = 'uts';
+      const controller = new AbortController();
+      const timeout = jest.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);
+      mockReadBrowserAuthority.mockImplementation(async () => {
+        controller.abort(new DOMException('The operation timed out.', 'TimeoutError'));
+        await new Promise(resolve => setTimeout(resolve, 10));
+        return { kind: 'unbound' };
+      });
+      const fetchSpy = jest.spyOn(global, 'fetch');
+
+      try {
+        const caller = await utsCaller();
+        await expect(caller.activeSessions.listInstances()).rejects.toMatchObject({
+          code: 'SERVICE_UNAVAILABLE',
+        });
+        expect(mockMintAccountToken).not.toHaveBeenCalled();
+        expect(fetchSpy).not.toHaveBeenCalled();
+      } finally {
+        timeout.mockRestore();
+      }
+    });
+
+    it('refuses without a live UTS browser authority and never falls back', async () => {
+      process.env.LIVE_INSTANCES_READ_ISSUER = 'uts';
+      mockReadBrowserAuthority.mockResolvedValue({ kind: 'unbound' });
+      const fetchSpy = jest.spyOn(global, 'fetch');
+
+      const caller = await utsCaller();
+      await expect(caller.activeSessions.listInstances()).rejects.toMatchObject({
+        code: 'UNAUTHORIZED',
+      });
+      expect(mockMintAccountToken).not.toHaveBeenCalled();
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
+    it('refuses a request that also carries an Authorization bearer', async () => {
+      process.env.LIVE_INSTANCES_READ_ISSUER = 'uts';
+      const fetchSpy = jest.spyOn(global, 'fetch');
+
+      const caller = await utsCaller({
+        cookie: UTS_COOKIE,
+        authorization: 'Bearer external',
+      });
+      await expect(caller.activeSessions.listInstances()).rejects.toMatchObject({
+        code: 'UNAUTHORIZED',
+      });
+      expect(mockReadBrowserAuthority).not.toHaveBeenCalled();
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
+    it('treats an ended UTS session as a final refusal', async () => {
+      process.env.LIVE_INSTANCES_READ_ISSUER = 'uts';
+      mockMintAccountToken.mockResolvedValue({ kind: 'invalid_session' });
+      const fetchSpy = jest.spyOn(global, 'fetch');
+
+      const caller = await utsCaller();
+      await expect(caller.activeSessions.listInstances()).rejects.toMatchObject({
+        code: 'UNAUTHORIZED',
+      });
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
+    it('keeps a retryable UTS mint retryable', async () => {
+      process.env.LIVE_INSTANCES_READ_ISSUER = 'uts';
+      mockMintAccountToken.mockResolvedValue({
+        kind: 'retryable',
+        reason: 'unavailable',
+        retryAfterSeconds: 5,
+      });
+      const fetchSpy = jest.spyOn(global, 'fetch');
+
+      const caller = await utsCaller();
+      await expect(caller.activeSessions.listInstances()).rejects.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+      });
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
+    it('refuses a mint whose claims do not name this route scope', async () => {
+      process.env.LIVE_INSTANCES_READ_ISSUER = 'uts';
+      mockMintAccountToken.mockResolvedValue({
+        kind: 'ok',
+        value: {
+          token: await instancesToken({ scope: 'session-ingest:live.connect' }),
+          sessionDeadline: nowSeconds() + 600,
+        },
+      });
+      const fetchSpy = jest.spyOn(global, 'fetch');
+
+      const caller = await utsCaller();
+      await expect(caller.activeSessions.listInstances()).rejects.toMatchObject({
+        code: 'BAD_GATEWAY',
+      });
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
+    it('fails closed when this deployment has no browser-session setup', async () => {
+      process.env.LIVE_INSTANCES_READ_ISSUER = 'uts';
+      mockBrowserSessionSetup.mockReturnValue(null);
+      const fetchSpy = jest.spyOn(global, 'fetch');
+
+      const caller = await utsCaller();
+      await expect(caller.activeSessions.listInstances()).rejects.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+      });
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
+    it('refuses a minted token that outlives the browser session', async () => {
+      process.env.LIVE_INSTANCES_READ_ISSUER = 'uts';
+      const now = Math.floor(Date.now() / 1000);
+      mockReadBrowserAuthority.mockResolvedValue({
+        kind: 'current',
+        credential: `${HANDLE}.none`,
+        authority: {
+          user_id: regularUser.id,
+          family: 'uts',
+          generation: randomUUID(),
+          expires_at: new Date((now + 60) * 1000).toISOString(),
+        },
+      });
+      mockMintAccountToken.mockResolvedValue({
+        kind: 'ok',
+        value: { token: await instancesToken({ exp: now + 600 }), sessionDeadline: now + 60 },
+      });
+      const fetchSpy = jest.spyOn(global, 'fetch');
+
+      const caller = await utsCaller();
+      await expect(caller.activeSessions.listInstances()).rejects.toMatchObject({
+        code: 'BAD_GATEWAY',
+      });
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
+    it('refuses a mint that does not report a session deadline', async () => {
+      process.env.LIVE_INSTANCES_READ_ISSUER = 'uts';
+      const now = nowSeconds();
+      // A far-future browser authority must not stand in for the mint's own deadline.
+      mockReadBrowserAuthority.mockResolvedValue({
+        kind: 'current',
+        credential: `${HANDLE}.none`,
+        authority: {
+          user_id: regularUser.id,
+          family: 'uts',
+          generation: randomUUID(),
+          expires_at: new Date((now + 24 * 60 * 60) * 1000).toISOString(),
+        },
+      });
+      mockMintAccountToken.mockResolvedValue({
+        kind: 'ok',
+        value: { token: await instancesToken({ exp: now + 600 }), sessionDeadline: null },
+      });
+      const fetchSpy = jest.spyOn(global, 'fetch');
+
+      const caller = await utsCaller();
+      await expect(caller.activeSessions.listInstances()).rejects.toMatchObject({
+        code: 'BAD_GATEWAY',
+      });
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
+    it('reports a refused scope or target as BAD_GATEWAY', async () => {
+      process.env.LIVE_INSTANCES_READ_ISSUER = 'uts';
+      mockMintAccountToken.mockResolvedValue({
+        kind: 'failed',
+        reason: 'refused',
+        error: 'invalid_target',
+        httpStatus: 400,
+      });
+      const fetchSpy = jest.spyOn(global, 'fetch');
+
+      const caller = await utsCaller();
+      await expect(caller.activeSessions.listInstances()).rejects.toMatchObject({
+        code: 'BAD_GATEWAY',
+      });
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
+    it('reports a malformed mint success as BAD_GATEWAY, not a retryable outage', async () => {
+      process.env.LIVE_INSTANCES_READ_ISSUER = 'uts';
+      mockMintAccountToken.mockResolvedValue({
+        kind: 'failed',
+        reason: 'malformed_response',
+        error: null,
+        httpStatus: 200,
+      });
+      const fetchSpy = jest.spyOn(global, 'fetch');
+
+      const caller = await utsCaller();
+      await expect(caller.activeSessions.listInstances()).rejects.toMatchObject({
+        code: 'BAD_GATEWAY',
+      });
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
+    it('refuses before minting when the Worker URL is not the registered origin', async () => {
+      process.env.LIVE_INSTANCES_READ_ISSUER = 'uts';
+      mockWorkerUrl = 'https://wrong.example.com';
+      const fetchSpy = jest.spyOn(global, 'fetch');
+
+      const caller = await utsCaller();
+      await expect(caller.activeSessions.listInstances()).rejects.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+      });
+      expect(mockMintAccountToken).not.toHaveBeenCalled();
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
+    it('keeps the legacy token for a transition UTS session without interactive provenance', async () => {
+      process.env.LIVE_INSTANCES_READ_ISSUER = 'uts';
+      const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue(
+        new Response(JSON.stringify({ instances: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      );
+
+      const caller = await createSessionCallerForUser(regularUser.id, {
+        webSessionId: utsSessionId,
+        webSessionPepper: null,
+        browserSessionFamily: 'uts',
+        headers: { cookie: UTS_COOKIE },
+      });
+      await caller.activeSessions.listInstances();
+
+      expect(mockMintAccountToken).not.toHaveBeenCalled();
+      const token = authorizationToken(fetchSpy);
+      expect(
+        jwt.verify(token, getEnvVariable('NEXTAUTH_SECRET'), { algorithms: ['HS256'] })
+      ).toBeTruthy();
+    });
+
+    it('keeps a failed upstream mint retryable', async () => {
+      process.env.LIVE_INSTANCES_READ_ISSUER = 'uts';
+      mockMintAccountToken.mockResolvedValue({
+        kind: 'failed',
+        reason: 'upstream_error',
+        error: null,
+        httpStatus: 503,
+      });
+      const fetchSpy = jest.spyOn(global, 'fetch');
+
+      const caller = await utsCaller();
+      await expect(caller.activeSessions.listInstances()).rejects.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+      });
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
+    it('does not retry with the legacy token when the worker refuses the UTS bearer', async () => {
+      process.env.LIVE_INSTANCES_READ_ISSUER = 'uts';
+      const minted = await instancesToken();
+      mockMintAccountToken.mockResolvedValue({
+        kind: 'ok',
+        value: { token: minted, sessionDeadline: nowSeconds() + 600 },
+      });
+      const fetchSpy = jest
+        .spyOn(global, 'fetch')
+        .mockResolvedValue(new Response('{"error":"invalid_token"}', { status: 401 }));
+
+      const caller = await utsCaller();
+      await expect(caller.activeSessions.listInstances()).rejects.toMatchObject({
+        code: 'BAD_GATEWAY',
+      });
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      expect(authorizationToken(fetchSpy)).toBe(minted);
+    });
+
+    it('returns the same roster bytes as the legacy arm for one worker answer', async () => {
+      const payload = {
+        instances: [
+          { connectionId: 'cli-A', name: 'laptop-A', projectName: 'kilo', version: '0.1.2' },
+          {
+            connectionId: 'cli-remote',
+            name: 'remote-host',
+            projectName: 'kilo',
+            kind: 'remote',
+            startedAt: '2026-08-28T12:34:56.789Z',
+            gitBranch: 'feature/identity',
+            capabilities: { attachments: true, sessionClone: true },
+          },
+        ],
+      };
+      jest.spyOn(global, 'fetch').mockImplementation(
+        async () =>
+          new Response(JSON.stringify(payload), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+      );
+
+      const legacyResult = await (
+        await createCallerForUser(regularUser.id)
+      ).activeSessions.listInstances();
+
+      process.env.LIVE_INSTANCES_READ_ISSUER = 'uts';
+      mockMintAccountToken.mockResolvedValue({
+        kind: 'ok',
+        value: { token: await instancesToken(), sessionDeadline: nowSeconds() + 600 },
+      });
+      const utsResult = await (await utsCaller()).activeSessions.listInstances();
+
+      expect(JSON.stringify(utsResult)).toBe(JSON.stringify(legacyResult));
     });
   });
 

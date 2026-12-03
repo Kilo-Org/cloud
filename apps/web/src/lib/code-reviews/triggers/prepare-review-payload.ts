@@ -1,3 +1,4 @@
+import { ensureGitLabReviewInstance } from '@/lib/code-reviews/platform/gitlab-access';
 /**
  * Prepare Code Review Payload
  *
@@ -44,10 +45,7 @@ import {
   fetchGitLabRootTextFileAtRef,
   fetchGitLabRepositorySize,
 } from '@/lib/integrations/platforms/gitlab/adapter';
-import {
-  getOrCreateProjectAccessToken,
-  type GitLabIntegrationMetadata,
-} from '@/lib/integrations/gitlab-service';
+import { getOrCreateProjectAccessToken } from '@/lib/integrations/gitlab-service';
 import { isGitLabReconnectRequiredError } from '@/lib/integrations/platforms/gitlab/credential-errors';
 import type {
   ExistingReviewState,
@@ -134,6 +132,8 @@ export type SessionInput = {
   githubToken?: string;
   /** GitHub pull request number the review must publish its summary to. */
   githubPullRequestNumber?: number;
+  /** GitLab merge request IID the review must publish its summary to. */
+  gitlabMergeRequestIid?: number;
   /** Generic git token for authentication (for GitLab and other platforms) */
   gitToken?: string;
   /** Git platform type for correct token/env var handling */
@@ -543,12 +543,10 @@ export async function prepareReviewPayload(
         // PrAT is required for cloning private repos and for the glab CLI.
         // Unlike GitHub, we cannot fall back to no-token for GitLab private repos,
         // so auth errors here are hard failures that must propagate.
-        const metadata = integration.metadata as GitLabIntegrationMetadata | null;
-        gitlabInstanceUrl = (metadata?.gitlab_instance_url || 'https://gitlab.com').replace(
-          /\/+$/,
-          ''
-        );
-        const instanceUrl = gitlabInstanceUrl;
+        const instanceUrl = await ensureGitLabReviewInstance(integration, review);
+        if (!instanceUrl)
+          throw new Error('GitLab review instance is unknown or no longer connected');
+        gitlabInstanceUrl = instanceUrl;
 
         logExceptInTest('[prepareReviewPayload] GitLab integration found', {
           integrationId: integration.id,
@@ -724,6 +722,12 @@ export async function prepareReviewPayload(
                 platform,
                 repoFullName: review.repo_full_name,
                 prNumber: review.pr_number,
+                ...(platform === PLATFORM.GITLAB
+                  ? {
+                      providerRepositoryId: review.provider_repository_id,
+                      gitLabInstanceUrl: gitlabInstanceUrl,
+                    }
+                  : {}),
                 platformIntegrationId: requireProviderIntegrationId(
                   review.platform_integration_id,
                   reviewId
@@ -873,6 +877,9 @@ export async function prepareReviewPayload(
               gitUrl: `${gitlabInstanceUrl || 'https://gitlab.com'}/${review.repo_full_name}.git`,
               gitToken: gitlabToken,
               platform: 'gitlab',
+              // Trusted launch metadata: the merge request this review publishes
+              // its summary to. Never inferred from the prompt.
+              gitlabMergeRequestIid: review.pr_number,
               kilocodeOrganizationId: owner.type === 'org' ? owner.id : undefined,
               prompt,
               mode: DEFAULT_CODE_REVIEW_MODE as 'code',

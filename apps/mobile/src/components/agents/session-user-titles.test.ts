@@ -237,6 +237,28 @@ describe('session-user-titles durable record', () => {
     expect(events).toHaveLength(1);
   });
 
+  it('defers a locked keychain read without reporting or replacing the saved titles', async () => {
+    const existing = JSON.stringify([{ sessionId: 'ses-old', title: PLACEHOLDER }]);
+    kvStore.set(storageKey(USER_SESSION_TITLES_KEY, TITLES_ENTRY_KEY), existing);
+    const events: TelemetryEvent[] = [];
+    setTelemetrySink(event => {
+      events.push(event);
+    });
+    kvMock.getItem.mockRejectedValueOnce(
+      new Error(
+        "Calling the 'getValueWithKeyAsync' function has failed\n→ Caused by: User interaction is not allowed."
+      )
+    );
+
+    await __hydrateUserSessionTitlesForTests();
+    expect(events).toEqual([]);
+    expect(kvStore.get(storageKey(USER_SESSION_TITLES_KEY, TITLES_ENTRY_KEY))).toBe(existing);
+
+    rememberUserSessionTitle('ses-new', PLACEHOLDER);
+    await __flushUserSessionTitlesWritesForTests();
+    expect(getUserSessionTitle('ses-old')).toBe(PLACEHOLDER);
+  });
+
   it('leaves the persisted blob alone while every read keeps failing', async () => {
     const existing = JSON.stringify([{ sessionId: 'ses-a', title: PLACEHOLDER }]);
     kvStore.set(storageKey(USER_SESSION_TITLES_KEY, TITLES_ENTRY_KEY), existing);

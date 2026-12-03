@@ -29,13 +29,14 @@ import { OpenRouterProvidersResponse } from '@kilocode/web-shared/lib/ai-gateway
 import { fetchModelsForProvider } from '@/lib/providers/openrouter/fetch-provider-models';
 import { modelsByProvider, ai_gateway_config } from '@kilocode/db/schema';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
-import { desc, eq, lt, sql } from 'drizzle-orm';
+import { desc, eq, lt } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
 import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
 import { VERCEL_AI_GATEWAY } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/vercel';
 import { logAutoModelChangesForAllOrgs } from '@/lib/organizations/auto-model-change-log';
 import {
   getCatalogModelIds,
+  lockSnapshotPublication,
   MODEL_ALLOW_LIST_RECONCILE_BUDGET_MS,
   reconcileModelAllowLists,
 } from '@/lib/organizations/model-allow-list';
@@ -84,14 +85,6 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 import { buildPublicCustomLlmSnapshotModels } from '@/lib/providers/openrouter/public-custom-llm-snapshot';
 import { injectDirectByokProviders } from '@/lib/providers/openrouter/inject-direct-byok-providers';
-
-/**
- * Advisory lock key hashed from a stable identifier. Serializes concurrent
- * calls to `applySnapshotChangesAndAudit` so two overlapping syncs cannot
- * both read the same "previous" snapshot and emit duplicate system audit
- * logs for the same diff. Auto-releases on transaction commit/rollback.
- */
-const SYNC_PROVIDERS_SNAPSHOT_LOCK_KEY = 'sync-providers:snapshot';
 
 export const openRouterProvidersSource: MetadataSource<OpenRouterProvider[]> = {
   url: 'https://openrouter.ai/api/frontend/v1/all-providers',
@@ -236,7 +229,7 @@ export async function renderProviders(params: {
     unavailableModelIds
   );
 
-  injectVercelModels({
+  await injectVercelModels({
     vercelModels,
     openRouterCatalogModels,
     openRouterModelIds: [
@@ -248,7 +241,7 @@ export async function renderProviders(params: {
     updatedAt: new Date().toISOString(),
   });
 
-  const mappedExtraModels = buildPublicCustomLlmSnapshotModels(
+  const mappedExtraModels = await buildPublicCustomLlmSnapshotModels(
     customLlms,
     unavailableModelIds,
     new Date().toISOString()
@@ -371,7 +364,7 @@ async function generateVercelModelIdOverrides(
   vercelModels: GatewayModelMap
 ): Promise<VercelModelIdOverride[] | null> {
   try {
-    return buildVercelModelIdOverrides({
+    return await buildVercelModelIdOverrides({
       modelsDevCatalog: await loadModelsDevCatalog(),
       openrouterModelIds: new Set(Object.keys(openrouterModels)),
       vercelModelIds: new Set(Object.keys(vercelModels)),
@@ -443,11 +436,11 @@ function assertPlausibleSnapshot(snapshot: NormalizedOpenRouterResponse) {
  * this with a new synthetic snapshot, and assert on the resulting rows in
  * `organization_audit_logs`.
  *
- * Concurrency safety: a transaction-scoped Postgres advisory lock
- * (`pg_advisory_xact_lock`) is taken before the previous-snapshot read so
- * two overlapping sync runs cannot both observe the same "previous" row
- * and emit duplicate system audit logs for the same diff. The lock is
- * released automatically on commit/rollback.
+ * Concurrency safety: the snapshot publication lock (`lockSnapshotPublication`) is taken before
+ * the previous-snapshot read so two overlapping sync runs cannot both observe the same "previous"
+ * row and emit duplicate system audit logs for the same diff. It also waits for an in-flight
+ * `reconcileModelAllowLists` batch, which holds it in shared mode. The lock is released
+ * automatically on commit/rollback.
  *
  * `aliasTargets` are the targets the snapshot was rendered from. A later promotion can commit
  * between that render and this write, so when given, the stored targets are compared under the
@@ -471,9 +464,7 @@ export async function applySnapshotChangesAndAudit(params: {
   const { providers, aliasTargets, modelAllowListReconcile } = params;
 
   const { row, previousSnapshot } = await db.transaction(async tx => {
-    await tx.execute(
-      sql`SELECT pg_advisory_xact_lock(hashtext(${SYNC_PROVIDERS_SNAPSHOT_LOCK_KEY}))`
-    );
+    await lockSnapshotPublication(tx);
 
     if (aliasTargets) {
       // A promotion takes the same key exclusively, so no promotion can commit between this

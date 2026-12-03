@@ -33,13 +33,9 @@
       "localConnectionString": "postgres://postgres:postgres@localhost:5432/postgres",
     },
   ],
-  // `INTERNAL_CREDENTIAL_ACCEPT` is unset here, which means `legacy-only`: `/admin/*` and
-  // `POST /decide` accept only `Authorization: Bearer <INTERNAL_API_SECRET>`, exactly as before
-  // (src/auth.ts). Accepting STS service tokens needs the `auto-routing` scopes granted in STS
-  // policy (they are registered in @kilocode/sts-contracts), then a separate change that sets it
-  // (`legacy-and-sts`, later `sts-only`) and `STS_ENVIRONMENT` `production`. Rollback is a
-  // redeploy with it unset or `legacy-only`.
   "vars": {
+    "INTERNAL_CREDENTIAL_ACCEPT": "legacy-and-sts",
+    "STS_ENVIRONMENT": "production",
     "O11Y_CF_ACCOUNT_ID": "e115e769bcdd4c3d66af59d3332cb394",
     "KILO_WEB_API_BASE_URL": "https://app.kilo.ai",
     // `WEB_INTERNAL_AUTH` (decision D59) is unset, so the classifier's usage writes to
@@ -47,24 +43,23 @@
     // `"sts"` sends a `web:usage.classifier.record` STS service token over the `STS` binding
     // instead; set it only once the Worker has that binding, STS grants the scope and the route
     // accepts STS. Removing it is the rollback.
-    // `BENCHMARK_ROUTING_TABLES_SENDER_AUTH` (decision D59) is unset, so the routing-table reads
-    // over `BENCHMARK_SERVICE` (src/benchmark-origin.ts) send `INTERNAL_API_SECRET` as the bearer.
-    // `"sts"` sends only an `auto-routing-benchmark:routing-tables.read` STS service token over
-    // the `STS` binding instead; set it only once STS grants that scope to `auto-routing` and the
-    // benchmark Worker's ADMIN_CREDENTIAL_ACCEPT admits STS. Removing it is the rollback.
+    // `BENCHMARK_ROUTING_TABLES_SENDER_AUTH` (decision D59) sends only an
+    // `auto-routing-benchmark:routing-tables.read` STS service token over the `STS` binding for the
+    // routing-table reads over `BENCHMARK_SERVICE`; `BENCHMARK_CLIENT_EVAL_SENDER_AUTH` does the
+    // same for the client eval forwards with `auto-routing-benchmark:client-eval.execute`
+    // (src/benchmark-origin.ts). The benchmark Worker admits both. Unset either switch to restore
+    // the legacy `INTERNAL_API_SECRET` bearer for that edge (rollback).
+    "BENCHMARK_ROUTING_TABLES_SENDER_AUTH": "sts",
+    "BENCHMARK_CLIENT_EVAL_SENDER_AUTH": "sts",
+    "AUTO_ROUTING_DENIED_MODELS_SENDER_AUTH": "sts",
     "KILO_AI_GATEWAY_BASE_URL": "https://ai-gateway.kilo.ai",
     // Where every runtime secret read goes: `secrets-store` (the Secrets Store bindings below) or
     // `sts` (the bundle over the `STS` binding). Production reads `sts`; an absent value means
     // `secrets-store`, and any other value refuses every read. The `sts` source never falls back
     // to the Secrets Store. Rollback is a redeploy with this set back to `secrets-store`.
     "SECRETS_SOURCE": "sts",
-    // Background check that the STS bundle and the Secrets Store hold the same bytes for
-    // OPENROUTER_API_KEY, O11Y_CF_AE_API_TOKEN and AUTO_ROUTING_DECISION_SECRET, under either
-    // source (src/secrets-compare.ts): after the handler runs for the first authenticated request
-    // to a governed `/admin/*` or `POST /decide` route in an isolate, never on `/health`. This
-    // does not change the source or the answer. `pnpm dev` passes `false`; redeploy with `false`
-    // to roll back.
-    "SECRETS_COMPARE_ENABLED": "true",
+    // Keep serving from STS without reading the rollback bindings in the background.
+    "SECRETS_COMPARE_ENABLED": "false",
     "KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED": "true",
   },
   "durable_objects": {
@@ -97,9 +92,7 @@
   ],
   // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
   // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
-  // auto-routing.yaml grants its five secrets. SECRETS_SOURCE is `sts`: every runtime read goes
-  // through this binding, and the background comparison SECRETS_COMPARE_ENABLED turns on reads
-  // the Secrets Store as the other source.
+  // auto-routing.yaml grants its five secrets. The Secrets Store bindings remain for rollback.
   "services": [
     { "binding": "BENCHMARK_SERVICE", "service": "auto-routing-benchmark" },
     {

@@ -1,4 +1,8 @@
 import { z } from 'zod';
+import {
+  ImportContinuityAttestationSchema,
+  importContinuityProvider,
+} from './account-import-continuity';
 import { UTS_OAUTH_PROVIDERS } from './signin-methods';
 
 /**
@@ -31,6 +35,7 @@ export const UTS_EXACT_IMPORT_REPLAY = 'exact_active_import';
 export const UTS_EXACT_MAILBOX_REPLAY = 'exact_active_mailbox';
 export type ImportReplayMode = typeof UTS_EXACT_IMPORT_REPLAY | typeof UTS_EXACT_MAILBOX_REPLAY;
 export const UTS_AUTHORITY_PATH_PREFIX = '/internal/authority/';
+export const UTS_UNCONFIRMED_MAILBOX_PATH = `${UTS_AUTHORITY_PATH_PREFIX}email-unconfirmed`;
 export const UTS_APP_EVENTS_READ_PATH = '/internal/app-events/read';
 export const UTS_APP_EVENTS_ACK_PATH = '/internal/app-events/ack';
 
@@ -192,10 +197,17 @@ export const ImportedIdentitySchema = z
     verified_email: EmailSchema.nullable(),
     workos_connection_id: WorkosIdSchema.nullable(),
     linked_at: PastTimeSchema,
+    continuity: ImportContinuityAttestationSchema.optional(),
   })
   .refine(
     identity => (identity.provider === 'workos') === (identity.workos_connection_id !== null),
     'a WorkOS identity names its connection, and only a WorkOS identity does'
+  )
+  .refine(
+    identity =>
+      identity.continuity === undefined ||
+      importContinuityProvider(identity.provider) !== undefined,
+    'a continuity claim belongs to a scoped provider'
   );
 
 /**
@@ -279,8 +291,7 @@ export type AccountImportRequest = z.infer<typeof AccountImportRequestSchema>;
  * account (`identity_taken`, `email_taken`, `passkey_taken`) or with the synced SSO setup
  * (`sso_authority_mismatch`).
  * `credential_recovery_required` needs a recovery path, not a retry of the same snapshot.
- * Exact attestation confirms the requested method aliases or verified primary mailbox for the
- * same active imported account. An ordinary existing-account reply makes neither guarantee.
+ * Only opted-in imported mailbox and attested replays include `replay_attestation`.
  */
 export const AccountImportAnswerSchema = z.discriminatedUnion('outcome', [
   z.strictObject({
@@ -304,6 +315,8 @@ export const AccountImportAnswerSchema = z.discriminatedUnion('outcome', [
       'email_taken',
       'passkey_taken',
       'sso_authority_mismatch',
+      'provider_continuity_mismatch',
+      'unsupported_provider',
       'unverified_primary_email',
     ]),
   }),
@@ -342,6 +355,7 @@ export const EmailSyncRequestSchema = z.strictObject({
   ...AuthorityCommon,
   subject: SubjectSchema,
   primary_email: EmailSchema,
+  move: z.strictObject({ kind: z.literal('unconfirmed') }).optional(),
 });
 
 /** A membership was added, changed (`role`) or removed (`role: null`). */
@@ -430,6 +444,8 @@ export const AuthorityAnswerSchema = z.discriminatedUnion('outcome', [
   z.strictObject({
     outcome: z.enum(['applied', 'already_applied', 'no_subject']),
     operation_id: z.uuid(),
+    mailbox_action: z.literal('confirm_with_existing_method').optional(),
+    mailbox_move: z.literal('unconfirmed').optional(),
   }),
   z.strictObject({
     outcome: z.literal('retry_later'),
@@ -440,6 +456,8 @@ export const AuthorityAnswerSchema = z.discriminatedUnion('outcome', [
     outcome: z.literal('refused'),
     error: z.literal('credential_recovery_required'),
     operation_id: z.uuid(),
+    mailbox_action: z.literal('assisted_recovery').optional(),
+    mailbox_move: z.literal('unconfirmed').optional(),
   }),
 ]);
 

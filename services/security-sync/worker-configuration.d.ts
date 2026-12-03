@@ -71,4 +71,7 @@ declare type CloudflareEnv = {
   SECURITY_NOTIFICATION_MATERIALIZATION_ENABLED: string | undefined;
   SECURITY_NOTIFICATION_DISPATCH_ENABLED: string | undefined;
   SECRETS_SOURCE: string | undefined;
+  INTERNAL_CREDENTIAL_ACCEPT?: string;
+  STS_ENVIRONMENT?: string;
+  STS_RESOURCE_ORIGIN?: string;
 };

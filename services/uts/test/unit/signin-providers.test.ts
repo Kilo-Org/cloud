@@ -122,6 +122,7 @@ describe('configuration', () => {
         SIGNIN_GOOGLE_CLIENT_ID: 'google-client',
         SIGNIN_GOOGLE_CLIENT_SECRET: 'google-secret',
         SIGNIN_GITHUB_CLIENT_ID: 'github-client',
+        SIGNIN_APPLE_ENABLED: 'true',
         SIGNIN_APPLE_CLIENT_ID: 'apple-client',
         SIGNIN_APPLE_TEAM_ID: 'TEAM',
       }),
@@ -175,6 +176,7 @@ describe('configuration', () => {
     expect(blank.providers.github).toEqual({ status: 'off' });
     const partial = readSignInConfig(
       signInInput({
+        SIGNIN_APPLE_ENABLED: 'true',
         SIGNIN_APPLE_CLIENT_ID: 'apple-client',
         SIGNIN_APPLE_TEAM_ID: '  ',
         SIGNIN_APPLE_KEY_ID: 'KEY',

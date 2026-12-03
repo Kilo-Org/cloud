@@ -81,6 +81,7 @@ import {
   controlPlanePathFromInfo,
   controlPlaneTypeFromInfo,
   withControlPlaneBudget,
+  type ControlPlaneProgress,
   type ControlPlaneRequestInfo,
 } from '@kilocode/web-shared/lib/trpc/control-plane-budget';
 
@@ -132,6 +133,9 @@ export type TRPCContext = {
   webSessionPepper?: string | null;
   /** `uts` when a UTS browser session (`kilo-web`) authenticated the request. */
   browserSessionFamily?: 'uts';
+  scopedUtsBrowserSession?: true;
+  /** Set by the Web HTTP adapter only, after authenticating a scoped UTS browser session. */
+  interactiveUtsBrowser?: true;
   /**
    * `uts` when a verified UTS user bearer (`kilo-api`) authenticated the request. Request
    * telemetry (the Sentry `userId` tag and the timing line) then carries no raw account id;
@@ -187,6 +191,8 @@ export type TRPCContext = {
   // `createTRPCContext` so the procedure middleware shares the same 10s window
   // as the shared auth read. Absent for web/CLI callers and test constructors.
   controlPlaneStartedAt?: number;
+  /** Diagnostic state installed for each mobile query, never shared across a batch. */
+  controlPlaneProgress?: ControlPlaneProgress;
   /**
    * Read client for model-stats snapshot loads and the organization member gate's
    * membership read. The gateway's REST facet sets `readDb` because its handlers
@@ -377,6 +383,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     refusalReason,
     sessionCheckUnavailable,
     browserSessionFamily,
+    scopedUtsBrowserSession,
     userBearerFamily,
     authFailedResponse,
     utsRefusal,
@@ -431,6 +438,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     webSessionId,
     webSessionPepper: webSessionPepper ?? null,
     browserSessionFamily,
+    ...(scopedUtsBrowserSession === true && { scopedUtsBrowserSession }),
     userBearerFamily,
     ip: clientIpFromHeaders(headersList),
     headersList,
@@ -504,15 +512,19 @@ export const timingMiddleware = async <TResult extends { ok: boolean }>({
   return result;
 };
 
-const controlPlaneBudgetMiddleware = t.middleware(({ path, type, ctx, next }) =>
-  withControlPlaneBudget({
+const controlPlaneBudgetMiddleware = t.middleware(({ path, type, ctx, next }) => {
+  if (type !== 'query' || !isMobileClient(ctx.headersList?.get(APP_CLIENT_HEADER))) return next();
+
+  const progress: ControlPlaneProgress = { pendingPhase: undefined };
+  return withControlPlaneBudget({
     path,
     type,
     headersList: ctx.headersList,
-    next,
+    next: () => next({ ctx: { controlPlaneProgress: progress } }),
+    progress,
     startedAt: ctx.controlPlaneStartedAt,
-  })
-);
+  });
+});
 
 // Publishes the procedure path/type onto the context so audit emitters reachable
 // only from a resolver (see `recordKiloAdminElevation`) can name the procedure.

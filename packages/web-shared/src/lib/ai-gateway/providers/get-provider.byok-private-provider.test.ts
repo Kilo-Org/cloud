@@ -368,6 +368,60 @@ describe('getProvider for a private provider model id', () => {
     });
   });
 
+  test.each([false, true])(
+    'serves a Vertex AI Claude model on its rawPredict URL (stream: %s)',
+    async stream => {
+      jest.mocked(getGoogleServiceAccountAccessToken).mockResolvedValueOnce('vertex-access-token');
+      const baseUrl = 'https://aiplatform.googleapis.com/v1/projects/acme/locations/global';
+      const user = await insertTestUser();
+      const organizationId = await organizationWithKeys(user, [
+        {
+          providerId: PRIVATE_PROVIDER_ID,
+          secret: SERVICE_ACCOUNT_CREDENTIALS,
+          privateProvider: privateProvider({
+            base_url: baseUrl,
+            request_format: 'vertex-anthropic',
+            api_kinds: ['messages'],
+            client_provider: 'anthropic',
+            models: [
+              {
+                id: 'claude',
+                internal_id: 'claude-sonnet-4-5@20250929',
+                context_length: 1000,
+                max_completion_tokens: 10,
+              },
+            ],
+          }),
+        },
+      ]);
+      const model = `${PRIVATE_PROVIDER_ID}/claude`;
+
+      const result = await getProvider(
+        getProviderInput({
+          requestedModel: model,
+          request: {
+            kind: 'messages',
+            body: { model, messages: [], max_tokens: 16, stream },
+          },
+          user,
+          organizationId,
+          isDirectByokProviderAllowed: async () => true,
+        })
+      );
+
+      expect(await onlyRoute(result)).toMatchObject({
+        provider: {
+          type: 'direct-byok',
+          apiUrl: `${baseUrl}/publishers/anthropic/models/claude-sonnet-4-5@20250929:${stream ? 'streamRawPredict' : 'rawPredict'}`,
+          disableUrlSuffix: true,
+          apiKey: 'vertex-access-token',
+          supportedChatApis: ['messages'],
+        },
+      });
+      jest.mocked(getGoogleServiceAccountAccessToken).mockClear();
+    }
+  );
+
   test('refuses a bespoke id of a catalog-mode private provider, naming the catalog id', async () => {
     const user = await insertTestUser();
     const organizationId = await organizationWithKeys(user, [
@@ -396,6 +450,67 @@ describe('getProvider for a private provider model id', () => {
         catalog_model_id: CATALOG_MODEL,
       },
     ]);
+  });
+
+  test('applies the stored request URL, headers and body options', async () => {
+    const user = await insertTestUser();
+    const base = privateProvider();
+    const organizationId = await organizationWithKeys(user, [
+      {
+        providerId: PRIVATE_PROVIDER_ID,
+        privateProvider: privateProvider({
+          base_url: 'https://acme.openai.azure.com/openai/v1?api-version=preview',
+          extra_headers: { 'OpenAI-Project': 'proj-1' },
+          extra_body: { temperature: 0.2 },
+          remove_from_body: ['stream_options'],
+          reasoning_effort_map: { xhigh: 'high' },
+          models: [
+            {
+              ...base.models[0],
+              base_url:
+                'https://acme.openai.azure.com/openai/deployments/coder/chat/completions?api-version=2025-04-01',
+              disable_url_suffix: true,
+            },
+          ],
+        }),
+      },
+    ]);
+
+    const { result } = await route(user, organizationId, `${PRIVATE_PROVIDER_ID}/acme/coder`);
+
+    const served = await onlyRoute(result);
+    expect(served.provider).toMatchObject({
+      apiUrl:
+        'https://acme.openai.azure.com/openai/deployments/coder/chat/completions?api-version=2025-04-01',
+      apiUrlOverrides: {},
+      disableUrlSuffix: true,
+    });
+    const body: Record<string, unknown> = {
+      model: `${PRIVATE_PROVIDER_ID}/acme/coder`,
+      messages: [],
+      stream_options: { include_usage: true },
+      reasoning: { effort: 'xhigh' },
+      user: 'kilo-user-hash',
+    };
+    const extraHeaders: Record<string, string> = {};
+    await served.provider.transformRequest({
+      provider: served.provider,
+      model: `${PRIVATE_PROVIDER_ID}/acme/coder`,
+      request: { kind: 'chat_completions', body } as unknown as GatewayRequest,
+      originalHeaders: EmptyFraudDetectionHeaders,
+      extraHeaders,
+      userByok: served.userByok,
+      kilo_user_id: user.id,
+      organization_id: organizationId,
+      session_id: null,
+    });
+    expect(body).toEqual({
+      model: 'coder-v2',
+      messages: [],
+      reasoning: { effort: 'high' },
+      temperature: 0.2,
+    });
+    expect(extraHeaders).toEqual({ 'openai-project': 'proj-1' });
   });
 });
 

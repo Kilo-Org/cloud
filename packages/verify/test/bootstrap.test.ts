@@ -89,6 +89,25 @@ describe('the UTS bootstrap', () => {
     expect(h.bootstrap.calls).toBe(2);
   });
 
+  it('waits for a throttled bootstrap retry hint instead of retrying at five seconds', async () => {
+    h.bootstrap.mode = 'fail';
+    h.bootstrap.error = Object.assign(new Error('feed answered HTTP 429'), {
+      retryAfterSeconds: 10,
+    });
+    expect(await verifyUts()).toMatchObject({
+      status: 503,
+      reason: 'bootstrap_unavailable',
+      headers: { 'retry-after': '10' },
+    });
+    h.bootstrap.mode = 'ok';
+    advance(BOOTSTRAP_RETRY_MS);
+    expect(await verifyUts()).toMatchObject({ status: 503, headers: { 'retry-after': '5' } });
+    expect(h.bootstrap.calls).toBe(1);
+    advance(5_000);
+    expect(await verifyUts()).toMatchObject({ ok: true });
+    expect(h.bootstrap.calls).toBe(2);
+  });
+
   it('applies nothing from an answer whose head does not verify under its own key set', async () => {
     const signer = h.feed.signer;
     h.feed.signer = await createIssuer(UTS_ISSUER, UTS_FEED_KID);

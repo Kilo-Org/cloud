@@ -1,6 +1,6 @@
 import { describe, test, expect, beforeEach, afterEach } from '@jest/globals';
 import { randomUUID } from 'node:crypto';
-import { sql } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 
 import {
   kilocode_users,
@@ -13,12 +13,14 @@ import {
 } from '@kilocode/db/schema';
 import { cleanupDbForTest, db, type DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
 import { createOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
+import { demoOrganizationSettings } from '@/lib/organizations/sales-demo-settings';
 import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   buildUsageHourlyHours,
   eligibleUsageHourlyHours,
   HOUR_BUDGET_MS,
+  MIN_HOUR_START_BUDGET_MS,
   rebuildUsageHourlyHour,
   USAGE_HOURLY_START,
 } from '@/lib/usage-hourly-rollup';
@@ -289,6 +291,7 @@ describe('usage hourly rollup', () => {
     expect(written).toEqual({
       rows: 7,
       skippedRows: 0,
+      salesDemoRows: 0,
       userlessRows: 0,
       slices: 12,
       durationMs: expect.any(Number),
@@ -442,6 +445,74 @@ describe('usage hourly rollup', () => {
     expect(await rollupRows()).toEqual([
       expect.objectContaining({ organization_numeric_id: null, request_count: 1 }),
     ]);
+  });
+
+  describe('sales demo organizations', () => {
+    async function createDemoOrganization(name: string, deleted = false) {
+      const organization = await createOrganization(name, userId);
+      await db
+        .update(organizations)
+        .set({
+          settings: { ...organization.settings, ...demoOrganizationSettings(NOW) },
+          deleted_at: deleted ? NOW.toISOString() : null,
+        })
+        .where(eq(organizations.id, organization.id));
+      return organization;
+    }
+
+    test('leaves their usage out and counts it as sales demo rows, not skipped rows', async () => {
+      const demo = await createDemoOrganization('Demo Org');
+      await insertUsage({ created_at: '2026-11-10T08:00:00.000Z' });
+      await insertUsage({ created_at: '2026-11-10T08:10:00.000Z', organization_id: demo.id });
+      await insertUsage({ created_at: '2026-11-10T08:20:00.000Z', organization_id: demo.id });
+      await insertUsage({
+        created_at: '2026-11-10T08:30:00.000Z',
+        organization_id: demo.id,
+        kilo_user_id: 'sales-demo-member-01',
+      });
+
+      const written = await rebuildUsageHourlyHour('2026-11-10T08:00:00.000Z', { db });
+
+      expect(written).toMatchObject({ rows: 1, skippedRows: 0, salesDemoRows: 3 });
+      expect(await rollupRows()).toEqual([
+        expect.objectContaining({ organization_numeric_id: null, request_count: 1 }),
+      ]);
+      expect(await recordedHours()).toEqual([{ hour: '2026-11-10T08:00:00.000Z', rows: 1 }]);
+    });
+
+    test('leaves out the usage of a deleted demo organization too', async () => {
+      const demo = await createDemoOrganization('Deleted Demo Org', true);
+      await insertUsage({ created_at: '2026-11-10T08:10:00.000Z', organization_id: demo.id });
+
+      const written = await rebuildUsageHourlyHour('2026-11-10T08:00:00.000Z', { db });
+
+      expect(written).toMatchObject({ rows: 0, skippedRows: 0, salesDemoRows: 1 });
+      expect(await rollupRows()).toEqual([]);
+    });
+
+    test("keeps the owner's personal usage and usage in a non-demo organization", async () => {
+      const demo = await createDemoOrganization('Demo Org');
+      const regular = await createOrganization('Regular Org', userId);
+      await insertUsage({ created_at: '2026-11-10T08:00:00.000Z', organization_id: demo.id });
+      await insertUsage({ created_at: '2026-11-10T08:10:00.000Z' });
+      await insertUsage({ created_at: '2026-11-10T08:20:00.000Z', organization_id: regular.id });
+
+      const written = await rebuildUsageHourlyHour('2026-11-10T08:00:00.000Z', { db });
+
+      expect(written).toMatchObject({ rows: 2, skippedRows: 0, salesDemoRows: 1 });
+      expect(
+        (await rollupRows()).map(row => [
+          row.user_numeric_id,
+          row.organization_numeric_id,
+          row.request_count,
+        ])
+      ).toEqual(
+        expect.arrayContaining([
+          [userNumericId, null, 1],
+          [userNumericId, regular.organization_numeric_id, 1],
+        ])
+      );
+    });
   });
 
   test('deletes an hour only when rebuilding a recorded one', async () => {
@@ -695,6 +766,48 @@ describe('usage hourly rollup', () => {
       durationMs: expect.any(Number),
     });
     expect(await recordedHours()).toEqual([]);
+  });
+
+  describe('the minimum budget to start an hour', () => {
+    const FROZEN_NOW = Date.parse('2026-12-01T00:00:00.000Z');
+
+    beforeEach(async () => {
+      await recordHoursBeforeTestHours();
+      jest.spyOn(Date, 'now').mockReturnValue(FROZEN_NOW);
+    });
+
+    test('does not start an hour when less than it remains before the deadline', async () => {
+      const summary = await buildUsageHourlyHours({
+        db,
+        now: NOW,
+        deadline: FROZEN_NOW + MIN_HOUR_START_BUDGET_MS - 1,
+      });
+
+      expect(summary).toMatchObject({
+        built: [],
+        failed: [],
+        overBudget: [],
+        remaining: ['2026-11-10T08:00:00.000Z', '2026-11-10T07:00:00.000Z', FIRST_TEST_HOUR],
+        stoppedBy: 'insufficient_budget',
+      });
+      expect(await recordedHours(FIRST_TEST_HOUR)).toEqual([]);
+    });
+
+    test('starts an hour when at least it remains before the deadline', async () => {
+      const summary = await buildUsageHourlyHours({
+        db,
+        now: NOW,
+        deadline: FROZEN_NOW + MIN_HOUR_START_BUDGET_MS,
+      });
+
+      expect(summary.built.map(hour => hour.hourStart)).toEqual([
+        '2026-11-10T08:00:00.000Z',
+        '2026-11-10T07:00:00.000Z',
+        FIRST_TEST_HOUR,
+      ]);
+      expect(summary.remaining).toEqual([]);
+      expect(summary.stoppedBy).toBeNull();
+    });
   });
 
   test('an hour whose deadline passes before its last slice writes nothing', async () => {

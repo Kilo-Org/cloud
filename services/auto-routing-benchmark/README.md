@@ -1917,13 +1917,31 @@ curl -s -X PUT 'http://localhost:8814/admin/config?router=efficient' \
 
 Decider runs use the worker's default benchmark user (`bot-internal-benchmark`)
 and org unless `benchmarkUserId` / `benchmarkOrgId` overrides are saved in
-config. Each queue message mints one-hour tokens from
+config. By default, each queue message mints one-hour tokens from
 `POST /api/internal/bot-token`, at most one per audience: `kilo-gateway` for the
 CLI container and `kilo-api` for a probe's organization catalog read. The
 endpoint only issues for internal bot users (`bot-internal-*`) that belong to
 the org, so a non-bot override fails the run start with a clear error. Create
 the user locally from the admin **Internal Bot Users** page; it also needs
 credits.
+
+`BENCHMARK_BOT_TOKEN_SOURCE=uts` switches the split catalog reads for the default
+benchmark bot and organization. The Worker mints directly at UTS with its
+`auto-routing-benchmark` STS identity (`uts:bot-token.mint`). Its UTS policy
+must name `bot-internal-benchmark`, the default benchmark organization, both
+`kilo-gateway:benchmark-catalog.read` (the CLI proxy's two model-list aliases)
+and `kilo-api:benchmark-catalog.read` (the executable organization model list),
+and a lifetime of 600 seconds. Each mint requests just one of these scopes and
+its audience. The AI Gateway must already serve `BENCHMARK_CATALOG_BEARER_ACCEPT=legacy-and-uts`
+with authenticated UTS feed access and a live bot membership. Confirm both
+catalog reads and check that active runs use the default bot and organization
+before switching the Worker. A mint or admission failure does not retry
+through Web; unset the Worker flag to roll back.
+
+The paid case capability still authorizes inference. `/admin/debug-cli` runs
+without the case proxy and still sends one legacy key to multiple audiences.
+It is not switched by this flag; keep the Web mint and its secret until the
+debug CLI and any other unsplit callers can use destination-specific credentials.
 
 > Local KV/D1 writes from a *second* `wrangler` process are not seen by the
 > running dev process (miniflare holds its own view). After writing state out of

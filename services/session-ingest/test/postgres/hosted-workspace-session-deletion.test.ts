@@ -55,7 +55,8 @@ beforeAll(async () => {
       worktree_id text PRIMARY KEY,
       kilo_user_id text NOT NULL,
       organization_id uuid,
-      deletion_started_at timestamptz
+      deletion_started_at timestamptz,
+      deletion_sole_root_session_id text
     );
     CREATE TEMP TABLE cli_sessions_v2 (
       session_id text NOT NULL,

@@ -452,6 +452,29 @@ describe('event-service WebSocket connection tickets', () => {
     await expect(res.json()).resolves.toEqual({ error: 'Ticket mint failed' });
   });
 
+  it('distinguishes a legacy auth dependency failure from a rejected mint without changing the response', async () => {
+    const token = await chatToken('user-ticket-auth-failure');
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const allocate = vi.spyOn(ticketNamespace(), 'newUniqueId');
+    selectAccountRows.mockRejectedValueOnce(new Error('private account query detail'));
+    try {
+      const res = await SELF.fetch('https://events.test/connect-ticket', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` },
+      });
+      expect(res.status).toBe(500);
+      await expect(res.json()).resolves.toEqual({ error: 'Ticket mint failed' });
+      expect(allocate).not.toHaveBeenCalled();
+      expect(log).toHaveBeenCalledWith(
+        expect.stringContaining('"outcome":"auth_failed","stage":"legacy_auth"')
+      );
+      expect(JSON.stringify(log.mock.calls)).not.toContain('private account query detail');
+    } finally {
+      allocate.mockRestore();
+      log.mockRestore();
+    }
+  });
+
   it('answers 500 when the object itself rejects the mint', async () => {
     // The object answered, so the failure is not transient: reporting it as
     // retryable would hide a real defect behind an infinite reconnect loop.
@@ -467,54 +490,70 @@ describe('event-service WebSocket connection tickets', () => {
         : realGet(id, options)
     );
     const token = await chatToken('user-ticket-rejected-mint');
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     let res: Response;
     try {
       res = await SELF.fetch('https://events.test/connect-ticket', {
         method: 'POST',
         headers: { authorization: `Bearer ${token}` },
       });
+      expect(log).toHaveBeenCalledWith(
+        expect.stringContaining('"outcome":"mint_rejected","stage":"do_mint"')
+      );
     } finally {
       get.mockRestore();
+      log.mockRestore();
     }
 
     expect(res.status).toBe(500);
     await expect(res.json()).resolves.toEqual({ error: 'Ticket mint failed' });
   });
 
-  it('answers the retryable mint failure when the auth read stalls', async () => {
-    // Stall the first hop: authenticateToken reads the signing secret before it verifies the
-    // bearer, so a bundle STS has not sent stalls the auth read. The budget must resolve the
-    // route instead of letting it wait past the client's control-plane deadline.
-    const released = Promise.withResolvers<void>();
-    serveBundle(() =>
-      released.promise.then(() => ({ status: 'denied', reason: 'unknown_workload' }) as const)
-    );
-    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    const token = await chatToken('user-ticket-hanging-auth');
-    const startedAt = Date.now();
+  it.each(['legacy_auth', 'do_mint'] as const)(
+    'answers 503 when the ticket deadline expires in %s',
+    async stage => {
+      const released = Promise.withResolvers<void>();
+      const namespace = ticketNamespace();
+      const get = vi.spyOn(namespace, 'get');
+      if (stage === 'legacy_auth') {
+        serveBundle(() =>
+          released.promise.then(() => ({ status: 'denied', reason: 'unknown_workload' }) as const)
+        );
+      } else {
+        get.mockReturnValue({
+          mint: () => released.promise,
+        } as unknown as DurableObjectStub<ConnectionTicketDO>);
+      }
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+      const token = await chatToken('user-ticket-stalled');
+      const startedAt = Date.now();
 
-    try {
-      const res = await SELF.fetch('https://events.test/connect-ticket', {
-        method: 'POST',
-        headers: { authorization: `Bearer ${token}` },
-      });
+      try {
+        const res = await SELF.fetch('https://events.test/connect-ticket', {
+          method: 'POST',
+          headers: { authorization: `Bearer ${token}` },
+        });
 
-      const elapsed = Date.now() - startedAt;
-      // A stalled hop is not a fault here, so the route answers the retryable
-      // status the client's reconnect-and-retry path already handles.
-      expect(res.status).toBe(503);
-      await expect(res.json()).resolves.toEqual({ error: 'Ticket mint failed' });
-      // It waited for the budget rather than returning early, and stayed inside
-      // the client's deadline, so the client never sees the gateway's 504.
-      expect(elapsed).toBeGreaterThanOrEqual(TICKET_MINT_BUDGET_MS);
-      expect(elapsed).toBeLessThan(CONTROL_PLANE_DEADLINE_MS);
-    } finally {
-      // Release the stalled bundle read. workerd cancels the request's work at the deadline, so
-      // no continuation of that read runs and nothing here waits for one.
-      released.resolve();
-      error.mockRestore();
-    }
-  }, 20_000);
+        const elapsed = Date.now() - startedAt;
+        expect(res.status).toBe(503);
+        await expect(res.json()).resolves.toEqual({ error: 'Ticket mint failed' });
+        expect(log).toHaveBeenCalledWith(
+          expect.stringContaining(
+            `"outcome":"timeout","stage":"${stage}","budget":"event_service_ticket_mint"`
+          )
+        );
+        expect(elapsed).toBeGreaterThanOrEqual(TICKET_MINT_BUDGET_MS);
+        expect(elapsed).toBeLessThan(CONTROL_PLANE_DEADLINE_MS);
+      } finally {
+        released.resolve();
+        get.mockRestore();
+        error.mockRestore();
+        log.mockRestore();
+      }
+    },
+    20_000
+  );
 
   it('emits one allow-listed duration line per mint, stripped of query and identity', async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);

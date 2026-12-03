@@ -2,8 +2,12 @@ import 'server-only';
 
 import { z } from 'zod';
 import { SESSION_INGEST_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
-import { generateBoundedInternalServiceToken } from '@/lib/auth/kilo-token-signing';
-import { SESSION_INGEST_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import { STS_SESSION_INGEST_SESSION_RENAME_NOTIFY } from '@kilocode/sts-contracts';
+import { withinBudget } from '@/lib/bounded-service-fetch';
+import { sessionIngestWebRequest } from '@/lib/session-ingest-web-request';
+
+/** The notify's whole wait: a cold STS mint and the request it precedes share it. */
+const NOTIFY_TIMEOUT_MS = 30_000;
 
 const RenameNotifyResponseSchema = z.object({
   delivered: z.boolean(),
@@ -31,20 +35,28 @@ export async function notifyCliSessionRenamed({
     throw new Error('SESSION_INGEST_WORKER_URL is not configured');
   }
 
-  const token = await generateBoundedInternalServiceToken(userId, {
-    audience: SESSION_INGEST_AUDIENCE,
-    expiresIn: 60 * 60,
-  });
-  const url = `${SESSION_INGEST_WORKER_URL}/api/session/${encodeURIComponent(sessionId)}/rename-notify`;
+  // One deadline for the credential and the notify: a cold STS mint must not
+  // add its own wait to the request's, and a mint that never settles fails this
+  // best-effort notify inside it instead of holding the caller open.
+  const signal = AbortSignal.timeout(NOTIFY_TIMEOUT_MS);
+  const { url, init } = await withinBudget(
+    sessionIngestWebRequest(
+      `/api/session/${encodeURIComponent(sessionId)}/rename-notify`,
+      userId,
+      STS_SESSION_INGEST_SESSION_RENAME_NOTIFY
+    ),
+    NOTIFY_TIMEOUT_MS
+  );
 
   const response = await fetch(url, {
+    ...init,
     method: 'POST',
     headers: {
-      Authorization: `Bearer ${token}`,
+      ...init.headers,
       'content-type': 'application/json',
     },
     body: JSON.stringify({ title }),
-    signal: AbortSignal.timeout(30_000),
+    signal,
   });
 
   if (!response.ok) {

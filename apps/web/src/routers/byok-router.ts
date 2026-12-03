@@ -11,7 +11,6 @@ import {
   ensureOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import {
-  BYOK_PROVIDER_UNAVAILABLE_MESSAGE,
   MANAGED_KEY_PROVIDER_OCCUPIED_MESSAGE,
   MANAGED_KEY_READ_ONLY_MESSAGE,
 } from '@kilocode/app-shared/byok-errors';
@@ -57,8 +56,6 @@ import {
   UserByokTestModels,
   getVercelUserByokProviderIdForEndpoint,
   VercelUserByokInferenceProviderIdSchema,
-  isExperimentalByokProviderId,
-  type ExperimentalByokProviderId,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import {
   getVercelModelsMetadataFromDatabase,
@@ -106,12 +103,7 @@ import {
   listCatalogModelsOfProvider,
   offersCatalogMode,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
-import { parseAwsBedrockCredentials } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/bedrock-byok';
-import { parseGcpVertexCredentials } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/vertex-byok';
-import {
-  isByokPrivateProvidersEnabled,
-  isExperimentalByokEnabled,
-} from '@/lib/byok/experimental-byok';
+import { isByokPrivateProvidersEnabled } from '@/lib/byok/private-provider-feature';
 import { ADD_BYOK_PROVIDERS, getByokProviderDisplayName } from '@/lib/byok/provider-names';
 import { sortByokKeysInRouteOrder } from '@kilocode/web-shared/lib/ai-gateway/byok/route-order';
 import { OPENAI_CHATGPT_PROVIDER_ID } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/provider-id';
@@ -217,27 +209,15 @@ function testResultWithLegacyCopy(
   }
 }
 
-const EXPERIMENTAL_BYOK_CREDENTIAL_PARSERS = {
-  'bedrock-byok': parseAwsBedrockCredentials,
-  'vertex-byok': parseGcpVertexCredentials,
-} satisfies Record<ExperimentalByokProviderId, (credential: string) => unknown>;
-
 function validateUserByokCredential(providerId: string, credential: string) {
   const parsedProviderId = VercelUserByokInferenceProviderIdSchema.safeParse(providerId);
-  const parseExperimentalCredential = isExperimentalByokProviderId(providerId)
-    ? EXPERIMENTAL_BYOK_CREDENTIAL_PARSERS[providerId]
-    : undefined;
-  if (!parsedProviderId.success && !parseExperimentalCredential) return;
+  if (!parsedProviderId.success) return;
 
   try {
-    if (parsedProviderId.success) {
-      getVercelInferenceProviderConfigForUserByok({
-        providerId: parsedProviderId.data,
-        decryptedAPIKey: credential,
-      });
-    } else {
-      parseExperimentalCredential?.(credential);
-    }
+    getVercelInferenceProviderConfigForUserByok({
+      providerId: parsedProviderId.data,
+      decryptedAPIKey: credential,
+    });
   } catch {
     throw new TRPCError({
       code: 'UNPROCESSABLE_CONTENT',
@@ -346,25 +326,6 @@ async function toBYOKApiKeyResponse(
       key.management_source === 'user' &&
       canChangeCatalogMode(organizationRole),
   };
-}
-
-async function rejectUnavailableExperimentalProvider(
-  providerId: string,
-  organizationId: string | null | undefined
-) {
-  if (
-    isExperimentalByokProviderId(providerId) &&
-    !(await isExperimentalByokEnabled(organizationId))
-  ) {
-    logByokWriteWarning('BYOK key write refused: provider is not available for this account', {
-      providerId,
-      organizationId: organizationId ?? null,
-    });
-    throw new TRPCError({
-      code: 'FORBIDDEN',
-      message: BYOK_PROVIDER_UNAVAILABLE_MESSAGE,
-    });
-  }
 }
 
 async function rejectUnavailablePrivateProviders(organizationId: string) {
@@ -573,7 +534,7 @@ async function fetchSupportedModels(): Promise<Record<string, string[]>> {
     model: { id: string; name: string },
     endpoint: { label: string; vercelType?: NonChatVercelModelType }
   ) => {
-    if (!isGatewayUserByokEligibleModel(model.id)) return;
+    if (!(await isGatewayUserByokEligibleModel(model.id))) return;
     const labelled = { id: model.id, name: `${model.name}, ${endpoint.label}` };
     addSupportedModel('openrouter', labelled);
     if (!endpoint.vercelType) return;
@@ -629,17 +590,6 @@ export const byokRouter = createTRPCRouter({
     .output(z.record(z.string(), z.array(z.string())))
     .query(fetchCatalogModeSupportedModels),
 
-  /** Whether keys for experimental BYOK providers, currently direct Amazon Bedrock and Google Vertex AI, can be added. */
-  experimentalByokEnabled: baseProcedure
-    .input(ListBYOKKeysInputSchema)
-    .output(z.boolean())
-    .query(async ({ input, ctx }) => {
-      if (input.organizationId) {
-        await ensureOrganizationAccess(ctx, input.organizationId);
-      }
-      return isExperimentalByokEnabled(input.organizationId);
-    }),
-
   /** Whether BYOK private providers can be added. */
   privateProvidersEnabled: baseProcedure
     .input(ListBYOKKeysInputSchema)
@@ -691,10 +641,7 @@ export const byokRouter = createTRPCRouter({
       if (input.organizationId) {
         await ensureOrganizationAccess(ctx, input.organizationId);
       }
-      const experimentalByokEnabled = await isExperimentalByokEnabled(input.organizationId);
-      return ADD_BYOK_PROVIDERS.filter(
-        provider => experimentalByokEnabled || !isExperimentalByokProviderId(provider.id)
-      );
+      return [...ADD_BYOK_PROVIDERS];
     }),
 
   /**
@@ -782,7 +729,6 @@ export const byokRouter = createTRPCRouter({
           message: 'Private providers are added with createPrivateProvider.',
         });
       }
-      await rejectUnavailableExperimentalProvider(provider_id, organizationId);
       validateUserByokCredential(provider_id, api_key);
 
       const keyId = crypto.randomUUID();
@@ -933,10 +879,6 @@ export const byokRouter = createTRPCRouter({
           message: 'Private providers are updated with updatePrivateProvider.',
         });
       }
-      await rejectUnavailableExperimentalProvider(
-        existingKey.provider_id,
-        existingKey.organization_id
-      );
       validateUserByokCredential(existingKey.provider_id, api_key);
 
       const envelope = await encryptByokForStorage({

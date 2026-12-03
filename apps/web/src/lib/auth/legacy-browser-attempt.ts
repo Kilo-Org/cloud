@@ -125,7 +125,7 @@ export const legacyBrowserFactsSchema = z.strictObject({
   }),
   verifiedEmail: z.boolean(),
   githubMailboxProof: z.boolean().nullable(),
-  utsImportObservation: z.unknown().optional(),
+  utsImportHandoffId: z.unknown().optional(),
   returnPath: z.string(),
   scopedReauth: z.literal(true).optional(),
   guidedWorkosProfile: guidedWorkosProfile.optional(),

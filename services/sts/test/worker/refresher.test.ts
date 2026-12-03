@@ -92,12 +92,12 @@ function withPolicy<R>(
   );
 }
 
-function policyBundle(policies: PolicyIndex, workload: string) {
+function policyBundle(policies: PolicyIndex, workload: string, ifNoneMatch?: string) {
   class PolicyBundleDO extends BundleDO {
     static override readonly policies = policies;
   }
   return runInDurableObject(getBundleStub(env, config, workload), (_instance, state) =>
-    new PolicyBundleDO(state, env).getBundle(workload, 'staging', {})
+    new PolicyBundleDO(state, env).getBundle(workload, 'staging', { ifNoneMatch })
   );
 }
 
@@ -229,6 +229,45 @@ describe('manager reads', () => {
     expect(auditRelay.secrets).toEqual({
       AUDIT_RELAY_AXIOM_TOKEN: { value: 'axiom-token', version: 1 },
       AUDIT_RELAY_SLACK_WEBHOOK_PAGE: { value: 'https://hooks.example/audit', version: 1 },
+    });
+  });
+
+  it('reports a shared-only local grant missing and retains other shared grants', async () => {
+    installManager({
+      secrets: [
+        secret('/shared', 'O11Y_SLACK_WEBHOOK_PAGE', 'shared-only-fixture'),
+        secret('/shared', 'O11Y_SLACK_WEBHOOK_TICKET', 'ordinary-shared-fixture'),
+      ],
+    });
+    const baseline = loadPolicies({ 'o11y.yaml': o11yAliasPolicy() });
+    const policies = loadPolicies({
+      'o11y.yaml': `${o11yAliasPolicy()}localOnlySecrets: [O11Y_SLACK_WEBHOOK_PAGE]\n`,
+    });
+    expect(await policies.workloadHash('staging', 'o11y')).not.toBe(
+      await baseline.workloadHash('staging', 'o11y')
+    );
+    expect(await policies.hash('staging')).not.toBe(await baseline.hash('staging'));
+    await withPolicy(baseline, refresher => refresher.refreshAll());
+    const before = await policyBundle(baseline, 'o11y');
+    if (before.status !== 'ok') throw new Error(`expected ok, got ${before.status}`);
+    expect(before.secrets.O11Y_SLACK_WEBHOOK_PAGE?.value).toBe('shared-only-fixture');
+
+    const warm = await policyBundle(policies, 'o11y', before.etag);
+    if (warm.status !== 'ok') throw new Error(`expected ok, got ${warm.status}`);
+    expect(warm.etag).not.toBe(before.etag);
+    expect(warm.missing).toContain('O11Y_SLACK_WEBHOOK_PAGE');
+    expect(warm.secrets).not.toHaveProperty('O11Y_SLACK_WEBHOOK_PAGE');
+    expect(warm.secrets.O11Y_SLACK_WEBHOOK_TICKET?.value).toBe('ordinary-shared-fixture');
+
+    const result = await withPolicy(policies, refresher =>
+      refresher.buildBundleV2({ workload: 'o11y', fillId: 1 })
+    );
+    if (result.status !== 'built') throw new Error(`expected built, got ${result.status}`);
+    expect(result.bundle.missing).toContain('O11Y_SLACK_WEBHOOK_PAGE');
+    expect(result.bundle.secrets).not.toHaveProperty('O11Y_SLACK_WEBHOOK_PAGE');
+    expect(result.bundle.secrets.O11Y_SLACK_WEBHOOK_TICKET).toMatchObject({
+      value: 'ordinary-shared-fixture',
+      source: 'shared',
     });
   });
 

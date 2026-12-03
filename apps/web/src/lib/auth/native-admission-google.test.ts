@@ -30,12 +30,18 @@ const mockConfig = {
   GOOGLE_PLAY_INTEGRITY_CERT_DIGESTS: 'test-cert-digest',
 };
 
+const mockGetEnvVariable = jestGlobal.fn((name: string) =>
+  name === 'GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY'
+    ? mockConfig.GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY
+    : (process.env[name] ?? '')
+);
+jest.mock('@kilocode/web-shared/lib/dotenvx', () => ({
+  getEnvVariable: (name: string) => mockGetEnvVariable(name),
+}));
+
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   get GOOGLE_PLAY_INTEGRITY_PACKAGE_NAME() {
     return mockConfig.GOOGLE_PLAY_INTEGRITY_PACKAGE_NAME;
-  },
-  get GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY() {
-    return mockConfig.GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY;
   },
   get GOOGLE_PLAY_INTEGRITY_CERT_DIGESTS() {
     return mockConfig.GOOGLE_PLAY_INTEGRITY_CERT_DIGESTS;
@@ -103,6 +109,7 @@ describe('verifyPlayIntegrity without credentials', () => {
 
   test('fails closed when the enrolled service-account read rejects', async () => {
     mockCaptureMessage.mockClear();
+    mockGetEnvVariable.mockClear();
     mockConfig.GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY = 'env-fixture';
     globalThis.__kilocodeServerSecretRead = Object.assign(
       async () => {
@@ -115,6 +122,9 @@ describe('verifyPlayIntegrity without credentials', () => {
     // surface as an infrastructure fault, never fall back to it.
     await expect(verifyPlayIntegrity('fake-token', 'fake-challenge')).rejects.toThrow(
       'sts unavailable'
+    );
+    expect(mockGetEnvVariable).not.toHaveBeenCalledWith(
+      'GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY'
     );
     expect(mockCaptureMessage).not.toHaveBeenCalledWith(
       'google_play_integrity_missing_credentials'

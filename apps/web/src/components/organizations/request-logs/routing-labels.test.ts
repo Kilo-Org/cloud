@@ -113,9 +113,9 @@ describe('describeStep', () => {
         step: 'byok-key',
         outcome: 'selected',
         route: 'direct-byok',
-        provider_id: 'bedrock-byok',
+        provider_id: 'zai-coding',
       }).detail
-    ).toBe('Served with the Amazon Bedrock (direct) key.');
+    ).toBe('Served with the Z.ai Coding Plan key.');
     expect(
       describeStep({
         step: 'byok-key',
@@ -254,13 +254,13 @@ describe('describeResult', () => {
         kind: 'provider',
         route: 'direct-byok',
         provider_type: 'direct-byok',
-        byok_provider_ids: ['bedrock-byok'],
+        byok_provider_ids: ['zai-coding'],
         payer: 'owner-byok-key',
         is_free: false,
       })
     ).toEqual({
-      title: 'Sent to Amazon Bedrock (direct)',
-      paidBy: 'Amazon Bedrock (direct) key',
+      title: 'Sent to Z.ai Coding Plan',
+      paidBy: 'Z.ai Coding Plan key',
     });
   });
 
@@ -334,13 +334,13 @@ describe('describeUnsentResult', () => {
           kind: 'provider',
           route: 'direct-byok',
           provider_type: 'direct-byok',
-          byok_provider_ids: ['bedrock-byok'],
+          byok_provider_ids: ['zai-coding'],
           payer: 'owner-byok-key',
           is_free: false,
         },
         'enkrypt-block'
       ).detail
-    ).toBe('Would have been sent to Amazon Bedrock (direct).');
+    ).toBe('Would have been sent to Z.ai Coding Plan.');
   });
 
   test('names the private provider that would have served', () => {
@@ -371,7 +371,7 @@ describe('gatewayName', () => {
   test('names only OpenRouter and Vercel AI Gateway', () => {
     expect(gatewayName('openrouter')).toBe('OpenRouter');
     expect(gatewayName('vercel')).toBe('Vercel AI Gateway');
-    expect(gatewayName('bedrock-byok')).toBeNull();
+    expect(gatewayName('zai-coding')).toBeNull();
     expect(gatewayName('claude-billing')).toBeNull();
   });
 });

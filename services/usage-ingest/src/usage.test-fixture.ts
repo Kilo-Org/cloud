@@ -1,4 +1,8 @@
-import { toUsageRecordWireBody, type UsageRecordRequest } from '@kilocode/usage-contracts';
+import {
+  RoutingUsageMetadataSchema,
+  toUsageRecordWireBody,
+  type UsageRecordRequest,
+} from '@kilocode/usage-contracts';
 
 export const usage: UsageRecordRequest = {
   core: {
@@ -19,6 +23,7 @@ export const usage: UsageRecordRequest = {
     project_id: null,
   },
   metadata: {
+    ...RoutingUsageMetadataSchema.parse({}),
     id: '3f2504e0-4f89-11d3-9a0c-0305e82c3301',
     message_id: 'msg-1',
     created_at: '2026-08-05T10:11:12.945Z',

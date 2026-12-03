@@ -7,14 +7,11 @@ import {
 
 /**
  * Every secret this Worker reads, by its STS bundle name (design 4.7: canonical names, no
- * environment suffix) mapped to the binding it reads today. All three are plain Worker secrets:
- * `INTERNAL_API_SECRET` resolves from `/shared`, the two Snowflake names from
- * `/workloads/kiloclaw-billing`. services/sts/policy/kiloclaw-billing.yaml grants them.
+ * environment suffix) mapped to the binding it reads today. `INTERNAL_API_SECRET` is a plain
+ * Worker secret that resolves from `/shared`. services/sts/policy/kiloclaw-billing.yaml grants it.
  */
 const BINDINGS = {
   INTERNAL_API_SECRET: 'INTERNAL_API_SECRET',
-  SNOWFLAKE_PRIVATE_KEY_PEM: 'SNOWFLAKE_PRIVATE_KEY_PEM',
-  SNOWFLAKE_PUBLIC_KEY_FINGERPRINT: 'SNOWFLAKE_PUBLIC_KEY_FINGERPRINT',
 } as const;
 
 export type KiloclawBillingSecretName = keyof typeof BINDINGS;

@@ -14,6 +14,7 @@ import {
   type StateDb,
 } from './databases';
 import { SourceReadError, TerminalExportError } from './errors';
+import { dispatchExport } from './dispatch';
 import {
   STS_WEB_USER_DATA_EXPORT_READY,
   webInternalCredential,
@@ -31,12 +32,9 @@ import {
 import type { SourceAdapter } from './source-adapters';
 import { uploadGzipStream } from './gzip';
 import { classifyFetchFailure, logExportEvent, safeError, withSpan } from './observability';
-import {
-  compareUserDataExportSecrets,
-  readUserDataExportSecret,
-  type UserDataExportSecretsEnv,
-} from './secrets';
+import { readUserDataExportSecret, type UserDataExportSecretsEnv } from './secrets';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import type { InternalReceiverEnv } from '@kilocode/worker-utils/internal-service-receiver';
 import type { UtsFeedBinding } from '@kilocode/worker-uts-auth';
 
 /**
@@ -169,7 +167,8 @@ export type ExportEnv = UserDataExportSecretsEnv & {
   WORKER_ENV?: string;
   /** The UTS feed Worker's `FeedReader` entrypoint; absent until that Worker is deployed. */
   UTS_FEED?: UtsFeedBinding;
-} & WebInternalAuthEnv;
+} & WebInternalAuthEnv &
+  InternalReceiverEnv;
 
 function objectKey(exportId: string): string {
   return `exports/${exportId}/kilo-data-export.jsonl.gz`;
@@ -899,8 +898,9 @@ export async function processScheduledExportWork(
     | 'failedMultipartUploads'
     | 'clearMultipartUpload'
     | 'pendingOutbox'
-    | 'markOutboxSent'
-    | 'recordOutboxFailure'
+    | 'claimOutboxGeneration'
+    | 'completeOutboxClaim'
+    | 'releaseOutboxClaim'
   >
 ): Promise<void> {
   for (const item of await state.expiredObjects()) {
@@ -937,24 +937,17 @@ export async function processScheduledExportWork(
     }
   }
   for (const item of await state.pendingOutbox()) {
-    try {
-      await env.EXPORT_QUEUE.send({
-        version: 1,
-        operation: 'generate',
-        exportId: item.export_id,
-        generation: item.generation,
-      });
-      await state.markOutboxSent(item.id);
+    const message = {
+      version: 1,
+      operation: 'generate',
+      exportId: item.export_id,
+      generation: item.generation,
+    } as const;
+    const result = await dispatchExport(message, { kind: 'service' }, state, env.EXPORT_QUEUE);
+    if (result === 'accepted') {
       logExportEvent('info', 'export_outbox_dispatched', {
         exportId: item.export_id,
         generation: item.generation,
-      });
-    } catch (error) {
-      await state.recordOutboxFailure(item.id);
-      logExportEvent('warn', 'export_outbox_dispatch_failed', {
-        exportId: item.export_id,
-        generation: item.generation,
-        ...safeError(error),
       });
     }
   }
@@ -1010,15 +1003,7 @@ export function redirectTargetHost(response: Response, requestUrl: URL): string 
 }
 
 export async function dispatchReadyNotifications(
-  env: Pick<
-    ExportEnv,
-    | 'USER_DATA_EXPORT_WEB_URL'
-    | 'INTERNAL_API_SECRET'
-    | 'SECRETS_SOURCE'
-    | 'SECRETS_COMPARE_ENABLED'
-    | 'STS'
-  > &
-    WebInternalAuthEnv,
+  env: Pick<ExportEnv, 'USER_DATA_EXPORT_WEB_URL' | 'STS'> & WebInternalAuthEnv,
   state: Pick<StateDb, 'pendingNotifications'>,
   ctx?: SecretsExecutionContext
 ): Promise<void> {
@@ -1085,17 +1070,6 @@ export async function dispatchReadyNotifications(
           redirectHost: redirectTargetHost(response, callbackUrl),
         });
         continue;
-      }
-      if (
-        env.SECRETS_COMPARE_ENABLED === 'true' &&
-        response.ok &&
-        credential.header === 'x-internal-api-key'
-      ) {
-        compareUserDataExportSecrets(env, ctx, {
-          route: 'ready_notification',
-          secret: 'INTERNAL_API_SECRET',
-          selected: credential.value,
-        });
       }
       logExportEvent(response.ok ? 'info' : 'warn', 'export_notification_callback_completed', {
         exportId: item.id,

@@ -11,6 +11,7 @@
   <cloud-backup>
     <include domain="sharedpref" path="."/>
     <exclude domain="sharedpref" path="SecureStore"/>
+    <exclude domain="sharedpref" path="SecureStore.xml.bak"/>
     <exclude domain="sharedpref" path="home-widget-refresh"/>
     <exclude domain="sharedpref" path="appsflyer-data"/>
     <exclude domain="sharedpref" path="appsflyer-purchase-data"/>
@@ -18,6 +19,7 @@
   <device-transfer>
     <include domain="sharedpref" path="."/>
     <exclude domain="sharedpref" path="SecureStore"/>
+    <exclude domain="sharedpref" path="SecureStore.xml.bak"/>
     <exclude domain="sharedpref" path="home-widget-refresh"/>
     <exclude domain="sharedpref" path="appsflyer-data"/>
     <exclude domain="sharedpref" path="appsflyer-purchase-data"/>

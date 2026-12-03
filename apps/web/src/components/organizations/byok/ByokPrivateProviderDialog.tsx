@@ -12,21 +12,26 @@ import {
   Library,
   Plus,
   Trash2,
+  ArrowRight,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   BYOK_PRIVATE_PROVIDER_MAX_MODELS,
+  BYOK_PRIVATE_PROVIDER_REQUEST_FORMAT_API_KINDS,
   type ByokPrivateProviderDefinition,
-  type ByokPrivateModel,
   type ByokPrivateProviderReasoningFormat,
+  type ByokPrivateProviderRequestFormat,
   type CustomLlmApiKind,
   type CustomLlmProvider,
+  type ReasoningEffort,
+  type ReasoningOption,
 } from '@kilocode/db/schema-types';
 import { useTRPC } from '@/lib/trpc/utils';
 import { cn } from '@/lib/utils';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import {
   Dialog,
   DialogContent,
@@ -46,31 +51,43 @@ import {
 } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import {
+  DEFAULT_REASONING_OPTIONS,
   EMPTY_PRIVATE_PROVIDER_CREDENTIALS_FORM,
   PRIVATE_PROVIDER_API_KINDS,
   PRIVATE_PROVIDER_CLIENT_PROVIDERS,
+  PRIVATE_PROVIDER_EXTRA_HEADER_NAMES,
+  PRIVATE_PROVIDER_REASONING_EFFORTS,
   privateProviderClientProviderLabel,
   PRIVATE_PROVIDER_CREDENTIALS_TYPE_LABELS,
   PRIVATE_PROVIDER_REASONING_FORMAT_LABELS,
+  PRIVATE_PROVIDER_REQUEST_FORMAT_LABELS,
   buildPrivateProviderCredentials,
   applyModelsDevProposal,
   buildPrivateProviderDefinition,
   getCatalogModeModelIds,
   getImportCapacity,
+  getReasoningOptionEfforts,
+  hasReasoningToggleOption,
   isPrivateModelInCatalogMode,
   mergeImportedModels,
   sendsPromptCacheKeyOver,
   setPrivateModelFlag,
+  setReasoningOptionEffort,
+  setReasoningToggleOption,
+  settingsForRequestFormat,
   suggestCredentialsType,
   toPrivateProviderForm,
   toPrivateModelRow,
   type ByokPrivateProviderCredentialsType,
+  type EffortMapRow,
+  type HeaderRow,
   type PrivateProviderCredentialsForm,
   type PrivateProviderForm,
   type PrivateModelRow,
 } from '@/lib/byok/private-provider-form';
 import { findPrivateProviderOriginChanges } from '@/lib/byok/private-provider-origin';
 import { API_KIND_LABELS } from '@/lib/api-kind-labels';
+import type { ImportedByokPrivateModel } from '@/lib/byok/types';
 import { ByokPrivateProviderImportDialog } from './ByokPrivateProviderImportDialog';
 import { ByokPrivateProviderModelsDevDialog } from './ByokPrivateProviderModelsDevDialog';
 import {
@@ -186,6 +203,39 @@ function ReasoningFormatSelect({
   );
 }
 
+function RequestFormatSelect({
+  id,
+  value,
+  onChange,
+  inheritLabel,
+}: {
+  id: string;
+  value: ByokPrivateProviderRequestFormat | null;
+  onChange: (value: ByokPrivateProviderRequestFormat | null) => void;
+  inheritLabel?: string;
+}) {
+  return (
+    <Select
+      value={value ?? INHERIT}
+      onValueChange={next =>
+        onChange(next === INHERIT ? null : (next as ByokPrivateProviderRequestFormat))
+      }
+    >
+      <SelectTrigger id={id}>
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {inheritLabel ? <SelectItem value={INHERIT}>{inheritLabel}</SelectItem> : null}
+        {Object.entries(PRIVATE_PROVIDER_REQUEST_FORMAT_LABELS).map(([format, label]) => (
+          <SelectItem key={format} value={format}>
+            {label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
+
 const SEND = 'send';
 const OMIT = 'omit';
 
@@ -212,6 +262,320 @@ function PromptCacheKeySelect({
         <SelectItem value={OMIT}>Do not send</SelectItem>
       </SelectContent>
     </Select>
+  );
+}
+
+const ON = 'on';
+const OFF = 'off';
+
+function FullRequestUrlSelect({
+  id,
+  value,
+  providerValue,
+  onChange,
+}: {
+  id: string;
+  value: boolean | null;
+  providerValue: boolean;
+  onChange: (value: boolean | null) => void;
+}) {
+  return (
+    <Select
+      value={value === null ? INHERIT : value ? ON : OFF}
+      onValueChange={next => onChange(next === INHERIT ? null : next === ON)}
+    >
+      <SelectTrigger id={id}>
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        <SelectItem value={INHERIT}>
+          Private provider setting ({providerValue ? 'on' : 'off'})
+        </SelectItem>
+        <SelectItem value={ON}>On: the base URL is the full request URL</SelectItem>
+        <SelectItem value={OFF}>Off: append the API path</SelectItem>
+      </SelectContent>
+    </Select>
+  );
+}
+
+function HeaderRowsEditor({
+  idPrefix,
+  rows,
+  onChange,
+}: {
+  idPrefix: string;
+  rows: HeaderRow[];
+  onChange: (rows: HeaderRow[]) => void;
+}) {
+  const update = (index: number, change: Partial<HeaderRow>) =>
+    onChange(rows.map((row, i) => (i === index ? { ...row, ...change } : row)));
+  return (
+    <div className="space-y-2">
+      {rows.map((row, index) => {
+        const names: string[] = [...PRIVATE_PROVIDER_EXTRA_HEADER_NAMES];
+        if (row.name !== '' && !names.includes(row.name)) names.push(row.name);
+        return (
+          <div key={index} className="flex items-center gap-2">
+            <Select value={row.name} onValueChange={name => update(index, { name })}>
+              <SelectTrigger
+                id={`${idPrefix}-name-${index}`}
+                aria-label={`Header name ${index + 1}`}
+                className="h-8 w-52 shrink-0 font-mono text-xs"
+              >
+                <SelectValue placeholder="Header" />
+              </SelectTrigger>
+              <SelectContent>
+                {names.map(name => (
+                  <SelectItem
+                    key={name}
+                    value={name}
+                    disabled={rows.some(
+                      (other, i) => i !== index && other.name.toLowerCase() === name.toLowerCase()
+                    )}
+                    className="font-mono text-xs"
+                  >
+                    {name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Input
+              value={row.value}
+              onChange={e => update(index, { value: e.target.value })}
+              placeholder="Value"
+              aria-label={`Header value ${index + 1}`}
+              maxLength={1000}
+              autoComplete="off"
+              spellCheck={false}
+              className="h-8 font-mono text-xs"
+            />
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              onClick={() => onChange(rows.filter((_, i) => i !== index))}
+              aria-label={`Remove header ${index + 1}`}
+            >
+              <Trash2 />
+            </Button>
+          </div>
+        );
+      })}
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        onClick={() => onChange([...rows, { name: '', value: '' }])}
+        disabled={rows.length >= PRIVATE_PROVIDER_EXTRA_HEADER_NAMES.length}
+      >
+        <Plus />
+        Add header
+      </Button>
+    </div>
+  );
+}
+
+function EffortSelect({
+  label,
+  value,
+  placeholder,
+  onChange,
+}: {
+  label: string;
+  value: ReasoningEffort | '';
+  placeholder: string;
+  onChange: (value: ReasoningEffort) => void;
+}) {
+  return (
+    <Select value={value} onValueChange={next => onChange(next as ReasoningEffort)}>
+      <SelectTrigger aria-label={label} className="h-8 w-32 text-xs">
+        <SelectValue placeholder={placeholder} />
+      </SelectTrigger>
+      <SelectContent>
+        {PRIVATE_PROVIDER_REASONING_EFFORTS.map(effort => (
+          <SelectItem key={effort} value={effort}>
+            {effort}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
+
+function EffortMapEditor({
+  rows,
+  onChange,
+}: {
+  rows: EffortMapRow[];
+  onChange: (rows: EffortMapRow[]) => void;
+}) {
+  const update = (index: number, change: Partial<EffortMapRow>) =>
+    onChange(rows.map((row, i) => (i === index ? { ...row, ...change } : row)));
+  return (
+    <div className="space-y-2">
+      {rows.map((row, index) => (
+        <div key={index} className="flex items-center gap-2">
+          <EffortSelect
+            label={`Requested effort ${index + 1}`}
+            placeholder="Requested"
+            value={row.from}
+            onChange={from => update(index, { from })}
+          />
+          <ArrowRight className="text-muted-foreground size-4 shrink-0" aria-hidden />
+          <EffortSelect
+            label={`Effort sent instead ${index + 1}`}
+            placeholder="Sent"
+            value={row.to}
+            onChange={to => update(index, { to })}
+          />
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            onClick={() => onChange(rows.filter((_, i) => i !== index))}
+            aria-label={`Remove effort mapping ${index + 1}`}
+          >
+            <Trash2 />
+          </Button>
+        </div>
+      ))}
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        onClick={() => onChange([...rows, { from: '', to: '' }])}
+        disabled={rows.length >= PRIVATE_PROVIDER_REASONING_EFFORTS.length}
+      >
+        <Plus />
+        Add mapping
+      </Button>
+    </div>
+  );
+}
+
+function ExtraBodyTextarea({
+  id,
+  value,
+  onChange,
+}: {
+  id: string;
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <Textarea
+      id={id}
+      value={value}
+      onChange={e => onChange(e.target.value)}
+      rows={4}
+      placeholder={'{\n  "top_k": 40\n}'}
+      spellCheck={false}
+      className="font-mono text-xs"
+    />
+  );
+}
+
+function RemoveFromBodyTextarea({
+  id,
+  value,
+  onChange,
+}: {
+  id: string;
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <Textarea
+      id={id}
+      value={value}
+      onChange={e => onChange(e.target.value)}
+      rows={3}
+      placeholder="tools.*.function.strict"
+      spellCheck={false}
+      className="font-mono text-xs"
+    />
+  );
+}
+
+function ReasoningOptionsField({
+  idPrefix,
+  value,
+  onChange,
+}: {
+  idPrefix: string;
+  value: ReasoningOption[] | null;
+  onChange: (value: ReasoningOption[] | null) => void;
+}) {
+  return (
+    <div className="space-y-2">
+      <label className="flex items-center gap-2 text-sm">
+        <Checkbox
+          checked={value !== null}
+          onCheckedChange={checked => onChange(checked ? DEFAULT_REASONING_OPTIONS : null)}
+        />
+        Set reasoning options
+      </label>
+      {value ? (
+        <div className="flex flex-wrap gap-x-4 gap-y-2">
+          {PRIVATE_PROVIDER_REASONING_EFFORTS.map(effort => (
+            <label
+              key={effort}
+              htmlFor={`${idPrefix}-${effort}`}
+              className="flex items-center gap-2 text-sm"
+            >
+              <Checkbox
+                id={`${idPrefix}-${effort}`}
+                checked={getReasoningOptionEfforts(value).includes(effort)}
+                onCheckedChange={checked =>
+                  onChange(setReasoningOptionEffort(value, effort, checked === true))
+                }
+              />
+              {effort}
+            </label>
+          ))}
+          <label htmlFor={`${idPrefix}-toggle`} className="flex items-center gap-2 text-sm">
+            <Checkbox
+              id={`${idPrefix}-toggle`}
+              checked={hasReasoningToggleOption(value)}
+              onCheckedChange={checked =>
+                onChange(setReasoningToggleOption(value, checked === true))
+              }
+            />
+            On/off toggle
+          </label>
+        </div>
+      ) : null}
+      <p className="text-muted-foreground text-xs">
+        {value
+          ? 'The reasoning effort levels clients offer for this model, and whether they offer an on/off toggle.'
+          : 'Without them, clients guess the reasoning effort levels from the model ID.'}
+      </p>
+    </div>
+  );
+}
+
+function OverrideField({
+  label,
+  overridden,
+  onToggle,
+  hint,
+  children,
+}: {
+  label: string;
+  overridden: boolean;
+  onToggle: (overridden: boolean) => void;
+  hint: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className="space-y-2">
+      <label className="flex items-center gap-2 text-sm">
+        <Checkbox checked={overridden} onCheckedChange={checked => onToggle(checked === true)} />
+        Override {label}
+      </label>
+      {overridden ? children : null}
+      <p className="text-muted-foreground text-xs">{hint}</p>
+    </div>
   );
 }
 
@@ -424,68 +788,105 @@ function CatalogModeSelect({
   );
 }
 
+/** What a Vertex AI request format decides in place of the API settings it hides. */
+function RequestFormatSettingsNote({
+  format,
+}: {
+  format: Exclude<ByokPrivateProviderRequestFormat, 'standard'>;
+}) {
+  return (
+    <>
+      Uses {API_KIND_LABELS[BYOK_PRIVATE_PROVIDER_REQUEST_FORMAT_API_KINDS[format]]} only. The
+      reasoning format and prompt cache key do not apply.
+    </>
+  );
+}
+
 function ModelOverrides({
   row,
+  privateProviderRequestFormat,
   privateProviderApiKinds,
+  privateProviderDisableUrlSuffix,
   keyCatalogMode,
   canChangeCatalogMode,
   onChange,
 }: {
   row: PrivateModelRow;
+  privateProviderRequestFormat: ByokPrivateProviderRequestFormat;
   privateProviderApiKinds: CustomLlmApiKind[];
+  privateProviderDisableUrlSuffix: boolean;
   /** Whether the key serves Kilo catalog model IDs; a model without a setting follows it. */
   keyCatalogMode: boolean;
   canChangeCatalogMode: boolean;
   onChange: (update: Partial<PrivateModelRow>) => void;
 }) {
   const idPrefix = `private-model-${row.rowKey}`;
+  const requestFormat = row.request_format ?? privateProviderRequestFormat;
   return (
     <div className="grid gap-4 sm:grid-cols-3">
       <div className="space-y-2">
-        <label className="flex items-center gap-2 text-sm">
-          <Checkbox
-            checked={row.api_kinds !== null}
-            onCheckedChange={checked =>
-              onChange({ api_kinds: checked ? privateProviderApiKinds : null })
-            }
-          />
-          Override supported APIs
-        </label>
-        {row.api_kinds ? (
-          <ApiKindCheckboxes
-            idPrefix={`${idPrefix}-api`}
-            value={row.api_kinds}
-            onChange={api_kinds => onChange({ api_kinds })}
-          />
-        ) : null}
-      </div>
-      <div className="space-y-2">
-        <Label htmlFor={`${idPrefix}-client`}>Preferred client API</Label>
-        <ClientProviderSelect
-          id={`${idPrefix}-client`}
-          value={row.client_provider}
-          onChange={client_provider => onChange({ client_provider })}
+        <Label htmlFor={`${idPrefix}-request-format`}>Request format</Label>
+        <RequestFormatSelect
+          id={`${idPrefix}-request-format`}
+          value={row.request_format}
+          onChange={request_format => onChange({ request_format })}
           inheritLabel="Private provider setting"
         />
+        {requestFormat === 'standard' ? null : (
+          <p className="text-muted-foreground text-xs">
+            <RequestFormatSettingsNote format={requestFormat} />
+          </p>
+        )}
       </div>
-      <div className="space-y-2">
-        <Label htmlFor={`${idPrefix}-reasoning`}>Reasoning format</Label>
-        <ReasoningFormatSelect
-          id={`${idPrefix}-reasoning`}
-          value={row.reasoning_format}
-          onChange={reasoning_format => onChange({ reasoning_format })}
-          inheritLabel="Private provider setting"
-        />
-      </div>
-      {sendsPromptCacheKeyOver(row.api_kinds ?? privateProviderApiKinds) ? (
-        <div className="space-y-2">
-          <Label htmlFor={`${idPrefix}-prompt-cache-key`}>Prompt cache key</Label>
-          <PromptCacheKeySelect
-            id={`${idPrefix}-prompt-cache-key`}
-            value={row.send_prompt_cache_key}
-            onChange={send_prompt_cache_key => onChange({ send_prompt_cache_key })}
-          />
-        </div>
+      {requestFormat === 'standard' ? (
+        <>
+          <div className="space-y-2">
+            <label className="flex items-center gap-2 text-sm">
+              <Checkbox
+                checked={row.api_kinds !== null}
+                onCheckedChange={checked =>
+                  onChange({ api_kinds: checked ? privateProviderApiKinds : null })
+                }
+              />
+              Override supported APIs
+            </label>
+            {row.api_kinds ? (
+              <ApiKindCheckboxes
+                idPrefix={`${idPrefix}-api`}
+                value={row.api_kinds}
+                onChange={api_kinds => onChange({ api_kinds })}
+              />
+            ) : null}
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor={`${idPrefix}-client`}>Preferred client API</Label>
+            <ClientProviderSelect
+              id={`${idPrefix}-client`}
+              value={row.client_provider}
+              onChange={client_provider => onChange({ client_provider })}
+              inheritLabel="Private provider setting"
+            />
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor={`${idPrefix}-reasoning`}>Reasoning format</Label>
+            <ReasoningFormatSelect
+              id={`${idPrefix}-reasoning`}
+              value={row.reasoning_format}
+              onChange={reasoning_format => onChange({ reasoning_format })}
+              inheritLabel="Private provider setting"
+            />
+          </div>
+          {sendsPromptCacheKeyOver(row.api_kinds ?? privateProviderApiKinds) ? (
+            <div className="space-y-2">
+              <Label htmlFor={`${idPrefix}-prompt-cache-key`}>Prompt cache key</Label>
+              <PromptCacheKeySelect
+                id={`${idPrefix}-prompt-cache-key`}
+                value={row.send_prompt_cache_key}
+                onChange={send_prompt_cache_key => onChange({ send_prompt_cache_key })}
+              />
+            </div>
+          ) : null}
+        </>
       ) : null}
       <div className="space-y-2 sm:col-span-2">
         <Label htmlFor={`${idPrefix}-base-url`}>Base URL</Label>
@@ -498,10 +899,86 @@ function ModelOverrides({
           className="font-mono text-xs"
         />
         <p className="text-muted-foreground text-xs">
-          The API root for this model; empty uses the private provider base URL. Saved credentials
-          are sent to this URL too.
+          The API root for this model, optionally with a query such as ?api-version=…; empty uses
+          the private provider base URL. Saved credentials are sent to this URL too.
         </p>
       </div>
+      {requestFormat === 'standard' ? (
+        <div className="space-y-2">
+          <Label htmlFor={`${idPrefix}-full-url`}>Base URL as full request URL</Label>
+          <FullRequestUrlSelect
+            id={`${idPrefix}-full-url`}
+            value={row.disable_url_suffix}
+            providerValue={privateProviderDisableUrlSuffix}
+            onChange={disable_url_suffix => onChange({ disable_url_suffix })}
+          />
+          <p className="text-muted-foreground text-xs">
+            Needs exactly one supported API for this model.
+          </p>
+        </div>
+      ) : null}
+      <div className="sm:col-span-3">
+        <OverrideField
+          label="extra headers"
+          overridden={row.extra_headers !== null}
+          onToggle={overridden => onChange({ extra_headers: overridden ? [] : null })}
+          hint="Replaces the private provider's extra headers for this model."
+        >
+          <HeaderRowsEditor
+            idPrefix={`${idPrefix}-header`}
+            rows={row.extra_headers ?? []}
+            onChange={extra_headers => onChange({ extra_headers })}
+          />
+        </OverrideField>
+      </div>
+      <div className="grid gap-4 sm:col-span-3 sm:grid-cols-2">
+        <OverrideField
+          label="extra body fields"
+          overridden={row.extra_body !== null}
+          onToggle={overridden => onChange({ extra_body: overridden ? '' : null })}
+          hint="A JSON object; replaces the private provider's extra body fields for this model."
+        >
+          <ExtraBodyTextarea
+            id={`${idPrefix}-extra-body`}
+            value={row.extra_body ?? ''}
+            onChange={extra_body => onChange({ extra_body })}
+          />
+        </OverrideField>
+        <OverrideField
+          label="fields removed from the body"
+          overridden={row.remove_from_body !== null}
+          onToggle={overridden => onChange({ remove_from_body: overridden ? '' : null })}
+          hint="One path per line; replaces the private provider's paths for this model."
+        >
+          <RemoveFromBodyTextarea
+            id={`${idPrefix}-remove-from-body`}
+            value={row.remove_from_body ?? ''}
+            onChange={remove_from_body => onChange({ remove_from_body })}
+          />
+        </OverrideField>
+      </div>
+      <div className="sm:col-span-3">
+        <OverrideField
+          label="reasoning effort map"
+          overridden={row.reasoning_effort_map !== null}
+          onToggle={overridden => onChange({ reasoning_effort_map: overridden ? [] : null })}
+          hint="Replaces the private provider's reasoning effort map for this model."
+        >
+          <EffortMapEditor
+            rows={row.reasoning_effort_map ?? []}
+            onChange={reasoning_effort_map => onChange({ reasoning_effort_map })}
+          />
+        </OverrideField>
+      </div>
+      {row.flags.includes('reasoning') ? (
+        <div className="sm:col-span-3">
+          <ReasoningOptionsField
+            idPrefix={`${idPrefix}-reasoning-options`}
+            value={row.reasoning_options}
+            onChange={reasoning_options => onChange({ reasoning_options })}
+          />
+        </div>
+      ) : null}
       <div className="space-y-2">
         <Label htmlFor={`${idPrefix}-catalog`}>Kilo catalog model ID</Label>
         <CatalogModeSelect
@@ -525,23 +1002,34 @@ function hasOverrides(row: PrivateModelRow) {
   return (
     row.base_url.trim() !== '' ||
     row.serve_catalog_models !== null ||
+    row.request_format !== null ||
     row.api_kinds !== null ||
     row.client_provider !== null ||
     row.reasoning_format !== null ||
-    row.send_prompt_cache_key !== null
+    row.send_prompt_cache_key !== null ||
+    row.disable_url_suffix !== null ||
+    row.extra_headers !== null ||
+    row.extra_body !== null ||
+    row.remove_from_body !== null ||
+    row.reasoning_effort_map !== null ||
+    row.reasoning_options !== null
   );
 }
 
 function ModelsTable({
   rows,
+  privateProviderRequestFormat,
   privateProviderApiKinds,
+  privateProviderDisableUrlSuffix,
   keyCatalogMode,
   canChangeCatalogMode,
   catalogModelIds,
   onChange,
 }: {
   rows: PrivateModelRow[];
+  privateProviderRequestFormat: ByokPrivateProviderRequestFormat;
   privateProviderApiKinds: CustomLlmApiKind[];
+  privateProviderDisableUrlSuffix: boolean;
   /** Whether the key serves Kilo catalog model IDs; a model without a setting follows it. */
   keyCatalogMode: boolean;
   canChangeCatalogMode: boolean;
@@ -692,7 +1180,9 @@ function ModelsTable({
                     <td colSpan={8} className="p-3">
                       <ModelOverrides
                         row={row}
+                        privateProviderRequestFormat={privateProviderRequestFormat}
                         privateProviderApiKinds={privateProviderApiKinds}
+                        privateProviderDisableUrlSuffix={privateProviderDisableUrlSuffix}
                         keyCatalogMode={keyCatalogMode}
                         canChangeCatalogMode={canChangeCatalogMode}
                         onChange={change => update(row.rowKey, change)}
@@ -731,7 +1221,7 @@ function ByokPrivateProviderForm({
   const [replacingCredentials, setReplacingCredentials] = useState(false);
   const [errors, setErrors] = useState<string[]>([]);
   const [importedModels, setImportedModels] = useState<{
-    models: ByokPrivateModel[];
+    models: ImportedByokPrivateModel[];
     truncated: boolean;
   } | null>(null);
   const [modelsDevOpen, setModelsDevOpen] = useState(false);
@@ -744,6 +1234,12 @@ function ByokPrivateProviderForm({
     : false;
   // Saved credentials are kept only when the user has not asked to replace them.
   const keepsSavedCredentials = isEditing && !hostChanged && !replacingCredentials;
+  const handleRequestFormatChange = (request_format: ByokPrivateProviderRequestFormat) => {
+    updateForm({ request_format, ...settingsForRequestFormat(request_format) });
+    if (request_format !== 'standard' && !keepsSavedCredentials) {
+      setCredentials(current => suggestCredentialsType(current, 'service_account'));
+    }
+  };
   const keyCatalogMode = editingKey?.serve_catalog_models ?? false;
   const canChangeCatalogMode = editingKey
     ? editingKey.can_change_catalog_mode
@@ -855,15 +1351,74 @@ function ByokPrivateProviderForm({
               id="private-provider-base-url"
               value={form.base_url}
               onChange={e => updateForm({ base_url: e.target.value })}
-              placeholder="https://api.example.com/v1"
+              placeholder={
+                form.request_format === 'standard'
+                  ? 'https://api.example.com/v1'
+                  : 'https://us-central1-aiplatform.googleapis.com/v1/projects/my-project/locations/us-central1'
+              }
               inputMode="url"
               className="font-mono text-xs"
             />
           </div>
+          <div className="space-y-2">
+            <Label htmlFor="private-provider-request-format">Request format</Label>
+            <RequestFormatSelect
+              id="private-provider-request-format"
+              value={form.request_format}
+              onChange={request_format =>
+                request_format && handleRequestFormatChange(request_format)
+              }
+            />
+          </div>
           <p className="text-muted-foreground text-xs sm:col-span-2">
-            The API root, without a trailing slash; requests go to /chat/completions, /messages, or
-            /responses under it.
+            {form.request_format === 'standard' ? (
+              <>
+                The API root, without a trailing slash; requests go to /chat/completions, /messages,
+                or /responses under it. It may end with a query such as ?api-version=2025-04-01; the
+                API path is then inserted before the query.
+              </>
+            ) : (
+              <>
+                The Vertex AI root, ending at <code>/locations/&lt;location&gt;</code> without a
+                trailing slash. Requests go to{' '}
+                <code>
+                  &lt;base URL&gt;/publishers/
+                  {form.request_format === 'vertex-anthropic' ? 'anthropic' : 'mistralai'}
+                  /models/&lt;upstream model ID&gt;:rawPredict
+                </code>
+                , or <code>:streamRawPredict</code> when streaming. Use a Google service account key
+                as the credentials. Individual models can override the request format.
+              </>
+            )}
           </p>
+          {form.request_format === 'standard' ? (
+            <div className="space-y-1 sm:col-span-2">
+              <label
+                htmlFor="private-provider-disable-url-suffix"
+                className="flex items-center gap-2 text-sm"
+              >
+                <Checkbox
+                  id="private-provider-disable-url-suffix"
+                  checked={form.disable_url_suffix}
+                  onCheckedChange={checked => updateForm({ disable_url_suffix: checked === true })}
+                />
+                Use the base URL as the full request URL
+              </label>
+              <p className="text-muted-foreground text-xs">
+                Sends requests to the base URL as it is, without adding an API path. Use it for
+                deployment URLs such as Azure OpenAI&apos;s, for example{' '}
+                <code>
+                  https://example.openai.azure.com/openai/deployments/gpt/chat/completions?api-version=2025-04-01
+                </code>
+                . It needs exactly one supported API.
+              </p>
+              {form.disable_url_suffix && form.api_kinds.length !== 1 ? (
+                <p className="text-xs text-amber-600 dark:text-amber-500">
+                  Select exactly one supported API below.
+                </p>
+              ) : null}
+            </div>
+          ) : null}
           <p className="text-muted-foreground text-xs sm:col-span-2">
             Kilo does not verify or enforce the private provider&apos;s data retention or zero data
             retention, including for Kilo catalog model IDs that are served by it. Your organization
@@ -916,64 +1471,145 @@ function ByokPrivateProviderForm({
 
         <fieldset className="space-y-4">
           <legend className="type-label mb-2">APIs</legend>
-          <div className="space-y-2">
-            <span className="text-sm">Supported APIs</span>
-            <ApiKindCheckboxes
-              idPrefix="private-provider-api-kind"
-              value={form.api_kinds}
-              onChange={api_kinds => updateForm({ api_kinds })}
-            />
-            <p className="text-muted-foreground text-xs">
-              The APIs the private provider serves. Requests over other APIs are not sent to it.
-            </p>
-          </div>
-          <div className="grid gap-4 sm:grid-cols-2">
-            <div className="space-y-2">
-              <Label htmlFor="private-provider-client-provider">Preferred client API</Label>
-              <ClientProviderSelect
-                id="private-provider-client-provider"
-                value={form.client_provider}
-                onChange={client_provider => client_provider && updateForm({ client_provider })}
-              />
-              <p className="text-muted-foreground text-xs">
-                The API Kilo clients use for these models. It must be a supported API.
-              </p>
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="private-provider-reasoning-format">Reasoning format</Label>
-              <ReasoningFormatSelect
-                id="private-provider-reasoning-format"
-                value={form.reasoning_format}
-                onChange={reasoning_format => reasoning_format && updateForm({ reasoning_format })}
-              />
-              <p className="text-muted-foreground text-xs">
-                How the private provider returns reasoning in Chat Completions responses.
-              </p>
-            </div>
-          </div>
-          {sendsPromptCacheKeyOver(form.api_kinds) ? (
-            <div className="space-y-1">
-              <label
-                htmlFor="private-provider-prompt-cache-key"
-                className="flex items-center gap-2 text-sm"
-              >
-                <Checkbox
-                  id="private-provider-prompt-cache-key"
-                  checked={form.send_prompt_cache_key}
-                  onCheckedChange={checked =>
-                    updateForm({ send_prompt_cache_key: checked === true })
-                  }
+          {form.request_format === 'standard' ? (
+            <>
+              <div className="space-y-2">
+                <span className="text-sm">Supported APIs</span>
+                <ApiKindCheckboxes
+                  idPrefix="private-provider-api-kind"
+                  value={form.api_kinds}
+                  onChange={api_kinds => updateForm({ api_kinds })}
                 />
-                Send prompt cache key
-              </label>
+                <p className="text-muted-foreground text-xs">
+                  The APIs the private provider serves. Requests over other APIs are not sent to it.
+                </p>
+              </div>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div className="space-y-2">
+                  <Label htmlFor="private-provider-client-provider">Preferred client API</Label>
+                  <ClientProviderSelect
+                    id="private-provider-client-provider"
+                    value={form.client_provider}
+                    onChange={client_provider => client_provider && updateForm({ client_provider })}
+                  />
+                  <p className="text-muted-foreground text-xs">
+                    The API Kilo clients use for these models. It must be a supported API.
+                  </p>
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="private-provider-reasoning-format">Reasoning format</Label>
+                  <ReasoningFormatSelect
+                    id="private-provider-reasoning-format"
+                    value={form.reasoning_format}
+                    onChange={reasoning_format =>
+                      reasoning_format && updateForm({ reasoning_format })
+                    }
+                  />
+                  <p className="text-muted-foreground text-xs">
+                    How the private provider returns reasoning in Chat Completions responses.
+                  </p>
+                </div>
+              </div>
+              {sendsPromptCacheKeyOver(form.api_kinds) ? (
+                <div className="space-y-1">
+                  <label
+                    htmlFor="private-provider-prompt-cache-key"
+                    className="flex items-center gap-2 text-sm"
+                  >
+                    <Checkbox
+                      id="private-provider-prompt-cache-key"
+                      checked={form.send_prompt_cache_key}
+                      onCheckedChange={checked =>
+                        updateForm({ send_prompt_cache_key: checked === true })
+                      }
+                    />
+                    Send prompt cache key
+                  </label>
+                  <p className="text-muted-foreground text-xs">
+                    Sends <code>prompt_cache_key</code> with Chat Completions and Responses
+                    requests, which helps the private provider reuse cached prompts. Leave it off if
+                    the private provider rejects unknown fields.
+                  </p>
+                </div>
+              ) : null}
+            </>
+          ) : (
+            <p className="text-muted-foreground text-sm">
+              <RequestFormatSettingsNote format={form.request_format} />
+            </p>
+          )}
+        </fieldset>
+
+        <Collapsible
+          defaultOpen={
+            form.extra_headers.length > 0 ||
+            form.extra_body.trim() !== '' ||
+            form.remove_from_body.trim() !== '' ||
+            form.reasoning_effort_map.length > 0
+          }
+          className="group space-y-4"
+        >
+          <CollapsibleTrigger className="type-label focus-visible:ring-ring/50 flex items-center gap-1 rounded-sm focus-visible:ring-2 focus-visible:outline-none">
+            <ChevronRight className="size-4 transition-transform group-data-[state=open]:rotate-90" />
+            Request options
+          </CollapsibleTrigger>
+          <CollapsibleContent className="space-y-4">
+            <p className="text-muted-foreground text-xs">
+              Settings applied to every model. A model can replace each one in its overrides.
+            </p>
+            <div className="space-y-2">
+              <span className="text-sm">Extra headers</span>
+              <HeaderRowsEditor
+                idPrefix="private-provider-header"
+                rows={form.extra_headers}
+                onChange={extra_headers => updateForm({ extra_headers })}
+              />
               <p className="text-muted-foreground text-xs">
-                Sends <code>prompt_cache_key</code> with Chat Completions and Responses requests,
-                which helps the private provider reuse cached prompts. Leave it off if the private
-                provider rejects unknown fields.
+                Only these non-secret headers are allowed, because the private provider definition
+                is not encrypted. Put credentials in the credentials section.
               </p>
             </div>
-          ) : null}
-        </fieldset>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div className="space-y-2">
+                <Label htmlFor="private-provider-extra-body">Extra body fields</Label>
+                <ExtraBodyTextarea
+                  id="private-provider-extra-body"
+                  value={form.extra_body}
+                  onChange={extra_body => updateForm({ extra_body })}
+                />
+                <p className="text-muted-foreground text-xs">
+                  A JSON object whose fields are added to the top level of every request body. Kilo
+                  sets <code>model</code>, <code>stream</code>, and the user and session fields
+                  itself, so they are not allowed.
+                </p>
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="private-provider-remove-from-body">Remove from body</Label>
+                <RemoveFromBodyTextarea
+                  id="private-provider-remove-from-body"
+                  value={form.remove_from_body}
+                  onChange={remove_from_body => updateForm({ remove_from_body })}
+                />
+                <p className="text-muted-foreground text-xs">
+                  Fields to delete from every request body, one path per line. Use * for any key or
+                  array item, for example <code>tools.*.function.strict</code>. Removal happens
+                  before the extra body fields are added.
+                </p>
+              </div>
+            </div>
+            <div className="space-y-2">
+              <span className="text-sm">Reasoning effort map</span>
+              <EffortMapEditor
+                rows={form.reasoning_effort_map}
+                onChange={reasoning_effort_map => updateForm({ reasoning_effort_map })}
+              />
+              <p className="text-muted-foreground text-xs">
+                For private providers that reject some reasoning efforts: each requested effort is
+                replaced by the one you choose, for example xhigh → high.
+              </p>
+            </div>
+          </CollapsibleContent>
+        </Collapsible>
 
         <section className="space-y-3" aria-labelledby="private-models-heading">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -987,7 +1623,12 @@ function ByokPrivateProviderForm({
                 variant="outline"
                 size="sm"
                 onClick={handleImport}
-                disabled={!form.base_url.trim() || listModelsMutation.isPending}
+                disabled={
+                  !form.base_url.trim() ||
+                  form.request_format !== 'standard' ||
+                  form.disable_url_suffix ||
+                  listModelsMutation.isPending
+                }
               >
                 <Download />
                 {listModelsMutation.isPending ? 'Importing…' : 'Import from /models'}
@@ -1013,6 +1654,12 @@ function ByokPrivateProviderForm({
               </Button>
             </div>
           </div>
+          {form.disable_url_suffix ? (
+            <p className="text-muted-foreground text-xs">
+              Import from /models is unavailable while the base URL is the full request URL: there
+              is no /models under it.
+            </p>
+          ) : null}
           <Alert>
             <Info className="size-4" />
             <AlertDescription className="space-y-1">
@@ -1040,7 +1687,9 @@ function ByokPrivateProviderForm({
           </Alert>
           <ModelsTable
             rows={form.models}
+            privateProviderRequestFormat={form.request_format}
             privateProviderApiKinds={form.api_kinds}
+            privateProviderDisableUrlSuffix={form.disable_url_suffix}
             keyCatalogMode={keyCatalogMode}
             canChangeCatalogMode={canChangeCatalogMode}
             catalogModelIds={catalogModelIds}
@@ -1075,11 +1724,13 @@ function ByokPrivateProviderForm({
       {modelsDevOpen ? (
         <ByokPrivateProviderModelsDevDialog
           organizationId={organizationId}
-          listedInternalIds={new Set(form.models.map(row => row.internal_id.trim()))}
+          form={form}
           capacity={getImportCapacity(form.models)}
           onClose={() => setModelsDevOpen(false)}
-          onApply={({ definition, models, credentials_type }) => {
-            const nextForm = applyModelsDevProposal(form, definition, models);
+          onApply={({ definition, models, removeUnlistedFrom, credentials_type }) => {
+            const nextForm = applyModelsDevProposal(form, definition, models, {
+              ...(removeUnlistedFrom && { removeUnlistedFrom }),
+            });
             setForm(nextForm);
             // Saved credentials that stay in use are not shown; anything the user typed stays.
             const keepsSaved =
@@ -1100,13 +1751,15 @@ function ByokPrivateProviderForm({
         <ByokPrivateProviderImportDialog
           models={importedModels.models}
           truncated={importedModels.truncated}
-          listedInternalIds={new Set(form.models.map(row => row.internal_id.trim()))}
+          rows={form.models}
           capacity={getImportCapacity(form.models)}
           onClose={() => setImportedModels(null)}
-          onAdd={models => {
+          onImport={(models, removeUnlistedFrom) => {
             setForm(current => ({
               ...current,
-              models: mergeImportedModels(current.models, models),
+              models: mergeImportedModels(current.models, models, {
+                ...(removeUnlistedFrom && { removeUnlistedFrom }),
+              }),
             }));
             setImportedModels(null);
           }}

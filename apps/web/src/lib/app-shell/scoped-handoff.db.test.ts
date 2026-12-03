@@ -317,18 +317,26 @@ describe('app-shell start from the system browser', () => {
     );
   });
 
-  test('never mints for a navigation from another site, even with a live session', async () => {
+  test('a Custom Tab with a live session never mints until the Continue tap', async () => {
     const uts = await installIssuer();
     delete process.env.APP_SHELL_HANDOFF_ISSUER;
     const user = await insertTestUser();
     const browser = await signIn(uts, user.id);
-    expect(location(await mint(browserRequest(START_PATH, browser, CUSTOM_TAB_OPEN)))).toBe(
-      EXPIRED_PATH
-    );
+    const continuePath = location(await mint(browserRequest(START_PATH, browser, CUSTOM_TAB_OPEN)));
+    expect(continuePath).toBe('/app-shell/handoff/continue?page=connected-accounts');
     const embedded = { ...CUSTOM_TAB_OPEN, 'sec-fetch-dest': 'iframe' };
-    expect(location(await mint(browserRequest(START_PATH, '', embedded)))).toBe(EXPIRED_PATH);
-    expect(location(await mint(browserRequest(START_PATH, browser)))).toMatch(
-      /^\/app-shell\/handoff\?token=/
+    expect(location(await mint(browserRequest(START_PATH, browser, embedded)))).toBe(EXPIRED_PATH);
+
+    const tap = {
+      'sec-fetch-site': 'same-origin',
+      'sec-fetch-mode': 'navigate',
+      'sec-fetch-dest': 'document',
+      'sec-fetch-user': '?1',
+    };
+    const handoff = location(await mint(browserRequest(START_PATH, browser, tap)));
+    expect(new URL(handoff, APP_ORIGIN).pathname).toBe('/app-shell/handoff');
+    expect(location(await redeem(browserRequest(handoff, browser)))).toBe(
+      '/app-shell/connected-accounts'
     );
   });
 });

@@ -14,6 +14,15 @@ export const APP_SHELL_HANDOFF_PATH = `${APP_SHELL_PREFIX}/handoff`;
 export const APP_SHELL_EXPIRED_PATH = `${APP_SHELL_PREFIX}/expired`;
 
 /**
+ * The shell page a signed-in browser lands on when the app's open arrived from
+ * outside this origin. Its button starts the same-origin navigation that mints.
+ */
+export const APP_SHELL_CONTINUE_PATH = `${APP_SHELL_HANDOFF_PATH}/continue`;
+
+/** The route that mints a hand-off from the browser's own session. */
+export const APP_SHELL_HANDOFF_START_PATH = `${APP_SHELL_HANDOFF_PATH}/start`;
+
+/**
  * The terminal shell page for a hand-off whose account the web session path
  * refuses: a blocked account or a blocklisted email domain.
  */

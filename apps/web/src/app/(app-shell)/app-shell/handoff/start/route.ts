@@ -8,6 +8,7 @@ import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/org
 import { createAppShellHandoff } from '@/lib/app-shell/handoff-token';
 import { appShellRedirect } from '@/lib/app-shell/redirect';
 import {
+  APP_SHELL_CONTINUE_PATH,
   APP_SHELL_EXPIRED_PATH,
   APP_SHELL_HANDOFF_PATH,
   appShellTargetSchema,
@@ -31,10 +32,11 @@ function isDocumentNavigation(request: NextRequest): boolean {
 /**
  * The native app opens this URL in the system browser. The browser's own UTS
  * session mints the hand-off, so the URL carries no credential. Only a
- * same-origin or direct navigation mints. A signed-out browser signs in first
- * and comes back here from the sign-in page, so a navigation from outside this
- * origin, such as the app's own open, may reach that sign-in and nothing else.
- * Any other refusal lands on the terminal shell page.
+ * same-origin or direct navigation mints. A navigation from outside this
+ * origin, such as the app's own Custom Tab open, never mints: a signed-out
+ * browser goes to sign in and a browser with a UTS session goes to a page whose
+ * button starts the same-origin navigation; both come back here. Any other
+ * refusal lands on the terminal shell page.
  */
 export async function GET(request: NextRequest) {
   let destination = APP_SHELL_EXPIRED_PATH;
@@ -64,9 +66,12 @@ export async function GET(request: NextRequest) {
       }
     } else if (browser === null) {
       const state = await getBrowserSessionState();
+      const query = request.nextUrl.search;
       if (state.status === 'signed_out' || state.status === 'ended') {
-        const callbackPath = `${request.nextUrl.pathname}${request.nextUrl.search}`;
+        const callbackPath = `${request.nextUrl.pathname}${query}`;
         destination = `/users/sign_in?${new URLSearchParams({ callbackPath })}`;
+      } else if (!sameOrigin && state.status === 'signed_in' && state.family === 'uts') {
+        destination = `${APP_SHELL_CONTINUE_PATH}${query}`;
       }
     }
   }

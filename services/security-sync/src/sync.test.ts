@@ -524,7 +524,7 @@ describe('Worker GitHub auth-invalid sync', () => {
       thrown = error;
     }
 
-    expect(thrown).toEqual(new Error('GitHub API error 500 for acme/widgets'));
+    expect(thrown).toEqual(new Error('GitHub API error 500 for repository 1'));
     expect(thrown).not.toHaveProperty('message', expect.stringContaining('Service unavailable'));
   });
 
@@ -1215,7 +1215,7 @@ describe('owner sync lease', () => {
         owner: { userId: 'user-1' },
         runId,
       })
-    ).rejects.toThrow('GitHub API error 500 for acme/widgets');
+    ).rejects.toThrow('GitHub API error 500 for repository 1');
 
     // A snapshot cursor would skip acme/widgets and fetch once; a skeleton fetches both.
     expect(fetchStub).toHaveBeenCalledTimes(2);

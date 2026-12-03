@@ -2899,6 +2899,13 @@
       "when": 1796250740231,
       "tag": "0413_drop_superseded_review_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 414,
+      "version": "7",
+      "when": 1796265505114,
+      "tag": "0414_security_finding_provider_repository_id",
+      "breakpoints": true
     }
   ]
 }

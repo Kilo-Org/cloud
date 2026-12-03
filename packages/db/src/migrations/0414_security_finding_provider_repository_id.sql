@@ -1,0 +1,1 @@
+ALTER TABLE "security_findings" ADD COLUMN "provider_repository_id" text;

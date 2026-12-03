@@ -136,7 +136,7 @@ export async function admitGitAssertion(
   if (refusal !== null) return { kind: 'refused', response: refusal };
   if (workload === undefined) return legacy;
   if (!assertion) return refused(401, 'unauthorized');
-  if (assertion.length <= 2048 && userBearerFamily(assertion) === 'uts') {
+  if (assertion.length < 2048 && userBearerFamily(assertion) === 'uts') {
     if (path !== '/internal/bitbucket/repositories') return refused(401, 'unauthorized');
     const decision = await browserGate.decide(
       assertion,

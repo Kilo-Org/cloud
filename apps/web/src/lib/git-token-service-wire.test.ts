@@ -577,6 +577,16 @@ it('lists Bitbucket repositories only with the Web STS caller token and an exact
   expect(await send(await withProof({ ...claims, sid: undefined }))).not.toBe(200);
   expect(await send(await withProof({ ...claims, scope: disconnectScope }))).not.toBe(200);
   expect(await send(captured, bbList, '{}')).toBe(400);
+  // A live proof of exactly 2048 characters is over the proof bound and never reaches the gate.
+  let oversized: string | undefined;
+  for (let pad = 1; pad < 1600 && oversized === undefined; pad++) {
+    const candidate = await uts.mint({ ...claims, sid: `${sid}${'s'.repeat(pad)}` });
+    if (candidate.length === 2048) oversized = candidate;
+  }
+  if (!oversized) throw new Error('Missing 2048-character proof');
+  const atBound = new Headers(captured);
+  atBound.set(GIT_TOKEN_USER_ASSERTION_HEADER, oversized);
+  expect(await send(atBound)).toBe(401);
   env.USER_BEARER_ACCEPT = undefined;
   expect(await send(captured)).toBe(401);
   env.USER_BEARER_ACCEPT = 'legacy-and-uts';

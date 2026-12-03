@@ -42,7 +42,7 @@ function operationRoute(scope: string, org: 'forbidden' | 'required'): UtsUserRo
 
 /** The personal or organization-bound route name for one forwarded operation. */
 function operationRouteName(
-  operation: 'sessions.read' | 'sessions.write',
+  operation: 'sessions.read' | 'sessions.write' | 'sessions.prepare',
   organization: boolean
 ): keyof typeof kiloApiOperationRoutes {
   return organization ? `${operation}.org` : operation;
@@ -79,8 +79,12 @@ const cloudAgentOperationGate = createUtsUserGate({
 const kiloApiOperationRoutes = {
   'sessions.read': operationRoute('kilo-api:cloud-agent.sessions.read', 'forbidden'),
   'sessions.write': operationRoute('kilo-api:cloud-agent.sessions.write', 'forbidden'),
+  // Preparation is the one write with no session yet; it carries the same write grant and the
+  // Worker records the credential for the session it creates.
+  'sessions.prepare': operationRoute('kilo-api:cloud-agent.sessions.write', 'forbidden'),
   'sessions.read.org': operationRoute('kilo-api:cloud-agent.sessions.read', 'required'),
   'sessions.write.org': operationRoute('kilo-api:cloud-agent.sessions.write', 'required'),
+  'sessions.prepare.org': operationRoute('kilo-api:cloud-agent.sessions.write', 'required'),
   // The effectful personal hydrator. Its own authority, never the passive read scope.
   'sessions.history.hydrate': operationRoute(
     'kilo-api:cloud-agent.session-history.hydrate',
@@ -352,7 +356,8 @@ export const authMiddleware = createMiddleware<HonoContext>(
       botBearer.length <= MAX_AUTHORIZATION_LENGTH &&
       c.env.UTS_KILO_API_WRITE_ACCEPT === 'true' &&
       procedureName !== null &&
-      kiloApiWriteSessionKey(procedureName) !== undefined
+      // A Kilo API prepare carries no session id but must not be read as a bot work grant.
+      (procedureName === 'prepareSession' || kiloApiWriteSessionKey(procedureName) !== undefined)
         ? readRoutingClaims(botBearer)
         : undefined;
     // On shared routes the audience chooses a verifier; a refusal never retries the other one.
@@ -483,6 +488,15 @@ export const authMiddleware = createMiddleware<HonoContext>(
         kiloApiWriteSessionKey(procedureName) !== undefined
           ? 'sessions.write'
           : null;
+      // Preparation creates the session, so it has no input session id to check: the write grant
+      // is verified on the one procedure name and the created session records the credential.
+      const kiloApiPrepareOperation =
+        utsWriteEnabled &&
+        c.req.method === 'POST' &&
+        procedureName === 'prepareSession' &&
+        pathname === '/trpc/prepareSession'
+          ? 'sessions.prepare'
+          : null;
       const unbatchedPost = c.req.method === 'POST' && url.search === '';
       const personalDelete = !unbatchedPost
         ? null
@@ -497,7 +511,10 @@ export const authMiddleware = createMiddleware<HonoContext>(
       const routing =
         family === 'uts' &&
         token !== null &&
-        (kiloApiWriteOperation || kiloApiReadOperation || kiloApiHistoryHydrateOperation)
+        (kiloApiWriteOperation ||
+          kiloApiReadOperation ||
+          kiloApiPrepareOperation ||
+          kiloApiHistoryHydrateOperation)
           ? (botRoute ?? readRoutingClaims(token))
           : undefined;
       const claims = routing?.claims;
@@ -505,16 +522,26 @@ export const authMiddleware = createMiddleware<HonoContext>(
       const signedOrg = claims?.org;
       const kiloApiOperation =
         audience === 'kilo-api'
-          ? (kiloApiWriteOperation ?? kiloApiReadOperation ?? kiloApiHistoryHydrateOperation)
+          ? (kiloApiPrepareOperation ??
+            kiloApiWriteOperation ??
+            kiloApiReadOperation ??
+            kiloApiHistoryHydrateOperation)
           : null;
       // sendMessage may look up the model through getSession before submitting a new turn.
-      const kiloApiBaseRoute: 'sessions.read' | 'sessions.write' | null =
+      const kiloApiBaseRoute:
+        | 'sessions.read'
+        | 'sessions.write'
+        | 'sessions.prepare'
+        | 'sessions.history.hydrate'
+        | null =
         kiloApiOperation === 'sessions.read' &&
         utsWriteEnabled &&
         pathname === '/trpc/getSession' &&
         claims?.scope === 'kilo-api:cloud-agent.sessions.write'
           ? 'sessions.write'
-          : kiloApiOperation === 'sessions.read' || kiloApiOperation === 'sessions.write'
+          : kiloApiOperation === 'sessions.read' ||
+              kiloApiOperation === 'sessions.write' ||
+              kiloApiOperation === 'sessions.prepare'
             ? kiloApiOperation
             : null;
       if (audience === 'kilo-api' && kiloApiBaseRoute !== null && signedOrg !== undefined) {
@@ -668,9 +695,15 @@ export const authMiddleware = createMiddleware<HonoContext>(
             // Kilo credential, and code that verifies one must not receive it.
             c.set('userId', userId);
             c.set('utsSessionReaderUserId', userId);
-            const authorizedOrganization = org ?? requestOrg ?? undefined;
+            const authorizedOrganization =
+              kiloApiBaseRoute === 'sessions.prepare'
+                ? (org ?? undefined)
+                : (org ?? requestOrg ?? undefined);
             if (authorizedOrganization !== undefined) {
               c.set('utsSessionReaderOrganizationId', authorizedOrganization);
+            }
+            if (kiloApiBaseRoute === 'sessions.prepare' && token !== null) {
+              c.set('utsPrepareBearer', token);
             }
             if (kiloApiWriteOperation !== null && kiloApiRoute !== null && token !== null) {
               c.set('utsWriteBearer', token);

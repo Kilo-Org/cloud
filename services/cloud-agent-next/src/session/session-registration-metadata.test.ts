@@ -515,6 +515,19 @@ describe('session registration GitHub task authorization', () => {
     expect(metadata.workspace?.githubAuthorization).toBeUndefined();
   });
 
+  it('keeps repository-ID authorization for a pinned GitHub repository', async () => {
+    const metadata = await build({
+      repository: {
+        ...github,
+        githubIntegrationId: '12345678-1234-4234-8234-123456789abc',
+        githubRepositoryId: 4242,
+        allowUserAuthorization: false,
+      },
+    });
+    expect(metadata.repository).toMatchObject({ githubRepositoryId: 4242 });
+    expect(metadata.workspace?.githubAuthorization).toBeUndefined();
+  });
+
   it('keeps legacy authorization for a V1 environment repository alone', async () => {
     const metadata = await build({
       repository: plainGit,

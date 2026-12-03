@@ -390,6 +390,7 @@ describe('Security Agent repository-ID grants', () => {
   it('mints every credential for the repository ID, also after the repository is renamed', async () => {
     const integrationId = '123e4567-e89b-42d3-a456-426614174099';
     const input = localPreparation();
+    delete input.source.githubAuthorization;
     input.source.createdOnPlatform = 'security-remediation';
     input.source.repository = {
       type: 'github',
@@ -429,12 +430,14 @@ describe('Security Agent repository-ID grants', () => {
     expect(issue).toHaveBeenCalledTimes(2);
     for (const call of issue.mock.calls) {
       expect(call[0]).toMatchObject({ repositoryId: 4242, expectedIntegrationId: integrationId });
+      expect(call[0]).not.toHaveProperty('taskScope');
     }
     expect(authorize).not.toHaveBeenCalled();
   });
 
   it('leaves sessions without a repository ID unchanged', async () => {
     const input = localPreparation();
+    delete input.source.githubAuthorization;
     input.source.createdOnPlatform = 'automation';
     input.source.repository = { type: 'github', repo: 'acme/widgets' };
     const issue = vi.fn<(...args: unknown[]) => Promise<Record<string, unknown>>>(async () => ({

@@ -67,6 +67,14 @@
       "entrypoint": "FeedReader",
       "props": { "caller": "session-sync" },
     },
+    // UTS consumes the one-use live tickets this Worker redeems (contract C3). The binding's
+    // caller is this Worker's deployed name; UTS lists it for the `session-sync-live` audience.
+    {
+      "binding": "UTS_TICKETS",
+      "service": "uts",
+      "entrypoint": "TicketRedeemer",
+      "props": { "caller": "session-sync" },
+    },
   ],
   "ratelimits": [
     {
@@ -168,6 +176,12 @@
           "binding": "UTS_FEED",
           "service": "uts-feed-local",
           "entrypoint": "FeedReader",
+          "props": { "caller": "session-sync-local" },
+        },
+        {
+          "binding": "UTS_TICKETS",
+          "service": "uts-local",
+          "entrypoint": "TicketRedeemer",
           "props": { "caller": "session-sync-local" },
         },
       ],

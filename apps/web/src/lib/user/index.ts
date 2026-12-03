@@ -157,6 +157,7 @@ import {
   agent_briefing_context_preferences,
   agent_briefing_preferences,
   cli_sessions_v2,
+  uts_guided_subject_reservations,
   cli_session_retirements,
 } from '@kilocode/db/schema';
 import { eq, and, inArray, isNotNull, isNull, sql, or, ne, notExists } from 'drizzle-orm';
@@ -1495,6 +1496,10 @@ export async function anonymizeCloudUserData(
     .returning({ email: user_auth_provider.email });
   await tx.delete(pending_auth_links).where(eq(pending_auth_links.kilo_user_id, userId));
   await tx.delete(uts_auth_import_handoffs).where(eq(uts_auth_import_handoffs.user_id, userId));
+  await tx
+    .update(uts_guided_subject_reservations)
+    .set({ kilo_user_id: null, attempt_id: null })
+    .where(eq(uts_guided_subject_reservations.kilo_user_id, userId));
   await tx.execute(sql`
     INSERT INTO user_data_export_object_deletions (object_key, multipart_upload_id, available_at)
     SELECT COALESCE(r2_object_key, 'exports/' || id::text || '/kilo-data-export.jsonl.gz'),

@@ -4,6 +4,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import type { NextAuthOptions } from 'next-auth';
 import type { NextRequest } from 'next/server';
 import { z } from 'zod';
+import { guidedWorkosProfile } from '@/lib/auth/guided-migration-workos';
 import {
   browserSessionResponse,
   browserSessionSetup,
@@ -103,6 +104,7 @@ export const legacyBrowserFactsSchema = z.strictObject({
   utsImportHandoffId: z.unknown().optional(),
   returnPath: z.string(),
   scopedReauth: z.literal(true).optional(),
+  guidedWorkosProfile: guidedWorkosProfile.optional(),
 });
 export type LegacyBrowserFacts = z.infer<typeof legacyBrowserFactsSchema>;
 

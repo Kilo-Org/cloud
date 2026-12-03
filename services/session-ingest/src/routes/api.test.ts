@@ -83,6 +83,10 @@ type TestBindings = {
   DIRECT_INGEST_MAX_BYTES: string;
   STS: ReturnType<typeof testSts>;
   SESSION_SHARE_TOKEN_MIN_IAT: string;
+  USER_BEARER_ACCEPT?: string;
+  SESSION_INGEST_UTS_RENAME_NOTIFY?: string;
+  SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT?: string;
+  STS_ENVIRONMENT?: string;
 };
 
 function makeTestEnv(overrides: Partial<TestBindings> = {}): TestBindings {
@@ -109,14 +113,15 @@ function makeTestEnv(overrides: Partial<TestBindings> = {}): TestBindings {
   };
 }
 
-function makeApiApp(options?: { deletionAudience?: boolean }) {
+function makeApiApp(options?: { deletionAudience?: boolean; internalAssertion?: boolean }) {
   const app = new Hono<{
     Bindings: TestBindings;
-    Variables: { user_id: string; deletionAudience?: boolean };
+    Variables: { user_id: string; deletionAudience?: boolean; internalAssertion?: boolean };
   }>();
   app.use('*', async (c, next) => {
     c.set('user_id', 'usr_test');
     c.set('deletionAudience', options?.deletionAudience === true);
+    if (options?.internalAssertion === true) c.set('internalAssertion', true);
     await next();
   });
   app.route('/', api);
@@ -4225,6 +4230,181 @@ describe('api routes', () => {
     });
   });
 
+  describe('POST /session/:sessionId/rename-notify cutover policy', () => {
+    const sessionId = 'ses_12345678901234567890123456';
+    const cutoverEnv = () =>
+      makeTestEnv({
+        USER_BEARER_ACCEPT: 'legacy-and-uts',
+        SESSION_INGEST_UTS_RENAME_NOTIFY: 'legacy-and-uts',
+        SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT: 'legacy-and-sts',
+        STS_ENVIRONMENT: 'production',
+      });
+
+    function tenantRow(organizationId: string | null) {
+      const { db, fns } = makeDbFakes();
+      vi.mocked(getWorkerDb).mockReturnValue(db);
+      fns.selectResult.mockResolvedValueOnce([{ organizationId }]);
+    }
+
+    it('classifies a personal row from SQL even when the access cache says organization', async () => {
+      vi.mocked(resolveAccessibleKiloSession).mockResolvedValue({
+        kiloSessionId: sessionId,
+        organizationId: 'org_cached',
+        cloudAgentSessionScopeId: null,
+      } as never);
+      tenantRow(null);
+      const notifyPersonalSessionRenamed = vi.fn(async () => ({ delivered: true }));
+      vi.mocked(getUserConnectionDO).mockReturnValue({ notifyPersonalSessionRenamed } as never);
+
+      const app = makeApiApp();
+      const response = await app.fetch(
+        new Request(`http://local/session/${sessionId}/rename-notify`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ title: 'Personal title', organization_id: null }),
+        }),
+        cutoverEnv()
+      );
+
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({
+        success: false,
+        error: 'scoped_rename_required',
+      });
+      // Authorization is resolved for exactly the primary tenant (personal), not the cache.
+      expect(resolveAccessibleKiloSession).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ expectedOrganizationId: null })
+      );
+      expect(notifyPersonalSessionRenamed).not.toHaveBeenCalled();
+    });
+
+    it('keeps a server-minted internal personal rename on the committed-title policy', async () => {
+      vi.mocked(resolveAccessibleKiloSession).mockResolvedValue({
+        kiloSessionId: sessionId,
+        organizationId: null,
+        cloudAgentSessionScopeId: null,
+      } as never);
+      tenantRow(null);
+      const notifyPersonalSessionRenamed = vi.fn(async () => ({ delivered: true }));
+      vi.mocked(getUserConnectionDO).mockReturnValue({ notifyPersonalSessionRenamed } as never);
+
+      const app = makeApiApp({ internalAssertion: true });
+      const response = await app.fetch(
+        new Request(`http://local/session/${sessionId}/rename-notify`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ title: 'Personal title', organization_id: null }),
+        }),
+        cutoverEnv()
+      );
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ delivered: true });
+      expect(notifyPersonalSessionRenamed).toHaveBeenCalledWith(
+        'usr_test',
+        sessionId,
+        'Personal title'
+      );
+    });
+
+    it('holds an organization rename through the tenant-locked delivery', async () => {
+      vi.mocked(resolveAccessibleKiloSession).mockResolvedValue({
+        kiloSessionId: sessionId,
+        organizationId: 'org_current',
+        cloudAgentSessionScopeId: null,
+      } as never);
+      tenantRow('org_current');
+      const notifyOrganizationSessionRenamed = vi.fn(async () => ({ delivered: true }));
+      vi.mocked(getUserConnectionDO).mockReturnValue({
+        notifyOrganizationSessionRenamed,
+      } as never);
+
+      const app = makeApiApp();
+      const response = await app.fetch(
+        new Request(`http://local/session/${sessionId}/rename-notify`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ title: 'Organization title', organization_id: 'org_current' }),
+        }),
+        cutoverEnv()
+      );
+
+      expect(response.status).toBe(200);
+      expect(resolveAccessibleKiloSession).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ expectedOrganizationId: 'org_current' })
+      );
+      expect(notifyOrganizationSessionRenamed).toHaveBeenCalledWith(
+        'usr_test',
+        'org_current',
+        sessionId,
+        'Organization title'
+      );
+    });
+
+    it('refuses when authorization only covers a different organization than the primary row', async () => {
+      // The cached authorization names organization A, while the primary row is organization B.
+      vi.mocked(resolveAccessibleKiloSession).mockResolvedValue(null);
+      tenantRow('org_b');
+      const notifyOrganizationSessionRenamed = vi.fn(async () => ({ delivered: true }));
+      vi.mocked(getUserConnectionDO).mockReturnValue({
+        notifyOrganizationSessionRenamed,
+      } as never);
+
+      const app = makeApiApp();
+      const response = await app.fetch(
+        new Request(`http://local/session/${sessionId}/rename-notify`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ title: 'Organization title', organization_id: 'org_b' }),
+        }),
+        cutoverEnv()
+      );
+
+      expect(response.status).toBe(404);
+      expect(notifyOrganizationSessionRenamed).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { declared: null, current: 'org_later', label: 'personal to organization' },
+      { declared: 'org_before', current: null, label: 'organization to personal' },
+      { declared: 'org_before', current: 'org_after', label: 'one organization to another' },
+    ])(
+      'refuses a notification whose committed tenant is $declared but the row now reads $current ($label) without delivery',
+      async ({ declared, current }) => {
+        const notifyPersonalSessionRenamed = vi.fn(async () => ({ delivered: true }));
+        const notifyOrganizationSessionRenamed = vi.fn(async () => ({ delivered: true }));
+        vi.mocked(getUserConnectionDO).mockReturnValue({
+          notifyPersonalSessionRenamed,
+          notifyOrganizationSessionRenamed,
+        } as never);
+        tenantRow(current);
+        vi.mocked(resolveAccessibleKiloSession).mockResolvedValue({
+          kiloSessionId: sessionId,
+          organizationId: current,
+          cloudAgentSessionScopeId: null,
+        } as never);
+
+        const app = makeApiApp({ internalAssertion: true });
+        const response = await app.fetch(
+          new Request(`http://local/session/${sessionId}/rename-notify`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ title: 'Committed title', organization_id: declared }),
+          }),
+          cutoverEnv()
+        );
+
+        expect(response.status).toBe(409);
+        expect(await response.json()).toEqual({ success: false, error: 'tenant_changed' });
+        expect(notifyPersonalSessionRenamed).not.toHaveBeenCalled();
+        expect(notifyOrganizationSessionRenamed).not.toHaveBeenCalled();
+        expect(resolveAccessibleKiloSession).not.toHaveBeenCalled();
+      }
+    );
+  });
+
   describe('POST /session/:sessionId/rename-notify', () => {
     const sessionId = 'ses_12345678901234567890123456';
 
@@ -4326,13 +4506,41 @@ describe('api routes', () => {
         new Request(`http://local/session/${sessionId}/rename-notify`, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ title: 'x'.repeat(2000) }),
+          body: JSON.stringify({ title: 'x'.repeat(5000) }),
         }),
         makeTestEnv()
       );
 
       expect(res.status).toBe(413);
       expect(notifySessionRenamed).not.toHaveBeenCalled();
+    });
+
+    it('accepts a maximally escaped valid title with the tenant field inside the bound', async () => {
+      // 200 control characters are the schema maximum and serialize as six bytes each.
+      const maximal = '\u0001'.repeat(200);
+      expect(maximal.length).toBe(200);
+      const body = JSON.stringify({ title: maximal, organization_id: null });
+      expect(new TextEncoder().encode(body).length).toBeGreaterThan(1024);
+
+      vi.mocked(resolveAccessibleKiloSession).mockResolvedValueOnce({
+        kind: 'owned',
+      } as never);
+      const notifySessionRenamed = vi.fn(async () => ({ delivered: true }));
+      vi.mocked(getUserConnectionDO).mockReturnValue({ notifySessionRenamed } as never);
+
+      const app = makeApiApp();
+      const res = await app.fetch(
+        new Request(`http://local/session/${sessionId}/rename-notify`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body,
+        }),
+        makeTestEnv()
+      );
+
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ delivered: true });
+      expect(notifySessionRenamed).toHaveBeenCalledWith(sessionId, maximal);
     });
   });
 

@@ -20,6 +20,7 @@ import {
   type UtsEnvironment,
   UTS_EXACT_IMPORT_REPLAY,
   UTS_EXACT_MAILBOX_REPLAY,
+  UTS_EXACT_PORTABLE_REPLAY,
   reasonAllowed,
 } from '@kilocode/uts-contracts';
 import { IdentityStoreError } from '../db/client';
@@ -161,7 +162,7 @@ export async function runAccountImport(
       case 'already_imported':
         return { outcome: row.outcome, account_id: request.app_user_id };
       case 'replayed_exact':
-        return replayMode === UTS_EXACT_IMPORT_REPLAY
+        return replayMode === UTS_EXACT_IMPORT_REPLAY || replayMode === UTS_EXACT_PORTABLE_REPLAY
           ? {
               outcome: 'already_imported',
               account_id: request.app_user_id,

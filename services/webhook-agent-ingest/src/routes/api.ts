@@ -2,6 +2,8 @@ import { webhookBodySchema } from '@kilocode/worker-utils/webhook-body-validatio
 import {
   existingChatWorkspaceSettingsError,
   hasExistingChatWorkspaceSettings,
+  skipIfRunningUnsupported,
+  supportsSkipIfRunning,
   triggerChatIdRequired,
   triggerChatIdSchema,
   triggerChatRequiresCreator,
@@ -150,6 +152,7 @@ export const TriggerConfigInput = z
     bodySchema: webhookBodySchema.nullable().optional(),
     autoCommit: z.boolean().optional(),
     condenseOnComplete: z.boolean().optional(),
+    skipIfRunning: z.boolean().optional(),
     webhookAuth: z
       .object({
         header: z.string().trim().min(1, 'webhookAuth.header is required'),
@@ -305,6 +308,7 @@ export const TriggerConfigUpdateInput = z
     bodySchema: webhookBodySchema.nullable().optional(),
     autoCommit: z.boolean().nullable().optional(),
     condenseOnComplete: z.boolean().nullable().optional(),
+    skipIfRunning: z.boolean().optional(),
     webhookAuth: z
       .object({
         header: z.string().trim().min(1).nullable().optional(),
@@ -361,6 +365,13 @@ async function handleCreateTrigger(
   }
 
   const config = parsedConfig.data;
+  if (config.skipIfRunning && !supportsSkipIfRunning(config.targetType)) {
+    logger.warn(skipIfRunningUnsupported, {
+      event: 'webhook_trigger_skip_option_rejected',
+      target: config.targetType,
+    });
+    return c.json(resError(skipIfRunningUnsupported), 400);
+  }
   if (config.executionUserId !== undefined && !namespace.startsWith('org/')) {
     return c.json(resError('executionUserId is only supported for organization triggers'), 400);
   }
@@ -470,6 +481,7 @@ async function handleInvokeScheduled(c: RouteContext, namespace: string, trigger
       NOT_SCHEDULED: 400,
       INACTIVE: 409,
       INFLIGHT_LIMIT: 429,
+      RUN_IN_PROGRESS: 409,
       QUEUE_FAILED: 500,
     } as const;
     const status = statusByError[result.error];
@@ -511,6 +523,14 @@ async function handleUpdateTrigger(c: RouteContext, namespace: string, triggerId
 
     if (!existingConfig) {
       return c.json(resError('Trigger not found'), 404);
+    }
+
+    if (updates.skipIfRunning && !supportsSkipIfRunning(existingConfig.targetType)) {
+      logger.warn(skipIfRunningUnsupported, {
+        event: 'webhook_trigger_skip_option_rejected',
+        target: existingConfig.targetType,
+      });
+      return c.json(resError(skipIfRunningUnsupported), 400);
     }
 
     if (

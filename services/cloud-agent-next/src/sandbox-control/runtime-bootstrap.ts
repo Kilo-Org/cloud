@@ -8,6 +8,7 @@ import {
   RUNTIME_DISTRIBUTION,
   RUNTIME_PROCESS_PATH,
   RUNTIME_RESERVED_ROOT,
+  SANDBOX_LOG_DIRECTORY,
   WRAPPER_BUNDLES,
   runtimeInstallPath,
 } from '../shared/runtime-distribution.js';
@@ -125,6 +126,7 @@ function atomicLink(target, link) {
 function prepare() {
   deadline();
   realDirectory(C.root);
+  realDirectory(C.logDirectory);
   for (const directory of ['archives', 'cli', 'control', 'releases']) realDirectory(path.join(C.root, directory));
   const lock = stat(path.join(C.root, '.setup.lock'));
   if (lock && (!lock.isFile() || lock.isSymbolicLink())) fail('artifact_invalid');
@@ -390,6 +392,7 @@ export function renderRuntimeBootstrap(input: {
     ...input,
     descriptor,
     root: RUNTIME_RESERVED_ROOT,
+    logDirectory: SANDBOX_LOG_DIRECTORY,
     aliases,
     exitCodes,
     nodeMajor: RUNTIME_DISTRIBUTION.nodeMajor,

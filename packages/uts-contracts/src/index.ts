@@ -13,6 +13,7 @@ export * from './discord-stream';
 export * from './guided-migration';
 export * from './home-widget';
 export * from './jwks';
+export * from './mcp-invoke';
 export * from './metadata';
 export * from './oauth';
 export * from './organization-authority-holds';

@@ -21,6 +21,9 @@ export default defineConfig({
         bindings: {
           PUSH_SINK_MODE: '',
           WORKER_ENV: 'development',
+          // Production requires STS without a selector; the unit suite exercises the staging
+          // profile, where these switches still admit the shared secret.
+          STS_ENVIRONMENT: 'staging',
           INTERNAL_CREDENTIAL_ACCEPT: 'legacy-only',
           USER_BEARER_ACCEPT: 'legacy-only',
         },

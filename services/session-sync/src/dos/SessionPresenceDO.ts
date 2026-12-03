@@ -1,4 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
+import { hostedRunnerInstanceIDSchema } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { asc, count, eq, lt, lte, or } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
@@ -60,17 +61,24 @@ export type Instance = {
   lastHeartbeatAt: number;
 };
 
-const ticketSchema = z.strictObject({
-  version: z.literal(1),
-  aud: z.literal('session-presence'),
-  env: z.string(),
-  tenant: tenantSchema,
-  userID: userIDSchema,
-  role: z.enum(['runner', 'viewer', 'controller']),
-  sid: z.uuid().optional(),
-  exp: z.number().int(),
-  iat: z.number().int(),
-});
+const ticketSchema = z
+  .strictObject({
+    version: z.literal(1),
+    aud: z.literal('session-presence'),
+    env: z.string(),
+    tenant: tenantSchema,
+    userID: userIDSchema,
+    role: z.enum(['runner', 'viewer', 'controller']),
+    sid: z.uuid().optional(),
+    runnerInstanceID: hostedRunnerInstanceIDSchema.optional(),
+    exp: z.number().int(),
+    iat: z.number().int(),
+  })
+  .refine(
+    ticket =>
+      ticket.runnerInstanceID === undefined ||
+      (ticket.role === 'runner' && ticket.sid === undefined)
+  );
 const attachmentSchema = z.strictObject({
   connectionID: z.uuid(),
   ticket: ticketSchema,
@@ -141,6 +149,12 @@ const frameSchema = z.discriminatedUnion('type', [
 
 function sameTenant(a: Tenant, b: Tenant): boolean {
   return a.type === b.type && a.id === b.id;
+}
+
+function advertisedRunnerID(state: Attachment): string | undefined {
+  if (state.ticket.role !== 'runner' || state.instanceID === undefined) return undefined;
+  if (state.ticket.runnerInstanceID !== undefined) return state.ticket.runnerInstanceID;
+  if (!hostedRunnerInstanceIDSchema.safeParse(state.instanceID).success) return state.instanceID;
 }
 
 function byteLength(value: unknown): number {
@@ -399,6 +413,20 @@ export class SessionPresenceDO extends DurableObject<Env> {
       this.acceptReply(ws, state, frame.commandID, frame.body);
       await this.schedule();
     } else if (frame.type === 'heartbeat' && state.ticket.role === 'runner') {
+      if (
+        hostedRunnerInstanceIDSchema.safeParse(frame.instanceID).success &&
+        frame.instanceID !== state.ticket.runnerInstanceID
+      ) {
+        console.warn({
+          event: 'session_sync_runner_heartbeat_denied',
+          code: 'hosted_instance_mismatch',
+        });
+        this.emit(ws, state, 'error', {
+          code: 'forbidden',
+          message: 'Instance identity does not match the ticket',
+        });
+        return;
+      }
       if (state.instanceID !== undefined && state.instanceID !== frame.instanceID) {
         this.emit(ws, state, 'error', {
           code: 'invalid_request',
@@ -406,12 +434,13 @@ export class SessionPresenceDO extends DurableObject<Env> {
         });
         return;
       }
+      const instanceID = state.ticket.runnerInstanceID ?? frame.instanceID;
       const tenant = state.ticket.tenant;
       const connections = this.connections();
       const replaced = connections.filter(
         ([other, attachment]) =>
           other !== ws &&
-          attachment.instanceID === frame.instanceID &&
+          advertisedRunnerID(attachment) === instanceID &&
           sameTenant(attachment.ticket.tenant, tenant)
       );
       if (
@@ -430,10 +459,10 @@ export class SessionPresenceDO extends DurableObject<Env> {
         lastHeartbeatAt: now,
       };
       const candidate = this.instances(state.ticket.tenant).filter(
-        instance => instance.instanceID !== frame.instanceID
+        instance => instance.instanceID !== instanceID
       );
       candidate.push({
-        instanceID: frame.instanceID,
+        instanceID,
         tenant: state.ticket.tenant,
         advertisement: frame.advertisement,
         online: true,
@@ -611,9 +640,17 @@ export class SessionPresenceDO extends DurableObject<Env> {
         message: 'Invalid instance command',
       };
     const command = parsed.data;
+    const runner = this.connections().find(
+      ([, state]) =>
+        advertisedRunnerID(state) === command.instanceID &&
+        sameTenant(state.ticket.tenant, ticket.tenant) &&
+        this.advertisements.has(state.connectionID) &&
+        this.online(state, now)
+    );
+    // The hosted CLI sees its own socket label; controllers see the ticket-bound instance ID.
     const body = {
       commandID: command.commandID,
-      instanceID: command.instanceID,
+      instanceID: runner?.[1].instanceID ?? command.instanceID,
       payload: command.body,
     };
     if (
@@ -635,14 +672,6 @@ export class SessionPresenceDO extends DurableObject<Env> {
         message: 'Instance command exceeds the message limit',
       };
     }
-    const runner = this.connections().find(
-      ([, state]) =>
-        state.ticket.role === 'runner' &&
-        state.instanceID === command.instanceID &&
-        sameTenant(state.ticket.tenant, ticket.tenant) &&
-        this.advertisements.has(state.connectionID) &&
-        this.online(state, now)
-    );
     if (!runner)
       return {
         ok: false,
@@ -714,7 +743,7 @@ export class SessionPresenceDO extends DurableObject<Env> {
     if (
       !route ||
       route.runner_connection_id !== state.connectionID ||
-      route.instance_id !== state.instanceID ||
+      route.instance_id !== advertisedRunnerID(state) ||
       route.tenant_type !== state.ticket.tenant.type ||
       route.tenant_id !== state.ticket.tenant.id ||
       !this.online(state, now)
@@ -921,15 +950,15 @@ export class SessionPresenceDO extends DurableObject<Env> {
   private *advertisedInstances(tenant?: Tenant) {
     for (const [, state] of this.connections()) {
       const advertisement = this.advertisements.get(state.connectionID);
+      const instanceID = advertisedRunnerID(state);
       if (
-        state.ticket.role !== 'runner' ||
-        state.instanceID === undefined ||
+        instanceID === undefined ||
         !advertisement ||
         (tenant && !sameTenant(tenant, state.ticket.tenant))
       )
         continue;
       yield {
-        instanceID: state.instanceID,
+        instanceID,
         state,
         advertisement: advertisement.value,
         encoded: advertisement.encoded,
@@ -964,11 +993,7 @@ export class SessionPresenceDO extends DurableObject<Env> {
 
   /** Only an advertised runner appears in a viewer's instance list. */
   private contributesToInstances(state: Attachment): boolean {
-    return (
-      state.ticket.role === 'runner' &&
-      state.instanceID !== undefined &&
-      this.advertisements.has(state.connectionID)
-    );
+    return advertisedRunnerID(state) !== undefined && this.advertisements.has(state.connectionID);
   }
 
   private emit(

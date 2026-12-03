@@ -4,7 +4,7 @@ import { AGENT_BOARD_PAGE_LIMIT, agentBoardSchema } from '../../../src/shared/ag
 import {
   emitControlDiagnostic,
   type ControlDiagnosticReporter,
-  type ControlDiagnosticRecord,
+  type controlDiagnosticFieldsSchema,
 } from '../../../src/shared/control-diagnostics.js';
 import { UnsupportedOperationError } from './harness.js';
 import { Kilo2HttpError, type Kilo2Api } from './kilo2-api.js';
@@ -72,7 +72,7 @@ export async function readKilo2AgentBoard(
   const started = performance.now();
   const startupSignal = AbortSignal.any([signal, AbortSignal.timeout(BOARD_STARTUP_TIMEOUT_MS)]);
   function report(
-    boardRead: NonNullable<ControlDiagnosticRecord['fields']['boardRead']>,
+    boardRead: NonNullable<z.infer<typeof controlDiagnosticFieldsSchema>['boardRead']>,
     phase: 'retry_scheduled' | 'completed' | 'failed',
     statusCode?: number,
     aborted?: true

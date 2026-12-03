@@ -506,6 +506,10 @@ function capitalizeFirst(s: string): string {
 // Scope key for the per-(user, organization) activity-token registration lock.
 // The empty organization stands for the personal scope, matching the `coalesce`
 // in `UQ_user_activity_tokens_live_ios_activity`.
+function activityTokenLockKey(token: string): string {
+  return `user-activity-token:${token}`;
+}
+
 function activityTokenScopeLockKey(userId: string, organizationId: string | null): string {
   return `user-activity-token-scope:${userId}:${organizationId ?? ''}`;
 }
@@ -2359,6 +2363,35 @@ export const userRouter = createTRPCRouter({
       }
 
       const retiredTokens = await db.transaction(async tx => {
+        // Every registration of one token takes this lock before any row
+        // changes, and before the scope lock below, so an owner check across
+        // all of the token's sessions cannot race another first write.
+        await tx.execute(
+          sql`SELECT pg_advisory_xact_lock(hashtextextended(${activityTokenLockKey(input.token)}, 0))`
+        );
+        // A legacy bearer keeps reassigning another account's row to the caller
+        // until legacy retires. A UTS delivery grant never crosses accounts, in
+        // any session: the device releases the token with the old account's
+        // grant first.
+        const crossAccountRefused = ctx.userBearerFamily === 'uts';
+        if (crossAccountRefused) {
+          const [foreign] = await tx
+            .select({ id: user_activity_tokens.id })
+            .from(user_activity_tokens)
+            .where(
+              and(
+                eq(user_activity_tokens.token, input.token),
+                ne(user_activity_tokens.user_id, ctx.user.id)
+              )
+            )
+            .limit(1);
+          if (foreign) {
+            throw new TRPCError({
+              code: 'CONFLICT',
+              message: 'Activity token is registered to another account.',
+            });
+          }
+        }
         // Registration is a replace. An `ios_activity` token is the app adopting
         // its Lock Screen card, and only one card may be live per (user,
         // organization) scope. Retire the scope's previous live row in the same
@@ -2397,10 +2430,6 @@ export const userRouter = createTRPCRouter({
           supersededTokens = superseded.map(row => row.token);
         }
 
-        // A legacy bearer keeps reassigning another account's row to the caller
-        // until legacy retires. A UTS delivery grant never crosses accounts: the
-        // device releases the token with the old account's grant first.
-        const crossAccountRefused = ctx.userBearerFamily === 'uts';
         const registered = await tx
           .insert(user_activity_tokens)
           .values({

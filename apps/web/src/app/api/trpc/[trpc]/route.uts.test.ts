@@ -93,7 +93,7 @@ import {
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { user_activity_tokens, user_push_tokens } from '@kilocode/db/schema';
+import { cli_sessions_v2, user_activity_tokens, user_push_tokens } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
@@ -1455,6 +1455,110 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
     useRegisteredPolicy();
     expect((await mutate('user.registerPushToken', input, valid)).status).toBe(401);
     expect(await pushOwners(push)).toEqual([]);
+  });
+
+  async function ownSession(userId: string): Promise<string> {
+    const sessionId = `ses_${crypto.randomUUID()}`;
+    await db.insert(cli_sessions_v2).values({ session_id: sessionId, kilo_user_id: userId });
+    return sessionId;
+  }
+  const sessionCard = (activity: string, sessionId: string) => ({
+    token: activity,
+    kind: 'android_session_ongoing',
+    platform: 'android',
+    organizationId: null,
+    sessionId,
+  });
+  const deviceCard = (activity: string) => ({
+    token: activity,
+    kind: 'android_ongoing',
+    platform: 'android',
+    organizationId: null,
+  });
+  const ownerIds = async (activity: string) =>
+    [...new Set((await activityOwners(activity)).map(row => row.userId))].sort();
+
+  test('refuses a token another account holds in a different session', async () => {
+    const owner = await insertTestUser();
+    const other = await insertTestUser();
+    const activity = `activity-${crypto.randomUUID()}`;
+    await data(
+      await mutate('user.registerActivityToken', deviceCard(activity), await mobileToken(owner.id))
+    );
+
+    const response = await mutate(
+      'user.registerActivityToken',
+      sessionCard(activity, await ownSession(other.id)),
+      await mobileToken(other.id)
+    );
+
+    const [item] = (await response.json()) as BatchItem[];
+    expect(item?.error?.data?.code).toBe('CONFLICT');
+    expect(await activityOwners(activity)).toEqual([{ userId: owner.id }]);
+  });
+
+  test('one account registers its token for the device and several sessions', async () => {
+    const owner = await insertTestUser();
+    const token = await mobileToken(owner.id);
+    const activity = `activity-${crypto.randomUUID()}`;
+
+    await data(await mutate('user.registerActivityToken', deviceCard(activity), token));
+    for (const sessionId of [await ownSession(owner.id), await ownSession(owner.id)]) {
+      await data(
+        await mutate('user.registerActivityToken', sessionCard(activity, sessionId), token)
+      );
+    }
+
+    expect(await activityOwners(activity)).toEqual([
+      { userId: owner.id },
+      { userId: owner.id },
+      { userId: owner.id },
+    ]);
+  });
+
+  test('a legacy bearer still registers a token another account holds in a different session', async () => {
+    const first = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
+    const second = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
+    const activity = `activity-${crypto.randomUUID()}`;
+    const legacy = (user: typeof first) =>
+      generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
+
+    await data(
+      await mutate('user.registerActivityToken', deviceCard(activity), await legacy(first))
+    );
+    await data(
+      await mutate(
+        'user.registerActivityToken',
+        sessionCard(activity, await ownSession(second.id)),
+        await legacy(second)
+      )
+    );
+
+    expect(await ownerIds(activity)).toEqual([first.id, second.id].sort());
+  });
+
+  test('two accounts racing a first registration in different sessions never both succeed', async () => {
+    for (let round = 0; round < 8; round += 1) {
+      const first = await insertTestUser();
+      const second = await insertTestUser();
+      const activity = `activity-${crypto.randomUUID()}`;
+      const firstInput = deviceCard(activity);
+      const secondInput = sessionCard(activity, await ownSession(second.id));
+      const [firstToken, secondToken] = [await mobileToken(first.id), await mobileToken(second.id)];
+
+      const outcomes = await Promise.all(
+        [
+          mutate('user.registerActivityToken', firstInput, firstToken),
+          mutate('user.registerActivityToken', secondInput, secondToken),
+        ].map(async request => {
+          const [item] = (await (await request).json()) as BatchItem[];
+          return item?.error?.data?.code ?? 'OK';
+        })
+      );
+
+      expect(outcomes.sort()).toEqual(['CONFLICT', 'OK']);
+      expect(await ownerIds(activity)).toHaveLength(1);
+    }
   });
 
   test("a legacy bearer still takes over another account's activity token", async () => {

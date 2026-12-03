@@ -240,6 +240,15 @@ async function fixture(mode: 'legacy-and-sts' | 'sts-only' | undefined) {
 }
 
 const senderFlag = 'GIT_TOKEN_SERVICE_SENDER_AUTH';
+
+// One UTS fixture for the whole file: the receiver gate caches its verifier (and its feed
+// binding) per environment on first use, exactly as one Worker isolate does in production.
+// A second fixture would mint tokens the cached verifier cannot resolve.
+let sharedUts: UtsFixture | undefined;
+async function utsFixture(): Promise<UtsFixture> {
+  sharedUts ??= await createUtsFixture();
+  return sharedUts;
+}
 let savedEnv: NodeJS.ProcessEnv;
 beforeEach(() => {
   savedEnv = process.env;
@@ -502,7 +511,7 @@ it('requires both scoped STS workload and a live UTS browser actor before discon
   process.env[senderFlag] = 'sts';
   process.env.GITHUB_DISCONNECT_TOKEN_ISSUER = 'uts';
   const { env, sent, mint, nextAuthGet } = await fixture('legacy-and-sts');
-  const uts = await createUtsFixture();
+  const uts = await utsFixture();
   const browserScope = 'git-token-service:github-user-authorizations.disconnect';
   const sid = crypto.randomUUID();
   const claims = {
@@ -603,7 +612,7 @@ it('lists Bitbucket repositories only with the Web STS caller token and an exact
   process.env[senderFlag] = 'sts';
   process.env.GIT_FORGE_TOKEN_ISSUER = 'uts';
   const { env, sent, mint, nextAuthGet } = await fixture('legacy-and-sts');
-  const uts = await createUtsFixture();
+  const uts = await utsFixture();
   const sid = crypto.randomUUID();
   const now = Math.floor(Date.now() / 1000);
   const claims = {

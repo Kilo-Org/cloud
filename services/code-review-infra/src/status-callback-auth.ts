@@ -95,16 +95,16 @@ function tokensFor(binding: MintBinding): ServiceTokens {
 }
 
 /**
- * The credential of one of this Worker's own status writes: its headers, and under `sts` a redirect
- * policy that never carries the token to another origin. Throws `StatusCallbackCredentialError`, or
- * the secret reader's error in `legacy` mode, rather than send a write without its credential.
+ * The credential of one of this Worker's own status writes: its headers. Throws
+ * `StatusCallbackCredentialError`, or the secret reader's error in `legacy` mode, rather than send a
+ * write without its credential.
  */
 export async function statusCallbackCredential(
   env: StatusCallbackEnv,
   ctx: ServiceTokensExecutionContext,
   reviewId: string,
   attemptId: string | undefined
-): Promise<{ headers: Record<string, string>; redirect?: 'manual' }> {
+): Promise<{ headers: Record<string, string> }> {
   const mode = StatusCallbackAuthSchema.safeParse(env.CODE_REVIEW_STATUS_CALLBACK_AUTH);
   if (!mode.success) throw new StatusCallbackCredentialError('invalid_auth');
   if (mode.data === 'legacy') {
@@ -133,6 +133,5 @@ export async function statusCallbackCredential(
       Authorization: `Bearer ${token}`,
       'X-Code-Review-Attempt-Proof': await deriveReviewAttemptProof(secret, reviewId, attemptId),
     },
-    redirect: 'manual',
   };
 }

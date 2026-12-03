@@ -1533,6 +1533,16 @@ const WORKFLOW_EXCHANGE_WORKERS = [
   'security-auto-analysis',
 ];
 
+/** The UTS local-credential scopes a Worker holds in production outside phase 2 C1. */
+const UTS_LOCAL_CREDENTIAL_SCOPES: Readonly<Record<string, readonly string[]>> = {
+  'cloud-agent-next': [
+    'uts:runtime-handle.issue',
+    'uts:runtime-handle.verify',
+    'uts:preview-session.issue',
+    'uts:preview-session.verify',
+  ],
+};
+
 describe('phase 2 C1 grants of the shipped policies', () => {
   /**
    * Each phase 2 C1 scope and its exact senders, as documented in scopes.ts.
@@ -1744,6 +1754,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
         .filter(([, senders]) => senders.includes(workload))
         .map(([scope]) => scope);
       if (WORKFLOW_EXCHANGE_WORKERS.includes(workload)) own.push('uts:token-exchange');
+      own.push(...(UTS_LOCAL_CREDENTIAL_SCOPES[workload] ?? []));
       expect(policyFor('production', workload)?.scopes).toEqual(own);
     }
   });

@@ -177,10 +177,10 @@ export async function handleLlmProxyRequest(
         ? request.headers.get(FEATURE_HEADER) === 'bot'
           ? 'bot-chat'
           : 'ci-chat'
-        : path === '/responses'
-          ? 'responses'
-          : path === '/messages'
-            ? 'other-chat'
+        : path === '/messages'
+          ? 'messages'
+          : path === '/responses'
+            ? 'responses'
             : undefined;
   const gatewayBearer = benchmark
     ? undefined
@@ -376,6 +376,7 @@ export async function handleLlmProxyRequest(
     balanceAndSettingsPromise,
     organizationGroupPolicyPromise,
     loadStoredByokKeys,
+    feature,
   });
   // An unavailable router yields to the caller's auth failure and still owes classifier cost, so
   // it is answered after admission.
@@ -548,6 +549,7 @@ export async function handleLlmProxyRequest(
     has_tools: (requestBodyParsed.body.tools?.length ?? 0) > 0,
     feature,
     auto_model: autoModel,
+    routing_usage: modelResolution.kind === 'routed' ? modelResolution.routingUsage : null,
     clientRequestId: headers.clientRequestId,
     usageId,
     providerMetadataCapture,

@@ -21,7 +21,7 @@ describe('runtimeProxyOriginAdmitted', () => {
   it.each([
     ['cloudflare-containers', false],
     ['vercel', false],
-    ['aws', true],
+    ['aws-ec2', true],
     ['cloudflare', true],
   ] as const)(
     'checks %s egress capability under wildcard enforcement',

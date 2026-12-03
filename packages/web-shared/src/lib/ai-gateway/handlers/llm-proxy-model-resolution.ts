@@ -19,7 +19,10 @@ import {
 import {
   applyResolvedAutoModel,
   applyResolvedModel,
+  type BuiltInRoutingOutcome,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-model/resolution';
+import { toRoutingUsageMetadata } from '@kilocode/web-shared/lib/ai-gateway/auto-model/routing-usage-metadata';
+import { ROUTING_OUTCOME_CODES } from '@kilocode/usage-contracts';
 import { decideCustomRouter } from '@kilocode/web-shared/lib/ai-gateway/auto-model/custom-router';
 import {
   checkAutoDecision,
@@ -28,6 +31,7 @@ import {
 import {
   fetchCustomRouterDecision,
   fetchEfficientAutoDecision,
+  type DecisionRoutingUsage,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-decision';
 import {
   candidateModelIdsFromTable,
@@ -68,7 +72,10 @@ import {
   temporarilyUnavailableResponse,
 } from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
 import { logMicrodollarUsage } from '@kilocode/web-shared/lib/ai-gateway/processUsage';
-import type { MicrodollarUsageContext } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
+import type {
+  AnswerRoutingUsage,
+  MicrodollarUsageContext,
+} from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import { toMicrodollars } from '@kilocode/web-shared/lib/microdollars';
 import {
   resolveOrganizationGatewaySettings,
@@ -112,6 +119,8 @@ type ModelResolution =
       poolRouted: boolean;
       /** Positive only for auto-routing workers still on the protocol that leaves billing to us. */
       classifierCostUsd: number;
+      /** Reporting fields for an Auto Efficient or Frontier answer; null for every other route. */
+      routingUsage: AnswerRoutingUsage | null;
     }
   | {
       kind: 'rejected';
@@ -135,6 +144,8 @@ type ModelResolutionContext = {
   organizationGroupPolicyPromise: Promise<EffectiveOrganizationModelPolicy | null>;
   /** The caller's stored keys, read at most once per request and shared with provider selection. */
   loadStoredByokKeys: () => Promise<StoredByokKeys>;
+  /** The validated product feature, copied onto the worker's classifier usage. */
+  feature: string | null;
 };
 
 type RoutingCaller = { userId: string; organizationId: string | null };
@@ -233,6 +244,8 @@ function decisionRequest(ctx: ModelResolutionContext, caller: RoutingCaller) {
     clientRequestId: ctx.headers.clientRequestId,
     mode: ctx.headers.mode,
     userAgent: ctx.headers.userAgent,
+    feature: ctx.feature,
+    parentSessionId: ctx.headers.parentSessionId,
   };
 }
 
@@ -270,6 +283,7 @@ async function resolveSignedDecision(
     routingTarget: null,
     poolRouted: false,
     classifierCostUsd: 0,
+    routingUsage: null,
   };
 }
 
@@ -286,11 +300,15 @@ async function resolveAutoModelId(
     autoModel === KILO_AUTO_EFFICIENT_MODEL.id || autoModel === KILO_AUTO_BALANCED_MODEL.id;
   // Set by whichever decision runs; resolution only sees the decision itself.
   let classifierCostUsd = 0;
+  // The built-in decision's reporting fields, kept even when the gateway then serves its fallback.
+  let builtInDecision: { tier: string; routingUsage: DecisionRoutingUsage | null } | null = null;
   let gatewaySettingsRouting: Promise<GatewaySettingsRouting | null> | undefined;
   const getGatewaySettingsRouting = () =>
     (gatewaySettingsRouting ??= resolveGatewaySettingsRouting(ctx));
 
   const decisionForRouter = async (router: AutoRouter) => {
+    const tier = router === 'frontier' ? KILO_AUTO_FRONTIER_MODEL.id : KILO_AUTO_EFFICIENT_MODEL.id;
+    builtInDecision = { tier, routingUsage: null };
     const caller = await ctx.callerPromise;
     // The classifier uses Kilo's paid credential. Unauthenticated callers
     // must never spend classification without a user to attribute it to.
@@ -312,6 +330,7 @@ async function resolveAutoModelId(
       deniedModelIds,
     });
     classifierCostUsd = result?.costUsd ?? 0;
+    builtInDecision = { tier, routingUsage: result?.routingUsage ?? null };
     const decision = result?.decision ?? null;
     if (!decision || isVirtualAutoModelId(decision.model)) return decision;
     // The worker can pick from a newer routing table than the gateway's cached copy, or from
@@ -427,6 +446,7 @@ async function resolveAutoModelId(
         routingTarget: result.routingTarget ?? null,
         poolRouted: isAutoEfficientId || isCustomRouterModelId(autoModel),
         classifierCostUsd,
+        routingUsage: answerRoutingUsage(builtInDecision, result.routingOutcome),
       };
     case 'no_free_models_available':
       return rejected({ kind: 'no_free_models_available' }, autoModel, classifierCostUsd);
@@ -445,6 +465,21 @@ async function resolveAutoModelId(
     case 'auto_routing_unavailable':
       return rejected({ kind: 'unavailable' }, autoModel, classifierCostUsd);
   }
+}
+
+/**
+ * The answer's routing fields: the built-in decision's mapped fields, or unknowns when no decision
+ * arrived, with the route the gateway actually served. Null when no built-in router served.
+ */
+function answerRoutingUsage(
+  builtInDecision: { tier: string; routingUsage: DecisionRoutingUsage | null } | null,
+  outcome: BuiltInRoutingOutcome | undefined
+): AnswerRoutingUsage | null {
+  if (!builtInDecision || !outcome) return null;
+  return {
+    ...(builtInDecision.routingUsage ?? toRoutingUsageMetadata(builtInDecision.tier, null)),
+    routing_outcome: ROUTING_OUTCOME_CODES[outcome],
+  };
 }
 
 /** Whether `model` may be a bespoke id of a key that could be in catalog mode. */

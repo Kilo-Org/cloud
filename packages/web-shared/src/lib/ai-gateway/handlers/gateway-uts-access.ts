@@ -3,12 +3,14 @@ import {
   BOUNCER_WATCH_BOT,
   GATEWAY_CI_INFERENCE,
   gatewayCiBotAccountId,
+  gatewayCiBotMaxLifetimeSeconds,
   isGatewayCiBotWorkload,
   isGatewayCiClientId,
   KILO_GATEWAY_INFERENCE_SCOPE,
   KILO_WEB_CLIENT_ID,
   UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
   UTS_RUNTIME_DELEGATION_ACTOR,
+  RELEASE_SMOKE_WORKLOAD,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { isBenchmarkBotGrant } from '../../user/benchmark-bot-grant';
@@ -74,18 +76,20 @@ function insufficientScope(reason: string, scope: string = SCOPE) {
   } as const;
 }
 
+export type GatewayChatContext = {
+  requestedOrganizationId: string | null;
+  allowBot?: boolean;
+  allowBotRuntime?: boolean;
+  allowCi?: boolean;
+  allowReleaseSmokeMessages?: boolean;
+  watch?: boolean;
+};
+
 export async function verifyGatewayUtsAccess(
   authorization: string,
   verifier: Verifier<false>,
   context: VerifyContext<false>,
-  ci?: {
-    payer: string | undefined;
-    requestedOrganizationId: string | null;
-    allowBot?: boolean;
-    allowBotRuntime?: boolean;
-    watch?: boolean;
-    allowCi?: boolean;
-  }
+  ci?: GatewayChatContext & { payer: string | undefined }
 ) {
   const inspection = ci?.allowBot ? inspectBearerScope(authorization) : null;
   const hint = inspection?.scopeHint;
@@ -114,7 +118,8 @@ export async function verifyGatewayUtsAccess(
   if ('bot_user' in claims && claims.bot_user === true && isGatewayCiBotWorkload(clientId)) {
     const organizationId = org === null ? null : canonicalUuid(org);
     if (
-      !ci?.allowCi ||
+      !ci ||
+      (!ci.allowCi && !(ci.allowReleaseSmokeMessages && clientId === RELEASE_SMOKE_WORKLOAD)) ||
       organizationId === null ||
       subject !== gatewayCiBotAccountId(organizationId) ||
       claims.req !== clientId ||
@@ -123,7 +128,7 @@ export async function verifyGatewayUtsAccess(
       claims.sid !== undefined ||
       claims.auth_time !== undefined ||
       claims.amr !== undefined ||
-      claims.exp - claims.iat > GATEWAY_CI_INFERENCE.lifetimeSeconds
+      claims.exp - claims.iat > gatewayCiBotMaxLifetimeSeconds(clientId)
     ) {
       return insufficientScope('ci_bot_grant');
     }
@@ -270,7 +275,12 @@ export async function verifyGatewayUtsAccess(
   if (actor === null && isGatewayCiClientId(clientId)) {
     const payer = parseCiPayer(ci?.payer);
     const payerOrganizationId = payer === null ? null : canonicalUuid(payer.organizationId);
-    if (!ci || !payer || payerOrganizationId === null || payer.subjects[clientId] !== subject) {
+    if (
+      !ci?.allowCi ||
+      !payer ||
+      payerOrganizationId === null ||
+      payer.subjects[clientId] !== subject
+    ) {
       return insufficientScope('ci_not_allowed');
     }
     if (claims.sid !== undefined || claims.auth_time !== undefined || claims.amr !== undefined) {

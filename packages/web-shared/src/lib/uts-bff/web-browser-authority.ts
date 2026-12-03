@@ -294,15 +294,17 @@ function parseBrowserAuthorityCookies(cookieHeader: string, secure: boolean) {
 
 export async function readBrowserAuthority(
   cookieHeader: string | null,
-  secure: boolean
+  secure: boolean,
+  connection: DrizzleConnection = db
 ): Promise<BrowserAuthorityRead> {
-  return selectBrowserAuthority(cookieHeader, secure);
+  return selectBrowserAuthority(cookieHeader, secure, undefined, connection);
 }
 
 async function selectBrowserAuthority(
   cookieHeader: string | null,
   secure: boolean,
-  tx?: DrizzleTransaction
+  tx?: DrizzleTransaction,
+  connection: DrizzleConnection = db
 ): Promise<BrowserAuthorityRead> {
   if (cookieHeader === null) return { kind: 'unbound' };
   const parsed = parseBrowserAuthorityCookies(cookieHeader, secure);
@@ -312,7 +314,7 @@ async function selectBrowserAuthority(
   if (bindings.size === 0) return { kind: 'unbound' };
 
   try {
-    const query = (tx ?? db)
+    const query = (tx ?? connection)
       .select()
       .from(web_browser_authorities)
       .where(inArray(web_browser_authorities.binding_hash, [...bindings.keys()]));

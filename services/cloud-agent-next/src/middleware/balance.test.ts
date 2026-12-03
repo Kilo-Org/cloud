@@ -422,7 +422,6 @@ describe('balanceMiddleware', () => {
       mode: 'legacy-and-binding',
       status: 401,
     },
-    { props: { caller: 'security-auto-analysis' }, mode: 'legacy-and-binding', status: 401 },
     { props: { caller: 'kilo-code-review-worker' }, mode: 'legacy-and-binding', status: 400 },
   ])('never falls back to the key after a refused binding on prepareSession: %j', async test => {
     const readKey = vi.fn(() => INTERNAL_API_SECRET);
@@ -444,6 +443,28 @@ describe('balanceMiddleware', () => {
     );
     expect(response.status).toBe(test.status);
     expect(readKey).toHaveBeenCalledTimes(test.status === 200 ? 1 : 0);
+  });
+
+  it('admits attested Security Agent prepareSession through the shared key', async () => {
+    const readKey = vi.fn(() => INTERNAL_API_SECRET);
+    const { app } = createTrpcApp();
+    const response = await postTrpcApp(
+      app,
+      '/trpc/prepareSession',
+      {},
+      {
+        props: { caller: 'security-auto-analysis' },
+        headers: { 'x-internal-api-key': INTERNAL_API_SECRET },
+        requestEnv: {
+          INTERNAL_API_CALLER_ACCEPT: 'legacy-and-binding',
+          get INTERNAL_API_SECRET() {
+            return readKey();
+          },
+        } as Env,
+      }
+    );
+    expect(response.status).toBe(200);
+    expect(readKey).toHaveBeenCalledOnce();
   });
 
   it('requires the exact STS action without binding props and refuses token plus binding', async () => {

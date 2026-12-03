@@ -978,7 +978,9 @@ export function createMcpHandler(deps: McpHandlerDeps) {
       return await handleRpcMessage(parsed.data, auth, deps);
     } catch (error) {
       if (auth.credential === 'uts' && error instanceof DelegationRefused) {
-        return withCorsHeaders(delegationRefusalResponse(request, error.refusal, auth.catalogScope));
+        return withCorsHeaders(
+          delegationRefusalResponse(request, error.refusal, auth.catalogScope)
+        );
       }
       throw error;
     }

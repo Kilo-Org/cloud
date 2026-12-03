@@ -34,6 +34,7 @@ import {
   deriveForegroundSessionStatus,
   groupSidebarWorkspaces,
   mergeWorktreeChatSessions,
+  SIDEBAR_RECONCILE_DELAY_MS,
   useSidebarSessions,
   type SidebarWorktreeDetails,
 } from './hooks/useSidebarSessions';
@@ -80,6 +81,7 @@ import {
   requestChatNavigation,
   type PendingChatNavigation,
 } from './worktree-chat-tabs';
+import { getVisibleMaintenanceChatSessions } from './maintenance-chat-presentation';
 import type { ComposerFocusRequest } from './useSessionComposerFocus';
 import {
   LocalSessionsProvider,
@@ -561,6 +563,10 @@ function CloudSidebarLayoutContent({
         : skipToken
     ),
     staleTime: 5000,
+    refetchInterval: query =>
+      query.state.data?.cliSessions.some(session => session.is_maintenance_pinned)
+        ? SIDEBAR_RECONCILE_DELAY_MS
+        : false,
   });
   const worktreeChats = useMemo(() => {
     if (!selectedWorktreeId) return [];
@@ -600,11 +606,14 @@ function CloudSidebarLayoutContent({
       closedSessionIds,
       selectedWorktreeId ? sessionOrderByWorktree[selectedWorktreeId] : undefined
     );
-    return openSessionIds.flatMap(sessionId => {
-      const session = sessionsById.get(sessionId);
-      return session ? [session] : [];
-    });
-  }, [closedSessionIds, selectedWorktreeId, sessionOrderByWorktree, worktreeChats]);
+    return getVisibleMaintenanceChatSessions(worktreeChats, openSessionIds, currentSessionId);
+  }, [
+    closedSessionIds,
+    currentSessionId,
+    selectedWorktreeId,
+    sessionOrderByWorktree,
+    worktreeChats,
+  ]);
   const closedWorktreeChats = useMemo(() => {
     const sessionsById = new Map(worktreeChats.map(session => [session.sessionId, session]));
     return getClosedWorktreeChatSessionIds([...sessionsById.keys()], closedSessionIds).flatMap(

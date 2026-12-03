@@ -1,42 +1,40 @@
 'use client';
 
-import { useCallback } from 'react';
-
-import { HoverCard, HoverCardContent, HoverCardTrigger } from '@/components/ui/hover-card';
+import { useEffect, useRef, useState } from 'react';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 
 import { PrBadge, PrBadgeSkeleton } from './PrBadge';
 import { PrHoverCardContent } from './PrHoverCardContent';
 import type { StoredSession } from './types';
 
 type SessionPrIndicatorProps = {
-  session: Pick<StoredSession, 'sessionId' | 'branch' | 'associatedPr' | 'repository'>;
+  session: Pick<
+    StoredSession,
+    'sessionId' | 'branch' | 'associatedPr' | 'repository' | 'worktreeId'
+  >;
 };
 
-/**
- * Right-aligned PR indicator for a single session row in the sidebar.
- *
- * Tri-state behavior driven by `session.associatedPr`:
- *   - `undefined` + the session has a `branch` → render a fixed-width skeleton
- *     so the column does not jitter while the list query is in flight.
- *   - `null` → render nothing (no stored link, or a stored link GitHub has not
- *     verified).
- *   - `AssociatedPr` → render the badge wrapped in a hover card; clicking the
- *     badge opens the PR on GitHub and `stopPropagation` prevents the row's
- *     own click handler from selecting the session. Only a GitHub-verified link
- *     reaches this branch; a verified link whose cache row has not synced
- *     renders as a pending partial (state `unknown`) with a Refresh action.
- */
 export function SessionPrIndicator({ session }: SessionPrIndicatorProps) {
-  const handleBadgeClick = useCallback(
-    (event: React.MouseEvent<HTMLButtonElement>) => {
-      event.stopPropagation();
-      const url = session.associatedPr?.url;
-      if (!url) return;
-      window.open(url, '_blank', 'noopener,noreferrer');
+  const [mode, setMode] = useState<'preview' | 'pinned' | null>(null);
+  const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const restoreFocus = useRef(false);
+  function cancelClose() {
+    if (closeTimer.current) clearTimeout(closeTimer.current);
+    closeTimer.current = null;
+  }
+  function scheduleClose() {
+    cancelClose();
+    closeTimer.current = setTimeout(
+      () => setMode(current => (current === 'preview' ? null : current)),
+      150
+    );
+  }
+  useEffect(
+    () => () => {
+      if (closeTimer.current) clearTimeout(closeTimer.current);
     },
-    [session.associatedPr]
+    []
   );
-
   if (session.associatedPr === undefined) {
     if (!session.branch) return null;
     return <PrBadgeSkeleton />;
@@ -49,23 +47,64 @@ export function SessionPrIndicator({ session }: SessionPrIndicatorProps) {
   const pr = session.associatedPr;
 
   return (
-    <HoverCard openDelay={120} closeDelay={80}>
-      <HoverCardTrigger asChild>
-        <PrBadge pr={pr} onClick={handleBadgeClick} />
-      </HoverCardTrigger>
-      <HoverCardContent
-        align="end"
-        side="left"
-        collisionPadding={8}
-        className="w-72 max-w-[var(--radix-hover-card-content-available-width)]"
-        onClick={event => event.stopPropagation()}
+    <span className="inline-flex shrink-0" onClick={event => event.stopPropagation()}>
+      <Popover
+        open={mode !== null}
+        onOpenChange={open => {
+          cancelClose();
+          if (open) restoreFocus.current = true;
+          setMode(open ? 'pinned' : null);
+        }}
       >
-        <PrHoverCardContent
-          pr={pr}
-          sessionId={session.sessionId}
-          gitBranch={session.branch ?? null}
-        />
-      </HoverCardContent>
-    </HoverCard>
+        <PopoverTrigger asChild>
+          <PrBadge
+            pr={pr}
+            title="Pull request status"
+            onPointerEnter={event => {
+              if (event.pointerType !== 'mouse') return;
+              cancelClose();
+              if (mode === null) restoreFocus.current = false;
+              setMode(current => current ?? 'preview');
+            }}
+            onPointerLeave={scheduleClose}
+            onClick={event => {
+              event.preventDefault();
+              cancelClose();
+              restoreFocus.current = true;
+              setMode(current => (current === 'pinned' ? null : 'pinned'));
+            }}
+          />
+        </PopoverTrigger>
+        <PopoverContent
+          aria-label="Pull request status"
+          align="end"
+          className="w-80 max-w-[calc(100vw-2rem)] max-h-[min(36rem,85dvh)] overflow-y-auto"
+          onOpenAutoFocus={event => {
+            if (mode === 'preview') event.preventDefault();
+          }}
+          onCloseAutoFocus={event => {
+            if (!restoreFocus.current) event.preventDefault();
+          }}
+          onPointerEnter={cancelClose}
+          onPointerLeave={scheduleClose}
+          onPointerDownCapture={() => {
+            cancelClose();
+            restoreFocus.current = true;
+            setMode('pinned');
+          }}
+          onFocusCapture={() => {
+            restoreFocus.current = true;
+            setMode('pinned');
+          }}
+        >
+          <PrHoverCardContent
+            pr={pr}
+            sessionId={session.sessionId}
+            gitBranch={session.branch ?? null}
+            worktreeId={session.worktreeId}
+          />
+        </PopoverContent>
+      </Popover>
+    </span>
   );
 }

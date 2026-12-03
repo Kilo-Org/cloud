@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button';
 import { useTRPC } from '@/lib/trpc/utils';
 
 import { PrStateBadge } from './PrStateBadge';
+import { PrMaintenance } from './PrMaintenance';
 import {
   normalizePrBadgeState,
   truncatePrTitle,
@@ -21,6 +22,7 @@ type PrHoverCardContentProps = {
   pr: AssociatedPr;
   sessionId: string;
   gitBranch: string | null;
+  worktreeId?: string | null;
 };
 
 /**
@@ -42,17 +44,6 @@ const REVIEW_DECISION_CLASSES: Record<ReviewDecision, string> = {
   review_required: 'text-muted-foreground',
 };
 
-const MERGE_STATE_LABELS: Record<string, string> = {
-  clean: 'Clean',
-  blocked: 'Blocked',
-  behind: 'Behind base branch',
-  unstable: 'Checks failing',
-  dirty: 'Conflicts',
-  draft: 'Draft',
-  unknown: 'Unknown',
-  has_hooks: 'Pre-receive hooks',
-};
-
 const UNAVAILABLE_LABELS = {
   checks: 'check runs',
   statuses: 'commit statuses',
@@ -71,12 +62,16 @@ function isWithinRefreshThrottle(lastSyncedAt: string): boolean {
   return Date.now() - parsed < REFRESH_THROTTLE_MS;
 }
 
-export function PrHoverCardContent({ pr, sessionId, gitBranch }: PrHoverCardContentProps) {
+export function PrHoverCardContent({
+  pr,
+  sessionId,
+  gitBranch,
+  worktreeId,
+}: PrHoverCardContentProps) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const state = normalizePrBadgeState(pr.state);
   const awaitingSync = pr.state === 'unknown';
-  const headShaShort = pr.headSha?.slice(0, 7) ?? null;
   const truncatedTitle = truncatePrTitle(pr.title, 80);
   const observations = pr.platform === 'github' ? pr.observations : null;
   const checks = observations?.checks ?? null;
@@ -112,16 +107,14 @@ export function PrHoverCardContent({ pr, sessionId, gitBranch }: PrHoverCardCont
   }, [isPending, refresh, sessionId]);
 
   return (
-    <div className="flex flex-col gap-3 text-sm">
+    <div className="flex min-w-0 flex-col gap-3 text-sm">
       <div className="flex items-start gap-2">
         <PrStateBadge state={state} />
         <span className="text-muted-foreground text-xs leading-5">PR #{pr.number}</span>
       </div>
 
       {awaitingSync && (
-        <p className="text-muted-foreground text-xs leading-snug">
-          Pull request status has not synced yet. Refresh to fetch the latest status from GitHub.
-        </p>
+        <p className="text-muted-foreground text-xs leading-snug">Status has not synced yet.</p>
       )}
 
       {truncatedTitle && (
@@ -146,17 +139,10 @@ export function PrHoverCardContent({ pr, sessionId, gitBranch }: PrHoverCardCont
                 'Unknown'
               ) : hasDetailedChecks ? (
                 <>
-                  <span>{checks.total} total</span>
-                  <span className="block">
-                    {checks.passed ?? 0} passed / {checks.failed} failed / {checks.pending ?? 0}{' '}
-                    pending
-                  </span>
-                  {(checks.skipped ?? 0) > 0 && (
-                    <span className="block">{checks.skipped} skipped</span>
-                  )}
-                  {(checks.unknown ?? 0) > 0 && (
-                    <span className="block">{checks.unknown} unknown</span>
-                  )}
+                  {checks.passed ?? 0} passed · {checks.failed} failed · {checks.pending ?? 0}{' '}
+                  pending
+                  {(checks.unknown ?? 0) > 0 && ` · ${checks.unknown} unknown`}
+                  {(checks.skipped ?? 0) > 0 && ` · ${checks.skipped} skipped`}
                 </>
               ) : (
                 `${checks.total} total / ${checks.failed} failed`
@@ -188,27 +174,15 @@ export function PrHoverCardContent({ pr, sessionId, gitBranch }: PrHoverCardCont
                   ? 'Conflicts detected'
                   : 'Unknown'}
             </span>
-            {mergeability?.state && (
-              <>
-                <span className="text-muted-foreground">Merge status</span>
-                <span>{MERGE_STATE_LABELS[mergeability.state] ?? mergeability.state}</span>
-              </>
-            )}
-            {mergeability && (
-              <>
-                <span className="text-muted-foreground">Base</span>
-                <span className="truncate font-mono" title={mergeability.baseSha}>
-                  {mergeability.baseRef}
-                </span>
-              </>
-            )}
           </>
         )}
-        {pr.reviewDecision && (
+        {(pr.platform === 'github' || pr.reviewDecision) && (
           <>
             <span className="text-muted-foreground">Review</span>
-            <span className={REVIEW_DECISION_CLASSES[pr.reviewDecision]}>
-              {REVIEW_DECISION_LABELS[pr.reviewDecision]}
+            <span
+              className={pr.reviewDecision ? REVIEW_DECISION_CLASSES[pr.reviewDecision] : undefined}
+            >
+              {pr.reviewDecision ? REVIEW_DECISION_LABELS[pr.reviewDecision] : 'Unknown'}
             </span>
           </>
         )}
@@ -216,12 +190,6 @@ export function PrHoverCardContent({ pr, sessionId, gitBranch }: PrHoverCardCont
           <>
             <span className="text-muted-foreground">Branch</span>
             <span className="truncate font-mono">{gitBranch}</span>
-          </>
-        )}
-        {headShaShort && (
-          <>
-            <span className="text-muted-foreground">Commit</span>
-            <span className="font-mono">{headShaShort}</span>
           </>
         )}
         <span className="text-muted-foreground">Synced</span>
@@ -236,9 +204,11 @@ export function PrHoverCardContent({ pr, sessionId, gitBranch }: PrHoverCardCont
               {unavailable.map(part => UNAVAILABLE_LABELS[part]).join(', ')}.{' '}
             </>
           )}
-          Partial observations; some evidence is missing.
+          {unavailable.length === 0 && 'Some GitHub status data is missing.'}
         </p>
       )}
+
+      {worktreeId && pr.platform === 'github' && <PrMaintenance pr={pr} sessionId={sessionId} />}
 
       <div className="border-border/60 flex items-center gap-2 border-t pt-3">
         {pr.platform === 'github' &&

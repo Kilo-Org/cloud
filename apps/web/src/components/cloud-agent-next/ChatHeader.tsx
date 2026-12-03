@@ -37,6 +37,7 @@ import { StackedWorkspaceActions } from './StackedWorkspaceActions';
 import { useStackedWorkspaceSource } from './hooks/useStackedWorkspaceSource';
 import { resolveStackedWorkspaceAvailability } from './workspace-stacks';
 import type { WorktreeBranchOperationTarget } from './useWorktreeBranchOperations';
+import { MaintenanceBadge } from './MaintenanceBadge';
 
 export type ChatStackBreadcrumbItem = {
   worktreeId: string;
@@ -91,6 +92,7 @@ type ChatHeaderProps = {
   artifactsOpen?: boolean;
   onToggleArtifacts?: (event: MouseEvent<HTMLButtonElement>) => void;
   sessionTitle?: string;
+  chatKind?: 'user' | 'maintenance';
   sessionActive: boolean;
   sandboxStatusEligible?: boolean;
   /** Whether the source session is a Cloud Agent session that can be forked. */
@@ -125,6 +127,7 @@ export function ChatHeader({
   kiloSessionId,
   organizationId,
   sessionTitle,
+  chatKind,
   sessionActive,
   sandboxStatusEligible = false,
   canForkToCloud = false,
@@ -233,6 +236,7 @@ export function ChatHeader({
         />
       )}
       <div className="flex min-w-0 items-center gap-1">
+        {chatKind === 'maintenance' && <MaintenanceBadge />}
         {onToggleChanges && (
           <WorktreeChangesButton
             key={`worktree-changes:${currentUserId}:${organizationId ?? 'personal'}:${worktreeId ?? changesCloudAgentSessionId}`}

@@ -314,6 +314,11 @@ export const STS_WEB_CODE_REVIEW_STATUS_CALLBACK = {
   scope: 'web:code-review.status-callback',
 } as const;
 
+export const STS_WEB_PR_MAINTENANCE_DISPATCH = {
+  audience: 'web',
+  scope: 'web:pr-maintenance.dispatch',
+} as const;
+
 /**
  * Cloud Agent calls back Webhook Agent Ingest when an execution ends (`/api/callbacks/execution`).
  * Only the `cloud-agent-next` workload may send it.
@@ -752,6 +757,11 @@ export const STS_CLOUD_AGENT_NEXT_STREAMS_CLOSE = {
   scope: 'cloud-agent-next:streams.close',
 } as const;
 
+export const STS_CLOUD_AGENT_NEXT_PR_MAINTENANCE = {
+  audience: 'cloud-agent-next',
+  scope: 'cloud-agent-next:pr-maintenance.manage',
+} as const;
+
 /**
  * Reads the approval binding and command of the oldest pending permission on an owned session for
  * the home widget (`POST /internal/widgets/approval-key`). Only the `web` workload may send it,
@@ -941,6 +951,7 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       'web:bot-link.validate',
       STS_WEB_CODE_REVIEW_AGENT_CALLBACK.scope,
       STS_WEB_CODE_REVIEW_STATUS_CALLBACK.scope,
+      STS_WEB_PR_MAINTENANCE_DISPATCH.scope,
       STS_WEB_MCP_CATALOG_TOKEN_MINT.scope,
       STS_WEB_MODELS_HEALTH_READ.scope,
       STS_WEB_WATCH_BOT_TOKEN_MINT.scope,
@@ -1090,6 +1101,7 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_CLOUD_AGENT_NEXT_BYOC_SNAPSHOT_BUILD_START.scope,
       STS_CLOUD_AGENT_NEXT_BYOC_SNAPSHOT_BUILD_CLEANUP.scope,
       STS_CLOUD_AGENT_NEXT_STREAMS_CLOSE.scope,
+      STS_CLOUD_AGENT_NEXT_PR_MAINTENANCE.scope,
       STS_CLOUD_AGENT_NEXT_WIDGET_APPROVAL_KEY_READ.scope,
     ],
   },

@@ -101,6 +101,7 @@ import { resolveTranscriptPhase, transcriptReadyForEffects } from './transcript-
 import { billingPayerPresentation } from './billing-payer-presentation';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { CloudAgentWorkspaceTabs } from './CloudAgentWorkspaceTabs';
+import { AutoFixHistory } from './AutoFixHistory';
 import { WorktreeChangesView } from './WorktreeChanges';
 import { WorkspaceArtifactsView } from './WorkspaceArtifacts';
 import { commitsByMessageAnchor, isCommitSummaryRepresented } from './message-presentation';
@@ -1627,6 +1628,7 @@ export default function CloudChatPage({
   const sessionActions = (
     <ChatHeader
       currentUserId={currentUserId}
+      chatKind={storedChat?.chatKind ?? fetchedSessionData?.chatKind}
       parentSessionHref={parentSessionHref}
       cloudAgentSessionId={workspaceCloudSessionId ?? 'Starting session…'}
       changesCloudAgentSessionId={changesCloudSessionId ?? undefined}
@@ -1880,6 +1882,12 @@ export default function CloudChatPage({
                               : 'hidden'
                           }
                         >
+                          <AutoFixHistory
+                            sessions={worktreeChats}
+                            currentSessionId={sessionIdFromParams}
+                            deletingSessionIds={deletingSessionIds}
+                            onSelectSession={openSession}
+                          />
                           <div className="relative min-h-0 flex-1">
                             {!sessionIdFromParams &&
                               selectedWorktreeId &&

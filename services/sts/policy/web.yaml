@@ -160,6 +160,7 @@ environmentGrants:
       - cloud-agent-next:byoc-snapshot-build.start
       - cloud-agent-next:byoc-snapshot-build.cleanup
       - cloud-agent-next:streams.close
+      - cloud-agent-next:pr-maintenance.manage
       - cloud-agent-next:widget-approval-key.read
       - uts:accounts.import
       - uts:accounts.read

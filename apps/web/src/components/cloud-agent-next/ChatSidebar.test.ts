@@ -317,6 +317,15 @@ describe('ChatSidebar row rendering', () => {
     });
   }
 
+  it('shows the maintenance badge without its pull request indicator', () => {
+    const maintenance = makeSession(0, { chatKind: 'maintenance', prompt: 'Maintenance fixture' });
+    const ordinary = makeSession(1, { chatKind: 'user', prompt: 'Ordinary fixture' });
+    renderSidebar({ sessions: [maintenance, ordinary] });
+    expect(dom.container.textContent).toContain('Auto fix');
+    expect(dom.container.querySelector(`[data-session-pr="${maintenance.sessionId}"]`)).toBeNull();
+    expect(dom.container.querySelector(`[data-session-pr="${ordinary.sessionId}"]`)).not.toBeNull();
+  });
+
   it('does not flash an empty state while the session list loads', () => {
     renderSidebar({ isLoading: true });
     expect(dom.container.querySelector('[role="status"]')?.getAttribute('aria-label')).toBe(

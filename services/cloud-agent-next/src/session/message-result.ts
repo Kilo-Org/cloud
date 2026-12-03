@@ -16,10 +16,13 @@ export type SafeMessageResultPreparation = {
   failedStepLabel?: string;
   reason?: string;
 };
+import type { MaintenanceOutcome } from '../shared/pr-maintenance.js';
 
 export type SafeMessageResult = {
   messageId: string;
   status: 'queued' | 'running' | 'completed' | 'failed' | 'interrupted';
+  failureCode?: string;
+  maintenance?: MaintenanceOutcome;
   createdAt: number;
   queuedAt?: number;
   acceptedAt?: number;

@@ -124,6 +124,13 @@ import {
   SECRET_EXPORT_PATH,
   exportSecrets,
 } from '../../../scripts/secrets-migration/batch-copy/secret-export.mjs';
+import { registerMaintenanceRoutes } from './pr-maintenance/routes.js';
+import {
+  consumeMaintenanceQueue,
+  dispatchDueMaintenance,
+  PR_MAINTENANCE_QUEUES,
+  PR_MAINTENANCE_RECOVERY_CRON,
+} from './pr-maintenance/scheduling.js';
 
 const app = new Hono<HonoContext>();
 
@@ -386,6 +393,7 @@ app.get(
 );
 
 app.get(RESOURCE_METADATA_PATH, sessionReaderResourceMetadata);
+registerMaintenanceRoutes(app);
 
 app.get('/health', (c: Context<HonoContext>) => {
   return c.json({
@@ -1301,6 +1309,7 @@ const worker = {
     );
   },
   async queue(batch: MessageBatch<unknown>, env: Env, ctx: ExecutionContext): Promise<void> {
+    if (PR_MAINTENANCE_QUEUES.has(batch.queue)) return consumeMaintenanceQueue(batch, env, ctx);
     if (batch.queue.startsWith('cloud-agent-next-callback-queue')) {
       const consumer = createCallbackQueueConsumer(env, ctx);
       return consumer(batch as MessageBatch<CallbackQueueJob>);
@@ -1311,11 +1320,11 @@ const worker = {
 
     logger.warn(`Received message from unexpected queue: ${batch.queue}`);
   },
-  async scheduled(
-    controller: ScheduledController,
-    env: Env,
-    _ctx: ExecutionContext
-  ): Promise<void> {
+  async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    if (controller.cron === PR_MAINTENANCE_RECOVERY_CRON) {
+      await dispatchDueMaintenance(env, undefined, ctx);
+      return;
+    }
     if (controller.cron === REPORT_RETENTION_CRON) {
       await removeExpiredCloudAgentReportData(env);
       return;

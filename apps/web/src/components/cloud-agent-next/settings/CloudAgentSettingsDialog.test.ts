@@ -40,6 +40,9 @@ jest.mock('@/hooks/useCloudAgentSettings', () => ({
 }));
 
 jest.mock('@/hooks/use-mobile', () => ({ useIsMobile: () => false }));
+jest.mock('@/hooks/usePullRequestAutoFixAccess', () => ({
+  usePullRequestAutoFixAccess: () => true,
+}));
 
 jest.mock('@/lib/hooks/use-openrouter-models', () => ({
   useModelSelectorList: () => ({ data: { data: [] }, isLoading: false }),
@@ -110,6 +113,9 @@ jest.mock('./WebSearchSection', () => ({
 
 jest.mock('./VercelComputeSettings', () => ({
   VercelComputeSettings: () => createElement('div', { 'data-section': 'vercel-compute' }),
+}));
+jest.mock('./PullRequestAutoFixSection', () => ({
+  PullRequestAutoFixSection: () => createElement('div', null, 'Personal auto-fix settings'),
 }));
 
 jest.mock('@/components/ui/dialog', () => {

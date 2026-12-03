@@ -13,6 +13,7 @@
     "./schema": "./src/schema.ts",
     "./schema-types": "./src/schema-types.ts",
     "./device-session-condition": "./src/device-session-condition.ts",
+    "./cloud-agent-pr-maintenance": "./src/cloud-agent-pr-maintenance.ts",
     "./credit-expiration": "./src/credit-expiration.ts",
     "./credit-refund-repayments": "./src/credit-refund-repayments.ts",
     "./kiloclaw-pricing-catalog": "./src/kiloclaw-pricing-catalog.ts",

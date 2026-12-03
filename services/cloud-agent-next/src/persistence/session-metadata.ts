@@ -1,5 +1,6 @@
 import { environmentReferenceSchema } from '../environment-build/reference.js';
 import { hostedGitHubRepositoriesSchema } from './hosted-github-repositories.js';
+import { sessionChatSchema } from '../shared/pr-maintenance.js';
 import * as z from 'zod';
 import { egressPolicySchema } from '@kilocode/worker-utils/egress-allowlist';
 import { RuntimeTokensSchema } from '@kilocode/worker-utils/runtime-authorization-contract';
@@ -503,6 +504,7 @@ export const CurrentSessionMetadataSchema = z
     allowSubagentSessions: z.boolean().optional(),
     parentCloudAgentSessionId: z.string().min(1).optional(),
     identity: MetadataIdentitySchema,
+    chat: sessionChatSchema.optional(),
     auth: MetadataAuthSchema,
     repository: MetadataRepositorySchema.optional(),
     clone: MetadataCloneSchema.optional(),

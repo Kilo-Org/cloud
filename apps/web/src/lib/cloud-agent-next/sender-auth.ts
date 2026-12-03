@@ -10,6 +10,7 @@ import {
   STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS,
   STS_CLOUD_AGENT_NEXT_SESSION_CLEANUP,
   STS_CLOUD_AGENT_NEXT_SESSION_PREPARE,
+  STS_CLOUD_AGENT_NEXT_PR_MAINTENANCE,
 } from '@kilocode/sts-contracts';
 import { resourceOriginOf } from '@kilocode/uts-contracts';
 import {
@@ -39,8 +40,11 @@ function localStsIssuer(): string | null {
   return getEnvVariable('STS_URL') === LOCAL_STS_ISSUER ? LOCAL_STS_ISSUER : null;
 }
 
-function resolveSender(variable: SenderSwitch, url: string): ResolvedSender {
-  const mode = getEnvVariable(variable);
+function resolveSender(
+  variable: SenderSwitch,
+  url: string,
+  mode = getEnvVariable(variable)
+): ResolvedSender {
   if (mode === '' || mode === 'legacy') return 'legacy';
   if (mode !== 'sts') throw new Error(`${variable} must be legacy or sts`);
   if ((process.env.KILO_STS_WORKLOAD ?? 'web') !== 'web') {
@@ -163,7 +167,10 @@ export async function cloudAgentInternalAuth(
   json = false
 ): Promise<{ headers: Record<string, string>; redirect?: 'error' }> {
   const contentHeaders: Record<string, string> = json ? { 'content-type': 'application/json' } : {};
-  const resolved = resolveSender(INTERNAL_SWITCH, url);
+  const requiresSts =
+    scope.scope === STS_CLOUD_AGENT_NEXT_PR_MAINTENANCE.scope &&
+    (process.env.NODE_ENV === 'production' || process.env.VERCEL_ENV === 'production');
+  const resolved = resolveSender(INTERNAL_SWITCH, url, requiresSts ? 'sts' : undefined);
   if (resolved === 'legacy') {
     return { headers: { ...contentHeaders, ...(await legacyHeaders()) } };
   }

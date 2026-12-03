@@ -90,8 +90,7 @@ describe('INTERNAL_ROUTES', () => {
 
   it('gives each HTTP route its own STS label', () => {
     const labels = Object.values(INTERNAL_ROUTES).map(route => route.label);
-    expect(labels).toHaveLength(9);
-    expect(new Set(labels).size).toBe(9);
+    expect(new Set(labels).size).toBe(labels.length);
   });
 });
 
@@ -134,6 +133,20 @@ describe('requireInternalApi, unset mode', () => {
 
 describe('requireInternalApi in production', () => {
   const PRODUCTION = { ENVIRONMENT: 'production', STS_ENVIRONMENT: 'production' };
+
+  it('admits only the scoped Web service token for PR maintenance', async () => {
+    stubKeySet(signer);
+    const request = async (scope: string) =>
+      call(
+        'prMaintenance',
+        {
+          [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: await token({ scope }),
+        },
+        PRODUCTION
+      );
+    expect((await request(INTERNAL_ROUTES.streamsClose.scope)).status).toBe(403);
+    expect((await request(INTERNAL_ROUTES.prMaintenance.scope)).status).toBe(200);
+  });
 
   it.each([undefined, 'legacy-only', 'legacy-and-sts', 'disabled', 'bogus'])(
     'requires STS with selector %s',

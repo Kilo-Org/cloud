@@ -519,6 +519,7 @@ Every other resource kind is refused by the key allowlist, whatever it names.
 | `HYPERDRIVE`, `R2_BUCKET`, `WORKSPACE_ARTIFACTS_BUCKET`, `RUNTIME_RELEASE_BUCKET` and `AI` dropped; `logpush` off | Production database, buckets, runtime publication and account AI. |
 | Report-queue producer and consumer removed | The e2e Worker must not produce or consume the production report queue. |
 | Callback-queue producer and consumer renamed to `cloud-agent-next-callback-queue-e2e-test`; any dead-letter queue dropped | The e2e Worker can never consume production callback messages or write to a production dead-letter queue. |
+| PR maintenance queue and recovery cron omitted | The e2e Worker cannot consume production maintenance messages or call production dispatch. |
 | Only the native `SandboxContainers` container kept | Native Cloudflare Containers is the only runtime; the E2E Worker exercises the same provider as production. |
 | Durable Object bindings: only this script's own classes | A binding with `script_name` would reach another Worker's objects. |
 | Runtime migrations preserve E2E history | `v15` removes the old runtime; `v15-e2e` creates the retained runtime namespaces. |

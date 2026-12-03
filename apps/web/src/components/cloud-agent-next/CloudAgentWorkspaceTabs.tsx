@@ -28,12 +28,17 @@ import {
   Plus,
   Terminal,
   X,
+  Zap,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { CHAT_TAB_ID, fileTabId, terminalTabId } from './workspace-tabs';
 import type { FileWorkspaceTab, TerminalWorkspaceTab, WorkspaceTabId } from './workspace-tabs';
 import type { StoredSession } from './types';
 import type { TerminalStatus } from './useCloudAgentTerminal';
+import {
+  getVisibleMaintenanceChatSessions,
+  isMaintenanceChatPinned,
+} from './maintenance-chat-presentation';
 
 type TerminalStatusSummary = {
   status: TerminalStatus;
@@ -141,18 +146,20 @@ export function CloudAgentWorkspaceTabs({
   const groupedSessionsById = new Map(
     groupedChatSessions.map(session => [session.sessionId, session])
   );
-  const visibleChatSessions =
-    openChatSessionIds === undefined
-      ? groupedChatSessions
-      : openChatSessionIds
-          .map(sessionId => groupedSessionsById.get(sessionId))
-          .filter(session => session !== undefined);
+  const visibleChatSessions = getVisibleMaintenanceChatSessions(
+    groupedChatSessions,
+    openChatSessionIds,
+    currentSessionId
+  );
+  const liveMaintenanceSession = groupedChatSessions.find(isMaintenanceChatPinned);
   const openSessionIds = new Set(visibleChatSessions.map(session => session.sessionId));
   const closedChatSessions = (
     closedChatSessionIds ?? groupedChatSessions.map(session => session.sessionId)
   ).flatMap(sessionId => {
     const session = groupedSessionsById.get(sessionId);
-    return session && !openSessionIds.has(sessionId) ? [session] : [];
+    return session && session.chatKind !== 'maintenance' && !openSessionIds.has(sessionId)
+      ? [session]
+      : [];
   });
   const selectedValue =
     activeTabId === CHAT_TAB_ID && selectedWorktreeId && currentSessionId
@@ -269,19 +276,23 @@ export function CloudAgentWorkspaceTabs({
             const selected = active && !selectionSuppressed;
             const isDeleting = deletingSessionIds.includes(session.sessionId);
             const isEditing = editingSessionId === session.sessionId;
-            const canRename = Boolean(onRenameChat) && !isDeleting;
+            const isAutoFix = session.chatKind === 'maintenance';
+            const activitySession = (isAutoFix && liveMaintenanceSession) || session;
+            const canRename = Boolean(onRenameChat) && !isDeleting && !isAutoFix;
             const progress =
-              currentChatProgress?.sessionId === session.sessionId ? currentChatProgress : null;
+              currentChatProgress?.sessionId === activitySession.sessionId
+                ? currentChatProgress
+                : null;
             const activityKind = isEditing
               ? null
               : getSessionActivityIndicatorKind(
-                  session.sessionStatus ?? null,
-                  session.sessionStatusUpdatedAt ?? null
+                  activitySession.sessionStatus ?? null,
+                  activitySession.sessionStatusUpdatedAt ?? null
                 );
 
             return (
               <div
-                key={session.sessionId}
+                key={isAutoFix ? 'auto-fix' : session.sessionId}
                 ref={active ? activeTabWrapperRef : undefined}
                 className={cn(
                   tabClassName,
@@ -302,7 +313,7 @@ export function CloudAgentWorkspaceTabs({
                       tabTriggerClassName,
                       'max-w-52',
                       canRename && 'touch-manipulation select-none',
-                      (onCloseChat || isEditing || isDeleting) && 'rounded-r-none'
+                      ((!isAutoFix && onCloseChat) || isEditing || isDeleting) && 'rounded-r-none'
                     )}
                     onDoubleClick={event => {
                       if (!canRename || lastPointerTypeRef.current === 'touch') return;
@@ -373,7 +384,12 @@ export function CloudAgentWorkspaceTabs({
                     }}
                   >
                     <TooltipTrigger>
-                      <span className="flex h-4 w-4 shrink-0 items-center justify-center">
+                      <span
+                        className={cn(
+                          'flex h-4 w-4 shrink-0 items-center justify-center',
+                          isAutoFix && 'text-violet-400'
+                        )}
+                      >
                         {session.localSync === 'failed' ? (
                           <CircleAlert
                             className="text-destructive h-3.5 w-3.5 shrink-0"
@@ -383,14 +399,16 @@ export function CloudAgentWorkspaceTabs({
                           loadingIndicator
                         ) : activityKind ? (
                           <SessionStatusIndicator
-                            status={session.sessionStatus ?? null}
-                            statusUpdatedAt={session.sessionStatusUpdatedAt ?? null}
+                            status={activitySession.sessionStatus ?? null}
+                            statusUpdatedAt={activitySession.sessionStatusUpdatedAt ?? null}
                           />
                         ) : progress && !isEditing ? (
                           <StatusSpinner
                             className="text-muted-foreground h-4 w-4 shrink-0"
                             title="Busy"
                           />
+                        ) : isAutoFix ? (
+                          <Zap className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                         ) : (
                           <MessageSquare className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                         )}
@@ -398,7 +416,9 @@ export function CloudAgentWorkspaceTabs({
                       {isEditing ? (
                         <span className="sr-only">{session.prompt}</span>
                       ) : (
-                        <span className="min-w-0 max-w-36 truncate">{session.prompt}</span>
+                        <span className="min-w-0 max-w-36 truncate">
+                          {isAutoFix ? 'Auto fix' : session.prompt}
+                        </span>
                       )}
                     </TooltipTrigger>
                   </TabsTrigger>
@@ -440,7 +460,7 @@ export function CloudAgentWorkspaceTabs({
                   />
                 ) : null}
 
-                {onCloseChat && (
+                {onCloseChat && !isAutoFix && (
                   <Button
                     type="button"
                     size="sm"

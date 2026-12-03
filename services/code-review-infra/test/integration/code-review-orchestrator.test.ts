@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-base-to-string, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-return */
 import { env, runDurableObjectAlarm, runInDurableObject, SELF } from 'cloudflare:test';
-import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
+import { LOCAL_STS_ISSUER, type MintRequest, type MintResult } from '@kilocode/sts-contracts';
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
 import type { CodeReviewOrchestrator } from '../../src/code-review-orchestrator';
 import {
@@ -486,6 +486,83 @@ describe('CodeReviewOrchestrator recovery', () => {
       })
     );
   });
+
+  it.each(['issued', 'denied'] as const)(
+    'uses STS only for its own status writes when the mint is %s',
+    async mintStatus => {
+      const stub = getReviewStub();
+      const attemptId = crypto.randomUUID();
+      const review = codeReview({ attemptId });
+      const fetchMock = mockSuccessfulCloudAgentNextRun();
+      const token = 'fixture-service-token';
+      const mintTokens = vi.fn(async (request: MintRequest): Promise<MintResult> => ({
+        status: 'ok',
+        tokens: request.tokens.map(({ audience, scope }) =>
+          mintStatus === 'issued'
+            ? {
+                status: 'issued',
+                audience,
+                scope,
+                token,
+                jti: crypto.randomUUID(),
+                expiresAt: Math.floor(Date.now() / 1000) + 300,
+              }
+            : { status: 'denied', audience, scope, reason: 'unknown_scope' }
+        ),
+      }));
+
+      await runInDurableObject(stub, async (instance: CodeReviewOrchestrator, state) => {
+        const doEnv: Record<string, unknown> = Reflect.get(instance, 'env');
+        doEnv.CODE_REVIEW_STATUS_CALLBACK_AUTH = 'sts';
+        doEnv.STS = { mintTokens };
+        try {
+          await state.storage.put('state', review);
+          await instance.runReview();
+        } finally {
+          delete doEnv.CODE_REVIEW_STATUS_CALLBACK_AUTH;
+          delete doEnv.STS;
+        }
+      });
+
+      expect(mintTokens).toHaveBeenCalledWith({
+        tokens: [{ audience: 'web', scope: 'web:code-review.status-callback' }],
+      });
+      const statusCalls = fetchCalls(fetchMock, '/api/internal/code-review-status/');
+      const resourceParts = [review.reviewId, attemptId];
+      const proof = await deriveCallbackToken({
+        secret: env.CALLBACK_TOKEN_SECRET,
+        scope: 'code-review-attempt-proof',
+        resourceParts,
+      });
+      const callbackUrl = `${env.API_URL}/api/internal/code-review-status/${review.reviewId}?attemptId=${attemptId}`;
+      if (mintStatus === 'denied') {
+        expect(statusCalls).toHaveLength(0);
+      } else {
+        expect(statusCalls[0]?.[0]).toBe(callbackUrl);
+        expect(JSON.parse(String(statusCalls[0]?.[1]?.body))).toMatchObject({ status: 'running' });
+        for (const [, init] of statusCalls) {
+          const headers = new Headers(init?.headers);
+          expect(headers.get('Authorization')).toBe(`Bearer ${token}`);
+          expect(headers.get('X-Code-Review-Attempt-Proof')).toBe(proof);
+          expect(headers.has('X-Callback-Token')).toBe(false);
+        }
+      }
+
+      const prepareCall = getFetchCall(fetchMock, '/trpc/prepareSession');
+      const prepareBody = JSON.parse(String(prepareCall?.[1]?.body));
+      expect(prepareBody.callbackTarget).toEqual({
+        url: callbackUrl,
+        headers: {
+          'X-Callback-Token': await deriveCallbackToken({
+            secret: env.CALLBACK_TOKEN_SECRET,
+            scope: 'code-review-status-callback',
+            resourceParts,
+          }),
+          'X-Code-Review-Attempt-Proof': proof,
+        },
+      });
+    }
+  );
 
   it('attaches the trusted GitHub Cloud Review skill to GitHub prepareSession calls', async () => {
     const fetchMock = mockSuccessfulCloudAgentNextRun();

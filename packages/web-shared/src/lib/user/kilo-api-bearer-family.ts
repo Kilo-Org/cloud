@@ -51,10 +51,28 @@ export function kiloApiBearerFamily(token: string): 'legacy' | 'uts' {
 }
 
 /**
+ * The `scope` an unverified compact UTS access token names, or null for any other bearer. It only
+ * selects the policy a request is verified under; verification checks every claim itself.
+ */
+export function presentedUtsScope(token: string): string | null {
+  if (token.length > MAX_AUTHORIZATION_LENGTH) return null;
+  const segments = token.split('.');
+  if (segments.length !== 3 || segments[0] === undefined || segments[1] === undefined) return null;
+  if (!utsProtectedHeader(segments[0])) return null;
+  const payload = decodeSegment(segments[1]);
+  return typeof payload === 'object' &&
+    payload !== null &&
+    'scope' in payload &&
+    typeof payload.scope === 'string'
+    ? payload.scope
+    : null;
+}
+
+/**
  * Whether verifying `token` warrants reading the feed token early: a compact UTS JWS within the
  * verifier's length bound whose unverified payload names no actor. A PAT, which this verifier
- * refuses, and a delegated token, which every route refuses, never start a read. This answer only
- * schedules work: verification ignores it and checks every claim itself.
+ * refuses, and a delegated token, which only the Kilo MCP reads accept, never start a read. This
+ * answer only schedules work: verification ignores it and checks every claim itself.
  */
 export function prewarmsFeedToken(token: string): boolean {
   if (token.length > MAX_AUTHORIZATION_LENGTH || token.startsWith(PAT_PREFIX)) return false;

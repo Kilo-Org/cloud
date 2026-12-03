@@ -29,6 +29,7 @@ scopes:
   - web:hosted-workspace-pull-requests.refresh
   - web:bot-session.callback
   - web:bot-link.validate
+  - web:cloud-agent-bot.authorize
   - web:security-analysis.callback
   - web:code-review.agent-callback
   - webhook-agent-ingest:execution.callback

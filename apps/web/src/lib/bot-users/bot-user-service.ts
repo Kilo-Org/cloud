@@ -159,9 +159,13 @@ async function findOrCreateBotUser(
  * Ensure bot user is a member of the organization
  * Adds membership if it doesn't exist
  */
-async function ensureBotIsOrgMember(botUserId: string, organizationId: string): Promise<void> {
-  const [existing] = await db
-    .select()
+async function ensureBotIsOrgMember(
+  botUserId: string,
+  organizationId: string,
+  requireMemberRole = false
+): Promise<void> {
+  const membershipQuery = db
+    .select({ role: organization_memberships.role })
     .from(organization_memberships)
     .where(
       and(
@@ -170,8 +174,12 @@ async function ensureBotIsOrgMember(botUserId: string, organizationId: string): 
       )
     )
     .limit(1);
+  const [existing] = await membershipQuery;
 
   if (existing) {
+    if (requireMemberRole && existing.role !== 'member') {
+      throw new InternalBotUnusableError('CI bot does not have a direct member role');
+    }
     logExceptInTest('[ensureBotIsOrgMember] Bot is already an org member', {
       botUserId,
       organizationId,
@@ -191,6 +199,12 @@ async function ensureBotIsOrgMember(botUserId: string, organizationId: string): 
       target: [organization_memberships.organization_id, organization_memberships.kilo_user_id],
     })
     .returning({ id: organization_memberships.id });
+  if (requireMemberRole && !inserted) {
+    const [concurrent] = await membershipQuery;
+    if (concurrent?.role !== 'member') {
+      throw new InternalBotUnusableError('CI bot does not have a direct member role');
+    }
+  }
 
   logExceptInTest(
     inserted
@@ -206,6 +220,7 @@ async function ensureBotIsOrgMember(botUserId: string, organizationId: string): 
  */
 export async function ensureBotUserForOrg(organizationId: string, botType: BotType): Promise<User> {
   try {
+    if (botType === 'ci') organizationId = organizationId.toLowerCase();
     const botId = generateBotUserId(organizationId, botType);
     const { user: botUser } = await findOrCreateBotUser(
       {
@@ -213,14 +228,23 @@ export async function ensureBotUserForOrg(organizationId: string, botType: BotTy
         email: generateBotUserEmail(organizationId, botType),
         displayName: getBotDisplayName(botType),
       },
-      selectBotUserById
+      botType === 'ci' ? selectUserById : selectBotUserById
     );
 
+    if (
+      botType === 'ci' &&
+      (!botUser.is_bot ||
+        botUser.is_admin ||
+        isBlockedBotUser(botUser) ||
+        botUser.google_user_email !== generateBotUserEmail(organizationId, botType))
+    ) {
+      throw new InternalBotUnusableError('CI bot identity is unusable');
+    }
     if (isBlockedBotUser(botUser)) {
       throw new Error(`Cannot use blocked bot user ${botId}`);
     }
 
-    await ensureBotIsOrgMember(botUser.id, organizationId);
+    await ensureBotIsOrgMember(botUser.id, organizationId, botType === 'ci');
 
     logExceptInTest('[ensureBotUserForOrg] Bot user is ready', { botId, organizationId });
 

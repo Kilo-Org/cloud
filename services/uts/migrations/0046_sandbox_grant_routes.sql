@@ -143,6 +143,9 @@ BEGIN
     RAISE EXCEPTION 'the session, authorization and allocation ids are 1 to 256 characters'
       USING ERRCODE = '22023';
   END IF;
+  IF p_session_id !~ '^.+:(0|[1-9][0-9]*)$' THEN
+    RAISE EXCEPTION 'a sandbox session key is <session>:<generation>' USING ERRCODE = '22023';
+  END IF;
 
   PERFORM uts.lock_sandbox_session(p_session_id);
   IF EXISTS (

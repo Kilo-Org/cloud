@@ -46,7 +46,7 @@ function input(overrides: Partial<SandboxGrantInput> = {}): SandboxGrantInput {
   return {
     accountId: ACCOUNT,
     orgId: null,
-    sessionId: `session-${randomUUID()}`,
+    sessionId: `session-${randomUUID()}:0`,
     authorizationId: `auth-${randomUUID()}`,
     allocationId: `alloc-${randomUUID()}`,
     scopes: SCOPES,
@@ -108,6 +108,18 @@ describe('uts.issue_sandbox_grant', () => {
     );
     expect(row.rows).toEqual([{ allocation_id: grant.allocationId }]);
     expect(first).toMatchObject({ outcome: 'issued' });
+  });
+
+  it('refuses a session key that is not <session>:<generation> and writes nothing', async () => {
+    const session = `session-${randomUUID()}`;
+    for (const sessionId of [session, `${session}:`, `${session}:01`, `${session}:x`, ':0']) {
+      await expect(store.issue(input({ sessionId }))).rejects.toMatchObject({ sqlState: '22023' });
+    }
+    const rows = await owner.query(
+      'SELECT count(*)::int AS count FROM uts.sandbox_grants WHERE sandbox_session_id LIKE $1',
+      [`${session}%`]
+    );
+    expect(rows.rows).toEqual([{ count: 0 }]);
   });
 
   it('refuses a grant for an organization the account is not an active member of', async () => {

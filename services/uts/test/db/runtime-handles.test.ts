@@ -128,6 +128,18 @@ describe('UTS runtime handles', () => {
     expect(audit.rows).toEqual([{ activity: 1 }, { activity: 2 }, { activity: 2 }]);
   });
 
+  it('refuses a valid reserved key that belongs to another routing session', async () => {
+    const { binding } = await grant();
+    const otherSession = `agent_${randomUUID()}`;
+    expect((await issue({ ...binding, sessionId: otherSession }, randomHash())).rows).toEqual([]);
+    const prefixOnly = await issue(
+      { ...binding, sessionId: binding.sessionId.slice(0, -1) },
+      randomHash()
+    );
+    expect(prefixOnly.rows).toEqual([]);
+    expect((await issue(binding, randomHash())).rows).toHaveLength(1);
+  });
+
   it('refuses issue or use after the deadline while allowing expiry diagnosis', async () => {
     const { binding, sandboxGrantId } = await grant();
     const hash = randomHash();

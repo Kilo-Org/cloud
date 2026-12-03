@@ -23,7 +23,11 @@ DECLARE
   request_time timestamptz := statement_timestamp();
 BEGIN
   SELECT * INTO authority FROM uts.sandbox_grants AS grant_row
+  -- The reserved key is `<sessionId>:<generation>` with the binding's own routing session id.
   WHERE grant_row.sandbox_session_id = p_binding ->> 'sandboxSessionKey'
+    AND p_binding ->> 'sandboxSessionKey' ~ '^.+:(0|[1-9][0-9]*)$'
+    AND regexp_replace(p_binding ->> 'sandboxSessionKey', ':(0|[1-9][0-9]*)$', '')
+      = p_binding ->> 'sessionId'
     AND grant_row.authorization_id = p_binding ->> 'authorizationId'
     AND grant_row.allocation_id = p_binding ->> 'allocationId'
   FOR UPDATE;

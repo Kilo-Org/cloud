@@ -52,7 +52,9 @@ vi.mock('@/lib/trpc', async () => {
     },
   };
 });
-vi.mock('@/lib/auth/delivery-journal', () => ({ journalDeliveryVersions: async () => false }));
+vi.mock('@/lib/auth/delivery-journal', () => ({
+  journalDeliveryVersions: () => Promise.resolve(false),
+}));
 vi.mock('expo-widgets', () => ({
   addPushToStartTokenListener: (
     listener: (event: { activityPushToStartToken: string }) => void

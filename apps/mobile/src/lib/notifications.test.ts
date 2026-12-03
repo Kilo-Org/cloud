@@ -202,7 +202,8 @@ vi.mock('@/glanceable-ios/active-agents-widget', () => ({
   ActiveAgentsWidget: { updateSnapshot: vi.fn(), updateTimeline: vi.fn() },
 }));
 vi.mock('@/lib/trpc', async () => {
-  const { versionedDeliveryWire } = await import('./glanceable/versioned-delivery-wire.test-helpers');
+  const { versionedDeliveryWire } =
+    await import('./glanceable/versioned-delivery-wire.test-helpers');
   return {
     trpcClient: {
       user: {
@@ -213,7 +214,9 @@ vi.mock('@/lib/trpc', async () => {
     },
   };
 });
-vi.mock('@/lib/auth/delivery-journal', () => ({ journalDeliveryVersions: async () => false }));
+vi.mock('@/lib/auth/delivery-journal', () => ({
+  journalDeliveryVersions: () => Promise.resolve(false),
+}));
 vi.mock('@/lib/query-client', () => ({ queryClient: {} }));
 vi.mock('@/lib/active-sessions-live-sync', () => ({
   refreshActiveSessionsFromPush: mocks.refreshActiveSessionsFromPush,

@@ -66,7 +66,7 @@ export function versionedDeliveryWire(
               : entry.sessions.flatMap(sessionId =>
                   sessionId === null ? [] : [{ token, sessionId }]
                 );
-            const settled = await Promise.allSettled(removals.map(async removal => remove(removal)));
+            const settled = await Promise.allSettled(removals.map(removal => remove(removal)));
             if (settled.some(outcome => outcome.status === 'rejected')) {
               pending.push(...entry.ids);
             }

@@ -46,7 +46,7 @@ const deliveryMock = vi.hoisted(() => ({
 vi.mock('@/lib/trpc', () => ({
   trpcClient: { user: trpcMock },
 }));
-vi.mock('./delivery-journal', () => ({ journalDeliveryVersions: async () => false }));
+vi.mock('./delivery-journal', () => ({ journalDeliveryVersions: () => Promise.resolve(false) }));
 
 vi.mock('@/lib/glanceable/sink-registry', () => ({
   getGlanceableDelivery: () => deliveryMock,

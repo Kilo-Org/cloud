@@ -7517,6 +7517,26 @@ export const cli_sessions_v2 = pgTable(
 export type CliSessionV2 = typeof cli_sessions_v2.$inferSelect;
 export type NewCliSessionV2 = typeof cli_sessions_v2.$inferInsert;
 
+export const cli_session_retirements = pgTable(
+  'cli_session_retirements',
+  {
+    kilo_user_id: text().notNull(),
+    session_id: text().notNull(),
+    retired_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+    erase_root_session_id: text().notNull(),
+    erase_after: timestamp({ withTimezone: true, mode: 'string' }),
+  },
+  table => [
+    primaryKey({ columns: [table.kilo_user_id, table.session_id] }),
+    index('cli_session_retirements_pending_tree')
+      .on(table.kilo_user_id, table.erase_root_session_id, table.session_id)
+      .where(sql`${table.erase_after} IS NOT NULL`),
+    index('cli_session_retirements_pending_due')
+      .on(table.erase_after, table.kilo_user_id, table.session_id)
+      .where(sql`${table.erase_after} IS NOT NULL`),
+  ]
+);
+
 export const cli_session_ingest_publications = pgTable(
   'cli_session_ingest_publications',
   {

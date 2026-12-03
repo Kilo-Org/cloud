@@ -4,13 +4,11 @@ import { eq } from 'drizzle-orm';
 
 type UserSessionAdmissionDb = Pick<WorkerDb, 'select'>;
 
-/**
- * Check the user row under the caller's transaction lock immediately before
- * creating a cli_sessions_v2 row.
- */
+// Serialize session mutations with disabling account access for account erasure.
 export async function canCreateCliSessionForUser(
   db: UserSessionAdmissionDb,
-  kiloUserId: string
+  kiloUserId: string,
+  lock: 'update' | 'share' = 'update'
 ): Promise<boolean> {
   const [user] = await db
     .select({
@@ -20,7 +18,7 @@ export async function canCreateCliSessionForUser(
     .from(kilocode_users)
     .where(eq(kilocode_users.id, kiloUserId))
     .limit(1)
-    .for('update');
+    .for(lock);
 
   return user !== undefined && user.blocked_at === null && user.blocked_reason === null;
 }

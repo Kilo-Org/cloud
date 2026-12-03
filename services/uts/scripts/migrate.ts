@@ -9,8 +9,9 @@ import {
   realpathSync,
   statSync,
 } from 'node:fs';
-import { userInfo } from 'node:os';
-import { join, sep } from 'node:path';
+import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { tmpdir, userInfo } from 'node:os';
+import { join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 import pg from 'pg';
@@ -19,6 +20,7 @@ import { operatorClientConfig } from './connection.ts';
 import {
   applyMigrations,
   loadMigrations,
+  MIGRATIONS_DIR,
   MigrationLockTimeoutError,
   readAppliedPrefixLength,
 } from './migrator.ts';
@@ -32,18 +34,53 @@ const deadlineSchema = z
   .transform(value => Date.parse(value))
   .pipe(z.number().int());
 
-/** `--main-url`: the repository whose `main` must still be this checkout's commit. */
+/** `--main-url`: the repository whose `main` must carry the checkout's migration files. */
 const mainUrlSchema = z.string().regex(/^(https:\/\/|\/)[^\s]+$/);
 
-/** Whether `main` at `url` is this checkout's commit. */
-async function mainIsCheckout(url: string, timeout: number): Promise<boolean> {
+/**
+ * Whether `main` at `url` carries exactly the migration files this checkout applies: each fetched
+ * tree entry's blob id must equal the object id of the working file of the same name. A queued run
+ * whose checkout `main` has since replaced refuses here instead of applying stale SQL; the run on
+ * the current `main` applies the current files.
+ */
+async function mainMigrationsMatch(url: string, timeout: number): Promise<boolean> {
   const git = promisify(execFile);
-  const [remote, head] = await Promise.all([
-    git('git', ['ls-remote', url, 'refs/heads/main'], { timeout }),
-    git('git', ['-C', checkout, 'rev-parse', 'HEAD'], { timeout }),
-  ]);
-  const main = remote.stdout.split('\t')[0];
-  return main !== undefined && main !== '' && main === head.stdout.trim();
+  const files = (await readdir(MIGRATIONS_DIR)).filter(name => name.endsWith('.sql')).sort();
+  const dir = await mkdtemp(join(tmpdir(), 'uts-main-'));
+  try {
+    await git('git', ['init', '--bare', '--quiet', dir], { timeout });
+    await git('git', ['--git-dir', dir, 'fetch', '--quiet', '--no-tags', '--depth=1', url, 'main'], {
+      timeout,
+    });
+    const tip = (
+      await git('git', ['--git-dir', dir, 'rev-parse', 'FETCH_HEAD'], { timeout })
+    ).stdout.trim();
+    const prefix = relative(checkout, MIGRATIONS_DIR);
+    const tree = await git('git', ['--git-dir', dir, 'ls-tree', '-r', tip, '--', prefix], {
+      timeout,
+    });
+    const remote = new Map<string, string>();
+    for (const line of tree.stdout.split('\n')) {
+      const entry = /^[0-7]{6} blob ([0-9a-f]+)\t(.+)$/.exec(line);
+      if (entry === null || entry[1] === undefined || entry[2] === undefined) continue;
+      remote.set(entry[2], entry[1]);
+    }
+    if (remote.size !== files.length) return false;
+    if (files.length === 0) return true;
+    // The working files are what the run applies, so compare their object ids, not HEAD's.
+    const local = await git(
+      'git',
+      ['-C', checkout, 'hash-object', '--', ...files.map(name => join(MIGRATIONS_DIR, name))],
+      { timeout }
+    );
+    const ids = local.stdout.trim().split('\n');
+    return (
+      ids.length === files.length &&
+      files.every((name, index) => remote.get(`${prefix}/${name}`) === ids[index])
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 }
 
 const targetSchema = z.strictObject({
@@ -204,9 +241,9 @@ try {
         if (!matchesExpected(pending)) return false;
         if (windowOver()) return refuse('The migration window has ended; nothing was applied.');
         if (mainUrl !== undefined) {
-          const timeout = deadline === undefined ? 30_000 : deadline - Date.now();
-          if (!(await mainIsCheckout(mainUrl, timeout).catch(() => false))) {
-            return refuse('main has moved since this dispatch; nothing was applied.');
+          const timeout = deadline === undefined ? 30_000 : Math.max(1_000, deadline - Date.now());
+          if (!(await mainMigrationsMatch(mainUrl, timeout).catch(() => false))) {
+            return refuse('main has changed the migrations since this commit; nothing was applied.');
           }
         }
         if (windowOver()) return refuse('The migration window has ended; nothing was applied.');

@@ -7,15 +7,17 @@ set +x
 #   ci-migrate.sh apply    applies every pending migration in order, then prints the ledger
 #
 # UTS_MIGRATION_TARGET is a JSON file holding exactly `projectRef`, `caSha256` and `poolerHost`,
-# UTS_MIGRATION_CA the CA file whose digest it pins, and UTS_MIGRATION_DB_PASSWORD the admin
-# login's password. The script installs the target as this OS account's operator policy and builds
-# the session-pooler URL (`postgres.<projectRef>` on `poolerHost`, port 5432) from it; it never
-# prints the password or the URL.
+# UTS_MIGRATION_CA the CA file whose digest it pins, UTS_MIGRATION_DB_PASSWORD the admin login's
+# password, and UTS_MIGRATION_MAIN_URL the repository whose `main` must carry these migration
+# files. The script installs the target as this OS account's operator policy and builds the
+# session-pooler URL (`postgres.<projectRef>` on `poolerHost`, port 5432) from it; it never prints
+# the password or the URL.
 #
 # apply reads the pending list from the launcher first, then applies exactly that ordered list.
-# The launcher takes the migration lock before it rechecks the list, waiting at most five minutes,
-# and refuses without writing when the list changed; a concurrent run that applied part of the
-# list is handled by reading the pending list once more.
+# The launcher takes the migration lock before it rechecks the list and fetches `main`, waiting at
+# most five minutes, and refuses without writing when the list changed or `main` no longer carries
+# these files. A refusal is retried once; the final ledger check, not the launcher's exit, decides
+# the run: it succeeds only when nothing is pending and every applied checksum is this checkout's.
 set -euo pipefail
 
 fail() {
@@ -28,9 +30,13 @@ case ${1-}:$# in
   *) fail 'Usage: ci-migrate.sh status | apply' ;;
 esac
 [[ -n ${UTS_MIGRATION_DB_PASSWORD-} ]] || fail 'UTS_MIGRATION_DB_PASSWORD is not set.'
+if [[ $1 == apply ]]; then
+  [[ -n ${UTS_MIGRATION_MAIN_URL-} ]] || fail 'UTS_MIGRATION_MAIN_URL is not set.'
+fi
 
 scripts=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 launcher=$scripts/migrate.sh
+migrations=$(cd "$scripts/../migrations" && pwd -P)
 
 ref=$(jq -er '.projectRef' "$UTS_MIGRATION_TARGET")
 pooler=$(jq -er '.poolerHost' "$UTS_MIGRATION_TARGET")
@@ -61,19 +67,31 @@ deadline=''
 apply() {
   local expected
   expected=$(pending_names)
-  "$launcher" --expect="$expected" --apply --deadline="$deadline"
+  "$launcher" --expect="$expected" --apply --deadline="$deadline" \
+    --main-url="$UTS_MIGRATION_MAIN_URL"
+}
+
+# The final ledger must be this checkout's: no pending file, and every applied checksum is the
+# SHA-256 of the file here. A concurrent run that applied other bytes fails this check.
+verify_final() {
+  local out state name checksum digest
+  out=$("$launcher" --status) || return 1
+  while read -r state name checksum; do
+    case $state in
+      pending) return 1 ;;
+      applied)
+        [[ -f $migrations/$name ]] || return 1
+        digest=$(sha256sum "$migrations/$name" | cut -d' ' -f1) || return 1
+        [[ $digest == "$checksum" ]] || return 1
+        ;;
+    esac
+  done <<<"$out"
 }
 
 if [[ $1 == apply ]]; then
   # Bounds the wait for the migration lock, well inside the job's fifteen minutes.
   deadline=$(date -u -d "@$(($(date -u +%s) + 300))" +%Y-%m-%dT%H:%M:%SZ)
-  if ! apply; then
-    # A concurrent run may have applied part or all of the list; try once more with what is
-    # pending then, and accept only a ledger with nothing pending.
-    if ! apply; then
-      remaining=$(pending_names)
-      [[ -z $remaining ]] || exit 1
-    fi
-  fi
+  if ! apply; then apply || true; fi
+  verify_final || exit 1
 fi
 "$launcher" --status | awk '{ print $1, $2 }'

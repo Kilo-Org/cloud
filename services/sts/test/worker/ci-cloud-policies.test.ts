@@ -200,7 +200,7 @@ const EXPECTED: Expected[] = [
     stsEnvironment: 'production',
     environment: 'uts-production-migrations',
     workflow: 'uts-production-migrations.yml',
-    events: ['push', 'workflow_dispatch'],
+    events: ['workflow_dispatch'],
     secrets: ['UTS_MIGRATION_DB_PASSWORD'],
     carveOut: false,
   },

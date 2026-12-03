@@ -2692,8 +2692,9 @@ The second command is a dry run. Dry run and apply both require the exact ordere
 resulting ledger before printing applied names. Run `--status` again to record the final ledger.
 An apply can also take `--deadline=<YYYY-MM-DDTHH:MM[:SS]Z>`, which bounds the wait for the
 migration lock and refuses once that time has passed, and `--main-url=<repository>`, which refuses
-unless that repository's `main` is the checkout's commit. Both are checked again under the lock,
-right before the first write, so a refusal leaves the ledger unchanged.
+unless that repository's `main` carries exactly the checkout's migration files, by name and
+contents. Both are checked again under the lock, right before the first write, so a refusal leaves
+the ledger unchanged.
 Keep import disabled if any check fails. A failed migration rolls back its own transaction, but
 earlier migrations can have committed. Read the live ledger again and get approval for the new
 pending list before retrying; do not remove ledger rows or run unreviewed down SQL.
@@ -2714,8 +2715,9 @@ failed apply fails CI, and with it the deploy.
   transaction, and stops at the first failure; the migrations already committed stay applied.
   `scripts/ci-migrate.sh` reads the pending list, then applies exactly that ordered list; the
   launcher takes the migration lock first (waiting at most five minutes), rechecks the list under
-  it, and refuses without writing when the list changed. A concurrent run that applied part of the
-  list is handled by reading the pending list once more.
+  it, and fetches `main`, so it refuses without writing when the list changed or `main` no longer
+  carries exactly these migration files. A refusal is retried once; the run succeeds only when the
+  final ledger has nothing pending and every applied checksum is this checkout's file.
 
 Manual recovery: dispatch `UTS production migrations` on `main` with `mode: status` to read the
 ledger, or `mode: apply` to apply everything pending. A manual single-Worker deploy
@@ -2735,5 +2737,7 @@ the pinned Node release to `/usr/local/libexec/kilo/uts-migration-node`.
 The password comes from STS (workload `ci-uts-migrate`, `services/sts/policy/ci-uts-migrate.yaml`)
 as `UTS_MIGRATION_DB_PASSWORD`, a CI copy of the admin login's password kept only in the
 production secret manager folder `/ci/ci-uts-migrate`. Update that copy whenever the admin login's
-password changes. The policy admits a `push` to `main` and a manual dispatch on `main`. The runner
-must reach the session pooler on port 5432: the job checks this before it reads the password.
+password changes. The policy admits a `push` to `main` and a manual dispatch on `main`; land the
+policy change and its STS deployment before this workflow change (merge it first, wait for the STS
+deploy, then merge this). The runner must reach the session pooler on port 5432: the job checks
+this before it reads the password.

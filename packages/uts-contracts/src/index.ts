@@ -15,6 +15,7 @@ export * from './metadata';
 export * from './oauth';
 export * from './organization-authority-holds';
 export * from './revocation';
+export * from './sandbox';
 export * from './scopes';
 export * from './signin';
 export * from './signin-methods';

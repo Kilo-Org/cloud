@@ -54,6 +54,9 @@ import {
   STS_USAGE_RECORD,
   STS_UTS_ACCOUNTS_IMPORT,
   STS_UTS_ACCOUNTS_READ,
+  STS_UTS_SANDBOX_GRANT_ISSUE,
+  STS_UTS_SANDBOX_TOKEN_MINT,
+  STS_SCOPE_REGISTRY,
   STS_O11Y_ALERTING_READ,
   STS_O11Y_ALERTING_WRITE,
   STS_O11Y_API_METRICS_WRITE,
@@ -1021,6 +1024,71 @@ describe('AI Attribution admin grants of the shipped web policy', () => {
       });
     }
   );
+});
+
+describe('UTS sandbox scopes of a policy that grants them', () => {
+  const SANDBOX_SCOPES = [STS_UTS_SANDBOX_GRANT_ISSUE, STS_UTS_SANDBOX_TOKEN_MINT];
+  const SANDBOX_POLICY = `
+workload: cloud-agent-next
+environments: [staging]
+identity:
+  kind: worker-binding
+secrets: []
+audiences: [uts]
+scopes: ['uts:sandbox-grant.issue', 'uts:sandbox-token.mint']
+`;
+  const OTHER_POLICY = `
+workload: web
+environments: [staging]
+identity:
+  kind: worker-binding
+secrets: []
+audiences: [uts]
+scopes: ['uts:accounts.read']
+`;
+  /**
+   * The real policy loader and checked scope registry, with a test policy. No shipped policy
+   * grants either scope, so a deployed mint refuses them until a grant is added.
+   */
+  const authority: MintAuthority = {
+    scopes: STS_SCOPE_REGISTRY,
+    policies: loadPolicies(
+      { 'cloud-agent-next.yaml': SANDBOX_POLICY, 'web.yaml': OTHER_POLICY },
+      { scopeRegistry: STS_SCOPE_REGISTRY }
+    ),
+  };
+  const caller: MintCaller = {
+    channel: 'http',
+    workload: 'cloud-agent-next',
+    identity: 'worker-binding',
+    attestationExp: null,
+    claims: {},
+  };
+
+  it.each(SANDBOX_SCOPES)('mints $scope for the workload its policy grants', async entry => {
+    const result = await serveMint(
+      env,
+      { ...config, environment: 'staging' },
+      { caller, request: { tokens: [entry] }, waitUntil, authority }
+    );
+    if (result.status !== 'ok') throw new Error(`expected ok, got ${result.status}`);
+    const token = result.tokens[0];
+    if (token.status !== 'issued') throw new Error(`expected issued, got ${token.status}`);
+    expect(decodeJwt(token.token)).toMatchObject({ aud: 'uts', scope: entry.scope });
+  });
+
+  it('denies both scopes to another workload', async () => {
+    const other: MintCaller = { ...caller, workload: 'web' };
+    for (const entry of SANDBOX_SCOPES) {
+      const result = await serveMint(
+        env,
+        { ...config, environment: 'staging' },
+        { caller: other, request: { tokens: [entry] }, waitUntil, authority }
+      );
+      if (result.status !== 'ok') throw new Error(`expected ok, got ${result.status}`);
+      expect(result.tokens[0]).toMatchObject({ status: 'denied', reason: 'scope_not_allowed' });
+    }
+  });
 });
 
 describe('UTS feed grants of the shipped Web and AI Gateway policies', () => {

@@ -1,0 +1,456 @@
+import { randomUUID } from 'node:crypto';
+import {
+  UTS_ENDPOINTS,
+  UTS_SANDBOX_GRANT_ISSUE_SCOPE,
+  UTS_SANDBOX_GRANT_PATH,
+  UTS_SANDBOX_TOKEN_MINT_SCOPE,
+  UTS_SANDBOX_TOKEN_PATH,
+  UtsAccessTokenClaimsSchema,
+} from '@kilocode/uts-contracts';
+import { describe, expect, it, vi } from 'vitest';
+import type { UtsConfig } from '../../src/env';
+import { SignableClaimsSchema } from '../../src/keys/claims';
+import type { FeedPublish } from '../../src/revocation/publish';
+import { handleSandboxRequest, type SandboxRouteDeps } from '../../src/sandbox/routes';
+import type {
+  SandboxGrantInput,
+  SandboxGrantResult,
+  SandboxGrantStore,
+  SandboxTokenInput,
+  SandboxTokenResult,
+} from '../../src/sandbox/store';
+import type { ServiceTokenVerifier } from '../../src/subjects/service-tokens';
+
+/**
+ * The sandbox grant routes (src/sandbox/routes.ts) over a stub caller, store and signer: the
+ * switch, the caller admission, the request refusals, and the claims of a minted broker token.
+ */
+
+const ISSUER = UTS_ENDPOINTS.development.issuer;
+const ACCOUNT = 'user-1';
+const GRANT = '0198a3f2-0000-7000-8000-000000000001';
+const ORG = '0198a3f2-0000-7000-8000-000000000002';
+const NOW = 1_800_000_000;
+const PERSONAL = 'kilo-api:profile.read';
+
+const config: UtsConfig = {
+  environment: 'development',
+  endpoints: UTS_ENDPOINTS.development,
+  jurisdiction: 'none',
+  relyingParty: { rpId: 'localhost', origins: ['http://localhost:3000'] },
+  extensionReleaseClient: false,
+  managerBaseUrl: null,
+  loginRotation: { status: 'off' },
+};
+
+const caller: ServiceTokenVerifier = async (authorization, scope) => {
+  if (authorization === null) return { status: 'missing' };
+  const [workload, granted] = authorization.replace(/^Bearer /, '').split(' ');
+  if (granted === undefined) return { status: 'invalid' };
+  if (granted !== scope) return { status: 'insufficient_scope' };
+  return { status: 'verified', workload };
+};
+
+function body(value: unknown): RequestInit {
+  return { method: 'POST', body: JSON.stringify(value) };
+}
+
+function request(path: string, init: RequestInit = {}): Request {
+  return new Request(`${ISSUER}${path}`, init);
+}
+
+type Stub = {
+  issue?: SandboxGrantResult | Error;
+  mint?: SandboxTokenResult | Error;
+  signed?: 'signed' | 'unavailable' | 'misconfigured';
+  publish?: FeedPublish;
+  end?: SandboxGrantStore['end'];
+};
+
+function deps(stub: Stub = {}) {
+  const issues: SandboxGrantInput[] = [];
+  const mints: SandboxTokenInput[] = [];
+  const claims: unknown[] = [];
+  const value: SandboxRouteDeps = {
+    config,
+    callers: caller,
+    sign: async (_grantId, signed) => {
+      claims.push(...signed.map(item => SignableClaimsSchema.parse(item)));
+      const status = stub.signed ?? 'signed';
+      return status === 'signed' ? { status, tokens: ['signed-token'] } : { status };
+    },
+    grants: async work =>
+      await work({
+        async issue(input) {
+          issues.push(input);
+          if (stub.issue instanceof Error) throw stub.issue;
+          return stub.issue ?? { outcome: 'issued', grantId: GRANT };
+        },
+        async mint(input) {
+          mints.push(input);
+          if (stub.mint instanceof Error) throw stub.mint;
+          return (
+            stub.mint ?? {
+              outcome: 'issued',
+              tokenId: '0198a3f2-0000-7000-8000-000000000003',
+              accountId: ACCOUNT,
+              orgId: null,
+              grantId: GRANT,
+              issuedAt: NOW,
+              expiresAt: NOW + 300,
+            }
+          );
+        },
+        end: stub.end ?? (async () => null),
+      }),
+    publish: stub.publish ?? (async () => 'published'),
+  };
+  return { value, issues, mints, claims };
+}
+
+const issueBody = {
+  sub: ACCOUNT,
+  session_id: 'sess-1',
+  authorization_id: 'auth-1',
+  allocation_id: 'alloc-1',
+  scopes: [PERSONAL, 'kilo-api:auto-routing.read'],
+  ttl: 3600,
+};
+
+describe('the sandbox grant routes', () => {
+  it('are 404 in both paths until the switch is on', async () => {
+    for (const path of [UTS_SANDBOX_GRANT_PATH, UTS_SANDBOX_TOKEN_PATH]) {
+      const response = await handleSandboxRequest(request(path, body({})), path, {
+        status: 'off',
+      });
+      expect(response?.status).toBe(404);
+    }
+    expect(
+      await handleSandboxRequest(request('/elsewhere'), '/elsewhere', { status: 'off' })
+    ).toBeNull();
+  });
+
+  it('refuse a method other than POST', async () => {
+    const { value } = deps();
+    for (const path of [UTS_SANDBOX_GRANT_PATH, UTS_SANDBOX_TOKEN_PATH]) {
+      const response = await handleSandboxRequest(request(path), path, {
+        status: 'on',
+        deps: value,
+      });
+      expect(response?.status).toBe(405);
+    }
+  });
+
+  it('refuse a missing token, another scope, and another workload', async () => {
+    const { value } = deps();
+    const missing = await handleSandboxRequest(
+      request(UTS_SANDBOX_GRANT_PATH, body(issueBody)),
+      UTS_SANDBOX_GRANT_PATH,
+      { status: 'on', deps: value }
+    );
+    expect(missing?.status).toBe(401);
+
+    const anotherScope = await handleSandboxRequest(
+      request(UTS_SANDBOX_GRANT_PATH, {
+        ...body(issueBody),
+        headers: { Authorization: `Bearer cloud-agent-next ${UTS_SANDBOX_TOKEN_MINT_SCOPE}` },
+      }),
+      UTS_SANDBOX_GRANT_PATH,
+      { status: 'on', deps: value }
+    );
+    expect(anotherScope?.status).toBe(403);
+    expect(anotherScope?.headers.get('WWW-Authenticate')).toContain('insufficient_scope');
+
+    const anotherWorkload = await handleSandboxRequest(
+      request(UTS_SANDBOX_GRANT_PATH, {
+        ...body(issueBody),
+        headers: { Authorization: `Bearer web ${UTS_SANDBOX_GRANT_ISSUE_SCOPE}` },
+      }),
+      UTS_SANDBOX_GRANT_PATH,
+      { status: 'on', deps: value }
+    );
+    expect(anotherWorkload?.status).toBe(403);
+    expect(anotherWorkload?.headers.get('WWW-Authenticate')).toBeNull();
+  });
+
+  it('issue one grant with a canonical scope set, and answer an existing one the same', async () => {
+    const { value, issues } = deps();
+    const headers = { Authorization: `Bearer cloud-agent-next ${UTS_SANDBOX_GRANT_ISSUE_SCOPE}` };
+    const response = await handleSandboxRequest(
+      request(UTS_SANDBOX_GRANT_PATH, { ...body(issueBody), headers }),
+      UTS_SANDBOX_GRANT_PATH,
+      { status: 'on', deps: value }
+    );
+    expect(response?.status).toBe(200);
+    expect(await response?.json()).toEqual({ grant_id: GRANT });
+    expect(issues).toEqual([
+      {
+        accountId: ACCOUNT,
+        orgId: null,
+        sessionId: 'sess-1',
+        authorizationId: 'auth-1',
+        allocationId: 'alloc-1',
+        scopes: ['kilo-api:auto-routing.read', PERSONAL],
+        ttlSeconds: 3600,
+      },
+    ]);
+
+    const existing = deps({ issue: { outcome: 'existing', grantId: GRANT } });
+    const again = await handleSandboxRequest(
+      request(UTS_SANDBOX_GRANT_PATH, { ...body(issueBody), headers }),
+      UTS_SANDBOX_GRANT_PATH,
+      { status: 'on', deps: existing.value }
+    );
+    expect(again?.status).toBe(200);
+    expect(await again?.json()).toEqual({ grant_id: GRANT });
+  });
+
+  it('pass the organization the body names', async () => {
+    const { value, issues } = deps();
+    const response = await handleSandboxRequest(
+      request(UTS_SANDBOX_GRANT_PATH, {
+        ...body({ ...issueBody, org: ORG }),
+        headers: { Authorization: `Bearer cloud-agent-next ${UTS_SANDBOX_GRANT_ISSUE_SCOPE}` },
+      }),
+      UTS_SANDBOX_GRANT_PATH,
+      { status: 'on', deps: value }
+    );
+    expect(response?.status).toBe(200);
+    expect(issues[0].orgId).toBe(ORG);
+  });
+
+  it('refuse a malformed body and the store denial as access_denied', async () => {
+    const { value } = deps();
+    const malformed = await handleSandboxRequest(
+      request(UTS_SANDBOX_GRANT_PATH, {
+        ...body({ sub: ACCOUNT }),
+        headers: { Authorization: `Bearer cloud-agent-next ${UTS_SANDBOX_GRANT_ISSUE_SCOPE}` },
+      }),
+      UTS_SANDBOX_GRANT_PATH,
+      { status: 'on', deps: value }
+    );
+    expect(malformed?.status).toBe(400);
+
+    for (const outcome of ['account_inactive', 'membership_denied', 'session_conflict'] as const) {
+      const denied = deps({ issue: { outcome } });
+      const response = await handleSandboxRequest(
+        request(UTS_SANDBOX_GRANT_PATH, {
+          ...body(issueBody),
+          headers: { Authorization: `Bearer cloud-agent-next ${UTS_SANDBOX_GRANT_ISSUE_SCOPE}` },
+        }),
+        UTS_SANDBOX_GRANT_PATH,
+        { status: 'on', deps: denied.value }
+      );
+      expect(response?.status).toBe(403);
+      expect(await response?.json()).toEqual({
+        error: 'access_denied',
+        error_description: outcome,
+      });
+    }
+  });
+
+  it('answer 503 while the identity store is not bound', async () => {
+    const { value } = deps();
+    const routes = [
+      { path: UTS_SANDBOX_GRANT_PATH, scope: UTS_SANDBOX_GRANT_ISSUE_SCOPE, body: issueBody },
+      {
+        path: UTS_SANDBOX_TOKEN_PATH,
+        scope: UTS_SANDBOX_TOKEN_MINT_SCOPE,
+        body: { grant_id: GRANT, scope: PERSONAL },
+      },
+    ];
+    for (const route of routes) {
+      const response = await handleSandboxRequest(
+        request(route.path, {
+          ...body(route.body),
+          headers: { Authorization: `Bearer cloud-agent-next ${route.scope}` },
+        }),
+        route.path,
+        { status: 'on', deps: { ...value, grants: null } }
+      );
+      expect(response?.status).toBe(503);
+    }
+  });
+
+  it('mint one token for the grant scope, with the grant and workload claims', async () => {
+    const { value, mints, claims } = deps();
+    const response = await handleSandboxRequest(
+      request(UTS_SANDBOX_TOKEN_PATH, {
+        ...body({ grant_id: GRANT, scope: PERSONAL }),
+        headers: { Authorization: `Bearer cloud-agent-next ${UTS_SANDBOX_TOKEN_MINT_SCOPE}` },
+      }),
+      UTS_SANDBOX_TOKEN_PATH,
+      { status: 'on', deps: value }
+    );
+    expect(response?.status).toBe(200);
+    expect(await response?.json()).toEqual({
+      access_token: 'signed-token',
+      token_type: 'Bearer',
+      expires_in: 300,
+      audience: 'kilo-api',
+      scope: PERSONAL,
+    });
+    expect(mints).toEqual([{ grantId: GRANT, scope: PERSONAL }]);
+    const parsed = UtsAccessTokenClaimsSchema.parse(claims[0]);
+    expect(parsed).toMatchObject({
+      iss: ISSUER,
+      aud: 'kilo-api',
+      sub: ACCOUNT,
+      client_id: 'cloud-agent-next',
+      iat: NOW,
+      exp: NOW + 300,
+      scope: PERSONAL,
+      sid: GRANT,
+      act: { sub: 'cloud-agent-next' },
+      req: 'cloud-agent-next',
+      env: 'development',
+    });
+    expect(parsed.org).toBeUndefined();
+  });
+
+  it('signs the canonical grant id and absolute times returned by the store', async () => {
+    const canonical = 'a198a3f2-0000-7000-8000-000000000001';
+    const { value, claims } = deps({
+      mint: {
+        outcome: 'issued',
+        grantId: canonical,
+        tokenId: '0198a3f2-0000-7000-8000-000000000003',
+        accountId: ACCOUNT,
+        orgId: ORG,
+        issuedAt: NOW - 17,
+        expiresAt: NOW + 93,
+      },
+    });
+    const response = await handleSandboxRequest(
+      request(UTS_SANDBOX_TOKEN_PATH, {
+        ...body({ grant_id: canonical.toUpperCase(), scope: PERSONAL }),
+        headers: { Authorization: `Bearer cloud-agent-next ${UTS_SANDBOX_TOKEN_MINT_SCOPE}` },
+      }),
+      UTS_SANDBOX_TOKEN_PATH,
+      { status: 'on', deps: value }
+    );
+    expect(response?.status).toBe(200);
+    expect(claims[0]).toMatchObject({
+      iat: NOW - 17,
+      exp: NOW + 93,
+      org: ORG,
+      sid: canonical,
+      sandbox_grant: true,
+    });
+  });
+
+  it('retries publishing the bound launch revocation without accepting the mint scope', async () => {
+    const entries = [
+      {
+        kind: 'sandbox_grant',
+        id: GRANT,
+        revokedAt: NOW,
+        expiresAt: NOW + 600,
+        revokedBefore: null,
+      },
+    ] as const;
+    const publish = vi
+      .fn<FeedPublish>()
+      .mockResolvedValueOnce('unpublished')
+      .mockResolvedValueOnce('published');
+    const { value } = deps({
+      publish,
+      end: async input => (input.allocationId === 'alloc-1' ? [...entries] : null),
+    });
+    const send = (scope: string, allocation_id = 'alloc-1') =>
+      handleSandboxRequest(
+        request(UTS_SANDBOX_GRANT_PATH, {
+          method: 'DELETE',
+          body: JSON.stringify({
+            grant_id: GRANT,
+            session_id: 'sess-1',
+            authorization_id: 'auth-1',
+            allocation_id,
+          }),
+          headers: { Authorization: `Bearer cloud-agent-next ${scope}` },
+        }),
+        UTS_SANDBOX_GRANT_PATH,
+        { status: 'on', deps: value }
+      );
+    expect((await send(UTS_SANDBOX_TOKEN_MINT_SCOPE))?.status).toBe(403);
+    expect((await send(UTS_SANDBOX_GRANT_ISSUE_SCOPE, 'wrong'))?.status).toBe(403);
+    expect((await send(UTS_SANDBOX_GRANT_ISSUE_SCOPE))?.status).toBe(503);
+    expect((await send(UTS_SANDBOX_GRANT_ISSUE_SCOPE))?.status).toBe(204);
+    expect(publish.mock.calls).toEqual([[entries], [entries]]);
+  });
+
+  it('answer the statement denial as access_denied', async () => {
+    for (const outcome of [
+      'unknown_grant',
+      'grant_ended',
+      'scope_not_granted',
+      'account_inactive',
+    ] as const) {
+      const { value } = deps({ mint: { outcome } });
+      const response = await handleSandboxRequest(
+        request(UTS_SANDBOX_TOKEN_PATH, {
+          ...body({ grant_id: GRANT, scope: PERSONAL }),
+          headers: { Authorization: `Bearer cloud-agent-next ${UTS_SANDBOX_TOKEN_MINT_SCOPE}` },
+        }),
+        UTS_SANDBOX_TOKEN_PATH,
+        { status: 'on', deps: value }
+      );
+      expect(response?.status).toBe(403);
+      expect(await response?.json()).toEqual({
+        error: 'access_denied',
+        error_description: outcome,
+      });
+    }
+  });
+
+  it('answer a signer failure as 503 or 500', async () => {
+    const headers = { Authorization: `Bearer cloud-agent-next ${UTS_SANDBOX_TOKEN_MINT_SCOPE}` };
+    const unavailable = deps({ signed: 'unavailable' });
+    expect(
+      (
+        await handleSandboxRequest(
+          request(UTS_SANDBOX_TOKEN_PATH, {
+            ...body({ grant_id: GRANT, scope: PERSONAL }),
+            headers,
+          }),
+          UTS_SANDBOX_TOKEN_PATH,
+          { status: 'on', deps: unavailable.value }
+        )
+      )?.status
+    ).toBe(503);
+    const misconfigured = deps({ signed: 'misconfigured' });
+    expect(
+      (
+        await handleSandboxRequest(
+          request(UTS_SANDBOX_TOKEN_PATH, {
+            ...body({ grant_id: GRANT, scope: PERSONAL }),
+            headers,
+          }),
+          UTS_SANDBOX_TOKEN_PATH,
+          { status: 'on', deps: misconfigured.value }
+        )
+      )?.status
+    ).toBe(500);
+  });
+
+  it('logs a denial without a stack when it refuses a caller', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { value } = deps({ mint: { outcome: 'unknown_grant' } });
+    await handleSandboxRequest(
+      request(UTS_SANDBOX_TOKEN_PATH, {
+        ...body({ grant_id: randomUUID(), scope: PERSONAL }),
+        headers: { Authorization: `Bearer cloud-agent-next ${UTS_SANDBOX_TOKEN_MINT_SCOPE}` },
+      }),
+      UTS_SANDBOX_TOKEN_PATH,
+      { status: 'on', deps: value }
+    );
+    expect(warn).toHaveBeenCalledWith(
+      JSON.stringify({
+        event: 'uts.sandbox_token.refused',
+        reason: 'unknown_grant',
+        workload: 'cloud-agent-next',
+      })
+    );
+    warn.mockRestore();
+  });
+});

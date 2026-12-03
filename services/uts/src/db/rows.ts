@@ -526,6 +526,8 @@ export const SandboxGrantRowSchema = z.strictObject({
   expires_at: timestamp,
   status: z.enum(enums.SANDBOX_GRANT_STATUSES),
   ended_at: timestamp.nullable(),
+  authorization_id: z.string(),
+  allocation_id: z.string(),
 });
 
 export const RevocationRowSchema = z.strictObject({

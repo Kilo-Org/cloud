@@ -1,0 +1,386 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import type pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { IdentityStore } from '../../src/db/client';
+import {
+  type SandboxGrantInput,
+  type SandboxGrantStore,
+  identityStoreSandboxGrants,
+} from '../../src/sandbox/store';
+import { TestDatabase } from './harness';
+
+/**
+ * The sandbox grant statements (migration 0046, `uts.issue_sandbox_grant` and
+ * `uts.mint_sandbox_token`) through the Worker's own store, run as the app login: the binding,
+ * the retry, the membership and account rules, the scope and lifetime checks, and the revocation
+ * entry an ended grant writes.
+ */
+
+let db: TestDatabase;
+let owner: pg.Client;
+let store: SandboxGrantStore;
+
+beforeAll(async () => {
+  db = await TestDatabase.create();
+  owner = await db.connectAsOwner();
+  store = identityStoreSandboxGrants(new IdentityStore(await db.connect('uts_app_a')));
+});
+afterAll(() => db.drop());
+
+const ORG = randomUUID();
+const ACCOUNT = `user-${randomBytes(6).toString('hex')}`;
+const SCOPES = ['kilo-api:profile.read', 'kilo-gateway:inference'];
+
+beforeAll(async () => {
+  await owner.query('INSERT INTO uts.accounts (id, primary_email) VALUES ($1, $2)', [
+    ACCOUNT,
+    `${randomBytes(4).toString('hex')}-sandbox@example.com`,
+  ]);
+  await owner.query(
+    'INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $2, $3, 1)',
+    [ORG, ACCOUNT, 'member']
+  );
+});
+
+function input(overrides: Partial<SandboxGrantInput> = {}): SandboxGrantInput {
+  return {
+    accountId: ACCOUNT,
+    orgId: null,
+    sessionId: `session-${randomUUID()}`,
+    authorizationId: `auth-${randomUUID()}`,
+    allocationId: `alloc-${randomUUID()}`,
+    scopes: SCOPES,
+    ttlSeconds: 3600,
+    ...overrides,
+  };
+}
+
+describe('uts.issue_sandbox_grant', () => {
+  it('issues one active grant bound to the session, authorization, allocation and scopes', async () => {
+    const grant = input({ orgId: ORG });
+    const result = await store.issue(grant);
+    if (result.outcome !== 'issued') throw new Error(`expected issued, got ${result.outcome}`);
+    const row = await owner.query(
+      `SELECT account_id, authorization_id, allocation_id, allowed_scopes, org_id, status,
+              expires_at > now() AS live
+       FROM uts.sandbox_grants WHERE id = $1`,
+      [result.grantId]
+    );
+    expect(row.rows).toEqual([
+      {
+        account_id: ACCOUNT,
+        authorization_id: grant.authorizationId,
+        allocation_id: grant.allocationId,
+        allowed_scopes: SCOPES,
+        org_id: ORG,
+        status: 'active',
+        live: true,
+      },
+    ]);
+  });
+
+  it('answers the same grant id for a retried launch with the same binding', async () => {
+    const grant = input();
+    const first = await store.issue(grant);
+    const again = await store.issue(grant);
+    expect(first).toMatchObject({ outcome: 'issued' });
+    expect(again).toEqual({ outcome: 'existing', grantId: expect.any(String) });
+    if (first.outcome !== 'issued' || again.outcome !== 'existing') throw new Error('unreachable');
+    expect(again.grantId).toBe(first.grantId);
+    const count = await owner.query(
+      'SELECT count(*)::int AS count FROM uts.sandbox_grants WHERE sandbox_session_id = $1',
+      [grant.sessionId]
+    );
+    expect(count.rows[0].count).toBe(1);
+  });
+
+  it('refuses a second binding for the same session and writes nothing', async () => {
+    const grant = input();
+    const first = await store.issue(grant);
+    const second = await store.issue({ ...grant, allocationId: 'another-allocation' });
+    expect(second).toEqual({ outcome: 'session_conflict' });
+    const row = await owner.query(
+      'SELECT allocation_id FROM uts.sandbox_grants WHERE sandbox_session_id = $1',
+      [grant.sessionId]
+    );
+    expect(row.rows).toEqual([{ allocation_id: grant.allocationId }]);
+    expect(first).toMatchObject({ outcome: 'issued' });
+  });
+
+  it('refuses a grant for an organization the account is not an active member of', async () => {
+    expect(await store.issue(input({ orgId: randomUUID() }))).toEqual({
+      outcome: 'membership_denied',
+    });
+  });
+
+  it('refuses a grant for a blocked or missing account', async () => {
+    const blocked = `user-${randomBytes(6).toString('hex')}`;
+    await owner.query(
+      'INSERT INTO uts.accounts (id, primary_email, status, blocked_at) VALUES ($1, $2, $3, now())',
+      [blocked, `${randomBytes(4).toString('hex')}-blocked@example.com`, 'blocked']
+    );
+    for (const accountId of [blocked, `user-missing-${randomBytes(4).toString('hex')}`]) {
+      expect(await store.issue(input({ accountId }))).toEqual({ outcome: 'account_inactive' });
+    }
+  });
+
+  it('serializes issue under the same subject lock as account resets', async () => {
+    const connection = await db.connect('uts_app_a');
+    const transaction = identityStoreSandboxGrants(new IdentityStore(connection));
+    await connection.query('BEGIN');
+    try {
+      expect(await transaction.issue(input())).toMatchObject({ outcome: 'issued' });
+      const competing = await owner.query(
+        "SELECT pg_try_advisory_xact_lock(hashtextextended('uts.subject:' || $1, 0)) AS acquired",
+        [ACCOUNT]
+      );
+      expect(competing.rows).toEqual([{ acquired: false }]);
+    } finally {
+      await connection.query('ROLLBACK');
+    }
+  });
+
+  it('refuses an identical expired binding instead of renewing it', async () => {
+    const binding = input();
+    const grant = await store.issue(binding);
+    if (grant.outcome !== 'issued') throw new Error('expected issued');
+    await owner.query(
+      "UPDATE uts.sandbox_grants SET created_at = now() - interval '2 hours', expires_at = now() - interval '1 hour' WHERE id = $1",
+      [grant.grantId]
+    );
+    expect(await store.issue(binding)).toEqual({ outcome: 'session_conflict' });
+  });
+
+  it('indexes organization-bound grants including ended rows', async () => {
+    const { rows } = await owner.query(`SELECT pg_get_indexdef(indexrelid) AS definition
+      FROM pg_index WHERE indrelid = 'uts.sandbox_grants'::regclass AND indpred IS NULL AND indisvalid`);
+    expect(rows).toContainEqual({
+      definition: expect.stringContaining('USING btree (account_id, org_id)'),
+    });
+  });
+});
+
+describe('uts.mint_sandbox_token', () => {
+  it('mints for a scope of a live grant, capped at 5 minutes, and names the account and org', async () => {
+    const issued = await store.issue(input({ orgId: ORG, ttlSeconds: 3600 }));
+    if (issued.outcome !== 'issued') throw new Error('expected issued');
+    const result = await store.mint({ grantId: issued.grantId, scope: SCOPES[0] });
+    expect(result).toMatchObject({
+      outcome: 'issued',
+      accountId: ACCOUNT,
+      orgId: ORG,
+    });
+    if (result.outcome !== 'issued') throw new Error('unreachable');
+    expect(result.expiresAt - result.issuedAt).toBe(300);
+    expect(result.tokenId).not.toBe(issued.grantId);
+  });
+
+  it('caps the lifetime at the grant remainder when it is shorter than 5 minutes', async () => {
+    const issued = await store.issue(input({ ttlSeconds: 60 }));
+    if (issued.outcome !== 'issued') throw new Error('expected issued');
+    const { rows } = await owner.query<{ expiry: number }>(
+      `UPDATE uts.sandbox_grants SET expires_at = now() + interval '30 seconds' WHERE id = $1
+       RETURNING floor(extract(epoch FROM expires_at))::int AS expiry`,
+      [issued.grantId]
+    );
+    const result = await store.mint({ grantId: issued.grantId, scope: SCOPES[0] });
+    expect(result).toMatchObject({ outcome: 'issued' });
+    if (result.outcome !== 'issued') throw new Error('unreachable');
+    expect(result.expiresAt).toBe(rows[0].expiry);
+    expect(result.issuedAt).toBeLessThan(result.expiresAt);
+  });
+
+  it('refuses a scope the grant does not list', async () => {
+    const issued = await store.issue(input());
+    if (issued.outcome !== 'issued') throw new Error('expected issued');
+    expect(
+      await store.mint({ grantId: issued.grantId, scope: 'kilo-api:organizations.read' })
+    ).toEqual({ outcome: 'scope_not_granted' });
+  });
+
+  it('refuses an unknown grant, an ended grant and an expired grant', async () => {
+    expect(await store.mint({ grantId: randomUUID(), scope: SCOPES[0] })).toEqual({
+      outcome: 'unknown_grant',
+    });
+
+    const ended = await store.issue(input());
+    if (ended.outcome !== 'issued') throw new Error('expected issued');
+    await owner.query(
+      `UPDATE uts.sandbox_grants SET status = 'ended', ended_at = now() WHERE id = $1`,
+      [ended.grantId]
+    );
+    expect(await store.mint({ grantId: ended.grantId, scope: SCOPES[0] })).toEqual({
+      outcome: 'grant_ended',
+    });
+
+    const expired = await store.issue(input());
+    if (expired.outcome !== 'issued') throw new Error('expected issued');
+    await owner.query(
+      `UPDATE uts.sandbox_grants
+       SET created_at = now() - interval '2 hours', expires_at = now() - interval '1 hour'
+       WHERE id = $1`,
+      [expired.grantId]
+    );
+    expect(await store.mint({ grantId: expired.grantId, scope: SCOPES[0] })).toEqual({
+      outcome: 'grant_ended',
+    });
+  });
+
+  it('refuses a grant whose account is blocked', async () => {
+    const account = `user-${randomBytes(6).toString('hex')}`;
+    await owner.query('INSERT INTO uts.accounts (id, primary_email) VALUES ($1, $2)', [
+      account,
+      `${randomBytes(4).toString('hex')}-mint@example.com`,
+    ]);
+    const issued = await store.issue(input({ accountId: account }));
+    if (issued.outcome !== 'issued') throw new Error('expected issued');
+    await owner.query(
+      `UPDATE uts.accounts SET status = 'blocked', blocked_at = now() WHERE id = $1`,
+      [account]
+    );
+    expect(await store.mint({ grantId: issued.grantId, scope: SCOPES[0] })).toEqual({
+      outcome: 'account_inactive',
+    });
+  });
+
+  it('puts an ended grant on the revocation feed until 10 minutes after its expiry', async () => {
+    const issued = await store.issue(input({ ttlSeconds: 600 }));
+    if (issued.outcome !== 'issued') throw new Error('expected issued');
+    await owner.query(
+      `UPDATE uts.sandbox_grants SET status = 'ended', ended_at = now() WHERE id = $1`,
+      [issued.grantId]
+    );
+    const row = await owner.query(
+      `SELECT kind, subject_id, feed_expires_at >= revoked_at + interval '10 minutes' AS long_enough
+       FROM uts.revocations WHERE kind = 'sandbox_grant' AND subject_id = $1`,
+      [issued.grantId]
+    );
+    expect(row.rows).toEqual([
+      { kind: 'sandbox_grant', subject_id: issued.grantId, long_enough: true },
+    ]);
+  });
+
+  it('returns only the removed organization membership sandbox entry to the publisher', async () => {
+    const orgId = randomUUID();
+    await owner.query(
+      "INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $2, 'member', 1)",
+      [orgId, ACCOUNT]
+    );
+    const removed = await store.issue(input({ orgId }));
+    const unaffected = await store.issue(input({ orgId: ORG }));
+    if (removed.outcome !== 'issued' || unaffected.outcome !== 'issued')
+      throw new Error('expected issued');
+    const operation = await owner.query(
+      "SELECT * FROM uts.sync_org_membership('development', $1, $2, $3, NULL, 'system', 'web', 2)",
+      [randomUUID(), ACCOUNT, orgId]
+    );
+    expect(
+      operation.rows[0].feed_entries.filter(
+        (entry: { kind: string }) => entry.kind === 'sandbox_grant'
+      )
+    ).toEqual([expect.objectContaining({ id: removed.grantId })]);
+    expect(await store.mint({ grantId: removed.grantId, scope: SCOPES[0] })).toEqual({
+      outcome: 'grant_ended',
+    });
+    expect(await store.mint({ grantId: unaffected.grantId, scope: SCOPES[0] })).toMatchObject({
+      outcome: 'issued',
+    });
+  });
+
+  it('checks live membership on mint independently of the stored grant', async () => {
+    const issued = await store.issue(input({ orgId: ORG }));
+    if (issued.outcome !== 'issued') throw new Error('expected issued');
+    await owner.query('UPDATE uts.sandbox_grants SET org_id = $2 WHERE id = $1', [
+      issued.grantId,
+      randomUUID(),
+    ]);
+    expect(await store.mint({ grantId: issued.grantId, scope: SCOPES[0] })).toEqual({
+      outcome: 'membership_denied',
+    });
+  });
+
+  it('does not mint on or before the subject reset cutoff', async () => {
+    const accountId = `user-${randomBytes(6).toString('hex')}`;
+    await owner.query('INSERT INTO uts.accounts (id, primary_email) VALUES ($1, $2)', [
+      accountId,
+      `${accountId}@example.com`,
+    ]);
+    const issued = await store.issue(input({ accountId }));
+    if (issued.outcome !== 'issued') throw new Error('expected issued');
+    await owner.query(
+      "UPDATE uts.accounts SET revoked_before = now() + interval '1 minute' WHERE id = $1",
+      [accountId]
+    );
+    expect(await store.mint({ grantId: issued.grantId, scope: SCOPES[0] })).toEqual({
+      outcome: 'reset_pending',
+    });
+    await owner.query(
+      "UPDATE uts.accounts SET revoked_before = now() - interval '1 minute' WHERE id = $1",
+      [accountId]
+    );
+    expect(await store.mint({ grantId: issued.grantId, scope: SCOPES[0] })).toMatchObject({
+      outcome: 'issued',
+    });
+  });
+
+  it('denies credentials and export at issue and mint and reevaluates destination roles', async () => {
+    const scopes = [
+      'git-token-service:github-user-authorizations.disconnect',
+      'user-data-export:exports.download',
+    ];
+    const orgId = randomUUID();
+    await owner.query(
+      "INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $2, 'member', 1)",
+      [orgId, ACCOUNT]
+    );
+    const roleScope = 'ai-attribution:identity.read';
+    const issued = await store.issue(input({ orgId, scopes: [roleScope] }));
+    if (issued.outcome !== 'issued') throw new Error('expected issued');
+    expect(await store.mint({ grantId: issued.grantId, scope: roleScope })).toMatchObject({
+      outcome: 'issued',
+    });
+    for (const scope of scopes) {
+      expect(await store.issue(input({ orgId, scopes: [scope] }))).toEqual({
+        outcome: 'scope_denied',
+      });
+      await owner.query(
+        'UPDATE uts.sandbox_grants SET allowed_scopes = ARRAY[$2::text] WHERE id = $1',
+        [issued.grantId, scope]
+      );
+      expect(await store.mint({ grantId: issued.grantId, scope })).toEqual({
+        outcome: 'scope_not_granted',
+      });
+    }
+    await owner.query(
+      'UPDATE uts.sandbox_grants SET allowed_scopes = ARRAY[$2::text] WHERE id = $1',
+      [issued.grantId, roleScope]
+    );
+    await owner.query(
+      "UPDATE uts.org_memberships SET role = 'billing_manager' WHERE org_id = $1 AND account_id = $2",
+      [orgId, ACCOUNT]
+    );
+    expect(await store.issue(input({ orgId, scopes: [roleScope] }))).toEqual({
+      outcome: 'scope_denied',
+    });
+    expect(await store.mint({ grantId: issued.grantId, scope: roleScope })).toEqual({
+      outcome: 'scope_not_granted',
+    });
+  });
+
+  it('returns the same feed entry on concurrent bound ends but audits only one transition', async () => {
+    const binding = input();
+    const issued = await store.issue(binding);
+    if (issued.outcome !== 'issued') throw new Error('expected issued');
+    const end = { ...binding, grantId: issued.grantId, environment: 'development' };
+    expect(await store.end({ ...end, authorizationId: 'wrong' })).toBeNull();
+    const other = identityStoreSandboxGrants(new IdentityStore(await db.connect('uts_app_a')));
+    const [first, retry] = await Promise.all([store.end(end), other.end(end)]);
+    expect(first).toEqual([expect.objectContaining({ kind: 'sandbox_grant', id: issued.grantId })]);
+    expect(retry).toEqual(first);
+    const { rows } = await owner.query(
+      "SELECT event_id FROM uts.audit_events WHERE event_type = 'ai.kilo.uts.grant.revoked' AND event #>> '{data,attributes,grantId}' = $1",
+      [issued.grantId]
+    );
+    expect(rows).toHaveLength(1);
+  });
+});

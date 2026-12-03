@@ -5,6 +5,8 @@ import {
   UTS_PAT_PROBE_PATH,
   UTS_ORGANIZATION_AUTHORITY_HOLD_PATH,
   UTS_PROTECTED_RESOURCE_METADATA_PATH,
+  UTS_SANDBOX_GRANT_PATH,
+  UTS_SANDBOX_TOKEN_PATH,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { shardAccessTokenKeys } from './account/bearer';
@@ -52,6 +54,8 @@ import { deployedStsCallers } from './sts-callers';
 import { botTokenPolicies } from './bot-token/policy';
 import { type BotTokenDeps, handleBotTokenRequest } from './bot-token/route';
 import { botTokenAccess } from './bot-token/store';
+import { handleSandboxRequest, type SandboxRouteDeps, type SandboxRoutes } from './sandbox/routes';
+import { sandboxGrantAccess } from './sandbox/store';
 
 /**
  * What only the development entry adds: a choice of the synthetic sign-in hand-off, a failing
@@ -116,6 +120,29 @@ function botTokenDeps(
         : policies,
     nowSeconds: () => Math.floor(Date.now() / 1000),
   };
+}
+
+/**
+ * The sandbox grant routes (src/sandbox/), off unless `UTS_SANDBOX_GRANT_ROUTES` is `on`. The
+ * caller allow-list is the STS admission of their two scopes, which admits only the Cloud Agent
+ * workload; production's internal list is empty until its activation.
+ */
+function sandboxRouteDeps(
+  env: Env,
+  ctx: ExecutionContext,
+  config: UtsConfig,
+  mint: MintOptions
+): SandboxRoutes {
+  if (env.UTS_SANDBOX_GRANT_ROUTES !== 'on') return { status: 'off' };
+  const binding = identityStoreBinding(env);
+  const deps: SandboxRouteDeps = {
+    config,
+    callers: mint.serviceTokens,
+    sign: mint.signer ?? signerAccess(env, config),
+    grants: binding.kind === 'ready' ? sandboxGrantAccess(binding.connectionString, ctx) : null,
+    publish: feedPublisher(env, config, ctx),
+  };
+  return { status: 'on', deps };
 }
 
 /**
@@ -190,7 +217,13 @@ export async function handleRequest(
   const { pathname } = new URL(request.url);
   const mint = options ?? {
     ...DEPLOYED,
-    ...deployedStsCallers(config, ctx, undefined, env.UTS_WEB_AUTHORITY_CALLERS === 'on'),
+    ...deployedStsCallers(
+      config,
+      ctx,
+      undefined,
+      env.UTS_WEB_AUTHORITY_CALLERS === 'on',
+      env.UTS_SANDBOX_GRANT_ROUTES === 'on'
+    ),
   };
   if (pathname === MANAGER_JWKS_PATH) {
     if (request.method !== 'GET') {
@@ -283,6 +316,14 @@ export async function handleRequest(
   if (accountCheck !== null) return accountCheck;
   if (pathname === UTS_BOT_TOKEN_PATH) {
     return await handleBotTokenRequest(request, botTokenDeps(env, ctx, config, mint));
+  }
+  if (pathname === UTS_SANDBOX_GRANT_PATH || pathname === UTS_SANDBOX_TOKEN_PATH) {
+    const sandbox = await handleSandboxRequest(
+      request,
+      pathname,
+      sandboxRouteDeps(env, ctx, config, mint)
+    );
+    if (sandbox !== null) return sandbox;
   }
   if (account !== null) {
     const response = await handleAccountRequest(request, pathname, account);

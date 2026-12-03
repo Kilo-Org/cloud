@@ -6,9 +6,10 @@ import { identityStoreGrantsLive } from '../../src/grants/live';
 import { TestDatabase, insertAccount, insertDeviceSession, sqlStateOf } from './harness';
 
 /**
- * `POST /internal/grants/live`'s read (migration 0044) on the app login: exactly the asked
- * (user, sid) pairs whose `kilo-mobile` grant, device session and account are live and unexpired,
- * never another account's grant, and a failure (never an empty answer) when the store is down.
+ * `POST /internal/grants/live`'s read (`uts.live_mobile_grants`) on the app login: exactly the
+ * asked (user, sid) pairs whose `kilo-mobile` grant, device session and account are live and
+ * unexpired, never another account's grant, and a failure (never an empty answer) when the store
+ * is down.
  */
 
 let db: TestDatabase;

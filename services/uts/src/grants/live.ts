@@ -14,8 +14,8 @@ import { NO_VERIFIER_RETRY_SECONDS, type ServiceTokenVerifier } from '../subject
 /**
  * `POST /internal/grants/live`, scope `uts:grants.live.read`: the positive check that a mobile
  * delivery registration's grant is live, for the notifications Worker before it sends and the web
- * app before a registration replaces another account's row. One call of
- * `uts.live_mobile_grants` on the primary (migration 0044) answers the exact pairs asked; a store
+ * app before a registration replaces another account's row. One call of `uts.live_mobile_grants`
+ * on the primary (migration `*_live_mobile_grants.sql`) answers the exact pairs asked; a store
  * that cannot answer fails the route (503/500), never an empty answer. Nothing caches it.
  */
 

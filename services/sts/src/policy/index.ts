@@ -18,6 +18,7 @@ import ciDeployCloudRuntimePolicy from '../../policy/ci-deploy-cloud-runtime.yam
 import ciDeployCloudStagingPolicy from '../../policy/ci-deploy-cloud-staging.yaml';
 import ciDeployCloudPolicy from '../../policy/ci-deploy-cloud.yaml';
 import ciDeployKilocodeLandingPolicy from '../../policy/ci-deploy-kilocode-landing.yaml';
+import ciDeployPagesDevPolicy from '../../policy/ci-deploy-pages-dev.yaml';
 import ciKiloAppChangelogHistoryPolicy from '../../policy/ci-kilo-app-changelog-history.yaml';
 import ciKiloAppReleaseNotesPolicy from '../../policy/ci-kilo-app-release-notes.yaml';
 import ciKiloAppReleasePolicy from '../../policy/ci-kilo-app-release.yaml';
@@ -63,6 +64,7 @@ import kilocodeLandingPolicy from '../../policy/kilocode-landing.yaml';
 import kiloclawPolicy from '../../policy/kiloclaw.yaml';
 import migrationProxyPolicy from '../../policy/migration-proxy.yaml';
 import modelEvalIngestPolicy from '../../policy/model-eval-ingest.yaml';
+import modelsHealthCheckPolicy from '../../policy/models-health-check.yaml';
 import notificationsPolicy from '../../policy/notifications.yaml';
 import o11yPolicy from '../../policy/o11y.yaml';
 import pagesDevPolicy from '../../policy/pages-dev.yaml';
@@ -71,6 +73,7 @@ import sessionIngestPolicy from '../../policy/session-ingest.yaml';
 import sessionSyncPolicy from '../../policy/session-sync.yaml';
 import usageIngestPolicy from '../../policy/usage-ingest.yaml';
 import userDataExportPolicy from '../../policy/user-data-export.yaml';
+import utsLoginRotationPolicy from '../../policy/uts-login-rotation.yaml';
 import utsPolicy from '../../policy/uts.yaml';
 import webPolicy from '../../policy/web.yaml';
 import type { StsEnvironment } from '@kilocode/sts-contracts';
@@ -118,6 +121,7 @@ const sources: Record<PolicyFile, string> = {
   'ci-deploy-cloud-runtime.yaml': ciDeployCloudRuntimePolicy,
   'ci-deploy-cloud-mcp-catalog.yaml': ciDeployCloudMcpCatalogPolicy,
   'ci-deploy-kilocode-landing.yaml': ciDeployKilocodeLandingPolicy,
+  'ci-deploy-pages-dev.yaml': ciDeployPagesDevPolicy,
   'ci-kilocode-app-key.yaml': ciKilocodeAppKeyPolicy,
   'ci-kilocode-app-key-v2.yaml': ciKilocodeAppKeyV2Policy,
   'ci-kilocode-community.yaml': ciKilocodeCommunityPolicy,
@@ -145,6 +149,7 @@ const sources: Record<PolicyFile, string> = {
   'kilocode-landing.yaml': kilocodeLandingPolicy,
   'migration-proxy.yaml': migrationProxyPolicy,
   'model-eval-ingest.yaml': modelEvalIngestPolicy,
+  'models-health-check.yaml': modelsHealthCheckPolicy,
   'notifications.yaml': notificationsPolicy,
   'o11y.yaml': o11yPolicy,
   'pages-dev.yaml': pagesDevPolicy,
@@ -153,6 +158,7 @@ const sources: Record<PolicyFile, string> = {
   'session-sync.yaml': sessionSyncPolicy,
   'usage-ingest.yaml': usageIngestPolicy,
   'user-data-export.yaml': userDataExportPolicy,
+  'uts-login-rotation.yaml': utsLoginRotationPolicy,
   'uts.yaml': utsPolicy,
   'web.yaml': webPolicy,
 };

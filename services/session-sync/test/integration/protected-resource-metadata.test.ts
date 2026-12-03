@@ -8,6 +8,8 @@ import { testEnv } from '../helpers';
 const METADATA_URL = 'https://session-sync.test/.well-known/oauth-protected-resource';
 const INTERNAL_METADATA_URL = `${METADATA_URL}/internal`;
 
+import { sessionSyncTestSecrets } from '../sts-secrets';
+
 describe('protected-resource metadata', () => {
   it('is 404 in the default legacy-only mode', async () => {
     const { feed } = await createUtsFixture();
@@ -91,11 +93,6 @@ describe('protected-resource metadata', () => {
   });
 
   it('publishes only the static internal document under the production switches', async () => {
-    const legacy = testEnv.INTERNAL_API_SECRET_PROD;
-    if (legacy === undefined) {
-      throw new Error('INTERNAL_API_SECRET_PROD is not configured for tests');
-    }
-    const secret = typeof legacy === 'string' ? legacy : await legacy.get();
     const response = await app.request(
       'https://session-sync.kiloapps.io/.well-known/oauth-protected-resource/internal',
       {},
@@ -116,6 +113,6 @@ describe('protected-resource metadata', () => {
       'resource',
       'scopes_supported',
     ]);
-    expect(text).not.toContain(secret);
+    expect(text).not.toContain(sessionSyncTestSecrets.INTERNAL_API_SECRET);
   });
 });

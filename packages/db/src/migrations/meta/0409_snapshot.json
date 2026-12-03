@@ -1,5 +1,5 @@
 {
-  "id": "efac1207-701c-49bf-9acb-24c87287f0d9",
+  "id": "c67be40b-a4b1-49b5-98a0-f853990e253f",
   "prevId": "dbf22e18-26e0-4ed7-87f0-cf4ae2de4a03",
   "version": "7",
   "dialect": "postgresql",
@@ -25131,36 +25131,6 @@
       },
       "isRLSEnabled": false
     },
-    "public.legacy_device_auth_issuance": {
-      "name": "legacy_device_auth_issuance",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "integer",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "retired": {
-          "name": "retired",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {
-        "legacy_device_auth_issuance_singleton": {
-          "name": "legacy_device_auth_issuance_singleton",
-          "value": "\"legacy_device_auth_issuance\".\"id\" = 1"
-        }
-      },
-      "isRLSEnabled": false
-    },
     "public.magic_link_tokens": {
       "name": "magic_link_tokens",
       "schema": "",
@@ -28846,6 +28816,13 @@
           "type": "jsonb",
           "primaryKey": false,
           "notNull": true
+        },
+        "restrict_to_organization": {
+          "name": "restrict_to_organization",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
         },
         "created_at": {
           "name": "created_at",

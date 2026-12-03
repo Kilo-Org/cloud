@@ -1585,15 +1585,23 @@ api.get('/user/web', async c => {
 
   const kiloUserId = c.get('user_id');
   const stub = getUserConnectionDO(c.env, { kiloUserId });
-  const wsUrl = new URL(c.req.url);
-  wsUrl.pathname = '/web';
+  const wsUrl = new URL('/web', c.req.url);
+  const connectionId = c.req.query('connectionId');
+  if (connectionId !== undefined) wsUrl.searchParams.set('connectionId', connectionId);
   // The DO can't recover the user from its idFromName-derived id; the web
   // attachment needs it for command/subscribe access rechecks.
   wsUrl.searchParams.set('kiloUserId', kiloUserId);
-  if (c.get('webSubscriptionOnly') === true) {
-    wsUrl.searchParams.set('subscriptionOnly', 'true');
-  } else {
-    wsUrl.searchParams.delete('subscriptionOnly');
+  // Set only from the consumed ticket; the DO request carries no client query.
+  if (c.get('webSubscriptionOnly') === true) wsUrl.searchParams.set('subscriptionOnly', 'true');
+  // The grant a UTS-minted ticket names, already re-checked against the live feed at
+  // redemption. The DO keeps it on the attachment and rechecks each control frame.
+  const ticketSession = c.get('ticketSession');
+  if (ticketSession) {
+    wsUrl.searchParams.set('sessionSub', ticketSession.sub);
+    wsUrl.searchParams.set('sessionSid', ticketSession.sid);
+    wsUrl.searchParams.set('sessionIssuedAt', String(ticketSession.issuedAt));
+    wsUrl.searchParams.set('sessionExpiresAt', String(ticketSession.expiresAt));
+    wsUrl.searchParams.set('sessionConfirmedAt', String(ticketSession.confirmedAt));
   }
 
   return stub.fetch(new Request(wsUrl.toString(), c.req.raw));
@@ -1615,16 +1623,42 @@ api.post('/user/web-subscription-ticket', c => mintWebTicket(c, true));
 
 async function mintWebTicket(c: Context<ApiContext>, subscriptionOnly: boolean) {
   const kiloUserId = c.get('user_id');
+  const utsSession = c.get('userBearer') === 'uts' ? c.get('utsSession') : undefined;
+  const now = Date.now();
+  // The one-use ticket can never outlive the access token that authorized its issue.
+  const expiresAt = utsSession
+    ? Math.min(now + 60_000, utsSession.expiresAt * 1_000)
+    : now + 60_000;
+  if (expiresAt <= now) {
+    return c.json({ success: false, error: 'Invalid or expired token' }, 401, {
+      'cache-control': 'no-store',
+    });
+  }
   const { ticket, secret, getStub } = createConnectionTicket(
     c.env.CONNECTION_TICKET_DO,
     subscriptionOnly
   );
-  const doExpiresAt = Date.now() + 60_000;
 
   try {
     await withDORetry(
       getStub,
-      stub => stub.mint({ userId: kiloUserId, expiresAt: doExpiresAt, secret }),
+      stub =>
+        stub.mint({
+          tenant: 'account',
+          userId: kiloUserId,
+          expiresAt,
+          secret,
+          ...(utsSession
+            ? {
+                session: {
+                  sub: kiloUserId,
+                  sid: utsSession.sid,
+                  issuedAt: utsSession.issuedAt,
+                  expiresAt: utsSession.expiresAt,
+                },
+              }
+            : {}),
+        }),
       'ConnectionTicketDO.mint',
       {
         ...DEFAULT_DO_RETRY_CONFIG,
@@ -1651,5 +1685,12 @@ async function mintWebTicket(c: Context<ApiContext>, subscriptionOnly: boolean) 
     return c.json({ success: false, error: 'ticket_mint_unavailable' }, 503);
   }
 
-  return c.json({ ticket, expiresAt: Math.floor(doExpiresAt / 1000) }, 200);
+  return c.json(
+    {
+      ticket,
+      expiresAt: Math.floor(expiresAt / 1000),
+      ...(utsSession ? { scope: 'account', sid: utsSession.sid } : {}),
+    },
+    200
+  );
 }

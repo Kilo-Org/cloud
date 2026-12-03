@@ -342,6 +342,7 @@ describe('invalidation credentials', () => {
         'session-ingest:sessions.read',
         'session-ingest:sessions.write',
         'session-ingest:sessions.share',
+        'session-ingest:live.connect',
         'session-ingest:instances.read',
       ],
     });
@@ -396,6 +397,7 @@ describe('invalidation credentials', () => {
         'session-ingest:sessions.read',
         'session-ingest:sessions.write',
         'session-ingest:sessions.share',
+        'session-ingest:live.connect',
         'session-ingest:instances.read',
         'session-ingest:dev-connections.manage',
       ],

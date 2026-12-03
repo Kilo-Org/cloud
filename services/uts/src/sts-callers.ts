@@ -10,6 +10,7 @@ import {
   UTS_GUIDED_RESUME_SCOPE,
   UTS_GUIDED_START_SCOPE,
   UTS_INTERNAL_WORKLOADS,
+  UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT_SCOPE,
   UTS_SUBJECT_OPERATIONS,
   UTS_RUNTIME_DELEGATION_ACTOR,
   UTS_RUNTIME_DELEGATION_STS_SCOPE,
@@ -74,6 +75,9 @@ function internalAdmission(
   tokenScope: string,
   webAuthorityEnabled: boolean
 ): boolean {
+  if (routeScope === UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT_SCOPE) {
+    return workload === PRODUCTION_WEB_WORKLOAD && tokenScope === routeScope;
+  }
   if (
     routeScope === UTS_GUIDED_START_SCOPE ||
     routeScope === UTS_GUIDED_CLAIM_SCOPE ||
@@ -110,6 +114,7 @@ const UTS_STS_SCOPES = [
     UTS_GUIDED_RESUME_SCOPE,
     UTS_APP_EVENTS_SCOPE,
     UTS_BOT_TOKEN_MINT_SCOPE,
+    UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT_SCOPE,
   ]),
 ];
 

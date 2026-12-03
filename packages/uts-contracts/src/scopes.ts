@@ -130,6 +130,11 @@ export const UTS_SECURITY_READ_SCOPE = 'uts:security.read';
  * (status, sign-in time and methods, expiry), with no account change.
  */
 export const UTS_BROWSER_SESSION_READ_SCOPE = 'uts:browser-session.read';
+/** The exact scope pair of an extension grant for one selected organization's Cloud Agents. */
+export const KILO_EXTENSION_ORG_AGENT_SCOPES = [
+  'kilo-api:cloud-agent.sessions.read',
+  'kilo-api:cloud-agent.sessions.write',
+] as const;
 
 /** The audience of Kilo MCP (`services/kilo-mcp`), the resource server of MCP clients. */
 export const KILO_MCP_AUDIENCE = 'kilo-mcp';
@@ -141,6 +146,8 @@ export const KILO_MCP_CATALOG_READ_SCOPE = 'kilo-mcp:catalog.read';
  * or billing data. Minted only by the broker exchange, with `act` naming Kilo MCP.
  */
 export const KILO_API_MCP_READ_SCOPE = 'kilo-api:mcp.read';
+export const KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE =
+  'kilo-api:cloud-agent.pending-interactions.read';
 /**
  * The web app's Kilo Chat credential: the browser session mints it for the Kilo Chat service
  * origin, and that service takes it on every chat read and write.
@@ -262,6 +269,9 @@ function benchmarkCatalogScope(audience: string): UtsScopeEntry {
   };
 }
 
+/** The account-wide live relay ticket mint; its `sid` is the browser/device grant that minted it. */
+export const SESSION_INGEST_LIVE_CONNECT_SCOPE = 'session-ingest:live.connect';
+
 export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   [KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE]: benchmarkCatalogScope(KILO_GATEWAY_AUDIENCE),
   [KILO_API_BENCHMARK_CATALOG_SCOPE]: benchmarkCatalogScope(KILO_API_AUDIENCE),
@@ -330,6 +340,10 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     requiresSession: true,
     delegatesTo: [KILO_GATEWAY_INFERENCE_SCOPE],
   }),
+  [KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE]: firstPartyScope(KILO_API_AUDIENCE, [MOBILE], {
+    requiresSession: true,
+    orgRoles: 'any',
+  }),
   [KILO_API_AUTO_ROUTING_READ_SCOPE]: firstPartyScope(KILO_API_AUDIENCE, [CLI], {
     requiresSession: false,
   }),
@@ -367,8 +381,9 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'session-ingest:sessions.write': firstPartyScope('session-ingest', [CLI, BFF], {
     requiresSession: true,
   }),
-  'session-ingest:live.connect': firstPartyScope('session-ingest', [CLI, BFF], {
+  [SESSION_INGEST_LIVE_CONNECT_SCOPE]: firstPartyScope('session-ingest', [BFF], {
     requiresSession: true,
+    accountOnly: true,
   }),
   // The other half of the live picker: the account-wide roster, not one session. Only the web
   // BFF mints it; the token names its browser session in `sid`, which is what makes the
@@ -403,6 +418,11 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     requiresSession: true,
   }),
   'cloud-agent-next:pending-interactions.read': firstPartyScope('cloud-agent-next', [BFF], {
+    requiresSession: true,
+  }),
+  // The Worker's preview host template for one personal session or worktree. It grants no preview
+  // entry: opening one still needs the ticket. The organization-bound read keeps the legacy token.
+  'cloud-agent-next:preview-options.read': firstPartyScope('cloud-agent-next', [BFF], {
     requiresSession: true,
   }),
   // The sandbox allocation offers one tenant is shown before saving a choice. The grant names

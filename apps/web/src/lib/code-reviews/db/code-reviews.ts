@@ -2731,7 +2731,7 @@ export function cancelActiveReviewsForPRInTransaction(
  * the same row.
  */
 export async function findPreviousCompletedReview(
-  scope: IntegrationReviewScope,
+  scope: IntegrationReviewScope & { gitLabLegacyReview?: GitLabLegacyReviewIdentity },
   excludeSha: string
 ): Promise<{ head_sha: string; session_id: string | null } | null> {
   try {
@@ -2743,7 +2743,7 @@ export async function findPreviousCompletedReview(
       .from(cloud_agent_code_reviews)
       .where(
         and(
-          ...reviewScopeConditions(scope),
+          ...reviewScopeConditions(scope, scope.gitLabLegacyReview),
           ne(cloud_agent_code_reviews.head_sha, excludeSha),
           eq(cloud_agent_code_reviews.status, 'completed')
         )

@@ -714,6 +714,11 @@ describe('prepareReviewPayload', () => {
         platformIntegrationId: gitlabIntegration.id,
         gitLabInstanceUrl: 'https://gitlab.example.com',
         providerRepositoryId: null,
+        gitLabLegacyReview: {
+          platformIntegrationId: gitlabIntegration.id,
+          platformProjectId: 456,
+          prUrl: `https://gitlab.example.com/${REPO}/-/merge_requests/123`,
+        },
       },
       'headsha123'
     );
@@ -1340,12 +1345,39 @@ describe('prepareReviewPayload', () => {
     });
   });
 
-  it('continues the previous GitLab session found within the review integration', async () => {
+  it('continues a completed GitLab review with a verified legacy instance identity', async () => {
     const prNumber = 1236;
-    mockFindPreviousCompletedReview.mockResolvedValueOnce({
+    const prUrl = `https://gitlab.example.com/${REPO}/-/merge_requests/${prNumber}`;
+    const completed = defineReview(testUser.id, gitlabIntegration.id, {
+      platform: 'gitlab',
+      platform_project_id: 456,
+      gitlab_instance_url: null,
+      pr_number: prNumber,
+      pr_url: prUrl,
+      status: 'completed',
       head_sha: 'gitlab-previous-sha',
       session_id: 'previous-gitlab-cloud-agent-session',
+      created_at: '2026-01-01T00:00:00Z',
     });
+    await db.insert(cloud_agent_code_reviews).values([
+      completed,
+      {
+        ...completed,
+        platform_project_id: 999,
+        head_sha: 'different-project-sha',
+        session_id: 'different-project-session',
+        created_at: '2026-01-02T00:00:00Z',
+      },
+      {
+        ...completed,
+        pr_url: `https://other.gitlab.example.com/${REPO}/-/merge_requests/${prNumber}`,
+        head_sha: 'different-instance-sha',
+        session_id: 'different-instance-session',
+        created_at: '2026-01-03T00:00:00Z',
+      },
+    ]);
+    const reviewDb = jest.requireActual<typeof CodeReviewsDb>('@/lib/code-reviews/db/code-reviews');
+    mockFindPreviousCompletedReview.mockImplementationOnce(reviewDb.findPreviousCompletedReview);
 
     const [review] = await db
       .insert(cloud_agent_code_reviews)
@@ -1354,7 +1386,7 @@ describe('prepareReviewPayload', () => {
           platform: 'gitlab',
           pr_number: prNumber,
           platform_project_id: 456,
-          pr_url: `https://gitlab.example.com/${REPO}/-/merge_requests/${prNumber}`,
+          pr_url: prUrl,
         })
       )
       .returning({ id: cloud_agent_code_reviews.id });
@@ -1376,17 +1408,11 @@ describe('prepareReviewPayload', () => {
       platform: 'gitlab',
     });
 
-    expect(mockFindPreviousCompletedReview).toHaveBeenCalledWith(
-      {
-        owner: { type: 'user', id: testUser.id, userId: testUser.id },
-        platform: 'gitlab',
-        repoFullName: REPO,
-        prNumber,
-        platformIntegrationId: gitlabIntegration.id,
-        gitLabInstanceUrl: 'https://gitlab.example.com',
-        providerRepositoryId: null,
-      },
-      'headsha123'
+    expect(mockGenerateReviewPrompt).toHaveBeenCalledWith(
+      expect.any(Object),
+      REPO,
+      prNumber,
+      expect.objectContaining({ previousHeadSha: 'gitlab-previous-sha' })
     );
     expect(payload.previousCloudAgentSessionId).toBe('previous-gitlab-cloud-agent-session');
   });

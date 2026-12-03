@@ -183,7 +183,9 @@ describe('GitLab encrypted credential persistence', () => {
       'https://gitlab.com',
       user.id
     );
-    const [integration] = await db.select().from(platform_integrations)
+    const [integration] = await db
+      .select()
+      .from(platform_integrations)
       .where(eq(platform_integrations.id, connected.integration.id));
     const env = jest.replaceProperty(process, 'env', {
       ...process.env,
@@ -192,10 +194,14 @@ describe('GitLab encrypted credential persistence', () => {
     mockFetchGitLabCredential.mockClear();
     mockFetchGitLabCredential.mockResolvedValueOnce({ status: 'reconnect_required' });
     try {
-      await expect(getOrCreateProjectAccessToken(integration, 42, { userId: user.id }))
-        .rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+      await expect(
+        getOrCreateProjectAccessToken(integration, 42, { userId: user.id })
+      ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
       expect(mockFetchGitLabCredential.mock.calls).toEqual([
-        [{ userId: user.id }, { credential: 'project-exact', integrationId: integration.id, projectId: '42' }],
+        [
+          { userId: user.id },
+          { credential: 'project-exact', integrationId: integration.id, projectId: '42' },
+        ],
       ]);
       expect(mockCreateProjectAccessToken).not.toHaveBeenCalled();
       expect(mockRotateProjectAccessToken).not.toHaveBeenCalled();

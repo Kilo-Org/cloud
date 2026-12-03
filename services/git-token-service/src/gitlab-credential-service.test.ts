@@ -515,7 +515,11 @@ describe('GitLabCredentialService workflow grant reads', () => {
     };
   }
 
-  const project = { credential: 'project-exact', integrationId: 'integration-1', projectId: '42' } as const;
+  const project = {
+    credential: 'project-exact',
+    integrationId: 'integration-1',
+    projectId: '42',
+  } as const;
 
   it('releases the enabled project credential for the stored grant', async () => {
     await expect(
@@ -528,7 +532,13 @@ describe('GitLabCredentialService workflow grant reads', () => {
     ['no stored grant', { forgeGrant: null }, { userId: 'user-1' }, project, grantId],
     ['a subject that is not the grant subject', {}, { userId: 'user-2' }, project, grantId],
     ['another tenant', {}, { userId: 'user-1', orgId: otherOrg }, project, grantId],
-    ['a project outside the grant', { forgeGrant: { ...grant, projects: {} } }, { userId: 'user-1' }, project, grantId],
+    [
+      'a project outside the grant',
+      { forgeGrant: { ...grant, projects: {} } },
+      { userId: 'user-1' },
+      project,
+      grantId,
+    ],
     [
       'a different source version',
       { forgeGrant: { ...grant, projects: { '42': { ...projectSource, credential_version: 2 } } } },
@@ -538,12 +548,23 @@ describe('GitLabCredentialService workflow grant reads', () => {
     ],
     [
       'a different token under the same source version',
-      { forgeGrant: { ...grant, projects: { '42': { ...projectSource, token_digest: '0'.repeat(64) } } } },
+      {
+        forgeGrant: {
+          ...grant,
+          projects: { '42': { ...projectSource, token_digest: '0'.repeat(64) } },
+        },
+      },
       { userId: 'user-1' },
       project,
       grantId,
     ],
-    ['a replaced GitLab account', { providerSubjectId: '78' }, { userId: 'user-1' }, project, grantId],
+    [
+      'a replaced GitLab account',
+      { providerSubjectId: '78' },
+      { userId: 'user-1' },
+      project,
+      grantId,
+    ],
     [
       'the integration credential',
       {},
@@ -552,17 +573,14 @@ describe('GitLabCredentialService workflow grant reads', () => {
       grantId,
     ],
   ] as const)('refuses %s', async (_name, parent, actor, selector, presented) => {
-    await expect(
-      serviceFor(parent).getCredential(actor, selector, presented)
-    ).resolves.toEqual({ status: 'reconnect_required' });
+    await expect(serviceFor(parent).getCredential(actor, selector, presented)).resolves.toEqual({
+      status: 'reconnect_required',
+    });
   });
 
   it('keeps the legacy read unchanged without a grant', async () => {
     await expect(
-      serviceFor({ forgeGrant: null }).getCredential(
-        { userId: 'user-1' },
-        project
-      )
+      serviceFor({ forgeGrant: null }).getCredential({ userId: 'user-1' }, project)
     ).resolves.toMatchObject({ status: 'available' });
   });
 });

@@ -777,7 +777,10 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           createdBy: ctx.user.id,
         });
         if (platform === PLATFORM.GITLAB) {
-          await enrollSelectedGitLabProjects({ type: 'org', id: input.organizationId }, ctx.user.id);
+          await enrollSelectedGitLabProjects(
+            { type: 'org', id: input.organizationId },
+            ctx.user.id
+          );
         }
 
         // For GitLab: sync webhooks if auto-configure is enabled
@@ -1133,7 +1136,10 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           createdBy: ctx.user.id,
         });
         if (isGitLab && patchesSelection) {
-          await enrollSelectedGitLabProjects({ type: 'org', id: input.organizationId }, ctx.user.id);
+          await enrollSelectedGitLabProjects(
+            { type: 'org', id: input.organizationId },
+            ctx.user.id
+          );
         }
 
         // GitLab webhook sync runs ONLY when the patch actually carries

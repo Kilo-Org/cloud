@@ -120,10 +120,13 @@ async function admit(assertion: string, mode?: string) {
 }
 
 describe('GitLab credential reads with a git-forge workflow token', () => {
-  it.each([undefined, 'legacy-only'])('refuses the workflow token while the mode is %j', async mode => {
-    const admission = await admit(await workflowToken(), mode);
-    expect(admission.kind).toBe('refused');
-  });
+  it.each([undefined, 'legacy-only'])(
+    'refuses the workflow token while the mode is %j',
+    async mode => {
+      const admission = await admit(await workflowToken(), mode);
+      expect(admission.kind).toBe('refused');
+    }
+  );
 
   it('admits the workflow token with its grant, subject and tenant', async () => {
     const admission = await admit(await workflowToken({ org: ORG_ID }), 'legacy-and-uts');
@@ -144,8 +147,14 @@ describe('GitLab credential reads with a git-forge workflow token', () => {
     ['a revoked grant', { sid: FIXTURE_REVOKED_SESSION }],
     ['another scope', { scope: 'git-token-service:github-user-authorizations.disconnect' }],
     ['another audience', { aud: 'kilo-api' }],
-    ['another requesting workload', { act: { sub: 'security-auto-analysis' }, req: 'security-auto-analysis' }],
-    ['a token that is not from a workflow grant', { act: undefined, req: undefined, workflow_grant: undefined }],
+    [
+      'another requesting workload',
+      { act: { sub: 'security-auto-analysis' }, req: 'security-auto-analysis' },
+    ],
+    [
+      'a token that is not from a workflow grant',
+      { act: undefined, req: undefined, workflow_grant: undefined },
+    ],
     ['a missing grant', { sid: undefined }],
     ['a token minted for another client', { client_id: 'kilo-cli' }],
   ])('refuses %s', async (_name, overrides) => {

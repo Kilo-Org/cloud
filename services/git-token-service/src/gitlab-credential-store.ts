@@ -18,10 +18,7 @@ import {
 } from '@kilocode/worker-utils/gitlab-url';
 import { GitLabLookupService, type GitLabLookupParams } from './gitlab-lookup-service.js';
 import { availableAccountCondition } from './account-availability';
-import type {
-  GitLabCredentialFence,
-  GitLabCredentialStore,
-} from './gitlab-credential-service.js';
+import type { GitLabCredentialFence, GitLabCredentialStore } from './gitlab-credential-service.js';
 
 export class DrizzleGitLabCredentialStore implements GitLabCredentialStore {
   private lookupService: GitLabLookupService;
@@ -132,43 +129,60 @@ export class DrizzleGitLabCredentialStore implements GitLabCredentialStore {
       conditions.push(
         eq(platform_access_token_credentials.token_encrypted, workflow.ciphertext),
         exists(
-          db.select({ id: agent_configs.id }).from(agent_configs).where(and(
-            eq(agent_configs.id, binding.config_id),
-            eq(agent_configs.config_revision, binding.config_revision),
-            eq(agent_configs.agent_type, 'code_review'),
-            eq(agent_configs.platform, 'gitlab'),
-            eq(agent_configs.is_enabled, true),
-            orgId === null
-              ? eq(agent_configs.owned_by_user_id, binding.subject_user_id)
-              : eq(agent_configs.owned_by_organization_id, orgId)
-          ))
+          db
+            .select({ id: agent_configs.id })
+            .from(agent_configs)
+            .where(
+              and(
+                eq(agent_configs.id, binding.config_id),
+                eq(agent_configs.config_revision, binding.config_revision),
+                eq(agent_configs.agent_type, 'code_review'),
+                eq(agent_configs.platform, 'gitlab'),
+                eq(agent_configs.is_enabled, true),
+                orgId === null
+                  ? eq(agent_configs.owned_by_user_id, binding.subject_user_id)
+                  : eq(agent_configs.owned_by_organization_id, orgId)
+              )
+            )
         ),
         exists(
-          db.select({ id: platform_integrations.id }).from(platform_integrations).where(and(
-            eq(platform_integrations.id, fence.integrationId),
-            eq(platform_integrations.platform, 'gitlab'),
-            eq(platform_integrations.integration_status, 'active'),
-            eq(platform_integrations.platform_account_id, binding.provider_account_id),
-            sql`${platform_integrations.metadata}->${GITLAB_FORGE_GRANT_METADATA_KEY}::text->>'grant_id' = ${binding.grant_id}`,
-            orgId === null
-              ? eq(platform_integrations.owned_by_user_id, binding.subject_user_id)
-              : eq(platform_integrations.owned_by_organization_id, orgId)
-          ))
+          db
+            .select({ id: platform_integrations.id })
+            .from(platform_integrations)
+            .where(
+              and(
+                eq(platform_integrations.id, fence.integrationId),
+                eq(platform_integrations.platform, 'gitlab'),
+                eq(platform_integrations.integration_status, 'active'),
+                eq(platform_integrations.platform_account_id, binding.provider_account_id),
+                sql`${platform_integrations.metadata}->${GITLAB_FORGE_GRANT_METADATA_KEY}::text->>'grant_id' = ${binding.grant_id}`,
+                orgId === null
+                  ? eq(platform_integrations.owned_by_user_id, binding.subject_user_id)
+                  : eq(platform_integrations.owned_by_organization_id, orgId)
+              )
+            )
         ),
         exists(
-          db.select({ id: kilocode_users.id }).from(kilocode_users).where(and(
-            eq(kilocode_users.id, binding.subject_user_id),
-            availableAccountCondition()
-          ))
+          db
+            .select({ id: kilocode_users.id })
+            .from(kilocode_users)
+            .where(and(eq(kilocode_users.id, binding.subject_user_id), availableAccountCondition()))
         )
       );
       if (orgId !== null) {
-        conditions.push(exists(
-          db.select({ id: organization_memberships.id }).from(organization_memberships).where(and(
-            eq(organization_memberships.organization_id, orgId),
-            eq(organization_memberships.kilo_user_id, binding.subject_user_id)
-          ))
-        ));
+        conditions.push(
+          exists(
+            db
+              .select({ id: organization_memberships.id })
+              .from(organization_memberships)
+              .where(
+                and(
+                  eq(organization_memberships.organization_id, orgId),
+                  eq(organization_memberships.kilo_user_id, binding.subject_user_id)
+                )
+              )
+          )
+        );
       }
     }
     const updated = await db

@@ -20,8 +20,14 @@ import {
 import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
 import { updateRepositoriesForIntegration } from '@/lib/integrations/db/platform-integrations';
 import { ownerCondition } from '@/lib/integrations/db/predicates';
-import { resetCodeReviewConfigForOwner, type AgentConfigOwner } from '@/lib/agent-config/db/agent-configs';
-import { enrollGitLabForgeGrant, gitLabCredentialIssuer } from '@/lib/integrations/platforms/gitlab/forge-grant';
+import {
+  resetCodeReviewConfigForOwner,
+  type AgentConfigOwner,
+} from '@/lib/agent-config/db/agent-configs';
+import {
+  enrollGitLabForgeGrant,
+  gitLabCredentialIssuer,
+} from '@/lib/integrations/platforms/gitlab/forge-grant';
 import {
   fetchGitLabProjects,
   fetchGitLabBranches,
@@ -1016,13 +1022,22 @@ export async function enrollSelectedGitLabProjects(owner: AgentConfigOwner, user
     provisionGitLabProjectAccessToken(integration, projectId, actor, true)
   );
   if (outcome === 'denied') {
-    throw new TRPCError({ code: 'UNAUTHORIZED', message: 'Sign in again before enabling GitLab reviews.' });
+    throw new TRPCError({
+      code: 'UNAUTHORIZED',
+      message: 'Sign in again before enabling GitLab reviews.',
+    });
   }
   if (outcome === 'unavailable') {
-    throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'GitLab project authorization is temporarily unavailable.' });
+    throw new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'GitLab project authorization is temporarily unavailable.',
+    });
   }
   if (outcome === 'connection_changed') {
-    throw new TRPCError({ code: 'CONFLICT', message: 'GitLab authorization changed. Reload the integration and try again.' });
+    throw new TRPCError({
+      code: 'CONFLICT',
+      message: 'GitLab authorization changed. Reload the integration and try again.',
+    });
   }
 }
 
@@ -1071,7 +1086,12 @@ async function provisionGitLabProjectAccessToken(
 
     if (!isExpiringSoon) {
       // Validate the token is still valid on GitLab (might have been manually revoked)
-      const projectToken = await readGitLabProjectAccessToken(integration, projectIdStr, actor, enrollment);
+      const projectToken = await readGitLabProjectAccessToken(
+        integration,
+        projectIdStr,
+        actor,
+        enrollment
+      );
       const validation = await validateStoredProjectAccessToken(projectToken, instanceUrl);
 
       if (validation.status === 'unverified') {

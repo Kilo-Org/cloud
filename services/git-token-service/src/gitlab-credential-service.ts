@@ -156,15 +156,13 @@ export class GitLabCredentialService {
     const grant = workflowGrantId === undefined ? null : parent.forgeGrant;
     if (
       workflowGrantId !== undefined &&
-      (
-        selector.credential !== 'project-exact' ||
+      (selector.credential !== 'project-exact' ||
         !grant ||
         grant.grant_id !== workflowGrantId ||
         grant.subject_user_id !== actor.userId ||
         grant.organization_id !== (actor.orgId ?? null) ||
         grant.provider_account_id !== parent.providerSubjectId ||
-        !Object.hasOwn(grant.projects, selector.projectId)
-      )
+        !Object.hasOwn(grant.projects, selector.projectId))
     ) {
       return { status: 'reconnect_required' };
     }
@@ -193,10 +191,11 @@ export class GitLabCredentialService {
         return { status: 'reconnect_required' };
       }
       const source = grant?.projects[selector.projectId];
-      if (source && (
-        source.credential_id !== credential.id ||
-        source.credential_version !== credential.credential_version
-      )) {
+      if (
+        source &&
+        (source.credential_id !== credential.id ||
+          source.credential_version !== credential.credential_version)
+      ) {
         return { status: 'reconnect_required' };
       }
 
@@ -214,7 +213,10 @@ export class GitLabCredentialService {
       });
       if (decrypted.status === 'temporarily_unavailable') return decrypted;
       if (decrypted.status === 'unreadable') return { status: 'reconnect_required' };
-      if (source && createHash('sha256').update(decrypted.token).digest('hex') !== source.token_digest) {
+      if (
+        source &&
+        createHash('sha256').update(decrypted.token).digest('hex') !== source.token_digest
+      ) {
         return { status: 'reconnect_required' };
       }
 

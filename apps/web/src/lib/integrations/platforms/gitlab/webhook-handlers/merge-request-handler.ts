@@ -233,7 +233,11 @@ export async function handleMergeRequestCodeReview(
     const usesWorkflowGrant = gitLabCredentialIssuer() === 'uts';
     const boundAccessToken = binding
       ? usesWorkflowGrant
-        ? await getValidGitLabProjectAccessToken(binding.integration, binding.projectId, credentialActor)
+        ? await getValidGitLabProjectAccessToken(
+            binding.integration,
+            binding.projectId,
+            credentialActor
+          )
         : await getValidGitLabToken(binding.integration, credentialActor)
       : undefined;
     if (binding && boundAccessToken !== undefined) {

@@ -461,4 +461,43 @@ describe.skipIf(!databaseUrl)('GitHub credential release to a git-forge workflow
     );
     expect((await release(again)).status).toBe(401);
   });
+
+  it('refuses an already-issued bearer once a refreshed head lists its grant', async () => {
+    const grant = randomUUID();
+    await bind(owner, grant);
+    const token = await workflowToken(owner, grant);
+    expect((await release(token)).status).toBe(200);
+
+    // A feed head carries whole seconds and the verifier adopts only a strictly newer head, so
+    // wait out the fetch's second before the revocation can appear in a head that counts.
+    await new Promise(resolve => setTimeout(resolve, 1_100));
+    await uts.setRevokedSessions([grant]);
+    expect(await release(token)).toEqual({ status: 401, body: { error: 'invalid_token' } });
+  });
+
+  it('keeps releasing while the refreshed head lists no revocation', async () => {
+    const grant = randomUUID();
+    await bind(owner, grant);
+    const token = await workflowToken(owner, grant);
+    expect((await release(token)).status).toBe(200);
+    const heads = uts.calls.head;
+    expect((await release(token)).status).toBe(200);
+    expect(uts.calls.head).toBeGreaterThan(heads);
+  });
+
+  it('fails closed when the feed offers no fresh head', async () => {
+    const grant = randomUUID();
+    await bind(owner, grant);
+    const token = await workflowToken(owner, grant);
+    expect((await release(token)).status).toBe(200);
+    uts.setAvailable(false);
+    try {
+      expect(await release(token)).toEqual({
+        status: 503,
+        body: { error: 'temporarily_unavailable' },
+      });
+    } finally {
+      uts.setAvailable(true);
+    }
+  });
 });

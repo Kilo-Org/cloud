@@ -386,7 +386,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
         token !== null &&
         messageResultReadRoute &&
         personalMessageResultReadRoute
-          ? readRoutingClaims(token)?.org
+          ? readRoutingClaims(token)?.claims?.org
           : undefined;
       const messageResultRead =
         messageResultReadRoute &&

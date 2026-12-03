@@ -47,9 +47,13 @@ vi.mock('@/lib/auth/pending-external-auth', () => ({
 // launch path reaches the native browser module this project cannot load.
 vi.mock('@/lib/external-link', () => ({ openExternalUrl: vi.fn() }));
 
-// `app-shell-handoff` also imports the tRPC client, whose module loads the Expo
-// runtime; this suite starts sign-ins over `fetch` and never mints.
-vi.mock('@/lib/trpc', () => ({ trpcClient: {} }));
+// `app-shell-handoff` also imports the browser launcher and toast, which load
+// native modules; this suite starts sign-ins over `fetch` and opens no shell page.
+vi.mock('@/lib/pr-review/connect-gate-platform', () => ({
+  openAuthorizationAndWaitForReturn: vi.fn(),
+  reportLateLaunchFailure: vi.fn(),
+}));
+vi.mock('sonner-native', () => ({ toast: { error: vi.fn() } }));
 
 import { useDeviceAuth } from '@/lib/auth/use-device-auth';
 import type * as DeviceAuthPoll from '@/lib/auth/device-auth-poll';

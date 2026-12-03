@@ -1,6 +1,4 @@
-# The cloud-agent-next Worker (services/cloud-agent-next/wrangler.jsonc). Production only. Over its
-# `STS` SecretsBroker binding it reads its runtime secrets; SECRETS_SOURCE stays `secrets-store`
-# (the Worker secret and Secrets Store binding it holds today) until secrets-cutover flips it.
+# The production Cloud Agent Next Worker uses STS for runtime inference delegation and renewal.
 # INTERNAL_API_SECRET and NEXTAUTH_SECRET resolve from /shared; the rest live in
 # /workloads/cloud-agent-next.
 # Only names the Worker reads are granted: its deployment still holds GITHUB_APP_PRIVATE_KEY,
@@ -24,6 +22,7 @@ audiences:
   - web
   - webhook-agent-ingest
   - security-auto-analysis
+  - uts
 scopes:
   - web:byoc-credentials.read
   - web:byoc-credentials.write
@@ -34,3 +33,10 @@ scopes:
   - webhook-agent-ingest:execution.callback
   - security-auto-analysis:analysis.callback
   - security-auto-analysis:remediation.callback
+  - uts:runtime-handle.issue
+  - uts:runtime-handle.verify
+  - uts:preview-session.issue
+  - uts:preview-session.verify
+  - uts:token-exchange
+  - uts:delegation-renew
+  - uts:work-grant.runtime

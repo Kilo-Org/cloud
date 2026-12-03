@@ -48,9 +48,9 @@ export async function runtimeProxyOriginProof(
 ): Promise<string | null> {
   const secret = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null);
   if (!secret) {
-    // Egress then sends no proof; make that visible before readers require it. A source that is not
-    // deployed at all is a different alert from one that is deployed and failing: `secrets-store`
-    // holds the binding, `sts` holds the service binding.
+    // Egress then sends no proof, and the origin gate denies its requests; make that visible. A
+    // source that is not deployed at all is a different alert from one that is deployed and
+    // failing: `secrets-store` holds the binding, `sts` holds the service binding.
     const configured =
       secretsSource(env) === 'sts' ? env.STS !== undefined : env.NEXTAUTH_SECRET !== undefined;
     logger

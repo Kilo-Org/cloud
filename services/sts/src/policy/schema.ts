@@ -476,7 +476,10 @@ export const CloudflareDeployGrantSchema = z.strictObject({
   grant: z.literal(CLOUDFLARE_DEPLOY_GRANT),
   permissionSet: z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/),
   permissionGroups: z.array(CloudflarePermissionGroupSchema).min(1).max(8),
-  zones: z.array(CloudflareIdSchema).max(4).default([]),
+  zones: z
+    .array(CloudflareIdSchema)
+    .max(CLOUDFLARE_DEPLOY_PINS.allowedZones.production.length)
+    .default([]),
   intendedScripts: z
     .array(z.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}$/))
     .max(64)

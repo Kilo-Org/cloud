@@ -1,9 +1,13 @@
 import 'server-only';
 import {
+  KILO_API_AUDIENCE,
+  KILO_API_DEV_FIXTURES_WRITE_SCOPE,
   BrowserSessionEndSchema,
   BrowserSessionGrantSchema,
   BrowserSessionReadSchema,
+  BrowserSessionTicketSchema,
   BrowserSessionTokenSchema,
+  type BrowserSessionTicket,
   SessionHandleSchema,
   UTS_AUTHORIZE_PATH,
   UTS_BROWSER_RECOVERY_GRANT_TYPE,
@@ -13,10 +17,17 @@ import {
   UTS_BROWSER_SESSION_END_PATH,
   UTS_BROWSER_SESSION_READ_PATH,
   UTS_BROWSER_SESSION_READ_SCOPE,
+  UTS_BROWSER_SESSION_TICKET_PATH,
   UTS_BROWSER_SESSION_TOKEN_PATH,
   UTS_CLIENT_ASSERTION_TYPE,
   KILO_CHAT_USE_SCOPE,
+  SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE,
+  SESSION_INGEST_LIVE_COMMAND_SCOPE,
+  PERSONAL_RUNTIME_CONTROL_SCOPES,
+  type PersonalRuntimeControlScope,
+  SESSION_INGEST_LIVE_CONNECT_SCOPE,
   SESSION_INGEST_INSTANCES_READ_SCOPE,
+  SESSION_INGEST_RENAME_NOTIFY_SCOPE,
   type UTS_PATS_MANAGE_SCOPE,
   type UTS_BOT_KEYS_MANAGE_SCOPE,
   UTS_TOKEN_PATH,
@@ -25,6 +36,7 @@ import {
 } from '@kilocode/uts-contracts';
 import {
   CLOUD_AGENT_NEXT_AUDIENCE,
+  EVENT_SERVICE_AUDIENCE,
   KILO_CHAT_AUDIENCE,
   SESSION_INGEST_AUDIENCE,
   USER_DATA_EXPORT_AUDIENCE,
@@ -99,26 +111,66 @@ export type KiloWebOutcome<T> =
 
 export const USER_DATA_EXPORT_DOWNLOAD_SCOPE =
   `${USER_DATA_EXPORT_AUDIENCE}:exports.download` as const;
+export const USER_DATA_EXPORT_DISPATCH_SCOPE =
+  `${USER_DATA_EXPORT_AUDIENCE}:exports.dispatch` as const;
+
+/** The Cloud Agent Next control scopes one operation each; a call names an organization only to
+ * mint an organization-bound token. */
+export type CloudAgentControlScope =
+  | 'cloud-agent-next:sessions.read'
+  | 'cloud-agent-next:sessions.write'
+  | 'cloud-agent-next:sessions.terminal'
+  | 'cloud-agent-next:sessions.preview'
+  | 'cloud-agent-next:sessions.delete';
 
 type AccountTokenTarget =
   | { scope: typeof UTS_PATS_MANAGE_SCOPE; org?: never }
   | { scope: typeof UTS_BOT_KEYS_MANAGE_SCOPE; org: string }
   /** The Kilo Chat credential, on that service's canonical origin; never another resource. */
   | { scope: typeof KILO_CHAT_USE_SCOPE; org?: never }
+  | { scope: 'event-service:events.subscribe'; org?: never }
+  | { scope: CloudAgentControlScope; org?: string }
+  | { scope: 'cloud-agent-next:pending-interactions.read'; org?: never }
+  | { scope: PersonalRuntimeControlScope; cloudSession: string; org?: never }
+  | { scope: 'cloud-agent-next:message-result.read'; org?: never }
+  | { scope: 'cloud-agent-next:session-history.hydrate'; org?: never }
+  | { scope: 'cloud-agent-next:preview-options.read'; org?: never }
   | {
       scope:
-        | 'cloud-agent-next:sessions.read'
-        | 'cloud-agent-next:pending-interactions.read'
         | 'cloud-agent-next:worktrees.delete-sole-session'
+        | 'cloud-agent-next:hosted-workspace-sessions.delete-personal'
+        | 'cloud-agent-next:environment-build.read'
         | 'session-ingest:sessions.read'
-        | 'session-ingest:sessions.share';
+        | 'session-ingest:sessions.share'
+        | typeof SESSION_INGEST_RENAME_NOTIFY_SCOPE
+        | 'session-ingest:sessions.delete-personal'
+        | typeof SESSION_INGEST_LIVE_CONNECT_SCOPE;
       org?: never;
     }
-  /** One tenant's allocation offers; the grant names that organization and only that one. */
-  | { scope: 'cloud-agent-next:allocation-offers.read'; org: string }
-  | { scope: typeof USER_DATA_EXPORT_DOWNLOAD_SCOPE; org?: never }
+  | { scope: 'session-sync:grants.exchange'; org?: string }
+  | { scope: typeof KILO_API_DEV_FIXTURES_WRITE_SCOPE; org?: never }
+  /** Exact organization-bound Cloud Agent reads. */
+  | {
+      scope: 'cloud-agent-next:allocation-offers.read' | 'cloud-agent-next:org-message-result.read';
+      org: string;
+    }
+  | {
+      scope: typeof USER_DATA_EXPORT_DOWNLOAD_SCOPE | typeof USER_DATA_EXPORT_DISPATCH_SCOPE;
+      org?: never;
+    }
   /** The account-wide live instance roster, on the Session Ingest origin. */
-  | { scope: typeof SESSION_INGEST_INSTANCES_READ_SCOPE; org?: never };
+  | { scope: typeof SESSION_INGEST_INSTANCES_READ_SCOPE; org?: never }
+  | { scope: 'git-token-service:github-user-authorizations.disconnect'; org?: never }
+  /**
+   * One tenant's live session roster, on the Session Ingest origin: personal
+   * when `org` is absent, exactly that organization when it is named.
+   */
+  | {
+      scope:
+        | typeof SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE
+        | typeof SESSION_INGEST_LIVE_COMMAND_SCOPE;
+      org?: string;
+    };
 
 export type KiloWebClient = {
   signRecoveryRequest(input: {
@@ -147,6 +199,20 @@ export type KiloWebClient = {
     target: AccountTokenTarget,
     signal?: AbortSignal
   ): Promise<KiloWebOutcome<{ token: string; sessionDeadline: number | null }>>;
+  /**
+   * A 60-second single-use ticket for one service route. `resource` is the ticket's audience (the
+   * route that redeems it); `resource_id` is the exact service object it opens.
+   */
+  mintAccountTicket(
+    handle: string,
+    target: {
+      scope: string;
+      purpose: BrowserSessionTicket['purpose'];
+      resource: string;
+      resource_id?: string;
+      org?: string;
+    }
+  ): Promise<KiloWebOutcome<BrowserSessionTicket>>;
   /** Ends only this session (its `sid` goes to the revocation feed). Safe to repeat. */
   endSession(handle: string): Promise<KiloWebOutcome<null>>;
 };
@@ -376,21 +442,60 @@ export function createKiloWebClient(config: {
         case KILO_CHAT_USE_SCOPE:
           resource = resourceOriginOf(config.environment, KILO_CHAT_AUDIENCE);
           break;
+        case 'event-service:events.subscribe':
+          resource = resourceOriginOf(config.environment, EVENT_SERVICE_AUDIENCE);
+          break;
         case 'cloud-agent-next:sessions.read':
+        case 'cloud-agent-next:sessions.write':
+        case 'cloud-agent-next:sessions.terminal':
+        case 'cloud-agent-next:sessions.preview':
+        case 'cloud-agent-next:sessions.delete':
         case 'cloud-agent-next:pending-interactions.read':
+        case PERSONAL_RUNTIME_CONTROL_SCOPES.interruptSession:
+        case PERSONAL_RUNTIME_CONTROL_SCOPES.cancelQueuedMessage:
+        case PERSONAL_RUNTIME_CONTROL_SCOPES.answerQuestion:
+        case PERSONAL_RUNTIME_CONTROL_SCOPES.rejectQuestion:
+        case PERSONAL_RUNTIME_CONTROL_SCOPES.answerPermission:
+        case 'cloud-agent-next:message-result.read':
+        case 'cloud-agent-next:session-history.hydrate':
+        case 'cloud-agent-next:preview-options.read':
         case 'cloud-agent-next:worktrees.delete-sole-session':
+        case 'cloud-agent-next:hosted-workspace-sessions.delete-personal':
         case 'cloud-agent-next:allocation-offers.read':
+        case 'cloud-agent-next:org-message-result.read':
+        case 'cloud-agent-next:environment-build.read':
           resource = resourceOriginOf(config.environment, CLOUD_AGENT_NEXT_AUDIENCE);
           break;
         case 'session-ingest:sessions.read':
         case 'session-ingest:sessions.share':
+        case SESSION_INGEST_RENAME_NOTIFY_SCOPE:
+        case 'session-ingest:sessions.delete-personal':
+        case SESSION_INGEST_LIVE_CONNECT_SCOPE:
           resource = resourceOriginOf(config.environment, SESSION_INGEST_AUDIENCE);
           break;
+        case 'session-sync:grants.exchange':
+          resource =
+            config.environment === 'development'
+              ? resourceOriginOf(config.environment, 'session-sync')
+              : null;
+          break;
+        case KILO_API_DEV_FIXTURES_WRITE_SCOPE:
+          resource =
+            config.environment === 'development'
+              ? resourceOriginOf(config.environment, KILO_API_AUDIENCE)
+              : null;
+          break;
         case USER_DATA_EXPORT_DOWNLOAD_SCOPE:
+        case USER_DATA_EXPORT_DISPATCH_SCOPE:
           resource = resourceOriginOf(config.environment, USER_DATA_EXPORT_AUDIENCE);
           break;
         case SESSION_INGEST_INSTANCES_READ_SCOPE:
+        case SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE:
+        case SESSION_INGEST_LIVE_COMMAND_SCOPE:
           resource = resourceOriginOf(config.environment, SESSION_INGEST_AUDIENCE);
+          break;
+        case 'git-token-service:github-user-authorizations.disconnect':
+          resource = resourceOriginOf(config.environment, 'git-token-service');
           break;
       }
       if (resource === null) {
@@ -404,6 +509,7 @@ export function createKiloWebClient(config: {
           scope: target.scope,
           resource,
           ...(target.org === undefined ? {} : { org: target.org }),
+          ...('cloudSession' in target ? { cloud_session: target.cloudSession } : {}),
         },
         BrowserMintResponseSchema,
         undefined,
@@ -500,6 +606,26 @@ export function createKiloWebClient(config: {
     },
 
     mintAccountTokenWithDeadline,
+
+    mintAccountTicket: (handle, target) =>
+      onHandle(handle, async () => {
+        const answer = await call(
+          UTS_BROWSER_SESSION_TICKET_PATH,
+          {
+            session_handle: handle,
+            scope: target.scope,
+            purpose: target.purpose,
+            resource: target.resource,
+            ...(target.resource_id === undefined ? {} : { resource_id: target.resource_id }),
+            ...(target.org === undefined ? {} : { org: target.org }),
+          },
+          BrowserSessionTicketSchema
+        );
+        if (answer.kind !== 'ok') return answer;
+        return answer.value.purpose === target.purpose && answer.value.audience === target.resource
+          ? answer
+          : malformed();
+      }),
 
     endSession: handle =>
       onHandle(handle, async () => {

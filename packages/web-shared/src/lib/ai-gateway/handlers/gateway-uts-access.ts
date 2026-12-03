@@ -7,6 +7,7 @@ import {
   KILO_GATEWAY_INFERENCE_SCOPE,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
+import { isBenchmarkBotGrant } from '../../user/benchmark-bot-grant';
 import { z } from 'zod';
 
 const SCOPE = KILO_GATEWAY_INFERENCE_SCOPE;
@@ -54,7 +55,7 @@ export async function verifyGatewayUtsAccess(
   authorization: string,
   verifier: Verifier<false>,
   context: VerifyContext<false>,
-  ci?: { payer: string | undefined; requestedOrganizationId: string | null }
+  chat?: { ci: boolean; payer: string | undefined; requestedOrganizationId: string | null }
 ) {
   const result = await verifier.verify(authorization, { issuer: 'uts', scope: SCOPE }, context);
   if (!result.ok) {
@@ -75,7 +76,7 @@ export async function verifyGatewayUtsAccess(
   if ('bot_user' in claims && claims.bot_user === true && isGatewayCiBotWorkload(clientId)) {
     const organizationId = org === null ? null : canonicalUuid(org);
     if (
-      !ci ||
+      !chat?.ci ||
       organizationId === null ||
       subject !== gatewayCiBotAccountId(organizationId) ||
       claims.req !== clientId ||
@@ -91,7 +92,7 @@ export async function verifyGatewayUtsAccess(
     if (claims.exp * 1000 <= Date.now()) {
       return { kind: 'refused', status: 401, error: 'invalid_token', reason: 'expired' } as const;
     }
-    const requested = ci.requestedOrganizationId;
+    const requested = chat.requestedOrganizationId;
     if (requested !== null && canonicalUuid(requested) !== organizationId) {
       return { kind: 'refused', status: 403, error: 'org_mismatch', reason: 'ci_payer' } as const;
     }
@@ -102,12 +103,24 @@ export async function verifyGatewayUtsAccess(
     claims.req !== undefined ||
     'bot_user' in claims
   ) {
+    if (chat && isBenchmarkBotGrant(claims)) {
+      const requested = chat.requestedOrganizationId;
+      if (requested !== null && canonicalUuid(requested) !== claims.org) {
+        return {
+          kind: 'refused',
+          status: 403,
+          error: 'org_mismatch',
+          reason: 'benchmark_org',
+        } as const;
+      }
+      return { kind: 'uts-benchmark', subject, organizationId: claims.org } as const;
+    }
     return insufficientScope('non_user_grant');
   }
   if (actor === null && isGatewayCiClientId(clientId)) {
-    const payer = parseCiPayer(ci?.payer);
+    const payer = parseCiPayer(chat?.payer);
     const payerOrganizationId = payer === null ? null : canonicalUuid(payer.organizationId);
-    if (!ci || !payer || payerOrganizationId === null || payer.subjects[clientId] !== subject) {
+    if (!chat || !payer || payerOrganizationId === null || payer.subjects[clientId] !== subject) {
       return insufficientScope('ci_not_allowed');
     }
     if (claims.sid !== undefined || claims.auth_time !== undefined || claims.amr !== undefined) {
@@ -119,7 +132,7 @@ export async function verifyGatewayUtsAccess(
     if (claims.exp * 1000 <= Date.now()) {
       return { kind: 'refused', status: 401, error: 'invalid_token', reason: 'expired' } as const;
     }
-    const requested = ci.requestedOrganizationId;
+    const requested = chat.requestedOrganizationId;
     if (org !== null || (requested !== null && canonicalUuid(requested) !== payerOrganizationId)) {
       return { kind: 'refused', status: 403, error: 'org_mismatch', reason: 'ci_payer' } as const;
     }

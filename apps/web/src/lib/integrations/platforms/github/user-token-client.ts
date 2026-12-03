@@ -2,8 +2,7 @@ import 'server-only';
 
 import { z } from 'zod';
 import { GIT_TOKEN_SERVICE_API_URL } from '@kilocode/web-shared/lib/config.server';
-import { generateBoundedInternalServiceToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
-import { GITHUB_USER_ACCESS_TOKEN_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import { gitTokenServiceAuth } from '../git-token-service-auth';
 
 export const GitHubUserAccessTokenOpSchema = z.discriminatedUnion('op', [
   z.object({ op: z.literal('fetch') }).strict(),
@@ -138,36 +137,29 @@ async function callTokenService(
   if (!GIT_TOKEN_SERVICE_API_URL) {
     return { status: 'temporarily_unavailable' };
   }
-  const serviceToken = await generateBoundedInternalServiceToken(userId, {
-    expiresIn: TOKEN_EXPIRY.fiveMinutes,
-    audience: GITHUB_USER_ACCESS_TOKEN_AUDIENCE,
-  });
+  const path = '/internal/github-user-authorizations/token';
+  const requestBody = JSON.stringify(body);
   let response: Response;
+  let sts: boolean;
   try {
-    response = await fetch(
-      `${GIT_TOKEN_SERVICE_API_URL}/internal/github-user-authorizations/token`,
-      {
-        method: 'POST',
-        headers: {
-          Accept: 'application/json',
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${serviceToken}`,
-        },
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-      }
-    );
+    const { headers, redirect } = await gitTokenServiceAuth(path, userId, undefined, requestBody);
+    sts = redirect === 'error';
+    response = await fetch(`${GIT_TOKEN_SERVICE_API_URL}${path}`, {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+        ...headers,
+      },
+      body: requestBody,
+      ...(redirect === undefined ? {} : { redirect }),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
   } catch {
     return { status: 'temporarily_unavailable' };
   }
-  if (response.status === 503) {
-    return { status: 'temporarily_unavailable' };
-  }
-  if (response.status === 400 || response.status === 401) {
-    // Surface upstream contract errors as a non-retryable disconnected result.
-    // 400 invalid_request and 401 unauthorized both indicate the request is
-    // structurally wrong / not authenticated; the caller should treat the
-    // user as needing to reconnect.
+  if (!sts && (response.status === 400 || response.status === 401)) {
+    // Preserve the legacy response mapping. STS errors do not describe GitHub connection state.
     return { status: 'disconnected', reason: 'not_connected' };
   }
   if (!response.ok) {

@@ -127,6 +127,10 @@ const baseSession: CliSessionV2 = {
   live_summary: null,
   briefing_excerpt: null,
   briefing_excerpt_scope_changed_at: null,
+  live_roster_fence: null,
+  live_roster_claim_incarnation: null,
+  live_roster_claim_fence: null,
+  live_roster_lease_expires_at: null,
   created_at: INITIAL_TIME,
   updated_at: INITIAL_TIME,
 };

@@ -58,6 +58,7 @@ import {
 import {
   createFakeCredentialBroker,
   fakeOutboundContainerId,
+  fakeRuntimeProxyOrigin,
   installFakeSandboxEnv,
   type FakeCredentialBroker,
 } from './helpers/fake-credentials.js';
@@ -360,7 +361,12 @@ async function prepareWarmRoute(
   stub: DurableObjectStub<SandboxControlV2>,
   provider: FakeProvider,
   input: ControlPlanePrepareInput = prepareInput(SESSION),
-  runtimeContract: 'legacy' | 'worktree' = 'worktree'
+  runtimeContract: 'legacy' | 'worktree' = 'worktree',
+  connectOptions: {
+    workspaceConfiguration?: boolean;
+    runtimeInstructions?: boolean;
+    reviewPublication?: boolean;
+  } = {}
 ): Promise<{
   wrapper: FakeWrapper;
   prepareFrame: ControlPlaneWrapperFrame | null;
@@ -375,7 +381,12 @@ async function prepareWarmRoute(
   const credential = launchEnv.SANDBOX_CONTROL_CREDENTIAL;
   const allocationId = launchEnv.CONTROL_PLANE_ALLOCATION_ID;
   if (!credential || !allocationId) throw new Error('launch environment is missing identity');
-  const wrapper = await FakeWrapper.connect({ sandboxId: SANDBOX_ID, credential, runtimeContract });
+  const wrapper = await FakeWrapper.connect({
+    sandboxId: SANDBOX_ID,
+    credential,
+    runtimeContract,
+    ...connectOptions,
+  });
   expect(await wrapper.hello({ wrapperId: 'wr_1', allocationId })).toEqual({
     type: 'welcome',
     protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION,
@@ -1349,6 +1360,7 @@ describe('SandboxControlV2 credentials (B3)', () => {
       sessionId: SESSION,
       kiloSessionId: kiloSessionIdFor(SESSION),
       directory: routeSpec(SESSION).directory,
+      originProof: await fakeRuntimeProxyOrigin(SANDBOX_ID, 'vercel'),
     });
     if (fence === null) throw new Error('missing proxy fence');
     const peer = createRuntimeProxyMintingPeer(env, sessionId => ({
@@ -1467,12 +1479,14 @@ describe('SandboxControlV2 credentials (B3)', () => {
     expect(before.members).toHaveLength(2);
     expect(before.kilo.runtimeProxy.members).toHaveLength(2);
     await stub.release({ sessionId: SESSION });
+    const originProof = await fakeRuntimeProxyOrigin(SANDBOX_ID, 'vercel');
     const fence = (sessionId: string) =>
       stub.getRuntimeCredentialProxyFence({
         ownerId: 'user_123',
         sessionId,
         kiloSessionId: kiloSessionIdFor(sessionId),
         directory: '/workspace/shared_modern',
+        originProof,
       });
     expect(await fence(SESSION)).toBeNull();
     expect(await fence(SESSION_NEXT)).not.toBeNull();
@@ -2030,6 +2044,72 @@ describe('SandboxControlV2 credentials (B3)', () => {
       expect(refreshed.permission).toEqual(input.spec.permission);
     }
   );
+
+  it('projects and preserves the trusted GitLab publication target for a code review', async () => {
+    const provider = createFakeProvider();
+    const { stub } = await setupSyntheticVercel(provider);
+    const input = prepareInput(SESSION, {
+      ...credentialsSource(SESSION, {
+        repository: { type: 'gitlab', url: SCM_REPOSITORIES.gitlab.url, mergeRequestIid: 7 },
+      }),
+      createdOnPlatform: 'code-review',
+    });
+    const { prepareFrame } = await prepareWarmRoute(stub, provider, input, 'worktree', {
+      reviewPublication: true,
+    });
+    if (prepareFrame?.type !== 'session.prepare') throw new Error('missing prepare frame');
+    const expectedTarget = {
+      platform: 'gitlab',
+      projectPath: 'acme/widgets',
+      mergeRequestIid: 7,
+    };
+    expect(prepareFrame.spec.reviewPublicationTarget).toEqual(expectedTarget);
+    const refreshed = JSON.parse((await readRouteRow(stub, SESSION))?.spec ?? '{}');
+    expect(refreshed.reviewPublicationTarget).toEqual(expectedTarget);
+  });
+
+  it('omits the publication target from a pre-deploy wrapper but keeps it stored', async () => {
+    const provider = createFakeProvider();
+    const { stub } = await setupSyntheticVercel(provider);
+    const input = prepareInput(SESSION, {
+      ...credentialsSource(SESSION, {
+        repository: { type: 'gitlab', url: SCM_REPOSITORIES.gitlab.url, mergeRequestIid: 7 },
+      }),
+      createdOnPlatform: 'code-review',
+    });
+    const { prepareFrame } = await prepareWarmRoute(stub, provider, input);
+    if (prepareFrame?.type !== 'session.prepare') throw new Error('missing prepare frame');
+    expect(prepareFrame.spec).not.toHaveProperty('reviewPublicationTarget');
+    // The stored route always retains the trusted target; only the wire projection
+    // is capability-gated, so an absent capability never fails the route.
+    const stored = JSON.parse((await readRouteRow(stub, SESSION))?.spec ?? '{}');
+    expect(stored.reviewPublicationTarget).toEqual({
+      platform: 'gitlab',
+      projectPath: 'acme/widgets',
+      mergeRequestIid: 7,
+    });
+  });
+
+  it('sends the publication target on an attach to a capable wrapper', async () => {
+    const provider = createFakeProvider();
+    const { stub } = await setupSyntheticVercel(provider);
+    const input = prepareInput(SESSION, {
+      ...credentialsSource(SESSION, {
+        repository: { type: 'gitlab', url: SCM_REPOSITORIES.gitlab.url, mergeRequestIid: 7 },
+      }),
+      createdOnPlatform: 'code-review',
+    });
+    const { prepareFrame } = await prepareWarmRoute(stub, provider, input, 'worktree', {
+      workspaceConfiguration: true,
+      reviewPublication: true,
+    });
+    if (prepareFrame?.type !== 'session.attach') throw new Error('missing attach frame');
+    expect(prepareFrame.spec.reviewPublicationTarget).toEqual({
+      platform: 'gitlab',
+      projectPath: 'acme/widgets',
+      mergeRequestIid: 7,
+    });
+  });
 
   it('re-issues below one hour with fresh tokens and sends session.credentials before prompts', async () => {
     const provider = createFakeProvider();
@@ -3568,6 +3648,7 @@ describe('SandboxControlV2 cold grant rejection diagnostics', () => {
           },
           applyPolicy: async () => true,
           publishGrant: () => {},
+          announceRestart: () => {},
         } as unknown as RouteContext;
         await startAttempt(ctx, routeSpec(SESSION), credentialsSource(SESSION), null);
       });

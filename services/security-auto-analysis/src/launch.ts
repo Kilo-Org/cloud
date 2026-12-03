@@ -2,11 +2,13 @@ import { randomUUID } from 'crypto';
 import { z } from 'zod';
 import type { WorkerDb } from '@kilocode/db/client';
 import { deriveCallbackToken } from '@kilocode/worker-utils';
+import { readUnconfirmedSessionRegistration } from '@kilocode/worker-utils/cloud-agent-next-client';
 import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
 import { buildSecurityFindingAnalysisInput } from '@kilocode/worker-utils/security-remediation-policy';
 import {
   clearSupersededAnalysisStatus,
   getSecurityFindingById,
+  markScheduledAnalysisRegistrationUnconfirmed,
   setFindingPending,
   tryAcquireAnalysisStartLease,
   type SecurityFindingRecord,
@@ -115,6 +117,8 @@ type StartSecurityAnalysisParams = {
     api_token_pepper: string | null;
   };
   githubToken?: string;
+  /** Current repository name, resolved from the finding's immutable repository ID. */
+  githubRepo?: string;
   triageModel: string;
   analysisModel: string;
   analysisMode: AnalysisMode;
@@ -133,7 +137,7 @@ type StartSecurityAnalysisParams = {
   lifecycleClaim: AnalysisStartLifecycleClaim;
 };
 
-export function buildSecurityAnalysisCallbackTarget(
+export async function buildSecurityAnalysisCallbackTarget(
   env: Pick<
     CloudflareEnv,
     | 'SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE'
@@ -141,18 +145,28 @@ export function buildSecurityAnalysisCallbackTarget(
     | 'SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL'
   >,
   findingId: string,
-  callbackToken: string,
+  callbackTokenSecret: string,
   attemptToken: string
-): {
-  url: string;
-  headers: { 'X-Callback-Token': string };
-} {
+): Promise<{ url: string; headers: Record<string, string> }> {
+  const resourceParts = [findingId, attemptToken];
+  const headers: Record<string, string> = {
+    'X-Callback-Token': await deriveCallbackToken({
+      secret: callbackTokenSecret,
+      scope: 'security-analysis-callback',
+      resourceParts,
+    }),
+  };
   const encodedAttemptToken = encodeURIComponent(attemptToken);
   if (env.SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE === 'web') {
     const baseUrl = env.SECURITY_ANALYSIS_CALLBACK_WEB_BASE_URL.replace(/\/$/, '');
+    headers['X-Security-Analysis-Attempt-Proof'] = await deriveCallbackToken({
+      secret: callbackTokenSecret,
+      scope: 'security-analysis-attempt-proof',
+      resourceParts,
+    });
     return {
       url: `${baseUrl}/api/internal/security-analysis-callback/${findingId}?attempt=${encodedAttemptToken}`,
-      headers: { 'X-Callback-Token': callbackToken },
+      headers,
     };
   }
 
@@ -165,7 +179,7 @@ export function buildSecurityAnalysisCallbackTarget(
 
   return {
     url: `${baseUrl}/internal/security-analysis-callback/${findingId}?attempt=${encodedAttemptToken}`,
-    headers: { 'X-Callback-Token': callbackToken },
+    headers,
   };
 }
 
@@ -174,6 +188,7 @@ export type StartSecurityAnalysisResult = {
   error?: string;
   triageOnly?: boolean;
   failureNeedsLifecycleTransition?: boolean;
+  registrationUnconfirmed?: true;
   /**
    * Declared classification of a failed start. Callers must use it instead of
    * classifying `error` text when it is present.
@@ -257,11 +272,25 @@ export async function startSecurityAnalysis(
 
     // The pending write follows admission, and the caller's start-failed
     // transition releases the reservation this write records.
-    await setFindingPending(
+    const selector = params.env.SECURITY_ANALYSIS_RESULT_READ_AUTH;
+    const pending = await setFindingPending(
       params.db,
-      params.findingId,
-      skipTriage ? (finding.analysis ?? null) : null
+      params.lifecycleClaim,
+      skipTriage ? (finding.analysis ?? null) : null,
+      { phase: 'reserve', selector }
     );
+    if (pending === 'stale') {
+      await clearSupersededAnalysisStatus(params.db, params.lifecycleClaim);
+      return { started: false, error: 'Finding was superseded during analysis' };
+    }
+    if (pending === 'invalid-selector') {
+      return {
+        started: false,
+        error: 'Invalid security analysis result credential selection',
+        failureNeedsLifecycleTransition: true,
+        failureCode: 'PERMISSION_DENIED_PERMANENT',
+      };
+    }
 
     const triageToken = await generateTriageToken(
       params.actorUser,
@@ -329,33 +358,50 @@ export async function startSecurityAnalysis(
       correlationId,
     };
 
-    await setFindingPending(params.db, params.findingId, partialAnalysis);
+    if (
+      (await setFindingPending(params.db, params.lifecycleClaim, partialAnalysis, {
+        phase: 'prepare',
+      })) !== 'written'
+    ) {
+      await clearSupersededAnalysisStatus(params.db, params.lifecycleClaim);
+      return { started: false, error: 'Finding was superseded during analysis' };
+    }
 
     const attemptToken = params.lifecycleClaim.claimToken;
     const callbackTarget =
       securityBindingTarget(params.env, 'analysis', params.findingId, attemptToken) ??
-      buildSecurityAnalysisCallbackTarget(
+      (await buildSecurityAnalysisCallbackTarget(
         params.env,
         params.findingId,
-        await deriveCallbackToken({
-          secret: params.callbackTokenSecret,
-          scope: 'security-analysis-callback',
-          resourceParts: [params.findingId, attemptToken],
-        }),
+        params.callbackTokenSecret,
         attemptToken
-      );
+      ));
 
     const prepareInput = {
       prompt: buildAnalysisPrompt(finding),
       mode: 'code',
       model: params.analysisModel,
-      githubRepo: finding.repo_full_name,
+      githubRepo: params.githubRepo ?? finding.repo_full_name,
       githubToken: params.githubToken,
       kilocodeOrganizationId: finding.owned_by_organization_id ?? undefined,
       createdOnPlatform: 'security-agent',
       callbackTarget,
+      // A finding with a repository ID binds the sandbox credentials to that ID for the whole
+      // session, so a later rename or reused name cannot redirect them.
+      ...(finding.provider_repository_id && finding.platform_integration_id
+        ? {
+            githubIntegrationId: finding.platform_integration_id,
+            githubRepositoryId: Number(finding.provider_repository_id),
+          }
+        : {}),
     };
 
+    if (
+      params.lifecycleClaim.source === 'scheduled' &&
+      !(await markScheduledAnalysisRegistrationUnconfirmed(params.db, params.lifecycleClaim))
+    ) {
+      return { started: false, error: 'Finding was superseded during analysis' };
+    }
     const prepareResponse = await params.env.CLOUD_AGENT_NEXT.fetch(
       new Request('https://cloud-agent-next/trpc/prepareSession', {
         method: 'POST',
@@ -369,10 +415,19 @@ export async function startSecurityAnalysis(
     );
 
     if (!prepareResponse.ok) {
-      const errorText = (await prepareResponse.text()).replaceAll(attemptToken, '[redacted]');
+      const body = await prepareResponse.text();
+      const unconfirmed = readUnconfirmedSessionRegistration(prepareResponse.status, body);
+      if (unconfirmed) {
+        return {
+          started: false,
+          error: unconfirmed.message,
+          registrationUnconfirmed: true,
+          failureNeedsLifecycleTransition: true,
+        };
+      }
       return {
         started: false,
-        error: errorText,
+        error: body.replaceAll(attemptToken, '[redacted]'),
         failureNeedsLifecycleTransition: true,
       };
     }

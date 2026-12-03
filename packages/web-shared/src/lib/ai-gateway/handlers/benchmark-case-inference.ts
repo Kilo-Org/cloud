@@ -2,21 +2,51 @@ import 'server-only';
 
 import {
   BENCHMARK_ADMISSION_HEADER,
+  BENCHMARK_CASE_INFERENCE_GATEWAY_PATH,
   BENCHMARK_MODEL_REQUEST_ID_HEADER,
   BENCHMARK_USAGE_ID_HEADER,
   BenchmarkInferenceApiSchema,
   type BenchmarkGatewayAssignment,
+  type BenchmarkCaseInferenceMisconfigured,
   type BenchmarkInferenceApi,
 } from '@kilocode/auto-routing-contracts';
 import { NextRequest } from 'next/server';
 import { timingSafeEqual } from '@kilocode/encryption';
+import { STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE, STS_ISSUERS } from '@kilocode/sts-contracts';
+import { createVerifier, httpJwksSource, type Verifier } from '@kilocode/verify';
+import { waitUntil } from '@vercel/functions';
+import { internalCredentialAcceptance } from '@kilocode/worker-utils/internal-service-receiver';
+import { observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
 import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
 import { handleLlmProxyRequest } from '@kilocode/web-shared/lib/ai-gateway/handlers/llm-proxy';
 import type { BenchmarkCaseContext } from '@kilocode/web-shared/lib/ai-gateway/handlers/llm-proxy';
 import {
   benchmarkRefusalResponse,
+  readBenchmarkAssignment,
+  type BenchmarkAssignmentVerification,
   verifyBenchmarkAssignment,
 } from '@kilocode/web-shared/lib/ai-gateway/benchmark-case-admission';
+
+const { audience, scope } = STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE;
+const issuer = STS_ISSUERS.production;
+const routePath = `/api/v1${BENCHMARK_CASE_INFERENCE_GATEWAY_PATH}`;
+const resource = `https://ai-gateway.kilo.ai${routePath}`;
+const metadataUrl = `https://ai-gateway.kilo.ai/.well-known/oauth-protected-resource${routePath}`;
+const JWS_BEARER = /^Bearer +[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+ *$/i;
+let verifier: Verifier<false> | undefined;
+
+export function handleBenchmarkCaseInferenceMetadata(): Response {
+  const mode = internalCredentialAcceptance(process.env.BENCHMARK_CASE_INFERENCE_CREDENTIAL_ACCEPT);
+  if (!mode?.sts || process.env.VERCEL_ENV !== 'production') {
+    return new Response(null, { status: 404 });
+  }
+  return Response.json({
+    resource,
+    authorization_servers: [issuer],
+    bearer_methods_supported: ['header'],
+    scopes_supported: [scope],
+  });
+}
 
 const API_PATH: Record<BenchmarkInferenceApi, string> = {
   'chat/completions': '/api/v1/chat/completions',
@@ -79,35 +109,113 @@ export function rebuildBenchmarkProxyRequest(
   });
 }
 
-/**
- * The gateway's internal benchmark route.
- *
- * The Worker authenticates with a purpose-separated HMAC over the whole assignment, and this
- * handler rebuilds a normal `/api/v1/<api>` request for the unmodified LLM proxy. The proxy
- * then runs the same authentication, balance, organization policy, provider privacy, guardrail
- * and usage writer paths as any other inference request: a benchmark case is billed through
- * native usage, never through a second accounting mechanism.
- *
- * The assignment reaches the proxy only as an option (never as a header the proxy trusts), so
- * a public caller cannot forge one.
- */
-export async function handleBenchmarkCaseInference(request: Request): Promise<Response> {
-  let secret: string;
-  try {
-    secret = await readInternalApiSecret();
-  } catch {
-    // The secret source is unavailable: a retryable infrastructure refusal, before the body is
-    // read or the proxy runs. The error is neither logged nor returned.
-    return benchmarkRefusalResponse('admission_unavailable', true);
+async function authenticateCaseInference(
+  request: Request
+): Promise<BenchmarkAssignmentVerification> {
+  const unavailable = (): BenchmarkAssignmentVerification => ({
+    ok: false,
+    response: benchmarkRefusalResponse('admission_unavailable', true),
+  });
+  const refused = (
+    status: 400 | 401 | 403 = 401,
+    headers: Record<string, string> = {}
+  ): BenchmarkAssignmentVerification => ({
+    ok: false,
+    response: Response.json(
+      {
+        error: {
+          code: status === 403 ? 'insufficient_scope' : 'benchmark_assignment_invalid',
+          reason: 'assignment_invalid',
+          retryable: false,
+        },
+      },
+      { status, headers: { ...headers, 'x-kilo-benchmark-admission': 'refused' } }
+    ),
+  });
+  const mode = internalCredentialAcceptance(process.env.BENCHMARK_CASE_INFERENCE_CREDENTIAL_ACCEPT);
+  if (mode === null) {
+    console.error(
+      JSON.stringify({
+        event: 'internal_receiver_misconfigured',
+        receiver: 'ai-gateway',
+        route: 'benchmark_case_inference',
+        reason: 'accept_mode',
+      })
+    );
+    return {
+      ok: false,
+      response: Response.json(
+        {
+          error: {
+            code: 'server_misconfigured',
+            reason: 'server_misconfigured',
+            retryable: false,
+          },
+        } satisfies BenchmarkCaseInferenceMisconfigured,
+        {
+          status: 500,
+          headers: { 'cache-control': 'no-store', [BENCHMARK_ADMISSION_HEADER]: 'refused' },
+        }
+      ),
+    };
   }
-  if (!secret) {
-    return new Response(JSON.stringify({ error: { code: 'not_configured' } }), {
-      status: 503,
-      headers: { 'content-type': 'application/json' },
+  if (!mode.legacy && !mode.sts) return refused();
+  const authorization = request.headers.get('authorization');
+  const metadata = `resource_metadata="${metadataUrl}"`;
+  if (authorization?.includes(',')) {
+    if (!mode.sts) return refused();
+    return refused(400, { 'www-authenticate': `Bearer error="invalid_request", ${metadata}` });
+  }
+  if (mode.legacy && (!mode.sts || !authorization || !JWS_BEARER.test(authorization))) {
+    try {
+      const secret = await readInternalApiSecret();
+      if (!secret) {
+        return {
+          ok: false,
+          response: Response.json({ error: { code: 'not_configured' } }, { status: 503 }),
+        };
+      }
+      const checked = await verifyBenchmarkAssignment(request.headers, secret);
+      if (mode.sts && !checked.ok && checked.response.status === 401) {
+        checked.response.headers.set(
+          'www-authenticate',
+          authorization ? `Bearer error="invalid_token", ${metadata}` : `Bearer ${metadata}`
+        );
+      }
+      return checked;
+    } catch {
+      return unavailable();
+    }
+  }
+  if (process.env.VERCEL_ENV !== 'production') return unavailable();
+  verifier ??= createVerifier({
+    audience,
+    environment: 'production',
+    sts: { issuer, jwks: httpJwksSource(issuer) },
+    resourceMetadataUrl: metadataUrl,
+  });
+  const result = await verifier.verify(authorization, { issuer: 'sts', scope }, { waitUntil });
+  if (!result.ok) {
+    if (result.status >= 500) return unavailable();
+    const status = result.status === 403 ? 403 : result.status === 400 ? 400 : 401;
+    return refused(status, result.headers);
+  }
+  if (result.caller.kind !== 'service' || result.caller.workload !== 'auto-routing-benchmark') {
+    return refused(403, {
+      'cache-control': 'no-store',
+      'www-authenticate': `Bearer error="insufficient_scope", scope="${scope}", ${metadata}`,
     });
   }
+  const read = readBenchmarkAssignment(request.headers);
+  if (read.ok) {
+    observeInternalAuth('ai-gateway', 'benchmark_case_inference', 'sts', result.caller.workload);
+  }
+  return read;
+}
 
-  const verified = await verifyBenchmarkAssignment(request.headers, secret);
+/** The LLM proxy checks the assignment's persisted case and one-use admission before inference. */
+export async function handleBenchmarkCaseInference(request: Request): Promise<Response> {
+  const verified = await authenticateCaseInference(request);
   if (!verified.ok) return verified.response;
   const { assignment } = verified;
 

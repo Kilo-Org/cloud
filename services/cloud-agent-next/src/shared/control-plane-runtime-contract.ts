@@ -11,6 +11,13 @@ export const RUNTIME_INSTRUCTIONS_VERSION = '1';
 export const RUNTIME_WEB_SEARCH_HEADER = 'x-kilo-runtime-web-search';
 export const RUNTIME_WEB_SEARCH_VERSION = '2';
 
+// Advertised on the upgrade by wrappers that understand
+// `reviewPublicationTarget`. Older Workers ignore the unknown header, and older
+// wrappers reject the field, so the union of both support levels is the Sandbox
+// DO's projection decision.
+export const REVIEW_PUBLICATION_HEADER = 'x-kilo-review-publication';
+export const REVIEW_PUBLICATION_VERSION = '1';
+
 export const KILO_CLI_VERSION_HEADER = 'x-kilo-cli-version';
 export const WRAPPER_VERSION_HEADER = 'x-kilo-wrapper-version';
 

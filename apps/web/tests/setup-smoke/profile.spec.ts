@@ -8,6 +8,7 @@ test.describe('local setup smoke', () => {
   test.use({ storageState: { cookies: [], origins: [] } });
 
   test('signs in with fake auth and renders the profile page', async ({ page }) => {
+    test.setTimeout(90_000);
     const uniqueId = randomUUID().slice(0, 8);
     const testEmail = `setup-smoke-${uniqueId}+stytchpass@example.com`;
     const signInUrl = `/users/sign_in?fakeUser=${encodeURIComponent(testEmail)}&callbackPath=${encodeURIComponent('/profile')}`;
@@ -39,7 +40,10 @@ test.describe('local setup smoke', () => {
     }
 
     await page.goto(signInUrl);
-    await page.waitForURL(url => url.pathname === '/profile', { timeout: 30_000 });
+    // The local stack serves UTS browser sessions, so every sign-in confirms this browser.
+    await page.waitForURL(url => url.pathname === '/users/sign_in/finish', { timeout: 30_000 });
+    await page.getByRole('button', { name: 'Continue' }).click();
+    await page.waitForURL(url => url.pathname === '/profile', { timeout: 60_000 });
 
     const profileCard = page.getByRole('region', { name: 'User profile' });
     await expect(profileCard).toBeVisible({ timeout: 30_000 });

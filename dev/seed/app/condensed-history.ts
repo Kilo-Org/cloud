@@ -1,7 +1,6 @@
 import { execFileSync } from 'node:child_process';
 
 import { cli_sessions_v2, kilocode_users } from '@kilocode/db/schema';
-import { signKiloToken } from '@kilocode/worker-utils';
 import { and, eq, or } from 'drizzle-orm';
 
 import type { SeedResult } from '../index';
@@ -16,7 +15,7 @@ import {
   parseSessionIngestServiceStatus,
   type SessionIngestItem,
 } from '../lib/mobile-sheet-fixtures';
-import { seedTokenSigningParams } from '../lib/token-signing';
+import { localUtsAccessToken } from '../lib/local-user-token';
 
 export const usage = '<email> [--legacy-runtime]';
 
@@ -339,13 +338,6 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
 
   const { email, legacyRuntime } = parseArgs(args);
 
-  const secret = process.env.NEXTAUTH_SECRET;
-  if (!secret) {
-    throw new Error(
-      'NEXTAUTH_SECRET is not set for this worktree. Ensure local env is prepared (pnpm dev:worktree:prepare).'
-    );
-  }
-
   assertLocalSeedDatabase('app:condensed-history');
   const normalizedEmail = normalizeSeedEmail(email);
   const db = getSeedDb();
@@ -353,8 +345,6 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
     .select({
       userId: kilocode_users.id,
       email: kilocode_users.google_user_email,
-      apiTokenPepper: kilocode_users.api_token_pepper,
-      isAdmin: kilocode_users.is_admin,
     })
     .from(kilocode_users)
     .where(
@@ -379,12 +369,13 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
 
   const [user] = resolvedMatches;
 
-  const { token } = await signKiloToken({
-    userId: user.userId,
-    pepper: user.apiTokenPepper,
-    secret,
-    ...seedTokenSigningParams(TOKEN_EXPIRES_SECONDS),
-    extra: user.isAdmin ? { isAdmin: true } : undefined,
+  const { token } = await localUtsAccessToken({
+    account: { userId: user.userId, email: user.email },
+    scope: 'session-ingest:sessions.write',
+  });
+  const { token: readToken } = await localUtsAccessToken({
+    account: { userId: user.userId, email: user.email },
+    scope: 'session-ingest:sessions.read',
   });
 
   const serviceStatus = parseSessionIngestServiceStatus(readSessionIngestStatusJson());
@@ -410,7 +401,7 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
   } satisfies typeof cli_sessions_v2.$inferInsert);
 
   await ingestSession(sessionIngestUrl, SESSION_ID, token, buildCondensedHistoryIngestItems());
-  const messageCount = await pollForMessages(sessionIngestUrl, SESSION_ID, token);
+  const messageCount = await pollForMessages(sessionIngestUrl, SESSION_ID, readToken);
 
   console.log('');
   console.log('Seeded a "Condensed history" cloud-agent transcript (60 messages).');

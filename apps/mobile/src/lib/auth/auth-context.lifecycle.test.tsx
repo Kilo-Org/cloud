@@ -20,7 +20,12 @@ import { type AuthSignOutCause } from './sign-out-telemetry';
 import { clearRecentPrs } from '@/lib/pr-review/recent-prs';
 
 const uts = vi.hoisted(() => ({ authorize: vi.fn(), renew: vi.fn(), revoke: vi.fn() }));
-vi.mock('./uts-login', () => ({ authorizeMobile: uts.authorize }));
+vi.mock('./uts-login', () => ({
+  authorizeMobile: uts.authorize,
+  discardMobileSession: async (session: { refreshToken: string }) => {
+    await Promise.resolve(uts.revoke(session.refreshToken)).catch(() => undefined);
+  },
+}));
 vi.mock('./uts-protocol', async importOriginal => {
   const actual = await importOriginal<typeof UtsProtocolModule>();
   return { ...actual, requestUtsTokens: uts.renew, revokeMobileGrant: uts.revoke };

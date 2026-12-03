@@ -372,15 +372,10 @@ it('only admits bulk with live scoped authority and rejects unqualified snapshot
       )
     ).rows[0]?.fresh_until
   ).toEqual(committedBefore);
-  // With the dormant selector off the receiver answers before it reaches the fence.
-  expect(
-    (
-      await post(BULK_HEARTBEAT_PATH, heartbeat(), syncScope, {
-        configured: null,
-        bulkRequested: false,
-      })
-    ).status
-  ).toBe(503);
+  // With the dormant selector off no receiver route exists, so the fence is unreachable.
+  await expect(
+    post(BULK_HEARTBEAT_PATH, heartbeat(), syncScope, { configured: null, bulkRequested: false })
+  ).rejects.toThrow('The fixture route did not respond');
 });
 
 it('reads one request-scoped registration for the admitted bulk receiver', async () => {

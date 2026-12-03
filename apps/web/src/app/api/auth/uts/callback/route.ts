@@ -7,6 +7,7 @@ import {
   completeBrowserSignIn,
   nextAuthSessionCookieWrite,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { runAfterResponse } from '@/lib/after-response';
 import { recordAuthEvent } from '@/lib/auth/auth-audit';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { cookieValues } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
@@ -185,12 +186,16 @@ export async function GET(request: NextRequest): Promise<Response> {
           status: 503,
           text: 'This browser could not confirm its sign-in.',
         });
-      // The browser now has a published successor. Retirement must not turn it into a failed callback.
-      for (const handle of outcome.priorHandlesToEnd ?? []) {
-        const ended = await setup.client.endSession(handle).catch(() => null);
-        if (ended?.kind !== 'ok' && ended?.kind !== 'invalid_session') {
-          warnExceptInTest('Could not retire the previous UTS browser session');
-        }
+      const priorHandles = outcome.priorHandlesToEnd ?? [];
+      if (priorHandles.length > 0) {
+        await runAfterResponse(async () => {
+          for (const handle of priorHandles) {
+            const ended = await setup.client.endSession(handle).catch(() => null);
+            if (ended?.kind !== 'ok' && ended?.kind !== 'invalid_session') {
+              warnExceptInTest('Could not retire the previous UTS browser session');
+            }
+          }
+        });
       }
       await recordAuthEvent(audit, {
         action: 'auth.sign_in',
@@ -203,7 +208,7 @@ export async function GET(request: NextRequest): Promise<Response> {
         setCookies: [
           ...setCookies,
           ...outcome.setCookies.slice(1, 2),
-          ...(outcome.priorHandlesToEnd !== undefined &&
+          ...(priorHandles.length > 0 &&
           cookieValues(cookieHeader, setup.cookies.session).length > 0
             ? [clearedCookie(setup, setup.cookies.session)]
             : []),

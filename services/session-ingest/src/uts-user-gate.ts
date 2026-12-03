@@ -1,0 +1,98 @@
+import { createUtsUserGate, type UtsUserGateConfig } from '@kilocode/worker-uts-auth';
+import {
+  developmentScopeEntry,
+  SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE,
+  SESSION_INGEST_DEV_CONNECTIONS_MANAGE_SCOPE,
+  SESSION_INGEST_INSTANCES_READ_SCOPE,
+  SESSION_INGEST_LIVE_CONNECT_SCOPE,
+} from '@kilocode/uts-contracts';
+import type {
+  BrowserSessionCheckContext,
+  BrowserSessionRecord,
+  RecordCheckResult,
+} from '@kilocode/verify';
+
+import type { Env } from './env';
+
+/**
+ * The one user-route gate of this Worker, at module scope so its verifier, key set and held feed
+ * copy serve every later request of the isolate (the middleware and the connection DO share it).
+ *
+ * `connect` is the account-wide live relay ticket mint. It is personal by construction: the
+ * account-wide roster is explicit and revocable through the same `sid`, and no organization token
+ * can act for it.
+ */
+export type SessionIngestUserRoute =
+  | 'read'
+  | 'write'
+  | 'share'
+  | 'connect'
+  | 'instances'
+  | 'ingest'
+  | 'active-sessions'
+  | 'live-register';
+export type SessionIngestUtsRoute = SessionIngestUserRoute | 'dev-cli';
+
+const userGateConfig: UtsUserGateConfig<SessionIngestUserRoute> = {
+  audience: 'session-ingest',
+  routes: {
+    read: { scope: 'session-ingest:sessions.read', requiresSession: true, org: 'forbidden' },
+    write: { scope: 'session-ingest:sessions.write', requiresSession: true, org: 'forbidden' },
+    ingest: { scope: 'session-ingest:sessions.write', requiresSession: true, org: 'optional' },
+    share: { scope: 'session-ingest:sessions.share', requiresSession: true, org: 'forbidden' },
+    'active-sessions': {
+      scope: SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE,
+      requiresSession: true,
+      org: 'optional',
+    },
+    'live-register': {
+      scope: 'session-ingest:live.register',
+      requiresSession: true,
+      org: 'optional',
+    },
+    connect: {
+      scope: SESSION_INGEST_LIVE_CONNECT_SCOPE,
+      requiresSession: true,
+      org: 'forbidden',
+    },
+    instances: {
+      scope: SESSION_INGEST_INSTANCES_READ_SCOPE,
+      requiresSession: true,
+      org: 'forbidden',
+    },
+  },
+};
+
+export const userGate = createUtsUserGate(userGateConfig);
+
+// The account-wide fixture socket has a separate scope issued only by local UTS.
+export const developmentUserGate = createUtsUserGate({
+  ...userGateConfig,
+  routes: {
+    ...userGateConfig.routes,
+    'dev-cli': {
+      scope: SESSION_INGEST_DEV_CONNECTIONS_MANAGE_SCOPE,
+      requiresSession: true,
+      org: 'forbidden',
+    },
+  },
+  scopeRegistry: developmentScopeEntry,
+});
+
+export function userBearerEnv(env: Env) {
+  return { mode: env.USER_BEARER_ACCEPT, environment: env.WORKER_ENV, feed: env.UTS_FEED };
+}
+
+/**
+ * Re-check a record this Worker authenticated earlier against the live revocation feed. Only a
+ * record that already names a verified subject and grant reaches here; a check that cannot run is
+ * unavailable, never allowed.
+ */
+export function checkUtsSession(
+  env: Env,
+  record: BrowserSessionRecord,
+  waitUntil: (promise: Promise<unknown>) => void,
+  feed?: BrowserSessionCheckContext['feed']
+): Promise<RecordCheckResult> {
+  return userGate.checkSession(record, userBearerEnv(env), { waitUntil, feed });
+}

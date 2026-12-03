@@ -1,5 +1,5 @@
 {
-  "id": "301a467a-202a-4b3e-be6a-561a086a097c",
+  "id": "538f336a-c579-4cd2-8a58-6ecaefecee7f",
   "prevId": "db56f03b-f622-4212-95dd-cf3f58c0ad8d",
   "version": "7",
   "dialect": "postgresql",
@@ -5607,31 +5607,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "live_roster_fence": {
-          "name": "live_roster_fence",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false,
-          "default": "pg_catalog.gen_random_uuid()"
-        },
-        "live_roster_claim_incarnation": {
-          "name": "live_roster_claim_incarnation",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "live_roster_claim_fence": {
-          "name": "live_roster_claim_fence",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "live_roster_lease_expires_at": {
-          "name": "live_roster_lease_expires_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -6439,6 +6414,18 @@
           "primaryKey": false,
           "notNull": false
         },
+        "gitlab_instance_url": {
+          "name": "gitlab_instance_url",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "provider_repository_id": {
+          "name": "provider_repository_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "session_id": {
           "name": "session_id",
           "type": "text",
@@ -6644,6 +6631,80 @@
           "isUnique": true,
           "where": "\"cloud_agent_code_reviews\".\"platform_integration_id\" IS NOT NULL\n        AND \"cloud_agent_code_reviews\".\"status\" IN ('pending', 'queued', 'running')\n        AND (\"cloud_agent_code_reviews\".\"manual_config\" IS NULL OR \"cloud_agent_code_reviews\".\"manual_config\"->>'outputMode' = 'provider')",
           "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "UQ_code_reviews_webhook_integration_repo_pr_sha_identity": {
+          "name": "UQ_code_reviews_webhook_integration_repo_pr_sha_identity",
+          "columns": [
+            {
+              "expression": "platform_integration_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "repo_full_name",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "pr_number",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "head_sha",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "(CASE WHEN \"platform\" = 'gitlab' THEN COALESCE(\"provider_repository_id\", '') ELSE '' END)",
+              "asc": true,
+              "isExpression": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"cloud_agent_code_reviews\".\"manual_config\" IS NULL",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "UQ_code_reviews_active_publisher_instance": {
+          "name": "UQ_code_reviews_active_publisher_instance",
+          "columns": [
+            {
+              "expression": "platform_integration_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "repo_full_name",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "pr_number",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "COALESCE(\"gitlab_instance_url\", '')",
+              "asc": true,
+              "isExpression": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"cloud_agent_code_reviews\".\"platform_integration_id\" IS NOT NULL\n        AND \"cloud_agent_code_reviews\".\"status\" IN ('pending', 'queued', 'running')\n        AND (\"cloud_agent_code_reviews\".\"manual_config\" IS NULL OR \"cloud_agent_code_reviews\".\"manual_config\"->>'outputMode' = 'provider')",
+          "concurrently": true,
           "method": "btree",
           "with": {}
         },

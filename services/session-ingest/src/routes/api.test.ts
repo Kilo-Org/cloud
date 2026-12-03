@@ -4098,7 +4098,7 @@ describe('api routes', () => {
 
     const app = makeApiApp();
     await app.fetch(
-      new Request('http://local/user/web?connectionId=viewer-1', {
+      new Request('http://local/user/web?connectionId=viewer-1&sessionSid=unexpected&ticket=test', {
         method: 'GET',
         headers: { Upgrade: 'websocket' },
       }),
@@ -4110,7 +4110,10 @@ describe('api routes', () => {
     const forwardedReq = stubFetch.mock.calls[0][0];
     const forwardedUrl = new URL(forwardedReq.url);
     expect(forwardedUrl.pathname).toBe('/web');
-    expect(forwardedUrl.searchParams.get('connectionId')).toBe('viewer-1');
+    expect(Object.fromEntries(forwardedUrl.searchParams)).toEqual({
+      connectionId: 'viewer-1',
+      kiloUserId: 'usr_test',
+    });
   });
 
   it('POST /user/web-ticket mints seconds for the body and milliseconds for the DO store', async () => {
@@ -4138,6 +4141,7 @@ describe('api routes', () => {
     });
     expect(Number.isInteger(body.expiresAt)).toBe(true);
     expect(mint).toHaveBeenCalledWith({
+      tenant: 'account',
       userId: 'usr_test',
       expiresAt: 1_700_000_060_000,
       secret: body.ticket.split('.')[1],

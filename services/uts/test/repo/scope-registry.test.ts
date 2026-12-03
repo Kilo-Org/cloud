@@ -310,9 +310,10 @@ describe('the UTS scope registry', () => {
     ['auto-routing:custom-router.eval-result', ['kilo-cli'], true, 600, false],
     ['session-ingest:sessions.read', ['kilo-cli', 'kilo-web'], true, 600, false],
     ['session-ingest:sessions.write', ['kilo-cli', 'kilo-web'], true, 600, false],
-    ['session-ingest:live.connect', ['kilo-cli', 'kilo-web'], true, 600, false],
+    ['session-ingest:live.connect', ['kilo-web'], true, 600, false],
     ['session-ingest:sessions.share', ['kilo-web'], true, 600, false],
     ['cloud-agent-next:sessions.read', ['kilo-web'], true, 600, false],
+    ['cloud-agent-next:environment-build.read', ['kilo-web'], true, 600, false],
     ['cloud-agent-next:sessions.write', ['kilo-web'], true, 600, false],
     ['cloud-agent-next:sessions.terminal', ['kilo-web'], true, 600, false],
     ['cloud-agent-next:sessions.preview', ['kilo-web'], true, 600, false],
@@ -339,6 +340,7 @@ describe('the UTS scope registry', () => {
         privileged: false,
         requiresSession,
         requiresOrgClaim: orgClaim,
+        ...(scope === 'session-ingest:live.connect' ? { accountOnly: true } : {}),
         delegable: false,
         issuance: 'grant',
         delegatesTo: [],
@@ -358,6 +360,7 @@ describe('the UTS scope registry', () => {
     ['kilo-chat:chat.use', ['kilo-web'], null],
     ['kilo-api:home-widget.use', ['kilo-mobile'], null],
     ['cloud-agent-next:allocation-offers.read', ['kilo-web'], 'any'],
+    ['cloud-agent-next:org-message-result.read', ['kilo-web'], 'any'],
   ] as const)(
     'lists %s for %j with a session for 10 minutes, org roles %j, no PAT and no delegation',
     (scope, clients, roles) => {
@@ -385,6 +388,7 @@ describe('the UTS scope registry', () => {
     ['kilo-api:organizations.read', false, false],
     ['kilo-api:auto-routing.read', false, false],
     ['kilo-api:organizations.write', true, true],
+    ['kilo-api:permission-policy.read', true, true],
     ['kilo-api:auto-routing.write', true, false],
     ['kilo-api:sessions.write', true, false],
     ['kilo-api:shell-security.analyze', true, false],
@@ -437,6 +441,7 @@ describe('the UTS scope registry', () => {
       'kilo-api:notifications.read',
       'kilo-api:organizations.read',
       'kilo-api:organizations.write',
+      'kilo-api:permission-policy.read',
       'kilo-api:profile.read',
       'kilo-api:sessions.write',
       'kilo-api:shell-security.analyze',
@@ -609,6 +614,8 @@ describe('Wave 1 resource and grant closure', () => {
   const workerGrantScopes = {
     'cloud-agent-next': [
       'cloud-agent-next:allocation-offers.read',
+      'cloud-agent-next:environment-build.read',
+      'cloud-agent-next:org-message-result.read',
       'cloud-agent-next:pending-interactions.read',
       'cloud-agent-next:sessions.delete',
       'cloud-agent-next:sessions.preview',
@@ -711,7 +718,7 @@ describe('Wave 1 resource and grant closure', () => {
     [
       'session-ingest',
       'session-ingest:live.connect',
-      'kilo-cli',
+      'kilo-web',
       'https://ingest.kilosessions.ai',
       8821,
     ],

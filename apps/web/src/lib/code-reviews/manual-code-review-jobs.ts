@@ -30,6 +30,10 @@ import { generateGitHubInstallationToken } from '@/lib/integrations/platforms/gi
 import { getGitHubPullRequestCheckoutRef } from '@/lib/integrations/platforms/github/webhook-handlers/pull-request-checkout-ref';
 import { fetchGitLabMergeRequest } from '@/lib/integrations/platforms/gitlab/adapter';
 import {
+  buildGitLabPlatformRepositoryId,
+  buildGitLabMergeRequestUrl,
+} from '@/lib/integrations/platforms/gitlab/instance-url';
+import {
   authorizeProject,
   gitlabReviewErrorToTrpcError,
   gitlabReviewOwnerFor,
@@ -99,6 +103,8 @@ type ResolvedManualReviewSource = {
   headRef: string;
   headSha: string;
   platformProjectId?: number;
+  gitLabInstanceUrl?: string;
+  providerRepositoryId?: string;
 };
 
 type GitHubPullRequestFetchResult =
@@ -127,6 +133,7 @@ const GitHubPullRequestApiSchema = z.object({
   base: z.object({
     ref: z.string(),
     repo: z.object({
+      id: z.number(),
       full_name: z.string(),
     }),
   }),
@@ -284,6 +291,7 @@ export async function createManualCodeReviewJob(params: {
       platformIntegrationId: source.integrationId,
       repoFullName: source.repoFullName,
       prNumber: source.prNumber,
+      gitLabInstanceUrl: source.gitLabInstanceUrl,
     });
     if (activePublisher) {
       throw new TRPCError({
@@ -314,6 +322,8 @@ export async function createManualCodeReviewJob(params: {
       headSha: source.headSha,
       platform: source.platform,
       platformProjectId: source.platformProjectId,
+      gitLabInstanceUrl: source.gitLabInstanceUrl,
+      providerRepositoryId: source.providerRepositoryId,
       manualConfig,
       manualOperationKey: operationKey ?? undefined,
       reviewType,
@@ -346,6 +356,7 @@ export async function createManualCodeReviewJob(params: {
           platformIntegrationId: source.integrationId,
           repoFullName: source.repoFullName,
           prNumber: source.prNumber,
+          gitLabInstanceUrl: source.gitLabInstanceUrl,
         });
         if (activePublisher) {
           throw new TRPCError({
@@ -467,6 +478,7 @@ async function resolveLocalPublicSource(
       projectPath: parsed.projectPath,
       integrationId: undefined,
       platformProjectId: mergeRequest.target_project_id ?? mergeRequest.project_id,
+      providerRepositoryId: undefined,
     });
   } catch (error) {
     // The local (DEBUG_SHOW_DEV_UI) path reads the pull request from the provider's
@@ -637,12 +649,28 @@ async function resolveConnectedGitLabSource(
     });
     const mergeRequest = GitLabMergeRequestApiSchema.parse(rawMergeRequest);
     validateOpenGitLabMergeRequest(mergeRequest);
+    if (
+      mergeRequest.iid !== parsed.mrIid ||
+      mergeRequest.web_url !==
+        buildGitLabMergeRequestUrl(access.instanceUrl, access.projectPath, parsed.mrIid)
+    ) {
+      throw new TRPCError({
+        code: 'BAD_GATEWAY',
+        message: 'GitLab returned a different merge request. Check the link and try again.',
+      });
+    }
 
     return buildGitLabSource({
       mergeRequest,
       projectPath: access.projectPath,
       integrationId: access.integrationId,
       platformProjectId: access.repositoryId,
+      gitLabInstanceUrl: access.instanceUrl,
+      providerRepositoryId: resolveGitLabProviderRepositoryId({
+        providerTargetProjectId: mergeRequest.target_project_id,
+        authorizedProjectId: access.repositoryId,
+        instanceUrl: access.instanceUrl,
+      }),
     });
   } catch (error) {
     throw gitlabReviewErrorToTrpcError(error, reviewOwner);
@@ -665,6 +693,7 @@ function buildGitHubSource(
     baseRef: pullRequest.base.ref,
     headRef: getGitHubPullRequestCheckoutRef(pullRequest.number),
     headSha: pullRequest.head.sha,
+    providerRepositoryId: String(pullRequest.base.repo.id),
   };
 }
 
@@ -673,6 +702,8 @@ function buildGitLabSource(params: {
   projectPath: string;
   integrationId: string | undefined;
   platformProjectId: number | undefined;
+  gitLabInstanceUrl?: string;
+  providerRepositoryId: string | undefined;
 }): ResolvedManualReviewSource {
   return {
     platform: PLATFORM.GITLAB,
@@ -686,7 +717,37 @@ function buildGitLabSource(params: {
     headRef: `refs/merge-requests/${params.mergeRequest.iid}/head`,
     headSha: params.mergeRequest.sha,
     platformProjectId: params.platformProjectId,
+    gitLabInstanceUrl: params.gitLabInstanceUrl,
+    providerRepositoryId: params.providerRepositoryId,
   };
+}
+
+/**
+ * The immutable GitLab target repository ID for a manual review. Eligibility is
+ * granted only from a provider-reported target that agrees with the authorized
+ * cached project: `project_id` may name a fork's source, and a missing
+ * `target_project_id` leaves the row ineligible (NULL) rather than falling back
+ * to the cached ID.
+ */
+function resolveGitLabProviderRepositoryId(params: {
+  providerTargetProjectId: number | undefined;
+  authorizedProjectId: number;
+  instanceUrl: string;
+}): string | undefined {
+  if (params.providerTargetProjectId === undefined) {
+    return undefined;
+  }
+  if (params.providerTargetProjectId !== params.authorizedProjectId) {
+    throw new TRPCError({
+      code: 'BAD_GATEWAY',
+      message:
+        'GitLab returned a merge request for a project that does not match the authorized connection. Check the link and try again.',
+    });
+  }
+  return buildGitLabPlatformRepositoryId({
+    instanceUrl: params.instanceUrl,
+    projectId: params.providerTargetProjectId,
+  });
 }
 
 function parseGitHubPullRequestUrl(url: string): ParsedGitHubPullRequestUrl {

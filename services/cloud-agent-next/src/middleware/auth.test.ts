@@ -53,6 +53,7 @@ const { authMiddleware, sessionReaderResourceMetadata } = await import('./auth.j
 const utsFixture = createUtsFixture();
 const { validateKiloToken } = await import('../validate-kilo-token.js');
 const { logger } = await import('../logger.js');
+const fixture = utsFixture;
 
 describe('authMiddleware', () => {
   beforeEach(() => {
@@ -620,6 +621,200 @@ describe('UTS resource metadata', () => {
     ],
   ])('advertises only the independently enabled scopes for %j', async (overrides, expected) => {
     expect(await advertisedScopes(overrides)).toEqual(expected);
+  });
+});
+
+describe('UTS environment build-read admission', () => {
+  const claims = {
+    aud: 'cloud-agent-next',
+    scope: 'cloud-agent-next:environment-build.read',
+    sub: 'current-app-user',
+    client_id: 'kilo-web',
+  };
+  const mint = async (overrides: Partial<FixtureClaims> = {}) =>
+    (await fixture).mint({ ...claims, ...overrides });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(validateKiloToken).mockResolvedValue({ success: false, error: 'Invalid token' });
+    vi.mocked(findKiloUserPepper).mockResolvedValue({ pepper: null, blocked: false });
+  });
+
+  async function request(
+    token: string,
+    {
+      path = '/trpc/getEnvironmentBuildStatus',
+      method = 'GET',
+      overrides = {},
+    }: {
+      path?: string;
+      method?: string;
+      overrides?: Partial<Env>;
+    } = {}
+  ) {
+    const secret = { get: vi.fn(async () => 'synthetic-legacy-secret') };
+    const read = vi.fn();
+    const app = new Hono<HonoContext>();
+    app.use('/trpc/*', authMiddleware);
+    app.all('/trpc/*', c => {
+      read();
+      return c.json({
+        scoped: c.get('utsEnvironmentBuildReadUserId'),
+        userId: c.get('userId'),
+        hasToken: c.get('authToken') !== undefined,
+      });
+    });
+    const pending: Promise<unknown>[] = [];
+    const env = {
+      NEXTAUTH_SECRET: secret,
+      HYPERDRIVE: { connectionString: 'postgres://fixture' },
+      USER_BEARER_ACCEPT: 'legacy-and-uts',
+      ENVIRONMENT: 'development',
+      UTS_FEED: (await fixture).feed,
+      UTS_ENVIRONMENT_BUILD_READ_ACCEPT: 'true',
+      ...overrides,
+    } as Env;
+    const response = await app.request(
+      path,
+      { method, headers: { authorization: `Bearer ${token}` } },
+      env,
+      {
+        waitUntil: promise => void pending.push(promise),
+        props: {},
+        passThroughOnException() {},
+      }
+    );
+    await Promise.allSettled(pending);
+    return { response, secret, read };
+  }
+
+  it('keeps legacy admission while the switch is off', async () => {
+    vi.mocked(validateKiloToken).mockResolvedValue({
+      success: true,
+      userId: 'legacy',
+      token: 'legacy',
+    });
+    const { calls } = await fixture;
+    const before = { ...calls };
+    for (const mode of [undefined, 'legacy-only', 'legacy-and-uts']) {
+      const { response } = await request('legacy', {
+        overrides: { USER_BEARER_ACCEPT: mode, UTS_ENVIRONMENT_BUILD_READ_ACCEPT: undefined },
+      });
+      expect(await response.json()).toEqual({ userId: 'legacy', hasToken: true });
+    }
+    expect(calls).toEqual(before);
+    expect(findKiloUserPepper).not.toHaveBeenCalled();
+  });
+
+  it('refuses an otherwise valid signed build-read bearer while the switch is unset', async () => {
+    const { response, read } = await request(await mint(), {
+      path: '/trpc/getEnvironmentBuildLogs',
+      overrides: {
+        USER_BEARER_ACCEPT: 'legacy-and-uts',
+        UTS_ENVIRONMENT_BUILD_READ_ACCEPT: undefined,
+      },
+    });
+    expect(response.status).toBe(401);
+    expect(findKiloUserPepper).not.toHaveBeenCalled();
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it('advertises the build scope only with its receiver switch enabled', async () => {
+    const app = new Hono<HonoContext>();
+    app.get('/.well-known/oauth-protected-resource', sessionReaderResourceMetadata);
+    const env = {
+      USER_BEARER_ACCEPT: 'legacy-and-uts',
+      ENVIRONMENT: 'development',
+      UTS_FEED: (await fixture).feed,
+      UTS_PENDING_INTERACTIONS_READ_ACCEPT: 'true',
+    } as Env;
+    const path = '/.well-known/oauth-protected-resource';
+    const off = await app.request(path, {}, env);
+    expect(await off.json()).toMatchObject({
+      scopes_supported: [
+        'cloud-agent-next:sessions.read',
+        'cloud-agent-next:pending-interactions.read',
+      ],
+    });
+    const on = await app.request(path, {}, { ...env, UTS_ENVIRONMENT_BUILD_READ_ACCEPT: 'true' });
+    expect(await on.json()).toMatchObject({
+      scopes_supported: [
+        'cloud-agent-next:sessions.read',
+        'cloud-agent-next:pending-interactions.read',
+        claims.scope,
+      ],
+    });
+  });
+
+  it('admits a scoped identity on each exact read path without reading NEXTAUTH_SECRET', async () => {
+    const token = await mint();
+    const { calls } = await fixture;
+    for (const path of ['/trpc/getEnvironmentBuildStatus', '/trpc/getEnvironmentBuildLogs']) {
+      const { response, secret } = await request(token, { path });
+      expect(response.status, path).toBe(200);
+      expect(await response.json()).toEqual({ scoped: claims.sub, hasToken: false });
+      expect(secret.get).not.toHaveBeenCalled();
+    }
+    const before = { ...calls };
+    expect((await request(token)).response.status).toBe(200);
+    expect(calls).toEqual(before);
+    expect(findKiloUserPepper).toHaveBeenCalledWith('postgres://fixture', claims.sub);
+    expect(validateKiloToken).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, Partial<FixtureClaims>, number]>([
+    ['audience', { aud: 'kilo-api' }, 403],
+    ['scope', { scope: 'cloud-agent-next:environment-build.write' }, 403],
+    ['session scope', { scope: 'cloud-agent-next:sessions.read' }, 403],
+    ['issuer', { iss: 'https://sts.fixture.test' }, 401],
+    ['environment', { env: 'production' }, 401],
+    ['session', { sid: undefined }, 401],
+    ['revoked session', { sid: FIXTURE_REVOKED_SESSION }, 401],
+    ['client', { client_id: 'kilo-cli' }, 403],
+    ['actor', { act: { sub: 'workload' } }, 403],
+    ['organization', { org: '11111111-1111-4111-8111-111111111111' }, 403],
+  ])(
+    'refuses wrong %s before account lookup without a legacy fallback',
+    async (_name, overrides, status) => {
+      const { response, secret } = await request(await mint(overrides));
+      expect(response.status).toBe(status);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(findKiloUserPepper).not.toHaveBeenCalled();
+      expect(validateKiloToken).not.toHaveBeenCalled();
+      expect(secret.get).not.toHaveBeenCalled();
+    }
+  );
+
+  it('keeps the app account block and outage checks', async () => {
+    const token = await mint();
+    const missingFeed = await request(token, { overrides: { UTS_FEED: undefined } });
+    expect(missingFeed.response.status).toBe(500);
+    expect(findKiloUserPepper).not.toHaveBeenCalled();
+    vi.mocked(findKiloUserPepper).mockResolvedValueOnce(undefined);
+    expect((await request(token)).response.status).toBe(401);
+    vi.mocked(findKiloUserPepper).mockResolvedValueOnce({ pepper: null, blocked: true });
+    expect((await request(token)).response.status).toBe(401);
+    vi.mocked(findKiloUserPepper).mockRejectedValueOnce(new Error('app account query failed'));
+    expect((await request(token)).response.status).toBe(503);
+    expect(validateKiloToken).not.toHaveBeenCalled();
+  });
+
+  it('offers the read to no other procedure, method or legacy-only deployment', async () => {
+    const token = await mint();
+    const { calls } = await fixture;
+    const before = { ...calls };
+    for (const options of [
+      { path: '/trpc/buildEnvironment' },
+      { path: '/trpc/cancelEnvironmentBuild' },
+      { path: '/trpc/getEnvironmentBuildStatus,getEnvironmentBuildLogs?batch=1' },
+      { method: 'POST' },
+      { overrides: { USER_BEARER_ACCEPT: 'legacy-only' } },
+    ]) {
+      expect((await request(token, options)).response.status).toBe(401);
+    }
+    expect((await request(token, { path: '/trpc/getSession' })).response.status).toBe(403);
+    expect(calls).toEqual(before);
+    expect(findKiloUserPepper).not.toHaveBeenCalled();
   });
 });
 

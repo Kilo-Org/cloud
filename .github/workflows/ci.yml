@@ -1867,7 +1867,7 @@ jobs:
         run: NODE_ENV=development pnpm drizzle migrate && pnpm --filter cloudflare-session-sync test:postgres
 
   # Applies every pending UTS identity-store migration on each push to main, before CI can report
-  # success. Both deploy workflows start only from a successful main CI run, so a Worker or web
+  # success. The production deploy starts only from a successful main CI run, so a Worker or web
   # release can never go live before the migrations of its commit; a failed apply fails CI, and
   # with it the deploy. The called workflow binds the environment and reads the credential; this
   # job only grants its permission ceiling. Dispatch `UTS production migrations` on main to read

@@ -2703,9 +2703,10 @@ pending list before retrying; do not remove ledger rows or run unreviewed down S
 The workflow `UTS production migrations` (`.github/workflows/uts-production-migrations.yml`)
 applies the pending migrations on `main` before a deploy can use the commit. `ci.yml`'s
 `uts-migrations` job calls it on every push to `main`, with the pushed commit checked out, so a
-commit's migrations are applied before CI reports success. Both deploy workflows start only from a
-successful `main` CI run, so a UTS Worker (or web) release can never go live before the migrations
-of its commit; a failed apply fails CI, and with it the deploy.
+commit's migrations are applied before CI reports success. The production deploy
+(`deploy-production.yml`) starts only from a successful `main` CI run and deploys the same
+commit, so a UTS Worker (or web) release can never go live before the migrations of its commit; a
+failed apply fails CI, and with it the deploy.
 
 - `mode: status` prints each migration on the checkout as `applied <name>` or `pending <name>`,
   read-only.

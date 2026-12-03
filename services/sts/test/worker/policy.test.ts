@@ -1680,8 +1680,8 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'bouncer:signup.decide': 'phase 4',
     'web:mcp-catalog-token.mint': 'CI',
     'community-contributions-dashboard:opencode.sync': 'CI',
-    'github-relay:migration-proxy.read': 'staging-only relay',
-    [STS_GITHUB_RELAY_MIGRATION_PROXY_MINT.scope]: 'staging-only relay mint',
+    'github-relay:migration-proxy.read': 'migration proxy relay',
+    [STS_GITHUB_RELAY_MIGRATION_PROXY_MINT.scope]: 'migration proxy relay mint',
     [STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF.scope]: 'ungranted relay mint proof',
     'audit-relay:credential-issuance.publish': 'C4 receipt ingress; no mint grant until enrollment',
   };
@@ -2036,12 +2036,12 @@ describe('AI Attribution admin grants of the shipped web policy', () => {
 });
 
 describe('GitHub relay installation mint', () => {
-  it.each(STS_ENVIRONMENTS)('grants only the staging migration proxy in %s', environment => {
+  it.each(STS_ENVIRONMENTS)('grants only the migration proxy in %s', environment => {
     const holders = policyIndex
       .forEnvironment(environment)
       .filter(policy => policy.scopes.includes(STS_GITHUB_RELAY_MIGRATION_PROXY_MINT.scope))
       .map(policy => policy.workload);
-    expect(holders).toEqual(environment === 'staging' ? ['migration-proxy'] : []);
+    expect(holders).toEqual(['migration-proxy']);
   });
 });
 

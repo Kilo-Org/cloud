@@ -28,7 +28,7 @@ every call it makes is on the list.
   `github-relay` and the prefix's scope. The relay verifies it with `@kilocode/verify` against the
   STS public key sets (signature, issuer, `env`, audience, scope, lifetime), then requires the
   token's workload to be the prefix's workload. The migration proxy mints it through its STS
-  binding; the STS policy grants the scope to `migration-proxy` in staging only. A relay 401
+  binding; only `migration-proxy` has the read grant in either environment. A relay 401
   evicts only the rejected STS token, so a later attempt can mint a replacement.
 - `Authorization`: the caller's own GitHub installation token, with a `Bearer` or `token` scheme
   and a nonblank credential, passed to GitHub unchanged. The relay holds no GitHub credential and
@@ -55,7 +55,7 @@ Only `authorization`, `accept` and `x-github-api-version` reach GitHub, with the
 `Location` and never followed. The migration proxy also never follows redirects on relayed reads:
 it treats a 3xx response as unavailable. Only relayed reads honor `Retry-After` on a 503.
 
-## Optional staging installation mint
+## Optional installation mint
 
 `POST /migration-proxy/mint` accepts no query or body. With the route off it returns the same
 403 as an unlisted path. With it on, the caller must present a staging STS service token for
@@ -71,6 +71,10 @@ The route and the proxy opt-in are unset by default. After a separately approved
 `RELAY_MIGRATION_PROXY_MINT=staging` on the relay and `MIGRATION_PROXY_GITHUB_RELAY_MINT=staging`
 on the staging proxy. Roll back the CI gate to its direct database path before disabling the
 mint route or removing the proxy opt-in. The GitHub organization allow list does not change.
+
+Production uses the same normal endpoint with its own STS verifier and separately configured
+App and installation. The assertion must name that App; the relay still pins the repository
+and permissions. Supplying the production pins does not enable the staging proof route.
 
 ## Optional staging mint proof
 
@@ -127,6 +131,7 @@ Non-secret environment variables (neither mint flag is set by `deploy/github-rel
 | `RELAY_PUBLIC_URL` | `https://github-relay.kiloapps.io` | Its public origin, for the 401 challenge |
 | `RELAY_PORT` | `8080` | The loopback port Caddy proxies to |
 | `RELAY_MIGRATION_PROXY_MINT` | unset (off) | Only `staging` enables the normal route, and only with a staging STS verifier. |
+| `RELAY_MIGRATION_PROXY_PRODUCTION_APP_ID`, `RELAY_MIGRATION_PROXY_PRODUCTION_INSTALLATION_ID` | unset (off) | Both distinct production pins and the production STS verifier are required to enable normal production minting. |
 | `RELAY_MIGRATION_PROXY_MINT_PROOF` | unset (off) | Only the exact value `staging` opts in, and only when a staging STS verifier is configured. Requires a separately approved proof and STS grant. |
 
 ## Checks
@@ -247,10 +252,12 @@ root. `<relay-ip>` is the reserved address `migration-proxy-github-relay`; read 
 
 ## Production
 
-Only after the staging proof above passes and production rollout is approved: add a `production`
-grant of `github-relay` / `github-relay:migration-proxy.read` to
-`services/sts/policy/migration-proxy.yaml`, set `RELAY_STS_ENVIRONMENTS=staging,production` in the
-unit and redeploy it (step 5), then set the proxy's production `MIGRATION_PROXY_GITHUB_RELAY_URL`.
+Only after the staging proof passes and production rollout is approved: deploy the production
+read and mint grants in `services/sts/policy/migration-proxy.yaml`. On the relay, configure
+`RELAY_STS_ENVIRONMENTS=staging,production` and the pins for the dedicated production App
+installed only on the migration repository, then redeploy the relay (step 5). After verifying
+the relay and STS grant, configure the proxy's production read URL and normal mint opt-in
+in the separately approved cutover. Do not enable the staging proof for production.
 
 ## Rotation
 

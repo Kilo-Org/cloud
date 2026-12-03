@@ -1,3 +1,4 @@
+import type { Client } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   ADMIN_PASSWORD,
@@ -37,7 +38,14 @@ const adminOn = (database: string) =>
 const loginSession = (label: string, database = 'postgres') =>
   db.session('kilo_migration_proxy', PASSWORD, label, database);
 
-/** A database as the manifest leaves it: CREATE on it and on `public`, and one foreign table. */
+async function createJournal(admin: Client): Promise<void> {
+  await admin.query(`CREATE SCHEMA drizzle;
+    CREATE TABLE drizzle.__drizzle_migrations (
+      id serial PRIMARY KEY, hash text NOT NULL, created_at bigint
+    )`);
+}
+
+/** Grant app DDL for the fixture only; the journal keeps its original owner. */
 async function newDatabase(): Promise<string> {
   databases += 1;
   const name = `scoped_${databases}`;
@@ -45,7 +53,11 @@ async function newDatabase(): Promise<string> {
   await admin.query(`CREATE DATABASE ${name} OWNER postgres`);
   await admin.end();
   const setup = await adminOn(name);
-  await setup.query(`GRANT CREATE ON DATABASE ${name} TO kilo_migration_owner`);
+  await createJournal(setup);
+  await setup.query(`GRANT USAGE ON SCHEMA drizzle TO kilo_migration_owner;
+    GRANT SELECT (hash, created_at), INSERT (hash, created_at)
+      ON TABLE drizzle.__drizzle_migrations TO kilo_migration_owner;
+    GRANT USAGE ON SEQUENCE drizzle.__drizzle_migrations_id_seq TO kilo_migration_owner`);
   await setup.query('GRANT USAGE, CREATE ON SCHEMA public TO kilo_migration_owner');
   await setup.query('CREATE TABLE public.not_ours (id integer)');
   await setup.query('ALTER TABLE public.not_ours OWNER TO postgres');
@@ -71,6 +83,11 @@ const one = migrationSet([{ tag: '0001_a', sql: 'SELECT 1;' }]);
 beforeAll(async () => {
   certificates();
   db = await startPostgres(IMAGE, 'scoped');
+  const admin = await db.admin();
+  await createJournal(admin);
+  await admin.query(`ALTER SCHEMA drizzle OWNER TO postgres;
+    ALTER TABLE drizzle.__drizzle_migrations OWNER TO postgres`);
+  await admin.end();
 });
 
 afterAll(() => {
@@ -154,7 +171,7 @@ describe(`scoped-member mode on ${IMAGE}`, () => {
        WHERE c.relname IN ('widgets', 'widgets_x_idx', '__drizzle_migrations') ORDER BY 1`
     );
     expect(owners.rows).toEqual([
-      { name: '__drizzle_migrations', owner: 'kilo_migration_owner' },
+      { name: '__drizzle_migrations', owner: 'supabase_admin' },
       { name: 'widgets', owner: 'kilo_migration_owner' },
       { name: 'widgets_x_idx', owner: 'kilo_migration_owner' },
     ]);
@@ -166,6 +183,22 @@ describe(`scoped-member mode on ${IMAGE}`, () => {
 
     const again = await apply(applyBody(LOGIN, database, set));
     expect(again.status).toMatchObject({ failure: null, pending: [], applied: [] });
+  });
+
+  it('reports the scoped login backend start time', async () => {
+    const container = await startProxy();
+    const response = await container.call('POST', '/sample', {
+      sampleId: 'scoped',
+      target: { host: 'db.test', port: 5432, database: 'postgres' },
+      ...LOGIN,
+      recordedPairs: [],
+    });
+    expect(response.body).toMatchObject({
+      result: 'ok',
+      pair: {
+        backendStart: expect.stringMatching(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/),
+      },
+    });
   });
 
   it('cannot change an object it does not own (42501), rolls back, and the corrected set applies', async () => {

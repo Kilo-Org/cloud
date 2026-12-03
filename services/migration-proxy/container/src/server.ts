@@ -8,6 +8,7 @@ import {
   connect,
   countSessions,
   ownPair,
+  probe,
   sqlstateOf,
   type Login,
 } from './session.ts';
@@ -74,8 +75,9 @@ async function sample(body: z.infer<typeof SampleSchema>) {
     login.password = '';
   }
   try {
-    const pair = await ownPair(client);
+    await probe(client, login.loginMode);
     await actAsLogin(client, login);
+    const pair = await ownPair(client);
     const counts = await countSessions(client, login, pairs);
     log({ event: 'sample_done', sampleId, ...counts });
     return { result: 'ok', reason: null, pair, ...counts };

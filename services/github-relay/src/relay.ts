@@ -17,7 +17,7 @@ import {
 } from './installation-mint';
 
 /**
- * The relay forwards authorized GitHub reads and separately serves opt-in staging mint routes.
+ * The relay forwards authorized GitHub reads and separately serves opt-in environment-bound mints.
  * It holds no GitHub key and stores no token.
  */
 
@@ -79,6 +79,7 @@ export type RelayDeps = {
   verifiers: readonly StsVerifier[];
   fetch: (url: string, init: RequestInit) => Promise<Response>;
   migrationProxyMintPost?: MintPost;
+  productionMigrationProxyMint?: { appId: string; installationId: string; post: MintPost };
   migrationProxyMintProofPost?: MintPost;
   log: (line: RelayLog) => void;
   waitUntil: (promise: Promise<unknown>) => void;
@@ -121,17 +122,28 @@ export function createRelay(deps: RelayDeps): (request: RelayRequest) => Promise
   const maxInFlight = deps.maxInFlight ?? MAX_IN_FLIGHT;
   const timeoutMs = deps.timeoutMs ?? UPSTREAM_TIMEOUT_MS;
   const stagingSts = deps.verifiers.find(sts => sts.environment === 'staging');
+  const productionSts = deps.verifiers.find(sts => sts.environment === 'production');
   const mint = {
     name: 'mint' as const,
     post: deps.migrationProxyMintPost,
+    sts: stagingSts,
+    appId: MIGRATION_PROXY_GITHUB_MINT.appId,
+    installationId: MIGRATION_PROXY_GITHUB_MINT.installationId,
     scope: STS_GITHUB_RELAY_MIGRATION_PROXY_MINT.scope,
     authRefusal: 'mint_not_authorized',
     upstreamRefusal: 'mint_upstream_refused',
     inFlight: false,
   };
+  const productionMint =
+    deps.productionMigrationProxyMint === undefined
+      ? undefined
+      : { ...mint, ...deps.productionMigrationProxyMint, sts: productionSts };
   const mintProof = {
     name: 'mint-proof' as const,
     post: deps.migrationProxyMintProofPost,
+    sts: stagingSts,
+    appId: MIGRATION_PROXY_GITHUB_MINT_PROOF.appId,
+    installationId: MIGRATION_PROXY_GITHUB_MINT_PROOF.installationId,
     scope: STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF.scope,
     authRefusal: 'proof_not_authorized',
     upstreamRefusal: 'proof_upstream_refused',
@@ -171,15 +183,24 @@ export function createRelay(deps: RelayDeps): (request: RelayRequest) => Promise
       return new Response('ok\n', { headers: { 'cache-control': 'no-store' } });
     }
 
-    const mintRoute =
-      request.target === MIGRATION_PROXY_GITHUB_MINT.path
-        ? mint
-        : request.target === MIGRATION_PROXY_GITHUB_MINT_PROOF.path
-          ? mintProof
-          : undefined;
-    if (mintRoute !== undefined) {
-      const { name, post, scope, authRefusal, upstreamRefusal } = mintRoute;
-      if (stagingSts === undefined || post === undefined) {
+    if (
+      request.target === MIGRATION_PROXY_GITHUB_MINT.path ||
+      request.target === MIGRATION_PROXY_GITHUB_MINT_PROOF.path
+    ) {
+      const authorization = request.headers.get(RELAY_AUTHORIZATION_HEADER);
+      let mintRoute: typeof mint | typeof mintProof = mint;
+      if (request.target === MIGRATION_PROXY_GITHUB_MINT_PROOF.path) {
+        mintRoute = mintProof;
+      } else if (
+        productionMint?.sts !== undefined &&
+        authorization !== null &&
+        authorization.length <= MINT_AUTHORIZATION_MAX_LENGTH &&
+        bearerIssuer(authorization) === productionMint.sts.issuer
+      ) {
+        mintRoute = productionMint;
+      }
+      const { name, post, sts, appId, installationId, scope, authRefusal, upstreamRefusal } = mintRoute;
+      if (sts === undefined || post === undefined) {
         return finish(refusal(403, 'not_allowed'), 'path_not_allowed');
       }
       line.route = name;
@@ -187,7 +208,6 @@ export function createRelay(deps: RelayDeps): (request: RelayRequest) => Promise
         return finish(refusal(405, 'method_not_allowed', { allow: 'POST' }), 'method_not_allowed');
       }
       if (request.hasBody) return finish(refusal(400, 'invalid_request'), 'body_not_allowed');
-      const authorization = request.headers.get(RELAY_AUTHORIZATION_HEADER);
       if (authorization === null || authorization.length > MINT_AUTHORIZATION_MAX_LENGTH) {
         return finish(refusal(401, 'not_allowed'), authRefusal);
       }
@@ -200,7 +220,7 @@ export function createRelay(deps: RelayDeps): (request: RelayRequest) => Promise
       const signal = AbortSignal.any([request.signal, stop.signal]);
       try {
         signal.throwIfAborted();
-        const verified = await stagingSts.verifier.verify(
+        const verified = await sts.verifier.verify(
           authorization,
           { issuer: 'sts', scope },
           { waitUntil }
@@ -216,14 +236,21 @@ export function createRelay(deps: RelayDeps): (request: RelayRequest) => Promise
           return finish(refusal(403, 'not_allowed'), authRefusal);
         }
         line.caller = verified.caller.workload;
-        line.environment = stagingSts.environment;
-        if (!isAppAssertion(assertion, now())) {
+        line.environment = sts.environment;
+        if (!isAppAssertion(assertion, now(), appId)) {
           return finish(refusal(400, 'invalid_request'), 'github_authorization_invalid');
         }
         if (mintRoute.inFlight) return finish(refusal(503, 'busy'), 'busy');
         mintRoute.inFlight = true;
         try {
-          const reply = await mintInstallationToken(post, name, assertion, signal, now);
+          const reply = await mintInstallationToken(
+            post,
+            name,
+            installationId,
+            assertion,
+            signal,
+            now
+          );
           if (reply !== null) {
             return finish(
               Response.json(reply, { status: 201, headers: { 'cache-control': 'no-store' } })

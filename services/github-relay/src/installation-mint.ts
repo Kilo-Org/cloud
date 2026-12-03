@@ -5,9 +5,7 @@ import {
   MIGRATION_PROXY_GITHUB_PERMISSIONS,
 } from '@kilocode/sts-contracts';
 
-const { appId, installationId, repositoryId, assertionLifetimeSeconds } =
-  MIGRATION_PROXY_GITHUB_MINT;
-const MINT_URL = `https://api.github.com/app/installations/${installationId}/access_tokens`;
+const { repositoryId, assertionLifetimeSeconds } = MIGRATION_PROXY_GITHUB_MINT;
 const PERMISSIONS = {
   mint: MIGRATION_PROXY_GITHUB_PERMISSIONS,
   'mint-proof': { contents: 'read' },
@@ -75,10 +73,8 @@ function parseJwtPart(part: string): unknown {
 }
 
 // This is a shape and lifetime check. GitHub verifies the signature and App/installation binding.
-export function isAppAssertion(authorization: string | null, now: number): authorization is string {
-  if (authorization === null || authorization.length > MINT_AUTHORIZATION_MAX_LENGTH) {
-    return false;
-  }
+export function isAppAssertion(authorization: string, now: number, appId: string): boolean {
+  if (authorization.length > MINT_AUTHORIZATION_MAX_LENGTH) return false;
   const jwt = /^Bearer ([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)\.[A-Za-z0-9_-]+$/.exec(authorization);
   if (jwt === null) return false;
   try {
@@ -203,12 +199,14 @@ function matchingPermissions(actual: object, expected: Readonly<Record<string, s
 export async function mintInstallationToken(
   post: MintPost,
   route: MintRoute,
+  installationId: string,
   authorization: string,
   signal: AbortSignal,
   now: () => number
 ): Promise<MintReply | null> {
   signal.throwIfAborted();
-  const response = await post(MINT_URL, {
+  const url = `https://api.github.com/app/installations/${installationId}/access_tokens`;
+  const response = await post(url, {
     method: 'POST',
     headers: {
       authorization,

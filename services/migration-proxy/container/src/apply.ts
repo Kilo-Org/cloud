@@ -4,6 +4,7 @@ import { connect as netConnect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { connect as tlsConnect } from 'node:tls';
+import { sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import type pg from 'pg';
@@ -229,13 +230,16 @@ export function startApply(request: ApplyRequest, log: Log): RunHandle {
 
   const run = async (): Promise<void> => {
     const entries = journalEntries(request.journal);
-    const dir = mkdtempSync(join(tmpdir(), 'migrations-'));
+    const dir =
+      login.loginMode === 'scoped-member' ? null : mkdtempSync(join(tmpdir(), 'migrations-'));
     try {
-      mkdirSync(join(dir, 'meta'));
-      writeFileSync(join(dir, 'meta', '_journal.json'), request.journal);
-      for (const [name, text] of Object.entries(request.files)) {
-        if (!SQL_FILE.test(name)) throw new Error('unexpected migration file name');
-        writeFileSync(join(dir, name), text);
+      if (dir !== null) {
+        mkdirSync(join(dir, 'meta'));
+        writeFileSync(join(dir, 'meta', '_journal.json'), request.journal);
+        for (const [name, text] of Object.entries(request.files)) {
+          if (!SQL_FILE.test(name)) throw new Error('unexpected migration file name');
+          writeFileSync(join(dir, name), text);
+        }
       }
 
       try {
@@ -262,7 +266,7 @@ export function startApply(request: ApplyRequest, log: Log): RunHandle {
       );
       if (lock.rows[0]?.locked !== true) throw new RunStop({ code: 'lock_busy' });
 
-      const before = await newestApplied(client);
+      const before = await newestApplied(client, dir !== null);
       const pending = entries.filter(entry => before === null || entry.when > before);
       status.pending = pending.map(entry => entry.tag);
       for (let index = 1; index < pending.length; index += 1) {
@@ -297,7 +301,24 @@ export function startApply(request: ApplyRequest, log: Log): RunHandle {
       }
 
       try {
-        await migrate(drizzle({ client }), { migrationsFolder: dir });
+        if (dir !== null) {
+          await migrate(drizzle({ client }), { migrationsFolder: dir });
+        } else if (pending.length > 0) {
+          // Drizzle's bootstrap DDL requires database CREATE even when the journal already exists.
+          await drizzle({ client }).transaction(async tx => {
+            for (const [index, entry] of pending.entries()) {
+              const text = pendingTexts[index];
+              for (const statement of text.split('--> statement-breakpoint')) {
+                await tx.execute(sql.raw(statement));
+              }
+              const hash = createHash('sha256').update(text).digest('hex');
+              await tx.execute(sql`
+                INSERT INTO drizzle.__drizzle_migrations (hash, created_at)
+                VALUES (${hash}, ${entry.when})
+              `);
+            }
+          });
+        }
       } catch (error) {
         status.applied = await appliedSince(client, before, entries, request.files);
         const appliedTags = new Set(status.applied.map(item => item.tag));
@@ -312,7 +333,7 @@ export function startApply(request: ApplyRequest, log: Log): RunHandle {
       }
       status.applied = await appliedSince(client, before, entries, request.files);
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      if (dir !== null) rmSync(dir, { recursive: true, force: true });
     }
   };
 
@@ -373,12 +394,14 @@ export function startApply(request: ApplyRequest, log: Log): RunHandle {
   };
 }
 
-/** `max(created_at)` of drizzle's table, or null when the table does not exist yet. */
-async function newestApplied(client: pg.Client): Promise<number | null> {
-  const present = await client.query<{ present: boolean }>(
-    "SELECT to_regclass('drizzle.__drizzle_migrations') IS NOT NULL AS present"
-  );
-  if (present.rows[0]?.present !== true) return null;
+/** Only the unscoped migrator can bootstrap a missing journal. */
+async function newestApplied(client: pg.Client, canBootstrap: boolean): Promise<number | null> {
+  if (canBootstrap) {
+    const present = await client.query<{ present: boolean }>(
+      "SELECT to_regclass('drizzle.__drizzle_migrations') IS NOT NULL AS present"
+    );
+    if (present.rows[0]?.present !== true) return null;
+  }
   const result = await client.query<{ before: string | null }>(
     'SELECT max(created_at)::text AS before FROM drizzle.__drizzle_migrations'
   );

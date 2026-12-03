@@ -110,16 +110,28 @@ describe('the real wrangler.jsonc', () => {
     expect(readConfig(vars).ok).toBe(true);
   });
 
-  it('accepts scoped-member mode in production, with the same login rules', () => {
+  it('requires the production relay and a dedicated App for a scoped production login', () => {
     const scoped = withTopLevelVar('MIGRATION_DB_LOGIN_MODE', 'scoped-member');
-    const loaded = readConfig({ ...topLevelVars(scoped), ...SET_BY_E });
-    expect(loaded.ok && loaded.config.loginMode).toBe('scoped-member');
-    const postgres = {
-      ...topLevelVars(scoped),
-      ...SET_BY_E,
-      MIGRATION_DB_USER: 'postgres',
+    const vars = { ...topLevelVars(scoped), ...SET_BY_E };
+    expect(readConfig(vars)).toEqual({
+      ok: false,
+      problems: ['MIGRATION_PROXY_GITHUB_RELAY_MINT: production scoped-member requires relay mint'],
+    });
+    const relayed = {
+      ...vars,
+      MIGRATION_PROXY_GITHUB_RELAY_MINT: 'production',
+      MIGRATION_PROXY_GITHUB_RELAY_URL: GITHUB_RELAY_URL,
     };
-    expect(readConfig(postgres).ok).toBe(false);
+    const loaded = readConfig(relayed);
+    expect(loaded.ok && loaded.config.loginMode).toBe('scoped-member');
+    const staging = stagingVars();
+    expect(
+      readConfig({ ...relayed, MIGRATION_PROXY_GITHUB_APP_ID: staging.MIGRATION_PROXY_GITHUB_APP_ID })
+    ).toEqual({
+      ok: false,
+      problems: ['MIGRATION_PROXY_GITHUB_RELAY_MINT: requires a separate production installation'],
+    });
+    expect(readConfig({ ...relayed, MIGRATION_DB_USER: 'postgres' }).ok).toBe(false);
   });
 
   it.each([
@@ -195,7 +207,7 @@ describe('the real wrangler.jsonc', () => {
     expect(local.ok && local.config.github.relayUrl).toBe('http://127.0.0.1:8790/migration-proxy');
   });
 
-  it('opts in to relayed minting for the pinned staging installation only', () => {
+  it('keeps staging mint distinct from production mint', () => {
     const flag = { MIGRATION_PROXY_GITHUB_RELAY_MINT: 'staging' };
     const vars = stagingVars();
     const off = readConfig(vars);

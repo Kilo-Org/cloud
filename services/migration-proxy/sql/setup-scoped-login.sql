@@ -1,13 +1,9 @@
--- Production scoped-member mode only. Run as postgres: -v block=create | rotate.
--- Creates two roles and nothing else:
---   kilo_migration_owner  NOLOGIN, not a superuser; owns the app's migration objects.
---   kilo_migration_proxy  the login (2 connections), member of kilo_migration_owner alone,
---                         which it acts as by its role setting. Never a member of postgres.
--- Schema and database privileges, and any ownership transfer, are a separate reviewed manifest
--- with its reverse statements; this script never grants or reassigns them.
--- The password comes from MIGRATION_PROXY_DB_PASSWORD (\getenv), never argv. It passes through a
--- transaction-local setting, so no DDL statement carries it, and the script turns statement
--- logging and pgaudit off for its own session first. Never run it with psql -a or -e.
+-- Run with psql as postgres on the reviewed primary: -v block=create | rotate.
+-- The create block refuses existing roles and commits the exact journal grants and login together.
+-- No ownership transfers, schema/database CREATE, managed schema privileges or PUBLIC changes.
+-- See rollback-scoped-login.sql for the inverse of the setup.
+-- Deliver MIGRATION_PROXY_DB_PASSWORD to psql's environment, never argv. The local COPY program
+-- sends the value as data, not query text. Do not run with psql -a or -e.
 \set ON_ERROR_STOP 1
 \getenv proxy_password MIGRATION_PROXY_DB_PASSWORD
 \if :{?proxy_password}
@@ -15,20 +11,25 @@
   \echo 'MIGRATION_PROXY_DB_PASSWORD is not set'
   DO $$ BEGIN RAISE EXCEPTION 'MIGRATION_PROXY_DB_PASSWORD is not set'; END $$;
 \endif
-SET log_statement = 'none';
-SET pgaudit.log = 'none';
+\unset proxy_password
 SELECT :'block' = 'create' AS is_create, :'block' = 'rotate' AS is_rotate \gset
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '30s';
+SET LOCAL password_encryption = 'scram-sha-256';
 DO $$
 BEGIN
   IF session_user <> 'postgres' OR current_user <> 'postgres' THEN
     RAISE EXCEPTION 'run as postgres';
   END IF;
+  IF current_database() <> 'postgres' OR pg_catalog.pg_is_in_recovery() THEN
+    RAISE EXCEPTION 'expected the primary postgres database';
+  END IF;
+  IF coalesce(current_setting('pgaudit.log', true), 'none') <> 'none' THEN
+    RAISE EXCEPTION 'pgAudit must not log nested statements';
+  END IF;
 END
 $$;
-SELECT FROM pg_catalog.set_config('kilo_migration_proxy.password', :'proxy_password', true);
 \if :is_create
 DO $$
 BEGIN
@@ -36,19 +37,37 @@ BEGIN
              WHERE rolname IN ('kilo_migration_proxy', 'kilo_migration_owner')) THEN
     RAISE EXCEPTION 'kilo_migration_proxy or kilo_migration_owner already exists';
   END IF;
-  IF length(current_setting('kilo_migration_proxy.password')) < 40 THEN
-    RAISE EXCEPTION 'password shorter than 40 characters';
+  IF pg_catalog.pg_get_serial_sequence('drizzle.__drizzle_migrations', 'id')
+       IS DISTINCT FROM 'drizzle.__drizzle_migrations_id_seq' THEN
+    RAISE EXCEPTION 'unexpected migration journal sequence';
   END IF;
   CREATE ROLE kilo_migration_owner NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE
     NOREPLICATION NOBYPASSRLS;
-  EXECUTE format('CREATE ROLE kilo_migration_proxy LOGIN NOINHERIT NOSUPERUSER NOCREATEDB '
-    'NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 2 PASSWORD %L',
-    current_setting('kilo_migration_proxy.password'));
-  PERFORM pg_catalog.set_config('kilo_migration_proxy.password', '', true);
+  CREATE ROLE kilo_migration_proxy NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE
+    NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 2;
 END
 $$;
 GRANT kilo_migration_owner TO kilo_migration_proxy;
 ALTER ROLE kilo_migration_proxy SET role = 'kilo_migration_owner';
+GRANT USAGE ON SCHEMA drizzle TO kilo_migration_owner;
+GRANT SELECT (hash, created_at), INSERT (hash, created_at)
+  ON TABLE drizzle.__drizzle_migrations TO kilo_migration_owner;
+GRANT USAGE ON SEQUENCE drizzle.__drizzle_migrations_id_seq TO kilo_migration_owner;
+DO $$
+BEGIN
+  IF NOT (
+    has_schema_privilege('kilo_migration_owner', 'drizzle', 'USAGE')
+    AND has_column_privilege('kilo_migration_owner', 'drizzle.__drizzle_migrations', 'hash', 'SELECT')
+    AND has_column_privilege('kilo_migration_owner', 'drizzle.__drizzle_migrations', 'created_at', 'SELECT')
+    AND has_column_privilege('kilo_migration_owner', 'drizzle.__drizzle_migrations', 'hash', 'INSERT')
+    AND has_column_privilege('kilo_migration_owner', 'drizzle.__drizzle_migrations', 'created_at', 'INSERT')
+    AND has_sequence_privilege('kilo_migration_owner', 'drizzle.__drizzle_migrations_id_seq', 'USAGE')
+    AND NOT has_database_privilege('kilo_migration_owner', current_database(), 'CREATE')
+  ) THEN
+    RAISE EXCEPTION 'unexpected scoped journal privileges';
+  END IF;
+END
+$$;
 DO $$
 DECLARE
   entry text;
@@ -65,18 +84,36 @@ $$;
 \elif :is_rotate
 DO $$
 BEGIN
-  IF length(current_setting('kilo_migration_proxy.password')) < 40 THEN
-    RAISE EXCEPTION 'password shorter than 40 characters';
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_roles WHERE rolname = 'kilo_migration_proxy'
+      AND rolconfig @> ARRAY['role=kilo_migration_owner']
+  )
+    OR NOT pg_has_role('kilo_migration_proxy', 'kilo_migration_owner', 'MEMBER')
+    OR pg_has_role('kilo_migration_proxy', 'postgres', 'MEMBER') THEN
+    RAISE EXCEPTION 'not the scoped migration-proxy login';
   END IF;
-  EXECUTE format('ALTER ROLE kilo_migration_proxy PASSWORD %L',
-    current_setting('kilo_migration_proxy.password'));
-  PERFORM pg_catalog.set_config('kilo_migration_proxy.password', '', true);
 END
 $$;
 \else
-  \echo 'block must be create or rotate'
-  ROLLBACK;
-  \quit
+DO $$ BEGIN RAISE EXCEPTION 'block must be create or rotate'; END $$;
+\endif
+CREATE TEMP TABLE migration_proxy_password (value text NOT NULL) ON COMMIT DROP;
+\copy pg_temp.migration_proxy_password (value) FROM PROGRAM 'printenv MIGRATION_PROXY_DB_PASSWORD'
+DO $$
+DECLARE
+  password_value text;
+BEGIN
+  SELECT value INTO STRICT password_value FROM pg_temp.migration_proxy_password;
+  IF password_value !~ '^[A-Za-z0-9_-]{40,}$' THEN
+    RAISE EXCEPTION 'invalid migration-proxy password format';
+  END IF;
+  EXECUTE format('ALTER ROLE kilo_migration_proxy PASSWORD %L', password_value);
+EXCEPTION WHEN query_canceled OR OTHERS THEN
+  RAISE EXCEPTION USING MESSAGE = 'could not set scoped migration-proxy password', ERRCODE = SQLSTATE;
+END
+$$;
+\if :is_create
+ALTER ROLE kilo_migration_proxy LOGIN;
 \endif
 COMMIT;
 SELECT rolname, rolinherit, rolconnlimit, rolcanlogin, rolsuper, rolbypassrls, rolconfig
@@ -86,3 +123,16 @@ SELECT roleid::regrole AS role, member::regrole
   FROM pg_auth_members
   WHERE member IN ('kilo_migration_proxy'::regrole, 'kilo_migration_owner'::regrole)
   ORDER BY 1, 2;
+SELECT n.nspowner::regrole AS journal_schema_owner, c.relowner::regrole AS journal_owner,
+       s.relowner::regrole AS journal_sequence_owner,
+       has_schema_privilege('kilo_migration_owner', n.oid, 'USAGE') AS schema_usage,
+       has_column_privilege('kilo_migration_owner', c.oid, 'hash', 'SELECT')
+         AND has_column_privilege('kilo_migration_owner', c.oid, 'created_at', 'SELECT') AS journal_read,
+       has_column_privilege('kilo_migration_owner', c.oid, 'hash', 'INSERT')
+         AND has_column_privilege('kilo_migration_owner', c.oid, 'created_at', 'INSERT') AS journal_insert,
+       has_sequence_privilege('kilo_migration_owner', s.oid, 'USAGE') AS sequence_usage,
+       has_database_privilege('kilo_migration_owner', current_database(), 'CREATE') AS database_create
+  FROM pg_namespace n
+  JOIN pg_class c ON c.relnamespace = n.oid AND c.relname = '__drizzle_migrations'
+  JOIN pg_class s ON s.relnamespace = n.oid AND s.relname = '__drizzle_migrations_id_seq'
+  WHERE n.nspname = 'drizzle';

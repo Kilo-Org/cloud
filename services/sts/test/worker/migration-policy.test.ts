@@ -69,15 +69,13 @@ describe('migration-run policies', () => {
     expect(policyIndex.registered()).not.toContain('migration-proxy');
   });
 
-  it('grants the migration proxy its GitHub relay reads and mint in staging only', () => {
-    expect(policyIndex.get('staging', 'migration-proxy')).toMatchObject({
-      audiences: ['github-relay'],
-      scopes: ['github-relay:migration-proxy.read', 'github-relay:migration-proxy.mint'],
-    });
-    expect(policyIndex.get('production', 'migration-proxy')).toMatchObject({
-      audiences: [],
-      scopes: [],
-    });
+  it('grants only GitHub relay reads and installation mint to the proxy in both environments', () => {
+    for (const environment of ['staging', 'production'] as const) {
+      expect(policyIndex.get(environment, 'migration-proxy')).toMatchObject({
+        audiences: ['github-relay'],
+        scopes: ['github-relay:migration-proxy.read', 'github-relay:migration-proxy.mint'],
+      });
+    }
   });
 
   it('accepts the trigger-only policy with workflow_run and production (Q71 carve-out)', () => {

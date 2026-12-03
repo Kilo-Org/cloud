@@ -1,4 +1,5 @@
 import {
+  MIGRATION_PROXY_GITHUB_MINT,
   MIGRATION_PROXY_GITHUB_MINT_PROOF,
   STS_GITHUB_RELAY_MIGRATION_PROXY_MINT,
   STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF,
@@ -774,6 +775,47 @@ describe('the staging migration installation mint', () => {
     expect(await response.json()).toEqual({ error: 'upstream_unavailable' });
     expect(logs[0]).toMatchObject({ route: 'mint', reason: 'mint_upstream_refused' });
     expect(JSON.stringify(logs).includes(PROOF_TOKEN)).toBe(false);
+  });
+});
+
+describe('the production migration installation mint', () => {
+  it('isolates production assertions from staging and binds each mint to its own installation', async () => {
+    const posts: Parameters<MintPost>[] = [];
+    const post: MintPost = async (...args) => {
+      posts.push(args);
+      return Response.json(MINT_REPLY, { status: 201 });
+    };
+    const { relay } = setup(async () => githubTree(), {
+      now: () => PROOF_NOW,
+      migrationProxyMintPost: post,
+      migrationProxyMintProofPost: post,
+      productionMigrationProxyMint: { appId: '200', installationId: '300', post },
+    });
+    const send = async (
+      from: Issuer,
+      assertion: string,
+      scope: string = MINT_SCOPE,
+      path = MINT_PATH
+    ) => relay(request(path, await proofHeaders(from, { scope }, assertion), { method: 'POST' }));
+    const productionAssertion = appAssertion({ iss: '200' });
+    expect((await send(production, appAssertion())).status).toBe(400);
+    expect((await send(staging, productionAssertion)).status).toBe(400);
+    expect((await send(production, productionAssertion, PROOF_SCOPE, PROOF_PATH)).status).toBe(401);
+    expect((await send(production, productionAssertion, PROOF_SCOPE)).status).toBe(403);
+    expect(posts).toEqual([]);
+
+    expect((await send(production, productionAssertion)).status).toBe(201);
+    expect((await send(staging, appAssertion())).status).toBe(201);
+    expect(posts.map(([url, init]) => [url, JSON.parse(init.body)])).toEqual([
+      [
+        'https://api.github.com/app/installations/300/access_tokens',
+        { repository_ids: [PROOF_REPOSITORY.id], permissions: MINT_PERMISSIONS },
+      ],
+      [
+        `https://api.github.com/app/installations/${MIGRATION_PROXY_GITHUB_MINT.installationId}/access_tokens`,
+        { repository_ids: [PROOF_REPOSITORY.id], permissions: MINT_PERMISSIONS },
+      ],
+    ]);
   });
 });
 

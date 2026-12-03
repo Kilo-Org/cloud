@@ -82,7 +82,7 @@ const VarsSchema = z.object({
   MIGRATION_PROXY_GITHUB_RELAY_URL: z
     .union([z.literal(''), z.url({ protocol: /^https?$/ })])
     .optional(),
-  MIGRATION_PROXY_GITHUB_RELAY_MINT: z.enum(['', 'staging']).optional(),
+  MIGRATION_PROXY_GITHUB_RELAY_MINT: z.enum(['', 'staging', 'production']).optional(),
 });
 
 /** Reads and checks the vars; the problems name vars and rules, never a value. */
@@ -155,14 +155,30 @@ export function readConfig(vars: Record<string, unknown>): ConfigResult {
       `MIGRATION_PROXY_GITHUB_RELAY_URL: only empty, ${GITHUB_RELAY_URL} or a loopback fake on the local stack`
     );
   }
-  const relayMint = v.MIGRATION_PROXY_GITHUB_RELAY_MINT === 'staging';
-  if (relayMint) {
+  const mintEnvironment = v.MIGRATION_PROXY_GITHUB_RELAY_MINT || null;
+  const relayMint = mintEnvironment !== null;
+  if (
+    environment === 'production' &&
+    loginMode === 'scoped-member' &&
+    mintEnvironment !== 'production'
+  ) {
+    problems.push('MIGRATION_PROXY_GITHUB_RELAY_MINT: production scoped-member requires relay mint');
+  }
+  if (mintEnvironment !== null) {
+    const stagingApp = v.MIGRATION_PROXY_GITHUB_APP_ID === MIGRATION_PROXY_GITHUB_MINT.appId;
+    const stagingInstallation =
+      v.MIGRATION_PROXY_GITHUB_INSTALLATION_ID === MIGRATION_PROXY_GITHUB_MINT.installationId;
     if (
-      environment !== 'staging' ||
-      v.MIGRATION_PROXY_GITHUB_APP_ID !== MIGRATION_PROXY_GITHUB_MINT.appId ||
-      v.MIGRATION_PROXY_GITHUB_INSTALLATION_ID !== MIGRATION_PROXY_GITHUB_MINT.installationId
+      mintEnvironment === 'staging' &&
+      (environment !== 'staging' || !stagingApp || !stagingInstallation)
     ) {
       problems.push('MIGRATION_PROXY_GITHUB_RELAY_MINT: requires the pinned staging installation');
+    }
+    if (
+      mintEnvironment === 'production' &&
+      (environment !== 'production' || stagingApp || stagingInstallation)
+    ) {
+      problems.push('MIGRATION_PROXY_GITHUB_RELAY_MINT: requires a separate production installation');
     }
     if (relayUrl === null || (local && !isLoopbackUrl(relayUrl))) {
       problems.push('MIGRATION_PROXY_GITHUB_RELAY_MINT: requires a relay URL for this environment');

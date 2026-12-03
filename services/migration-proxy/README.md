@@ -89,13 +89,13 @@ the deployed container `instance` name, neither of which workerd implements.
 
 | Var | Production | Staging |
 |---|---|---|
-| `MIGRATION_DB_LOGIN_MODE` | `member` (the only mode production accepts) | `direct` |
+| `MIGRATION_DB_LOGIN_MODE` | `member` by default; `scoped-member` requires its own setup | `direct` |
 | `MIGRATION_DB_USER` | `kilo_migration_proxy` (or `.<ref>` through a pooler; nothing else is accepted) | `postgres` |
 | `MIGRATION_SESSION_KEY` | `label` | `pid` (required in direct mode) |
 | `MIGRATION_SESSION_SAMPLE_MINUTES` | `60` | `0` (required in direct mode) |
 | `MIGRATION_DB_TARGET` | the direct host, `<host>:5432/postgres` (set by setup) | `db.xrcpuwfztrhiazsslhuu.supabase.co:5432/postgres` |
 | `MIGRATION_PROXY_GITHUB_APP_ID`, `..._INSTALLATION_ID`, `MIGRATION_REVIEW_BASELINE_SHA` | set by setup | set by setup |
-| `MIGRATION_PROXY_GITHUB_RELAY_MINT` | not supported | unset (direct mint); `staging` uses the relay for minting |
+| `MIGRATION_PROXY_GITHUB_RELAY_MINT` | unset by default; `production` required for `scoped-member` | unset by default; `staging` uses the relay for minting |
 | `MIGRATION_PROXY_LOCAL` | unset | unset (only the local fixture sets `"1"`) |
 
 Until setup fills the empty values, every request answers `config_invalid`. The bundle
@@ -103,10 +103,9 @@ Until setup fills the empty values, every request answers `config_invalid`. The 
 `MIGRATION_PROXY_GITHUB_APP_KEY`; production's password is the `kilo_migration_proxy` one, never
 `postgres`'s. The password reaches the container only in the `/apply` body.
 
-The mint opt-in requires the pinned staging App and installation and the read relay URL. It
-uses a separate staging STS scope from the read and proof routes. A refusal makes GitHub
-unavailable for that attempt; it does not fall back to a direct mint. See the GitHub relay
-README for the rollout and rollback order.
+Relayed minting requires the read relay URL and the App and installation for that environment.
+It uses its own STS scope, separate from read and proof. A refusal makes GitHub unavailable for
+that attempt; it never falls back to a direct mint. See the GitHub relay README for rollout.
 
 ## GitHub mint proof (not wired to the Worker)
 
@@ -145,21 +144,27 @@ runs; the hourly sampled check about $0.30 a month per environment.
 
 ## Runbooks
 
+**Scoped login (production, separately approved).** Use `sql/setup-scoped-login.sql`
+with psql and the password supplied only by the approved custody wrapper. The create block
+grants access to the pre-existing migration journal, but grants no database-wide CREATE and
+transfers no existing objects. Other permissions require a separately reviewed manifest for
+the migration that needs them; existing database PUBLIC privileges are unchanged.
+`sql/rollback-scoped-login.sql` reverses provisioned access after the proxy is disabled and
+its sessions are drained. It refuses to drop the owner if there are new objects or grants.
+
 **Rotation (rotation phase; then every 90 days or on suspicion).**
 1. Confirm no run is active: the newest `ai.kilo.migration_proxy.run_started` has a matching
    `run_finished`:
    `['kilo-audit'] | where type startswith 'ai.kilo.migration_proxy.run_' | summarize started = countif(type endswith 'run_started'), finished = countif(type endswith 'run_finished') by tostring(data.attributes.runId) | where finished == 0`
    (no row means nothing is running).
-2. As `postgres`, never with `psql -a` or `-e`, which echo statements (the script turns statement
-   logging and pgaudit off for its own session before the one statement that carries the
-   password; Supabase refuses them as `PGOPTIONS` connection options):
-   `MIGRATION_PROXY_DB_PASSWORD="$(openssl rand -base64 48 | tr -d '\n')" psql "<target, sslmode=verify-full sslrootcert=services/migration-proxy/container/ca-bundle.pem>" -v ON_ERROR_STOP=1 -v block=rotate -f services/migration-proxy/sql/setup-login.sql`.
-   A missing password makes psql exit non-zero.
+2. Use the approved credential wrapper as `postgres`, never with psql `-a` or `-e`. Run
+   `setup-scoped-login.sql` with `-v block=rotate` for `scoped-member`, or `setup-login.sql`
+   for legacy `member`. The password must not be in the connection string or in command text.
 3. Write the password to Infisical; the bundle reaches the object within about 8 minutes.
 4. Dispatch no deploy for 10 minutes (a run in that window fails `auth_failed`; the next passes).
 5. After the first rotation, add the Axiom annotation the 90-day monitor reads.
 
-**Emergency stop (member mode).** `ALTER ROLE kilo_migration_proxy NOLOGIN;` then
+**Emergency stop (member and scoped-member).** `ALTER ROLE kilo_migration_proxy NOLOGIN;` then
 `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'kilo_migration_proxy';`.
 Deploys now fail `auth_failed`. To restore: rotate (above), then `ALTER ROLE kilo_migration_proxy LOGIN;`.
 In staging, remove `MIGRATION_PROXY_DB_PASSWORD` from the staging bundle or pause staging deploys;

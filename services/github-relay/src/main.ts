@@ -1,4 +1,5 @@
 import {
+  MIGRATION_PROXY_GITHUB_MINT,
   STS_GITHUB_RELAY_MIGRATION_PROXY_READ,
   STS_ISSUERS,
   StsEnvironmentSchema,
@@ -17,6 +18,7 @@ import { createRelayServer } from './server';
  * - `RELAY_PORT`: the loopback port Caddy proxies to (default 8080).
  * - `RELAY_MIGRATION_PROXY_MINT_PROOF`: only `staging` opts in to the separate mint control.
  * - `RELAY_MIGRATION_PROXY_MINT`: only `staging` enables the normal installation mint route.
+ * - `RELAY_MIGRATION_PROXY_PRODUCTION_APP_ID` and `..._INSTALLATION_ID`: both opt production in.
  */
 
 const environments = (process.env.RELAY_STS_ENVIRONMENTS ?? 'staging,production')
@@ -36,11 +38,31 @@ const verifiers: StsVerifier[] = environments.map(environment => ({
   }),
 }));
 
+const appId = process.env.RELAY_MIGRATION_PROXY_PRODUCTION_APP_ID;
+const installationId = process.env.RELAY_MIGRATION_PROXY_PRODUCTION_INSTALLATION_ID;
+const decimalId = /^[1-9][0-9]{0,19}$/;
+const productionMigrationProxyMint = (() => {
+  if (appId === undefined && installationId === undefined) return undefined;
+  if (
+    appId === undefined ||
+    installationId === undefined ||
+    !decimalId.test(appId) ||
+    !decimalId.test(installationId) ||
+    appId === MIGRATION_PROXY_GITHUB_MINT.appId ||
+    installationId === MIGRATION_PROXY_GITHUB_MINT.installationId ||
+    !environments.includes('production')
+  ) {
+    throw new Error('Production mint requires its own App, installation and production STS verifier');
+  }
+  return { appId, installationId, post: postInstallationMint };
+})();
+
 const relay = createRelay({
   verifiers,
   fetch: (url, init) => fetch(url, init),
   migrationProxyMintPost:
     process.env.RELAY_MIGRATION_PROXY_MINT === 'staging' ? postInstallationMint : undefined,
+  productionMigrationProxyMint,
   migrationProxyMintProofPost:
     process.env.RELAY_MIGRATION_PROXY_MINT_PROOF === 'staging' ? postInstallationMint : undefined,
   log: line =>

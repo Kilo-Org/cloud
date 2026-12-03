@@ -2923,6 +2923,13 @@ async function syncRepo(params: {
       });
       if (!upserted) throw new Error('Failed to upsert security finding');
 
+      if (upserted.repoFullName !== repoFullName) {
+        // The rename could not follow: an older row without an ID holds the new name for this
+        // alert. The state is stored under the previous name, which may now point at another
+        // repository, so the finding must not be analyzed; the owner needs attention.
+        await dequeueSupersededFindings(database, [upserted.findingId]);
+        throw new Error('Renamed repository conflicts with an older finding');
+      }
       await syncAutoAnalysisQueueForFinding(database, {
         owner,
         findingId: upserted.findingId,
@@ -2936,11 +2943,6 @@ async function syncRepo(params: {
         ownerAutoAnalysisEnabledAt: params.autoAnalysisEnabledAt,
         autoAnalysisIncludeExisting: slaConfig.auto_analysis_include_existing,
       });
-      if (upserted.repoFullName !== repoFullName) {
-        // The rename could not follow: an older row without an ID holds the new name for this
-        // alert. The state is stored under the previous name; the owner needs attention.
-        throw new Error('Renamed repository conflicts with an older finding');
-      }
       result.synced++;
     } catch (error) {
       result.errors++;

@@ -6,6 +6,7 @@ import {
   github_app_installations,
   kilocode_users,
   platform_integrations,
+  security_analysis_queue,
   security_findings,
 } from '@kilocode/db/schema';
 import type { PlatformRepository } from '@kilocode/db/schema-types';
@@ -1150,6 +1151,76 @@ describe('security sync owner lease in PostgreSQL', () => {
         await clientB.pool.end();
         await cleanupRelink(nameA, []);
         await cleanupRelink(nameB, []);
+      }
+    });
+
+    it('does not queue analysis for an open finding whose rename was blocked', async () => {
+      const oldName = `acme/provenance-queue-from-${randomUUID()}`;
+      const newName = `acme/provenance-queue-to-${randomUUID()}`;
+      const integrationId = await insertSyncIntegration(oldName);
+      try {
+        const installationId = await installationOf(integrationId);
+        await setInstallationRepos(integrationId, [{ id: 1801, full_name: oldName }]);
+        stubProvider({ grants: { [installationId]: [1801] }, alertsById: { 1801: [relinkAlert] } });
+        await syncOwner({ ...syncDeps(), runId: 'provenance-queue-1' });
+        const proven = await readRelinkFinding(oldName);
+        await client.db.insert(security_findings).values({
+          owned_by_user_id: testUserId,
+          repo_full_name: newName,
+          source: 'dependabot',
+          source_id: String(relinkAlert.number),
+          severity: 'low',
+          package_name: 'legacy',
+          package_ecosystem: 'npm',
+          title: 'Older row',
+          status: 'open',
+          first_detected_at: '2025-01-01T00:00:00Z',
+        });
+        await client.db.insert(security_analysis_queue).values({
+          finding_id: proven.id,
+          owned_by_user_id: testUserId,
+          queue_status: 'queued',
+          severity_rank: 1,
+          queued_at: new Date().toISOString(),
+        });
+        await client.db
+          .update(agent_configs)
+          .set({
+            config: {
+              auto_analysis_enabled: true,
+              auto_analysis_min_severity: 'all',
+              auto_analysis_include_existing: true,
+            },
+          })
+          .where(eq(agent_configs.id, agentConfigId));
+
+        await setInstallationRepos(integrationId, [{ id: 1801, full_name: newName }]);
+        stubProvider({
+          grants: { [installationId]: [1801] },
+          alertsById: { 1801: [{ ...relinkAlert, updated_at: '2026-02-15T00:00:00Z' }] },
+        });
+        const result = await syncOwner({ ...syncDeps(), runId: 'provenance-queue-2' });
+
+        expect(result).toMatchObject({ errors: 1, synced: 0 });
+        expect(await readRelinkFinding(oldName)).toMatchObject({ id: proven.id, status: 'open' });
+        const jobs = await client.db
+          .select({
+            status: security_analysis_queue.queue_status,
+            failure: security_analysis_queue.failure_code,
+          })
+          .from(security_analysis_queue)
+          .where(eq(security_analysis_queue.finding_id, proven.id));
+        expect(jobs).toEqual([{ status: 'completed', failure: 'SKIPPED_NO_LONGER_ELIGIBLE' }]);
+      } finally {
+        await client.db
+          .update(agent_configs)
+          .set({ config: {} })
+          .where(eq(agent_configs.id, agentConfigId));
+        await client.db
+          .delete(security_analysis_queue)
+          .where(eq(security_analysis_queue.owned_by_user_id, testUserId));
+        await cleanupRelink(oldName, [integrationId]);
+        await cleanupRelink(newName, []);
       }
     });
 

@@ -13,7 +13,7 @@
 #
 # Each call exchanges a fresh GitHub OIDC token (the job needs `permissions: id-token: write`).
 # By default mint is one attempt, except that a rate-limited refusal (the hourly run-attempt cap)
-# with a retry time of at most 900 s is waited out once and retried once. The runtime publisher
+# with a retry time of at most 300 s is waited out once and retried once. The runtime publisher
 # uses STS_DEPLOY_TOKEN_WAIT_FOR_ACTIVE_SLOT=1 to wait for a confirmed active-slot refusal to
 # clear. Needs bash, curl and jq.
 #
@@ -43,7 +43,7 @@ readonly ACTIVE_SLOT_WAIT_SECONDS=600
 readonly ACTIVE_SLOT_POLL_SECONDS=30
 # The hourly run-attempt cap frees a slot when enough earlier creations leave the trailing hour.
 # A refusal within this retry time is waited out once; STS's own answer stays the source of truth.
-readonly RATE_LIMIT_RETRY_AFTER_SECONDS=900
+readonly RATE_LIMIT_RETRY_AFTER_SECONDS=300
 readonly RATE_LIMIT_RETRY_MARGIN_SECONDS=5
 readonly OIDC_TIMEOUT_SECONDS=30
 readonly STS_POST_TIMEOUT_SECONDS=60

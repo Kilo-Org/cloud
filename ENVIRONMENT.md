@@ -31,6 +31,10 @@ STS-backed secrets live in Infisical under the service's workload folder and are
 
 Before enabling issuance, qualify the UTS browser sign-in and the matching inference credential reader, including revocation. When stopping issuance after activation, leave the reader and `manage` mode available for existing credentials.
 
+### Web browser session cohort
+
+- `UTS_BROWSER_COHORT_KEY` - Web-only STS secret. Accepts a single key or a JSON object with `active` and optional `previous` keys. New signatures and retirement receipts use `active`; verification accepts either configured key. An assignment verified with `previous` is renewed with `active` without changing its cohort. Make both keys available to readers before promoting the new key, and keep the outgoing key until its launches, assignments, and retirement receipts have been renewed, completed, or expired. Rotating `NEXTAUTH_SECRET` does not affect those receipts. [SECRET]
+
 ### Legacy device sign-in retirement
 
 - `RETIRE_LEGACY_DEVICE_ISSUANCE` - Unset and an open database barrier keep legacy device sign-in available. First deploy barrier-aware Web everywhere that handles legacy device approvals, then verify the replacement UTS sign-ins and credential readers. Activate using a separate reviewed migration through normal deployment CI to set `legacy_device_auth_issuance.retired` to `true` for row `1`; its commit is the approval cutoff. Confirm the row is retired with a read-only check, then set this variable to `on` and deploy. New legacy device codes, approvals, native sign-in, refresh, and exchange then return HTTP 410. Existing codes can still be checked or canceled; codes approved before the cutoff can be redeemed once until their original expiration. Existing legacy access tokens remain accepted by their API readers under the same rules. To roll back, reopen the barrier through a reviewed CI migration before unsetting this variable and redeploying. Do not roll back to a deployment that lacks the approval barrier while retirement is in effect. [SERVER]

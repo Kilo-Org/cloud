@@ -300,6 +300,7 @@ describe('UserSessionDO', () => {
           seq: 0,
           acked: 1_000_000,
           ackReceived: true,
+          uts: null,
         });
       });
 

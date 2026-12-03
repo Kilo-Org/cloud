@@ -235,6 +235,9 @@ const WEB_PRODUCTION_SCOPES = [
   'uts:accounts.read',
   'uts:grants.live.read',
   'uts:browser-sessions.end',
+  'uts:accounts.guided.start',
+  'uts:accounts.guided.claim',
+  'uts:accounts.guided.resume',
   'ai-attribution:admin.read',
   'ai-attribution:admin.write',
   'uts-feed:revocation.read',
@@ -1653,9 +1656,9 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'uts:accounts.import': 'UTS',
     'uts:accounts.read': 'UTS',
     'uts:grants.live.read': 'UTS',
-    'uts:accounts.guided.start': 'UTS guided reconnect; grant requires rollout approval',
-    'uts:accounts.guided.claim': 'UTS guided reconnect; grant requires rollout approval',
-    'uts:accounts.guided.resume': 'UTS guided reconnect; grant requires rollout approval',
+    'uts:accounts.guided.start': 'UTS',
+    'uts:accounts.guided.claim': 'UTS',
+    'uts:accounts.guided.resume': 'UTS',
     'uts:sandbox-grant.issue': 'UTS sandbox grant; no shipped grant',
     'uts:sandbox-token.mint': 'UTS sandbox broker mint; no shipped grant',
     'uts:runtime-handle.issue': 'UTS sandbox-local handle',
@@ -1867,8 +1870,16 @@ describe('the shipped kilo-mcp policy', () => {
 
 describe('UTS account grants of the shipped web policy (D151)', () => {
   const ACCOUNT_SCOPES = [STS_UTS_ACCOUNTS_IMPORT.scope, STS_UTS_ACCOUNTS_READ.scope];
-  /** Every uts scope web holds: the account pair and its own sign out everywhere without a handle. */
-  const WEB_UTS_SCOPES = [...ACCOUNT_SCOPES, 'uts:browser-sessions.end'];
+  const GUIDED_SCOPES = [
+    'uts:accounts.guided.start',
+    'uts:accounts.guided.claim',
+    'uts:accounts.guided.resume',
+  ];
+  /**
+   * Every uts scope web holds besides the grant liveness read: the account pair, its own sign out
+   * everywhere, and the guided account migration calls of the Web sign-in.
+   */
+  const WEB_UTS_SCOPES = [...ACCOUNT_SCOPES, 'uts:browser-sessions.end', ...GUIDED_SCOPES];
   const WEB_PREVIEW = { customEnvironmentId: 'env_AWLwIFdyYSjUqXEoh7aH9E8Kg39b' } as const;
 
   it('registers both scopes under the uts audience', () => {
@@ -1877,13 +1888,14 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
     expect(STS_SCOPE_REGISTRY.uts.scopes).toEqual(expect.arrayContaining(ACCOUNT_SCOPES));
   });
 
-  it('grants exactly the account scopes and the browser-session end to web under uts in production', () => {
+  it('grants exactly the account scopes, the browser-session end and guided migration to web under uts in production', () => {
     const production = policyFor('production', 'web');
     expect(production?.audiences).toContain('uts');
     expect(production?.scopes.filter(scope => scope.startsWith('uts:'))).toEqual([
       ...ACCOUNT_SCOPES,
       STS_UTS_GRANTS_LIVE_READ.scope,
       'uts:browser-sessions.end',
+      ...GUIDED_SCOPES,
     ]);
   });
 
@@ -1895,18 +1907,22 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
     expect(holders).toEqual(environment === 'production' ? ['web'] : []);
   });
 
-  it.each(STS_ENVIRONMENTS)('registers but does not grant guided reconnect in %s', environment => {
-    const guided = [
-      'uts:accounts.guided.start',
-      'uts:accounts.guided.claim',
-      'uts:accounts.guided.resume',
-    ];
-    expect(STS_SCOPE_REGISTRY.uts.scopes).toEqual(expect.arrayContaining(guided));
-    const grants = policyIndex
-      .forEnvironment(environment)
-      .filter(policy => policy.scopes.some(scope => guided.includes(scope)));
-    expect(grants).toEqual([]);
-  });
+  it.each(STS_ENVIRONMENTS)(
+    'grants guided migration to web in production only (%s)',
+    environment => {
+      expect(STS_SCOPE_REGISTRY.uts.scopes).toEqual(expect.arrayContaining(GUIDED_SCOPES));
+      const holders = policyIndex
+        .forEnvironment(environment)
+        .filter(policy => policy.scopes.some(scope => GUIDED_SCOPES.includes(scope)))
+        .map(policy => ({
+          workload: policy.workload,
+          scopes: policy.scopes.filter(scope => GUIDED_SCOPES.includes(scope)),
+        }));
+      expect(holders).toEqual(
+        environment === 'production' ? [{ workload: 'web', scopes: GUIDED_SCOPES }] : []
+      );
+    }
+  );
 
   it.each(STS_ENVIRONMENTS)('registers but does not grant sandbox authority in %s', environment => {
     const sandbox = ['uts:sandbox-grant.issue', 'uts:sandbox-token.mint'];

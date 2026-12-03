@@ -350,36 +350,46 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
     });
   });
 
-  it('does not prepare a session or fence a registration if STS refuses the mint', async () => {
-    vi.mocked(getSecurityFindingById).mockResolvedValue(finding as never);
-    vi.mocked(triageSecurityFinding).mockResolvedValue(existingTriage);
-    const cloudAgentFetch = vi.fn<typeof fetch>();
-    const params = createParams(false, cloudAgentFetch);
-    const env = {
-      ...params.env,
-      STS: {
-        getBundle: vi.fn(),
-        mintTokens: async () => ({ status: 'identity_rejected' as const }),
+  it.each([
+    {
+      mintTokens: async () => ({ status: 'identity_rejected' as const }),
+      failureCode: 'PERMISSION_DENIED_PERMANENT',
+      error: 'Cloud Agent preparation credentials were denied',
+    },
+    {
+      mintTokens: async () => {
+        throw new Error('test transport failure details');
       },
-    };
-    await expect(
-      startSecurityAnalysis({
-        ...params,
-        env,
-        lifecycleClaim: {
-          ...params.lifecycleClaim,
-          source: 'scheduled',
-          queueRowId: 'queue-row',
-        },
-      })
-    ).resolves.toMatchObject({
-      started: false,
-      failureNeedsLifecycleTransition: true,
-      error: expect.stringContaining('identity_rejected'),
-    });
-    expect(markScheduledAnalysisRegistrationUnconfirmed).not.toHaveBeenCalled();
-    expect(cloudAgentFetch).not.toHaveBeenCalled();
-  });
+      failureCode: 'REQUEUE_TEMPORARY_PRECONDITION',
+      error: 'Cloud Agent preparation credentials are temporarily unavailable',
+    },
+  ])(
+    'does not prepare a session or fence a registration on $failureCode',
+    async ({ mintTokens, failureCode, error }) => {
+      vi.mocked(getSecurityFindingById).mockResolvedValue(finding as never);
+      vi.mocked(triageSecurityFinding).mockResolvedValue(existingTriage);
+      const cloudAgentFetch = vi.fn<typeof fetch>();
+      const params = createParams(false, cloudAgentFetch);
+      await expect(
+        startSecurityAnalysis({
+          ...params,
+          env: { ...params.env, STS: { getBundle: vi.fn(), mintTokens } },
+          lifecycleClaim: {
+            ...params.lifecycleClaim,
+            source: 'scheduled',
+            queueRowId: 'queue-row',
+          },
+        })
+      ).resolves.toMatchObject({
+        started: false,
+        failureNeedsLifecycleTransition: true,
+        failureCode,
+        error,
+      });
+      expect(markScheduledAnalysisRegistrationUnconfirmed).not.toHaveBeenCalled();
+      expect(cloudAgentFetch).not.toHaveBeenCalled();
+    }
+  );
 
   it.each([false, true])(
     'keeps a new binding proof out of URLs and launch errors (%s)',

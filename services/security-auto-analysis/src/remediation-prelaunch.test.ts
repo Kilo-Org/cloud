@@ -687,38 +687,53 @@ describe('remediation prelaunch claim recovery', () => {
     expect(state.remediation()).toMatchObject({ status: 'queued' });
   });
 
-  it('does not prepare or record an unconfirmed registration when the broker refuses', async () => {
-    const state = createRecordingDb({
-      attempts: [launchAttemptRow()],
-      remediations: [{ id: REMEDIATION_ID, status: 'queued' }],
-    });
-    vi.mocked(getWorkerDb).mockReturnValue(state.db as never);
-    vi.mocked(getSecurityFindingById).mockResolvedValue(eligibleFinding() as never);
-    const cloudFetch = cloudAgentFetch();
-
-    await expect(
-      processRemediationAttempt({
-        env: {
-          ...processEnv(cloudFetch),
-          STS: {
-            getBundle: vi.fn(),
-            mintTokens: async () => ({ status: 'identity_rejected' }),
-          },
-        },
-        attemptId: ATTEMPT_ID,
-        dispatchId: 'dispatch-1',
-      })
-    ).resolves.toBe('failed');
-
-    expect(cloudFetch).not.toHaveBeenCalled();
-    expect(state.attempt()).toMatchObject({
+  it.each([
+    {
+      mintTokens: async () => ({ status: 'identity_rejected' as const }),
+      failureCode: 'PERMISSION_DENIED_PERMANENT',
+      error: 'Cloud Agent preparation credentials were denied',
+      status: 'failed',
+    },
+    {
+      mintTokens: async () => {
+        throw new Error('test transport failure details');
+      },
+      failureCode: 'REQUEUE_TEMPORARY_PRECONDITION',
+      error: 'Cloud Agent preparation credentials are temporarily unavailable',
       status: 'queued',
-      failure_code: 'LAUNCH_UPSTREAM_5XX',
-    });
-    expect(
-      state.updates.some(update => update.values.failure_code === 'LAUNCH_REGISTRATION_UNCONFIRMED')
-    ).toBe(false);
-  });
+    },
+  ])(
+    'does not prepare or record an unconfirmed registration on $failureCode',
+    async ({ mintTokens, failureCode, error, status }) => {
+      const state = createRecordingDb({
+        attempts: [launchAttemptRow()],
+        remediations: [{ id: REMEDIATION_ID, status: 'queued' }],
+      });
+      vi.mocked(getWorkerDb).mockReturnValue(state.db as never);
+      vi.mocked(getSecurityFindingById).mockResolvedValue(eligibleFinding() as never);
+      const cloudFetch = cloudAgentFetch();
+
+      await expect(
+        processRemediationAttempt({
+          env: { ...processEnv(cloudFetch), STS: { getBundle: vi.fn(), mintTokens } },
+          attemptId: ATTEMPT_ID,
+          dispatchId: 'dispatch-1',
+        })
+      ).resolves.toBe('failed');
+
+      expect(cloudFetch).not.toHaveBeenCalled();
+      expect(state.attempt()).toMatchObject({
+        status,
+        failure_code: failureCode,
+        last_error_redacted: error,
+      });
+      expect(
+        state.updates.some(
+          update => update.values.failure_code === 'LAUNCH_REGISTRATION_UNCONFIRMED'
+        )
+      ).toBe(false);
+    }
+  );
 
   it.each([undefined, 'binding'])(
     'keeps retry handoff with prior launch markers under %j',

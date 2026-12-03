@@ -22,7 +22,10 @@ import { generateControlToken, generateTriageToken } from './token.js';
 import { triageSecurityFinding } from './triage.js';
 import { readAnalysisCreditAdmission } from './credit-admission.js';
 import { securityBindingTarget } from './callback-credential.js';
-import { cloudAgentPrepareHeaders } from './cloud-agent-prepare-auth.js';
+import {
+  CloudAgentPrepareAuthError,
+  cloudAgentPrepareHeaders,
+} from './cloud-agent-prepare-auth.js';
 import {
   SESSION_CLEANUP_TIMEOUT_MS,
   interruptAnalysisCloudAgentSession,
@@ -396,7 +399,18 @@ export async function startSecurityAnalysis(
         : {}),
     };
 
-    const prepareHeaders = await cloudAgentPrepareHeaders(params.env.STS, controlToken);
+    let prepareHeaders: HeadersInit;
+    try {
+      prepareHeaders = await cloudAgentPrepareHeaders(params.env.STS, controlToken);
+    } catch (error) {
+      if (!(error instanceof CloudAgentPrepareAuthError)) throw error;
+      return {
+        started: false,
+        error: error.message,
+        failureNeedsLifecycleTransition: true,
+        failureCode: error.failureCode,
+      };
+    }
     if (
       params.lifecycleClaim.source === 'scheduled' &&
       !(await markScheduledAnalysisRegistrationUnconfirmed(params.db, params.lifecycleClaim))

@@ -75,7 +75,10 @@ import { logger, sanitizedExceptionName } from './logger.js';
 import { readSecurityAutoAnalysisSecret } from './secrets';
 import { resolveFindingRepository } from './repository-identity.js';
 import { generateControlToken } from './token.js';
-import { cloudAgentPrepareHeaders } from './cloud-agent-prepare-auth.js';
+import {
+  CloudAgentPrepareAuthError,
+  cloudAgentPrepareHeaders,
+} from './cloud-agent-prepare-auth.js';
 import { type QueueOwner, type SecurityAgentConfig } from './types.js';
 
 const REMEDIATION_LAUNCH_MAX_ATTEMPTS = 3;
@@ -1728,17 +1731,22 @@ export async function processRemediationAttempt(params: {
   } catch (error) {
     const registrationUnconfirmed = error instanceof UnconfirmedSessionRegistrationError;
     const insufficientCredits = error instanceof InsufficientCreditsError;
+    const prepareAuthFailure = error instanceof CloudAgentPrepareAuthError ? error : undefined;
     const transition = await transitionAttemptLaunchFailure({
       db,
       attempt,
       finding,
-      failureCode: registrationUnconfirmed
-        ? REMEDIATION_REGISTRATION_UNCONFIRMED_CODE
-        : insufficientCredits
-          ? 'INSUFFICIENT_CREDITS'
-          : 'LAUNCH_UPSTREAM_5XX',
+      failureCode:
+        prepareAuthFailure?.failureCode ??
+        (registrationUnconfirmed
+          ? REMEDIATION_REGISTRATION_UNCONFIRMED_CODE
+          : insufficientCredits
+            ? 'INSUFFICIENT_CREDITS'
+            : 'LAUNCH_UPSTREAM_5XX'),
       errorMessage: error instanceof Error ? error.message : String(error),
-      retryable: !registrationUnconfirmed && !insufficientCredits,
+      retryable: prepareAuthFailure
+        ? prepareAuthFailure.failureCode === 'REQUEUE_TEMPORARY_PRECONDITION'
+        : !registrationUnconfirmed && !insufficientCredits,
     });
     if (transition.terminal) {
       await emitRemediationTerminalLifecycleEvent({

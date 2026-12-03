@@ -297,7 +297,8 @@ CREATE FUNCTION uts.refresh_first_party(
   p_dpop_jkt bytea, p_dpop_jti text, p_scopes text[], p_resources text[]
 ) RETURNS TABLE (
   outcome text, subject_id text, bound_org_id uuid, signed_in_at timestamptz,
-  sign_in_methods text[], token_ids uuid[], token_scopes text[], org_role uts.org_role
+  sign_in_methods text[], token_ids uuid[], token_scopes text[], org_role uts.org_role,
+  grant_revision bigint, grant_expires_at timestamptz
 )
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
 AS $$
@@ -344,7 +345,8 @@ CREATE FUNCTION uts.exchange_home_widget_grant(
 ) RETURNS TABLE (
   outcome text, subject_id text, bound_org_id uuid, signed_in_at timestamptz,
   sign_in_methods text[], token_ids uuid[], token_scopes text[], refresh_expires_at timestamptz,
-  org_role uts.org_role, retry_after_seconds integer
+  org_role uts.org_role, retry_after_seconds integer, grant_revision bigint,
+  grant_expires_at timestamptz
 )
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
 AS $$

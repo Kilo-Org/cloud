@@ -4,9 +4,12 @@ import { decodeJwt } from 'jose';
 import * as z from 'zod';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import {
+  KILO_API_MCP_CALL_SCOPE,
   KILO_API_MCP_READ_SCOPE,
   KILO_API_UTS_PROCEDURE_SCOPES,
   KILO_CLI_CLIENT_ID,
+  mcpInvokeProcedureV1,
+  mcpInvokeTenantMatches,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import type { ControlPlaneRequestInfo } from '@kilocode/web-shared/lib/trpc/control-plane-budget';
@@ -67,14 +70,51 @@ export function hostedRepositoryUtsPolicy(
   return undefined;
 }
 
+function invokePolicy(info: ControlPlaneRequestInfo | undefined): KiloApiUtsPolicy | undefined {
+  if (
+    info === undefined ||
+    info.calls?.length !== 1 ||
+    info.isBatchCall ||
+    (info.methodOverride !== undefined && info.methodOverride !== null)
+  ) {
+    return undefined;
+  }
+  const call = info.calls[0];
+  if (call === undefined) return undefined;
+  const procedure = mcpInvokeProcedureV1(call.path);
+  if (
+    procedure === undefined ||
+    info.type !== procedure.kind ||
+    info.method !== (procedure.kind === 'query' ? 'GET' : 'POST')
+  ) {
+    return undefined;
+  }
+  const { tenant } = procedure;
+  return {
+    scope: KILO_API_MCP_CALL_SCOPE,
+    target: call.path,
+    requiresSession: true,
+    acceptsOrganization: async signedOrg => {
+      if (tenant === 'global' || tenant === 'personal') {
+        return mcpInvokeTenantMatches(tenant, signedOrg, undefined);
+      }
+      return (
+        call.getRawInput !== undefined &&
+        mcpInvokeTenantMatches(tenant, signedOrg, await call.getRawInput())
+      );
+    },
+  };
+}
+
 /**
  * The UTS policy of one `/api/trpc` request, from its parsed procedure paths. A request with no
- * listed procedure is not opted in and keeps the legacy bearer only, whatever the mode. A request
- * whose procedures all share one scope accepts a token for that scope. Any other request needs
- * more than one scope: a UTS token gets 403, and a legacy bearer follows the mode as on every
- * opted-in request (`KILO_API_UTS_MIXED_SCOPES`). Only a query takes the delegated MCP read scope,
- * and only with a live session. A delegated MCP read token on a request with no listed procedure
- * is verified and then refused with 403 (`presentedScope` is its unverified scope).
+ * listed procedure and no invokable single call is not opted in and keeps the legacy bearer only,
+ * whatever the mode. A request whose procedures all share one scope accepts a token for that
+ * scope. Any other request needs more than one scope: a UTS token gets 403, and a legacy bearer
+ * follows the mode as on every opted-in request (`KILO_API_UTS_MIXED_SCOPES`). Only a query takes
+ * the delegated MCP read scope, and only with a live session; only one exact non-batched call
+ * takes the target-bound MCP call scope. A delegated MCP read token on a request with no listed
+ * procedure is verified and then refused with 403 (`presentedScope` is its unverified scope).
  */
 /** The one procedure family whose input names an organization the credential may be bound to. */
 const TARGET_BOUND_ORGANIZATION_PREFIX = 'organizations.cloudAgentNext.';
@@ -99,6 +139,8 @@ export function kiloApiUtsProcedurePolicy(
   presentedScope: string | null = null,
   signedOrganizationId?: string
 ): KiloApiUtsPolicy | undefined {
+  if (presentedScope === KILO_API_MCP_CALL_SCOPE) return invokePolicy(info);
+
   let scope: KiloApiUtsScope | undefined;
   let unlisted = false;
   for (const { path } of info?.calls ?? []) {

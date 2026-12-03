@@ -126,6 +126,8 @@ import { GET as trpcGet, POST as trpcPost } from './route';
 import { GET as resourceMetadata } from '@/app/.well-known/oauth-protected-resource/route';
 import { GET as organizationGet } from '@/app/api/organizations/[id]/route';
 import { GET as notificationsGet } from '@/app/api/users/notifications/route';
+import { GET as userGet } from '@/app/api/user/route';
+import { getUserFromRuntimeUtsBearer } from '@kilocode/web-shared/lib/user/server';
 import { POST as widgetPushToken } from '@/app/api/mobile/widgets/push-token/route';
 import { lockActivityToken } from '@/lib/activity-token-lock';
 import { GRANT_LIVENESS_DEADLINE_MS, lockPushToken } from '@/lib/delivery-registration-owners';
@@ -146,7 +148,9 @@ import {
   type UtsFixtureScopePolicy,
 } from '@kilocode/web-shared/tests/helpers/uts-fixture.helper';
 import {
+  KILO_API_MCP_CALL_SCOPE,
   KILO_API_MCP_READ_SCOPE,
+  KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE,
   KILO_CLI_CLIENT_ID,
   KILO_EXTENSION_CLIENT_ID,
   KILO_MOBILE_CLIENT_ID,
@@ -200,7 +204,12 @@ const registeredPolicy: UtsFixtureScopePolicy = (audience, scope) => {
 };
 
 beforeAll(async () => {
-  const scopes = [...Object.values(KILO_API_UTS_SCOPES), KILO_API_MCP_READ_SCOPE];
+  const scopes = [
+    ...Object.values(KILO_API_UTS_SCOPES),
+    KILO_API_MCP_READ_SCOPE,
+    KILO_API_MCP_CALL_SCOPE,
+    KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE,
+  ];
   fixture = await createUtsFixture(scopes);
   policyFixture = await createUtsFixture(scopes, registeredPolicy);
 });
@@ -977,6 +986,243 @@ describe('/api/trpc with a Kilo MCP read token', () => {
     expect(await Promise.all(after.map(response => response.text()))).toEqual(
       await Promise.all(before.map(response => response.text()))
     );
+  });
+});
+
+describe('/api/trpc with an MCP invoke token', () => {
+  function invokeToken(user: User, target: string, claims: Record<string, unknown> = {}) {
+    const iat = Math.floor(Date.now() / 1000);
+    return fixture.token({
+      sub: user.id,
+      client_id: 'https://mcp-client.example.com/client.json',
+      scope: KILO_API_MCP_CALL_SCOPE,
+      act: { sub: UTS_TOKEN_EXCHANGE_ACTOR },
+      req: UTS_TOKEN_EXCHANGE_ACTOR,
+      target,
+      sid: crypto.randomUUID(),
+      iat,
+      exp: iat + 300,
+      ...claims,
+    });
+  }
+
+  function getSingle(path: string, token: string, organizationId?: string) {
+    const headers = new Headers({ authorization: `Bearer ${token}` });
+    if (organizationId !== undefined) headers.set(ORGANIZATION_ID_HEADER, organizationId);
+    return trpcGet(new Request(`http://localhost:3000/api/trpc/${path}`, { headers }));
+  }
+
+  function postSingle(
+    path: string,
+    input: unknown,
+    token: string,
+    headers: Record<string, string> = {}
+  ) {
+    return trpcPost(
+      new Request(`http://localhost:3000/api/trpc/${path}`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${token}`,
+          ...headers,
+        },
+        body: JSON.stringify(input),
+      })
+    );
+  }
+
+  test('one ordinary query answers its signed target', async () => {
+    const user = await insertTestUser();
+    const response = await getSingle('user.getMe', await invokeToken(user, 'user.getMe'));
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({ result: { data: { id: user.id } } });
+  });
+
+  test('one ordinary mutation answers its signed target', async () => {
+    const user = await insertTestUser();
+    const response = await postSingle(
+      'agentProfiles.create',
+      { name: `invoke-${crypto.randomUUID()}` },
+      await invokeToken(user, 'agentProfiles.create')
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toHaveProperty('result');
+  });
+
+  test('a token for another target is refused before the procedure runs', async () => {
+    const response = await getSingle(
+      'models.list',
+      await invokeToken(await insertTestUser(), 'models.providerNames')
+    );
+
+    expect(response.status).toBe(403);
+  });
+
+  test.each([
+    ['another actor', { act: { sub: 'another-workload' } }],
+    ['no actor', { act: undefined }],
+    ['another requester', { req: 'another-workload' }],
+    ['no requester', { req: undefined }],
+    ['the MCP audience', { aud: 'kilo-mcp' }],
+  ])('a matching target with %s is refused before the procedure runs', async (_label, claims) => {
+    const user = await insertTestUser();
+    const response = await getSingle('user.getMe', await invokeToken(user, 'user.getMe', claims));
+
+    expect(response.status).toBe(403);
+  });
+
+  // Legacy Kilo MCP validates every bearer it does not own at `/api/user`, which opts in to no UTS
+  // scope: whatever the Web bearer mode, a UTS token never resolves to a legacy MCP identity there.
+  test.each(['legacy-and-uts-additive', 'legacy-and-uts'])(
+    'the legacy MCP identity route refuses a call token in %s mode',
+    async mode => {
+      process.env[KILO_API_BEARER_ACCEPT_ENV] = mode;
+      const token = await invokeToken(await insertTestUser(), 'user.getMe');
+      mockHeaders.mockResolvedValue(new Headers({ authorization: `Bearer ${token}` }));
+
+      expect((await userGet()).status).toBe(401);
+    }
+  );
+
+  test('a one-entry batch is refused even with a matching target', async () => {
+    const response = await trpcBatch(
+      ['models.list'],
+      await invokeToken(await insertTestUser(), 'models.list')
+    );
+
+    expect(response.status).toBe(401);
+  });
+
+  test('a method override is refused even with a matching target', async () => {
+    const response = await postSingle(
+      'models.list',
+      {},
+      await invokeToken(await insertTestUser(), 'models.list'),
+      { 'x-http-method-override': 'GET' }
+    );
+
+    expect(response.status).toBe(401);
+  });
+
+  test.each([
+    'debug.badInputError',
+    'kiloChat.getToken',
+    'organizations.seatPurchases',
+    'user.getAutocompleteMetrics',
+    'user.getNotificationHistory',
+  ])('a matching target cannot authorize unconsented %s', async path => {
+    const response = await getSingle(path, await invokeToken(await insertTestUser(), path));
+    expect(response.status).toBe(401);
+  });
+
+  test('a temporary account-check failure returns a typed refusal without dispatching the mutation', async () => {
+    const user = await insertTestUser();
+    mockFailingAccountReads.add(user.id);
+    const response = await postSingle(
+      'agentProfiles.create',
+      { name: 'Not dispatched' },
+      await invokeToken(user, 'agentProfiles.create')
+    );
+    expect(response.status).toBe(503);
+    expect(response.headers.get('retry-after')).toBe('60');
+    await expect(response.json()).resolves.toMatchObject({
+      error: { data: { bearerRefusal: { error: 'temporarily_unavailable' } } },
+    });
+  });
+
+  test('an org-bound token refuses a procedure input naming another organization', async () => {
+    const user = await insertTestUser();
+    const bound = await createTestOrganization(`invoke-${crypto.randomUUID()}`, user.id, 0);
+    const other = await createTestOrganization(`invoke-${crypto.randomUUID()}`, user.id, 0);
+    const response = await postSingle(
+      'agentProfiles.create',
+      { name: `invoke-${crypto.randomUUID()}`, organizationId: other.id },
+      await invokeToken(user, 'agentProfiles.create', { org: bound.id }),
+      { [ORGANIZATION_ID_HEADER]: bound.id }
+    );
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toMatchObject({
+      error: { data: { bearerRefusal: { error: 'org_mismatch' } } },
+    });
+  });
+
+  test('an org-bound mutation cannot omit its tenant and a personal token cannot select one', async () => {
+    const user = await insertTestUser();
+    const { id: org } = await createTestOrganization(`invoke-${crypto.randomUUID()}`, user.id, 0);
+    const path = 'agentProfiles.create';
+    const name = `invoke-${crypto.randomUUID()}`;
+    const orgToken = await invokeToken(user, path, { org });
+    const personalToken = await invokeToken(user, path);
+    expect((await postSingle(path, { name }, orgToken)).status).toBe(403);
+    expect((await postSingle(path, { name, organizationId: org }, personalToken)).status).toBe(403);
+    expect((await postSingle(path, { name, organizationId: org }, orgToken)).status).toBe(200);
+    expect(
+      (await getSingle('user.getMe', await invokeToken(user, 'user.getMe', { org }))).status
+    ).toBe(403);
+  });
+});
+
+// The no-target rule for tokens other than an MCP call must leave a runtime route's workflow
+// grant, which always carries its own signed target, admitted as that route defines it.
+describe('a runtime route with a signed work target', () => {
+  function runtimeToken(user: User, org: string, claims: Record<string, unknown> = {}) {
+    const iat = Math.floor(Date.now() / 1000);
+    return fixture.token({
+      sub: user.id,
+      client_id: 'cloud-agent-next',
+      scope: KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE,
+      act: { sub: 'cloud-agent-next' },
+      req: 'cloud-agent-next',
+      workflow_grant: true,
+      workflow_root: crypto.randomUUID(),
+      target: `${crypto.randomUUID()}:${crypto.randomUUID()}`,
+      org,
+      sid: crypto.randomUUID(),
+      iat,
+      exp: iat + 300,
+      ...claims,
+    });
+  }
+
+  function admit(token: string, organizationId: string) {
+    return getUserFromRuntimeUtsBearer(new Headers({ authorization: `Bearer ${token}` }), {
+      scope: KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE,
+      organizationId,
+      requiresSession: true,
+      runtimeActor: 'cloud-agent-next',
+    });
+  }
+
+  test('admits the runtime actor whose grant names its work target', async () => {
+    const user = await insertTestUser();
+    const { id: org } = await createTestOrganization(`runtime-${crypto.randomUUID()}`, user.id, 0);
+
+    expect((await admit(await runtimeToken(user, org), org)).user?.id).toBe(user.id);
+  });
+
+  test('still refuses an MCP read token that carries a target', async () => {
+    const user = await insertTestUser();
+    const iat = Math.floor(Date.now() / 1000);
+    const token = await fixture.token({
+      sub: user.id,
+      client_id: 'https://mcp-client.example.com/client.json',
+      scope: KILO_API_MCP_READ_SCOPE,
+      act: { sub: UTS_TOKEN_EXCHANGE_ACTOR },
+      req: UTS_TOKEN_EXCHANGE_ACTOR,
+      target: 'models.preferred',
+      sid: crypto.randomUUID(),
+      iat,
+      exp: iat + 300,
+    });
+    const headers = new Headers({ authorization: `Bearer ${token}` });
+
+    expect(
+      (await trpcGet(new Request('http://localhost:3000/api/trpc/models.preferred', { headers })))
+        .status
+    ).toBe(403);
   });
 });
 

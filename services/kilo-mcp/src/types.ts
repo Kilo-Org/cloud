@@ -115,6 +115,8 @@ export type UtsGrantProps = {
   tokenId: string;
   expiresAt: number;
   sid: string;
+  /** Whether the presented MCP token carries the ordinary-catalog invoke consent. */
+  canInvoke: boolean;
 };
 
 export type UtsForwardedAuth = {
@@ -127,7 +129,12 @@ export type UtsForwardedAuth = {
   kiloUserId: string;
   organizationId?: string;
   clientId: string;
-  kiloApiAuthorization(): Promise<string>;
+  /** True only for an MCP token carrying `kilo-mcp:catalog.invoke`, never `catalog.read`. */
+  canInvoke: boolean;
+  /**
+   * Invoke always names the exact target. Only a read grant omits it for the two global reads.
+   */
+  kiloApiAuthorization(target?: string): Promise<string>;
 };
 
 export type ForwardedAuth = LegacyForwardedAuth | UtsForwardedAuth;

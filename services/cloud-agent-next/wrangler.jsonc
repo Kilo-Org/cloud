@@ -93,6 +93,12 @@
     "VERCEL_SANDBOX_EXTEND_DURATION_MS": "600000",
     "KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED": "true",
     "USER_BEARER_ACCEPT": "legacy-and-uts",
+    // Scoped-browser arms the reviewed Web producers select, one route family each. While a
+    // line is absent the route keeps its legacy credential and the UTS metadata does not
+    // advertise it; rollback is deleting the line and redeploying. Both require the deployed
+    // `legacy-and-uts` dual mode above. src/middleware/auth.ts.
+    "UTS_ALLOCATION_OFFERS_READ_ACCEPT": "true",
+    "UTS_SOLE_WORKTREE_DELETE_ACCEPT": "true",
     // Opts the two personal environment-build reads into the scoped-browser admission. Absent
     // keeps them on the legacy control token; the matching feed and the `legacy-and-uts` dual
     // mode above must already be live. src/middleware/auth.ts.
@@ -108,6 +114,7 @@
     // The one STS environment (`env` claim and issuer) service tokens must carry. The `/internal`
     // metadata document answers only while a guard above admits STS.
     "STS_ENVIRONMENT": "production",
+    "CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST": "sts",
   },
   "placement": { "mode": "smart" },
   "ai": { "binding": "AI" },

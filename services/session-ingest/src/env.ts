@@ -26,13 +26,11 @@ export type Env = Omit<
   WORKER_ENV?: string;
   UTS_FEED?: UtsFeedBinding;
   /**
-   * Which credentials `POST /internal/session-access/invalidate` accepts
-   * (`session-access-invalidate-auth.ts`): unset or `legacy-only` (`X-Internal-Secret`),
-   * `legacy-and-sts`, `sts-only` or `disabled`.
+   * The web routes' service credential (`web-route-auth.ts`): unset or `legacy-only`,
+   * `legacy-and-sts`, `sts-only` or `disabled`. The invalidation route has its own guard.
    */
-  SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT?: string;
   SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT?: string;
-  /** The STS environment for the service credential; read only in an STS mode. */
+  /** The STS environment for the service credential. */
   STS_ENVIRONMENT?: string;
   SESSION_INGEST_ACCOUNT_ERASURE_ACCEPT?: string;
   STS_RESOURCE_ORIGIN?: string;

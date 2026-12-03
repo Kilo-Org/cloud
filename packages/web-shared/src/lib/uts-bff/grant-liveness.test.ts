@@ -16,7 +16,7 @@ const PAIR = { user_id: 'user-a', sid: '0b0e7c1e-4a5c-4f43-9a51-5b3c8f6f0a11' };
 
 type Deployment = {
   NODE_ENV: NodeJS.ProcessEnv['NODE_ENV'];
-  VERCEL?: string;
+  VERCEL?: '1';
   VERCEL_ENV?: string;
   VERCEL_TARGET_ENV?: string;
 };
@@ -77,8 +77,9 @@ describe('UTS grant liveness on the web app', () => {
       scope: UTS_GRANTS_LIVE_SCOPE,
     });
     expect(fetchSpy).toHaveBeenCalledTimes(1);
-    expect(String(fetchSpy.mock.calls[0]?.[0])).toBe(
-      `${UTS_ENDPOINTS.production.issuer}${UTS_GRANTS_LIVE_PATH}`
+    expect(fetchSpy).toHaveBeenCalledWith(
+      new URL(`${UTS_ENDPOINTS.production.issuer}${UTS_GRANTS_LIVE_PATH}`),
+      expect.objectContaining({ method: 'POST' })
     );
   });
 });

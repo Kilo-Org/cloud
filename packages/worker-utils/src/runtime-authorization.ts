@@ -403,12 +403,6 @@ export type VerifiedRuntimeAdmission = {
   createdOnPlatform?: string;
 };
 
-/**
- * Seal a destination runtime authorization from a caller-verified admission instead of a bearer.
- * The principal is re-read so a block or pepper change between verification and sealing refuses,
- * and the named organization must be the one the admission proved. Nothing here is a credential:
- * a captured admission string cannot be replayed against any other procedure.
- */
 async function requireAdmittedPrincipal(
   input: PrincipalLookup & { admission: VerifiedRuntimeAdmission }
 ): Promise<RuntimeAuthorizationPrincipal> {
@@ -435,6 +429,12 @@ export async function assertRuntimeAdmissionActive(
   await requireAdmittedPrincipal(input);
 }
 
+/**
+ * Seal a destination runtime authorization from a caller-verified admission instead of a bearer.
+ * The principal is re-read so a block or pepper change between verification and sealing refuses,
+ * and the named organization must be the one the admission proved. Nothing here is a credential:
+ * a captured admission string cannot be replayed against any other procedure.
+ */
 export async function createRuntimeAuthorizationForAdmission(
   input: CommonInput &
     BindingDiagnostics & {

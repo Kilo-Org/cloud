@@ -105,11 +105,12 @@
     "UTS_ENVIRONMENT_BUILD_READ_ACCEPT": "true",
     // Inbound service credentials (decision D59), each edge independent: the Code Review binding
     // caller, the Hono `/internal/*` routes and the tRPC guard with its balance bypasses.
-    // `legacy-and-*` keeps every legacy caller admitted while the named credential is verified;
-    // unset one to return that edge to legacy-only (rollback). src/internal-caller-auth.ts,
+    // `legacy-and-*` keeps every legacy caller admitted while the named credential is verified.
+    // The `/internal/*` routes take only STS: their one caller, the web app, sends STS. Rollback
+    // for any edge is its `legacy-and-*` value. src/internal-caller-auth.ts,
     // src/internal-route-auth.ts and src/internal-service-auth.ts.
     "INTERNAL_API_CALLER_ACCEPT": "legacy-and-binding",
-    "INTERNAL_ROUTES_CREDENTIAL_ACCEPT": "legacy-and-sts",
+    "INTERNAL_ROUTES_CREDENTIAL_ACCEPT": "sts-only",
     "INTERNAL_CREDENTIAL_ACCEPT": "legacy-and-sts",
     // The one STS environment (`env` claim and issuer) service tokens must carry. The `/internal`
     // metadata document answers only while a guard above admits STS.

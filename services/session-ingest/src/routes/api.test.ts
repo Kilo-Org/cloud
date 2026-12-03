@@ -1,4 +1,6 @@
 import { cli_session_retirements } from '@kilocode/db/schema';
+import { createHash } from 'node:crypto';
+import { SESSION_DELETE_ATTEMPT_ID_HEADER } from '@kilocode/worker-utils/session-delete-attempt';
 import { testSts } from '../sts-test-fixture';
 import { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
@@ -46,10 +48,7 @@ vi.mock('../util/ingest-limits', async importOriginal => {
 });
 
 import { getWorkerDb } from '@kilocode/db/client';
-import {
-  MAX_KILO_SDK_MESSAGES_CURSOR_LENGTH,
-  SESSION_DELETE_ATTEMPT_ID_HEADER,
-} from '@kilocode/session-ingest-contracts';
+import { MAX_KILO_SDK_MESSAGES_CURSOR_LENGTH } from '@kilocode/session-ingest-contracts';
 import { getSessionIngestDO } from '../dos/SessionIngestDO';
 import type * as IngestLimitsModule from '../util/ingest-limits';
 import { getSessionAccessCacheDO } from '../dos/SessionAccessCacheDO';
@@ -116,14 +115,24 @@ function makeTestEnv(overrides: Partial<TestBindings> = {}): TestBindings {
   };
 }
 
-function makeApiApp(options?: { deletionAudience?: boolean; internalAssertion?: boolean }) {
+function makeApiApp(options?: {
+  deletionAudience?: boolean;
+  internalAssertion?: boolean;
+  userBearer?: 'uts';
+}) {
   const app = new Hono<{
     Bindings: TestBindings;
-    Variables: { user_id: string; deletionAudience?: boolean; internalAssertion?: boolean };
+    Variables: {
+      user_id: string;
+      deletionAudience?: boolean;
+      internalAssertion?: boolean;
+      userBearer?: 'uts';
+    };
   }>();
   app.use('*', async (c, next) => {
     c.set('user_id', 'usr_test');
     c.set('deletionAudience', options?.deletionAudience === true);
+    if (options?.userBearer) c.set('userBearer', options.userBearer);
     if (options?.internalAssertion === true) c.set('internalAssertion', true);
     await next();
   });
@@ -266,6 +275,7 @@ function makeDbFakes() {
   const deleteResult = vi.fn<() => Promise<unknown>>(async () => undefined);
   const del = {
     where: vi.fn((_condition: unknown) => del),
+    returning: vi.fn(() => del),
     then: vi.fn((resolve: (v: unknown) => unknown) => resolve(deleteResult())),
   };
 
@@ -2934,22 +2944,39 @@ describe('api routes', () => {
 
   it.each(
     [
-      ['access_checks'],
-      ['access_checks', 'delete_transaction'],
-      ['access_checks', 'delete_transaction', 'durable_object_cleanup'],
-    ].map(stages => ({ stages, stalledStage: stages.at(-1) }))
+      { route: 'legacy', stages: ['access_checks'] },
+      { route: 'legacy', stages: ['access_checks', 'delete_transaction'] },
+      {
+        route: 'legacy',
+        stages: ['access_checks', 'delete_transaction', 'durable_object_cleanup'],
+      },
+      { route: 'scoped personal', stages: ['delete_transaction', 'erase_worklist'] },
+      { route: 'scoped personal retry', stages: ['delete_transaction', 'retirement_lookup'] },
+      {
+        route: 'managed personal retry',
+        stages: ['access_checks', 'delete_transaction', 'retirement_lookup'],
+      },
+    ].map(({ route, stages }) => ({ route, stages, stalledStage: stages.at(-1) }))
   )(
-    'DELETE /session/:sessionId retains $stalledStage when canceled before completion',
-    async ({ stages, stalledStage }) => {
+    '$route DELETE retains $stalledStage when canceled before completion',
+    async ({ route, stages, stalledStage }) => {
       const sessionId = 'ses_12345678901234567890123456';
-      const deleteAttemptId = crypto.randomUUID();
+      const suppliedId = crypto.randomUUID();
+      const deleteAttemptKey = createHash('sha256')
+        .update(`x-kilo-session-delete-attempt-id:${suppliedId}`)
+        .digest('hex');
       const controller = new AbortController();
-      const request = new Request(`http://localhost/session/${sessionId}`, {
+      const suffix =
+        route === 'managed personal retry'
+          ? '/managed-personal?cloudAgentSessionId=workspace_12345678-1234-4234-9234-123456789abc'
+          : '';
+      const request = new Request(`http://localhost/session/${sessionId}${suffix}`, {
         method: 'DELETE',
-        headers: { [SESSION_DELETE_ATTEMPT_ID_HEADER]: deleteAttemptId },
+        headers: { [SESSION_DELETE_ATTEMPT_ID_HEADER]: suppliedId },
         signal: controller.signal,
       });
       const entered = Promise.withResolvers<void>();
+      const worklist = Promise.withResolvers<unknown[]>();
       const stall = () => {
         entered.resolve();
         return new Promise<never>((_, reject) => {
@@ -2960,18 +2987,42 @@ describe('api routes', () => {
       };
       const { db, fns } = makeDbFakes();
       vi.mocked(getWorkerDb).mockReturnValue(db);
-      fns.executeResult.mockResolvedValueOnce({
-        rows: [{ session_id: sessionId, has_access: true }],
-      });
+      if (route === 'legacy') {
+        fns.executeResult.mockResolvedValueOnce({
+          rows: [{ session_id: sessionId, has_access: true }],
+        });
+      }
       if (stalledStage === 'access_checks') {
         vi.mocked(resolveAccessibleKiloSession).mockImplementationOnce(stall);
       } else if (stalledStage === 'delete_transaction') {
         fns.transaction.mockImplementationOnce(stall);
-      } else {
+      } else if (stalledStage === 'durable_object_cleanup') {
         vi.mocked(getSessionAccessCacheDO).mockReturnValue({ remove: stall } as never);
+      } else if (stalledStage === 'retirement_lookup') {
+        fns.retirementResult.mockImplementationOnce(stall);
+      } else if (stalledStage === 'erase_worklist') {
+        fns.executeResult.mockResolvedValueOnce({ rows: [{ session_id: sessionId }] });
+        fns.selectResult
+          .mockResolvedValueOnce([{ blocked_at: null, blocked_reason: null }])
+          .mockResolvedValueOnce([
+            {
+              session_id: sessionId,
+              organization_id: null,
+              cloud_agent_session_id: null,
+              cloud_agent_worktree_id: null,
+              cloud_agent_session_scope_id: null,
+            },
+          ]);
+        fns.deleteResult.mockResolvedValueOnce([]);
+        fns.retirementResult.mockImplementationOnce(() => {
+          entered.resolve();
+          return worklist.promise;
+        });
       }
 
-      const app = makeApiApp();
+      const app = makeApiApp({
+        userBearer: route.startsWith('scoped personal') ? 'uts' : undefined,
+      });
       app.onError(error => {
         throw error;
       });
@@ -2986,21 +3037,34 @@ describe('api routes', () => {
             throw new Error('Delete completed before the stalled stage');
           }),
         ]);
+        const canceled = new Promise<unknown>(resolve => {
+          request.signal.addEventListener('abort', () => resolve(request.signal.reason), {
+            once: true,
+          });
+        });
         controller.abort();
-        expect(await outcome).toBe(request.signal.reason);
+        expect(await Promise.race([outcome, canceled])).toBe(request.signal.reason);
+        if (stalledStage !== 'erase_worklist') expect(await outcome).toBe(request.signal.reason);
+        const lines = log.mock.calls.map(([line]) => String(line));
+        expect(lines.join('\n')).not.toContain(suppliedId);
         expect(
-          log.mock.calls
-            .filter(([line]) => String(line).includes('session_ingest_delete_stage_entered'))
-            .map(([line]) => JSON.parse(String(line)))
+          lines
+            .filter(line => line.includes('session_ingest_delete_stage_entered'))
+            .map(line => JSON.parse(line))
         ).toEqual(
           stages.map((stage, index) => ({
             event: 'session_ingest_delete_stage_entered',
-            deleteAttemptId,
+            deleteAttemptKey,
             stage,
             stageSequence: index + 1,
           }))
         );
+        if (stalledStage === 'erase_worklist') {
+          worklist.resolve([]);
+          expect(await outcome).toMatchObject({ status: 200 });
+        }
       } finally {
+        worklist.resolve([]);
         log.mockRestore();
       }
     }

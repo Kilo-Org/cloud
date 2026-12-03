@@ -738,7 +738,7 @@ api.delete('/session/:sessionId/managed-personal', async c => {
   if (!session.success) return c.json({ success: false, error: 'Invalid session identity' }, 400);
   const kiloUserId = c.get('user_id');
   const { sessionId, cloudAgentSessionId } = session.data;
-  const enterStage = observeSessionDelete(c.req.raw.headers);
+  const enterStage = await observeSessionDelete(c.req.raw.headers);
   const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
   enterStage('access_checks');
   if (await isWorktreeSessionDeleting(db, kiloUserId, sessionId)) {
@@ -754,7 +754,7 @@ api.delete('/session/:sessionId', async c => {
     return c.json({ success: false, error: 'Invalid sessionId', issues: parsed.error.issues }, 400);
   }
 
-  const enterStage = observeSessionDelete(c.req.raw.headers);
+  const enterStage = await observeSessionDelete(c.req.raw.headers);
   // A scoped browser bearer carries the personal mutation: it owns only personal
   // rows, never a workspace, and never another user's tree.
   if (c.get('userBearer') === 'uts') {

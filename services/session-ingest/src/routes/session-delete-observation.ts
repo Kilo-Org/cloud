@@ -1,7 +1,4 @@
-import { SESSION_DELETE_ATTEMPT_ID_HEADER } from '@kilocode/session-ingest-contracts';
-import { z } from 'zod';
-
-const deleteAttemptIdSchema = z.uuidv4();
+import { readSessionDeleteAttemptKey } from '@kilocode/worker-utils/session-delete-attempt';
 
 export type SessionDeleteStage =
   | 'access_checks'
@@ -12,15 +9,15 @@ export type SessionDeleteStage =
 
 export type RecordSessionDeleteStage = (stage: SessionDeleteStage) => void;
 
-export function observeSessionDelete(headers: Headers): RecordSessionDeleteStage {
-  const attempt = deleteAttemptIdSchema.safeParse(headers.get(SESSION_DELETE_ATTEMPT_ID_HEADER));
+export async function observeSessionDelete(headers: Headers): Promise<RecordSessionDeleteStage> {
+  const deleteAttemptKey = await readSessionDeleteAttemptKey(headers);
   let stageSequence = 0;
   return stage => {
-    if (!attempt.success) return;
+    if (deleteAttemptKey === undefined) return;
     console.log(
       JSON.stringify({
         event: 'session_ingest_delete_stage_entered',
-        deleteAttemptId: attempt.data,
+        deleteAttemptKey,
         stage,
         stageSequence: ++stageSequence,
       })

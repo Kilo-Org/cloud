@@ -102,7 +102,7 @@ jobs:
 
       - name: Read the admin login from STS
         id: sts
-        uses: ./.github/actions/sts-bundle
+        uses: $/.github/actions/sts-bundle
         with:
           workload: ci-uts-migrate
           secrets: |

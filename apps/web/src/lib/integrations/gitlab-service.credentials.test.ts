@@ -158,10 +158,7 @@ describe('GitLab encrypted credential persistence', () => {
     mockRevokeProjectAccessToken.mockResolvedValue();
     mockFetchGitLabCredential.mockImplementation(async (_actor, selector) => ({
       status: 'available' as const,
-      token:
-        selector.credential === 'integration'
-          ? 'glpat-primary-token'
-          : 'glpat-fixture00',
+      token: selector.credential === 'integration' ? 'glpat-primary-token' : 'glpat-fixture00',
       instanceUrl: 'https://gitlab.com',
       glabIsOAuth2: false,
     }));

@@ -35,6 +35,7 @@ import * as z from 'zod';
 import { Limits } from './schema.js';
 import { SESSION_ID_RE } from './shared/protocol.js';
 import { findReservedEnvVarName, RESERVED_ENV_VARS_MESSAGE } from './shared/runtime-environment.js';
+import type { HostedTenant } from './hosted-tenant.js';
 
 export const sessionIdSchema = z.string().regex(SESSION_ID_RE, 'Invalid session ID format');
 
@@ -746,6 +747,8 @@ export type TRPCContext = {
   request: Request;
   authToken: string;
   botId?: string;
+  /** Set only for a hosted CLI token; handlers enforce it against inputs and resources. */
+  hostedTenant?: HostedTenant;
   validatedSessionAccess?: ValidatedSessionAccess;
   /**
    * The verified STS workload whose service token admitted this internal procedure; set only by

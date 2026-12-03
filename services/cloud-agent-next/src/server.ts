@@ -12,6 +12,7 @@ import { validateStreamTicket, STREAM_TICKET_AUDIENCE, TERMINAL_TICKET_AUDIENCE 
 import { validateKiloToken } from './validate-kilo-token.js';
 import { readCloudAgentNextSecret } from './secrets.js';
 import { requestContext } from './request-context.js';
+import { createTrpcContext } from './trpc-context.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { consumeStreamTicketNonce } from './persistence/StreamTicketNonceDO.js';
 import { createNotFoundHandler, isTransientDurableObjectFailure } from '@kilocode/worker-utils';
@@ -39,8 +40,10 @@ import { cli_sessions_v2 } from '@kilocode/db/schema';
 import { getPgDb } from './db/pg.js';
 import {
   KILO_FACADE_AUTH_TOKEN_HEADER,
+  KILO_FACADE_TENANT_HEADER,
   KILO_FACADE_USER_ID_HEADER,
 } from './kilo-facade/user-kilo-facade.js';
+import type { HostedTenant } from './hosted-tenant.js';
 import { getSandboxSessionStub } from './sandbox-session/session-stub.js';
 import { isControlSession } from './session-identity.js';
 import { PREVIEW_OPEN_PATH, handlePreviewOpen, handlePreviewRequest } from './preview/route.js';
@@ -825,19 +828,22 @@ function stripPublicCredentialHeaders(headers: Headers): Headers {
   sanitized.delete('Cookie');
   sanitized.delete(KILO_FACADE_USER_ID_HEADER);
   sanitized.delete(KILO_FACADE_AUTH_TOKEN_HEADER);
+  sanitized.delete(KILO_FACADE_TENANT_HEADER);
   return sanitized;
 }
 
 async function routeToUserKiloFacade(
   c: Context<HonoContext>,
   userId: string,
-  authToken: string
+  authToken: string,
+  tenant?: HostedTenant
 ): Promise<Response> {
   const doId = c.env.USER_KILO_FACADE.idFromName(userId);
   const stub = c.env.USER_KILO_FACADE.get(doId);
   const headers = stripPublicCredentialHeaders(c.req.raw.headers);
   headers.set(KILO_FACADE_USER_ID_HEADER, userId);
   headers.set(KILO_FACADE_AUTH_TOKEN_HEADER, authToken);
+  if (tenant) headers.set(KILO_FACADE_TENANT_HEADER, tenant.organizationId ?? 'personal');
   const request = createSanitizedForwardRequest(c.req.raw, c.req.url, headers);
   return stub.fetch(request);
 }
@@ -846,7 +852,7 @@ async function routeAuthenticatedKiloFacade(c: Context<HonoContext>): Promise<Re
   const hosted = await hostedCliAuth(c, new URL(c.req.url));
   if (hosted instanceof Response) return hosted;
   if (hosted) {
-    const response = await routeToUserKiloFacade(c, hosted.userId, hosted.token);
+    const response = await routeToUserKiloFacade(c, hosted.userId, hosted.token, hosted.tenant);
     return hosted.bindStream ? hosted.bindStream(response) : response;
   }
   const acceptance = userBearerAcceptance(c.env.USER_BEARER_ACCEPT);
@@ -1081,25 +1087,7 @@ app.use(
   trpcServer({
     router: appRouter,
     endpoint: '/trpc',
-    createContext: (_opts: unknown, c: Context<HonoContext>) => ({
-      env: c.env,
-      executionCtx: requestContext(c),
-      codeReviewBindingAction: c.get('codeReviewBindingAction'),
-      userId: c.get('userId'),
-      authToken: c.get('authToken'),
-      cloudAgentAuthority: c.get('cloudAgentAuthority'),
-      utsSessionReaderUserId: c.get('utsSessionReaderUserId'),
-      utsSessionReaderOrganizationId: c.get('utsSessionReaderOrganizationId'),
-      utsWriteBearer: c.get('utsWriteBearer'),
-      utsAdmittedModelId: c.get('utsAdmittedModelId'),
-      utsEnvironmentBuildReadUserId: c.get('utsEnvironmentBuildReadUserId'),
-      utsAllocationOffersUserId: c.get('utsAllocationOffersUserId'),
-      utsAllocationOffersOrganizationId: c.get('utsAllocationOffersOrganizationId'),
-      utsSoleWorktreeDeleteUserId: c.get('utsSoleWorktreeDeleteUserId'),
-      botId: c.get('botId'),
-      validatedSessionAccess: c.get('validatedSessionAccess'),
-      request: c.req.raw,
-    }),
+    createContext: createTrpcContext,
     onError: ({
       error,
       path,

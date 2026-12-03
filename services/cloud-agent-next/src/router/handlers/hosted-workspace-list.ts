@@ -85,6 +85,7 @@ export const listHostedWorkspaces = protectedProcedure
     const page = await ctx.env.SESSION_INGEST.listCloudAgentWorkspaces({
       kiloUserId: ctx.userId,
       ...input,
+      ...(ctx.hostedTenant ? { organizationId: ctx.hostedTenant.organizationId } : {}),
     });
     const pullRequests = await readWorkspacePullRequestSummaries(ctx.env, {
       userId: ctx.userId,
@@ -106,7 +107,12 @@ export const getHostedWorkspace = protectedProcedure
       kiloUserId: ctx.userId,
       ...input,
     });
-    if (!workspace) return null;
+    // Another tenant's workspace is as absent to a hosted CLI token as a missing one.
+    if (
+      !workspace ||
+      (ctx.hostedTenant && workspace.organizationId !== ctx.hostedTenant.organizationId)
+    )
+      return null;
     const pullRequests = await readWorkspacePullRequestSummaries(ctx.env, {
       userId: ctx.userId,
       workspaces: [{ workspaceId: workspace.workspaceId }],

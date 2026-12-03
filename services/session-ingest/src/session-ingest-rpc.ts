@@ -189,6 +189,14 @@ function worktreePersonalOrAccessibleOrganizationCondition() {
   return personalOrInheritedOrganizationCondition(cloud_agent_worktrees.organization_id);
 }
 
+/** Narrows a read to the caller's hosted tenant; `undefined` leaves every accessible tenant. */
+function tenantCondition(organizationId: string | null | undefined): SQL | undefined {
+  if (organizationId === undefined) return undefined;
+  return organizationId === null
+    ? isNull(cli_sessions_v2.organization_id)
+    : eq(cli_sessions_v2.organization_id, organizationId);
+}
+
 function accessibleRootConditions(kiloUserId: string): SQL[] {
   return [
     eq(cli_sessions_v2.kilo_user_id, kiloUserId),
@@ -935,6 +943,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
       isNull(cli_sessions_v2.parent_session_id),
       isNotNull(cli_sessions_v2.cloud_agent_session_id),
       personalOrAccessibleOrganizationCondition(),
+      tenantCondition(parsed.organizationId),
     ];
     if (parsed.workspaceId !== undefined) {
       conditions.push(eq(cli_sessions_v2.cloud_agent_worktree_id, parsed.workspaceId));
@@ -1035,6 +1044,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
     >`(array_agg(${cli_sessions_v2.git_url} order by ${cli_sessions_v2.created_at}, ${cli_sessions_v2.session_id}) filter (where ${cli_sessions_v2.git_url} is not null))[1]`;
     const conditions: (SQL | undefined)[] = [
       ...accessibleRootConditions(parsed.kiloUserId),
+      tenantCondition(parsed.organizationId),
       or(
         isNull(cloud_agent_worktrees.worktree_id),
         isNull(cloud_agent_worktrees.deletion_completed_at)
@@ -1451,6 +1461,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
   async #findOwnedRootCloudAgentMapping(params: {
     kiloUserId: string;
     kiloSessionId: string;
+    organizationId?: string | null;
   }): Promise<{ cloudAgentSessionId: string } | null> {
     const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
     const rows = await db
@@ -1469,7 +1480,8 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
           eq(cli_sessions_v2.kilo_user_id, params.kiloUserId),
           isNull(cli_sessions_v2.parent_session_id),
           isNotNull(cli_sessions_v2.cloud_agent_session_id),
-          personalOrAccessibleOrganizationCondition()
+          personalOrAccessibleOrganizationCondition(),
+          tenantCondition(params.organizationId)
         )
       )
       .limit(1);

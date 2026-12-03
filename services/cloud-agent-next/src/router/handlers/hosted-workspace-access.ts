@@ -5,9 +5,10 @@ import type {
 import { hasOrganizationAccess } from '@kilocode/worker-utils';
 import { TRPCError } from '@trpc/server';
 import { getPgDb } from '../../db/pg.js';
+import { assertHostedTenant } from '../../hosted-tenant.js';
 import type { TRPCContext } from '../../types.js';
 
-type WorkspaceAccessContext = Pick<TRPCContext, 'env' | 'userId'>;
+type WorkspaceAccessContext = Pick<TRPCContext, 'env' | 'userId' | 'hostedTenant'>;
 
 /**
  * Resolves one hosted workspace for the authenticated caller.
@@ -16,7 +17,8 @@ type WorkspaceAccessContext = Pick<TRPCContext, 'env' | 'userId'>;
  * `workspaceId` is indistinguishable from a missing one and never reveals the
  * workspace. An explicit organization scope must be one the caller can access
  * and must match the workspace's own tenant, and a workspace whose
- * organization the caller has left stays unreachable.
+ * organization the caller has left stays unreachable. A hosted CLI token
+ * reaches only its own tenant, whatever else the caller is a member of.
  */
 export async function getAuthorizedHostedWorkspace(
   ctx: WorkspaceAccessContext,
@@ -24,6 +26,7 @@ export async function getAuthorizedHostedWorkspace(
   options: { sessionLimit?: number } = {}
 ): Promise<CloudAgentWorkspaceSummary> {
   const requestedOrganizationId = input.kilocodeOrganizationId ?? null;
+  assertHostedTenant(ctx.hostedTenant, requestedOrganizationId);
   if (
     requestedOrganizationId !== null &&
     !(await hasOrganizationAccess(getPgDb(ctx.env), {
@@ -44,6 +47,7 @@ export async function getAuthorizedHostedWorkspace(
   if (requestedOrganizationId !== null && workspace.organizationId !== requestedOrganizationId) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Workspace scope mismatch' });
   }
+  assertHostedTenant(ctx.hostedTenant, workspace.organizationId);
   if (
     workspace.organizationId !== null &&
     !(await hasOrganizationAccess(getPgDb(ctx.env), {

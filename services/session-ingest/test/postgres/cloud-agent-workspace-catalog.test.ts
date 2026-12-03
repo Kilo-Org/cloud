@@ -252,4 +252,76 @@ describe('hosted workspace catalog PostgreSQL queries', () => {
     });
     expect(getSessionIngestDO).not.toHaveBeenCalled();
   });
+
+  it('narrows lists and root lookups to a hosted tenant before paginating', async () => {
+    const otherOrganizationId = '66666666-6666-4666-8666-666666666666';
+    const otherWorkspaceId = 'worktree_66666666-6666-4666-8666-666666666666';
+    const otherRoot = 'ses_66666666666666666666666666';
+    await client.db.execute(sql`
+      INSERT INTO pg_temp.organizations (id, parent_organization_id, deleted_at)
+      VALUES (${otherOrganizationId}, NULL, NULL)
+    `);
+    await client.db.execute(sql`
+      INSERT INTO pg_temp.organization_memberships (id, organization_id, kilo_user_id, role)
+      VALUES ('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', ${otherOrganizationId}, ${userId}, 'member')
+    `);
+    // The newest workspace and root belong to the second organization, so an unfiltered first
+    // page of one would hold only them.
+    await client.db.execute(sql`
+      INSERT INTO pg_temp.cloud_agent_worktrees (
+        worktree_id, kilo_user_id, organization_id, name, created_at, updated_at
+      ) VALUES (${otherWorkspaceId}, ${userId}, ${otherOrganizationId}, 'Other', '2026-01-09', '2026-01-10')
+    `);
+    await client.db.execute(sql`
+      INSERT INTO pg_temp.cli_sessions_v2 (
+        session_id, kilo_user_id, organization_id, parent_session_id,
+        cloud_agent_session_id, cloud_agent_worktree_id, title, created_on_platform,
+        created_at, updated_at, last_activity_at
+      ) VALUES (${otherRoot}, ${userId}, ${otherOrganizationId}, NULL, 'workspace_root_6',
+        ${otherWorkspaceId}, 'Other organization', 'cloud-agent-web', '2026-01-09', '2026-01-10',
+        '2026-01-10')
+    `);
+    const unfiltered = await rpc.listCloudAgentWorkspaces({ kiloUserId: userId, limit: 1 });
+    expect(unfiltered.items.map(item => item.workspaceId)).toEqual([otherWorkspaceId]);
+
+    for (const [tenant, workspaces] of [
+      [organizationId, [firstWorkspaceId]],
+      [otherOrganizationId, [otherWorkspaceId]],
+      [null, [secondWorkspaceId]],
+    ] as const) {
+      const page = await rpc.listCloudAgentWorkspaces({
+        kiloUserId: userId,
+        organizationId: tenant,
+        limit: 1,
+      });
+      expect(
+        page.items.map(item => item.workspaceId),
+        `${tenant}`
+      ).toEqual(workspaces);
+      expect(page.items.every(item => item.organizationId === tenant)).toBe(true);
+      const roots = await rpc.listCloudAgentRootSessions({
+        kiloUserId: userId,
+        organizationId: tenant,
+        limit: 1,
+      });
+      expect(
+        roots.items.map(item => item.organizationId),
+        `${tenant}`
+      ).toEqual([tenant]);
+    }
+
+    const lookup = (tenant?: string | null) =>
+      rpc.resolveCloudAgentRootSessionForKiloSession({
+        kiloUserId: userId,
+        kiloSessionId: otherRoot,
+        ...(tenant === undefined ? {} : { organizationId: tenant }),
+      });
+    await expect(lookup()).resolves.toEqual({ cloudAgentSessionId: 'workspace_root_6' });
+    await expect(lookup(otherOrganizationId)).resolves.toEqual({
+      cloudAgentSessionId: 'workspace_root_6',
+    });
+    await expect(lookup(organizationId)).resolves.toBeNull();
+    await expect(lookup(null)).resolves.toBeNull();
+    expect(getSessionIngestDO).not.toHaveBeenCalled();
+  });
 });

@@ -1,5 +1,4 @@
 import { Hono } from 'hono';
-import type { Context } from 'hono';
 import { trpcServer } from '@hono/trpc-server';
 import { TRPC_ERROR_CODES_BY_KEY } from '@trpc/server/rpc';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -57,7 +56,7 @@ vi.mock('../logger.js', () => {
 
 const { authMiddleware, sessionReaderResourceMetadata } = await import('./auth.js');
 const { appRouter } = await import('../router.js');
-const { requestContext } = await import('../request-context.js');
+const { createTrpcContext } = await import('../trpc-context.js');
 
 // One fixture for the whole file: the module-scope gates cache the verifier for an environment,
 // and a second fixture would sign with keys that verifier never learned.
@@ -1286,24 +1285,7 @@ describe('scoped preview options over the real Worker HTTP route', () => {
       trpcServer({
         router: appRouter,
         endpoint: '/trpc',
-        createContext: (_opts: unknown, c: Context<HonoContext>) => ({
-          env: c.env,
-          executionCtx: requestContext(c),
-          codeReviewBindingAction: c.get('codeReviewBindingAction'),
-          userId: c.get('userId'),
-          authToken: c.get('authToken'),
-          cloudAgentAuthority: c.get('cloudAgentAuthority'),
-          utsSessionReaderUserId: c.get('utsSessionReaderUserId'),
-          utsSessionReaderOrganizationId: c.get('utsSessionReaderOrganizationId'),
-          utsWriteBearer: c.get('utsWriteBearer'),
-          utsAdmittedModelId: c.get('utsAdmittedModelId'),
-          utsAllocationOffersUserId: c.get('utsAllocationOffersUserId'),
-          utsAllocationOffersOrganizationId: c.get('utsAllocationOffersOrganizationId'),
-          utsSoleWorktreeDeleteUserId: c.get('utsSoleWorktreeDeleteUserId'),
-          botId: c.get('botId'),
-          validatedSessionAccess: c.get('validatedSessionAccess'),
-          request: c.req.raw,
-        }),
+        createContext: createTrpcContext,
       })
     );
     return server;

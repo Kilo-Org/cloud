@@ -13,6 +13,7 @@ import {
   type UtsUserRoute,
 } from '@kilocode/worker-uts-auth';
 import type { HonoContext } from '../hono-context.js';
+import type { HostedTenant } from '../hosted-tenant.js';
 import { requestContext } from '../request-context.js';
 import { readCloudAgentNextSecret } from '../secrets.js';
 
@@ -156,8 +157,9 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
         },
       },
     });
+    const tenant: HostedTenant = { organizationId: org ?? null };
     const stream = url.pathname === '/kilo/event' || url.pathname === '/kilo/cloud-agent/event';
-    if (!stream) return { userId, token: control.token, bindStream: undefined };
+    if (!stream) return { userId, token: control.token, tenant, bindStream: undefined };
     // The stream outlives this admission: recheck the verified token against the revocation feed,
     // which must stay fresh within 60 s, without verifying the bearer again.
     const { kid } = decodeProtectedHeader(token);
@@ -171,6 +173,7 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
     return {
       userId,
       token: control.token,
+      tenant,
       bindStream: (response: Response) =>
         bindStream(
           response,

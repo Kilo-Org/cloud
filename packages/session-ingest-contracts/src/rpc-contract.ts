@@ -430,9 +430,16 @@ export type AssertHostedWorkspaceSessionDeletableResult = {
   workspaceId: CloudAgentWorktreeId | null;
 };
 
+/**
+ * The tenant a hosted caller is bound to: an organization, or `null` for the caller's personal
+ * sessions only. Absent, a read spans every tenant the caller can access.
+ */
+const tenantOrganizationIdSchema = z.uuid().nullable().optional();
+
 export const resolveCloudAgentRootSessionSchema = z.object({
   kiloUserId: z.string().min(1),
   kiloSessionId: sessionIdSchema,
+  organizationId: tenantOrganizationIdSchema,
 });
 export type ResolveCloudAgentRootSessionForKiloSessionParams = z.input<
   typeof resolveCloudAgentRootSessionSchema
@@ -678,6 +685,7 @@ export const listCloudAgentRootSessionsSchema = z
   .object({
     kiloUserId: z.string().min(1),
     workspaceId: cloudAgentWorktreeIdSchema.optional(),
+    organizationId: tenantOrganizationIdSchema,
     limit: z.number().int().min(1).max(100).optional().default(100),
     cursor: z.string().min(1).max(256).optional(),
     start: z.number().int().nonnegative().max(8_640_000_000_000_000).optional(),
@@ -716,6 +724,7 @@ export const listCloudAgentWorkspacesSchema = z
   .object({
     kiloUserId: z.string().min(1),
     workspaceId: cloudAgentWorktreeIdSchema.optional(),
+    organizationId: tenantOrganizationIdSchema,
     limit: z.number().int().min(1).max(50).optional().default(50),
     sessionLimit: z.number().int().min(1).max(100).optional().default(10),
     cursor: z.string().min(1).max(256).optional(),

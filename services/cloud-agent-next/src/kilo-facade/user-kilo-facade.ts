@@ -21,6 +21,7 @@ import type {
 } from '../execution/types.js';
 import { getPgDb } from '../db/pg.js';
 import type { Env } from '../types.js';
+import type { HostedTenant } from '../hosted-tenant.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { withDORetry } from '../utils/do-retry.js';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
@@ -84,6 +85,8 @@ import { readPublicV2History, validatePublicV2HistoryCursor } from './persisted-
 
 export const KILO_FACADE_USER_ID_HEADER = 'x-kilo-facade-user-id';
 export const KILO_FACADE_AUTH_TOKEN_HEADER = 'x-kilo-facade-auth-token';
+/** A hosted CLI token's tenant: its organization id, or `personal`. Absent for other callers. */
+export const KILO_FACADE_TENANT_HEADER = 'x-kilo-facade-tenant';
 
 export const KILO_FACADE_GLOBAL_FEED_PATH = '/internal/kilo/global-feed';
 const HEARTBEAT_INTERVAL_MS = 10_000;
@@ -151,6 +154,7 @@ export type KiloFacadeRequestDeps = {
     env: Env;
     userId: string;
     kiloSessionId: string;
+    tenant?: HostedTenant;
   }) => Promise<{ cloudAgentSessionId: string } | null>;
   admitPrompt?: (params: {
     env: Env;
@@ -1023,10 +1027,12 @@ export async function defaultResolveRootSessionForKiloSession(params: {
   env: Env;
   userId: string;
   kiloSessionId: string;
+  tenant?: HostedTenant;
 }): Promise<{ cloudAgentSessionId: string } | null> {
   return params.env.SESSION_INGEST.resolveCloudAgentRootSessionForKiloSession({
     kiloUserId: params.userId,
     kiloSessionId: params.kiloSessionId,
+    ...(params.tenant ? { organizationId: params.tenant.organizationId } : {}),
   });
 }
 
@@ -1038,6 +1044,7 @@ export async function defaultResolveRootSessionForKiloSession(params: {
 async function resolvePublicEventTarget(params: {
   env: Env;
   userId: string;
+  tenant?: HostedTenant;
   deps?: KiloFacadeRequestDeps;
   url: URL;
 }): Promise<{ kiloSessionId: string; cloudAgentSessionId: string } | Response> {
@@ -1072,7 +1079,12 @@ async function resolvePublicEventTarget(params: {
   }
   const resolveRoot =
     params.deps?.resolveRootSessionForKiloSession ?? defaultResolveRootSessionForKiloSession;
-  const root = await resolveRoot({ env: params.env, userId: params.userId, kiloSessionId });
+  const root = await resolveRoot({
+    env: params.env,
+    userId: params.userId,
+    kiloSessionId,
+    tenant: params.tenant,
+  });
   if (!root) {
     return missingRootKiloSessionResponse();
   }
@@ -1087,11 +1099,12 @@ async function eventStreamResponse(params: {
   env: Env;
   ctx?: SecretsExecutionContext;
   userId: string;
+  tenant?: HostedTenant;
   deps?: KiloFacadeRequestDeps;
   url: URL;
   kiloPath: string;
 }): Promise<Response | null> {
-  const { request, env, userId, deps, url, kiloPath } = params;
+  const { request, env, userId, tenant, deps, url, kiloPath } = params;
   if (kiloPath === '/global/event') {
     if (request.method !== 'GET') {
       return facadeError(501, 'KILO_ROUTE_UNSUPPORTED', 'Kilo facade route is not supported');
@@ -1114,7 +1127,7 @@ async function eventStreamResponse(params: {
     if (request.method !== 'GET') {
       return facadeError(501, 'KILO_ROUTE_UNSUPPORTED', 'Kilo facade route is not supported');
     }
-    const target = await resolvePublicEventTarget({ env, userId, deps, url });
+    const target = await resolvePublicEventTarget({ env, userId, tenant, deps, url });
     if (target instanceof Response) {
       return target;
     }
@@ -1133,7 +1146,7 @@ async function eventStreamResponse(params: {
   if (request.method !== 'GET') {
     return facadeError(501, 'KILO_ROUTE_UNSUPPORTED', 'Kilo facade route is not supported');
   }
-  const target = await resolvePublicEventTarget({ env, userId, deps, url });
+  const target = await resolvePublicEventTarget({ env, userId, tenant, deps, url });
   if (target instanceof Response) {
     return target;
   }
@@ -1213,10 +1226,12 @@ export async function handleKiloFacadeRequest(params: {
   /** The invocation's context for background cleanup and secret bundle revalidation. */
   ctx?: SecretsExecutionContext;
   userId: string;
+  /** A hosted CLI token's tenant; every session it reaches must belong to it. */
+  tenant?: HostedTenant;
   authToken?: string;
   deps?: KiloFacadeRequestDeps;
 }): Promise<Response> {
-  const { request, env, ctx, userId, authToken, deps } = params;
+  const { request, env, ctx, userId, tenant, authToken, deps } = params;
   const url = new URL(request.url);
   const kiloPath = kiloRelativePath(url.pathname);
 
@@ -1225,6 +1240,7 @@ export async function handleKiloFacadeRequest(params: {
     env,
     ctx,
     userId,
+    tenant,
     deps,
     url,
     kiloPath,
@@ -1241,6 +1257,7 @@ export async function handleKiloFacadeRequest(params: {
     const sessions = await env.SESSION_INGEST.listCloudAgentRootSessions({
       ...query,
       kiloUserId: userId,
+      ...(tenant ? { organizationId: tenant.organizationId } : {}),
     });
     return Response.json(sessions.items.map(projectPublicListedSession));
   }
@@ -1255,7 +1272,7 @@ export async function handleKiloFacadeRequest(params: {
 
   const collectionNativeRoute = classifyNativeRoute(request.method, kiloPath, null);
   if (collectionNativeRoute?.kind === 'answering') {
-    const session = await resolveNativeRouteSession({ env, userId, deps, url });
+    const session = await resolveNativeRouteSession({ env, userId, tenant, deps, url });
     if (session instanceof Response) return session;
     return answerOwnedNativeInteraction({
       request,
@@ -1274,6 +1291,7 @@ export async function handleKiloFacadeRequest(params: {
       env,
       ctx,
       userId,
+      tenant,
       deps,
       url,
       route: collectionNativeRoute,
@@ -1290,7 +1308,7 @@ export async function handleKiloFacadeRequest(params: {
 
   const resolveRoot =
     deps?.resolveRootSessionForKiloSession ?? defaultResolveRootSessionForKiloSession;
-  const root = await resolveRoot({ env, userId, kiloSessionId: route.kiloSessionId });
+  const root = await resolveRoot({ env, userId, kiloSessionId: route.kiloSessionId, tenant });
   if (!root) {
     return missingRootKiloSessionResponse();
   }
@@ -1428,6 +1446,7 @@ function nativeReadErrorResponse(outcome: NativeReadOutcome): Response {
 async function resolveNativeRouteSession(params: {
   env: Env;
   userId: string;
+  tenant?: HostedTenant;
   deps?: KiloFacadeRequestDeps;
   url: URL;
 }): Promise<{ kiloSessionId: string; cloudAgentSessionId: string } | Response> {
@@ -1454,6 +1473,7 @@ async function resolveNativeRouteSession(params: {
     env: params.env,
     userId: params.userId,
     kiloSessionId,
+    tenant: params.tenant,
   });
   if (!root) return missingRootKiloSessionResponse();
   if (!isControlSession(root.cloudAgentSessionId)) return missingRootKiloSessionResponse();
@@ -1466,6 +1486,7 @@ async function handleCollectionNativeRoute(params: {
   /** The invocation's context, for a secret read's bundle revalidation. */
   ctx?: SecretsExecutionContext;
   userId: string;
+  tenant?: HostedTenant;
   deps?: KiloFacadeRequestDeps;
   url: URL;
   route: Exclude<NativeSessionRoute, { kind: 'answering' }>;
@@ -1734,12 +1755,16 @@ export class UserKiloFacade extends DurableObject<Env> implements KiloFacadeGlob
       return facadeError(401, 'UNAUTHENTICATED', 'Missing authenticated user context');
     }
     const authToken = request.headers.get(KILO_FACADE_AUTH_TOKEN_HEADER) ?? undefined;
+    const tenant = request.headers.get(KILO_FACADE_TENANT_HEADER);
 
     return handleKiloFacadeRequest({
       request,
       env: this.env,
       ctx: this.ctx,
       userId,
+      ...(tenant === null
+        ? {}
+        : { tenant: { organizationId: tenant === 'personal' ? null : tenant } }),
       authToken,
       deps: { globalEvents: this },
     });

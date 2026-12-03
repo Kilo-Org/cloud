@@ -274,6 +274,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
       if (hosted) {
         c.set('userId', hosted.userId);
         c.set('authToken', hosted.token);
+        c.set('hostedTenant', hosted.tenant);
         return next();
       }
       const mode = c.env.USER_BEARER_ACCEPT;

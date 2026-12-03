@@ -143,6 +143,54 @@ describe('fetchEfficientAutoDecision', () => {
         new Response(JSON.stringify({ ...validResponse, decision }), { status: 200 })
       );
 
+    describe.each(['efficient', 'frontier'] as const)('%s switch reasons', router => {
+      it.each([
+        ['threshold', 'threshold', 1],
+        ['cost', 'cost', 2],
+        ['capability', 'capability', 3],
+        ['future_reason', null, null],
+      ])(
+        'reads %s as %s and keeps the rest of the decision',
+        async (switchReason, expected, code) => {
+          const requestedModel = `kilo-auto/${router}`;
+          const decision = {
+            ...validDecision,
+            variant: 'high',
+            switchReason,
+            routing: { labelSource: 'fresh', switched: true, ...ranking },
+          };
+          respond(decision);
+
+          const result = await fetchEfficientAutoDecision(
+            { ...makeParams(), router, requestedModel },
+            options
+          );
+
+          expect(result).toMatchObject({
+            decision: { ...decision, switchReason: expected },
+            costUsd: validResponse.cost,
+            routingUsage: {
+              picked_model: decision.model,
+              picked_variant: decision.variant,
+              model_switched: true,
+              switch_reason: code,
+            },
+          });
+        }
+      );
+    });
+
+    it('still rejects a future reason paired with conflicting serving variants', async () => {
+      respond({
+        ...validDecision,
+        switchReason: 'future_reason',
+        variant: 'high',
+        reasoningEffort: 'low',
+      });
+
+      expect(await fetchEfficientAutoDecision(makeParams(), options)).toBeNull();
+    });
+
     const classifierResult = {
       classification: {
         taskType: 'implementation',

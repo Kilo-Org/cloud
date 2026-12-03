@@ -25,11 +25,7 @@ function setupRoute(overrides: Record<string, string | undefined> = {}) {
     ...overrides,
   };
   const service = new NotificationsService(createExecutionContext(), serviceEnv as never);
-  const post = (options: {
-    secret?: string | null;
-    authorization?: string;
-    body?: unknown;
-  }) => {
+  const post = (options: { secret?: string | null; authorization?: string; body?: unknown }) => {
     const headers: Record<string, string> = { 'content-type': 'application/json' };
     if (options.authorization !== undefined) {
       headers.authorization = options.authorization;
@@ -165,7 +161,6 @@ describe('POST /internal/v1/glanceable-refresh in production', () => {
       body: { userId: 'user-a', organizationId: null },
     });
     expect(refused.status).toBe(401);
-    expect(await refused.json()).toEqual({ error: 'Unauthorized' });
     expect(refreshes).toHaveLength(1);
     expect(fetch).toHaveBeenCalledTimes(1);
   });

@@ -433,7 +433,10 @@ describe('a production STS deployment', () => {
 
         // The queue writer's own scope on its own source is admitted.
         expect(
-          await authorize(request({ ...(await bearer(productionToken)), ...queue }), EXA_USAGE_WRITE_PATH)
+          await authorize(
+            request({ ...(await bearer(productionToken)), ...queue }),
+            EXA_USAGE_WRITE_PATH
+          )
         ).toBeNull();
 
         // A valid production token of another scope is refused.

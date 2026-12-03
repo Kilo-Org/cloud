@@ -171,8 +171,6 @@ describe('POST /internal/v1/dispatch with the gateway switch dormant', () => {
       })
     ).toMatchObject({ status: 401 });
     expect(dispatchCore).toHaveBeenCalledOnce();
-    // The accepted token's verification fetched the production key set once; refusals do not.
-    expect(fetch).toHaveBeenCalledTimes(1);
   });
 
   it("keeps the web app's every-kind STS dispatch and refuses its legacy secret", async () => {

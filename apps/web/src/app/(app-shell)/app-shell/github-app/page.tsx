@@ -2,7 +2,7 @@ import React from 'react';
 import type { Metadata } from 'next';
 import { GitHubIntegrationDetails } from '@/components/integrations/GitHubIntegrationDetails';
 import { buildAppReturnOutcomeView } from '@/components/integrations/github-app-outcome';
-import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
+import { canManageOrganization } from '@kilocode/app-shared/organizations';
 import { requireAppShellUser } from '@/lib/app-shell/session';
 import { loadAppShellOrganization, readSearchParam } from '@/lib/app-shell/guards';
 import { APP_SHELL_PREFIX } from '@/lib/app-shell/shell-paths';
@@ -83,7 +83,7 @@ export default async function AppShellGitHubAppPage({ searchParams }: PageProps)
     );
   }
 
-  if (organization && !ORGANIZATION_MANAGE_ROLES.includes(organization.role)) {
+  if (organization && !canManageOrganization(organization.role)) {
     return (
       <ShellOutcome
         kind="failure"

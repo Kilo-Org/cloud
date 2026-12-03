@@ -1,8 +1,18 @@
 import { skipToken, type QueryClient } from '@tanstack/react-query';
 import type { TRPCOptionsProxy } from '@trpc/tanstack-react-query';
 import type { RootRouter } from '@/routers/root-router';
+import { useBrowserStatus, useUtsBrowserStatus } from '@/components/auth/UtsSessionProvider';
+import { useBrowserSessionMode } from '@/lib/auth/browser-sign-out';
 
 type ActiveSessionsTrpc = Pick<TRPCOptionsProxy<RootRouter>, 'activeSessions'>;
+
+export function useActiveSessionsBrowserFamily() {
+  const mode = useBrowserSessionMode();
+  const browser = useUtsBrowserStatus();
+  const status = useBrowserStatus();
+  if (mode === 'unresolved' || status !== 'authenticated') return null;
+  return browser?.family ?? (mode === 'nextauth' ? 'nextauth' : null);
+}
 
 export function activeSessionsListOptions(
   trpc: ActiveSessionsTrpc,
@@ -24,20 +34,25 @@ export function activeSessionsListOptions(
 export function activeSessionsForResolution(
   trpc: ActiveSessionsTrpc,
   queryClient: QueryClient,
-  organizationId?: string
+  organizationId: string | undefined,
+  readTenant: () => string | undefined
 ) {
-  const options = activeSessionsListOptions(trpc, { organizationId }, true);
+  const options = () =>
+    activeSessionsListOptions(trpc, { organizationId, tenant: readTenant() }, true);
   return {
-    readCachedActiveSessions: () =>
-      options.queryFn === skipToken
+    readCachedActiveSessions: () => {
+      const read = options();
+      return read.queryFn === skipToken
         ? []
-        : (queryClient.getQueryData(options.queryKey)?.sessions ?? []),
+        : (queryClient.getQueryData(read.queryKey)?.sessions ?? []);
+    },
     listActiveSessions: async () => {
-      const { queryFn } = options;
+      const read = options();
+      const { queryFn } = read;
       return queryFn === skipToken
         ? { sessions: [] }
         : queryClient.query({
-            ...options,
+            ...read,
             queryFn,
             staleTime: 5000,
             retry: false,

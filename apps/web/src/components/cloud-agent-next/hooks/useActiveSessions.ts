@@ -185,11 +185,17 @@ type ActiveSessionsQueryData = {
   sessions: ActiveSession[];
 };
 
-export function useActiveSessions(
-  organizationId: string | undefined,
-  tenant: string | null | undefined,
-  paused: boolean
-): {
+export function useActiveSessions({
+  organizationId,
+  tenant,
+  scoped,
+  paused,
+}: {
+  organizationId?: string;
+  tenant?: string | null;
+  scoped: boolean;
+  paused: boolean;
+}): {
   activeSessions: ActiveSession[];
   isLoading: boolean;
   rosterError?: 'retryable' | 'refused';
@@ -198,7 +204,6 @@ export function useActiveSessions(
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const sharedConnection = useUserWebConnection();
-  const scoped = tenant !== undefined;
   const queryOptions = activeSessionsListOptions(trpc, { organizationId, tenant });
   const suspended = paused || queryOptions.queryFn === skipToken;
   const activeSessionsQueryKey = useMemo(() => trpc.activeSessions.list.queryKey(), [trpc]);
@@ -227,6 +232,20 @@ export function useActiveSessions(
 
   useEffect(() => {
     if (!sharedConnection || scoped || suspended) return;
+    if (organizationId !== undefined) {
+      // Relay events do not identify the organization. Refresh the exact roster instead of
+      // copying account-wide event payloads into the organization cache.
+      return sharedConnection.onSystemEvent(event => {
+        if (
+          event.event === 'sessions.list' ||
+          event.event === 'sessions.heartbeat' ||
+          event.event === 'cli.connected' ||
+          event.event === 'cli.disconnected'
+        ) {
+          void refetch({ cancelRefetch: false });
+        }
+      });
+    }
     let pendingLiveUpdate = Promise.resolve();
     const updateCachedSessions = (
       update: (sessions: ActiveSession[]) => ActiveSession[],
@@ -272,7 +291,7 @@ export function useActiveSessions(
         refreshActiveSessions();
       }
     });
-  }, [activeSessionsQueryKey, queryClient, refetch, sharedConnection, scoped, suspended]);
+  }, [activeSessionsQueryKey, organizationId, queryClient, refetch, sharedConnection, scoped, suspended]);
 
   return {
     activeSessions,

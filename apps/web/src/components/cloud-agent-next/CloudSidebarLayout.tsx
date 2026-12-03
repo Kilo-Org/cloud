@@ -17,8 +17,7 @@ import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { skipToken, useQuery, useQueryClient, useMutation } from '@tanstack/react-query';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { toast } from 'sonner';
-import { useUtsBrowserStatus } from '@/components/auth/UtsSessionProvider';
-import { useBrowserSessionMode } from '@/lib/auth/browser-sign-out';
+import { useActiveSessionsBrowserFamily } from './active-sessions-query';
 import {
   cloudAgentWorktreeIdSchema,
   type CloudAgentWorktreeId,
@@ -489,20 +488,21 @@ function CloudSidebarLayoutContent({
         : session
     );
   }, [currentSessionId, foregroundSessionStatus, sessions]);
-  const browser = useUtsBrowserStatus();
-  const browserMode = useBrowserSessionMode();
+  const browserFamily = useActiveSessionsBrowserFamily();
   const rosterTenant =
-    tenantRosterEnabled && browser?.family === 'uts' ? (organizationId ?? null) : undefined;
+    tenantRosterEnabled && browserFamily === 'uts' ? (organizationId ?? null) : undefined;
+  const tenant = browserFamily === null ? undefined : (organizationId ?? rosterTenant);
   const {
     activeSessions,
     isLoading: rosterLoading,
     rosterError,
     retryRoster,
-  } = useActiveSessions(
+  } = useActiveSessions({
     organizationId,
-    rosterTenant,
-    tenantRosterEnabled && (browserMode === 'unresolved' || browser?.status === 'loading')
-  );
+    tenant,
+    scoped: browserFamily === 'uts' && tenant !== undefined,
+    paused: tenantRosterEnabled && browserFamily === null,
+  });
   const { mutate: interruptRosterSession, isPending: interruptingRosterSession } = useMutation(
     useTRPC().activeSessions.interruptScopedSession.mutationOptions({
       onSuccess: () => toast.success('Interrupted session'),

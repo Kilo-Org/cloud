@@ -9,6 +9,7 @@ import { activeSessionsForResolution } from './active-sessions-query';
 
 const kiloSessionId = 'ses_12345678901234567890123456' as KiloSessionId;
 const cloudAgentSessionId = 'workspace_12345678-1234-4234-9234-123456789abc';
+const organizationId = '3f1c7a58-6a5d-4b0f-9c1e-5e9f0b2a7d41';
 
 function fixture() {
   const readCachedCloudSessionId = jest.fn<string | null, [KiloSessionId]>(() => null);
@@ -69,14 +70,16 @@ describe('web session resolution', () => {
 
   it.each([
     {
-      organizationId: '3f1c7a58-6a5d-4b0f-9c1e-5e9f0b2a7d41',
+      organizationId,
+      tenant: undefined,
       transport: 'read-only',
       listed: false,
     },
-    { organizationId: undefined, transport: 'remote', listed: true },
+    { organizationId, tenant: organizationId, transport: 'remote', listed: true },
+    { organizationId: undefined, tenant: undefined, transport: 'remote', listed: true },
   ] as const)(
     'resolves an uncached stored CLI session without widening its organization context ($transport)',
-    async ({ organizationId, transport, listed }) => {
+    async ({ organizationId, tenant, transport, listed }) => {
       const requests: { path: string; input: unknown }[] = [];
       const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
       const client = createTRPCClient<RootRouter>({
@@ -98,13 +101,15 @@ describe('web session resolution', () => {
       const resolve = createWebSessionResolver({
         readCachedCloudSessionId: () => null,
         getSession: id => client.cliSessionsV2.get.query({ session_id: id }),
-        ...activeSessionsForResolution(trpc, queryClient, organizationId),
+        ...activeSessionsForResolution(trpc, queryClient, organizationId, () => tenant),
       });
       try {
         await expect(resolve(kiloSessionId)).resolves.toEqual({ type: transport, kiloSessionId });
         expect(requests).toEqual([
           { path: 'cliSessionsV2.get', input: { session_id: kiloSessionId } },
-          ...(listed ? [{ path: 'activeSessions.list', input: undefined }] : []),
+          ...(listed
+            ? [{ path: 'activeSessions.list', input: tenant ? { organizationId: tenant } : undefined }]
+            : []),
         ]);
       } finally {
         queryClient.clear();

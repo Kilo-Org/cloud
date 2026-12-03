@@ -16,6 +16,13 @@ const mockQueryOptionsRecords: QueryOptionsRecord[] = [];
 const mockRecentRepositoriesInputs: unknown[] = [];
 const mockUseQueryCalls: { __testKind?: string; enabled?: boolean; input?: unknown }[] = [];
 let mockBrowserStatus: { status: 'authenticated' | 'unauthenticated'; family: 'uts' | null } | null;
+let mockLegacyStatus: 'loading' | 'authenticated';
+let mockRelayEnabled: boolean;
+const mockRosterRefetch = jest.fn(async (_options?: { cancelRefetch?: boolean }) => ({
+  data: undefined,
+}));
+const mockOnSystemEvent = jest.fn((_listener: (event: { event: string }) => void) => () => undefined);
+const mockRelay = { onSystemEvent: mockOnSystemEvent };
 const mockRouterPush = jest.fn();
 const mockRouterReplace = jest.fn();
 const mockSetPlatformFilter = jest.fn();
@@ -110,7 +117,10 @@ jest.mock('@tanstack/react-query', () => {
         isError: false,
         isFetching: false,
         error: null,
-        refetch: jest.fn(async () => ({ data: undefined })),
+        refetch:
+          options.__testKind === 'activeSessions.list'
+            ? mockRosterRefetch
+            : jest.fn(async () => ({ data: undefined })),
       };
     },
     useMutation: () => ({
@@ -157,10 +167,11 @@ jest.mock('./settings/CloudAgentSettingsButton', () => ({
 
 jest.mock('./CloudAgentProvider', () => ({
   useManager: () => mockManager,
-  useUserWebConnection: () => null,
+  useUserWebConnection: () => (mockRelayEnabled ? mockRelay : null),
 }));
 
 jest.mock('@/components/auth/UtsSessionProvider', () => ({
+  useBrowserStatus: () => mockBrowserStatus?.status ?? mockLegacyStatus,
   useUtsBrowserStatus: () => mockBrowserStatus,
 }));
 
@@ -351,6 +362,8 @@ beforeEach(() => {
   mockRecentRepositoriesInputs.length = 0;
   mockUseQueryCalls.length = 0;
   mockBrowserStatus = null;
+  mockLegacyStatus = 'loading';
+  mockRelayEnabled = false;
   jest.clearAllMocks();
 });
 
@@ -388,7 +401,6 @@ describe('CloudSidebarLayout recentRepositories query input', () => {
 it.each([
   ['unauthenticated', 'uts', true, { status: 'unauthenticated', family: null }],
   ['unresolved with the flag off', 'unresolved', false, null],
-  ['confirmed legacy', 'nextauth', true, null],
 ] as const)(
   'does not start an account-wide roster from an organization view (%s)',
   async (_name, mode, tenantRosterEnabled, status) => {
@@ -408,12 +420,29 @@ it.each([
   }
 );
 
-it('queries the exact organization roster for an authenticated UTS browser', async () => {
-  mockBrowserStatus = { status: 'authenticated', family: 'uts' };
-  const mounted = await mountLayout(
-    { currentUserId, organizationId, tenantRosterEnabled: true },
-    'uts'
-  );
+it.each([true, false])(
+  'queries the exact organization roster for confirmed UTS (flag %s)',
+  async tenantRosterEnabled => {
+    mockBrowserStatus = { status: 'authenticated', family: 'uts' };
+    const mounted = await mountLayout({ currentUserId, organizationId, tenantRosterEnabled }, 'uts');
+    try {
+      const rosterRequests = mockUseQueryCalls.filter(
+        call => call.__testKind === 'activeSessions.list'
+      );
+      expect(rosterRequests).toContainEqual(
+        expect.objectContaining({ enabled: true, input: { organizationId } })
+      );
+      expect(rosterRequests).not.toContainEqual(expect.objectContaining({ input: undefined }));
+    } finally {
+      mounted.cleanup();
+    }
+  }
+);
+
+it('queries and refreshes only the exact organization roster for confirmed legacy auth', async () => {
+  mockLegacyStatus = 'authenticated';
+  mockRelayEnabled = true;
+  const mounted = await mountLayout({ currentUserId, organizationId });
   try {
     const rosterRequests = mockUseQueryCalls.filter(
       call => call.__testKind === 'activeSessions.list'
@@ -422,6 +451,10 @@ it('queries the exact organization roster for an authenticated UTS browser', asy
       expect.objectContaining({ enabled: true, input: { organizationId } })
     );
     expect(rosterRequests).not.toContainEqual(expect.objectContaining({ input: undefined }));
+    const event = mockOnSystemEvent.mock.lastCall?.[0];
+    if (!event) throw new Error('Legacy roster did not subscribe to relay events');
+    act(() => event({ event: 'sessions.heartbeat' }));
+    expect(mockRosterRefetch).toHaveBeenCalledWith({ cancelRefetch: false });
   } finally {
     mounted.cleanup();
   }

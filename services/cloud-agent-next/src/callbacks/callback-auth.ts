@@ -132,6 +132,7 @@ export function callbackRouteOf(url: string): CallbackRoute | null {
 export type CallbackAuthUnavailableReason =
   | 'invalid_auth'
   | 'callback_binding_missing'
+  | 'web_callback_proof_missing'
   | 'webhook_callback_capability_unavailable'
   | StsTokenUnavailableReason;
 
@@ -229,11 +230,12 @@ export async function callbackAuth(
         ? 'legacy'
         : configured
     );
-  if (mode === null) return { kind: 'unavailable', reason: 'invalid_auth' };
+  if (mode === null || (route.webProofHeader !== undefined && mode !== 'sts')) {
+    return { kind: 'unavailable', reason: 'invalid_auth' };
+  }
   if (mode === 'legacy') return { kind: 'headers', headers: stored };
-  // Remove this proofless legacy path at the 2027-01-13 legacy-callback cutoff.
   if (route.webProofHeader !== undefined && !hasWebProof(stored, route.webProofHeader)) {
-    return { kind: 'headers', headers: stored };
+    return { kind: 'unavailable', reason: 'web_callback_proof_missing' };
   }
 
   const read = await readStsToken(env.STS, { audience: route.audience, scope: route.scope }, ctx);

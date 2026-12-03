@@ -6,7 +6,7 @@ import {
   callbackRouteOf,
   selectWebhookCallbackAuth,
 } from './callback-auth.js';
-import { deliverCallbackJob } from './delivery.js';
+import { CALLBACK_DELIVERY_MAX_ATTEMPTS, deliverCallbackJob } from './delivery.js';
 import type { ExecutionCallbackPayload } from './types.js';
 
 const MINTED = 'minted.callback.token';
@@ -114,14 +114,17 @@ describe('callbackAuth', () => {
   });
 
   it.each([undefined, '', 'legacy'])(
-    'keeps the receiver-issued token and never mints when the switch is %j',
+    'refuses a legacy Web send and never mints when the switch is %j',
     async CALLBACK_SENDER_AUTH_WEB => {
       const STS = mintBinding();
-      const target = { url: BOT_URL, headers: { 'X-Bot-Callback-Token': 'derived' } };
+      const target = {
+        url: BOT_URL,
+        headers: { 'X-Bot-Callback-Token': 'derived', 'X-Bot-Callback-Proof': 'proof' },
+      };
 
       expect(await callbackAuth({ STS, CALLBACK_SENDER_AUTH_WEB }, target)).toEqual({
-        kind: 'headers',
-        headers: { 'Content-Type': 'application/json', 'X-Bot-Callback-Token': 'derived' },
+        kind: 'unavailable',
+        reason: 'invalid_auth',
       });
       expect(STS.mintTokens).not.toHaveBeenCalled();
     }
@@ -317,10 +320,13 @@ describe('callbackAuth', () => {
     };
 
     expect(
-      await callbackAuth(env, { url: SECURITY_URL, headers: { 'X-Callback-Token': 'derived' } })
+      await callbackAuth(env, {
+        url: SECURITY_URL,
+        headers: { 'X-Callback-Token': 'derived', 'X-Security-Analysis-Attempt-Proof': 'proof' },
+      })
     ).toEqual({
-      kind: 'headers',
-      headers: { 'Content-Type': 'application/json', 'X-Callback-Token': 'derived' },
+      kind: 'unavailable',
+      reason: 'invalid_auth',
     });
     expect(
       await callbackAuth(env, { url: SAA_URL, headers: { 'X-Callback-Token': 'derived' } })
@@ -444,26 +450,28 @@ describe('deliverCallbackJob under sts', () => {
   );
 
   it.each(webCallbacks)(
-    'sends the original headers without minting when %s has no usable proof',
+    'does not mint or send when %s has no usable proof',
     async (url, legacyHeader, proofHeader) => {
       const STS = mintBinding();
-      const fetchMock = vi.fn(async () => new Response(null, { status: 204 }));
+      const fetchMock = vi.fn();
       vi.stubGlobal('fetch', fetchMock);
 
-      const stored = { [legacyHeader]: 'derived', 'X-Callback-Context': 'context' };
+      const stored = { [legacyHeader]: 'derived' };
       for (const headers of [stored, { ...stored, [proofHeader]: ' ' }]) {
-        fetchMock.mockClear();
-        const result = await deliverCallbackJob({ url, headers }, payload, 1, {
-          env: { STS, CALLBACK_SENDER_AUTH_WEB: 'sts' },
-        });
-
-        expect(result).toEqual({ type: 'success' });
-        expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
-          url,
-          expect.objectContaining({ headers: { 'Content-Type': 'application/json', ...headers } })
+        const result = await deliverCallbackJob(
+          { url, headers },
+          payload,
+          CALLBACK_DELIVERY_MAX_ATTEMPTS,
+          { env: { STS, CALLBACK_SENDER_AUTH_WEB: 'sts' } }
         );
+
+        expect(result).toMatchObject({
+          type: 'failed',
+          error: expect.stringContaining('web_callback_proof_missing'),
+        });
       }
       expect(STS.mintTokens).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
     }
   );
 
@@ -520,7 +528,12 @@ describe('deliverCallbackJob responses', () => {
     );
     vi.stubGlobal('fetch', fetchMock);
 
-    const result = await deliverCallbackJob({ url: BOT_URL }, payload, 1, sender);
+    const result = await deliverCallbackJob(
+      { url: BOT_URL, headers: { 'X-Bot-Callback-Proof': 'proof' } },
+      payload,
+      1,
+      { env: { STS: mintBinding(), CALLBACK_SENDER_AUTH_WEB: 'sts' } }
+    );
 
     expect(fetchMock).toHaveBeenCalledWith(
       BOT_URL,

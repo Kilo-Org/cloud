@@ -708,10 +708,15 @@ async function migrateInFlightReviewsToMergeCommitHead(args: {
       // so there's nothing to clean up. If it succeeds but setCommitStatus
       // fails below, the eventual completion callback will still target the
       // correct (new) SHA — we just miss the transient pending badge.
-      const moved = await updateReviewHeadShaAndCheckRun(reviewIdToContinue, args.newHeadSha, null, {
-        instanceUrl,
-        legacyReview: args.gitLabLegacyReview,
-      });
+      const moved = await updateReviewHeadShaAndCheckRun(
+        reviewIdToContinue,
+        args.newHeadSha,
+        null,
+        {
+          instanceUrl,
+          legacyReview: args.gitLabLegacyReview,
+        }
+      );
       if (!moved) return;
     } catch (reviewMigrateError) {
       logExceptInTest('Failed to migrate in-flight review onto merge commit head:', {

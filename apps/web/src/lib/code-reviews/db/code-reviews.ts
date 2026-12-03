@@ -148,7 +148,10 @@ function providerRepositoryCondition(id: string | null | undefined) {
       : eq(cloud_agent_code_reviews.provider_repository_id, id);
 }
 
-function reviewScopeConditions(scope: ReviewScope, gitLabLegacyReview?: GitLabLegacyReviewIdentity) {
+function reviewScopeConditions(
+  scope: ReviewScope,
+  gitLabLegacyReview?: GitLabLegacyReviewIdentity
+) {
   const identity = and(
     providerRepositoryCondition(scope.providerRepositoryId),
     scope.gitLabInstanceUrl === undefined

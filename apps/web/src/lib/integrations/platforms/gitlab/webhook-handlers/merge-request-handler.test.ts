@@ -276,7 +276,11 @@ describe('project-bound GitLab webhook reviews', () => {
         status: 'running',
       })
       .returning({ id: cloud_agent_code_reviews.id });
-    return { storedIntegration, legacyReview, webhookIntegration: { ...row, ...storedIntegration } };
+    return {
+      storedIntegration,
+      legacyReview,
+      webhookIntegration: { ...row, ...storedIntegration },
+    };
   }
 
   function useDatabaseForAdmission(projectBound: boolean, storedIntegration: PlatformIntegration) {
@@ -410,7 +414,11 @@ describe('project-bound GitLab webhook reviews', () => {
         expect(rows).toEqual(
           expect.arrayContaining([
             { id: legacyReview.id, headSha: 'legacy-head', status: expectedStatus, instance: null },
-            expect.objectContaining({ headSha: 'abc123', status: 'pending', instance: instanceUrl }),
+            expect.objectContaining({
+              headSha: 'abc123',
+              status: 'pending',
+              instance: instanceUrl,
+            }),
           ])
         );
       }

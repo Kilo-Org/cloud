@@ -33,6 +33,7 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/guided-subject-owner', () => ({
   settleGuidedSubjectReservation: (...args: unknown[]) => mockSettle(...args),
 }));
 jest.mock('./guided-migration-config', () => ({ guidedMigrationEnvironment: () => 'development' }));
+jest.mock('./guided-previous-proof', () => ({ readGuidedPreviousProof: async () => null }));
 jest.mock('./guided-web-destination', () => ({
   ...jest.requireActual<object>('./guided-web-destination'),
   readGuidedWebDestination: (...args: unknown[]) => mockReadDestination(...args),

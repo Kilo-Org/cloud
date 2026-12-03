@@ -185,29 +185,23 @@ describe('GitLab credential reads with a git-forge workflow token', () => {
     if (admission.kind === 'refused') expect(admission.response.status).toBe(401);
   });
 
-  it('refuses the same bearer on the first read after revocation is published', async () => {
+  it('refuses revoked or unavailable fresh authority despite having a warm feed', async () => {
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 1000);
     const bearer = await workflowToken();
     expect((await admit(bearer, 'legacy-and-uts')).kind).toBe('uts');
     await uts.setRevokedSessions([GRANT_ID]);
-    try {
-      const admission = await admit(bearer, 'legacy-and-uts');
-      expect(admission.kind).toBe('refused');
-      if (admission.kind === 'refused') expect(admission.response.status).toBe(401);
-    } finally {
-      await uts.setRevokedSessions([]);
-    }
-  });
+    // The feed rejects a changed list with the same signed second as its previous head.
+    clock.mockReturnValue(now + 2000);
+    const revoked = await admit(bearer, 'legacy-and-uts');
+    expect(revoked.kind).toBe('refused');
+    if (revoked.kind === 'refused') expect(revoked.response.status).toBe(401);
 
-  it('does not use a previously verified feed when a fresh check fails', async () => {
-    const bearer = await workflowToken();
-    expect((await admit(bearer, 'legacy-and-uts')).kind).toBe('uts');
+    const otherBearer = await workflowToken({ sid: crypto.randomUUID() });
+    expect((await admit(otherBearer, 'legacy-and-uts')).kind).toBe('uts');
     uts.setAvailable(false);
-    try {
-      const admission = await admit(bearer, 'legacy-and-uts');
-      expect(admission.kind).toBe('refused');
-      if (admission.kind === 'refused') expect(admission.response.status).toBe(503);
-    } finally {
-      uts.setAvailable(true);
-    }
+    const unavailable = await admit(otherBearer, 'legacy-and-uts');
+    expect(unavailable.kind).toBe('refused');
+    if (unavailable.kind === 'refused') expect(unavailable.response.status).toBe(503);
   });
 });

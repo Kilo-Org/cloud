@@ -438,6 +438,16 @@ describe('resolveSendSelection', () => {
     expect(resolveSendSelection(null)).toEqual({ mode: 'code', model: '', variant: undefined });
   });
 
+  it('checks the runtime agent pin for the mode sent after alias normalization', () => {
+    expect(
+      resolveSendSelection({
+        mode: 'build',
+        model: 'test/saved',
+        runtimeAgents: [{ slug: 'code', name: 'Code', model: 'test/pinned' }],
+      })
+    ).toEqual({ mode: 'code', model: 'test/pinned', variant: undefined });
+  });
+
   it("pins the selected runtime agent's model and variant over the session selection", () => {
     expect(
       resolveSendSelection({

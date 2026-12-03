@@ -139,7 +139,11 @@ pnpm dev:env
 
 The setup covers: `NEXTAUTH_SECRET`, `NEXTAUTH_URL`, `POSTGRES_URL`, `CALLBACK_TOKEN_SECRET`, `BYOK_ENCRYPTION_KEY`, `INTERNAL_API_SECRET`, `STRIPE_SECRET_KEY`, and `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY`.
 
-It also provisions the credential-envelope keypairs that the code-review providers need. The GitHub user-token and Bitbucket/GitLab platform-credential envelopes each keep a public half in the web app and a private half in `git-token-service`, so setup generates a local 4096-bit RSA keypair for each one that is unconfigured and writes the key ID plus both halves into `.env.local`; `pnpm dev:env` copies the private halves into the Worker's `.dev.vars`. Values that already exist are kept, read from `.env.local` first and from the Worker's `.dev.vars` second, so re-running setup neither rotates a keypair the Worker already stored credentials under nor drops a half that lives only in the Worker file. Without a complete pair the web app still reports a connected provider, but every review read answers 503 from the Worker.
+The local stack generates its own credential-envelope keypairs. The Web app
+receives only the public keys and key IDs. Git Token Service reads the private
+keys from its local STS bundle, not from `.env.local` or the local Secrets Store.
+Existing credentials encrypted with keys from the old setup need to be
+reconnected in the local stack.
 
 These changes will allow you to do local testing with a fake account.
 
@@ -200,10 +204,42 @@ pnpm drizzle:verify-bootstrap
 pnpm dev:start
 ```
 
-This generates the local environment files and launches a tmux dashboard with the Next.js app and local infrastructure. It does not run database migrations.
+This generates the local environment files and launches the Next.js app and local infrastructure in tmux. It prepares and migrates the separate local UTS identity database; run `pnpm test:db` separately for the application database.
 It also starts `git-token-service`, because every code-review read and write resolves the caller's GitHub, GitLab or Bitbucket credential through that Worker; without it the web app reports a connected provider while the review inbox and overview fail as a service outage.
 Port offset selection is automatic by default, keeping secondary worktrees from colliding with the root checkout. This setup order assumes no port conflicts; if startup selects a different offset, run `pnpm test:db` again in another terminal in the same worktree.
 When the Stripe CLI is installed, the command also starts the Stripe webhook forwarder. Run `pnpm dev:status` to get the web app's port.
+
+#### Local identity stack
+
+The local STS broker, UTS issuer and revocation feed listen on `localhost:8825`,
+`localhost:8800` and `localhost:8801`. The synthetic manager listens on port `8826`.
+Session Ingest uses `localhost:8821` so it can run alongside the UTS issuer.
+These identity ports are fixed, even when the application and its service ports
+use an offset. Stop another local identity stack before starting a different
+worktree. Do not point a local client at a hosted issuer to resolve a port conflict.
+
+The Workers that use this stack run from generated dev-only profiles. The
+profiles bind the exact workload name and use the local feeds instead of hosted
+keys or legacy bearer credentials. Their synthetic secret values and the file-based
+local workload identities stay in the worktree's private `.wrangler/dev-auth`
+directory. Do not copy values from a hosted secret store into this directory.
+
+For an isolated identity smoke test, bring up the local stack with offset zero
+and Event Service selected, and migrate the application database. Seed the same
+synthetic account that the identity stack provisioned:
+
+```sql
+INSERT INTO kilocode_users
+  (id, google_user_email, google_user_name, google_user_image_url, stripe_customer_id)
+VALUES ('dev:uts-local', 'local-developer@example.test', 'Local Developer', '', '')
+ON CONFLICT DO NOTHING;
+```
+
+Then run `pnpm exec tsx services/uts/scripts/dev-stack-proof.ts`. This checks a
+scoped STS account read, an OAuth code and device-proof exchange, and the resulting
+Event Service ticket. It also checks that the local stack refuses a hosted issuer,
+the old test bearer and the raw-signing route. Run the smoke test on an isolated
+machine with outbound network access blocked.
 
 To stop all services:
 
@@ -768,7 +804,6 @@ A delayed receipt can still permit another charged attempt; this check does not 
 Settlement waits for every recorded receipt, within the existing delivery window.
 A later receipt reopens settlement after an earlier attempt settled.
 The displayed cost sums usage rows once, including rows delivered after another attempt.
-Tiered custom pricing uses the highest tier reachable from the request’s bounded input length.
 The default summary model is `~deepseek/deepseek-flash-latest`.
 
 The protected cron routes are `/api/cron/agent-briefing` and `/api/cron/agent-briefing-summaries`.

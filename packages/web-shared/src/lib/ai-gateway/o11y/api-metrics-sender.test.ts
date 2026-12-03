@@ -42,7 +42,7 @@ const STAGING = { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' };
 const PREVIEW = { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' };
 const LOCAL = {};
 const PRODUCTION_URL = 'https://o11y.kiloapps.io';
-const LOCAL_URL = 'http://localhost:8801';
+const LOCAL_URL = 'http://localhost:8829';
 const SECRET = 'legacy-o11y-secret';
 const TOKEN = 'sts-service-token';
 

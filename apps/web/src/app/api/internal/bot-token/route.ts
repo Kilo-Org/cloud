@@ -20,6 +20,10 @@
  *   callers that still send one token to both. Strict multi-audience refusal
  *   retires this shape once those callers mint per audience.
  *
+ * `INTERNAL_BOT_TOKEN_MINT_ISSUER=uts` retires the route: both arms answer 410
+ * `{error:'use_uts_bot_token'}` and every caller mints at `POST /internal/bot-tokens` instead.
+ * Unset keeps the two arms below, and is the rollback.
+ *
  * URL: POST /api/internal/bot-token
  */
 
@@ -117,6 +121,15 @@ async function authorizeLegacyMint(req: NextRequest): Promise<NextResponse | nul
 }
 
 export async function POST(req: NextRequest) {
+  // The UTS bot mint (`POST /internal/bot-tokens`) replaces this route. Once the flag is on,
+  // every caller is refused before a credential, a database read or a signer is touched, so a
+  // caller that has not moved fails loudly instead of silently keeping the shared secret.
+  if (process.env.INTERNAL_BOT_TOKEN_MINT_ISSUER === 'uts') {
+    return NextResponse.json(
+      { error: 'use_uts_bot_token', path: '/internal/bot-tokens' },
+      { status: 410 }
+    );
+  }
   // The caller label selects the verifier, not the authority. An STS request never reads or
   // falls back to the shared key.
   const caller = req.headers.get(INTERNAL_CALLER_HEADER);

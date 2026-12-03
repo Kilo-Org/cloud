@@ -385,6 +385,7 @@ type Databases = {
   taggedWriterDb: DrizzleClient['db'];
   readDb: DrizzleClient['db'];
   usesSeparateReplica: boolean;
+  primaryWriteHost: () => Promise<string>;
   /** The pools that exist now, each once, for `closeAllDrizzleConnections`. */
   openPools: () => pg.Pool[];
 };
@@ -439,6 +440,7 @@ function environmentDatabases(postgresUrl: string): Databases {
     taggedWriterDb: taggedWriter.db,
     readDb: createReadDb(replicas.map(replica => replica.db)),
     usesSeparateReplica,
+    primaryWriteHost: async () => postgresConnectionTarget(postgresUrl).host,
     openPools: () => pools,
   };
 }
@@ -734,6 +736,7 @@ function secretDatabases(): Databases {
     db: primary.db,
     taggedWriterDb: taggedWriter.db,
     readDb: createReadDb(replicas.map(replica => replica.db)),
+    primaryWriteHost: async () => postgresConnectionTarget(await sharedPrimaryUrl()).host,
     // Slot-based on this path: whether a slot's URL matches the primary's is known only on use.
     usesSeparateReplica: replicas.some(replica => replica !== primary),
     // A replica slot that fell back shares the primary's pool, so each pool is listed once.
@@ -749,6 +752,9 @@ function secretDatabases(): Databases {
 
 const databases =
   environmentUrl === null ? secretDatabases() : environmentDatabases(environmentUrl);
+
+/** Host selected by the primary writer, including the lazy STS database configuration. */
+export const primaryDatabaseWriteHost = databases.primaryWriteHost;
 
 /**
  * The primary pool. On the lazy path this is a stand-in until the first query builds the real

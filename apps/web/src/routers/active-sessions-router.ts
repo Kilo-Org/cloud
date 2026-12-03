@@ -16,6 +16,7 @@ import { SESSION_INGEST_AUDIENCE } from '@kilocode/worker-utils/internal-service
 import {
   KILO_WEB_CLIENT_ID,
   SESSION_INGEST_INSTANCES_READ_SCOPE,
+  SESSION_INGEST_LIVE_CONNECT_SCOPE,
   UtsAccessTokenClaimsSchema,
   audienceOfScope,
   resourceOriginOf,
@@ -129,6 +130,8 @@ function bodyReadFailureError(error: unknown, malformedMessage: string): TRPCErr
 const webTicketResponseSchema = z.object({
   ticket: z.string().min(1),
   expiresAt: z.number(),
+  scope: z.literal('account').optional(),
+  sid: z.uuid().optional(),
 });
 
 const listInputSchema = z
@@ -178,24 +181,39 @@ function sessionIngestWorkerUrl(): string {
  * is also SERVICE_UNAVAILABLE. Any other non-2xx or malformed mint response is
  * BAD_GATEWAY.
  */
-async function mintWebTicket(userId: string): Promise<{ token: string; expiresAt: number }> {
+async function mintWebTicket(userId: string, browser?: SessionIngestBrowserContext) {
   const workerUrl = sessionIngestWorkerUrl();
-  const token = await generateBoundedInternalServiceToken(userId, {
-    audience: SESSION_INGEST_AUDIENCE,
-    expiresIn: 60 * 60,
-  });
+  const budgetStart = Date.now();
+  const signal = browser ? AbortSignal.timeout(CONTROL_PLANE_UPSTREAM_BUDGET_MS) : undefined;
+  const scoped =
+    browser && signal
+      ? await mintSessionIngestBrowserToken(browser, SESSION_INGEST_LIVE_CONNECT_SCOPE, signal)
+      : null;
+  const token =
+    scoped === null
+      ? await generateBoundedInternalServiceToken(userId, {
+          audience: SESSION_INGEST_AUDIENCE,
+          expiresIn: 60 * 60,
+        })
+      : scoped.token;
   const url = `${workerUrl}/api/user/web-ticket`;
-  const startedAt = Date.now();
+  const startedAt = scoped === null ? Date.now() : budgetStart;
+  const remainingBudgetMs = () => CONTROL_PLANE_UPSTREAM_BUDGET_MS - (Date.now() - startedAt);
 
   let response: Response;
   try {
     // Bounded: a worker that never answers rejects inside the budget with
     // `ServiceFetchTimeoutError`, which the catch below maps to
     // SERVICE_UNAVAILABLE exactly as any other transport failure.
-    response = await fetchWithinBudget(url, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}` },
-    });
+    response = await fetchWithinBudget(
+      url,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        ...(signal ? { signal, redirect: 'error' as const } : {}),
+      },
+      scoped ? { budgetMs: Math.max(0, remainingBudgetMs()) } : undefined
+    );
   } catch (error) {
     if (error instanceof ServiceFetchTimeoutError) logUpstreamTimeout(error, 'web_ticket');
     throw new TRPCError({
@@ -227,6 +245,12 @@ async function mintWebTicket(userId: string): Promise<{ token: string; expiresAt
         message: 'Session ingest is unavailable',
       });
     }
+    if (scoped && (response.status === 401 || response.status === 403)) {
+      throw new TRPCError({
+        code: response.status === 401 ? 'UNAUTHORIZED' : 'FORBIDDEN',
+        message: 'Session ingest refused the browser relay grant',
+      });
+    }
     throw new TRPCError({
       code: 'BAD_GATEWAY',
       message: `Session ingest failed to mint a ticket (status ${response.status})`,
@@ -237,7 +261,7 @@ async function mintWebTicket(userId: string): Promise<{ token: string; expiresAt
   try {
     raw = await readJsonWithinBudget(
       response,
-      CONTROL_PLANE_UPSTREAM_BUDGET_MS - (Date.now() - startedAt),
+      remainingBudgetMs(),
       CONTROL_PLANE_UPSTREAM_BUDGET_MS
     );
   } catch (error) {
@@ -252,7 +276,22 @@ async function mintWebTicket(userId: string): Promise<{ token: string; expiresAt
       cause: parsed.error,
     });
   }
-  return { token: parsed.data.ticket, expiresAt: parsed.data.expiresAt };
+  const { ticket, expiresAt, scope, sid } = parsed.data;
+  if (scoped !== null) {
+    if (
+      scope !== 'account' ||
+      sid !== scoped.sid ||
+      expiresAt > scoped.exp ||
+      expiresAt <= Math.floor(Date.now() / 1000)
+    ) {
+      throw new TRPCError({
+        code: 'BAD_GATEWAY',
+        message: 'Invalid ticket binding from session ingest',
+      });
+    }
+    return { token: ticket, expiresAt, scope, sid };
+  }
+  return { token: ticket, expiresAt };
 }
 
 const SECURE_BROWSER = NEXTAUTH_URL.startsWith('https://');
@@ -278,10 +317,6 @@ function instancesReadUnavailable(): TRPCError {
   });
 }
 
-function invalidInstanceReadToken(): TRPCError {
-  return new TRPCError({ code: 'BAD_GATEWAY', message: 'Invalid instance read token' });
-}
-
 function accessTokenClaims(token: string) {
   try {
     // UTS returned this over its pinned transport; the checks below are shape and binding.
@@ -291,23 +326,19 @@ function accessTokenClaims(token: string) {
   }
 }
 
-/**
- * Mints the account-wide `instances.read` bearer from the caller's live UTS browser session.
- *
- * The roster deliberately spans every CLI on the account, so the permission is account-wide and
- * explicit: the token names the minting browser session in `sid`, which is what makes it
- * revocable. Only a request that arrived through that session reaches here; every refusal is
- * final and never falls back to the legacy HS256 token.
- */
-async function mintInstancesReadToken(
-  ctx: {
-    user: { id: string };
-    headersList?: Headers;
-    webSessionId?: string;
-    webSessionPepper?: string | null;
-  },
+type SessionIngestBrowserContext = {
+  user: { id: string };
+  headersList?: Headers;
+  webSessionId?: string;
+  webSessionPepper?: string | null;
+};
+
+/** Mints one account-only scope from the current revocable browser session. */
+async function mintSessionIngestBrowserToken(
+  ctx: SessionIngestBrowserContext,
+  scope: typeof SESSION_INGEST_INSTANCES_READ_SCOPE | typeof SESSION_INGEST_LIVE_CONNECT_SCOPE,
   signal: AbortSignal
-): Promise<string> {
+): Promise<{ token: string; sid: string; exp: number }> {
   // `existing`: a live session can still be served, and minted for, while new issuance is off.
   const setup = browserSessionSetup(undefined, undefined, 'existing');
   // The mint names its destination; the credential may only travel to the registered origin.
@@ -346,7 +377,7 @@ async function mintInstancesReadToken(
 
   const mint = await setup.client.mintAccountTokenWithDeadline(
     credential.handle,
-    { scope: SESSION_INGEST_INSTANCES_READ_SCOPE },
+    { scope },
     signal
   );
   if (mint.kind === 'invalid_session') throw staleBrowserSession();
@@ -354,14 +385,14 @@ async function mintInstancesReadToken(
   if (mint.kind !== 'ok') {
     // A refusal of the scope or the target, or a malformed success, is final.
     if (mint.httpStatus === 403) {
-      throw new TRPCError({ code: 'FORBIDDEN', message: 'Instance roster read denied' });
+      throw new TRPCError({ code: 'FORBIDDEN', message: 'Session Ingest browser scope denied' });
     }
     if (
       mint.httpStatus === 400 ||
       mint.reason === 'malformed_response' ||
       mint.reason === 'refused'
     ) {
-      throw new TRPCError({ code: 'BAD_GATEWAY', message: 'Instance roster read refused' });
+      throw new TRPCError({ code: 'BAD_GATEWAY', message: 'Session Ingest browser mint refused' });
     }
     throw instancesReadUnavailable();
   }
@@ -371,23 +402,25 @@ async function mintInstancesReadToken(
     claims?.iss !== setup.issuer ||
     claims.env !== setup.environment ||
     claims.client_id !== KILO_WEB_CLIENT_ID ||
-    claims.aud !== audienceOfScope(SESSION_INGEST_INSTANCES_READ_SCOPE) ||
-    claims.scope !== SESSION_INGEST_INSTANCES_READ_SCOPE ||
+    claims.aud !== audienceOfScope(scope) ||
+    claims.scope !== scope ||
     claims.sid !== ctx.webSessionId ||
     claims.sub !== ctx.user.id ||
     claims.org !== undefined ||
     claims.act !== undefined ||
     claims.req !== undefined ||
-    claims.bot_user !== undefined
+    claims.bot_user !== undefined ||
+    mint.value.sessionDeadline === null ||
+    claims.exp > mint.value.sessionDeadline
   ) {
-    throw invalidInstanceReadToken();
+    throw new TRPCError({ code: 'BAD_GATEWAY', message: 'Invalid Session Ingest browser token' });
   }
-  // The token must not outlive the browser session that minted it. The mint must report that
-  // deadline; without it the local guarantee cannot be made, so the mint is refused.
-  if (mint.value.sessionDeadline === null || claims.exp > mint.value.sessionDeadline) {
-    throw invalidInstanceReadToken();
-  }
-  return mint.value.token;
+  return { token: mint.value.token, sid: claims.sid, exp: claims.exp };
+}
+
+function mintRelayTicket(ctx: SessionIngestBrowserContext & { interactiveUtsBrowser?: boolean }) {
+  const selected = process.env.LIVE_RELAY_TICKET_ISSUER === 'uts' && ctx.interactiveUtsBrowser;
+  return mintWebTicket(ctx.user.id, selected ? ctx : undefined);
 }
 
 export const activeSessionsRouter = createTRPCRouter({
@@ -395,7 +428,7 @@ export const activeSessionsRouter = createTRPCRouter({
    * Mint a web ticket. This is the path forward: minting is not idempotent,
    * so it belongs on a mutation.
    */
-  createWebTicket: baseProcedure.mutation(({ ctx }) => mintWebTicket(ctx.user.id)),
+  createWebTicket: baseProcedure.mutation(({ ctx }) => mintRelayTicket(ctx)),
 
   /**
    * TODO: remove once no shipped client calls this. Superseded by
@@ -406,7 +439,7 @@ export const activeSessionsRouter = createTRPCRouter({
    * Drop it when the mobile and extension releases that call `createWebTicket`
    * have rolled out and the getToken traffic in Axiom reaches zero.
    */
-  getToken: baseProcedure.query(({ ctx }) => mintWebTicket(ctx.user.id)),
+  getToken: baseProcedure.query(({ ctx }) => mintRelayTicket(ctx)),
 
   list: baseProcedure.input(listInputSchema).query(async ({ ctx, input }) => {
     const organizationId = input?.organizationId;
@@ -472,7 +505,13 @@ export const activeSessionsRouter = createTRPCRouter({
     // What is left of the one budget: a worker that stalls mid-body cannot hold the poll open.
     const remainingBudgetMs = () => CONTROL_PLANE_UPSTREAM_BUDGET_MS - (Date.now() - startedAt);
     const token = utsArm
-      ? await mintInstancesReadToken(ctx, budgetSignal)
+      ? (
+          await mintSessionIngestBrowserToken(
+            ctx,
+            SESSION_INGEST_INSTANCES_READ_SCOPE,
+            budgetSignal
+          )
+        ).token
       : await generateBoundedInternalServiceToken(ctx.user.id, {
           audience: SESSION_INGEST_AUDIENCE,
           expiresIn: 60 * 60,

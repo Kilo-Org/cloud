@@ -534,7 +534,7 @@ async function fetchSupportedModels(): Promise<Record<string, string[]>> {
     model: { id: string; name: string },
     endpoint: { label: string; vercelType?: NonChatVercelModelType }
   ) => {
-    if (!isGatewayUserByokEligibleModel(model.id)) return;
+    if (!(await isGatewayUserByokEligibleModel(model.id))) return;
     const labelled = { id: model.id, name: `${model.name}, ${endpoint.label}` };
     addSupportedModel('openrouter', labelled);
     if (!endpoint.vercelType) return;

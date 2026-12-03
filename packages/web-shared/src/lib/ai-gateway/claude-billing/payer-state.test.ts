@@ -6,6 +6,14 @@ jest.mock('./store', () => ({
   ...jest.requireActual('./store'),
   getGrantedClaudeBillingConnection: jest.fn(),
 }));
+jest.mock('@kilocode/web-shared/lib/web-internal-sts', () => ({
+  ...jest.requireActual<object>('@kilocode/web-shared/lib/web-internal-sts'),
+  webInternalStsCredential: async () => ({
+    kind: 'ready',
+    header: 'authorization',
+    value: 'Bearer fixture-token',
+  }),
+}));
 
 import { afterEach, describe, expect, it } from '@jest/globals';
 import { getGrantedClaudeBillingConnection } from './store';

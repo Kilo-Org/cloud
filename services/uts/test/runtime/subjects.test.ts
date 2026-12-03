@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { STS_ISSUERS } from '@kilocode/sts-contracts';
+import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import { UTS_SUBJECT_REVOCATION_ENTRYPOINT } from '@kilocode/uts-contracts';
 import { JWKS_JITTER, JWKS_RETRY_MS } from '@kilocode/verify';
 import { WorkerEntrypoint } from 'cloudflare:workers';
@@ -82,7 +82,7 @@ describe('deployed /internal/ routes', () => {
       env: 'staging',
     })
       .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid: 'sts-test-0' })
-      .setIssuer(STS_ISSUERS.staging)
+      .setIssuer(LOCAL_STS_ISSUER)
       .setAudience('uts')
       .setSubject('service:web')
       .setJti(randomUUID())

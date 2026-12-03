@@ -422,6 +422,12 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'kilo-api:cloud-agent.sessions.read': firstPartyScope(KILO_API_AUDIENCE, [EXTENSION, MOBILE], {
     requiresSession: true,
   }),
+  // The mobile app's personal Cloud Agent history hydration. Separate from the passive read
+  // scope, and account-only so an organization grant is refused at issuance.
+  'kilo-api:cloud-agent.session-history.hydrate': firstPartyScope(KILO_API_AUDIENCE, [MOBILE], {
+    requiresSession: true,
+    accountOnly: true,
+  }),
   // The extension's Cloud Agent session actions: prepare, send, answer, interrupt, reject.
   'kilo-api:cloud-agent.sessions.write': firstPartyScope(KILO_API_AUDIENCE, [EXTENSION], {
     requiresSession: true,

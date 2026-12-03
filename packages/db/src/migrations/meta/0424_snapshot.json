@@ -1,5 +1,5 @@
 {
-  "id": "ad2bdb83-d524-4ba7-a545-f45fc5fdab20",
+  "id": "244ffd85-f97d-4300-8e5b-bf46ff28a513",
   "prevId": "21e4541d-2bde-46c2-a5fd-634d81e451c1",
   "version": "7",
   "dialect": "postgresql",
@@ -31442,6 +31442,153 @@
       },
       "isRLSEnabled": false
     },
+    "public.platform_bot_grants": {
+      "name": "platform_bot_grants",
+      "schema": "",
+      "columns": {
+        "grant_id": {
+          "name": "grant_id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "environment": {
+          "name": "environment",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "platform_integration_id": {
+          "name": "platform_integration_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "platform": {
+          "name": "platform",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "provider_installation_id": {
+          "name": "provider_installation_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "provider_account_id": {
+          "name": "provider_account_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "kilo_user_id": {
+          "name": "kilo_user_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "organization_id": {
+          "name": "organization_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "revoked_at": {
+          "name": "revoked_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "platform_bot_grants_active_actor_idx": {
+          "name": "platform_bot_grants_active_actor_idx",
+          "columns": [
+            {
+              "expression": "environment",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "platform_integration_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "provider_account_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"platform_bot_grants\".\"revoked_at\" IS NULL",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "platform_bot_grants_integration_idx": {
+          "name": "platform_bot_grants_integration_idx",
+          "columns": [
+            {
+              "expression": "platform_integration_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "platform_bot_grants_user_idx": {
+          "name": "platform_bot_grants_user_idx",
+          "columns": [
+            {
+              "expression": "kilo_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "platform_bot_grants_kilo_user_id_kilocode_users_id_fk": {
+          "name": "platform_bot_grants_kilo_user_id_kilocode_users_id_fk",
+          "tableFrom": "platform_bot_grants",
+          "tableTo": "kilocode_users",
+          "columnsFrom": [
+            "kilo_user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
     "public.platform_integrations": {
       "name": "platform_integrations",
       "schema": "",
@@ -44426,12 +44573,6 @@
           "notNull": true,
           "default": 1
         },
-        "connection_generation": {
-          "name": "connection_generation",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
         "revoked_at": {
           "name": "revoked_at",
           "type": "timestamp with time zone",
@@ -44537,101 +44678,6 @@
           "value": "(\"user_github_app_tokens\".\"credential_source\" = 'github_app'\n        AND \"user_github_app_tokens\".\"access_token_expires_at\" IS NOT NULL\n        AND \"user_github_app_tokens\".\"refresh_token_encrypted\" IS NOT NULL\n        AND \"user_github_app_tokens\".\"refresh_token_expires_at\" IS NOT NULL)\n        OR (\"user_github_app_tokens\".\"credential_source\" = 'provided_token'\n        AND \"user_github_app_tokens\".\"github_app_type\" = 'standard'\n        AND \"user_github_app_tokens\".\"refresh_token_encrypted\" IS NULL\n        AND \"user_github_app_tokens\".\"refresh_token_expires_at\" IS NULL)"
         }
       },
-      "isRLSEnabled": false
-    },
-    "public.user_github_forge_grants": {
-      "name": "user_github_forge_grants",
-      "schema": "",
-      "columns": {
-        "grant_id": {
-          "name": "grant_id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "authorization_id": {
-          "name": "authorization_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "connection_generation": {
-          "name": "connection_generation",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "environment": {
-          "name": "environment",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "next_retire_attempt_at": {
-          "name": "next_retire_attempt_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {
-        "idx_user_github_forge_grants_retirement": {
-          "name": "idx_user_github_forge_grants_retirement",
-          "columns": [
-            {
-              "expression": "environment",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "next_retire_attempt_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "grant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "idx_user_github_forge_grants_authorization": {
-          "name": "idx_user_github_forge_grants_authorization",
-          "columns": [
-            {
-              "expression": "authorization_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {
-        "UQ_user_github_forge_grants_generation": {
-          "name": "UQ_user_github_forge_grants_generation",
-          "nullsNotDistinct": false,
-          "columns": [
-            "connection_generation"
-          ]
-        }
-      },
-      "policies": {},
-      "checkConstraints": {},
       "isRLSEnabled": false
     },
     "public.user_model_preferences": {

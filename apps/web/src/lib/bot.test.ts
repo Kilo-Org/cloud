@@ -191,6 +191,8 @@ const mockedProcessLinkedMessage = jest.mocked(processLinkedMessage);
 const mockState = getMockState();
 
 const slackSigningSecret = 'fixture-slack-signing-secret';
+/** `platform_integrations.id` is a UUID, so the fixture must be one to reach the grants table. */
+const slackIntegrationId = '6d1f8c2a-4b7e-4f0a-9c35-8a2e5b7d1c40';
 
 beforeEach(() => {
   jest.replaceProperty(process, 'env', {
@@ -385,7 +387,7 @@ describe('bot mention authorization', () => {
 
   it('unlinks and prompts again when the linked user no longer has integration access', async () => {
     const identity = { platform: 'slack', teamId: 'T123', userId: 'U123' };
-    const integration = { id: 'pi-slack', owned_by_organization_id: 'org-1' };
+    const integration = { id: slackIntegrationId, owned_by_organization_id: 'org-1' };
     const user = { id: 'kilo-user-1' };
     mockSlackBotPlatform.getIdentity.mockResolvedValue(identity as never);
     mockedGetPlatformIntegration.mockResolvedValue(integration as never);
@@ -412,7 +414,7 @@ describe('bot mention authorization', () => {
     const thread = makeThread();
     const message = makeMessage();
     const identity = { platform: 'slack', teamId: 'T123', userId: 'U123' };
-    const integration = { id: 'pi-slack', owned_by_organization_id: 'org-1' };
+    const integration = { id: slackIntegrationId, owned_by_organization_id: 'org-1' };
     const user = { id: 'kilo-user-1' };
     mockSlackBotPlatform.getIdentity.mockResolvedValue(identity as never);
     mockedGetPlatformIntegration.mockResolvedValue(integration as never);

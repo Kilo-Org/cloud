@@ -61,6 +61,28 @@ export async function createSessionCallerForUser(
   });
 }
 
+/** Test-only caller for the mobile app's UTS access-token bearer. */
+export async function createUtsBearerCallerForUser(
+  userId: string,
+  opts?: { headers?: Record<string, string> }
+) {
+  const user = await findUserById(userId);
+  if (!user) {
+    throw new Error(`Test user not found: ${userId}`);
+  }
+  return createCaller({
+    user,
+    credential: 'human_bearer',
+    authViaToken: true,
+    userBearerFamily: 'uts' as const,
+    headersList: new Headers(
+      opts?.headers ?? {
+        Authorization: `Bearer ${await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })}`,
+      }
+    ),
+  });
+}
+
 /** Test-only caller with an explicit bearer credential and provenance. */
 export async function createBearerCallerForUser(userId: string) {
   const user = await findUserById(userId);

@@ -102,7 +102,12 @@ import {
   readBrowserAuthority,
   type BrowserAuthorityFamily,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
-import { KILO_API_AUTO_ROUTING_READ_SCOPE, type UtsEnvironment } from '@kilocode/uts-contracts';
+import {
+  KILO_API_AUTO_ROUTING_READ_SCOPE,
+  KILO_API_MCP_READ_SCOPE,
+  UTS_TOKEN_EXCHANGE_ACTOR,
+  type UtsEnvironment,
+} from '@kilocode/uts-contracts';
 import { isBenchmarkBotGrant } from '@kilocode/web-shared/lib/user/benchmark-bot-grant';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import {
@@ -1523,10 +1528,12 @@ type LegacyBearerPath = 'legacy-only' | 'legacy-and-uts';
  * bearer. It runs only for a request that carries an `Authorization` header. A bearer of a family
  * the mode refuses gets 401 on every opted-in request, so a request needing more than one scope
  * cannot pass a legacy bearer under `uts-only` or `disabled`. A UTS bearer reaches only the UTS
- * verifier, loaded on first use; no route accepts a delegated token, so any actor is refused. A
- * UTS request's only organization is the one the route names: a personal route refuses a token
- * bound to an organization and any organization header. A database failure while the account is
- * read is a retryable 503 that carries no part of the failure.
+ * verifier, loaded on first use. Only the delegated Kilo MCP read scope admits an actor, and only
+ * Kilo MCP through the broker exchange. A UTS request's only organization is the one the route
+ * names, except that a Kilo MCP read carries its signed organization, whose membership is
+ * rechecked on the primary: a personal route refuses a token bound to another organization and
+ * any other organization header. A database failure while the account is read is a retryable
+ * 503 that carries no part of the failure.
  */
 async function resolveKiloApiBearer(
   opts: RequiredPermissions,
@@ -1605,8 +1612,18 @@ async function resolveKiloApiBearer(
       { 'www-authenticate': bearerChallenge('error="invalid_token"', verifierState.resource) }
     );
   }
+  if (uts.refuseVerified === true) {
+    return utsInsufficientScope('procedure_not_allowed', verifierState.resource, null);
+  }
   const { subject, org, actor, sessionId } = verified.caller;
-  if (actor !== null) {
+  const mcpRead = uts.scope === KILO_API_MCP_READ_SCOPE;
+  const actorAllowed = mcpRead
+    ? actor?.sub === UTS_TOKEN_EXCHANGE_ACTOR &&
+      actor.client_id === undefined &&
+      actor.act === undefined &&
+      verified.claims.req === UTS_TOKEN_EXCHANGE_ACTOR
+    : actor === null;
+  if (!actorAllowed) {
     return utsInsufficientScope('actor_not_allowed', verifierState.resource, uts.scope);
   }
   const benchmarkGrant =
@@ -1621,20 +1638,25 @@ async function resolveKiloApiBearer(
   if (uts.allowedClients !== undefined && !uts.allowedClients.includes(verified.caller.clientId)) {
     return utsInsufficientScope('client_not_allowed', verifierState.resource, uts.scope);
   }
-  // A signed `org` must equal the route's organization, so an org-bound token never reaches a
+  // A signed `org` must equal the request's organization, so an org-bound token never reaches a
   // personal route, and an organization header may only repeat it, so a header never upgrades a
-  // personal route. Refused before any database read.
+  // personal route. A Kilo MCP read takes its organization from the signed tenant. Refused before
+  // any database read.
+  const signedOrganizationId = org === null ? null : canonicalOrganizationId(org);
+  const organizationId = mcpRead ? signedOrganizationId : routeOrganizationId;
   const headerOrganizationId = headersList.get(ORGANIZATION_ID_HEADER);
   if (
-    (org === null ? null : canonicalOrganizationId(org)) !== routeOrganizationId ||
+    signedOrganizationId !== organizationId ||
     (headerOrganizationId !== null &&
-      canonicalOrganizationId(headerOrganizationId) !== routeOrganizationId)
+      canonicalOrganizationId(headerOrganizationId) !== organizationId)
   ) {
     return bearerGateRefusal(403, 'org_mismatch', { error: 'org_mismatch' }, {});
   }
 
   // Default to checking membership on the replica. A route may instead authorize with its
-  // own primary snapshot after this gate has verified the signed organization binding.
+  // own primary snapshot after this gate has verified the signed organization binding. The
+  // global Kilo MCP reads do not recheck organization access, so their membership is read from
+  // the primary and a committed removal takes effect on the next request.
   let result: GetAuthResponse;
   try {
     const user = await findUserById(subject, readDb);
@@ -1647,8 +1669,8 @@ async function resolveKiloApiBearer(
       opts: KILO_API_UTS_ACCOUNT_PERMISSIONS,
       isNewUser: false,
       organizationId:
-        organizationMembership === 'replica' ? (routeOrganizationId ?? undefined) : undefined,
-      fromDb: readDb,
+        mcpRead || organizationMembership === 'replica' ? (organizationId ?? undefined) : undefined,
+      fromDb: mcpRead && organizationId !== null ? db : readDb,
       anonymousTelemetry: true,
     });
   } catch (error) {

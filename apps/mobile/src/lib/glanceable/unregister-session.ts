@@ -1,4 +1,4 @@
-import { retireOwnedActivityTokens } from '@/lib/auth/delivery-versions';
+import { currentDeliveryOwner, retireOwnedActivityTokens } from '@/lib/auth/delivery-versions';
 import { trpcClient } from '@/lib/trpc';
 
 /**
@@ -20,11 +20,11 @@ export function unionTokens(records: readonly Set<string>[]): string[] {
 }
 
 /**
- * Retire the authenticated owner's rows for each token, only `sessionId`'s rows
- * when given, at the versions an owned lookup observed, and drop every retired
- * token from the given record sets. Returns the tokens still owed, so the
- * caller keeps them for a later cleanup: a failed call, or a row a newer
- * registration rewrote meanwhile.
+ * Retire the signed-in account's rows for each token, only `sessionId`'s rows
+ * when given, at the versions an owned lookup observed, and drop every settled
+ * token from the given record sets. A row the retire left is journaled at its
+ * observed version for the next delivery cleanup. Returns the tokens still
+ * owed, so the caller keeps them for a later cleanup.
  */
 export async function deleteActivityTokens(
   tokens: readonly string[],
@@ -34,20 +34,24 @@ export async function deleteActivityTokens(
   if (tokens.length === 0) {
     return [];
   }
-  let kept: ReadonlySet<string>;
+  const owner = currentDeliveryOwner();
+  if (owner === null) {
+    return [...tokens];
+  }
+  let owed: ReadonlySet<string>;
   try {
-    kept = await retireOwnedActivityTokens(trpcClient.user, tokens, sessionId);
+    owed = await retireOwnedActivityTokens(trpcClient.user, owner, tokens, sessionId);
   } catch {
     // A refused credential is renewed by the managed link on the next
     // attempt; every token stays recorded.
     return [...tokens];
   }
   for (const token of tokens) {
-    if (!kept.has(token)) {
+    if (!owed.has(token)) {
       for (const record of records) {
         record.delete(token);
       }
     }
   }
-  return tokens.filter(token => kept.has(token));
+  return tokens.filter(token => owed.has(token));
 }

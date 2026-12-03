@@ -1,7 +1,20 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { retireOwnedActivityTokens, retireOwnedPushToken } from './delivery-versions';
+const journal = vi.hoisted(() => ({ journalDeliveryVersions: vi.fn() }));
+
+vi.mock('./delivery-journal', () => journal);
+
+/* eslint-disable import/first */
+import { bumpAuthEpoch, currentAuthEpoch } from './auth-epoch';
+import {
+  currentDeliveryOwner,
+  type DeliveryOwner,
+  retireOwnedActivityTokens,
+  retireOwnedPushToken,
+} from './delivery-versions';
+import { setManagedAuthOwner } from './managed-owner';
 import { type DeliveryRetirementClient } from './uts-reconnect';
+/* eslint-enable import/first */
 
 type Row = { id: string; updatedAt: string; token: string; sessionId: string | null };
 type Version = { id: string; updatedAt: string };
@@ -14,7 +27,9 @@ function fakeServer(activity: Row[], expo: Version | null = null) {
     await Promise.resolve();
     return {
       expo: input.expoToken === undefined ? null : push,
-      activity: rows.filter(row => input.activityTokens?.includes(row.token) ?? false),
+      activity: rows
+        .filter(row => input.activityTokens?.includes(row.token) ?? false)
+        .map(row => ({ ...row })),
     };
   });
   const unregisterActivity = vi.fn(async (input: { registrations: Version[] }) => {
@@ -37,7 +52,8 @@ function fakeServer(activity: Row[], expo: Version | null = null) {
     if (push?.id === input.registration.id && push.updatedAt === input.registration.updatedAt) {
       push = null;
     }
-    return { success: push?.id !== input.registration.id, pendingRegistrationIds: [] };
+    const pending = push?.id === input.registration.id ? [push.id] : [];
+    return { success: pending.length === 0, pendingRegistrationIds: pending };
   });
   // The fake implements only the calls under test; the rest of the client is never reached.
   const client = {
@@ -75,6 +91,15 @@ const row = (id: string, token: string, sessionId: string | null = null): Row =>
   sessionId,
 });
 
+function fixedOwner(): DeliveryOwner & { assertCurrent: ReturnType<typeof vi.fn> } {
+  return { userId: 'u1', assertCurrent: vi.fn() };
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  journal.journalDeliveryVersions.mockResolvedValue(true);
+});
+
 describe('retireOwnedActivityTokens', () => {
   it('without a session retires every observed row of each token at its observed version', async () => {
     const server = fakeServer([
@@ -83,9 +108,9 @@ describe('retireOwnedActivityTokens', () => {
       row('other', 'other-token'),
     ]);
 
-    const kept = await retireOwnedActivityTokens(server.client, ['device', 'gone']);
+    const owed = await retireOwnedActivityTokens(server.client, fixedOwner(), ['device', 'gone']);
 
-    expect(kept).toEqual(new Set());
+    expect(owed).toEqual(new Set());
     expect(server.unregisterActivity).toHaveBeenCalledWith(
       {
         registrations: [
@@ -96,6 +121,7 @@ describe('retireOwnedActivityTokens', () => {
       { signal: undefined }
     );
     expect(server.rows.map(candidate => candidate.id)).toEqual(['other']);
+    expect(journal.journalDeliveryVersions).not.toHaveBeenCalled();
   });
 
   it('with a session retires only that session rows and leaves the scope and other sessions', async () => {
@@ -105,36 +131,85 @@ describe('retireOwnedActivityTokens', () => {
       row('follow-b', 'device', 'session-b'),
     ]);
 
-    const kept = await retireOwnedActivityTokens(server.client, ['device'], 'session-a');
+    await retireOwnedActivityTokens(server.client, fixedOwner(), ['device'], 'session-a');
 
-    expect(kept).toEqual(new Set());
     expect(server.rows.map(candidate => candidate.id)).toEqual(['scope', 'follow-b']);
   });
 
-  it('keeps a row a newer registration rewrote after the lookup and reports its token', async () => {
+  it('keeps a row a newer registration rewrote and journals the version it observed', async () => {
     const server = fakeServer([row('scope', 'device'), row('stale', 'other')]);
-    server.lookup.mockImplementationOnce(async input => {
-      const observed = {
-        expo: null,
-        activity: server.rows
-          .filter(candidate => input.activityTokens?.includes(candidate.token) ?? false)
-          .map(candidate => ({ ...candidate })),
-      };
+    const owner = fixedOwner();
+    owner.assertCurrent.mockImplementationOnce(() => {
       server.rewriteActivity('scope', 'scope-v2');
-      return observed;
     });
 
-    const kept = await retireOwnedActivityTokens(server.client, ['device', 'other']);
+    const owed = await retireOwnedActivityTokens(server.client, owner, ['device', 'other']);
 
-    expect(kept).toEqual(new Set(['device']));
+    expect(owed).toEqual(new Set());
     expect(server.rows).toEqual([{ ...row('scope', 'device'), updatedAt: 'scope-v2' }]);
+    expect(journal.journalDeliveryVersions).toHaveBeenCalledWith('u1', {
+      activity: [row('scope', 'device')],
+    });
+  });
+
+  it('journals every observed version when the retire call fails', async () => {
+    const server = fakeServer([row('follow-a', 'device', 'session-a')]);
+    server.unregisterActivity.mockRejectedValueOnce(new Error('network'));
+
+    const owed = await retireOwnedActivityTokens(
+      server.client,
+      fixedOwner(),
+      ['device'],
+      'session-a'
+    );
+
+    expect(owed).toEqual(new Set());
+    expect(journal.journalDeliveryVersions).toHaveBeenCalledWith('u1', {
+      activity: [row('follow-a', 'device', 'session-a')],
+    });
+  });
+
+  it('owes the token when the journal cannot hold its observed version', async () => {
+    const server = fakeServer([row('scope', 'device')]);
+    server.unregisterActivity.mockRejectedValueOnce(new Error('network'));
+    journal.journalDeliveryVersions.mockResolvedValue(false);
+
+    await expect(
+      retireOwnedActivityTokens(server.client, fixedOwner(), ['device'])
+    ).resolves.toEqual(new Set(['device']));
+  });
+
+  it('sends no retire when the owner changed after the lookup', async () => {
+    const server = fakeServer([row('scope', 'device')]);
+    const owner = fixedOwner();
+    owner.assertCurrent.mockImplementation(() => {
+      throw new Error('superseded');
+    });
+
+    await expect(retireOwnedActivityTokens(server.client, owner, ['device'])).rejects.toThrow(
+      'superseded'
+    );
+    expect(server.unregisterActivity).not.toHaveBeenCalled();
+    expect(journal.journalDeliveryVersions).not.toHaveBeenCalled();
+  });
+
+  it('rejects when the owned lookup fails, before retiring anything', async () => {
+    const server = fakeServer([row('scope', 'device')]);
+    server.lookup.mockRejectedValueOnce(new Error('network'));
+
+    await expect(
+      retireOwnedActivityTokens(server.client, fixedOwner(), ['device'])
+    ).rejects.toThrow('network');
+    expect(server.unregisterActivity).not.toHaveBeenCalled();
   });
 
   it('bounds every lookup and retire to one hundred registrations', async () => {
     const tokens = Array.from({ length: 150 }, (_, index) => `token-${index}`);
     const server = fakeServer(tokens.map((token, index) => row(`row-${index}`, token)));
 
-    await expect(retireOwnedActivityTokens(server.client, tokens)).resolves.toEqual(new Set());
+    await expect(retireOwnedActivityTokens(server.client, fixedOwner(), tokens)).resolves.toEqual(
+      new Set()
+    );
 
     expect(server.lookup.mock.calls.map(([input]) => input.activityTokens?.length)).toEqual([
       100, 50,
@@ -144,21 +219,15 @@ describe('retireOwnedActivityTokens', () => {
     ).toEqual([100, 50]);
     expect(server.rows).toEqual([]);
   });
-
-  it('rejects when the owned lookup fails, before retiring anything', async () => {
-    const server = fakeServer([row('scope', 'device')]);
-    server.lookup.mockRejectedValueOnce(new Error('network'));
-
-    await expect(retireOwnedActivityTokens(server.client, ['device'])).rejects.toThrow('network');
-    expect(server.unregisterActivity).not.toHaveBeenCalled();
-  });
 });
 
 describe('retireOwnedPushToken', () => {
   it('retires the observed push row at its version', async () => {
     const server = fakeServer([], { id: 'push', updatedAt: 'push-v1' });
 
-    await expect(retireOwnedPushToken(server.client, 'expo-token')).resolves.toBe(true);
+    await expect(retireOwnedPushToken(server.client, fixedOwner(), 'expo-token')).resolves.toBe(
+      true
+    );
 
     expect(server.lookup).toHaveBeenCalledWith({ expoToken: 'expo-token' });
     expect(server.unregisterPush).toHaveBeenCalledWith({
@@ -170,19 +239,47 @@ describe('retireOwnedPushToken', () => {
   it('sends no retire when the caller owns no row for the token', async () => {
     const server = fakeServer([]);
 
-    await expect(retireOwnedPushToken(server.client, 'expo-token')).resolves.toBe(true);
+    await expect(retireOwnedPushToken(server.client, fixedOwner(), 'expo-token')).resolves.toBe(
+      true
+    );
     expect(server.unregisterPush).not.toHaveBeenCalled();
   });
 
-  it('keeps a push row a newer registration rewrote after the lookup', async () => {
+  it('keeps a push row a newer registration rewrote and journals the observed version', async () => {
     const server = fakeServer([], { id: 'push', updatedAt: 'push-v1' });
-    server.lookup.mockImplementationOnce(async () => {
-      const observed = { expo: server.push, activity: [] };
+    const owner = fixedOwner();
+    owner.assertCurrent.mockImplementationOnce(() => {
       server.rewritePush('push-v2');
-      return observed;
     });
 
-    await expect(retireOwnedPushToken(server.client, 'expo-token')).resolves.toBe(false);
+    await expect(retireOwnedPushToken(server.client, owner, 'expo-token')).resolves.toBe(true);
     expect(server.push).toEqual({ id: 'push', updatedAt: 'push-v2' });
+    expect(journal.journalDeliveryVersions).toHaveBeenCalledWith('u1', {
+      expo: { id: 'push', updatedAt: 'push-v1' },
+    });
+  });
+
+  it('owes the token when the journal cannot hold the observed version', async () => {
+    const server = fakeServer([], { id: 'push', updatedAt: 'push-v1' });
+    server.unregisterPush.mockRejectedValueOnce(new Error('network'));
+    journal.journalDeliveryVersions.mockResolvedValue(false);
+
+    await expect(retireOwnedPushToken(server.client, fixedOwner(), 'expo-token')).resolves.toBe(
+      false
+    );
+  });
+});
+
+describe('currentDeliveryOwner', () => {
+  it('fences a retire to the account and auth epoch it was read at', () => {
+    bumpAuthEpoch();
+    setManagedAuthOwner({ kind: 'account', userId: 'u1', epoch: currentAuthEpoch() });
+    const owner = currentDeliveryOwner();
+
+    expect(owner?.userId).toBe('u1');
+    expect(() => owner?.assertCurrent()).not.toThrow();
+    bumpAuthEpoch();
+    expect(() => owner?.assertCurrent()).toThrow();
+    expect(currentDeliveryOwner()).toBeNull();
   });
 });

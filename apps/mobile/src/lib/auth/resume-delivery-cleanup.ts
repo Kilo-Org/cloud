@@ -2,6 +2,7 @@ import { pauseActivityUpserts } from '@/lib/glanceable/token-mutation-queue';
 import { type ReconnectActivityRetirement } from '@/lib/glanceable/sink-registry';
 import { chainSave } from '@/lib/hooks/save-chain';
 import { isCurrentAuthEpoch } from './auth-epoch';
+import { DELIVERY_JOURNAL_QUEUE } from './delivery-journal';
 import { retireManagedDelivery } from './managed-delivery-retirement';
 import { MobileUtsError } from './uts-error';
 import { readRecord, writeRecord } from './uts-grant-store';
@@ -43,7 +44,7 @@ export async function resumeDeliveryCleanup(owner: {
       journal: {
         state: record.deliveryCleanup,
         async save(update) {
-          await chainSave('mobile-delivery-checkpoint', async () => {
+          await chainSave(DELIVERY_JOURNAL_QUEUE, async () => {
             const stored = await readRecord();
             assertCurrent();
             if (

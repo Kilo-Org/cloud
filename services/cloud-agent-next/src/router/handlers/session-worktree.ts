@@ -1849,6 +1849,19 @@ const createWorktreeChatHandler = cloudAgentManagedProcedure
       } catch {
         throw new TRPCError({ code: 'FORBIDDEN', message: 'Runtime authorization denied' });
       }
+      // The destination seal needs the signing secret. Require it before the create writes a
+      // session; the later seal read stays as the authority for the actual signing.
+      const signingSecret = await readCloudAgentNextSecret(
+        ctx.env,
+        'NEXTAUTH_SECRET',
+        ctx.executionCtx
+      ).catch(() => null);
+      if (!signingSecret) {
+        throw new TRPCError({
+          code: 'INTERNAL_SERVER_ERROR',
+          message: 'Authentication unavailable',
+        });
+      }
     }
     const db = getPgDb(ctx.env);
     const source = await loadWorktreeSource(db, ctx, input);

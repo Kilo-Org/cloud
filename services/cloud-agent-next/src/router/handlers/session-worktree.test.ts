@@ -303,6 +303,7 @@ function fixture(options?: {
   botId?: string;
   authToken?: string;
   omitAuthToken?: boolean;
+  omitNextAuthSecret?: boolean;
   worktreeChatAdmission?: WorktreeChatAdmission;
 }) {
   const userId = options?.userId ?? USER_ID;
@@ -352,7 +353,9 @@ function fixture(options?: {
     env: {
       CONTAINER_USAGE_METER: { getBillingMode: vi.fn().mockResolvedValue('shadow') },
       INTERNAL_API_SECRET: INTERNAL_SECRET,
-      NEXTAUTH_SECRET: 'runtime-authorization-test-secret',
+      ...(options?.omitNextAuthSecret
+        ? {}
+        : { NEXTAUTH_SECRET: 'runtime-authorization-test-secret' }),
       HYPERDRIVE: { connectionString: 'postgres://worktree-handler-test' },
       SANDBOX_SESSION: sandboxSessionNamespace,
       CLOUD_AGENT_SESSION: legacySessionNamespace,
@@ -599,6 +602,27 @@ describe('createWorktreeChat request validation and authorization', () => {
 
     await expect(caller.createWorktreeChat(input)).rejects.toMatchObject({ code: 'FORBIDDEN' });
     expect(getPgDbMock).not.toHaveBeenCalled();
+  });
+
+  it('refuses an unavailable signing secret before any session write', async () => {
+    const admission: WorktreeChatAdmission = {
+      kind: 'worktree-chat-browser',
+      userId: USER_ID,
+      organizationId: null,
+      assertStillAdmitted: vi.fn().mockResolvedValue(undefined),
+      sealRuntimeAuthorization: vi.fn(),
+    };
+    const { caller, input } = fixture({
+      worktreeChatAdmission: admission,
+      omitAuthToken: true,
+      omitNextAuthSecret: true,
+    });
+
+    await expect(caller.createWorktreeChat(input)).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+    });
+    expect(getPgDbMock).not.toHaveBeenCalled();
+    expect(createSessionForCloudAgentMock).not.toHaveBeenCalled();
   });
 
   it('refuses an account blocked after admission before any session write', async () => {

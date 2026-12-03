@@ -83,6 +83,10 @@
         "name": "CONNECTION_TICKET_DO",
         "class_name": "ConnectionTicketDO",
       },
+      {
+        "name": "TENANT_CONNECTION_DO",
+        "class_name": "TenantConnectionDO",
+      },
     ],
   },
   "migrations": [
@@ -97,6 +101,10 @@
     {
       "tag": "v3",
       "new_sqlite_classes": ["ConnectionTicketDO"],
+    },
+    {
+      "tag": "v4",
+      "new_sqlite_classes": ["TenantConnectionDO"],
     },
   ],
   "r2_buckets": [

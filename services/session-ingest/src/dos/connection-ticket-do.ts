@@ -3,6 +3,7 @@ import { timingSafeEqual } from '@kilocode/encryption';
 import { z } from 'zod';
 
 import type { Env } from '../env';
+import { interruptTicketSchema, type InterruptTicket } from '../types/tenant-roster';
 
 /**
  * The verified grant a relay ticket was minted for. `sid` is the UTS grant (a browser or device
@@ -36,6 +37,26 @@ export type ConnectionTicketConsumeResponse = {
 };
 
 export class ConnectionTicketDO extends DurableObject<Env> {
+  async mintInterrupt(ticket: InterruptTicket): Promise<void> {
+    await this.ctx.storage.put('interrupt', ticket);
+    await this.ctx.storage.setAlarm(ticket.expiresAt);
+  }
+
+  async consumeInterrupt(secret: string): Promise<InterruptTicket | null> {
+    return this.ctx.storage.transaction(async txn => {
+      const ticket = interruptTicketSchema.safeParse(await txn.get('interrupt'));
+      await txn.delete('interrupt');
+      if (
+        !ticket.success ||
+        ticket.data.expiresAt <= Date.now() ||
+        !timingSafeEqual(ticket.data.secret, secret)
+      ) {
+        return null;
+      }
+      return ticket.data;
+    });
+  }
+
   async mint(input: TicketMintRequest): Promise<void> {
     await this.ctx.storage.put<TicketState>('ticket', input);
     await this.ctx.storage.setAlarm(input.expiresAt);
@@ -74,6 +95,10 @@ export class ConnectionTicketDO extends DurableObject<Env> {
     const parsed = ticketStateSchema.safeParse(stored);
     if (!parsed.success || parsed.data.expiresAt <= Date.now()) {
       await this.ctx.storage.delete('ticket');
+    }
+    const interrupt = interruptTicketSchema.safeParse(await this.ctx.storage.get('interrupt'));
+    if (interrupt.success && interrupt.data.expiresAt <= Date.now()) {
+      await this.ctx.storage.delete('interrupt');
     }
   }
 }

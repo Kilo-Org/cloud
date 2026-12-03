@@ -21,6 +21,8 @@ import {
   UTS_BROWSER_SESSION_TOKEN_PATH,
   UTS_CLIENT_ASSERTION_TYPE,
   KILO_CHAT_USE_SCOPE,
+  SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE,
+  SESSION_INGEST_LIVE_COMMAND_SCOPE,
   PERSONAL_RUNTIME_CONTROL_SCOPES,
   type PersonalRuntimeControlScope,
   SESSION_INGEST_LIVE_CONNECT_SCOPE,
@@ -156,7 +158,17 @@ type AccountTokenTarget =
     }
   /** The account-wide live instance roster, on the Session Ingest origin. */
   | { scope: typeof SESSION_INGEST_INSTANCES_READ_SCOPE; org?: never }
-  | { scope: 'git-token-service:github-user-authorizations.disconnect'; org?: never };
+  | { scope: 'git-token-service:github-user-authorizations.disconnect'; org?: never }
+  /**
+   * One tenant's live session roster, on the Session Ingest origin: personal
+   * when `org` is absent, exactly that organization when it is named.
+   */
+  | {
+      scope:
+        | typeof SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE
+        | typeof SESSION_INGEST_LIVE_COMMAND_SCOPE;
+      org?: string;
+    };
 
 export type KiloWebClient = {
   signRecoveryRequest(input: {
@@ -473,6 +485,8 @@ export function createKiloWebClient(config: {
           resource = resourceOriginOf(config.environment, USER_DATA_EXPORT_AUDIENCE);
           break;
         case SESSION_INGEST_INSTANCES_READ_SCOPE:
+        case SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE:
+        case SESSION_INGEST_LIVE_COMMAND_SCOPE:
           resource = resourceOriginOf(config.environment, SESSION_INGEST_AUDIENCE);
           break;
         case 'git-token-service:github-user-authorizations.disconnect':

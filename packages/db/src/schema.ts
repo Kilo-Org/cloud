@@ -7448,6 +7448,26 @@ export const cli_sessions_v2 = pgTable(
     live_summary: jsonb().$type<SessionLiveSummary>(),
     briefing_excerpt: jsonb().$type<{ messageId: string; completedAt: string; text: string }>(),
     briefing_excerpt_scope_changed_at: timestamp({ withTimezone: true, mode: 'string' }),
+    // Writer-owned live-roster fence. The row's authoritative writer re-mints it
+    // (trigger `cli_sessions_v2_live_roster_fence`) whenever the owner, tenant or
+    // lineage changes, so a claim recorded against an older fence is never live
+    // ownership evidence: A -> B -> A re-mints twice and cannot revive the first
+    // claim. A recreated row gets a fresh default. Never derived from a timestamp,
+    // `xmin` or whole-row equality.
+    //
+    // Nullable: a volatile default cannot be added to a large table without a
+    // rewrite, so the migration adds the column with no default and then sets
+    // it (metadata-only). A legacy row keeps NULL until its first verified claim
+    // initializes it under that claim's own row lock. NULL is never a live
+    // credential: the reader requires both the fence and the claim fence.
+    live_roster_fence: uuid().default(sql`pg_catalog.gen_random_uuid()`),
+    // Server-issued incarnation of the socket that most recently claimed the
+    // session. A client-supplied connection id is never used for fencing.
+    live_roster_claim_incarnation: text(),
+    // The fence observed when the claim was written. The row is live ownership
+    // evidence only while this still equals `live_roster_fence`.
+    live_roster_claim_fence: uuid(),
+    live_roster_lease_expires_at: timestamp({ withTimezone: true, mode: 'string' }),
     created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
     updated_at: timestamp({ withTimezone: true, mode: 'string' })
       .defaultNow()

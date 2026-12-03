@@ -199,8 +199,9 @@ diff -u "$fixture/expected-prefix-ledger" "$fixture/ledger"
 echo 'PASS launcher dry run leaves the existing ledger unchanged'
 
 # An apply bound to a window and to the freshness of main: refused with the ledger unchanged when
-# the lock stays held past the deadline, when the deadline has passed, or when main's migration
-# files differ from this checkout's (changed bytes or a different set).
+# the lock stays held past the deadline, when the deadline has passed, when a file it would apply
+# changed on main, or when main inserted a migration before one of them. A newer migration on main
+# is allowed and waits for its own run.
 utc_in() {
   date -u -d "@$(($(date -u +%s) + $1))" +%Y-%m-%dT%H:%M:%SZ
 }
@@ -230,9 +231,6 @@ git init -q --bare "$fixture/main.git"
 git rev-parse --path-format=absolute --git-path objects >"$fixture/main.git/objects/info/alternates"
 migrations_dir=services/uts/migrations
 first_pending=$(head -n 1 "$fixture/suffix-names")
-# The same tree at another commit still matches: the check is the migration files, not the commit.
-same_tree=$(GIT_AUTHOR_NAME=fixture GIT_AUTHOR_EMAIL=fixture@example.invalid GIT_COMMITTER_NAME=fixture \
-  GIT_COMMITTER_EMAIL=fixture@example.invalid git commit-tree -p HEAD -m same-tree 'HEAD^{tree}')
 # A pending file whose bytes main replaced is refused, with the ledger unchanged.
 changed_blob=$(printf '%s\n' '-- changed while pending' | git hash-object -w --stdin)
 GIT_INDEX_FILE="$fixture/changed-index" git read-tree "$(git rev-parse HEAD^{tree})"
@@ -245,7 +243,22 @@ refuses 'main changed a pending migration' \
   'main has changed the migrations since this commit; nothing was applied.' \
   "$fixture/suffix-pending" gate "--expect=$suffix" --apply "--main-url=$fixture/main.git"
 prefix_ledger_unchanged
-# A migration main added after this checkout is a different pending set: refused as well.
+# A migration main inserted before one this run applies would have to run first: refused.
+inserted_blob=$(printf '%s\n' 'select 1;' | git hash-object -w --stdin)
+GIT_INDEX_FILE="$fixture/inserted-index" git read-tree "$(git rev-parse HEAD^{tree})"
+GIT_INDEX_FILE="$fixture/inserted-index" git update-index --add --cacheinfo 100644,"$inserted_blob","$migrations_dir/0028_inserted.sql"
+inserted=$(GIT_AUTHOR_NAME=fixture GIT_AUTHOR_EMAIL=fixture@example.invalid GIT_COMMITTER_NAME=fixture \
+  GIT_COMMITTER_EMAIL=fixture@example.invalid git commit-tree -p HEAD -m inserted \
+  "$(GIT_INDEX_FILE="$fixture/inserted-index" git write-tree)")
+git -C "$fixture/main.git" update-ref refs/heads/main "$inserted"
+refuses 'main inserted a migration before this run applies' \
+  'main has changed the migrations since this commit; nothing was applied.' \
+  "$fixture/suffix-pending" gate "--expect=$suffix" --apply "--main-url=$fixture/main.git"
+prefix_ledger_unchanged
+refuses 'deadline without apply' "$policy_error" /dev/null gate --status "--deadline=$(utc_in 60)"
+echo 'PASS a bounded apply is refused with the ledger unchanged'
+
+# A migration main added after this checkout waits for its own run: this run applies its set.
 late_blob=$(printf '%s\n' 'select 1;' | git hash-object -w --stdin)
 GIT_INDEX_FILE="$fixture/late-index" git read-tree "$(git rev-parse HEAD^{tree})"
 GIT_INDEX_FILE="$fixture/late-index" git update-index --add --cacheinfo 100644,"$late_blob","$migrations_dir/9999_late.sql"
@@ -253,14 +266,6 @@ late=$(GIT_AUTHOR_NAME=fixture GIT_AUTHOR_EMAIL=fixture@example.invalid GIT_COMM
   GIT_COMMITTER_EMAIL=fixture@example.invalid git commit-tree -p HEAD -m late \
   "$(GIT_INDEX_FILE="$fixture/late-index" git write-tree)")
 git -C "$fixture/main.git" update-ref refs/heads/main "$late"
-refuses 'main carries a migration the checkout does not' \
-  'main has changed the migrations since this commit; nothing was applied.' \
-  "$fixture/suffix-pending" gate "--expect=$suffix" --apply "--main-url=$fixture/main.git"
-prefix_ledger_unchanged
-refuses 'deadline without apply' "$policy_error" /dev/null gate --status "--deadline=$(utc_in 60)"
-echo 'PASS a bounded apply is refused with the ledger unchanged'
-
-git -C "$fixture/main.git" update-ref refs/heads/main "$same_tree"
 gate "--expect=$suffix" --apply "--deadline=$(utc_in 120)" "--main-url=$fixture/main.git" \
   >"$fixture/stdout"
 diff -u <(cat "$fixture/suffix-pending" <(sed 's/^/applied /' "$fixture/suffix-names")) "$fixture/stdout"

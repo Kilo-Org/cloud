@@ -15,9 +15,10 @@ set +x
 #
 # apply reads the pending list from the launcher first, then applies exactly that ordered list.
 # The launcher takes the migration lock before it rechecks the list and fetches `main`, waiting at
-# most five minutes, and refuses without writing when the list changed or `main` no longer carries
-# these files. A refusal is retried once; the final ledger check, not the launcher's exit, decides
-# the run: it succeeds only when nothing is pending and every applied checksum is this checkout's.
+# most five minutes, and refuses without writing when the list changed, a file it would apply
+# changed on `main`, or `main` added a migration that sorts before one of them. A refusal is
+# retried once; the final ledger check, not the launcher's exit, decides the run: it succeeds only
+# when nothing is pending and every applied checksum is this checkout's.
 set -euo pipefail
 
 fail() {

@@ -9,7 +9,7 @@ import {
   realpathSync,
   statSync,
 } from 'node:fs';
-import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir, userInfo } from 'node:os';
 import { join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -38,14 +38,18 @@ const deadlineSchema = z
 const mainUrlSchema = z.string().regex(/^(https:\/\/|\/)[^\s]+$/);
 
 /**
- * Whether `main` at `url` carries exactly the migration files this checkout applies: each fetched
- * tree entry's blob id must equal the object id of the working file of the same name. A queued run
- * whose checkout `main` has since replaced refuses here instead of applying stale SQL; the run on
- * the current `main` applies the current files.
+ * Whether `main` at `url` still allows this run's pending files, in order: each one must be
+ * `main`'s file, byte for byte, and a migration `main` added must not sort before one of them
+ * (otherwise that migration would have to run first). A newer migration on `main` sorts after
+ * this run's last file and waits for its own run.
  */
-async function mainMigrationsMatch(url: string, timeout: number): Promise<boolean> {
+async function mainMigrationsMatch(
+  url: string,
+  timeout: number,
+  known: readonly string[],
+  pending: readonly string[]
+): Promise<boolean> {
   const git = promisify(execFile);
-  const files = (await readdir(MIGRATIONS_DIR)).filter(name => name.endsWith('.sql')).sort();
   const dir = await mkdtemp(join(tmpdir(), 'uts-main-'));
   try {
     await git('git', ['init', '--bare', '--quiet', dir], { timeout });
@@ -63,21 +67,29 @@ async function mainMigrationsMatch(url: string, timeout: number): Promise<boolea
     for (const line of tree.stdout.split('\n')) {
       const entry = /^[0-7]{6} blob ([0-9a-f]+)\t(.+)$/.exec(line);
       if (entry === null || entry[1] === undefined || entry[2] === undefined) continue;
-      remote.set(entry[2], entry[1]);
+      remote.set(entry[2].slice(prefix.length + 1), entry[1]);
     }
-    if (remote.size !== files.length) return false;
-    if (files.length === 0) return true;
-    // The working files are what the run applies, so compare their object ids, not HEAD's.
-    const local = await git(
-      'git',
-      ['-C', checkout, 'hash-object', '--', ...files.map(name => join(MIGRATIONS_DIR, name))],
-      { timeout }
-    );
-    const ids = local.stdout.trim().split('\n');
-    return (
-      ids.length === files.length &&
-      files.every((name, index) => remote.get(`${prefix}/${name}`) === ids[index])
-    );
+    if (pending.length > 0) {
+      // The working files are what the run applies, so compare their object ids, not HEAD's.
+      const local = await git(
+        'git',
+        ['-C', checkout, 'hash-object', '--', ...pending.map(name => join(MIGRATIONS_DIR, name))],
+        { timeout }
+      );
+      const ids = local.stdout.trim().split('\n');
+      if (ids.length !== pending.length) return false;
+      if (!pending.every((name, index) => remote.get(name) === ids[index])) return false;
+    }
+    const last = pending[pending.length - 1];
+    if (last !== undefined) {
+      // Only a migration main added beyond this checkout can require an earlier run.
+      const checkoutNames = new Set(known);
+      for (const name of remote.keys()) {
+        if (!name.endsWith('.sql') || checkoutNames.has(name)) continue;
+        if (name < last) return false;
+      }
+    }
+    return true;
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -242,7 +254,11 @@ try {
         if (windowOver()) return refuse('The migration window has ended; nothing was applied.');
         if (mainUrl !== undefined) {
           const timeout = deadline === undefined ? 30_000 : Math.max(1_000, deadline - Date.now());
-          if (!(await mainMigrationsMatch(mainUrl, timeout).catch(() => false))) {
+          const names = migrations.map(({ name }) => name);
+          const fresh = await mainMigrationsMatch(mainUrl, timeout, names, pending).catch(
+            () => false
+          );
+          if (!fresh) {
             return refuse('main has changed the migrations since this commit; nothing was applied.');
           }
         }

@@ -2692,9 +2692,10 @@ The second command is a dry run. Dry run and apply both require the exact ordere
 resulting ledger before printing applied names. Run `--status` again to record the final ledger.
 An apply can also take `--deadline=<YYYY-MM-DDTHH:MM[:SS]Z>`, which bounds the wait for the
 migration lock and refuses once that time has passed, and `--main-url=<repository>`, which refuses
-unless that repository's `main` carries exactly the checkout's migration files, by name and
-contents. Both are checked again under the lock, right before the first write, so a refusal leaves
-the ledger unchanged.
+unless that repository's `main` still carries the files this run applies, byte for byte, and adds
+no migration that sorts before one of them (a newer migration on `main` waits for its own run).
+Both are checked again under the lock, right before the first write, so a refusal leaves the
+ledger unchanged.
 Keep import disabled if any check fails. A failed migration rolls back its own transaction, but
 earlier migrations can have committed. Read the live ledger again and get approval for the new
 pending list before retrying; do not remove ledger rows or run unreviewed down SQL.
@@ -2715,9 +2716,10 @@ failed apply fails CI, and with it the deploy.
   transaction, and stops at the first failure; the migrations already committed stay applied.
   `scripts/ci-migrate.sh` reads the pending list, then applies exactly that ordered list; the
   launcher takes the migration lock first (waiting at most five minutes), rechecks the list under
-  it, and fetches `main`, so it refuses without writing when the list changed or `main` no longer
-  carries exactly these migration files. A refusal is retried once; the run succeeds only when the
-  final ledger has nothing pending and every applied checksum is this checkout's file.
+  it, and fetches `main`, so it refuses without writing when the list changed, a file this run
+  applies changed on `main`, or `main` inserted a migration before one of them (a newer migration
+  waits for its own run). A refusal is retried once; the run succeeds only when the final ledger
+  has nothing pending and every applied checksum is this checkout's file.
 
 Manual recovery: dispatch `UTS production migrations` on `main` with `mode: status` to read the
 ledger, or `mode: apply` to apply everything pending. A manual single-Worker deploy

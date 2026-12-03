@@ -3262,8 +3262,13 @@ describe('server control log routes', () => {
     droppedRecords: 0,
     records,
   });
-  const upload = (records: unknown[], put: ReturnType<typeof vi.fn>) =>
-    fetchWorker(
+  const upload = (records: unknown[], put: ReturnType<typeof vi.fn>) => {
+    const env = Object.assign(createEnv(), { R2_BUCKET: { put } });
+    env.SANDBOX_CONTROL.getByName.mockReturnValue({
+      isLogUploadAuthorized: vi.fn().mockResolvedValue(true),
+      reserveLogUpload: vi.fn().mockResolvedValue('admitted'),
+    });
+    return fetchWorker(
       new Request(`http://worker.test${batchPath}`, {
         method: 'PUT',
         headers: {
@@ -3272,8 +3277,9 @@ describe('server control log routes', () => {
         },
         body: JSON.stringify(batchFor(records)),
       }),
-      Object.assign(createEnv(), { R2_BUCKET: { put } })
+      env
     );
+  };
 
   it('projects only allowlisted board fields on a new write and not on replay', async () => {
     const sessionId = 'workspace_test';
@@ -3390,13 +3396,15 @@ describe('server control log routes', () => {
     { phase: 'failed', boardRead: 'unknown' },
     { phase: 'failed', boardRead: 'retry_failed', rawBody: 'synthetic' },
     { phase: 'completed', boardRead: 'recovered', sessionId: 'not validated!' },
-  ])('rejects invalid board diagnostics before storage or logging: %j', async fields => {
+  ])('rejects invalid board diagnostics before storage: %j', async fields => {
     const put = vi.fn();
     expect((await upload([{ timestamp: 100, event: 'control.request', fields }], put)).status).toBe(
       400
     );
     expect(put).not.toHaveBeenCalled();
-    expect(loggerWithFieldsMock).not.toHaveBeenCalled();
+    expect(loggerWithFieldsMock.mock.calls).toEqual([
+      [{ logTag: 'control_log_upload', status: 400, reason: 'body_invalid' }],
+    ]);
   });
 
   it('does not project board diagnostics if storage fails', async () => {
@@ -3416,7 +3424,9 @@ describe('server control log routes', () => {
       ).status
     ).toBe(503);
     expect(put).toHaveBeenCalledOnce();
-    expect(loggerWithFieldsMock).not.toHaveBeenCalled();
+    expect(loggerWithFieldsMock.mock.calls).toEqual([
+      [{ logTag: 'control_log_upload', status: 503, reason: 'storage_unavailable' }],
+    ]);
   });
 
   it('projects only valid terminal failure fields after first storage', async () => {

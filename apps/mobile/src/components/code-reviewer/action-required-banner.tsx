@@ -9,7 +9,7 @@ import { toast } from 'sonner-native';
 import { ACTION_REQUIRED_KEYS } from '@/components/code-reviewer/action-required-keys';
 import { Button } from '@/components/ui/button';
 import { Text } from '@/components/ui/text';
-import { appShellStartUrl } from '@/lib/app-shell-handoff';
+import { appShellHandoffUrl } from '@/lib/app-shell-handoff';
 import { providerKeyScope, providerKeysHref } from '@/lib/byok/provider-key-scope';
 import { openExternalUrl } from '@/lib/external-link';
 import { PERSONAL_SCOPE } from '@/lib/hooks/use-code-reviewer';
@@ -81,15 +81,15 @@ export function ActionRequiredBanner({
     }, [])
   );
 
-  const recoveryUrl = (): string => {
+  const recoveryUrl = (): Promise<string> => {
     const kind = RECOVERY_KIND[reason];
     if (kind === 'github-app') {
-      return appShellStartUrl({
+      return appShellHandoffUrl({
         page: 'github-app',
         ...(organizationId ? { organizationId } : {}),
       });
     }
-    return appShellStartUrl({
+    return appShellHandoffUrl({
       page: 'integration',
       platform: 'gitlab',
       ...(organizationId ? { organizationId } : {}),
@@ -99,7 +99,7 @@ export function ActionRequiredBanner({
   const openBrowser = async () => {
     setOpening(true);
     try {
-      const url = recoveryUrl();
+      const url = await recoveryUrl();
       const wait = await openAuthorizationAndWaitForReturn(url);
       // A launch that fails after the app's own return edge ended the wait never
       // reaches the catch below, and the user saw no browser.

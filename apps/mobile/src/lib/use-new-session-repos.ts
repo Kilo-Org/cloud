@@ -20,7 +20,7 @@ import {
   resolveRepositoryGroups,
 } from '@/components/agents/new-session-repository-state';
 import { i18n } from '@/i18n';
-import { appShellStartUrl } from '@/lib/app-shell-handoff';
+import { appShellHandoffUrl } from '@/lib/app-shell-handoff';
 import { isExpectedAuthFailure } from '@/lib/auth/trpc-unauthorized';
 import { useRecentAgentRepositories } from '@/lib/hooks/use-agent-sessions';
 import { useSinglePushRoute } from '@/lib/hooks/use-single-push-route';
@@ -392,7 +392,7 @@ export function useNewSessionRepos({
 
   const openGitLabIntegration = useCallback(async () => {
     try {
-      const url = appShellStartUrl({
+      const url = await appShellHandoffUrl({
         page: 'integration',
         platform: 'gitlab',
         ...(organizationId ? { organizationId } : {}),

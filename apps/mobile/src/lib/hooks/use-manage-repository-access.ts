@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner-native';
 
-import { appShellStartUrl } from '@/lib/app-shell-handoff';
+import { appShellHandoffUrl } from '@/lib/app-shell-handoff';
 import { type ReviewerPlatform } from '@/lib/code-reviewer-config';
 import {
   type AuthorizationWait,
@@ -106,7 +106,7 @@ export function useManageRepositoryAccess(
     []
   );
 
-  const open = useCallback((): Promise<boolean> => {
+  const open = useCallback(async (): Promise<boolean> => {
     const label = t('codeReviewer.repos.repositoryAccess');
     const couldNotOpen = () => {
       toast.error(t('common.couldNotOpen', { label }));
@@ -133,20 +133,31 @@ export function useManageRepositoryAccess(
     };
 
     if (platform === 'github') {
-      return openSettings(
-        appShellStartUrl({ page: 'github-app', ...(orgScope ? { organizationId: orgScope } : {}) })
-      );
+      try {
+        const url = await appShellHandoffUrl({
+          page: 'github-app',
+          ...(orgScope ? { organizationId: orgScope } : {}),
+        });
+        return await openSettings(url);
+      } catch {
+        toast.error(t('prReview.couldNotOpenGitHubAppSettings'));
+        return false;
+      }
     }
     if (platform === 'gitlab') {
-      return openSettings(
-        appShellStartUrl({
+      try {
+        const url = await appShellHandoffUrl({
           page: 'integration',
           platform: 'gitlab',
           ...(orgScope ? { organizationId: orgScope } : {}),
-        })
-      );
+        });
+        return await openSettings(url);
+      } catch {
+        couldNotOpen();
+        return false;
+      }
     }
-    return Promise.resolve(false);
+    return false;
   }, [orgScope, platform, t]);
 
   const handlePress = useCallback(() => {

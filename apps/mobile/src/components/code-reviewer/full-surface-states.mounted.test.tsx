@@ -214,7 +214,7 @@ vi.mock('@/components/ui/icons', () => ({
   ShieldCheck: 'ShieldCheck',
 }));
 vi.mock('@/lib/config', () => ({ WEB_BASE_URL: 'https://example.test' }));
-vi.mock('@/lib/app-shell-handoff', () => ({ appShellStartUrl: state.handoffUrl }));
+vi.mock('@/lib/app-shell-handoff', () => ({ appShellHandoffUrl: state.handoffUrl }));
 vi.mock('@/lib/external-link', () => ({ openExternalUrl: state.openExternalUrl }));
 vi.mock('@/lib/pr-review/connect-gate-platform', () => ({
   openAuthorizationAndWaitForReturn: (url: string) => state.openExternalUrl(url),
@@ -520,14 +520,12 @@ describe('Reviewer repository bodies', () => {
 
   it('opens the app shell hand-off for the GitHub settings page', async () => {
     state.platform = 'github';
-    state.handoffUrl.mockReturnValue(
-      'https://example.test/app-shell/handoff/start?page=github-app'
-    );
+    state.handoffUrl.mockResolvedValue('https://example.test/app-shell/handoff?token=handoff-1');
     const { renderer, unmount } = await renderWithProviders(reposRoute());
     pressManageAccess(renderer);
     await vi.waitFor(() => {
       expect(state.openExternalUrl).toHaveBeenCalledWith(
-        'https://example.test/app-shell/handoff/start?page=github-app'
+        'https://example.test/app-shell/handoff?token=handoff-1'
       );
     });
     expect(state.handoffUrl).toHaveBeenCalledWith({ page: 'github-app' });
@@ -538,9 +536,7 @@ describe('Reviewer repository bodies', () => {
   it('names the organization on the hand-off target', async () => {
     state.platform = 'github';
     state.scope = 'org-1';
-    state.handoffUrl.mockReturnValue(
-      'https://example.test/app-shell/handoff/start?page=github-app'
-    );
+    state.handoffUrl.mockResolvedValue('https://example.test/app-shell/handoff?token=handoff-1');
     const { renderer, unmount } = await renderWithProviders(reposRoute());
     pressManageAccess(renderer);
     await vi.waitFor(() => {
@@ -549,6 +545,20 @@ describe('Reviewer repository bodies', () => {
         organizationId: 'org-1',
       });
     });
+    unmount();
+  });
+
+  it('toasts without opening anything when the hand-off cannot be minted', async () => {
+    state.platform = 'github';
+    state.handoffUrl.mockRejectedValue(
+      Object.assign(new Error('offline'), { data: { code: 'INTERNAL_SERVER_ERROR' } })
+    );
+    const { renderer, unmount } = await renderWithProviders(reposRoute());
+    pressManageAccess(renderer);
+    await vi.waitFor(() => {
+      expect(state.toastError).toHaveBeenCalledWith('Could not open GitHub App settings');
+    });
+    expect(state.openExternalUrl).not.toHaveBeenCalled();
     unmount();
   });
 

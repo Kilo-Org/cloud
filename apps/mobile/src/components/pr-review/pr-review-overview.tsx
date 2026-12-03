@@ -1,9 +1,6 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { type Href, useRouter } from 'expo-router';
-import {
-  openAuthorizationAndWaitForReturn,
-  reportLateLaunchFailure,
-} from '@/lib/pr-review/connect-gate-platform';
+import * as WebBrowser from 'expo-web-browser';
 import { CheckCheck, Download, GitPullRequest, RefreshCw } from '@/components/ui/icons';
 import { useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -33,7 +30,7 @@ import {
 } from '@/components/pr-review/pr-review-overview-parts';
 import { Button } from '@/components/ui/button';
 import { Text } from '@/components/ui/text';
-import { appShellStartUrl } from '@/lib/app-shell-handoff';
+import { appShellHandoffUrl } from '@/lib/app-shell-handoff';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { classifyPrReviewQueryState } from '@/lib/pr-review/classify-pr-review-query-state';
 import { useProviderPrQueries } from '@/lib/pr-review/provider-pr-queries';
@@ -111,17 +108,12 @@ export function PrReviewOverview({
   }, [owner, repo, number, router]);
 
   const handleInstallApp = useCallback(() => {
-    const couldNotOpen = () => {
-      toast.error(t('prReview.couldNotOpenGitHubAppSettings'));
-    };
     void (async () => {
       try {
-        const wait = await openAuthorizationAndWaitForReturn(
-          appShellStartUrl({ page: 'github-app' })
-        );
-        reportLateLaunchFailure(wait, { onFailure: couldNotOpen });
+        const url = await appShellHandoffUrl({ page: 'github-app' });
+        await WebBrowser.openBrowserAsync(url);
       } catch {
-        couldNotOpen();
+        toast.error(t('prReview.couldNotOpenGitHubAppSettings'));
       }
     })();
   }, [t]);

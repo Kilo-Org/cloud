@@ -19,7 +19,7 @@ import { SecurityAgentSetup } from '@/components/security-agent/security-agent-s
 import { SettingsOverviewScreen } from '@/components/security-agent/settings-overview-screen';
 import { Skeleton } from '@/components/ui/skeleton';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
-import { appShellStartUrl } from '@/lib/app-shell-handoff';
+import { appShellHandoffUrl } from '@/lib/app-shell-handoff';
 import { SCREEN_GUTTER_CLASS } from '@/lib/layout';
 import { cn } from '@/lib/utils';
 import {
@@ -131,11 +131,6 @@ export function ScopeEntryScreen({ scope }: Readonly<{ scope: string }>) {
   const [isMinting, setIsMinting] = useState(false);
   const cancelledRef = useRef(false);
   const mintUrlRef = useRef<string | null>(null);
-  // The start URL carries no credential, so the shell checks the caller's
-  // organization membership on its own page and this device never sees a
-  // refusal. The state stays false and the owner-only sentence above is the
-  // copy a refusal would use; the press is never withheld from a local answer.
-  const [handoffRefused, setHandoffRefused] = useState(false);
 
   // The URL names the target only, so it is safe to build again: the mount-time
   // build (`isInitial`) clears any previous URL and drives the skeleton, while a
@@ -150,14 +145,13 @@ export function ScopeEntryScreen({ scope }: Readonly<{ scope: string }>) {
         mintUrlRef.current = null;
         setIsMinting(true);
       }
-      const url = appShellStartUrl({
+      const url = await appShellHandoffUrl({
         page: 'github-app',
         ...(orgId ? { organizationId: orgId } : {}),
       });
       mintUrlRef.current = url;
       if (!cancelledRef.current) {
         setMintUrl(url);
-        setHandoffRefused(false);
       }
       if (isInitial && !cancelledRef.current) {
         setIsMinting(false);
@@ -309,17 +303,6 @@ export function ScopeEntryScreen({ scope }: Readonly<{ scope: string }>) {
               title={t('securityAgent.scopeEntry.connectTitle')}
               description={t('securityAgent.scopeEntry.connectDescription')}
               buttonLabel={t('securityAgent.scopeEntry.installApp')}
-              // The Code Reviewer's connect gate shows the same role rule, but
-              // its sentence also restates that the provider is unconnected,
-              // which this heading already says; the narrower notice leaves one
-              // message on the screen. The shell's own page decides a refused
-              // membership, so this device keeps the copy ready and never
-              // withholds the press from a local answer.
-              readOnlyNotice={
-                handoffRefused
-                  ? t('securityAgent.scopeEntry.connectOwnerOnly', { platform: t('common.github') })
-                  : undefined
-              }
               url={connectUrl ?? undefined}
               resolveUrl={async () => {
                 const minted = await performMint();

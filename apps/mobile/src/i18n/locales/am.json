@@ -2016,7 +2016,6 @@
     },
     "scopeEntry": {
       "connectDescription": "የDependabot ማስጠንቀቂያዎችን በራስ-ሰር ለማመሳሰል እና በማከማቻዎችዎ ያሉትን የደህንነት ግኝቶች ለማስተዳደር የKilo የGitHub መተግበሪያን ይጫኑ።",
-      "connectOwnerOnly": "አንድ የድርጅት ባለቤት ወይም አስተዳዳሪ {{platform}}ን እንዲያገናኝ ይጠይቁ።",
       "connectTitle": "ለመጀመር GitHubን ያገናኙ",
       "couldNotLoad": "የደህንነት ወኪሉን መጫን አልተቻለም።",
       "installApp": "የGitHub መተግበሪያን ይጫኑ",

@@ -77,7 +77,7 @@ vi.mock('@/lib/hooks/use-agent-sessions', () => ({
 }));
 
 vi.mock('@/lib/app-shell-handoff', () => ({
-  appShellStartUrl: vi.fn(() => 'gitlab-handoff-url'),
+  appShellHandoffUrl: vi.fn(() => Promise.resolve('gitlab-handoff-url')),
 }));
 
 vi.mock('@/lib/pr-review/connect-gate-platform', () => ({

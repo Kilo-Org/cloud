@@ -5,7 +5,7 @@ import { toast } from 'sonner-native';
 
 import { EmptyState, StateAction } from '@/components/empty-state';
 import { GitHubIcon } from '@/components/icons/github-icon';
-import { appShellStartUrl } from '@/lib/app-shell-handoff';
+import { appShellHandoffUrl } from '@/lib/app-shell-handoff';
 import { PERSONAL_SCOPE } from '@/lib/hooks/use-code-reviewer';
 import {
   openAuthorizationAndWaitForReturn,
@@ -80,7 +80,7 @@ export function ProviderConnectState<T>({
     setConnecting(true);
     try {
       const orgId = scope === PERSONAL_SCOPE ? undefined : scope;
-      const url = appShellStartUrl(
+      const url = await appShellHandoffUrl(
         platform === 'github'
           ? { page: 'github-app', ...(orgId ? { organizationId: orgId } : {}) }
           : { page: 'integration', platform: 'gitlab', ...(orgId ? { organizationId: orgId } : {}) }

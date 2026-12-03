@@ -43,7 +43,7 @@ vi.mock('@/lib/hooks/use-agent-sessions', () => ({
   useRecentAgentRepositories: () => ({ data: undefined }),
 }));
 
-vi.mock('@/lib/app-shell-handoff', () => ({ appShellStartUrl: vi.fn() }));
+vi.mock('@/lib/app-shell-handoff', () => ({ appShellHandoffUrl: vi.fn() }));
 
 vi.mock('@/lib/pr-review/connect-gate-platform', () => ({
   openAuthorizationAndWaitForReturn: vi.fn(),

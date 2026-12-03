@@ -35,7 +35,7 @@ function appShellBase(): string {
  * sign in first. Opening it again is a fresh start, so a retry never replays a
  * spent hand-off.
  */
-export function appShellStartUrl(target: AppShellTarget): string {
+export async function appShellHandoffUrl(target: AppShellTarget): Promise<string> {
   const params = new URLSearchParams({ page: target.page });
   if ('platform' in target) {
     params.set('platform', target.platform);
@@ -74,7 +74,7 @@ export async function openAppShellHandoff(
     });
   };
   try {
-    const wait = await openAuthorizationAndWaitForReturn(appShellStartUrl(target));
+    const wait = await openAuthorizationAndWaitForReturn(await appShellHandoffUrl(target));
     reportLateLaunchFailure(wait, { onFailure: couldNotOpen });
   } catch {
     couldNotOpen();

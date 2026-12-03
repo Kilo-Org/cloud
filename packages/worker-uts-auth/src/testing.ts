@@ -71,7 +71,7 @@ export type FixtureClaims = {
   client_id?: string;
   sid?: string | undefined;
   org?: string | undefined;
-  act?: { sub: string; client_id?: string } | undefined;
+  act?: { sub: string; client_id?: string; act?: { sub: string; client_id?: string } } | undefined;
   /** A workload request or delegation target; no user route accepts one. */
   req?: string | undefined;
   iat?: number;
@@ -79,6 +79,7 @@ export type FixtureClaims = {
   iss?: string;
   /** `true` only on a bot token, which UTS mints without `sid` (`bot-token.ts`). */
   bot_user?: true;
+  workflow_grant?: true;
   /** Defaults to the fixture's environment, the one `env` claim its verifier accepts. */
   env?: string | undefined;
 };
@@ -210,7 +211,9 @@ export async function createUtsFixture(
  * test controls its allowed clients and organization binding.
  */
 export function fixtureScopeRegistry(
-  scopes: Readonly<Record<string, { allowedClients: readonly string[]; orgMember?: boolean }>>
+  scopes: Readonly<
+    Record<string, { allowedClients: readonly string[]; orgMember?: boolean; delegable?: boolean }>
+  >
 ): (scope: string) => UtsRegistryEntry | null {
   return scope => {
     const entry = Object.hasOwn(scopes, scope) ? scopes[scope] : undefined;
@@ -227,7 +230,7 @@ export function fixtureScopeRegistry(
       privileged: false,
       requiresSession: true,
       requiresOrgClaim: orgMember,
-      delegable: false,
+      delegable: entry.delegable ?? false,
       issuance: 'grant',
       delegatesTo: [],
       consentText: null,

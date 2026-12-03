@@ -9,12 +9,20 @@ import {
 } from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
 
+import { mobileUtsRoutedProcedures } from './uts-procedures';
+
 /**
- * The mobile UTS client routes only procedures in the shared procedure→scope table, and the table
- * is what the Web receiver accepts. This suite fails when the app grows a call path that is not in
- * the table and not in the checked-in ratchet of known gaps, so the two sides cannot drift.
+ * The mobile UTS client routes only procedures in the shared procedure→scope table whose scope the
+ * sign-in grant holds, and the table is what the Web receiver accepts. This suite fails when the
+ * app grows a call path that the link does not route and that is not in the checked-in ratchet of
+ * known gaps, so the two sides cannot drift.
  *
- * `uts-procedure-gaps.json` lists the paths the app calls today that the table does not admit.
+ * The app reaches the router through three fixed entries (`trpc` from `useTRPC()` and from
+ * parameters typed from it, the `trpcClient` exported by `lib/trpc`, and `utils` from `useUtils()`)
+ * plus any client a file builds with `createTRPCClient`, `createTRPCOptionsProxy` or a fixture
+ * client; those bound names are discovered from their constructor line.
+ *
+ * `uts-procedure-gaps.json` lists the paths the app calls today that the link does not route.
  * Phase B removes entries as it routes them, and the last one deletes the file.
  */
 
@@ -22,9 +30,19 @@ const SOURCE_ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const COVERAGE_FILE = fileURLToPath(new URL('uts-procedure-coverage.test.ts', import.meta.url));
 const RATCHET_FILE = fileURLToPath(new URL('uts-procedure-gaps.json', import.meta.url));
 
-/** `trpc.<ns>.<proc>` and `utils.<ns>.<proc>`, namespaces included. */
-const CALL_SITE = /\b(?:trpc|utils)\.([A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)+)/g;
-const IDENTIFIER = /^[a-z][A-Za-z0-9]*$/;
+/** The fixed client entries: `useTRPC()`, the imperative client, and `useUtils()`. */
+const CLIENT_ENTRIES = ['trpc', 'trpcClient', 'utils'] as const;
+/** The constructors whose bound client a file may call through another name. */
+const CLIENT_CONSTRUCTORS = [
+  'useTRPC(',
+  'useUtils(',
+  'createTRPCClient',
+  'createTRPCOptionsProxy',
+  'createFixtureClient',
+] as const;
+
+const IDENTIFIER = '[A-Za-z_$][A-Za-z0-9_$]*';
+const IDENTIFIER_END = /^[a-z][A-Za-z0-9]*$/;
 /** A module path such as `./utils.test.ts`, never a tRPC path. */
 const FILE_EXTENSIONS: Readonly<Record<string, true>> = {
   ts: true,
@@ -90,10 +108,24 @@ function sourceFiles(directory: string): string[] {
   return files;
 }
 
+/** The identifiers a file calls the router through. */
+function clientEntries(source: string): ReadonlySet<string> {
+  const entries = new Set<string>(CLIENT_ENTRIES);
+  for (const line of source.split('\n')) {
+    if (CLIENT_CONSTRUCTORS.some(constructor => line.includes(constructor))) {
+      const bound = /\b(?:const|let|var)\s+(?:\[\s*)?([A-Za-z_$][\w$]*)/.exec(line);
+      if (bound !== null) {
+        entries.add(bound[1]);
+      }
+    }
+  }
+  return entries;
+}
+
 /** The procedure path a call site names, or null when it is not a tRPC path. */
 function procedurePath(raw: string): string | null {
   const segments = raw.split('.');
-  if (segments.some(segment => !IDENTIFIER.test(segment))) {
+  if (segments.some(segment => !IDENTIFIER_END.test(segment))) {
     return null;
   }
   if (segments.some(segment => FILE_EXTENSIONS[segment] === true)) {
@@ -107,12 +139,18 @@ function procedurePath(raw: string): string | null {
   return segments.length < 2 ? null : segments.join('.');
 }
 
-/** Every tRPC procedure path the app names in a call, with its client accessors trimmed. */
-function calledProcedurePaths(): string[] {
+/** Every procedure path the app names, through any client entry, without client accessors. */
+function calledProcedurePaths(): ReadonlySet<string> {
   const paths = new Set<string>();
   for (const file of sourceFiles(SOURCE_ROOT)) {
     if (file !== COVERAGE_FILE) {
-      for (const match of readFileSync(file, 'utf8').matchAll(CALL_SITE)) {
+      const source = readFileSync(file, 'utf8');
+      const entries = [...clientEntries(source)].map(entry => entry.replace(/\$/g, '\\$'));
+      const callSite = new RegExp(
+        `\\b(?:${entries.join('|')})\\.(${IDENTIFIER}(?:\\.${IDENTIFIER})+)`,
+        'g'
+      );
+      for (const match of source.matchAll(callSite)) {
         const path = procedurePath(match[1] ?? '');
         if (path !== null) {
           paths.add(path);
@@ -120,28 +158,32 @@ function calledProcedurePaths(): string[] {
       }
     }
   }
-  return [...paths].sort();
+  return paths;
 }
 
+const ROUTED = mobileUtsRoutedProcedures();
 const RATCHET: readonly string[] = JSON.parse(readFileSync(RATCHET_FILE, 'utf8')) as string[];
 
 describe('mobile UTS procedure coverage', () => {
   it('routes no call path outside the shared table except the checked-in ratchet', () => {
-    const uncovered = calledProcedurePaths().filter(
-      path => !Object.hasOwn(KILO_API_UTS_PROCEDURE_SCOPES, path) && !RATCHET.includes(path)
-    );
+    const uncovered = [...calledProcedurePaths()]
+      .filter(path => !ROUTED.has(path) && !RATCHET.includes(path))
+      .sort();
     expect(uncovered).toEqual([]);
   });
 
-  it('keeps the ratchet to paths the shared table does not admit', () => {
-    expect(RATCHET.filter(path => Object.hasOwn(KILO_API_UTS_PROCEDURE_SCOPES, path))).toEqual([]);
+  it('keeps the ratchet to paths the mobile link does not route', () => {
+    expect(RATCHET.filter(path => ROUTED.has(path))).toEqual([]);
   });
 
   it('keeps the ratchet sorted so a shrink is a reviewable diff', () => {
     expect([...RATCHET].sort()).toEqual([...RATCHET]);
   });
 
-  it('registers every procedure scope for a first-party client', () => {
+  it('routes only paths the shared table admits under a held scope', () => {
+    expect([...ROUTED].filter(path => !Object.hasOwn(KILO_API_UTS_PROCEDURE_SCOPES, path))).toEqual(
+      []
+    );
     const scopes = new Set(Object.values(KILO_API_UTS_PROCEDURE_SCOPES));
     expect([...scopes].filter(scope => !Object.hasOwn(UTS_SCOPE_REGISTRY, scope))).toEqual([]);
     expect(

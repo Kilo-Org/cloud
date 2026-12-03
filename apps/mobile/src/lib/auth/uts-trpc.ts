@@ -1,5 +1,4 @@
 import { CONTROL_PLANE_DEADLINE_MS, withDeadline } from '@kilocode/event-service';
-import { KILO_API_UTS_PROCEDURE_SCOPES } from '@kilocode/uts-contracts';
 import { type MobileRouter } from '@kilocode/trpc/mobile';
 import { httpBatchLink, httpLink, splitLink, type TRPCLink } from '@trpc/client';
 import { z } from 'zod';
@@ -7,7 +6,7 @@ import { z } from 'zod';
 import { isCurrentAuthEpoch } from './auth-epoch';
 import { isSignOutTeardownActive } from './auth-transition-state';
 import { buildAuthHeaders } from './auth-header';
-import { MOBILE_SCOPES } from './uts-config';
+import { mobileUtsProcedureScopes } from './uts-procedures';
 import { MobileUtsError } from './uts-error';
 import { buildClientMetadataHeaders } from '@/lib/client-metadata';
 import { WEB_BASE_URL } from '@/lib/config';
@@ -67,28 +66,10 @@ const unavailableUtsLink: TRPCLink<MobileRouter> = httpLink({
   },
 });
 
-/**
- * The procedures this sign-in's grant can mint a token for, grouped by the one scope each needs.
- * The table is shared with the Web receiver, so a path is routed here exactly when the Web accepts
- * it under a scope the grant holds; a path absent from the table falls through to the refusal.
- */
-function proceduresByGrantScope(): ReadonlyMap<string, ReadonlySet<string>> {
-  const grantScopes = new Set<string>(MOBILE_SCOPES);
-  const groups = new Map<string, Set<string>>();
-  for (const [path, scope] of Object.entries(KILO_API_UTS_PROCEDURE_SCOPES)) {
-    if (grantScopes.has(scope)) {
-      const paths = groups.get(scope) ?? new Set<string>();
-      paths.add(path);
-      groups.set(scope, paths);
-    }
-  }
-  return groups;
-}
-
 export function createMobileUtsTrpcLink(): TRPCLink<MobileRouter> {
   let rest: TRPCLink<MobileRouter> = unavailableUtsLink;
   // Innermost first, so the first table group ends up the outermost split link.
-  for (const [scope, paths] of [...proceduresByGrantScope()].toReversed()) {
+  for (const [scope, paths] of [...mobileUtsProcedureScopes()].toReversed()) {
     rest = splitLink({
       condition: op => paths.has(op.path),
       true: scopedBatch(scope),

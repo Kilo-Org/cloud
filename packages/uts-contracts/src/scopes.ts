@@ -436,14 +436,14 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'cloud-agent-next:worktrees.delete-sole-session': firstPartyScope('cloud-agent-next', [BFF], {
     requiresSession: true,
   }),
+  // Personal and organization workspaces both mint these. An `org` binding is optional, and the
+  // browser-session mint checks membership whenever one is requested.
   'cloud-agent-next:worktrees.chat.create': firstPartyScope('cloud-agent-next', [BFF], {
     requiresSession: true,
-    orgRoles: 'any',
     lifetimeSeconds: SHORT_LIFETIME_SECONDS,
   }),
   'cloud-agent-next:workspaces.parent.register': firstPartyScope('cloud-agent-next', [BFF], {
     requiresSession: true,
-    orgRoles: 'any',
     lifetimeSeconds: SHORT_LIFETIME_SECONDS,
   }),
   'user-data-export:exports.dispatch': firstPartyScope('user-data-export', [BFF], {

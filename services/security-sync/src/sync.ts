@@ -1288,13 +1288,16 @@ async function upsertSecurityFinding(
     )
     SELECT
       EXISTS (SELECT 1 FROM adopted) AS "adopted",
+      EXISTS (${eligibleInput}) AS "eligible",
       EXISTS (SELECT 1 FROM ${security_findings} WHERE ${legacy} AND ${sameAlert})
       AND NOT EXISTS (SELECT 1 FROM ${security_findings} WHERE ${proven} AND ${sameAlert})
       AS "legacyPresent"
   `);
-  const { adopted, legacyPresent } = z
-    .object({ adopted: z.boolean(), legacyPresent: z.boolean() })
+  const { adopted, eligible, legacyPresent } = z
+    .object({ adopted: z.boolean(), eligible: z.boolean(), legacyPresent: z.boolean() })
     .parse(adoption.rows[0]);
+  // A repository lost during the fetch fails like the by-ID path below: no success, no freshness.
+  if (!eligible) throw new Error('Repository is no longer eligible for this integration');
   if (legacyPresent && !adopted) {
     // A concurrent sync may have adopted the row first; this statement's snapshot still saw it
     // without an ID. Re-read once: only a row still lacking this ID is a real field mismatch.

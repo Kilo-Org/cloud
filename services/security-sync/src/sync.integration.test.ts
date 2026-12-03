@@ -1326,36 +1326,54 @@ describe('security sync owner lease in PostgreSQL', () => {
       }
     });
 
-    it('counts a write rejected by an installation change during the fetch as an error', async () => {
-      const repo = `acme/provenance-race-${randomUUID()}`;
-      const integrationId = await insertSyncIntegration(repo);
-      try {
-        const installationId = await installationOf(integrationId);
-        await setInstallationRepos(integrationId, [{ id: 1301, full_name: repo }]);
-        stubProvider({ grants: { [installationId]: [1301] }, alertsById: { 1301: [relinkAlert] } });
-        await syncOwner({ ...syncDeps(), runId: 'provenance-race-1' });
+    it.each([
+      { stored: 'with an ID', legacy: false },
+      { stored: 'without an ID', legacy: true },
+    ])(
+      'counts a write rejected by an installation change during the fetch as an error ($stored)',
+      async ({ legacy }) => {
+        const repo = `acme/provenance-race-${randomUUID()}`;
+        const integrationId = await insertSyncIntegration(repo);
+        try {
+          const installationId = await installationOf(integrationId);
+          await setInstallationRepos(integrationId, [{ id: 1301, full_name: repo }]);
+          stubProvider({
+            grants: { [installationId]: [1301] },
+            alertsById: { 1301: [relinkAlert] },
+          });
+          await syncOwner({ ...syncDeps(), runId: 'provenance-race-1' });
+          if (legacy) {
+            await client.db
+              .update(security_findings)
+              .set({ provider_repository_id: null })
+              .where(eq(security_findings.repo_full_name, repo));
+          }
 
-        vi.stubGlobal(
-          'fetch',
-          vi.fn(async () => {
-            await setInstallationRepos(integrationId, [{ id: 1399, full_name: repo }]);
-            return new Response(
-              JSON.stringify([
-                { ...relinkAlert, state: 'fixed', fixed_at: '2026-02-15T00:00:00Z' },
-              ]),
-              { status: 200 }
-            );
-          })
-        );
-        const result = await syncOwner({ ...syncDeps(), runId: 'provenance-race-2' });
+          vi.stubGlobal(
+            'fetch',
+            vi.fn(async () => {
+              await setInstallationRepos(integrationId, [{ id: 1399, full_name: repo }]);
+              return new Response(
+                JSON.stringify([
+                  { ...relinkAlert, state: 'fixed', fixed_at: '2026-02-15T00:00:00Z' },
+                ]),
+                { status: 200 }
+              );
+            })
+          );
+          const result = await syncOwner({ ...syncDeps(), runId: 'provenance-race-2' });
 
-        expect(result).toMatchObject({ errors: 1, synced: 0 });
-        expect((await readRuntimeState()).last_completed_run_id).not.toBe('provenance-race-2');
-        expect(await readRelinkFinding(repo)).toMatchObject({ status: 'open' });
-      } finally {
-        await cleanupRelink(repo, [integrationId]);
+          expect(result).toMatchObject({ errors: 1, synced: 0 });
+          expect((await readRuntimeState()).last_completed_run_id).not.toBe('provenance-race-2');
+          expect(await readRelinkFinding(repo)).toMatchObject({
+            status: 'open',
+            provider_repository_id: legacy ? null : '1301',
+          });
+        } finally {
+          await cleanupRelink(repo, [integrationId]);
+        }
       }
-    });
+    );
 
     it('acquires nothing for a repository ID the installation was not granted', async () => {
       const repo = `acme/provenance-foreign-${randomUUID()}`;

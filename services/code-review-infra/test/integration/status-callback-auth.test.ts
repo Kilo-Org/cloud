@@ -83,7 +83,7 @@ describe('CODE_REVIEW_STATUS_CALLBACK_AUTH', () => {
           resourceParts: [REVIEW_ID, ATTEMPT_ID],
         }),
       },
-      redirect: 'error',
+      redirect: 'manual',
     });
     expect(sts.mintTokens).toHaveBeenCalledWith({ tokens: [STATUS_CALLBACK_SCOPE] });
     expect(STATUS_CALLBACK_SCOPE).toEqual({

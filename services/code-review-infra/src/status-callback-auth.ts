@@ -104,7 +104,7 @@ export async function statusCallbackCredential(
   ctx: ServiceTokensExecutionContext,
   reviewId: string,
   attemptId: string | undefined
-): Promise<{ headers: Record<string, string>; redirect?: 'error' }> {
+): Promise<{ headers: Record<string, string>; redirect?: 'manual' }> {
   const mode = StatusCallbackAuthSchema.safeParse(env.CODE_REVIEW_STATUS_CALLBACK_AUTH);
   if (!mode.success) throw new StatusCallbackCredentialError('invalid_auth');
   if (mode.data === 'legacy') {
@@ -133,6 +133,6 @@ export async function statusCallbackCredential(
       Authorization: `Bearer ${token}`,
       'X-Code-Review-Attempt-Proof': await deriveReviewAttemptProof(secret, reviewId, attemptId),
     },
-    redirect: 'error',
+    redirect: 'manual',
   };
 }

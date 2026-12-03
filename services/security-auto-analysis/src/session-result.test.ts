@@ -102,7 +102,7 @@ it('reads just the scoped result using the private proof at the registered recei
   expect(mintTokens).toHaveBeenCalledWith({ tokens: [scope] });
   expect(fetchStub).toHaveBeenCalledWith(
     `${SESSION_INGEST_PRODUCTION_ORIGIN}/internal/security-analysis/result`,
-    expect.objectContaining({ body: JSON.stringify(target), redirect: 'error' })
+    expect.objectContaining({ body: JSON.stringify(target), redirect: 'manual' })
   );
   expect(readLegacy).not.toHaveBeenCalled();
 });

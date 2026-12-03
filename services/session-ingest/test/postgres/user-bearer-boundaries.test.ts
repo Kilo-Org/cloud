@@ -2394,7 +2394,16 @@ describe('Session Ingest user bearer boundaries', () => {
 
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ success: true });
-    expect(ingestScoped).toHaveBeenCalledWith([diffItem], userId, id, 0, expect.any(Number), null);
+    expect(ingestScoped).toHaveBeenCalledWith(
+      [diffItem],
+      userId,
+      id,
+      0,
+      expect.any(Number),
+      null,
+      undefined,
+      true
+    );
   });
 
   it('refuses a read bearer, a revoked grant and a different owner before ingest', async () => {
@@ -2425,7 +2434,9 @@ describe('Session Ingest user bearer boundaries', () => {
       sameOrg,
       0,
       expect.any(Number),
-      orgId
+      orgId,
+      undefined,
+      undefined
     );
   });
 
@@ -2482,7 +2493,9 @@ describe('Session Ingest user bearer boundaries', () => {
       id,
       0,
       expect.any(Number),
-      null
+      null,
+      undefined,
+      true
     );
     expect(ingest.mock.calls).toEqual([
       [items, userId, id, 0, expect.any(Number)],

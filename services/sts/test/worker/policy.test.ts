@@ -1578,7 +1578,11 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'security-auto-analysis:analysis.callback': ['cloud-agent-next'],
     'security-auto-analysis:remediation.callback': ['cloud-agent-next'],
     'web:code-review.status-callback': ['kilo-code-review-worker'],
-    'cloud-agent-next:session.prepare': ['kilo-code-review-worker', 'web'],
+    'cloud-agent-next:session.prepare': [
+      'kilo-code-review-worker',
+      'security-auto-analysis',
+      'web',
+    ],
     'cloud-agent-next:session.update': ['kilo-code-review-worker'],
     'cloud-agent-next:session.cleanup': ['web'],
     'cloud-agent-next:balance.bypass': ['kilo-code-review-worker', 'web'],

@@ -1591,6 +1591,7 @@ describe('phase 2 C1 grants under the shipped policies', () => {
     [STS_WEB_CODE_REVIEW_STATUS_CALLBACK, 'kilo-code-review-worker'],
     [STS_CLOUD_AGENT_NEXT_SESSION_PREPARE, 'web'],
     [STS_CLOUD_AGENT_NEXT_SESSION_PREPARE, 'kilo-code-review-worker'],
+    [STS_CLOUD_AGENT_NEXT_SESSION_PREPARE, 'security-auto-analysis'],
     [STS_CLOUD_AGENT_NEXT_SESSION_UPDATE, 'kilo-code-review-worker'],
     [STS_CLOUD_AGENT_NEXT_SESSION_CLEANUP, 'web'],
     [STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS, 'web'],

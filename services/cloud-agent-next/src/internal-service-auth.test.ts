@@ -183,7 +183,7 @@ describe('contracts', () => {
     expect(INTERNAL_PROCEDURES).toEqual({
       prepareSession: {
         scope: 'cloud-agent-next:session.prepare',
-        workloads: ['web', 'kilo-code-review-worker'],
+        workloads: ['web', 'kilo-code-review-worker', 'security-auto-analysis'],
       },
       updateSession: {
         scope: 'cloud-agent-next:session.update',

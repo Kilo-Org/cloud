@@ -38,3 +38,5 @@ scopes:
   - uts:token-exchange
   - uts:delegation-renew
   - uts:work-grant.runtime
+  - uts:discord-stream.register
+  - uts:discord-stream.redeem

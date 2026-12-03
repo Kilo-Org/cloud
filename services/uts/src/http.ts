@@ -1,3 +1,5 @@
+import { DISCORD_RUN_STREAM_PATHS } from '@kilocode/uts-contracts';
+import { handleDiscordStream } from './tickets/discord-stream';
 import {
   UTS_ACCOUNT_IMPORT_PATH,
   UTS_AUTHORIZATION_SERVER_METADATA_PATH,
@@ -281,6 +283,16 @@ export async function handleRequest(
     }
     return await managerKeySet(env, config);
   }
+  const discordStreamPath = Object.keys(DISCORD_RUN_STREAM_PATHS).find(
+    (path): path is keyof typeof DISCORD_RUN_STREAM_PATHS => path === pathname
+  );
+  if (discordStreamPath) {
+    if (env.UTS_DISCORD_RUN_STREAMS !== 'on') return new Response(null, { status: 404 });
+    const binding = identityStoreBinding(env);
+    if (!binding) return temporarilyUnavailable();
+    return handleDiscordStream(request, discordStreamPath, config, binding.connectionString, ctx, mint.serviceTokens);
+  }
+
   const secrets = requestSecrets(env, config, ctx);
   const oauth = oauthService(env, ctx, config, mint, secrets);
   const delegationOperation =

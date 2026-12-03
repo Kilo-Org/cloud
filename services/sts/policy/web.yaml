@@ -150,6 +150,7 @@ environmentGrants:
       - uts:accounts.import
       - uts:accounts.read
       - uts:work-grant.revoke
+      - uts:discord-stream.issue
       - ai-attribution:admin.read
       - ai-attribution:admin.write
       - uts-feed:revocation.read

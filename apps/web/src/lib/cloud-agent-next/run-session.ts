@@ -1,6 +1,8 @@
 import 'server-only';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { signStreamTicket, type StreamTicketPayload } from '@/lib/cloud-agent/stream-ticket';
+import { discordStreamReference } from '@kilocode/uts-contracts';
+import { issueDiscordRunStreamTicket } from './discord-run-stream';
 import { createWebSocketManager } from './websocket-manager';
 import { createEventProcessor, type ProcessedMessage } from './processor';
 import type { CloudAgentEvent, StreamError } from './event-types';
@@ -156,6 +158,12 @@ export async function runSessionToCompletion(input: RunSessionInput): Promise<Ru
   let errorMessage: string | undefined;
   let hasSeenBusy = false;
 
+  const mode = process.env.DISCORD_RUN_STREAM_TICKET_ISSUER;
+  if (mode !== undefined && (mode !== 'uts' || process.env.DISCORD_BOT_CLOUD_AGENT_TOKEN_ISSUER !== 'uts')) {
+    return { response: 'Discord session stream authorization is unavailable.', hasError: true, statusMessages: [] };
+  }
+  const useDiscordRunStream = mode === 'uts';
+
   try {
     const prepared = await client.prepareSession(prepareInput);
     sessionId = prepared.cloudAgentSessionId;
@@ -186,11 +194,18 @@ export async function runSessionToCompletion(input: RunSessionInput): Promise<Ru
   }
 
   let streamUrl: string;
+  let streamReference: string | undefined;
   try {
     const initiated = await client.initiateFromPreparedSession({
       cloudAgentSessionId: sessionId,
+      ...(useDiscordRunStream ? { discordRunStream: true } : {}),
     });
     streamUrl = initiated.streamUrl;
+    if (useDiscordRunStream) {
+      const parsed = discordStreamReference.safeParse({ reference: initiated.discordRunStreamReference });
+      if (!parsed.success) throw new Error('Discord session stream authorization is unavailable.');
+      streamReference = parsed.data.reference;
+    }
   } catch (error) {
     if (error instanceof InsufficientCreditsError) {
       console.error(`${logPrefix} Insufficient credits: session not started`);
@@ -242,7 +257,15 @@ export async function runSessionToCompletion(input: RunSessionInput): Promise<Ru
     cloudAgentSessionId: sessionId,
     organizationId: ticketPayload.organizationId,
   };
-  const { ticket } = await signStreamTicket(ticketFields);
+  const issueTicket = async () => streamReference === undefined
+    ? (await signStreamTicket(ticketFields)).ticket
+    : issueDiscordRunStreamTicket(streamReference);
+  let ticket: string;
+  try {
+    ticket = await issueTicket();
+  } catch {
+    return { response: 'Session stream authorization is unavailable.', sessionId, hasError: true, statusMessages: [...log.entries()] };
+  }
 
   let resolveStream: (() => void) | undefined;
   let completeGraceTimeoutId: ReturnType<typeof setTimeout> | undefined;
@@ -367,10 +390,7 @@ export async function runSessionToCompletion(input: RunSessionInput): Promise<Ru
       errorMessage = `${error.code}: ${error.message}`;
       resolveOnce();
     },
-    onRefreshTicket: async () => {
-      const refreshed = await signStreamTicket(ticketFields);
-      return refreshed.ticket;
-    },
+    onRefreshTicket: issueTicket,
   });
 
   console.log(`${logPrefix} Connecting to stream for session ${sessionId}...`);

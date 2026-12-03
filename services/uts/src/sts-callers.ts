@@ -1,3 +1,4 @@
+import { DISCORD_RUN_STREAM_PATHS } from '@kilocode/uts-contracts';
 import { STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
 import {
   UTS_ACCOUNT_AUDIENCE,
@@ -67,6 +68,10 @@ function internalAdmission(
   tokenScope: string,
   webAuthorityEnabled: boolean
 ): boolean {
+  if (Object.values(DISCORD_RUN_STREAM_PATHS).some(scope => scope === routeScope)) {
+    return environment !== 'staging' && tokenScope === routeScope &&
+      workload === (routeScope === 'uts:discord-stream.issue' ? 'web' : 'cloud-agent-next');
+  }
   if (routeScope === UTS_BOT_RUNTIME_ISSUE_SCOPE) {
     return (
       tokenScope === routeScope &&
@@ -130,6 +135,7 @@ const UTS_STS_SCOPES = [
     UTS_APP_EVENTS_SCOPE,
     UTS_BOT_TOKEN_MINT_SCOPE,
     UTS_BOT_RUNTIME_ISSUE_SCOPE,
+    ...Object.values(DISCORD_RUN_STREAM_PATHS),
     UTS_WORKFLOW_TOKEN_MINT_SCOPE,
     UTS_WORK_GRANT_DERIVE_SCOPE,
     UTS_WORK_GRANT_REVOKE_SCOPE,

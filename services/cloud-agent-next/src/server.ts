@@ -46,6 +46,8 @@ import { PREVIEW_OPEN_PATH, handlePreviewOpen, handlePreviewRequest } from './pr
 import { matchPreviewHost } from './preview/host.js';
 import { withoutPreviewMarkers } from './shared/preview-headers.js';
 import { withDORetry } from './utils/do-retry.js';
+import { redeemDiscordRunStream } from './bot-work-grant.js';
+import type { DiscordStreamTarget } from '@kilocode/uts-contracts';
 import { parseBearerCredential } from './sandbox-control/credential.js';
 import { admitSandboxWrapperUpgrade } from './sandbox-control/socket-admission.js';
 import { admitPreviewTunnelUpgrade } from './preview-tunnel/tunnel-admission.js';
@@ -907,6 +909,37 @@ app.get('/stream', async (c: Context<HonoContext>) => {
   if (!ticket) {
     logger.withFields({ cloudAgentSessionId }).warn('/stream: Missing ticket');
     return c.text('Missing ticket', 401);
+  }
+
+  if (ticket.startsWith('ds1.')) {
+    if (c.env.UTS_DISCORD_RUN_STREAM_ACCEPT !== 'true') return c.text('Invalid ticket', 401);
+    let target: DiscordStreamTarget | null;
+    try {
+      target = await redeemDiscordRunStream(c.env, requestContext(c), cloudAgentSessionId, ticket);
+    } catch (error) {
+      return webSocketUnavailable(error, '/stream', 'ticket');
+    }
+    if (!target) return c.text('Invalid ticket', 401);
+    try {
+      await requireCurrentSessionAccess({
+        env: c.env,
+        kiloUserId: target.subject,
+        cloudAgentSessionId,
+        expectedOrganizationId: target.organizationId,
+        expectedKiloSessionId: target.kiloSessionId,
+      });
+    } catch (error) {
+      return projectSessionAccessHttpError(error);
+    }
+    try {
+      const session = getSandboxSessionStub(c.env, target.subject, cloudAgentSessionId);
+      if (!(await session.isDiscordRunStreamLive(target.kiloSessionId, target.organizationId))) {
+        return c.text('Invalid ticket', 401);
+      }
+      return await session.fetch(c.req.raw);
+    } catch (error) {
+      return webSocketUnavailable(error, '/stream', 'upgrade');
+    }
   }
 
   const nextAuthSecret = await readCloudAgentNextSecret(

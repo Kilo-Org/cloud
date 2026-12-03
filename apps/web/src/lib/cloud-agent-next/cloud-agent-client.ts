@@ -307,6 +307,7 @@ export type DeleteWorktreeOutput = z.infer<typeof deleteWorktreeOutputSchema>;
 /** Input for initiating from a prepared session */
 export type InitiateFromPreparedSessionInput = {
   cloudAgentSessionId: string;
+  discordRunStream?: true;
 };
 
 /** Input for sendMessage procedure (V2 - uses cloudAgentSessionId) */
@@ -372,6 +373,7 @@ export type InitiateSessionOutput = {
   executionId: string;
   status: 'started';
   streamUrl: string;
+  discordRunStreamReference?: string;
   messageId: string;
   delivery: 'sent' | 'queued';
 };

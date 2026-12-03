@@ -47,6 +47,8 @@ function parseMessage(data: unknown): ParsedMessage | null {
 }
 
 const MAX_RECONNECT_ATTEMPTS = 8;
+const MAX_TICKET_REFRESH_ATTEMPTS = 3;
+const TICKET_REFRESH_RETRY_MS = 500;
 const BACKOFF_BASE_MS = 1000;
 const BACKOFF_CAP_MS = 30000;
 const STABLE_CONNECTION_MS = 10000;
@@ -136,22 +138,34 @@ export function createWebSocketManager(config: WebSocketManagerConfig): {
     const epoch = connectionEpoch;
     setState({ status: 'refreshing_ticket' });
 
-    try {
-      console.log('[WebSocketManager] Calling onRefreshTicket...');
-      const newTicket = await config.onRefreshTicket();
-      if (epoch !== connectionEpoch) return;
-      console.log('[WebSocketManager] Got new ticket, reconnecting...');
-      currentTicket = newTicket;
-      ticketRefreshAttempted = true;
-      connectInternal();
-    } catch (err) {
-      if (epoch !== connectionEpoch) return;
-      console.error('[WebSocketManager] Failed to refresh ticket:', err);
-      setState({
-        status: 'error',
-        error: 'Failed to refresh authentication ticket',
-        retryable: false,
-      });
+    for (let attempt = 1; ; attempt++) {
+      try {
+        console.log('[WebSocketManager] Calling onRefreshTicket...');
+        const newTicket = await config.onRefreshTicket();
+        if (epoch !== connectionEpoch) return;
+        console.log('[WebSocketManager] Got new ticket, reconnecting...');
+        currentTicket = newTicket;
+        ticketRefreshAttempted = true;
+        connectInternal();
+        return;
+      } catch (err) {
+        if (epoch !== connectionEpoch) return;
+        if (attempt < MAX_TICKET_REFRESH_ATTEMPTS) {
+          console.error('[WebSocketManager] Ticket refresh failed, retrying:', err);
+          const { promise, resolve } = Promise.withResolvers<void>();
+          setTimeout(resolve, attempt * TICKET_REFRESH_RETRY_MS);
+          await promise;
+          if (epoch !== connectionEpoch) return;
+          continue;
+        }
+        console.error('[WebSocketManager] Failed to refresh ticket:', err);
+        setState({
+          status: 'error',
+          error: 'Failed to refresh authentication ticket',
+          retryable: false,
+        });
+        return;
+      }
     }
   }
 

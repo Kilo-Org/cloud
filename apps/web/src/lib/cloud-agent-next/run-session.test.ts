@@ -84,6 +84,11 @@ describe('runSessionToCompletion', () => {
       delivery: 'queued',
       discordRunStreamReference: reference,
     });
+    const interrupt = jest.spyOn(client, 'interruptSession').mockResolvedValue({
+      success: true,
+      message: 'interrupted',
+      processesFound: true,
+    });
     issue
       .mockResolvedValueOnce('first-ticket')
       .mockResolvedValueOnce('renewed-ticket')
@@ -121,6 +126,57 @@ describe('runSessionToCompletion', () => {
       expect(refused).toMatchObject({ hasError: true, sessionId: 'agent-discord' });
       expect(socket).not.toHaveBeenCalled();
       expect(legacy).not.toHaveBeenCalled();
+      expect(interrupt).toHaveBeenCalledWith('agent-discord', undefined);
+      expect(issue.mock.calls).toHaveLength(6);
+    } finally {
+      issue.mockReset();
+      settings.restore();
+    }
+  });
+
+  it('retries a transient Discord stream ticket issuance before connecting', async () => {
+    const settings = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      DISCORD_RUN_STREAM_TICKET_ISSUER: 'uts',
+      DISCORD_BOT_CLOUD_AGENT_TOKEN_ISSUER: 'uts',
+    });
+    const issue = jest.mocked(issueDiscordRunStreamTicket);
+    const socket = jest.mocked(createWebSocketManager);
+    socket.mockClear();
+    const reference = '22222222-2222-4222-8222-222222222222';
+    const client = new SessionClient('synthetic-fixture');
+    jest.spyOn(client, 'prepareSession').mockResolvedValue({
+      cloudAgentSessionId: 'agent-retry',
+      kiloSessionId: 'ses_retry',
+    });
+    jest.spyOn(client, 'initiateFromPreparedSession').mockResolvedValue({
+      cloudAgentSessionId: 'agent-retry',
+      status: 'started',
+      streamUrl: '/stream',
+      messageId: 'msg_retry',
+      executionId: 'msg_retry',
+      delivery: 'queued',
+      discordRunStreamReference: reference,
+    });
+    issue.mockRejectedValueOnce(new Error('transient')).mockResolvedValueOnce('recovered-ticket');
+    mockEventToEmit = {
+      eventId: 1,
+      sessionId: 'agent-retry',
+      streamEventType: 'error',
+      timestamp: new Date().toISOString(),
+      data: { error: 'Fixture completed' },
+    };
+    try {
+      await runSessionToCompletion({
+        client,
+        prepareInput: { prompt: 'Fixture', mode: 'code', model: 'fixture/model' },
+        ticketPayload: { userId: 'fixture-owner' },
+      });
+      expect(issue.mock.calls).toEqual([[reference], [reference]]);
+      expect(socket.mock.calls[0]?.[0]).toMatchObject({
+        ticket: 'recovered-ticket',
+        singleUseTicket: true,
+      });
     } finally {
       issue.mockReset();
       settings.restore();

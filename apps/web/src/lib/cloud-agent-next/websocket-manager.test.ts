@@ -242,7 +242,7 @@ describe('cloud-agent-next websocket-manager', () => {
       .fn()
       .mockResolvedValueOnce('replacement-1')
       .mockResolvedValueOnce('replacement-2')
-      .mockRejectedValueOnce(new Error('Revoked'));
+      .mockRejectedValue(new Error('Revoked'));
     const manager = createWebSocketManager(
       createConfig({ singleUseTicket: true, onRefreshTicket })
     );
@@ -262,6 +262,29 @@ describe('cloud-agent-next websocket-manager', () => {
     await jest.advanceTimersByTimeAsync(4000);
     expect(MockWebSocket.instances).toHaveLength(3);
     expect(manager.getState()).toMatchObject({ status: 'error', retryable: false });
+  });
+
+  it('retries a transient single-use ticket refresh before giving up', async () => {
+    const onRefreshTicket = jest
+      .fn()
+      .mockRejectedValueOnce(new Error('Transient'))
+      .mockResolvedValue('replacement-1');
+    const manager = createWebSocketManager(
+      createConfig({ singleUseTicket: true, onRefreshTicket })
+    );
+    manager.connect();
+    socketAt(0).simulateMessage(eventMessage(2269));
+    socketAt(0).simulateClose(1000);
+    await jest.advanceTimersByTimeAsync(1000);
+    expect(MockWebSocket.instances).toHaveLength(1);
+    expect(onRefreshTicket).toHaveBeenCalledTimes(1);
+
+    await jest.advanceTimersByTimeAsync(500);
+    expect(onRefreshTicket).toHaveBeenCalledTimes(2);
+    expect(MockWebSocket.instances).toHaveLength(2);
+    const retried = new URL(socketAt(1).url);
+    expect(retried.searchParams.get('ticket')).toBe('replacement-1');
+    expect(retried.searchParams.get('fromId')).toBe('2269');
   });
 
   it('transitions to connected without executionId when event omits it', () => {

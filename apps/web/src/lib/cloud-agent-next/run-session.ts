@@ -23,6 +23,8 @@ const CLOUD_AGENT_NEXT_API_URL = getEnvVariable('CLOUD_AGENT_NEXT_API_URL');
 
 const DEFAULT_STREAM_TIMEOUT_MS = 15 * 60 * 1000;
 const COMPLETE_GRACE_MS = 1000; // Wait 1s after 'complete' for final events
+const TICKET_ISSUE_ATTEMPTS = 3;
+const TICKET_ISSUE_RETRY_MS = 200;
 // The chat surface posts at most 2000 characters of a reply, so the detail
 // lines are sized to whatever that leaves after the header, the error text and
 // the omitted-line note.
@@ -59,6 +61,20 @@ export function resolveStreamUrl(streamUrl: string): string {
   else if (url.protocol === 'https:') url.protocol = 'wss:';
 
   return url.toString();
+}
+
+/** Retries ticket issuance for transient failures; rethrows the last failure. */
+async function issueTicketWithRetry(issue: () => Promise<string>): Promise<string> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await issue();
+    } catch (error) {
+      if (attempt >= TICKET_ISSUE_ATTEMPTS) throw error;
+      const { promise, resolve } = Promise.withResolvers<void>();
+      setTimeout(resolve, attempt * TICKET_ISSUE_RETRY_MS);
+      await promise;
+    }
+  }
 }
 
 type MessagePart = ProcessedMessage['parts'][number];
@@ -272,11 +288,15 @@ export async function runSessionToCompletion(input: RunSessionInput): Promise<Ru
       : issueDiscordRunStreamTicket(streamReference);
   let ticket: string;
   try {
-    ticket = await issueTicket();
+    ticket = await issueTicketWithRetry(issueTicket);
   } catch (error) {
     if (!useDiscordRunStream) throw error;
+    console.error(`${logPrefix} Discord stream ticket issuance failed:`, error);
+    // The run has already started, so stop it: a stream we cannot open would
+    // otherwise keep consuming credits with no one watching it.
+    void client.interruptSession(sessionId, ticketPayload.organizationId).catch(() => {});
     return {
-      response: 'Session stream authorization is unavailable.',
+      response: `Session stream authorization is unavailable. Cloud Agent session ${sessionId} was stopped.`,
       sessionId,
       hasError: true,
       statusMessages: [...log.entries()],

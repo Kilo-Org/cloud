@@ -373,7 +373,7 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'session-ingest:sessions.write': firstPartyScope('session-ingest', [CLI, BFF], {
     requiresSession: true,
   }),
-  [SESSION_INGEST_LIVE_CONNECT_SCOPE]: firstPartyScope('session-ingest', [BFF], {
+  [SESSION_INGEST_LIVE_CONNECT_SCOPE]: firstPartyScope('session-ingest', [CLI, BFF], {
     requiresSession: true,
     accountOnly: true,
   }),
@@ -384,7 +384,9 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     requiresSession: true,
     accountOnly: true,
   }),
-  'session-ingest:sessions.share': firstPartyScope('session-ingest', [BFF], {
+  // Sharing the caller's own personal session: the web app and the CLI. Session Ingest treats a UTS
+  // bearer on the share routes as personal-only.
+  'session-ingest:sessions.share': firstPartyScope('session-ingest', [BFF, CLI], {
     requiresSession: true,
   }),
   // A runtime writer's one root session (`session-ingest-runtime.ts`): minted only from a live
@@ -568,9 +570,6 @@ export function utsScopeEntry(scope: string): UtsScopeEntry | null {
  * by `wrangler.dev.jsonc`'s entry and by a Worker running with `WORKER_ENV=development`.
  */
 export const DEVELOPMENT_SCOPE_CLIENT_ADDITIONS: Readonly<Record<string, readonly string[]>> = {
-  // The seed's shared-transcript fixture mints the share capability as the CLI after the local
-  // handoff signs in its synthetic account. Deployed sharing stays web-BFF-only.
-  'session-ingest:sessions.share': ['kilo-cli'],
   'session-sync:grants.exchange': [BFF],
 };
 

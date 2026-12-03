@@ -17,9 +17,9 @@ export const FIXTURE_REVOKED_SUBJECT = 'uts-fixture-revoked-subject';
 /** A subject in `blocked_accounts`. */
 export const FIXTURE_BLOCKED_SUBJECT = 'uts-fixture-blocked-subject';
 /** A session id in `revoked_sids`. */
-export const FIXTURE_REVOKED_SESSION = 'uts-fixture-revoked-session';
+export const FIXTURE_REVOKED_SESSION = '732dd913-4c40-4996-8d1d-0cdeed6a77af';
 /** The session id tokens carry unless a test names another. */
-export const FIXTURE_SESSION = 'uts-fixture-live-session';
+export const FIXTURE_SESSION = 'f15358d0-b1a0-4db6-bbef-4dc7c3acfe91';
 /** The client id tokens carry unless a test names another. */
 export const FIXTURE_CLIENT = 'kilo-cli';
 

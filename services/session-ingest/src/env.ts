@@ -28,6 +28,8 @@ export type Env = Omit<
    * when `USER_BEARER_ACCEPT` also admits UTS; anything else refuses it.
    */
   SESSION_INGEST_RUNTIME_WRITE?: string;
+  /** `legacy-and-uts` admits the CLI's scoped `sessions.write` bearer on the title report. Unset: legacy only. */
+  SESSION_INGEST_UTS_TITLE?: string;
   WORKER_ENV?: string;
   UTS_FEED?: UtsFeedBinding;
   /**

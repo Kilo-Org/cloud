@@ -493,7 +493,7 @@ hold; both default to empty, so a policy without them mints nothing. Every scope
 under `uts` the scopes `uts:subjects.revoke`, `uts:browser-sessions.end`,
 `uts:api-credentials.revoke`, `uts:token-exchange`, `uts:bot-token.mint`, `uts:accounts.import`
 and `uts:accounts.read`, under `bouncer` the scopes `bouncer:decide`,
-`bouncer:usage.write`, `bouncer:signup.decide` and `bouncer:signup.history`, the phase 4
+`bouncer:usage.write` and `bouncer:signup.decide`, the phase 4
 service scopes, and the phase 2 C1 scopes listed in the grant table below, under `web`,
 `webhook-agent-ingest`, `security-auto-analysis`, `code-review`, `session-ingest`,
 `model-eval-ingest`, `session-sync`, `notifications`, `auto-routing` and
@@ -618,10 +618,9 @@ For the Web proof, staging grants `web` only the UTS feed read scope and the cur
 Production grants `web` the `uts` audience's two D151 account scopes (`uts:accounts.import` and
 `uts:accounts.read`), not the feed. The `bouncer` grants are production only because Bouncer
 (`Kilo-Org/bouncer`) runs in production only and accepts only production STS tokens.
-`bouncer:signup.history` is registered for the signup-history import job,
-and no policy grants it yet. The phase 2 C1 grants are production only except the two AI gateway
-scopes for the web app, which run in staging too. Each scope's docblock in
-`packages/sts-contracts/src/scopes.ts` names its senders, and the policy tests pin them.
+The phase 2 C1 grants are production only except the two AI gateway scopes for the web app,
+which run in staging too. Each scope's docblock in `packages/sts-contracts/src/scopes.ts` names
+its senders, and the policy tests pin them.
 Web and Code Review share the Cloud Agent Next session-prepare and balance-bypass scopes;
 only Code Review holds the session-update scope. Web, AI Gateway, and Auto Routing share the
 read-only Benchmark routing-table scope. The token's subject names the caller. The two region
@@ -655,13 +654,13 @@ must bind `sts-local`, the staging STS: its `dev` block may only bind `sts-dev`,
 not deploy, so the binding goes in an `env.local` block named `kilo-mcp-local`, with
 `observability.traces.enabled: false` in every block.
 
-The dual-accept grants each serve one receiver that already accepts the scope from exactly these
-workloads, behind its own switch: `web:usage.record` from `usage-ingest` (the web app's
+These grants each serve one receiver that accepts the scope from exactly these workloads:
+`web:usage.record` from `usage-ingest` (the web app's
 `USAGE_RECORD_AUTH`), `usage-ingest:usage.publish` from `ai-gateway` on `/usage` and
 `/enkrypt-usage` and from `web` on `/exa-usage` (usage-ingest's `USAGE_INGEST_PUBLISH_AUTH`),
 `o11y:api-metrics.write` from `ai-gateway` and `web` and both alerting scopes from `web` (o11y's
 STS service-token receiver), and `ai-gateway-secure-proxy:request.forward` from `ai-gateway` (the
-Secure Proxy's `KILO_AI_GATEWAY_SECURE_PROXY_CREDENTIAL_ACCEPT`). Each receiver repeats the
+Secure Proxy accepts only STS). Each receiver repeats the
 workload check, so a grant alone opens no route to another caller.
 
 `ai-gateway` (Vercel project `kilocode-ai-gateway`, see [Vercel callers](#vercel-callers)) has grants

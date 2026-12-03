@@ -17,6 +17,7 @@ import {
 import { decodeJwt, decodeProtectedHeader } from 'jose';
 import { userBearerAcceptance, userBearerFamily } from '@kilocode/worker-uts-auth';
 import {
+  SESSION_INGEST_DEV_CONNECTIONS_MANAGE_SCOPE,
   SESSION_INGEST_RUNTIME_WRITE_SCOPE,
   SessionIngestRootSessionIdSchema,
   signerOfTokenKid,
@@ -27,11 +28,13 @@ import type { Env } from '../env';
 import { readSessionIngestSecret } from '../secrets';
 import { requestContext } from '../request-context';
 import { resolveConnectionTicket } from '../dos/connection-ticket';
+import type { CliRelayGrant } from '../dos/cli-relay-grant';
 import {
   checkUtsSession,
   developmentUserGate,
   userBearerEnv,
   userGate,
+  type SessionIngestUserRoute,
   type SessionIngestUtsRoute,
 } from '../uts-user-gate';
 import {
@@ -55,9 +58,23 @@ export type KiloJwtAuthVariables = {
   utsUploadOrganizationId?: string | null;
   /** The one root session and tenant a verified runtime Session Ingest token is bound to. */
   runtimeSession?: RuntimeIngestSession;
+  cliRelayGrant?: CliRelayGrant;
 };
 
 type KiloJwtAuthEnv = { Bindings: Env; Variables: KiloJwtAuthVariables };
+
+export function checkCliRelayGrant(
+  env: Env,
+  sub: string,
+  grant: CliRelayGrant,
+  waitUntil: (p: Promise<unknown>) => void
+) {
+  return userGate.checkTokenRecord(
+    { sub, sid: grant.sid, kid: grant.kid, issuedAt: grant.issuedAt },
+    userBearerEnv(env),
+    waitUntil
+  );
+}
 
 export function userBearerMetadata(env: Env): Response | null {
   if (userBearerAcceptance(env.USER_BEARER_ACCEPT)?.uts !== true) return null;
@@ -66,23 +83,15 @@ export function userBearerMetadata(env: Env): Response | null {
   return response.ok ? response : null;
 }
 
-export function selectUtsUserRoute(route: NonNullable<KiloJwtAuthVariables['utsRoute']>) {
-  const method = route === 'read' || route === 'instances' || route === 'dev-cli' ? 'GET' : 'POST';
+export function selectUtsUserRoute(route: NonNullable<SessionIngestUserRoute>) {
+  const method = route === 'read' || route === 'instances' ? 'GET' : 'POST';
   return createMiddleware<KiloJwtAuthEnv>((c, next) => {
     if (route === 'ingest' && c.env.SESSION_INGEST_UTS_INGEST !== 'legacy-and-uts') return next();
-    if (route === 'dev-cli' && c.env.WORKER_ENV !== 'development') return next();
+    if (route === 'title' && c.env.SESSION_INGEST_UTS_TITLE !== 'legacy-and-uts') return next();
     const mode = c.env.USER_BEARER_ACCEPT;
     if (mode && mode !== 'legacy-only' && c.req.raw.method === method) c.set('utsRoute', route);
     return next();
   });
-}
-
-function namesRuntimeScope(token: string): boolean {
-  try {
-    return decodeJwt(token).scope === SESSION_INGEST_RUNTIME_WRITE_SCOPE;
-  } catch {
-    return false;
-  }
 }
 
 /**
@@ -98,10 +107,45 @@ export const selectRuntimeIngestRoute = createMiddleware<KiloJwtAuthEnv>((c, nex
   ) {
     return next();
   }
-  const token = extractBearerToken(c.req.header('Authorization'));
-  if (token && isUtsFamily(token) && namesRuntimeScope(token)) c.set('utsRoute', 'runtime');
+  const token = extractBearerToken(c.req.header('Authorization')) ?? undefined;
+  if (unverifiedScope(token) === SESSION_INGEST_RUNTIME_WRITE_SCOPE) c.set('utsRoute', 'runtime');
   return next();
 });
+
+/**
+ * Select the exact verifier route for CLI upgrades. The unverified scope can only select
+ * the separate development fixture route, which still verifies its own scope and environment.
+ */
+export function selectUtsCliRoute() {
+  return createMiddleware<KiloJwtAuthEnv>((c, next) => {
+    const mode = c.env.USER_BEARER_ACCEPT;
+    if (
+      !mode ||
+      mode === 'legacy-only' ||
+      c.req.raw.method !== 'GET' ||
+      c.req.header('Upgrade') !== 'websocket'
+    ) {
+      return next();
+    }
+    const token = extractBearerToken(c.req.header('Authorization')) ?? c.req.query('token');
+    const fixture =
+      c.env.WORKER_ENV === 'development' &&
+      unverifiedScope(token) === SESSION_INGEST_DEV_CONNECTIONS_MANAGE_SCOPE;
+    c.set('utsRoute', fixture ? 'dev-cli' : 'connect');
+    return next();
+  });
+}
+
+/** The unverified `scope` of a UTS-shaped bearer, read only to pick the verifier route. */
+function unverifiedScope(token: string | undefined): string | null {
+  if (!token || !isUtsFamily(token)) return null;
+  try {
+    const claims = decodeJwt(token);
+    return typeof claims.scope === 'string' ? claims.scope : null;
+  } catch {
+    return null;
+  }
+}
 
 const SESSION_LEAF_DELETE_PATH = /^\/api\/session\/[^/]+$/;
 const CLI_WEBSOCKET_PATH = '/api/user/cli';
@@ -184,6 +228,8 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
   const activeRead = isActiveSessionsRead(c.req.method, c.req.path);
   // The account relay WebSocket consumes a one-use ticket, not a bearer.
   const websocketUpgrade = c.req.header('Upgrade') === 'websocket';
+  const cliWebsocketUpgrade =
+    websocketUpgrade && c.req.method === 'GET' && c.req.path === CLI_WEBSOCKET_PATH;
   if (websocketUpgrade && c.req.method === 'GET' && c.req.path === WEB_WEBSOCKET_PATH) {
     const ticket = c.req.query('ticket');
     if (!ticket) {
@@ -242,6 +288,10 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
 
   let token = extractBearerToken(c.req.header('Authorization'));
   const route = c.get('utsRoute');
+  // Local fixtures and older clients can still use the query bearer.
+  if (token === null && cliWebsocketUpgrade && (route === 'connect' || route === 'dev-cli')) {
+    token = c.req.query('token') ?? null;
+  }
   if (route !== undefined && (route !== 'ingest' || (token && isUtsFamily(token)))) {
     const ctx = requestContext(c);
     const bearerEnv = userBearerEnv(c.env);
@@ -262,6 +312,16 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
       return decision.response;
     }
     if (decision.kind === 'uts') {
+      if (route === 'connect') {
+        if (cliWebsocketUpgrade && decision.caller.clientId !== 'kilo-cli') {
+          return rejectCliWebsocket('invalid-token');
+        }
+        if (!cliWebsocketUpgrade && decision.caller.clientId !== 'kilo-web') {
+          return c.json({ success: false, error: 'Invalid token scope' }, 403, {
+            'cache-control': 'no-store',
+          });
+        }
+      }
       const userId = decision.caller.userId;
       let account;
       try {
@@ -273,6 +333,7 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
         });
       }
       if (!account || account.blocked) {
+        if (cliWebsocketUpgrade) return rejectCliWebsocket('invalid-token');
         return c.json({ success: false, error: 'Invalid or expired token' }, 401, {
           'cache-control': 'no-store',
         });
@@ -282,7 +343,7 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
       // The verified grant behind this token: `live.connect` mints a relay ticket from it, and
       // the ticket carries it so redemption can recheck the same grant.
       const sid = decision.claims.sid;
-      if (typeof sid === 'string') {
+      if (route === 'connect' && !cliWebsocketUpgrade && typeof sid === 'string') {
         c.set('utsSession', {
           sid,
           issuedAt: decision.claims.iat,
@@ -302,15 +363,23 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
         c.set('runtimeSession', { rootSessionId: root.data, organizationId: decision.caller.org });
         c.set('utsUploadOrganizationId', decision.caller.org);
       }
+      if (cliWebsocketUpgrade && (route === 'connect' || route === 'dev-cli')) {
+        const kid = token === null ? undefined : decodeProtectedHeader(token).kid;
+        if (kid === undefined) return rejectCliWebsocket('invalid-token');
+        c.set('cliRelayGrant', {
+          sid: decision.caller.sessionId,
+          kid,
+          issuedAt: decision.claims.iat,
+          expiresAt: decision.claims.exp * 1000,
+          personal: route === 'connect',
+        });
+      }
       return next();
     }
   }
   if (!token && websocketUpgrade) {
     token = c.req.query('token') ?? null;
   }
-
-  const cliWebsocketUpgrade =
-    websocketUpgrade && c.req.method === 'GET' && c.req.path === CLI_WEBSOCKET_PATH;
 
   if (!token) {
     if (cliWebsocketUpgrade) return rejectCliWebsocket('missing-token');

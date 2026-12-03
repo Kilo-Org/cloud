@@ -13,6 +13,7 @@ import {
   rejectUnscopedUtsBearer,
   rejectUtsBearerOnInvalidation,
   selectRuntimeIngestRoute,
+  selectUtsCliRoute,
   selectUtsUserRoute,
   userBearerMetadata,
   type KiloJwtAuthVariables,
@@ -147,7 +148,7 @@ app.get(webRouteCredentialMetadataPath, async (c, next) => {
 // Opt in by method and path. Unlisted endpoints keep accepting only their existing credentials.
 app.on('POST', '/api/session', selectUtsUserRoute('write'));
 app.on('POST', '/api/session/:sessionId/ingest', selectUtsUserRoute('ingest'));
-app.on('GET', '/api/user/cli', selectUtsUserRoute('dev-cli'));
+app.on('GET', '/api/user/cli', selectUtsCliRoute());
 app.on(
   'GET',
   [
@@ -162,6 +163,7 @@ app.on(
   ['/api/session/:sessionId/share', '/api/session/:sessionId/unshare'],
   selectUtsUserRoute('share')
 );
+app.on('POST', '/api/session/:sessionId/title', selectUtsUserRoute('title'));
 // The account-wide relay ticket mint: a UTS `live.connect` grant, personal by construction.
 app.on('POST', '/api/user/web-ticket', selectUtsUserRoute('connect'));
 app.on('GET', '/api/sessions/active', requireWebRouteCredential('active', 'GET'));

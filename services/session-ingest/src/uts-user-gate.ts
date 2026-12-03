@@ -33,6 +33,7 @@ export type SessionIngestUserRoute =
   | 'connect'
   | 'instances'
   | 'ingest'
+  | 'title'
   | 'runtime';
 export type SessionIngestUtsRoute = SessionIngestUserRoute | 'dev-cli';
 
@@ -42,6 +43,9 @@ const userGateConfig: UtsUserGateConfig<SessionIngestUserRoute> = {
     read: { scope: 'session-ingest:sessions.read', requiresSession: true, org: 'forbidden' },
     write: { scope: 'session-ingest:sessions.write', requiresSession: true, org: 'forbidden' },
     ingest: { scope: 'session-ingest:sessions.write', requiresSession: true, org: 'optional' },
+    // The reported title of the caller's own personal session: the same row a `sessions.write`
+    // ingest already titles. The handler restricts a UTS bearer to personal rows.
+    title: { scope: 'session-ingest:sessions.write', requiresSession: true, org: 'forbidden' },
     share: { scope: 'session-ingest:sessions.share', requiresSession: true, org: 'forbidden' },
     connect: {
       scope: SESSION_INGEST_LIVE_CONNECT_SCOPE,

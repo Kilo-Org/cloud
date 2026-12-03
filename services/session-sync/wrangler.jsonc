@@ -36,7 +36,6 @@
   ],
   "vars": {
     "ENVIRONMENT": "production",
-    "INTERNAL_CREDENTIAL_ACCEPT": "legacy-and-sts",
     "STS_ENVIRONMENT": "production",
     "STS_RESOURCE_ORIGIN": "https://session-sync.kiloapps.io",
     "USER_TENANT_SESSIONS": "10000",
@@ -66,6 +65,14 @@
       "binding": "UTS_FEED",
       "service": "uts-feed",
       "entrypoint": "FeedReader",
+      "props": { "caller": "session-sync" },
+    },
+    // UTS consumes the one-use live tickets this Worker redeems (contract C3). The binding's
+    // caller is this Worker's deployed name; UTS lists it for the `session-sync-live` audience.
+    {
+      "binding": "UTS_TICKETS",
+      "service": "uts",
+      "entrypoint": "TicketRedeemer",
       "props": { "caller": "session-sync" },
     },
   ],
@@ -169,6 +176,12 @@
           "binding": "UTS_FEED",
           "service": "uts-feed-local",
           "entrypoint": "FeedReader",
+          "props": { "caller": "session-sync-local" },
+        },
+        {
+          "binding": "UTS_TICKETS",
+          "service": "uts-local",
+          "entrypoint": "TicketRedeemer",
           "props": { "caller": "session-sync-local" },
         },
       ],

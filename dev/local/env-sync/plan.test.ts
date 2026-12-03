@@ -442,6 +442,16 @@ test('auto-creates blank shared callback secrets before syncing worker dev vars'
   }
 });
 
+test('model eval uses only the local issuer and no Secrets Store bindings', () => {
+  const rendered = renderStrictWorker('services/model-eval-ingest');
+  assert.equal(rendered.vars.STS_ISSUER, stsOrigin);
+  assert.equal(
+    rendered.vars.STS_RESOURCE_ORIGIN,
+    `http://localhost:${getService('cloudflare-model-eval-ingest').port}`
+  );
+  assert.deepEqual(rendered.secrets_store_secrets, []);
+});
+
 test('renders the native session sync worker from its strict local profile', () => {
   const syncDir = 'services/session-sync';
   const rendered = renderStrictWorker(syncDir);
@@ -794,10 +804,10 @@ test('preserves an existing generated local Secrets Store secret', () => {
 test('refreshes an existing source-backed local Secrets Store secret', () => {
   const repo = createRepo({
     '.env.local': 'NEXTAUTH_SECRET=local-nextauth-secret\n',
-    'services/model-eval-ingest/package.json': JSON.stringify({
+    [`${annotatedSecretWorkerDir}/package.json`]: JSON.stringify({
       scripts: { dev: 'wrangler dev' },
     }),
-    'services/model-eval-ingest/wrangler.jsonc': `{
+    [`${annotatedSecretWorkerDir}/wrangler.jsonc`]: `{
       "secrets_store_secrets": [{
         "binding": "NEXTAUTH_SECRET",
         "store_id": "store-id",
@@ -807,7 +817,7 @@ test('refreshes an existing source-backed local Secrets Store secret', () => {
   });
   try {
     withFakePnpm('NEXTAUTH_SECRET_PROD\n', () => {
-      const plan = computePlan(repo.root, new Set(['cloudflare-model-eval-ingest']));
+      const plan = computePlan(repo.root, new Set([annotatedSecretService]));
       assert.equal(plan.secretStoreAutoCreates.length, 1);
       assert.equal(plan.secretStoreAutoCreates[0]?.value, 'local-nextauth-secret');
     });
@@ -819,10 +829,10 @@ test('refreshes an existing source-backed local Secrets Store secret', () => {
 test('check mode accepts an existing source-backed local Secrets Store secret', () => {
   const repo = createRepo({
     '.env.local': 'NEXTAUTH_SECRET=local-nextauth-secret\n',
-    'services/model-eval-ingest/package.json': JSON.stringify({
+    [`${annotatedSecretWorkerDir}/package.json`]: JSON.stringify({
       scripts: { dev: 'wrangler dev' },
     }),
-    'services/model-eval-ingest/wrangler.jsonc': `{
+    [`${annotatedSecretWorkerDir}/wrangler.jsonc`]: `{
       "secrets_store_secrets": [{
         "binding": "NEXTAUTH_SECRET",
         "store_id": "store-id",
@@ -832,7 +842,7 @@ test('check mode accepts an existing source-backed local Secrets Store secret', 
   });
   try {
     withFakePnpm('NEXTAUTH_SECRET_PROD\n', () => {
-      const plan = computePlan(repo.root, new Set(['cloudflare-model-eval-ingest']), false);
+      const plan = computePlan(repo.root, new Set([annotatedSecretService]), false);
       assert.deepEqual(plan.secretStoreAutoCreates, []);
     });
   } finally {
@@ -855,10 +865,10 @@ test('checks independent local Secrets Store persistence directories concurrentl
         "secret_name": "NEXTAUTH_SECRET_PROD"
       }]
     }`,
-    'services/model-eval-ingest/package.json': JSON.stringify({
+    [`${annotatedSecretWorkerDir}/package.json`]: JSON.stringify({
       scripts: { dev: 'wrangler dev' },
     }),
-    'services/model-eval-ingest/wrangler.jsonc': `{
+    [`${annotatedSecretWorkerDir}/wrangler.jsonc`]: `{
       "secrets_store_secrets": [{
         "binding": "INTERNAL_API_SECRET",
         "store_id": "store-id",
@@ -872,7 +882,7 @@ test('checks independent local Secrets Store persistence directories concurrentl
   try {
     const plan = await computePlanAsync(
       repo.root,
-      new Set(['cloudflare-scim-sync', 'cloudflare-model-eval-ingest']),
+      new Set(['cloudflare-scim-sync', annotatedSecretService]),
       false,
       {
         concurrency: 2,
@@ -890,20 +900,20 @@ test('checks independent local Secrets Store persistence directories concurrentl
     );
 
     assert.equal(maxActive, 2);
-    assert.deepEqual(calls.sort(), ['services/model-eval-ingest', 'services/scim-sync']);
+    assert.deepEqual(calls.sort(), [annotatedSecretWorkerDir, 'services/scim-sync']);
     assert.deepEqual(plan.secretStoreAutoCreates, []);
   } finally {
     repo.cleanup();
   }
 });
 
-test('auto-creates model eval NEXTAUTH Secrets Store binding from .env.local', () => {
+test('auto-creates a NEXTAUTH Secrets Store binding from .env.local', () => {
   const repo = createRepo({
     '.env.local': 'NEXTAUTH_SECRET=local-nextauth-secret\n',
-    'services/model-eval-ingest/package.json': JSON.stringify({
+    [`${annotatedSecretWorkerDir}/package.json`]: JSON.stringify({
       scripts: { dev: 'wrangler dev' },
     }),
-    'services/model-eval-ingest/wrangler.jsonc': `{
+    [`${annotatedSecretWorkerDir}/wrangler.jsonc`]: `{
       "secrets_store_secrets": [
         {
           "binding": "NEXTAUTH_SECRET",
@@ -915,12 +925,12 @@ test('auto-creates model eval NEXTAUTH Secrets Store binding from .env.local', (
   });
   try {
     withFakePnpm('', () => {
-      const plan = computePlan(repo.root, new Set(['cloudflare-model-eval-ingest']));
+      const plan = computePlan(repo.root, new Set([annotatedSecretService]));
       assert.equal(plan.missingEnvLocal, false);
       assert.deepEqual(plan.secretStoreWarnings, []);
       assert.equal(plan.secretStoreAutoCreates.length, 1);
       assert.deepEqual(plan.secretStoreAutoCreates[0], {
-        workerDir: 'services/model-eval-ingest',
+        workerDir: annotatedSecretWorkerDir,
         binding: {
           binding: 'NEXTAUTH_SECRET',
           store_id: 'store-id',
@@ -996,10 +1006,10 @@ test('only provisions the selected local binding, not the production binding', (
       'GATEWAY_TOKEN_SECRET_DEV=dev-gateway-secret-kiloclaw-dev',
       '',
     ].join('\n'),
-    'services/model-eval-ingest/package.json': JSON.stringify({
-      scripts: { dev: 'wrangler dev --env local --name model-eval-ingest' },
+    [`${annotatedSecretWorkerDir}/package.json`]: JSON.stringify({
+      scripts: { dev: `wrangler dev --env local --name ${annotatedSecretService}` },
     }),
-    'services/model-eval-ingest/wrangler.jsonc': `{
+    [`${annotatedSecretWorkerDir}/wrangler.jsonc`]: `{
       "secrets_store_secrets": [
         {
           "binding": "GATEWAY_TOKEN_SECRET",
@@ -1022,12 +1032,12 @@ test('only provisions the selected local binding, not the production binding', (
   });
   try {
     withFakePnpm('', () => {
-      const plan = computePlan(repo.root, new Set(['cloudflare-model-eval-ingest']));
+      const plan = computePlan(repo.root, new Set([annotatedSecretService]));
       assert.equal(plan.missingEnvLocal, false);
       assert.deepEqual(plan.secretStoreWarnings, []);
       assert.deepEqual(plan.secretStoreAutoCreates, [
         {
-          workerDir: 'services/model-eval-ingest',
+          workerDir: annotatedSecretWorkerDir,
           binding: {
             binding: 'GATEWAY_TOKEN_SECRET',
             store_id: 'store-id',
@@ -1051,11 +1061,11 @@ test('does not execute unrelated @exec annotations while discovering filtered se
       'DEV_CREATOR=',
       '',
     ].join('\n'),
-    'services/model-eval-ingest/package.json': JSON.stringify({
+    [`${annotatedSecretWorkerDir}/package.json`]: JSON.stringify({
       scripts: { dev: 'wrangler dev' },
     }),
-    'services/model-eval-ingest/.dev.vars.example': 'KEEP_ME=1\n',
-    'services/model-eval-ingest/wrangler.jsonc': `{
+    [`${annotatedSecretWorkerDir}/.dev.vars.example`]: 'KEEP_ME=1\n',
+    [`${annotatedSecretWorkerDir}/wrangler.jsonc`]: `{
       "secrets_store_secrets": [
         {
           "binding": "DEV_CREATOR",
@@ -1067,12 +1077,12 @@ test('does not execute unrelated @exec annotations while discovering filtered se
   });
   try {
     withFakePnpm('', () => {
-      const plan = computePlan(repo.root, new Set(['cloudflare-model-eval-ingest']));
+      const plan = computePlan(repo.root, new Set([annotatedSecretService]));
       assert.equal(plan.missingEnvLocal, false);
       assert.deepEqual(plan.secretStoreAutoCreates, []);
       assert.deepEqual(plan.secretStoreWarnings, [
         {
-          workerDir: 'services/model-eval-ingest',
+          workerDir: annotatedSecretWorkerDir,
           bindings: [
             {
               binding: 'DEV_CREATOR',

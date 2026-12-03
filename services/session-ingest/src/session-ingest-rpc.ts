@@ -119,6 +119,10 @@ import { app } from './app';
 import { mapSessionEventRow, notifyUserSessionEvent } from './session-events';
 import { cloneSessionIntoDestination } from './clone/session-clone';
 import {
+  readCommittedSessionRetirement,
+  sessionRetirementForCreation,
+} from './services/session-creation-fence';
+import {
   canCreateCliSessionForUser,
   USER_SESSION_ADMISSION_ERROR,
 } from './services/user-session-admission';
@@ -417,17 +421,18 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
 
     const inputGitUrl = parsed.gitUrl === undefined ? undefined : normalizeGitUrl(parsed.gitUrl);
 
-    // Require available ingest storage before any clone or row write, so the
-    // caller learns the destination cannot accept data instead of receiving a
-    // ready result it cannot use. A probe error keeps create available.
+    if (
+      parsed.cloneFromKiloSessionId !== undefined &&
+      (await readCommittedSessionRetirement(this.env, parsed.kiloUserId, parsed.sessionId))
+    ) {
+      return { status: 'rejected', code: 'session_retired' };
+    }
+
+    // Keep the probe for worktree and older deletes that wrote only a DO tombstone.
     let destinationRetired = false;
     try {
       destinationRetired = await withDORetry(
-        () =>
-          getSessionIngestDO(this.env, {
-            kiloUserId: parsed.kiloUserId,
-            sessionId: parsed.sessionId,
-          }),
+        () => getSessionIngestDO(this.env, parsed),
         stub => stub.isDeleted(),
         'SessionIngestDO.isDeleted'
       );
@@ -473,6 +478,11 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
         destinationOrganizationId: parsed.organizationId ?? null,
         destinationTitle: parsed.title,
         upToMessageId: parsed.cloneUpToMessageId,
+      }).catch(async error => {
+        if (await readCommittedSessionRetirement(this.env, parsed.kiloUserId, parsed.sessionId)) {
+          return { status: 'rejected', code: 'session_retired' } as const;
+        }
+        throw error;
       });
 
       if (outcome.status === 'rejected') return { status: 'rejected', code: outcome.code };
@@ -484,6 +494,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
     let persistedRow: CliSessionsV2Row | undefined;
     try {
       const inserted = await this.#insertCloudAgentRootSession(parsed, inputGitUrl);
+      if (!inserted) return { status: 'rejected', code: 'session_retired' };
       existingRow = inserted.existingRow;
       persistedRow = inserted.persistedRow;
     } catch (error) {
@@ -511,7 +522,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
             kiloUserId: parsed.kiloUserId,
             sessionId: parsed.sessionId,
           }),
-        stub => stub.resetCloneStage(),
+        stub => stub.resetCloneStage(parsed.kiloUserId, parsed.sessionId),
         'SessionIngestDO.resetCloneStage'
       );
       throw error;
@@ -579,18 +590,17 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
   /**
    * Insert (or idempotently claim) the cli_sessions_v2 root row for a Cloud
    * Agent session. Runs the admission check and the identity-conflict check in
-   * one short transaction. No Durable Object or R2 work runs inside it.
+   * one short transaction.
    */
   async #insertCloudAgentRootSession(
     parsed: CreateSessionForCloudAgentParams,
     inputGitUrl: string | undefined
-  ): Promise<{
-    existingRow: CliSessionsV2Row | undefined;
-    persistedRow: CliSessionsV2Row | undefined;
-  }> {
+  ) {
     const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
 
     return db.transaction(async tx => {
+      const retirement = await sessionRetirementForCreation(tx, parsed);
+      if (retirement.kind === 'retired') return undefined;
       if (!(await canCreateCliSessionForUser(tx, parsed.kiloUserId))) {
         throw new Error(USER_SESSION_ADMISSION_ERROR);
       }
@@ -1654,7 +1664,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
               kiloUserId: parsed.kiloUserId,
               sessionId: parsed.sessionId,
             }),
-          stub => stub.resetCloneStage(),
+          stub => stub.resetCloneStage(parsed.kiloUserId, parsed.sessionId),
           'SessionIngestDO.resetCloneStage'
         );
       } catch (error) {

@@ -397,6 +397,11 @@ export const WORKSPACE_DELETING = 'workspace_deleting';
 export const WORKSPACE_UNAVAILABLE = 'workspace_unavailable';
 /** Stable conflict returned when a workspace's derived identity is inconsistent. */
 export const WORKSPACE_IDENTITY_CONFLICT = 'workspace_identity_conflict';
+/**
+ * Stable retryable conflict returned when a personal session delete lost two
+ * write-write races; the caller may retry the same request.
+ */
+export const SESSION_DELETE_RETRY = 'session_delete_retry';
 
 export const deleteHostedWorkspaceSessionSchema = z
   .object({

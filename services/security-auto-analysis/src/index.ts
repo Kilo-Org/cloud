@@ -15,7 +15,6 @@ import { verifyCallbackToken } from '@kilocode/worker-utils';
 import { STS_SECURITY_AUTO_ANALYSIS_INTERNAL_CALL } from '@kilocode/sts-contracts';
 import {
   createInternalServiceReceiver,
-  type InternalReceiverEnv,
   type InternalRouteContract,
 } from '@kilocode/worker-utils/internal-service-receiver';
 import {
@@ -48,15 +47,11 @@ import { legacyCallbackRefusal } from './callback-credential.js';
 import { SECURITY_CALLBACK_BINDING_PATH } from '@kilocode/worker-utils/security-callback-binding';
 import { receiveSecurityCallback } from './callback-binding.js';
 
-/**
- * Compares the internal API secret for one route family and reports each acceptance for the
- * item-9 counter (design section 9.4). Resolves the refusal to send, or null when it admits.
- */
-async function internalAuthRefusal(
+/** Dispatch keeps its own shared-secret admission, independent of the Web controls. */
+async function dispatchRefusal(
   request: Request,
   env: CloudflareEnv,
-  ctx: ExecutionContext | undefined,
-  route: string
+  ctx: ExecutionContext | undefined
 ): Promise<Response | null> {
   const internalSecret = await readSecurityAutoAnalysisSecret(env, 'INTERNAL_API_SECRET', ctx);
   const authHeader = request.headers.get('x-internal-api-key');
@@ -65,7 +60,7 @@ async function internalAuthRefusal(
   }
   observeInternalAuth(
     'security-auto-analysis',
-    route,
+    'dispatch',
     'legacy_shared_secret',
     callerLabel(request.headers.get(INTERNAL_CALLER_HEADER))
   );
@@ -94,25 +89,16 @@ const receiver = createInternalServiceReceiver({
   routes: Object.values(WEB_ROUTES),
 });
 
-/**
- * The web app's routes: `INTERNAL_CREDENTIAL_ACCEPT` selects the shared secret, an STS token or
- * either (`@kilocode/worker-utils/internal-service-receiver`). `/internal/dispatch` and the two
- * callback receivers keep their own checks.
- */
+/** Web controls require STS; dispatch and callbacks keep their independent checks. */
 function webInternalRefusal(
   request: Request,
   env: CloudflareEnv,
   ctx: ExecutionContext | undefined,
   route: InternalRouteContract
 ): Promise<Response | null> {
-  const receiverEnv: CloudflareEnv & InternalReceiverEnv = env;
-  return receiver.admit(
-    request,
-    receiverEnv,
-    route,
-    () => internalAuthRefusal(request, env, ctx, route.label),
-    { waitUntil: promise => ctx?.waitUntil(promise) }
-  );
+  return receiver.admitSts(request, env, route, {
+    waitUntil: promise => ctx?.waitUntil(promise),
+  });
 }
 
 async function handleFetch(
@@ -135,13 +121,12 @@ async function handleFetch(
   }
 
   if (request.method === 'GET' && url.pathname === '/.well-known/oauth-protected-resource') {
-    const receiverEnv: CloudflareEnv & InternalReceiverEnv = env;
-    const metadata = receiver.protectedResourceMetadata(receiverEnv);
+    const metadata = receiver.stsProtectedResourceMetadata(env);
     if (metadata !== null) return metadata;
   }
 
   if (request.method === 'POST' && url.pathname === '/internal/dispatch') {
-    const refusal = await internalAuthRefusal(request, env, ctx, 'dispatch');
+    const refusal = await dispatchRefusal(request, env, ctx);
     if (refusal !== null) return refusal;
 
     const result = await dispatchDueOwners(env, undefined, ctx);

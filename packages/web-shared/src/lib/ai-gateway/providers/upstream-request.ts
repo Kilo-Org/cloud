@@ -529,13 +529,8 @@ async function sendUpstreamFetch({
   try {
     const targetUrl = resolveUrl();
     let outgoing: { url: string; headers: Headers; body: string | FormData };
-    let credentialMode: 'legacy' | 'sts' | null = null;
     if (provider.secureProxy) {
       const credential = await secureProxyCredential({
-        legacySecret: () =>
-          typeof provider.apiKey === 'string'
-            ? provider.apiKey
-            : resolveProviderApiKey(provider.apiKey),
         proxyUrl: provider.secureProxy.url,
         signal: combinedSignal,
       });
@@ -561,7 +556,6 @@ async function sendUpstreamFetch({
           notInvoked: true,
         };
       }
-      credentialMode = credential.mode;
       outgoing = buildSecureProxyRequest({
         proxyUrl: provider.secureProxy.url,
         authorization: credential.authorization,
@@ -618,11 +612,9 @@ async function sendUpstreamFetch({
       method,
       headers: outgoing.headers,
       body: outgoing.body,
-      // The URL policy runs on every built deployment and answers a proxy redirect itself; its
-      // `'manual'` never forwards the token to the redirect target. Without the policy (local
-      // development and tests) an `sts` hop refuses a redirect outright. The legacy bearer keeps
-      // its behaviour.
-      redirect: enforceUrlPolicy ? 'manual' : credentialMode === 'sts' ? 'error' : 'follow',
+      // Built deployments handle redirects in the URL policy without forwarding the token.
+      // Without that policy, a secure proxy request still refuses redirects.
+      redirect: enforceUrlPolicy ? 'manual' : provider.secureProxy ? 'error' : 'follow',
       duplex: 'half',
       signal: combinedSignal,
       ...(dispatcher ? { dispatcher } : {}),

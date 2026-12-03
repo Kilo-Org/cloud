@@ -1490,6 +1490,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           ? null
           : createFailure('BAD_REQUEST', 'Registration does not match the existing session intent');
       }
+      const botRefusal = await this.botRegistrationRefusal(
+        validated.data,
+        runtimeAuthorizationSeal !== undefined
+      );
+      if (botRefusal !== null) return botRefusal;
       if (validated.data.clone === undefined) markHistoryHydrated(this.ctx.storage);
       this.ctx.storage.kv.delete(DELETE_GENERATION_KEY);
       await this.ctx.storage.put(REGISTRATION_KEY, registration);
@@ -1513,6 +1518,39 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       return createFailure('INTERNAL', 'Session registration failed');
     }
     return this.admissionAck(message.messageId);
+  }
+
+  /**
+   * The bot invariant every first registration keeps, checked in its queue turn before it commits.
+   * A session holding a stored bot reservation registers only as that bot: the flag, the matching
+   * reservation and live lease, the lease's token and no user seal. A bot registration needs that
+   * reservation. So the flag Stop and Delete read agrees with the stored authority handles read.
+   * Later metadata writes carry the registered auth forward unchanged.
+   */
+  private async botRegistrationRefusal(
+    metadata: SessionMetadata,
+    userSealed: boolean
+  ): Promise<ReturnType<typeof createFailure> | null> {
+    if (!metadata.auth.botRuntime) {
+      return (await this.botRuntime.hasReservation())
+        ? createFailure('BAD_REQUEST', 'Bot runtime reservation denied')
+        : null;
+    }
+    const bot = await this.botRuntime.read();
+    const now = Date.now() / 1000;
+    return !bot ||
+      userSealed ||
+      metadata.identity.sessionId !== this.sessionId ||
+      bot.reservation.binding.subject !== metadata.identity.userId ||
+      bot.reservation.binding.organizationId !== (metadata.identity.orgId ?? null) ||
+      bot.reservation.kiloSessionId !== metadata.auth.kiloSessionId ||
+      bot.reservation.initialMessageId !== metadata.initialMessage?.id ||
+      bot.reservation.deadline <= now ||
+      bot.lease.state !== 'active' ||
+      bot.lease.expiresAt <= now ||
+      bot.lease.token !== metadata.auth.kilocodeToken
+      ? createFailure('BAD_REQUEST', 'Bot runtime reservation denied')
+      : null;
   }
 
   async reserveBotRuntime(reservation: BotReservation, launchToken: string) {
@@ -1695,26 +1733,12 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       };
     }
     const serialized = serializeSessionMetadata(metadata);
+    const botRefusal = await this.botRegistrationRefusal(
+      metadata,
+      runtimeAuthorizationSeal !== undefined
+    );
+    if (botRefusal !== null) return { ...botRefusal, rejectionReason: 'intent_mismatch' };
     if (metadata.auth.botRuntime) {
-      const bot = await this.botRuntime.read();
-      if (
-        !bot ||
-        metadata.identity.sessionId !== this.sessionId ||
-        bot.reservation.binding.subject !== metadata.identity.userId ||
-        bot.reservation.binding.organizationId !== (metadata.identity.orgId ?? null) ||
-        bot.reservation.kiloSessionId !== metadata.auth.kiloSessionId ||
-        bot.reservation.initialMessageId !== metadata.initialMessage?.id ||
-        bot.reservation.deadline <= Date.now() / 1000 ||
-        bot.lease.state !== 'active' ||
-        bot.lease.expiresAt <= Date.now() / 1000 ||
-        bot.lease.token !== metadata.auth.kilocodeToken ||
-        runtimeAuthorizationSeal !== undefined
-      ) {
-        return {
-          ...createFailure('BAD_REQUEST', 'Bot runtime reservation denied'),
-          rejectionReason: 'intent_mismatch',
-        };
-      }
       const ownership = createSessionForCloudAgentSchema.safeParse(botOwnership);
       if (
         !ownership.success ||
@@ -1739,13 +1763,6 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           rejectionReason: 'intent_mismatch',
         };
       }
-    } else if (await this.botRuntime.hasReservation()) {
-      // A stored bot reservation makes this session a bot runtime's: only the bot's own
-      // registration, with no user seal, may claim it.
-      return {
-        ...createFailure('BAD_REQUEST', 'Bot runtime reservation denied'),
-        rejectionReason: 'intent_mismatch',
-      };
     }
     // Finish seeding before metadata can make a registration retry return success.
     if (initialCommands !== undefined) await this.cacheAvailableCommands(initialCommands);

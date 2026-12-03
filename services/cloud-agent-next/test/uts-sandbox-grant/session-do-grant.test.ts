@@ -225,12 +225,15 @@ type BotRegistration = {
   seal?: boolean;
   /** What the session stores before it registers. */
   reservation?: 'match' | 'none' | 'mismatch';
+  /** The split registration or the create with its initial admission. */
+  via?: 'split' | 'initial';
 };
 
 async function launchBot({
   flag = true,
   seal = false,
   reservation = 'match',
+  via = 'split',
 }: BotRegistration = {}) {
   const sessionId = `workspace_${crypto.randomUUID()}`;
   const sandboxId = await generateSandboxId(sessionId);
@@ -286,9 +289,7 @@ async function launchBot({
         expiresAt: now + 30 * 60,
         state: 'active',
       });
-    return instance.registerSessionFromMetadata(
-      {
-        metadata: parseSessionMetadata({
+    const metadata = parseSessionMetadata({
           metadataSchemaVersion: 2,
           identity: {
             sessionId,
@@ -310,10 +311,23 @@ async function launchBot({
           },
           initialMessage: { id: initialMessageId, turn: { type: 'prompt', prompt: 'Run' } },
           lifecycle: { version: 1, timestamp: 1 },
-        }),
-        sandboxSelection: { provider: 'cloudflare-containers' },
-        ...(seal ? { runtimeAuthorizationSeal: await userSeal(sessionId, authorizationId) } : {}),
-      },
+        });
+    const common = {
+      metadata,
+      sandboxSelection: { provider: 'cloudflare-containers' as const },
+      ...(seal ? { runtimeAuthorizationSeal: await userSeal(sessionId, authorizationId) } : {}),
+    };
+    if (via === 'initial') {
+      return instance.createSessionWithInitialAdmission({
+        ...common,
+        message: {
+          messageId: initialMessageId,
+          turn: { type: 'prompt', prompt: 'Run' },
+          agent: { mode: 'code', model: 'test/model' },
+        },
+      });
+    }
+    return instance.registerSessionFromMetadata(common,
       {
         sessionId: kiloSessionId,
         cloudAgentSessionId: sessionId,
@@ -1323,9 +1337,11 @@ describe('C5 sandbox grant through the Session DO', () => {
       Object.assign(env, { RUNTIME_HANDLE_ISSUER: 'legacy' });
     });
 
-    it('serves a reserved bot runtime its lease-backed handle until Stop and Delete', async () => {
-      const { stub, peer, kiloToken, registered } = await launchBot();
-      expect(registered).toEqual({ success: true });
+    it.each(['split', 'initial'] as const)(
+      'serves a reserved bot runtime its lease-backed handle until Stop and Delete (%s)',
+      async via => {
+      const { stub, peer, kiloToken, registered } = await launchBot({ via });
+      expect(registered).toMatchObject({ success: true });
       await becomeCurrent(stub, ATTEMPT.attemptId);
       const handle = await stub.issueRuntimeCredentialProxyGrant(fence('alloc_bot'), ATTEMPT);
       if (typeof handle !== 'string') throw new Error('expected the bot handle');
@@ -1377,13 +1393,18 @@ describe('C5 sandbox grant through the Session DO', () => {
       await expect(
         stub.resolveRuntimeCredentialProxyGrant(handle, undefined, 'kilo-gateway')
       ).resolves.toBeNull();
-    });
+      }
+    );
 
-    it.each([204, 503])(
-      'revokes a reserved bot on Delete with no Stop first (UTS answers %s first)',
-      async firstStatus => {
-        const { stub, peer, kiloToken, registered } = await launchBot();
-        expect(registered).toEqual({ success: true });
+    it.each([
+      { via: 'split', firstStatus: 204 },
+      { via: 'split', firstStatus: 503 },
+      { via: 'initial', firstStatus: 204 },
+    ] as const)(
+      'revokes a reserved bot on Delete with no Stop first ($via; UTS answers $firstStatus first)',
+      async ({ via, firstStatus }) => {
+        const { stub, peer, kiloToken, registered } = await launchBot({ via });
+        expect(registered).toMatchObject({ success: true });
         await becomeCurrent(stub, ATTEMPT.attemptId);
         const handle = await stub.issueRuntimeCredentialProxyGrant(fence('alloc_bot'), ATTEMPT);
         if (typeof handle !== 'string') throw new Error('expected the bot handle');
@@ -1431,7 +1452,7 @@ describe('C5 sandbox grant through the Session DO', () => {
       }
     );
 
-    it.each([
+    it.each(([
       { case: 'no flag with a user seal', flag: false, seal: true, reservation: 'match' },
       { case: 'no flag and no seal', flag: false, seal: false, reservation: 'match' },
       { case: 'the flag with a user seal', flag: true, seal: true, reservation: 'match' },
@@ -1442,13 +1463,16 @@ describe('C5 sandbox grant through the Session DO', () => {
         seal: false,
         reservation: 'mismatch',
       },
-    ] as const)('refuses a registration with $case', async ({ flag, seal, reservation }) => {
-      const { stub, registered } = await launchBot({ flag, seal, reservation });
+    ] as const).flatMap(arm => (['split', 'initial'] as const).map(via => ({ ...arm, via }))))(
+      'refuses a $via registration with $case',
+      async ({ flag, seal, reservation, via }) => {
+      const { stub, registered } = await launchBot({ flag, seal, reservation, via });
       expect(registered).toMatchObject({ success: false });
       await expect(
         stub.issueRuntimeCredentialProxyGrant(fence('alloc_bot'), ATTEMPT)
       ).resolves.not.toEqual(expect.any(String));
-    });
+      }
+    );
 
     it('refuses a user runtime a handle without its sandbox grant', async () => {
       const { stub } = await launch();

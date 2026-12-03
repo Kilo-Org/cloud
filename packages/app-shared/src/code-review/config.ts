@@ -33,6 +33,15 @@ export type ManuallyAddedRepositoryInput = {
   private: boolean;
 };
 
+// Wire shape of a per-repository source-branch exclusion. Mirrors the tRPC
+// input/output contract (camelCase); the persisted snake_case shape lives in
+// RepositoryExcludedBaseBranchesSchema in @kilocode/db/schema-types.
+export type RepositoryExcludedBaseBranchesInput = {
+  repositoryId: number | string;
+  repoFullName: string;
+  branches: string[];
+};
+
 // Wire shape of the Code Reviewer council config. Its keys are snake_case,
 // matching the route input and the persisted shape
 // (CodeReviewCouncilConfigSchema in @kilocode/db/schema-types). Kept loose on
@@ -71,6 +80,10 @@ export type CodeReviewConfigPatch = Partial<{
   repositorySelectionMode: 'all' | 'selected';
   selectedRepositoryIds: (number | string)[];
   repositoryModelOverrides: RepositoryModelOverrideInput[];
+  /** Source branches excluded from automatic reviews, owner-wide on this platform. The key is legacy. */
+  excludedBaseBranches: string[];
+  /** Source branches excluded from automatic reviews, per repository. The key is legacy. */
+  repositoryExcludedBaseBranches: RepositoryExcludedBaseBranchesInput[];
   disableReviewMd: boolean;
   reviewGuidelineSourceRepositories: string[];
   /** GitHub only: skip automated reviews of PRs opened by bot accounts. */

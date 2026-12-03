@@ -12,9 +12,8 @@ import { z } from 'zod';
  *   preview deployment set to `sts` sends nothing. A process outside Vercel (local development)
  *   sends only to o11y's local origin, minting from the issuer its own `STS_URL` names: staging
  *   STS, or the loopback issuer `sts-local` serves.
- * Any other value sends nothing. o11y must accept STS (`ADMIN_CREDENTIAL_ACCEPT=legacy-and-sts`
- * with its `STS_ENVIRONMENT`) before a sender moves to `sts`; rollback is this switch back to
- * `legacy`, before touching o11y.
+ * Any other value sends nothing. o11y accepts only STS service tokens now (`STS_ENVIRONMENT`
+ * names the issuer), so a `legacy` sender is refused; move the sender to `sts`.
  *
  * This module imports no STS code, so a `legacy` deployment never loads the token client or the
  * Vercel OIDC exchange; `api-metrics-sts.ts` holds them and is imported only for an STS send.
@@ -24,17 +23,19 @@ export const ApiMetricsSenderAuthSchema = z.preprocess(
   z.enum(['legacy', 'sts']).default('legacy')
 );
 
-/**
- * o11y's origin in each STS environment it serves, the `RESOURCE_ORIGINS` of
- * `services/o11y/src/admin-middleware.ts`: the only places an STS token is sent. o11y has no
- * Vercel staging deployment, so staging STS serves only the local o11y, on loopback.
- */
-export const O11Y_STS_ORIGINS = {
-  production: 'https://o11y.kiloapps.io',
-  staging: 'http://localhost:8801',
-} as const satisfies Record<StsEnvironment, string>;
+export type O11yStsEnvironment = StsEnvironment;
 
-export type O11yStsEnvironment = keyof typeof O11Y_STS_ORIGINS;
+/** Match the local launcher's offset without loosening the production destination. */
+export function o11yStsOriginOf(
+  environment: O11yStsEnvironment,
+  runtime: VercelRuntime
+): string | null {
+  if (environment === 'production') return 'https://o11y.kiloapps.io';
+  const offset = Number(runtime.KILO_PORT_OFFSET ?? 0);
+  return Number.isInteger(offset) && offset >= 0 && offset <= 5000
+    ? `http://localhost:${8829 + offset}`
+    : null;
+}
 
 /** The deployment's runtime variables; `process.env` itself in production. */
 export type VercelRuntime = Readonly<Record<string, string | undefined>> & {
@@ -87,7 +88,7 @@ export function resolveApiMetricsSender(config: {
   if (auth.data === 'legacy') return { kind: 'legacy', url };
   const environment = o11yStsEnvironmentOf(config.runtime);
   if (environment === null) return { kind: 'off', reason: 'sts_production_only' };
-  if (url.origin !== O11Y_STS_ORIGINS[environment]) {
+  if (url.origin !== o11yStsOriginOf(environment, config.runtime)) {
     return { kind: 'misconfigured', reason: 'origin_mismatch' };
   }
   return { kind: 'sts', url, environment };

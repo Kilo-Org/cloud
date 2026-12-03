@@ -37,6 +37,12 @@ import {
   webAuthorityEnabled,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { lockSsoDomainAuthorities } from '@kilocode/web-shared/lib/organizations/sso-domain-authority-lock';
+import {
+  requiresWebOrganizationAuthorityHold,
+  WebOrganizationAuthorityHoldUnavailable,
+} from '@kilocode/web-shared/lib/uts-bff/web-organization-authority-hold';
+import { runHeldSsoMutation } from '@/lib/organizations/held-sso-mutation';
+import { lookupSso } from '@/lib/organizations/workos-authority';
 
 const OrgIdSchema = OrganizationIdInputSchema;
 
@@ -136,21 +142,54 @@ export const organizationSsoRouter = createTRPCRouter({
           message: 'Child organizations inherit SSO from their parent',
         });
       }
-      const workos = await getWorkOsClient();
-      const createdOrg = await workos.organizations.createOrganization({
-        name: org.name,
-        metadata: {
-          createdById: opts.ctx.user.id,
-          createdByEmail: opts.ctx.user.google_user_email,
-        },
-        externalId: org.id,
-      });
-      await recordAdminAction(opts.ctx, {
-        action: 'organization.sso.config.create',
-        target: organizationActionTarget(organizationId),
-        message: 'Created WorkOS SSO organization',
-        metadata: { workosOrganizationId: createdOrg.id },
-      });
+      const createProvider = async () => {
+        const workos = await getWorkOsClient();
+        const created = await workos.organizations.createOrganization({
+          name: org.name,
+          metadata: {
+            createdById: opts.ctx.user.id,
+            createdByEmail: opts.ctx.user.google_user_email,
+          },
+          externalId: org.id,
+        });
+        await recordAdminAction(opts.ctx, {
+          action: 'organization.sso.config.create',
+          target: organizationActionTarget(organizationId),
+          message: 'Created WorkOS SSO organization',
+          metadata: { workosOrganizationId: created.id },
+        });
+        return created;
+      };
+      if (await requiresWebOrganizationAuthorityHold(organizationId)) {
+        let providerId: string | undefined;
+        const result = await runHeldSsoMutation({
+          organizationId,
+          actor: `user:${opts.ctx.user.id}`,
+          targetDomain: null,
+          mode: 'bootstrap',
+          async changeProvider() {
+            await ensureOrganizationAccess(opts.ctx, organizationId, ORGANIZATION_MANAGE_ROLES);
+            if (await getWorkOsOrganizationByExternalId(organizationId))
+              throw new WebOrganizationAuthorityHoldUnavailable();
+            const created = await createProvider();
+            const observed = await lookupSso(organizationId);
+            if (observed?.id !== created.id) throw new WebOrganizationAuthorityHoldUnavailable();
+            providerId = created.id;
+            return observed;
+          },
+          async apply() {
+            if (!providerId) throw new WebOrganizationAuthorityHoldUnavailable();
+            return { id: providerId };
+          },
+        });
+        if (result === null)
+          throw new TRPCError({
+            code: 'SERVICE_UNAVAILABLE',
+            message: new WebOrganizationAuthorityHoldUnavailable().message,
+          });
+        return result;
+      }
+      const createdOrg = await createProvider();
       if (webAuthorityEnabled()) {
         await db.transaction(async tx => {
           const [current] = await tx
@@ -243,7 +282,8 @@ export const organizationSsoRouter = createTRPCRouter({
       // Remove the WorkOS organization before the recorded domain. The released domain is
       // recorded by the organization.sso.remove_domain entry below, which reads the value under
       // the row lock.
-      if (workOSOrg) {
+      const deleteProvider = async () => {
+        if (!workOSOrg) return;
         const workos = await getWorkOsClient();
         await workos.organizations.deleteOrganization(workOSOrg.id);
         // The external deletion cannot be undone, so it is recorded before anything else can
@@ -255,7 +295,40 @@ export const organizationSsoRouter = createTRPCRouter({
           metadata: { workosOrganizationId: workOSOrg.id },
         });
         addAdminAuditMetadata({ workosOrganizationId: workOSOrg.id, externalDeleted: true });
+      };
+      const recordLocalDeletion = () =>
+        recordAdminAction(opts.ctx, {
+          action: 'organization.sso.config.delete',
+          target,
+          message: 'Deleted SSO configuration',
+        });
+      if (await requiresWebOrganizationAuthorityHold(organizationId)) {
+        await runHeldSsoMutation({
+          organizationId,
+          actor: `user:${opts.ctx.user.id}`,
+          targetDomain: null,
+          mode: 'delete',
+          externalId: workOSOrg?.id,
+          ...(workOSOrg
+            ? {
+                async changeProvider() {
+                  await ensureOrganizationAccess(
+                    opts.ctx,
+                    organizationId,
+                    ORGANIZATION_MANAGE_ROLES
+                  );
+                  await deleteProvider();
+                  if (await getWorkOsOrganizationByExternalId(organizationId))
+                    throw new WebOrganizationAuthorityHoldUnavailable();
+                },
+              }
+            : {}),
+          apply: tx => releaseSsoDomain(tx, organizationId, opts.ctx.user),
+        });
+        if (!workOSOrg) await recordLocalDeletion();
+        return successResult({ message: 'SSO configuration deleted successfully' });
       }
+      await deleteProvider();
 
       // Release whatever domain the organization records, and audit it.
       await db.transaction(async tx => {
@@ -268,13 +341,7 @@ export const organizationSsoRouter = createTRPCRouter({
         });
       });
 
-      if (!workOSOrg) {
-        await recordAdminAction(opts.ctx, {
-          action: 'organization.sso.config.delete',
-          target,
-          message: 'Deleted SSO configuration',
-        });
-      }
+      if (!workOSOrg) await recordLocalDeletion();
 
       return successResult({ message: 'SSO configuration deleted successfully' });
     }),
@@ -290,6 +357,12 @@ export const organizationSsoRouter = createTRPCRouter({
       const { organizationId, linkType } = opts.input;
       setAdminAuditTarget(organizationActionTarget(organizationId));
       await ensureOrganizationAccess(opts.ctx, organizationId, ORGANIZATION_MANAGE_ROLES);
+      if (await requiresWebOrganizationAuthorityHold(organizationId)) {
+        throw new TRPCError({
+          code: 'SERVICE_UNAVAILABLE',
+          message: new WebOrganizationAuthorityHoldUnavailable().message,
+        });
+      }
       const workOSOrg = await getWorkOsOrganizationByExternalId(organizationId);
       if (!workOSOrg) {
         throw new TRPCError({ code: 'NOT_FOUND', message: 'SSO configuration not found' });
@@ -326,7 +399,7 @@ export const organizationSsoRouter = createTRPCRouter({
       const { organizationId, ssoDomain } = opts.input;
       await ensureOrganizationAccess(opts.ctx, organizationId, ORGANIZATION_MANAGE_ROLES);
 
-      await db.transaction(async tx => {
+      const apply = async (tx: DrizzleTransaction, capture = true) => {
         const [organization] = await tx
           .select()
           .from(organizations)
@@ -374,12 +447,24 @@ export const organizationSsoRouter = createTRPCRouter({
           organization_id: organizationId,
           tx,
         });
-        await enqueueSsoAuthority(tx, organizationId, {
+        if (capture)
+          await enqueueSsoAuthority(tx, organizationId, {
+            actor: `user:${opts.ctx.user.id}`,
+            domain: ssoDomain,
+            released: false,
+          });
+      };
+      if (await requiresWebOrganizationAuthorityHold(organizationId)) {
+        await runHeldSsoMutation({
+          organizationId,
           actor: `user:${opts.ctx.user.id}`,
-          domain: ssoDomain,
-          released: false,
+          targetDomain: ssoDomain,
+          mode: 'policy',
+          apply: tx => apply(tx, false),
         });
-      });
+      } else {
+        await db.transaction(apply);
+      }
 
       return successResult({ message: 'SSO domain updated successfully' });
     }),
@@ -395,6 +480,16 @@ export const organizationSsoRouter = createTRPCRouter({
     .mutation(async opts => {
       const { organizationId } = opts.input;
       await ensureOrganizationAccess(opts.ctx, organizationId, ORGANIZATION_MANAGE_ROLES);
+      if (await requiresWebOrganizationAuthorityHold(organizationId)) {
+        await runHeldSsoMutation({
+          organizationId,
+          actor: `user:${opts.ctx.user.id}`,
+          targetDomain: null,
+          mode: 'policy',
+          apply: tx => releaseSsoDomain(tx, organizationId, opts.ctx.user),
+        });
+        return successResult({ message: 'SSO domain cleared successfully' });
+      }
 
       await db.transaction(async tx => {
         const released = await releaseSsoDomain(tx, organizationId, opts.ctx.user);

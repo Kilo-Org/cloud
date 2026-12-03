@@ -899,6 +899,9 @@ keep environment snapshots and existing history/worktree recovery.
   provider restore adds `spec.workspaceSnapshot: { workspaceId, directory, sourceAllocationId }` to
   authorized route frames. Every later sibling receives the same provenance. Registration rejects
   supplied provenance. A wrapper without the `workspaceSnapshots` capability fails the restore.
+  One failure keeps its own cause: a wrapper HEAD-read timeout inside the restore step reports
+  `commit_read_timeout` (when the launch opted in) instead of `workspace_snapshot_start_failed`.
+  The recovery record, the "Start fresh" offer and the no-relaunch behavior are unchanged.
 - **Start fresh.** `getWorkspaceSnapshotRecovery` returns the descriptor's capture time only when
   the session's route failed a tail start on the current allocation. `removeWorkspaceSnapshot`
   deletes the caller's own workspace descriptor only while that recovery state exists, fences
@@ -1381,6 +1384,17 @@ the legacy profile restrictions.
   releases dispatch through an uncertain abort. Only known cleanup interruption signals are suppressed.
   Successful cleanup releases the barrier and re-arms confirmation from the original eligible close
   when no newer intake exists.
+- A GitLab code review carries a trusted publication target, derived at launch from the credential
+  repository's merge request IID and the issued grant's project path. Its summary is posted directly
+  with `glab`, so the wrapper's recovery signal is a completed `bash` (v1) or `shell` (v2) tool whose
+  own command is one canonical `glab api --method POST` to the target merge request's notes, or a
+  `--method PUT` on one of its notes, exiting 0. Quoted paths and backslash-newline continuations are
+  accepted, and the JSON body may come from `--input <path>` or a `--input -` here-doc whose body is
+  never read; a compound shell line, trailing command, read-only call, discussion, redirect or
+  another project or merge request keeps no signal. A missing signal buys the same single 15-second recovery prompt as
+  GitHub, with GitLab wording and no GitHub tool name. A rejected or timed-out submission and an
+  unverified summary warn with stable, countable text and continue ordinary finalization; the command
+  text is never logged or persisted. GitHub behavior and its MCP-based verification are unchanged.
 - Native deadline and quiet-drain failures are reported immediately. The wrapper parks later prompts
   while interruption is pending, even without auto-commit, and suppresses cancellation errors from
   that runtime until a new root turn opens. With auto-commit enabled, the wrapper commits and pushes

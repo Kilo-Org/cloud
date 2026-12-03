@@ -21,7 +21,7 @@ const FREE_PRICING = {
   input_cache_write: '0',
 };
 
-export function convertCustomLlmToCatalogModel(publicId: string, model: CustomLlmDefinition) {
+export async function convertCustomLlmToCatalogModel(publicId: string, model: CustomLlmDefinition) {
   const opencode = orderOpenCodeSettings(model.opencode_settings);
   return {
     id: publicId,
@@ -48,7 +48,7 @@ export function convertCustomLlmToCatalogModel(publicId: string, model: CustomLl
     per_request_limits: null,
     supported_parameters: ['max_tokens', 'temperature', 'tools', 'reasoning', 'include_reasoning'],
     default_parameters: {},
-    isFree: isFreeModel(publicId),
+    isFree: await isFreeModel(publicId),
     mayTrainOnYourPrompts: model.may_train_on_prompts !== false,
     opencode: opencode && withLegacyVariants(opencode),
   };
@@ -64,12 +64,13 @@ export async function listAvailableCustomLlms(
   groupIds: readonly string[],
   countryCode: string | null
 ) {
-  return [...(await getCustomLlmsById()).values()]
-    .filter(
-      row =>
-        !isPublicCustomLlm(row.definition) &&
-        hasCustomLlmAccess(row.definition, organizationId, groupIds) &&
-        !isCustomLlmDeniedInCountry(row.definition, countryCode)
-    )
-    .map(row => convertCustomLlmToCatalogModel(row.public_id, row.definition));
+  const rows = [...(await getCustomLlmsById()).values()].filter(
+    row =>
+      !isPublicCustomLlm(row.definition) &&
+      hasCustomLlmAccess(row.definition, organizationId, groupIds) &&
+      !isCustomLlmDeniedInCountry(row.definition, countryCode)
+  );
+  return await Promise.all(
+    rows.map(row => convertCustomLlmToCatalogModel(row.public_id, row.definition))
+  );
 }

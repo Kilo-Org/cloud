@@ -13,7 +13,11 @@ import {
 import { readStsToken } from '@kilocode/worker-utils/sts-sender';
 import type { UtsConfig } from '../env';
 import type { ValidateBotRuntimeLink } from '../exchange/bot-runtime';
-import type { SecurityPrincipalResolver, WorkGrantLinkValidator } from './work-source';
+import type {
+  SecurityPrincipalResolver,
+  WorkGrantLinkValidator,
+  WebWorkGrantRevokeValidator,
+} from './work-source';
 
 export type PrincipalMintBinding = { mintTokens(request: MintRequest): Promise<MintResult> };
 
@@ -77,8 +81,8 @@ export function workGrantLinkValidator(
   binding: Partial<PrincipalMintBinding> | undefined,
   config: UtsConfig,
   ctx: ExecutionContext
-): WorkGrantLinkValidator {
-  return async input => {
+): WorkGrantLinkValidator & WebWorkGrantRevokeValidator {
+  return async (input: Parameters<WorkGrantLinkValidator | WebWorkGrantRevokeValidator>[0]) => {
     try {
       const response = await requestWorkGrantWeb(
         binding,

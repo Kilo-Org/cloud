@@ -1,5 +1,6 @@
 import {
   createRuntimeDelegation,
+  delegationMatchesMetadata,
   renewRuntimeDelegation,
   revokeRuntimeDelegation,
   RUNTIME_DELEGATION_KEY,
@@ -7,6 +8,7 @@ import {
   runtimeDelegationCustodySchema,
   runtimeDelegationDeadlineSeconds,
   runtimeDelegationIdentity,
+  runtimeDelegationReservationSchema,
   runtimeDelegationSignal,
   type RuntimeDelegationCustody,
 } from '../../uts/runtime-delegation.js';
@@ -1583,6 +1585,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   }
 
   private utsInference: { authorizationId: string; token: string; usableUntil: number } | undefined;
+  private utsRenewal: { authorizationId: string; promise: Promise<string | null> } | undefined;
 
   private async readUtsInferenceToken(custody: RuntimeDelegationCustody): Promise<string | null> {
     const now = Date.now();
@@ -1590,6 +1593,26 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (cached?.authorizationId === custody.proxyAuthorizationId && cached.usableUntil > now) {
       return cached.token;
     }
+    if (this.utsRenewal?.authorizationId === custody.proxyAuthorizationId) {
+      return this.utsRenewal.promise;
+    }
+    const renewal = {
+      authorizationId: custody.proxyAuthorizationId,
+      promise: this.renewUtsInferenceToken(custody, now),
+    };
+    this.utsRenewal = renewal;
+    this.ctx.waitUntil(renewal.promise.catch(() => undefined));
+    try {
+      return await renewal.promise;
+    } finally {
+      if (this.utsRenewal === renewal) this.utsRenewal = undefined;
+    }
+  }
+
+  private async renewUtsInferenceToken(
+    custody: RuntimeDelegationCustody,
+    now: number
+  ): Promise<string | null> {
     const issued = await renewRuntimeDelegation(runtimeDelegationCall(this.env, 'lifecycle'), {
       delegationId: custody.delegation_id,
       signal: runtimeDelegationSignal(),
@@ -1598,6 +1621,13 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       if (issued.reason === 'invalid_grant') return null;
       throw new Error('Runtime inference renewal unavailable');
     }
+    const current = await this.readUtsRuntimeDelegation();
+    if (
+      current?.proxyAuthorizationId !== custody.proxyAuthorizationId ||
+      current.revoked ||
+      !delegationMatchesMetadata(current, this.metadata)
+    )
+      return null;
     const usableUntil = Math.min(
       now + 5_000,
       now + issued.expiresInSeconds * 1000,
@@ -1637,24 +1667,52 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     const identity = runtimeDelegationIdentity(metadata);
     if (!identity || metadata.auth.kilocodeToken || metadata.allowSubagentSessions) return false;
     const call = runtimeDelegationCall(this.env, 'exchange');
-    const deadlineSeconds = runtimeDelegationDeadlineSeconds(this.env);
-    // A lost exchange result cannot be retried against the same allocation.
-    if ((await this.ctx.storage.get(RUNTIME_DELEGATION_KEY)) !== undefined)
+    const pending = await this.ctx.storage.get(RUNTIME_DELEGATION_KEY);
+    if (pending !== undefined) {
+      const abandoned = runtimeDelegationCustodySchema.safeParse(pending);
+      if (abandoned.success && delegationMatchesMetadata(abandoned.data, metadata)) {
+        await this.revokeUtsRuntimeDelegation(abandoned.data);
+        return false;
+      }
+    }
+    const reserved = runtimeDelegationReservationSchema.safeParse(pending);
+    if (
+      pending !== undefined &&
+      (!reserved.success || !delegationMatchesMetadata(reserved.data, metadata))
+    ) {
       throw new Error('Runtime delegation exchange outcome unavailable');
-    await this.ctx.storage.put(RUNTIME_DELEGATION_KEY, { ...identity, deadlineSeconds });
+    }
+    const deadlineSeconds = reserved.success
+      ? reserved.data.deadlineSeconds
+      : runtimeDelegationDeadlineSeconds(this.env);
+    if (deadlineSeconds * 1000 <= Date.now()) return false;
+    // Uncertain outcomes are never exchanged again within the original issuer lease.
+    if (reserved.success && !reserved.data.retryable)
+      throw new Error('Runtime delegation exchange outcome unavailable');
+    const reservation = { ...identity, deadlineSeconds };
+    await this.ctx.storage.put(RUNTIME_DELEGATION_KEY, reservation);
     const issued = await createRuntimeDelegation(call, {
       subjectToken: bearer,
       deadlineSeconds,
       signal: runtimeDelegationSignal(),
     });
     if (issued.status === 'refused') {
+      if (issued.reason !== 'unavailable' && issued.reason !== 'invalid_response') {
+        await this.ctx.storage.put(RUNTIME_DELEGATION_KEY, { ...reservation, retryable: true });
+      }
       if (issued.reason === 'invalid_grant') return false;
       logger.withFields({ reason: issued.reason }).warn('Runtime delegation exchange refused');
       throw new Error('Runtime delegation exchange unavailable');
     }
     if (issued.delegationId === undefined)
       throw new Error('Runtime delegation exchange unavailable');
+    const custody = runtimeDelegationCustodySchema.parse({
+      ...reservation,
+      delegation_id: issued.delegationId,
+      proxyAuthorizationId: crypto.randomUUID(),
+    });
     try {
+      await this.ctx.storage.put(RUNTIME_DELEGATION_KEY, { ...custody, revoked: true });
       if (deadlineSeconds * 1000 <= Date.now())
         throw new Error('Runtime delegation deadline elapsed');
       metadata = {
@@ -1663,20 +1721,12 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       };
       if (metadata.clone === undefined) markHistoryHydrated(this.ctx.storage);
       await this.ctx.storage.put({
-        [RUNTIME_DELEGATION_KEY]: runtimeDelegationCustodySchema.parse({
-          ...identity,
-          deadlineSeconds,
-          delegation_id: issued.delegationId,
-          proxyAuthorizationId: crypto.randomUUID(),
-        }),
+        [RUNTIME_DELEGATION_KEY]: custody,
         [REGISTRATION_KEY]: registration,
         [SESSION_METADATA_KEY]: serializeSessionMetadata(metadata),
       });
     } catch (error) {
-      await revokeRuntimeDelegation(runtimeDelegationCall(this.env, 'lifecycle'), {
-        delegationId: issued.delegationId,
-        signal: runtimeDelegationSignal(),
-      });
+      await this.revokeUtsRuntimeDelegation({ ...custody, revoked: true });
       throw error;
     }
     this.registration = registration;
@@ -3818,9 +3868,12 @@ export class SandboxSessionV2 extends DurableObject<Env> {
    */
   async deleteSession(): Promise<void> {
     await this.initialized;
-    if (this.registration === null) return;
     await this.enqueue(async () => {
-      if (this.registration === null) return;
+      if (this.registration === null) {
+        const custody = await this.readUtsRuntimeDelegation();
+        if (custody) await this.revokeUtsRuntimeDelegation(custody);
+        return;
+      }
       const peer = this.sandboxPeer();
       if (peer !== null) {
         const standalone =
@@ -3908,6 +3961,18 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     });
   }
 
+  private async revokeUtsRuntimeDelegation(custody: RuntimeDelegationCustody): Promise<void> {
+    if (custody.deadlineSeconds * 1000 <= Date.now()) return;
+    if (!custody.revoked)
+      await this.ctx.storage.put(RUNTIME_DELEGATION_KEY, { ...custody, revoked: true });
+    this.utsInference = undefined;
+    const result = await revokeRuntimeDelegation(runtimeDelegationCall(this.env, 'lifecycle'), {
+      delegationId: custody.delegation_id,
+      signal: runtimeDelegationSignal(),
+    });
+    if (result.status !== 'revoked') throw new Error('Runtime delegation revocation unavailable');
+  }
+
   /**
    * The delete tail shared by `deleteSession` and `finishWorktreeDeletion`:
    * close client sockets, stop worktree capture, settle any open message as
@@ -3918,15 +3983,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
    */
   private async tearDownSession(): Promise<void> {
     const custody = await this.readUtsRuntimeDelegation();
-    if (custody && custody.deadlineSeconds * 1000 > Date.now()) {
-      if (!custody.revoked)
-        await this.ctx.storage.put(RUNTIME_DELEGATION_KEY, { ...custody, revoked: true });
-      const result = await revokeRuntimeDelegation(runtimeDelegationCall(this.env, 'lifecycle'), {
-        delegationId: custody.delegation_id,
-        signal: runtimeDelegationSignal(),
-      });
-      if (result.status !== 'revoked') throw new Error('Runtime delegation revocation unavailable');
-    }
+    if (custody) await this.revokeUtsRuntimeDelegation(custody);
     const parentSessionId = this.metadata?.parentCloudAgentSessionId;
     const ownerId = this.metadata?.identity.userId;
     for (const socket of this.ctx.getWebSockets()) socket.close(1001, 'Session deleted');
@@ -4094,6 +4151,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     this.wipeLocator = null;
     this.runtimeAuthorization = undefined;
     this.utsInference = undefined;
+    this.utsRenewal = undefined;
     this.messages = [];
     this.route = { state: 'unknown' };
     this.transportRecovery = null;

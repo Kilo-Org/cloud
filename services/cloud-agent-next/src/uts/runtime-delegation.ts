@@ -31,6 +31,16 @@ export const runtimeDelegationCustodySchema = RuntimeDelegationRequestSchema.ext
   orgId: z.string().optional(),
   revoked: z.boolean().optional(),
 });
+export const runtimeDelegationReservationSchema = runtimeDelegationCustodySchema
+  .pick({
+    deadlineSeconds: true,
+    sessionId: true,
+    kiloSessionId: true,
+    sandboxId: true,
+    userId: true,
+    orgId: true,
+  })
+  .extend({ retryable: z.literal(true).optional() });
 export type RuntimeDelegationCustody = z.infer<typeof runtimeDelegationCustodySchema>;
 
 export function runtimeDelegationIdentity(metadata: SessionMetadata) {
@@ -42,7 +52,10 @@ export function runtimeDelegationIdentity(metadata: SessionMetadata) {
 }
 
 export function delegationMatchesMetadata(
-  custody: RuntimeDelegationCustody,
+  custody: Pick<
+    RuntimeDelegationCustody,
+    'sessionId' | 'kiloSessionId' | 'sandboxId' | 'userId' | 'orgId'
+  >,
   metadata: SessionMetadata | null
 ): boolean {
   const identity = metadata && runtimeDelegationIdentity(metadata);
@@ -229,7 +242,7 @@ function retryAfterSeconds(header: string | null): number {
 function refusalFor(status: number, body: unknown): RuntimeDelegationResult {
   const error =
     typeof body === 'object' && body !== null && 'error' in body ? body.error : undefined;
-  if (error === 'slow_down') {
+  if (status === 429 && error === 'slow_down') {
     return { status: 'refused', reason: 'slow_down' };
   }
   if (status === 400 && (error === 'invalid_grant' || error === 'invalid_request')) {
@@ -259,9 +272,19 @@ export async function createRuntimeDelegation(
   input: { subjectToken: string; deadlineSeconds: number; signal: AbortSignal }
 ): Promise<RuntimeDelegationResult> {
   const resource = resourceOriginOf(call.environment, 'kilo-gateway');
-  if (resource === null) return { status: 'refused', reason: 'invalid_response' };
-  const caller = await call.callerToken(input.signal);
+  if (resource === null) return { status: 'refused', reason: 'invalid_request' };
+  const caller = await call.callerToken(input.signal).catch(() => ({
+    status: 'unavailable' as const,
+    retryAfterSeconds: DEFAULT_RETRY_AFTER_SECONDS,
+  }));
   if (caller.status !== 'ok') return refusalForFailedCaller(caller);
+  if (input.signal.aborted) {
+    return {
+      status: 'refused',
+      reason: 'caller_unavailable',
+      retryAfterSeconds: DEFAULT_RETRY_AFTER_SECONDS,
+    };
+  }
 
   const form = new URLSearchParams([
     ['grant_type', UTS_GRANT_TYPES.tokenExchange],
@@ -288,16 +311,19 @@ export async function createRuntimeDelegation(
   ).catch(() => null);
 
   if (response === null) return { status: 'refused', reason: 'unavailable' };
+  if (response.status === 429) {
+    void response.body?.cancel().catch(() => undefined);
+    return {
+      status: 'refused',
+      reason: 'slow_down',
+      retryAfterSeconds: retryAfterSeconds(response.headers.get('retry-after')),
+    };
+  }
   const text = await boundedText(response);
   if (text === null) return { status: 'refused', reason: 'invalid_response' };
   const body = parseJson(text);
 
-  if (response.status !== 200) {
-    const refusal = refusalFor(response.status, body);
-    return refusal.status === 'refused' && refusal.reason === 'slow_down'
-      ? { ...refusal, retryAfterSeconds: retryAfterSeconds(response.headers.get('retry-after')) }
-      : refusal;
-  }
+  if (response.status !== 200) return refusalFor(response.status, body);
   const parsed = TokenExchangeResponseSchema.safeParse(body);
   if (
     !parsed.success ||

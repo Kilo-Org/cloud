@@ -3164,6 +3164,13 @@ async function reconcileLedgerCreate(
     if (await readSessionMetadata(ctx, ids.cloudAgentSessionId, input)) {
       return confirm();
     }
+    if (ctx.utsPrepareBearer !== undefined) {
+      // The same Session DO serializes retries against its exchange reservation. Only a
+      // definite non-issuance can exchange again; a known abandoned handle is revoked there.
+      const allocation = await rebuildRecordedSessionAllocation(input, ctx, row, options);
+      const hooks = await buildLedgerHooks(input, ctx, options, db, row, 'takeover');
+      return resumeAllocatedSession(input, ctx, options, allocation, hooks);
+    }
 
     // Both reads absent. They still do not fence a later DO registration: the
     // original create RPC may commit registration plus the initial admission

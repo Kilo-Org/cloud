@@ -9,6 +9,11 @@ import {
 } from '@kilocode/worker-utils/runtime-authorization';
 import type { EgressMode } from '@kilocode/worker-utils/egress-allowlist';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { MintRequest } from '@kilocode/sts-contracts';
+import {
+  RUNTIME_DELEGATION_KEY,
+  runtimeDelegationReservationSchema,
+} from '../../src/uts/runtime-delegation.js';
 import type { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
 import { routes as sandboxRoutes } from '../../src/control-plane/sandbox/sqlite-schema.js';
 import type {
@@ -358,6 +363,168 @@ async function setupGeneratedTitleSession(
 afterEach(async () => {
   vi.restoreAllMocks();
   await reset();
+});
+
+describe('UTS runtime reservation', () => {
+  async function fixture() {
+    const sessionId = newSessionId();
+    const sandboxId = await generateSandboxId(sessionId);
+    const kiloId = kiloSessionId();
+    const initial = metadata({ sessionId, sandboxId, kiloSessionId: kiloId });
+    const input = {
+      metadata: { ...initial, auth: { kiloSessionId: kiloId } },
+      sandboxSelection: { provider: 'cloudflare-containers' as const },
+    };
+    const stub = sessions.getByName(sessionId);
+    const minted = (request: MintRequest) => ({
+      status: 'ok' as const,
+      tokens: request.tokens.map(({ audience, scope }) => ({
+        status: 'issued' as const,
+        audience,
+        scope,
+        token: 'fixture.service.token',
+        jti: crypto.randomUUID(),
+        expiresAt: Math.floor(Date.now() / 1000) + 300,
+      })),
+    });
+    const mint = vi.fn(async (request: MintRequest) => minted(request));
+    await runInDurableObject(stub, instance => {
+      Object.assign(instance.env, {
+        ENVIRONMENT: 'development',
+        WORKER_URL: 'https://control.test',
+        STS: { mintTokens: mint },
+      });
+    });
+    const delegationId = crypto.randomUUID();
+    const reply = () =>
+      Response.json({
+        access_token: 'fixture.inference.token',
+        token_type: 'Bearer',
+        expires_in: 300,
+        issued_token_type: 'urn:ietf:params:oauth:token-type:access_token',
+        scope: 'kilo-gateway:inference',
+        delegation_id: delegationId,
+      });
+    return { stub, input, mint, reply, delegationId };
+  }
+
+  it.each(['pre-send', '429', 'lost-response'] as const)(
+    'retries only definite non-issuance: %s',
+    async failure => {
+      const { stub, input, mint, reply } = await fixture();
+      const exchange = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => reply());
+      if (failure === 'pre-send') mint.mockRejectedValueOnce(new Error('fixture STS failure'));
+      else if (failure === '429')
+        exchange.mockImplementationOnce(async () => new Response(null, { status: 429 }));
+      else exchange.mockRejectedValueOnce(new Error('fixture lost issuer reply'));
+      await runInDurableObject(stub, async (instance, state) => {
+        const register = () => instance.registerSessionFromMetadata(input, 'fixture.parent.bearer');
+        await expect(register()).rejects.toThrow();
+        const reservation = runtimeDelegationReservationSchema.parse(
+          await state.storage.get(RUNTIME_DELEGATION_KEY)
+        );
+        if (failure === 'lost-response') {
+          await expect(register()).rejects.toThrow('exchange outcome unavailable');
+          expect(exchange).toHaveBeenCalledOnce();
+          return;
+        }
+        if (failure === 'pre-send') {
+          expect(exchange).not.toHaveBeenCalled();
+          // Replace the fixture binding to model STS recovery after its caller-side cooldown.
+          Object.assign(instance.env, { STS: { mintTokens: mint } });
+        }
+        await expect(register()).resolves.toEqual({ success: true });
+        expect(await state.storage.get(RUNTIME_DELEGATION_KEY)).toMatchObject({
+          deadlineSeconds: reservation.deadlineSeconds,
+        });
+      });
+    }
+  );
+
+  it('retries revocation of the same handle after final commit and first revoke both fail', async () => {
+    const { stub, input, reply, delegationId } = await fixture();
+    const issuer = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementationOnce(async () => reply())
+      .mockImplementationOnce(async () => new Response(null, { status: 503 }))
+      .mockImplementationOnce(async () => new Response(null, { status: 204 }));
+    await runInDurableObject(stub, async (instance, state) => {
+      const store = state.storage;
+      const nativePut = store.put;
+      const put = vi.spyOn(store, 'put').mockImplementation((...args) => {
+        if (typeof args[0] === 'object' && RUNTIME_DELEGATION_KEY in args[0]) {
+          return Promise.reject(new Error('fixture final custody write failure'));
+        }
+        return Reflect.apply(nativePut, store, args);
+      });
+      try {
+        await expect(
+          instance.registerSessionFromMetadata(input, 'fixture.parent.bearer')
+        ).rejects.toThrow('revocation unavailable');
+      } finally {
+        put.mockRestore();
+      }
+    });
+    await expect(stub.getMetadata()).resolves.toBeNull();
+    await expect(
+      stub.registerSessionFromMetadata(input, 'fixture.parent.bearer')
+    ).resolves.toMatchObject({ success: false });
+    expect(issuer).toHaveBeenCalledTimes(3);
+    const body = issuer.mock.calls[2]?.[1]?.body;
+    if (typeof body !== 'string') throw new Error('expected a delegation revoke request');
+    expect(JSON.parse(body)).toEqual({
+      delegation_id: delegationId,
+    });
+  });
+
+  it('single-flights a cache miss and refuses both waiters when custody is revoked', async () => {
+    const { stub, input, reply } = await fixture();
+    const fence = {
+      plane: 'control' as const,
+      allocationId: 'fixture-allocation',
+      providerInstanceId: 'fixture-provider',
+      wrapperInstanceId: 'fixture-wrapper',
+      connectionId: 'fixture-connection',
+    };
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const issuer = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementationOnce(async () => reply())
+      .mockImplementation(async () => {
+        entered.resolve();
+        await release.promise;
+        return reply();
+      });
+    await stub.registerSessionFromMetadata(input, 'fixture.parent.bearer');
+    const joined = Promise.withResolvers<void>();
+    await runInDurableObject(stub, async (instance, state) => {
+      let waiters = 0;
+      const resolveToken: unknown = Reflect.get(instance, 'readUtsInferenceToken');
+      if (typeof resolveToken !== 'function') throw new Error('expected the real token resolver');
+      Object.assign(instance, {
+        sandboxPeerFor: () => ({ getRuntimeCredentialProxyFence: async () => fence }),
+        readUtsInferenceToken: (...args: unknown[]) => {
+          const result = Reflect.apply(resolveToken, instance, args);
+          if (++waiters === 2) joined.resolve();
+          return result;
+        },
+      });
+      const handle = await instance.issueRuntimeCredentialProxyGrant(fence);
+      if (typeof handle !== 'string') throw new Error('expected a proxy handle');
+      const request = () =>
+        instance.resolveRuntimeCredentialProxyGrant(handle, undefined, 'kilo-gateway', true);
+      const first = request();
+      await entered.promise;
+      const second = request();
+      await joined.promise;
+      const custody = await state.storage.get<Record<string, unknown>>(RUNTIME_DELEGATION_KEY);
+      await state.storage.put(RUNTIME_DELEGATION_KEY, { ...custody, revoked: true });
+      release.resolve();
+      await expect(Promise.all([first, second])).resolves.toEqual([null, null]);
+    });
+    expect(issuer).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('SandboxSessionV2 worker RPC surface', () => {

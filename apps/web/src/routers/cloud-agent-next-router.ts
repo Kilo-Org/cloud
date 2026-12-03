@@ -109,7 +109,8 @@ import {
 } from '@/lib/r2/cloud-agent-pending-uploads';
 import * as z from 'zod';
 import { PLATFORM } from '@/lib/integrations/core/constants';
-import { signPreviewTicket, signStreamTicket } from '@/lib/cloud-agent/stream-ticket';
+import { signPreviewTicket } from '@/lib/cloud-agent/stream-ticket';
+import { mintTerminalTicket } from '@/lib/cloud-agent/uts-entry-ticket';
 import { buildPreviewOpenUrl, buildPreviewUrlTemplate } from '@/lib/cloud-agent/preview-open-url';
 import { verifyUserOwnsPreviewWorktree } from '@/lib/cloud-agent-next/preview-worktree-access';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -169,16 +170,12 @@ function buildTerminalUrl(params: {
 }
 
 async function createTerminalTicket(params: {
+  headers: Headers | undefined;
   userId: string;
   cloudAgentSessionId: string;
   ptyId: string;
 }) {
-  const signed = await signStreamTicket({
-    purpose: 'terminal',
-    userId: params.userId,
-    cloudAgentSessionId: params.cloudAgentSessionId,
-    ptyId: params.ptyId,
-  });
+  const signed = await mintTerminalTicket(params);
 
   return {
     wsUrl: buildTerminalUrl({
@@ -706,10 +703,19 @@ export const cloudAgentNextRouter = createTRPCRouter({
         const authToken = await createCloudAgentControlToken(ctx.user, ctx.headersList);
         const client = createCloudAgentNextClient(authToken);
         const result = await client.createTerminal(input);
+        // The ticket names the PTY, so it is minted after the create. A PTY nobody can open is
+        // closed before the error returns, so it does not keep the sandbox busy and a retry
+        // does not leave a second shell running.
         const terminalTicket = await createTerminalTicket({
+          headers: ctx.headersList,
           userId: ctx.user.id,
           cloudAgentSessionId: input.cloudAgentSessionId,
           ptyId: result.pty.id,
+        }).catch(async (error: unknown) => {
+          await client
+            .closeTerminal({ cloudAgentSessionId: input.cloudAgentSessionId, ptyId: result.pty.id })
+            .catch(() => undefined);
+          throw error;
         });
 
         return {
@@ -859,6 +865,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
       await assertUserOwnsSession(ctx.user.id, input.cloudAgentSessionId);
 
       return await createTerminalTicket({
+        headers: ctx.headersList,
         userId: ctx.user.id,
         cloudAgentSessionId: input.cloudAgentSessionId,
         ptyId: input.ptyId,

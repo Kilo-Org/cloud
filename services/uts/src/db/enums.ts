@@ -95,6 +95,8 @@ export const REVOCATION_KINDS = [
   'blocked_account',
   // Added by 0014_identity_import_subject_operations.sql.
   'unblocked_account',
+  // Added by 0044_workflow_grants.sql.
+  'workflow_grant',
   // Added by 0046_session_ingest_runtime_parents.sql.
   'runtime_lease',
 ] as const;

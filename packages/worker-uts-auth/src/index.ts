@@ -1,9 +1,12 @@
 import {
+  KILO_WEB_CLIENT_ID,
+  UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS,
   UTS_ENDPOINTS,
   UtsEnvironmentSchema,
   feedReaderSources,
   resourceOriginOf,
   utsScopeEntry,
+  workflowScopeEligible,
   type FeedReaderBinding,
   type UtsEnvironment,
   type UtsScopeEntry as UtsRegistryEntry,
@@ -136,6 +139,13 @@ export type UtsUserRoute = {
   requiresSession: true;
   org: 'forbidden' | 'required' | 'optional';
   runtimeActor?: string;
+  /**
+   * The STS workloads whose durable workflow grants (`POST /internal/workflow-tokens`) may mint a
+   * token for this route, from a fixed per-service list. A delegated token is accepted only when
+   * its one `act.sub` is on this list; every other route refuses a token that acts for a user on
+   * another party's behalf.
+   */
+  actorWorkloads?: readonly string[];
 };
 
 export type UtsUserCaller = {
@@ -332,19 +342,30 @@ export function createUtsUserGate<Route extends string>(
     const caller = result.caller;
     if (caller.sessionId === null) return challenged('session_required', metadataUrl);
     const entry = registry(route.scope);
-    if (route.runtimeActor === undefined) {
-      // No other route of these Workers accepts a token that acts for a user on another party's
-      // behalf.
-      if (caller.actor !== null) return challenged('delegation', metadataUrl, route.scope);
-    } else if (
-      entry?.issuance !== 'runtime_lease' ||
-      caller.actor === null ||
-      caller.actor.sub !== route.runtimeActor ||
-      caller.actor.act !== undefined ||
-      result.claims.req !== route.runtimeActor ||
-      caller.clientId !== route.runtimeActor
-    ) {
-      return challenged('runtime_actor', metadataUrl, route.scope);
+    if (route.runtimeActor !== undefined) {
+      if (
+        entry?.issuance !== 'runtime_lease' ||
+        caller.actor === null ||
+        caller.actor.sub !== route.runtimeActor ||
+        caller.actor.act !== undefined ||
+        result.claims.req !== route.runtimeActor ||
+        caller.clientId !== route.runtimeActor
+      ) {
+        return challenged('runtime_actor', metadataUrl, route.scope);
+      }
+    } else if (caller.actor !== null) {
+      // A delegated token acts for a user at another party's request. Only a route that names the
+      // workloads of its durable workflow grants admits one, and only a single hop.
+      const actor = caller.actor;
+      if (
+        !result.claims.workflow_grant ||
+        result.claims.req !== actor.sub ||
+        route.actorWorkloads === undefined ||
+        actor.act !== undefined ||
+        !route.actorWorkloads.includes(actor.sub)
+      ) {
+        return challenged('delegation', metadataUrl, route.scope);
+      }
     }
     if (route.org === 'forbidden' && caller.org !== null) {
       return refused(403, 'org_mismatch', 'org_forbidden');
@@ -363,11 +384,18 @@ export function createUtsUserGate<Route extends string>(
     // A runtime-lease scope lists no client: its one workload was checked above.
     if (
       entry === null ||
-      (route.runtimeActor === undefined && !entry.allowedClients.includes(caller.clientId))
+      (route.runtimeActor === undefined &&
+        (caller.actor === null
+          ? !entry.allowedClients.includes(caller.clientId)
+          : caller.clientId !== KILO_WEB_CLIENT_ID || !workflowScopeEligible(route.scope, entry)))
     ) {
       return challenged('client_not_allowed', metadataUrl, route.scope);
     }
-    if (result.claims.exp - result.claims.iat > entry.maxLifetimeSeconds) {
+    const lifetimeLimit =
+      caller.actor === null
+        ? entry.maxLifetimeSeconds
+        : Math.min(entry.maxLifetimeSeconds, UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS);
+    if (result.claims.exp - result.claims.iat > lifetimeLimit) {
       return challenged('lifetime', metadataUrl);
     }
     // A runtime-lease token never outlives its parent lease, so its expiry gets none of the

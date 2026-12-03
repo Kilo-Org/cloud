@@ -3,7 +3,9 @@ import {
   SESSION_INGEST_RUNTIME_ACTOR,
   SESSION_INGEST_RUNTIME_WRITE_SCOPE,
 } from './session-ingest-runtime';
+import { utsScopeEntry } from './scopes';
 import { UtsAccessTokenClaimsSchema } from './token';
+import { workflowScopeEligible } from './workflow-grants';
 
 const NOW = 1_800_000_000;
 const runtimeClaims = {
@@ -59,5 +61,14 @@ describe('the runtime Session Ingest token claims', () => {
         req: undefined,
       }).success
     ).toBe(false);
+  });
+});
+
+describe('the runtime Session Ingest scope', () => {
+  it('is never eligible for a durable workflow grant', () => {
+    const entry = utsScopeEntry(SESSION_INGEST_RUNTIME_WRITE_SCOPE);
+    if (entry === null) throw new Error('runtime scope is not registered');
+    expect(entry.delegable).toBe(true);
+    expect(workflowScopeEligible(SESSION_INGEST_RUNTIME_WRITE_SCOPE, entry)).toBe(false);
   });
 });

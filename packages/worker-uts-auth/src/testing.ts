@@ -71,7 +71,7 @@ export type FixtureClaims = {
   client_id?: string;
   sid?: string | undefined;
   org?: string | undefined;
-  act?: { sub: string; client_id?: string } | undefined;
+  act?: { sub: string; client_id?: string; act?: { sub: string; client_id?: string } } | undefined;
   /** A workload request or delegation target; no user route accepts one. */
   req?: string | undefined;
   iat?: number;
@@ -81,6 +81,7 @@ export type FixtureClaims = {
   bot_user?: true;
   /** Only on a runtime Session Ingest token. */
   root_session_id?: string | undefined;
+  workflow_grant?: true;
   /** Defaults to the fixture's environment, the one `env` claim its verifier accepts. */
   env?: string | undefined;
 };
@@ -216,7 +217,12 @@ export function fixtureScopeRegistry(
   scopes: Readonly<
     Record<
       string,
-      { allowedClients: readonly string[]; orgMember?: boolean; runtimeLease?: boolean }
+      {
+        allowedClients: readonly string[];
+        orgMember?: boolean;
+        delegable?: boolean;
+        runtimeLease?: boolean;
+      }
     >
   >
 ): (scope: string) => UtsRegistryEntry | null {
@@ -236,7 +242,7 @@ export function fixtureScopeRegistry(
       privileged: false,
       requiresSession: true,
       requiresOrgClaim: orgMember,
-      delegable: runtimeLease,
+      delegable: entry.delegable ?? runtimeLease,
       issuance: runtimeLease ? 'runtime_lease' : 'grant',
       delegatesTo: [],
       consentText: null,

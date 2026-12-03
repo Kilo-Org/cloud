@@ -549,6 +549,19 @@ export const SessionIngestRuntimeParentRowSchema = z.strictObject({
   ended_at: timestamp.nullable(),
 });
 
+export const WorkflowGrantRowSchema = z.strictObject({
+  id: uuid,
+  account_id: z.string(),
+  purpose: z.string(),
+  requesting_workload: z.string(),
+  client_id: z.string(),
+  allowed_scopes: z.array(z.string()),
+  org_id: uuid.nullable(),
+  created_at: timestamp,
+  status: z.enum(enums.GRANT_STATUSES),
+  revoked_at: timestamp.nullable(),
+});
+
 export const RevocationRowSchema = z.strictObject({
   id: z.bigint(),
   kind: z.enum(enums.REVOCATION_KINDS),
@@ -757,6 +770,7 @@ export const IDENTITY_STORE_TABLES = {
   ci_trust_policies: CiTrustPolicyRowSchema,
   sandbox_grants: SandboxGrantRowSchema,
   session_ingest_runtime_parents: SessionIngestRuntimeParentRowSchema,
+  workflow_grants: WorkflowGrantRowSchema,
   revocations: RevocationRowSchema,
   dpop_proofs: DpopProofRowSchema,
   notices: NoticeRowSchema,

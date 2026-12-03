@@ -64,6 +64,7 @@ export const SignableClaimsSchema = z
     bot_user: z.literal(true).optional(),
     /** The root session of a runtime Session Ingest token, and of no other token. */
     root_session_id: SessionIngestRootSessionIdSchema.optional(),
+    workflow_grant: z.literal(true).optional(),
   })
   .refine(claims => claims.scope.startsWith(`${claims.aud}:`), 'scope must belong to the audience')
   .refine(claims => claims.exp > claims.iat, 'exp must be after iat')

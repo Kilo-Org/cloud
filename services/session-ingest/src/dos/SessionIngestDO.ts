@@ -1645,6 +1645,7 @@ export class SessionIngestDO extends DurableObject<Env> {
       accepted: true,
       changes,
       attentionSignals,
+      ...(personalDiff && { personalDiff }),
     };
   }
 

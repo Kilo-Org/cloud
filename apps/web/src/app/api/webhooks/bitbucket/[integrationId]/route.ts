@@ -477,7 +477,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
       // an exclusion added while the provider read was in flight must still apply to this delivery.
       const branchExclusionScope = automatedReviewBranchExclusion(currentLifecycle.config, {
         repositoryId: currentLifecycle.selectedRepository.uuid,
-        baseBranch: pullRequest.destination.branch,
+        headBranch: pullRequest.source.branch,
       });
 
       const pullRequestLockKey = [

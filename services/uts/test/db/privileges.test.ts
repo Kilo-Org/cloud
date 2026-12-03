@@ -797,6 +797,7 @@ describe('functions', () => {
       { routine: 'read_bot_runtime_delegation', grantee: 'uts_app' },
       { routine: 'read_browser_session', grantee: 'uts_app' },
       { routine: 'read_device_code', grantee: 'uts_app' },
+      { routine: 'read_discord_stream_link', grantee: 'uts_app' },
       { routine: 'read_passkey_assertion', grantee: 'uts_app' },
       { routine: 'read_web_session', grantee: 'uts_app' },
       { routine: 'record_passkey_failure', grantee: 'uts_app' },

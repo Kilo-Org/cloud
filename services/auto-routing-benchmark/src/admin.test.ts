@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { createServer } from 'node:http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as z from 'zod';
+import { stsBinding } from './test-support/sts-bundle';
 import {
   BenchmarkModelSummarySchema,
   BenchmarkRegistryResponseSchema,
@@ -250,6 +251,7 @@ const env = {
   ...STS_ENV,
   INTERNAL_API_SECRET_PROD: { get: tokenGet },
   BOT_TOKEN_MINT_SECRET: { get: async () => 'mint-secret' },
+  STS: stsBinding({ INTERNAL_API_SECRET: 'bench-token', BOT_TOKEN_MINT_SECRET: 'mint-secret' }),
   BENCH_DB: undefined,
   BENCH_QUEUE: { sendBatch: queueSendBatch, send: queueSend },
   BENCHMARK_SCHEDULER_CONFIG: '{}',
@@ -2001,6 +2003,7 @@ describe('POST /admin/debug-cli', () => {
       idFromName: (name: string) => name,
       get: () => ({ fetch: runnerFetch }),
     };
+    const originalSts = runnerEnv.STS;
     runnerEnv.BENCHMARK_BOT_TOKEN_SOURCE = 'uts';
     runnerEnv.BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER = 'uts';
     runnerEnv.KILO_CLI_API_URL = 'http://localhost:3000';
@@ -2097,7 +2100,7 @@ describe('POST /admin/debug-cli', () => {
       delete runnerEnv.BENCHMARK_BOT_TOKEN_SOURCE;
       delete runnerEnv.BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER;
       delete runnerEnv.KILO_CLI_API_URL;
-      delete runnerEnv.STS;
+      runnerEnv.STS = originalSts;
     }
   });
 });

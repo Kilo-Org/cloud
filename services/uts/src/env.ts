@@ -181,6 +181,11 @@ export type Env = {
   /** `on` admits the Web lifecycle scopes at UTS; STS grants remain independent. */
   UTS_WEB_AUTHORITY_CALLERS?: string;
   UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE?: string;
+  /** `on` serves the sandbox grant issue and broker mint routes; every other value keeps them 404. */
+  UTS_SANDBOX_GRANT_ROUTES?: string;
+  /** `on` serves the runtime Session Ingest mint (src/session-ingest-runtime/); else 404. */
+  UTS_SESSION_INGEST_RUNTIME_MINT?: string;
+  UTS_PREVIEW_SESSION_ROUTES?: string;
   UTS_ACCOUNT_IMPORT_BULK_RECEIVER?: string;
   UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS?: string;
   /** `on` enforces the synced SSO domain policy at the account import boundary. */
@@ -249,6 +254,12 @@ export type Env = {
    * or empty keeps the mint off; a value that breaks a rule keeps it off and is logged.
    */
   BOT_TOKEN_POLICIES?: string;
+  /**
+   * The workflow-token policies (src/workflow-grants/policy.ts): a JSON array per environment.
+   * Absent or empty keeps the consent and mint routes off; a value that breaks a rule keeps them
+   * off and is logged.
+   */
+  WORKFLOW_TOKEN_POLICIES?: string;
 } & SignInEnv &
   AttestEnv &
   SecretsEnv;

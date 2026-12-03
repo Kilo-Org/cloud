@@ -252,7 +252,7 @@ export async function admitOperation(
   return runInTransaction(database, tx => admitOperationInTransaction(tx, input));
 }
 
-/** Read one unexpired operation identity without admitting a missing row. */
+/** Read an unexpired operation or a hosted teardown whose runtime identity is pinned. */
 export async function getOperation(
   database: LedgerDatabase,
   input: { userId: string; domain: string; operationKey: string }
@@ -265,7 +265,10 @@ export async function getOperation(
         eq(operation_ledgers.kilo_user_id, input.userId),
         eq(operation_ledgers.domain, input.domain),
         eq(operation_ledgers.operation_key, input.operationKey),
-        sql`${operation_ledgers.expires_at} >= ${new Date().toISOString()}::timestamptz`
+        sql`(${operation_ledgers.expires_at} >= ${new Date().toISOString()}::timestamptz OR (
+          ${operation_ledgers.domain} = 'session' AND ${operation_ledgers.intent} = 'delete_workspace_session'
+          AND ${operation_ledgers.organization_id} IS NULL AND ${operation_ledgers.canonical_result} ? 'generation'
+        ))`
       )
     )
     .limit(1);
@@ -343,8 +346,13 @@ async function evaluateExistingRow(
   input: AdmitOperationInput,
   now: Date
 ): Promise<AdmitOperationResult> {
-  // Expired row (any status): delete + fresh insert in one transaction.
-  if (new Date(row.expires_at).getTime() < now.getTime()) {
+  const pinnedHostedTeardown =
+    row.domain === 'session' &&
+    row.intent === 'delete_workspace_session' &&
+    row.organization_id === null &&
+    row.canonical_result !== null &&
+    'generation' in row.canonical_result;
+  if (!pinnedHostedTeardown && new Date(row.expires_at).getTime() < now.getTime()) {
     await tx.delete(operation_ledgers).where(eq(operation_ledgers.id, row.id));
     const [fresh] = await tx
       .insert(operation_ledgers)

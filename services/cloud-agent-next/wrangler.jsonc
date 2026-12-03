@@ -99,6 +99,10 @@
     // `legacy-and-uts` dual mode above. src/middleware/auth.ts.
     "UTS_ALLOCATION_OFFERS_READ_ACCEPT": "true",
     "UTS_SOLE_WORKTREE_DELETE_ACCEPT": "true",
+    // Opts the two personal environment-build reads into the scoped-browser admission. Absent
+    // keeps them on the legacy control token; the matching feed and the `legacy-and-uts` dual
+    // mode above must already be live. src/middleware/auth.ts.
+    "UTS_ENVIRONMENT_BUILD_READ_ACCEPT": "true",
     // Inbound service credentials (decision D59), each edge independent: the Code Review binding
     // caller, the Hono `/internal/*` routes and the tRPC guard with its balance bypasses.
     // `legacy-and-*` keeps every legacy caller admitted while the named credential is verified;
@@ -186,6 +190,15 @@
       "binding": "UTS_FEED",
       "service": "uts-feed",
       "entrypoint": "FeedReader",
+      "props": { "caller": "cloud-agent-next" },
+    },
+    // UTS redeems this Worker's one-use stream and terminal tickets through its `TicketRedeemer`
+    // entrypoint, which authorizes `props.caller` for this Worker's audiences only. Nothing
+    // redeems while UTS_ENTRY_TICKET_ACCEPT is unset.
+    {
+      "binding": "UTS_TICKET_REDEEMER",
+      "service": "uts",
+      "entrypoint": "TicketRedeemer",
       "props": { "caller": "cloud-agent-next" },
     },
   ],
@@ -488,6 +501,12 @@
           "binding": "CONTAINER_USAGE_METER",
           "service": "container-usage-meter",
           "entrypoint": "ContainerUsageMeter",
+        },
+        {
+          "binding": "UTS_TICKET_REDEEMER",
+          "service": "uts-local",
+          "entrypoint": "TicketRedeemer",
+          "props": { "caller": "cloud-agent-next" },
         },
       ],
       "secrets_store_secrets": [

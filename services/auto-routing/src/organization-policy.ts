@@ -3,6 +3,7 @@ import {
   AutoRoutingDeniedModelsResponseSchema,
   type AutoRoutingDeniedModelsRequest,
 } from '@kilocode/auto-routing-contracts';
+import type { BundleBinding } from '@kilocode/secrets-client';
 import type { MintBinding } from '@kilocode/service-token-client';
 import { STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ } from '@kilocode/sts-contracts';
 import { formatError } from '@kilocode/worker-utils';
@@ -19,7 +20,7 @@ const DENIED_MODELS_STS_ORIGIN = 'https://ai-gateway.kilo.ai';
 
 type GatewayPolicyEnv = Pick<Env, 'INTERNAL_API_SECRET_PROD' | 'KILO_AI_GATEWAY_BASE_URL'> & {
   AUTO_ROUTING_DENIED_MODELS_SENDER_AUTH?: string;
-  STS?: MintBinding;
+  STS?: MintBinding & BundleBinding;
 };
 
 type PolicyCacheEntry = {

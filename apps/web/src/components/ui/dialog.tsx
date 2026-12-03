@@ -30,15 +30,16 @@ DialogOverlay.displayName = DialogPrimitive.Overlay.displayName;
 
 type DialogContentProps = React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content> & {
   container?: HTMLElement | null;
+  overlayClassName?: string;
   showCloseButton?: boolean;
 };
 
 const DialogContent = React.forwardRef<
   React.ElementRef<typeof DialogPrimitive.Content>,
   DialogContentProps
->(({ className, children, container, showCloseButton = true, ...props }, ref) => (
+>(({ className, children, container, overlayClassName, showCloseButton = true, ...props }, ref) => (
   <DialogPortal container={container}>
-    <DialogOverlay />
+    <DialogOverlay className={overlayClassName} />
     <DialogPrimitive.Content ref={ref} className={cn(dialogContentClassName, className)} {...props}>
       {children}
       {showCloseButton && (

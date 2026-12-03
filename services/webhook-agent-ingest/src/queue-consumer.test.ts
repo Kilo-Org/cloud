@@ -363,6 +363,35 @@ describe('creator Cloud Agent dispatch', () => {
     });
   });
 
+  it.each(['SERVICE_UNAVAILABLE', 'INTERNAL_SERVER_ERROR'])(
+    'settles only the unconfirmed registration response: %s',
+    async code => {
+      const h = harness();
+      const message = 'Session registration could not be confirmed.';
+      h.fetch.mockResolvedValueOnce(
+        Response.json({ error: { message, data: { code } } }, { status: 503 })
+      );
+
+      await handleWebhookDeliveryBatch(h.batch, h.env);
+
+      expect(h.fetch).toHaveBeenCalledOnce();
+      expect(h.stub.claimDispatch).not.toHaveBeenCalled();
+      if (code === 'SERVICE_UNAVAILABLE') {
+        expect(h.stub.failUnclaimedRequest).toHaveBeenCalledWith(
+          expect.any(String),
+          expect.objectContaining({ process_status: 'failed', error_message: message }),
+          null
+        );
+        expect(h.ack).toHaveBeenCalledOnce();
+        expect(h.retry).not.toHaveBeenCalled();
+      } else {
+        expect(h.stub.failUnclaimedRequest).not.toHaveBeenCalled();
+        expect(h.ack).not.toHaveBeenCalled();
+        expect(h.retry).toHaveBeenCalledOnce();
+      }
+    }
+  );
+
   it('bypasses cached bot tokens and forwards creator authorization with organization billing', async () => {
     const h = harness();
     await handleWebhookDeliveryBatch(h.batch, h.env);

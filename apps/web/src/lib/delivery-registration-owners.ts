@@ -1,6 +1,11 @@
 import { TRPCError } from '@trpc/server';
+import { RequestDeadlineError, withDeadline } from '@kilocode/event-service';
 import { UTS_GRANTS_LIVE_MAX_PAIRS, type GrantPair } from '@kilocode/uts-contracts';
-import { grantPairKey, type GrantLiveness } from '@kilocode/web-shared/lib/uts-bff/grant-liveness';
+import {
+  grantPairKey,
+  utsGrantLiveness,
+  type GrantLiveness,
+} from '@kilocode/web-shared/lib/uts-bff/grant-liveness';
 import { sql } from 'drizzle-orm';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { z } from 'zod';
@@ -16,17 +21,13 @@ export type ForeignRegistration = {
   updatedAt: string;
 };
 
-/**
- * Whether a UTS delivery grant may take over these foreign registrations of the same token: only
- * when every one was written by a UTS grant and UTS answers none of those grants live now (the
- * old account signed out of that device). A legacy or WidgetKit row, a live grant or a malformed
- * sid is refused; no complete answer from UTS is `unavailable`, never a takeover.
- */
-export async function foreignRegistrationsVerdict(
+/** How long a registration holding the token lock waits for UTS before it refuses. */
+export const GRANT_LIVENESS_DEADLINE_MS = 3_000;
+
+async function foreignRegistrationsVerdict(
   rows: readonly ForeignRegistration[],
   liveness: GrantLiveness
-): Promise<'none' | 'ended' | 'refused' | 'unavailable'> {
-  if (rows.length === 0) return 'none';
+): Promise<'ended' | 'refused' | 'unavailable'> {
   const pairs = new Map<string, GrantPair>();
   for (const row of rows) {
     if (row.utsSid === null || !z.uuid().safeParse(row.utsSid).success) return 'refused';
@@ -34,34 +35,39 @@ export async function foreignRegistrationsVerdict(
     pairs.set(grantPairKey(pair), pair);
   }
   if (pairs.size > UTS_GRANTS_LIVE_MAX_PAIRS) return 'unavailable';
-  const live = await liveness([...pairs.values()]);
-  if (live === null) return 'unavailable';
-  return live.size === 0 ? 'ended' : 'refused';
+  try {
+    const live = await withDeadline(GRANT_LIVENESS_DEADLINE_MS, signal =>
+      liveness([...pairs.values()], signal)
+    );
+    if (live === null) return 'unavailable';
+    return live.size === 0 ? 'ended' : 'refused';
+  } catch (error) {
+    if (error instanceof RequestDeadlineError) return 'unavailable';
+    throw error;
+  }
 }
 
-/** The refusal of a registration that would cross accounts, or would need an answer UTS lacked. */
-export function foreignRegistrationRefusal(
-  verdict: 'refused' | 'unavailable',
+/**
+ * The other accounts' registrations of one token that a UTS delivery grant may take over, read
+ * inside the token lock: every one was written by a UTS grant and UTS answers none of those grants
+ * live now (the old account signed out of that device). Ask with exactly the rows this lock holder
+ * just read, never with a decision made before the lock. A legacy or WidgetKit row, a live grant
+ * or a malformed sid refuses with CONFLICT; no complete answer from UTS within
+ * `GRANT_LIVENESS_DEADLINE_MS` refuses with SERVICE_UNAVAILABLE, never a takeover.
+ */
+export async function foreignRegistrationsToTakeOver(
+  rows: readonly ForeignRegistration[],
   what: 'Push token' | 'Activity token'
-): TRPCError {
-  return verdict === 'unavailable'
+): Promise<readonly ForeignRegistration[]> {
+  if (rows.length === 0) return rows;
+  const verdict = await foreignRegistrationsVerdict(rows, utsGrantLiveness);
+  if (verdict === 'ended') return rows;
+  throw verdict === 'unavailable'
     ? new TRPCError({
         code: 'SERVICE_UNAVAILABLE',
         message: `${what} ownership could not be checked; retry.`,
       })
     : new TRPCError({ code: 'CONFLICT', message: `${what} is registered to another account.` });
-}
-
-/** Whether `now` names exactly the rows `checked` named: same ids, owners, grants and versions. */
-export function sameForeignRegistrations(
-  checked: readonly ForeignRegistration[],
-  now: readonly ForeignRegistration[]
-): boolean {
-  const key = (row: ForeignRegistration) =>
-    JSON.stringify([row.id, row.userId, row.utsSid, row.updatedAt]);
-  const before = checked.map(key).sort();
-  const after = now.map(key).sort();
-  return before.length === after.length && before.every((value, index) => value === after[index]);
 }
 
 /**

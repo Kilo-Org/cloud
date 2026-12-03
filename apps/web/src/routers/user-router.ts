@@ -143,14 +143,7 @@ import { newPepperRotation } from '@kilocode/web-shared/lib/auth/pepper-rotation
 import { revokeUserSessions } from '@/lib/user/session-revocation';
 import { refreshGlanceableScope } from '@kilocode/web-shared/lib/notifications-worker-client';
 import { lockActivityToken } from '@/lib/activity-token-lock';
-import {
-  foreignRegistrationRefusal,
-  foreignRegistrationsVerdict,
-  lockPushToken,
-  sameForeignRegistrations,
-  type ForeignRegistration,
-} from '@/lib/delivery-registration-owners';
-import { utsGrantLiveness } from '@kilocode/web-shared/lib/uts-bff/grant-liveness';
+import { foreignRegistrationsToTakeOver, lockPushToken } from '@/lib/delivery-registration-owners';
 
 const ACCOUNT_DELETION_COOLDOWN_MS = 60 * 60 * 1000; // 1 hour
 const CREDIT_PURCHASE_HISTORY_PAGE_SIZE = 25;
@@ -2236,37 +2229,33 @@ export const userRouter = createTRPCRouter({
     .mutation(async ({ ctx, input }) => {
       // A token belongs to the account that registered it. A device that
       // switches accounts releases the token with unregisterPushToken first. A
-      // UTS delivery grant may also take over a token whose every other row
-      // was written by a grant UTS no longer answers live (that account signed
-      // out of this device); a legacy bearer never takes over another account's
-      // push token.
+      // UTS delivery grant may also take over a token whose other row was
+      // written by a grant UTS no longer answers live (that account signed out
+      // of this device), decided inside the token lock below; a legacy bearer
+      // never takes over another account's push token.
       const utsSid = deliveryGrantSid(ctx);
-      const foreignRead = (from: DrizzleConnection) =>
-        from
-          .select({
-            id: user_push_tokens.id,
-            userId: user_push_tokens.user_id,
-            utsSid: user_push_tokens.uts_sid,
-            updatedAt: user_push_tokens.updated_at,
-          })
-          .from(user_push_tokens)
-          .where(
-            and(eq(user_push_tokens.token, input.token), ne(user_push_tokens.user_id, ctx.user.id))
-          );
-      let ended: ForeignRegistration[] = [];
-      if (utsSid !== null) {
-        const foreign = await foreignRead(db);
-        const verdict = await foreignRegistrationsVerdict(foreign, utsGrantLiveness);
-        if (verdict === 'refused' || verdict === 'unavailable') {
-          throw foreignRegistrationRefusal(verdict, 'Push token');
-        }
-        ended = foreign;
-      }
       const registered = await db.transaction(async tx => {
         await lockPushToken(tx, input.token);
-        if (utsSid !== null && !sameForeignRegistrations(ended, await foreignRead(tx))) {
-          throw foreignRegistrationRefusal('refused', 'Push token');
-        }
+        const ended =
+          utsSid === null
+            ? []
+            : await foreignRegistrationsToTakeOver(
+                await tx
+                  .select({
+                    id: user_push_tokens.id,
+                    userId: user_push_tokens.user_id,
+                    utsSid: user_push_tokens.uts_sid,
+                    updatedAt: user_push_tokens.updated_at,
+                  })
+                  .from(user_push_tokens)
+                  .where(
+                    and(
+                      eq(user_push_tokens.token, input.token),
+                      ne(user_push_tokens.user_id, ctx.user.id)
+                    )
+                  ),
+                'Push token'
+              );
         return tx
           .insert(user_push_tokens)
           .values({
@@ -2431,45 +2420,37 @@ export const userRouter = createTRPCRouter({
       }
 
       const utsSid = deliveryGrantSid(ctx);
-      const foreignRead = (from: DrizzleConnection) =>
-        from
-          .select({
-            id: user_activity_tokens.id,
-            userId: user_activity_tokens.user_id,
-            utsSid: user_activity_tokens.uts_sid,
-            updatedAt: user_activity_tokens.updated_at,
-          })
-          .from(user_activity_tokens)
-          .where(
-            and(
-              eq(user_activity_tokens.token, input.token),
-              ne(user_activity_tokens.user_id, ctx.user.id)
-            )
-          );
-      let ended: ForeignRegistration[] = [];
-      if (utsSid !== null) {
-        const foreign = await foreignRead(db);
-        const verdict = await foreignRegistrationsVerdict(foreign, utsGrantLiveness);
-        if (verdict === 'refused' || verdict === 'unavailable') {
-          throw foreignRegistrationRefusal(verdict, 'Activity token');
-        }
-        ended = foreign;
-      }
-
       const { retiredTokens, registration } = await db.transaction(async tx => {
         // Every registration of one token takes this lock before any row
         // changes, and before the scope lock below, so an owner check across
         // all of the token's sessions cannot race another first write.
         await lockActivityToken(tx, input.token);
         // A legacy bearer keeps reassigning another account's row to the caller
-        // until legacy retires. A UTS delivery grant crosses accounts only over
-        // rows it checked above, unchanged since: every other account's row of
-        // this token, in any session, was written by a grant UTS no longer
-        // answers live. It takes over only the row of its own (token, session);
-        // the old account's other rows stay its own, and are never sent to.
-        if (utsSid !== null && !sameForeignRegistrations(ended, await foreignRead(tx))) {
-          throw foreignRegistrationRefusal('refused', 'Activity token');
-        }
+        // until legacy retires. A UTS delivery grant crosses accounts only when
+        // every other account's row of this token, in any session, as read
+        // here inside the lock, was written by a grant UTS no longer answers
+        // live. It takes over only the row of its own (token, session); the
+        // old account's other rows stay its own, and are never sent to.
+        const ended =
+          utsSid === null
+            ? []
+            : await foreignRegistrationsToTakeOver(
+                await tx
+                  .select({
+                    id: user_activity_tokens.id,
+                    userId: user_activity_tokens.user_id,
+                    utsSid: user_activity_tokens.uts_sid,
+                    updatedAt: user_activity_tokens.updated_at,
+                  })
+                  .from(user_activity_tokens)
+                  .where(
+                    and(
+                      eq(user_activity_tokens.token, input.token),
+                      ne(user_activity_tokens.user_id, ctx.user.id)
+                    )
+                  ),
+                'Activity token'
+              );
         // Registration is a replace. An `ios_activity` token is the app adopting
         // its Lock Screen card, and only one card may be live per (user,
         // organization) scope. Retire the scope's previous live row in the same

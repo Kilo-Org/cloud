@@ -14,9 +14,13 @@ import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
  * Which of the exact (user, sid) pairs name a live `kilo-mobile` grant, from UTS
  * (`POST /internal/grants/live`, scope `uts:grants.live.read`). `null` means UTS gave no complete,
  * trustworthy answer: an outage, a refusal, a malformed body, an answer naming a pair it was not
- * asked about, or more pairs than one call may ask. Nothing is cached.
+ * asked about, or more pairs than one call may ask. `signal` is the caller's deadline; an abort is
+ * also `null`. Nothing is cached.
  */
-export type GrantLiveness = (pairs: readonly GrantPair[]) => Promise<ReadonlySet<string> | null>;
+export type GrantLiveness = (
+  pairs: readonly GrantPair[],
+  signal: AbortSignal
+) => Promise<ReadonlySet<string> | null>;
 
 export function grantPairKey(pair: GrantPair): string {
   return `${pair.user_id}\u0000${pair.sid}`;
@@ -34,7 +38,7 @@ export function createUtsGrantLiveness({
   }) => Promise<string>;
   fetchImpl?: typeof fetch;
 }): GrantLiveness {
-  return async pairs => {
+  return async (pairs, signal) => {
     if (pairs.length === 0) return new Set();
     if (pairs.length > UTS_GRANTS_LIVE_MAX_PAIRS) return null;
     try {
@@ -44,7 +48,7 @@ export function createUtsGrantLiveness({
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({ pairs }),
         redirect: 'error',
-        signal: AbortSignal.timeout(5_000),
+        signal,
       });
       if (response.status !== 200) return null;
       const parsed = GrantsLiveAnswerSchema.safeParse(await response.json().catch(() => null));

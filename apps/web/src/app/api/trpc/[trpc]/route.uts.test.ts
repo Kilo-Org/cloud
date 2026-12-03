@@ -100,6 +100,7 @@ import { GET as organizationGet } from '@/app/api/organizations/[id]/route';
 import { GET as notificationsGet } from '@/app/api/users/notifications/route';
 import { POST as widgetPushToken } from '@/app/api/mobile/widgets/push-token/route';
 import { lockActivityToken } from '@/lib/activity-token-lock';
+import { GRANT_LIVENESS_DEADLINE_MS, lockPushToken } from '@/lib/delivery-registration-owners';
 import {
   KILO_API_BEARER_ACCEPT_ENV,
   KILO_API_UTS_SCOPES,
@@ -1785,7 +1786,10 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
         await mutate('user.registerActivityToken', deviceCard(activity), secondToken)
       );
 
-      expect(mockGrantLiveness).toHaveBeenCalledWith([{ user_id: first.id, sid: SID_A }]);
+      expect(mockGrantLiveness).toHaveBeenCalledWith(
+        [{ user_id: first.id, sid: SID_A }],
+        expect.any(AbortSignal)
+      );
       expect(await pushRow(push)).toEqual([{ userId: second.id, utsSid: SID_B }]);
       const rows = await activityRowsOf(activity);
       expect(rows).toHaveLength(2);
@@ -1891,6 +1895,173 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
 
       expect(await errorCode(response)).toBe('CONFLICT');
       expect(await pushRow(push)).toEqual([{ userId: first.id, utsSid: SID_A }]);
+    });
+
+    describe('decided inside the token lock', () => {
+      const lockKey = (kind: 'push' | 'activity', token: string) =>
+        `${kind === 'push' ? 'user-push-token' : 'user-activity-token'}:${token}`;
+      const lockToken = (kind: 'push' | 'activity', tx: Parameters<typeof lockPushToken>[0], token: string) =>
+        kind === 'push' ? lockPushToken(tx, token) : lockActivityToken(tx, token);
+      /** Whether a transaction other than the caller's holds the token lock right now. */
+      async function tokenLockHeld(kind: 'push' | 'activity', token: string): Promise<boolean> {
+        const { rows } = await db.transaction(tx =>
+          tx.execute<{ free: boolean }>(
+            sql`SELECT pg_try_advisory_xact_lock(hashtextextended(${lockKey(kind, token)}, 0)) AS free`
+          )
+        );
+        return rows[0]?.free === false;
+      }
+      /** Whether a request is queued behind the token lock. */
+      async function tokenLockAwaited(kind: 'push' | 'activity', token: string): Promise<boolean> {
+        const { rows } = await db.execute<{ waiting: boolean }>(
+          sql`SELECT EXISTS (
+            SELECT 1 FROM pg_locks
+            WHERE locktype = 'advisory' AND NOT granted
+              AND ((classid::bigint << 32) | objid::bigint) = hashtextextended(${lockKey(kind, token)}, 0)
+          ) AS waiting`
+        );
+        return rows[0]?.waiting === true;
+      }
+      /**
+       * Holds the token lock in another transaction, runs `during(tx)` inside it, starts `request`,
+       * waits until that request is queued behind the lock (or already answered without it), runs
+       * `whileQueued`, then releases the lock.
+       */
+      async function behindHeldLock(
+        kind: 'push' | 'activity',
+        token: string,
+        request: () => Promise<Response>,
+        whileQueued: () => void,
+        during?: (tx: Parameters<typeof lockPushToken>[0]) => Promise<unknown>
+      ): Promise<Response> {
+        const release = Promise.withResolvers<void>();
+        const holding = Promise.withResolvers<void>();
+        const holder = db.transaction(async tx => {
+          await lockToken(kind, tx, token);
+          await during?.(tx);
+          holding.resolve();
+          await release.promise;
+        });
+        await holding.promise;
+        let answered = false;
+        const pending = request().finally(() => {
+          answered = true;
+        });
+        while (!answered && !(await tokenLockAwaited(kind, token))) {
+          await new Promise(resolve => setTimeout(resolve, 20));
+        }
+        whileQueued();
+        release.resolve();
+        await holder;
+        return pending;
+      }
+
+      test.each(['push', 'activity'] as const)(
+        'a %s takeover asks UTS once the lock is held, so a sign-out that lands while it waits is honored',
+        async kind => {
+          const first = await insertTestUser();
+          const second = await insertTestUser();
+          const token = `${kind}-${crypto.randomUUID()}`;
+          const input = kind === 'push' ? pushInput(token) : deviceCard(token);
+          const procedure = kind === 'push' ? 'user.registerPushToken' : 'user.registerActivityToken';
+          await data(await mutate(procedure, input, await mobileToken(first.id, { sid: SID_A })));
+          const secondToken = await mobileToken(second.id, { sid: SID_B });
+          // The old grant is live until the old account signs out.
+          let signedOut = false;
+          const lockHeldWhenAsked: boolean[] = [];
+          mockGrantLiveness.mockImplementation(async () => {
+            lockHeldWhenAsked.push(await tokenLockHeld(kind, token));
+            return signedOut ? new Set() : new Set([`${first.id}\u0000${SID_A}`]);
+          });
+
+          const response = await behindHeldLock(
+            kind,
+            token,
+            () => mutate(procedure, input, secondToken),
+            () => {
+              // The sign-out lands after any read made before the lock, and before the lock.
+              signedOut = true;
+            }
+          );
+
+          await registration(response);
+          expect(lockHeldWhenAsked).toEqual([true]);
+          const owners =
+            kind === 'push'
+              ? await pushRow(token)
+              : (await activityRowsOf(token)).map(({ userId, utsSid }) => ({ userId, utsSid }));
+          expect(owners).toEqual([{ userId: second.id, utsSid: SID_B }]);
+        }
+      );
+
+      test('a takeover never applies a not-live answer about a grant the row no longer holds', async () => {
+        const first = await insertTestUser();
+        const second = await insertTestUser();
+        const push = `push-${crypto.randomUUID()}`;
+        await data(
+          await mutate('user.registerPushToken', pushInput(push), await mobileToken(first.id, { sid: SID_A }))
+        );
+        // SID_A has ended; the old account's newer grant SID_A2 is live.
+        mockGrantLiveness.mockImplementation(
+          async (pairs: { user_id: string; sid: string }[]) =>
+            new Set(pairs.filter(pair => pair.sid === SID_A2).map(pair => `${pair.user_id}\u0000${pair.sid}`))
+        );
+
+        const response = await behindHeldLock(
+          'push',
+          push,
+          async () =>
+            mutate('user.registerPushToken', pushInput(push), await mobileToken(second.id, { sid: SID_B })),
+          () => {},
+          // The old account re-registers under its newer grant while the takeover waits.
+          tx =>
+            tx
+              .update(user_push_tokens)
+              .set({ uts_sid: SID_A2, updated_at: sql`now()` })
+              .where(eq(user_push_tokens.token, push))
+        );
+
+        expect(await errorCode(response)).toBe('CONFLICT');
+        expect(mockGrantLiveness.mock.calls.map(([pairs]) => pairs)).toEqual([
+          [{ user_id: first.id, sid: SID_A2 }],
+        ]);
+        expect(await pushRow(push)).toEqual([{ userId: first.id, utsSid: SID_A2 }]);
+      });
+
+      test(
+        'a takeover UTS does not answer within the deadline is refused, changes nothing and frees the lock',
+        async () => {
+          const first = await insertTestUser();
+          const second = await insertTestUser();
+          const push = `push-${crypto.randomUUID()}`;
+          await data(
+            await mutate('user.registerPushToken', pushInput(push), await mobileToken(first.id, { sid: SID_A }))
+          );
+          let aborted = false;
+          mockGrantLiveness.mockImplementation(
+            (_pairs: unknown, signal: AbortSignal) =>
+              new Promise(resolve =>
+                signal.addEventListener('abort', () => {
+                  aborted = true;
+                  // An answer after the deadline is never applied.
+                  resolve(new Set());
+                })
+              )
+          );
+
+          const response = await mutate(
+            'user.registerPushToken',
+            pushInput(push),
+            await mobileToken(second.id, { sid: SID_B })
+          );
+
+          expect(await errorCode(response)).toBe('SERVICE_UNAVAILABLE');
+          expect(aborted).toBe(true);
+          expect(await pushRow(push)).toEqual([{ userId: first.id, utsSid: SID_A }]);
+          expect(await tokenLockHeld('push', push)).toBe(false);
+        },
+        GRANT_LIVENESS_DEADLINE_MS + 10_000
+      );
     });
   });
 

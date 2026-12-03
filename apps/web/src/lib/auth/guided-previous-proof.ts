@@ -113,5 +113,6 @@ export async function readGuidedPreviousProof(flowId?: string) {
     methodKey: proof.methodKey,
     passkeyId: proof.passkeyId,
     workos: proof.workos,
+    authority: { binding: proof.binding, generation: proof.generation },
   };
 }

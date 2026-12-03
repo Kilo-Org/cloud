@@ -51,15 +51,15 @@ export async function POST(request: NextRequest) {
     });
     if (action.success) result = await handleGuidedMigrationAction(action.data, flowId);
     if (result.kind === 'resume' && result.webSignIn) {
-      // The resumed authorization must still finish on this browser after the proof's new
-      // generation; an unavailable carry waits for the next attempt.
+      // The resumed Web authorization may finish only as the proved account. Without that exact
+      // binding the resume does not proceed: it could otherwise finish as any account.
       const carried = await carryGuidedWebSignIn(
         request.headers.get('cookie'),
         NEXTAUTH_URL.startsWith('https://'),
         result.webSignIn.state,
-        result.webSignIn.ownerId
+        result.webSignIn.owner
       );
-      if (carried === 'unavailable') result = { kind: 'settling' };
+      if (carried !== 'carried') result = { kind: carried === 'unavailable' ? 'settling' : 'failed' };
     }
   } catch {
     result = { kind: 'settling' };

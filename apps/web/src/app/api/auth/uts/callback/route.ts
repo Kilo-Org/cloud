@@ -43,6 +43,16 @@ function callbackOperation(
   return bound !== null && facts.expected_subject === bound.subject ? bound.operation : null;
 }
 
+function expectedSubjectOf(continuation: BrowserContinuation): string | null {
+  const facts = continuation.facts;
+  return typeof facts === 'object' &&
+    facts !== null &&
+    'expected_subject' in facts &&
+    typeof facts.expected_subject === 'string'
+    ? facts.expected_subject
+    : null;
+}
+
 /**
  * The `kilo-web` redirect URI (`KILO_WEB_CALLBACK_PATH`): checks the transaction's `state` and
  * the issuer (RFC 9207), reserves the original Web generation, exchanges the code, and publishes
@@ -120,7 +130,9 @@ export async function GET(request: NextRequest): Promise<Response> {
         if (initial && !mayBeBoundRetry && pending.user_id == null && onClaim(pending) === null) {
           // A pre-authority session can authenticate beside an initial binding. Verify that
           // credential only for a bound claim, then use the same atomic claim and scope checks.
-          bound = await readInitialSubject();
+          // With no such session, a guided move's verified passkey proof bound this start to the
+          // proved account; the exchanged session must then be that account.
+          bound = (await readInitialSubject()) ?? forSubject(expectedSubjectOf(pending));
           if (onClaim(pending) !== null) consumed = await consume();
         }
         if (!consumed) {

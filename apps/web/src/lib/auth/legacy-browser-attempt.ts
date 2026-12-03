@@ -109,6 +109,8 @@ export const legacyBrowserFactsSchema = z.strictObject({
   utsImportHandoffId: z.unknown().optional(),
   returnPath: z.string(),
   scopedReauth: z.literal(true).optional(),
+  /** Parked by a guided move's previous-method proof; it authorizes nothing else. */
+  guidedProof: z.literal(true).optional(),
   guidedWorkosProfile: guidedWorkosProfile.optional(),
 });
 export type LegacyBrowserFacts = z.infer<typeof legacyBrowserFactsSchema>;
@@ -186,6 +188,7 @@ export async function parkLegacyBrowserVerification(
     ...facts,
     returnPath: attempt.returnPath ?? facts.returnPath,
     ...(attempt.mode === 'reauth' ? { scopedReauth: true as const } : {}),
+    ...(attempt.mode === 'migration' ? { guidedProof: true as const } : {}),
   } satisfies LegacyBrowserFacts;
   if (attempt.savedStart !== null) {
     if (

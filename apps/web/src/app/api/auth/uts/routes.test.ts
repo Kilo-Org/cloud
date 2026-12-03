@@ -403,8 +403,8 @@ describe('UTS browser session routes', () => {
         );
       };
       const carry = (state: string, ownerId = owner) =>
-        carryGuidedWebSignIn(browser, false, state, ownerId);
-      return { interrupted, unrelated, complete, carry, oldGeneration: generation };
+        carryGuidedWebSignIn(browser, false, state, { userId: ownerId });
+      return { interrupted, unrelated, complete, carry, browser, oldGeneration: generation };
     }
     const issuedAuthority = (response: Response) =>
       response.headers
@@ -418,7 +418,7 @@ describe('UTS browser session routes', () => {
         owner.id
       );
       expect(await carry(interrupted.state)).toBe('carried');
-      expect(await carry(interrupted.state)).toBe('none');
+      expect(await carry(interrupted.state)).toBe('carried');
       expect(await readBrowserContinuation(unrelated.state, 'uts_start')).toMatchObject({
         generation: oldGeneration,
         facts: null,
@@ -450,11 +450,16 @@ describe('UTS browser session routes', () => {
     test('without the exact link every pending sign-in stays stale', async () => {
       const owner = await insertTestUser();
       const other = await insertTestUser();
-      const { interrupted, unrelated, complete, carry, oldGeneration } = await proofDuringSignIns(
-        owner.id
-      );
+      const { interrupted, unrelated, complete, carry, browser, oldGeneration } =
+        await proofDuringSignIns(owner.id);
       expect(await carry(interrupted.state, other.id)).toBe('none');
       expect(await carry('x'.repeat(43))).toBe('none');
+      expect(
+        await carryGuidedWebSignIn(browser, false, interrupted.state, {
+          userId: owner.id,
+          proof: { binding: 'other-binding', generation: oldGeneration },
+        })
+      ).toBe('none');
       for (const signIn of [interrupted, unrelated]) {
         const stale = await complete(signIn, owner.id);
         expect(stale.status).toBe(400);
@@ -463,6 +468,85 @@ describe('UTS browser session routes', () => {
           generation: oldGeneration,
         });
       }
+    });
+
+    test('a passkey proof binds the linked start on its own binding and generation', async () => {
+      const owner = await insertTestUser();
+      const other = await insertTestUser();
+      const { started, binding } = await startWithBinding();
+      const interrupted = pending(started);
+      const unrelated = pending(await start(navigation(START, { cookie: binding })));
+      const initial = await readBrowserAuthority(binding, false);
+      if (initial.kind !== 'initial') throw new Error('Expected an initial browser binding');
+      const { binding_hash, generation } = initial.authority;
+      const carry = (state: string, proof = { binding: binding_hash, generation }) =>
+        carryGuidedWebSignIn(binding, false, state, { userId: owner.id, proof });
+      expect(await carry(interrupted.state, { binding: binding_hash, generation: randomUUID() })).toBe(
+        'none'
+      );
+      expect(
+        await carryGuidedWebSignIn(binding, false, interrupted.state, { userId: owner.id })
+      ).toBe('none');
+      expect(await carry(interrupted.state)).toBe('carried');
+      expect(await readBrowserContinuation(unrelated.state, 'uts_start')).toMatchObject({
+        generation,
+        facts: null,
+      });
+      const complete = (signIn: PendingSignIn, subject: string) => {
+        const cookie = `${binding}; ${signIn.transaction}`;
+        const query = new URLSearchParams({
+          code: uts.issueCode(subject, REDIRECT_URI, signIn.challenge),
+          state: signIn.state,
+          iss: uts.issuer,
+        });
+        browserSends(cookie);
+        return callback(
+          new NextRequest(`${REDIRECT_URI}?${query}`, {
+            headers: { cookie, 'sec-fetch-site': 'cross-site' },
+          })
+        );
+      };
+      const refused = await complete(interrupted, other.id);
+      expect(refused.status).not.toBe(303);
+      expect(issuedAuthority(refused)).toEqual([]);
+      expect([...uts.sessions.values()].find(value => value.subject === other.id)?.ended).toBe(
+        true
+      );
+      expect(await readBrowserAuthority(binding, false)).toMatchObject({ kind: 'initial' });
+    });
+
+    test('a passkey-bound start finishes once as the proved account', async () => {
+      const owner = await insertTestUser();
+      const { started, binding } = await startWithBinding();
+      const interrupted = pending(started);
+      const initial = await readBrowserAuthority(binding, false);
+      if (initial.kind !== 'initial') throw new Error('Expected an initial browser binding');
+      const { binding_hash, generation } = initial.authority;
+      expect(
+        await carryGuidedWebSignIn(binding, false, interrupted.state, {
+          userId: owner.id,
+          proof: { binding: binding_hash, generation },
+        })
+      ).toBe('carried');
+      const cookie = `${binding}; ${interrupted.transaction}`;
+      const finish = () => {
+        const query = new URLSearchParams({
+          code: uts.issueCode(owner.id, REDIRECT_URI, interrupted.challenge),
+          state: interrupted.state,
+          iss: uts.issuer,
+        });
+        browserSends(cookie);
+        return callback(
+          new NextRequest(`${REDIRECT_URI}?${query}`, {
+            headers: { cookie, 'sec-fetch-site': 'cross-site' },
+          })
+        );
+      };
+      const finished = await finish();
+      expect(finished.status).toBe(303);
+      expect(finished.headers.get('Location')).toBe(`${APP}/profile`);
+      expect(issuedAuthority(finished)).toHaveLength(1);
+      expect((await finish()).status).toBe(400);
     });
   });
 

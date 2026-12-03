@@ -140,6 +140,8 @@ type Context = {
   expiresAt: number;
   methodKey?: string;
   passkeyId?: string;
+  /** The binding and generation a passkey previous-method proof was made on. */
+  proofAuthority?: { binding: string; generation: string };
   sessionPepper: string | null;
   workos?: GuidedWorkosBinding;
   authenticatedAt: number;
@@ -172,6 +174,7 @@ async function readContext(flowId?: string): Promise<Context | null> {
     provider: legacy.provider,
     methodKey: legacy.methodKey,
     passkeyId: previousProof?.passkeyId,
+    proofAuthority: previousProof?.authority,
     workos: legacy.workos,
     expiresAt,
     authenticatedAt: auth.authenticatedAt * 1000,
@@ -453,7 +456,10 @@ export type GuidedResult =
       intentId: string;
       token: string;
       /** The Web app's own interrupted authorization, carried to the proved account's session. */
-      webSignIn?: { state: string; ownerId: string };
+      webSignIn?: {
+        state: string;
+        owner: { userId: string; proof?: { binding: string; generation: string } };
+      };
     }
   | {
       kind: 'passkey-options';
@@ -547,7 +553,12 @@ export async function handleGuidedMigrationAction(
         token: resumeToken,
         ...(prepared.web_authorization_state === undefined
           ? {}
-          : { webSignIn: { state: prepared.web_authorization_state, ownerId: context.userId } }),
+          : {
+              webSignIn: {
+                state: prepared.web_authorization_state,
+                owner: { userId: context.userId, proof: context.proofAuthority },
+              },
+            }),
       };
     }
     return { kind: prepared?.status === 'denied' ? 'failed' : 'settling' };

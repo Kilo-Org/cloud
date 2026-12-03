@@ -321,6 +321,29 @@ test.each(['lost claim', 'foreign origin', 'wrong original binding'])(
   }
 );
 
+test('a parked guided proof is refused, not settled as a sign-in, once the move is paused', async () => {
+  const prior = process.env.UTS_GUIDED_ACCOUNT_MIGRATION;
+  process.env.UTS_GUIDED_ACCOUNT_MIGRATION = 'off';
+  try {
+    const guided = {
+      ...proof,
+      facts: { ...proof.facts, returnPath: '/users/move-account', guidedProof: true },
+    };
+    jest.mocked(readBrowserContinuation).mockResolvedValue(guided);
+    jest.mocked(consumeBrowserContinuation).mockResolvedValue(guided);
+    const response = await complete();
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: 'fresh_sign_in_required' });
+    expect(response.headers.getSetCookie()).toEqual([]);
+    expect(consumeBrowserContinuation).not.toHaveBeenCalled();
+    expect(createOrUpdateUser).not.toHaveBeenCalled();
+    expect(publishBrowserAuthority).not.toHaveBeenCalled();
+  } finally {
+    if (prior === undefined) delete process.env.UTS_GUIDED_ACCOUNT_MIGRATION;
+    else process.env.UTS_GUIDED_ACCOUNT_MIGRATION = prior;
+  }
+});
+
 test('post-publication audit and posture errors cannot discard the committed cookies', async () => {
   jest.mocked(recordAuthEvent).mockRejectedValue(new Error('fixture audit outage'));
   jest.mocked(scheduleNewSignInCheck).mockRejectedValue(new Error('fixture notice outage'));

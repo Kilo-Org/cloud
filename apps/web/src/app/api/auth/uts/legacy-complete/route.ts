@@ -124,6 +124,10 @@ export async function POST(request: NextRequest): Promise<Response> {
     const existingId = await findUserIdByAuthProvider(provider, account.provider_account_id);
     if (proof.user_id !== null && proof.user_id !== existingId)
       return refused(409, 'fresh_sign_in_required');
+    // A guided proof keeps its purpose while parked: once the move is paused or the receipt no
+    // longer names it, the receipt is refused rather than settled as an ordinary sign-in.
+    if (facts.data.guidedProof === true && movingAccount === null)
+      return refused(409, 'fresh_sign_in_required');
     const existing = existingId ? await findUserById(existingId, db) : null;
     if (movingAccount && (!existing || provider === 'fake-login'))
       return refused(

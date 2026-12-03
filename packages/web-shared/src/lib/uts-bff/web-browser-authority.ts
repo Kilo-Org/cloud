@@ -1,6 +1,6 @@
 import 'server-only';
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
-import { and, eq, gt, inArray, isNull, lt, lte, ne, or, sql } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNull, lt, lte, or, sql } from 'drizzle-orm';
 import {
   kilocode_users,
   web_browser_authorities,
@@ -570,35 +570,58 @@ async function lockContinuationAuthority(
 
 /**
  * A guided account move proved the previous sign-in in the middle of this browser's own Web
- * authorization, and that proof published a newer generation. UTS names the exact
- * authorization it will resume (`state`) from its guided continuation. Re-parent only that
- * pending start, on this binding, to the current generation of the proved account, and bind it
- * to that account. Every other pending start keeps its generation and stays stale.
+ * authorization. UTS names the exact authorization it will resume (`state`) from its guided
+ * continuation. Bind only that pending start, on this binding, to the proved account and move it
+ * to the binding's current generation, so the resumed sign-in can finish only as that account.
+ * Every other pending start keeps its generation and stays stale.
+ *
+ * The proved account is vouched for in one of two ways: an email or provider proof published the
+ * account's own legacy session on this binding (`session`), or a passkey proof left a signed proof
+ * bound to this exact binding and generation (`proof`), which the caller has verified.
  */
 export async function carryGuidedWebSignIn(
   cookieHeader: string | null,
   secure: boolean,
   state: string,
-  ownerId: string
+  owner: {
+    userId: string;
+    proof?: { binding: string; generation: string };
+  }
 ): Promise<'carried' | 'none' | 'unavailable'> {
   const selected = await readBrowserAuthority(cookieHeader, secure);
   if (selected.kind === 'unavailable') return 'unavailable';
-  if (selected.kind !== 'current') return 'none';
+  if (
+    selected.kind !== 'initial' &&
+    selected.kind !== 'current' &&
+    selected.kind !== 'ended'
+  ) {
+    return 'none';
+  }
   const { authority } = selected;
-  if (authority.family !== 'nextauth' || authority.user_id !== ownerId) return 'none';
+  const vouched = owner.proof
+    ? authority.binding_hash === owner.proof.binding &&
+      authority.generation === owner.proof.generation
+    : selected.kind === 'current' &&
+      authority.family === 'nextauth' &&
+      authority.user_id === owner.userId;
+  if (!vouched) return 'none';
+  const facts = { expected_subject: owner.userId };
   return db.transaction(async tx => {
     if (!(await lockContinuationAuthority(tx, authority))) return 'none';
     const carried = await tx
       .update(web_browser_continuations)
-      .set({ generation: authority.generation, facts: { expected_subject: ownerId } })
+      .set({ generation: authority.generation, facts })
       .where(
         and(
           eq(web_browser_continuations.proof_hash, hash(state)),
           eq(web_browser_continuations.binding_hash, authority.binding_hash),
-          ne(web_browser_continuations.generation, authority.generation),
           eq(web_browser_continuations.kind, 'uts_start'),
           isNull(web_browser_continuations.user_id),
-          isNull(web_browser_continuations.facts),
+          // A repeated resume of the same move finds the start it already bound.
+          or(
+            isNull(web_browser_continuations.facts),
+            sql`${web_browser_continuations.facts} = ${JSON.stringify(facts)}::jsonb`
+          ),
           gt(web_browser_continuations.expires_at, sql`now()`)
         )
       )

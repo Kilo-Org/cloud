@@ -87,6 +87,8 @@ const FUNCTION_ONLY_TABLES = [
   // Migration 0017: only the attestation claim and settle functions reach them.
   'app_attest_keys',
   'code_attestations',
+  // Migration 0047: only the sandbox grant end and issue functions reach it.
+  'retired_sandbox_sessions',
   // Only the runtime Session Ingest functions reach it.
   'session_ingest_runtime_parents',
 ];
@@ -726,6 +728,7 @@ describe('functions', () => {
       { routine: 'end_all_web_sessions', grantee: 'uts_app' },
       { routine: 'end_issuer_browser_session', grantee: 'uts_app' },
       { routine: 'end_long_transactions', grantee: 'uts_app' },
+      { routine: 'end_sandbox_grant', grantee: 'uts_app' },
       { routine: 'end_web_session', grantee: 'uts_app' },
       { routine: 'exchange_authorization_code', grantee: 'uts_app' },
       { routine: 'exchange_ci_token', grantee: 'uts_app' },
@@ -749,6 +752,7 @@ describe('functions', () => {
       { routine: 'is_scope', grantee: 'uts_app' },
       { routine: 'is_scope_set', grantee: 'uts_app' },
       { routine: 'issue_authorization_code', grantee: 'uts_app' },
+      { routine: 'issue_sandbox_grant', grantee: 'uts_app' },
       { routine: 'issue_ticket', grantee: 'uts_app' },
       { routine: 'issue_web_session_ticket', grantee: 'uts_app' },
       { routine: 'keep_bot_key', grantee: 'uts_app' },
@@ -770,6 +774,7 @@ describe('functions', () => {
       { routine: 'maintain_subject_operation_rows', grantee: 'uts_app' },
       { routine: 'maintain_third_party_client_rows', grantee: 'uts_app' },
       { routine: 'mint_bot_token', grantee: 'uts_app' },
+      { routine: 'mint_sandbox_token', grantee: 'uts_app' },
       { routine: 'mint_session_ingest_runtime_token', grantee: 'uts_app' },
       { routine: 'mint_web_session_token', grantee: 'uts_app' },
       { routine: 'mint_workflow_token', grantee: 'uts_app' },

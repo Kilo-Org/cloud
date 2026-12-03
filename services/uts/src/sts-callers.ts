@@ -11,6 +11,9 @@ import {
   UTS_GUIDED_RESUME_SCOPE,
   UTS_GUIDED_START_SCOPE,
   UTS_INTERNAL_WORKLOADS,
+  UTS_SANDBOX_GRANT_ISSUE_SCOPE,
+  UTS_SANDBOX_TOKEN_MINT_SCOPE,
+  UTS_SANDBOX_WORKLOAD,
   UTS_SUBJECT_OPERATIONS,
   UTS_TOKEN_EXCHANGE_ACTOR,
   UTS_TOKEN_EXCHANGE_STS_SCOPE,
@@ -58,6 +61,12 @@ const WEB_AUTHORITY_SCOPES: ReadonlySet<string> = new Set([
   ...Object.values(UTS_SUBJECT_OPERATIONS).map(operation => operation.scope),
 ]);
 
+/** The two sandbox route scopes, served only by the Cloud Agent workload and only while on. */
+const SANDBOX_SCOPES: ReadonlySet<string> = new Set([
+  UTS_SANDBOX_GRANT_ISSUE_SCOPE,
+  UTS_SANDBOX_TOKEN_MINT_SCOPE,
+]);
+
 /**
  * Whether an environment admits `workload` for a route: its internal allow-list, or in production
  * the web app on exactly one of the two identity-import scopes. Production also requires the
@@ -69,8 +78,12 @@ function internalAdmission(
   workload: string,
   routeScope: string,
   tokenScope: string,
-  webAuthorityEnabled: boolean
+  webAuthorityEnabled: boolean,
+  sandboxGrantsEnabled: boolean
 ): boolean {
+  if (SANDBOX_SCOPES.has(routeScope)) {
+    return sandboxGrantsEnabled && workload === UTS_SANDBOX_WORKLOAD && tokenScope === routeScope;
+  }
   if (
     routeScope === UTS_GUIDED_START_SCOPE ||
     routeScope === UTS_GUIDED_CLAIM_SCOPE ||
@@ -106,6 +119,8 @@ const UTS_STS_SCOPES = [
     UTS_GUIDED_RESUME_SCOPE,
     UTS_APP_EVENTS_SCOPE,
     UTS_BOT_TOKEN_MINT_SCOPE,
+    UTS_SANDBOX_GRANT_ISSUE_SCOPE,
+    UTS_SANDBOX_TOKEN_MINT_SCOPE,
     SESSION_INGEST_RUNTIME_MINT_STS_SCOPE,
     UTS_WORKFLOW_TOKEN_MINT_SCOPE,
   ]),
@@ -187,7 +202,8 @@ export function deployedStsCallers(
   config: UtsConfig,
   ctx: ExecutionContext,
   jwks: (issuer: string) => JwksSource = httpJwksSource,
-  webAuthorityEnabled = false
+  webAuthorityEnabled = false,
+  sandboxGrantsEnabled = false
 ): {
   serviceTokens: ServiceTokenVerifier;
   botTokenCallers: ServiceTokenVerifier;
@@ -221,7 +237,14 @@ export function deployedStsCallers(
     };
   return {
     serviceTokens: serviceTokenCheck((workload, routeScope, tokenScope) =>
-      internalAdmission(config.environment, workload, routeScope, tokenScope, webAuthorityEnabled)
+      internalAdmission(
+        config.environment,
+        workload,
+        routeScope,
+        tokenScope,
+        webAuthorityEnabled,
+        sandboxGrantsEnabled
+      )
     ),
     botTokenCallers: serviceTokenCheck(() => true),
     // An environment that admits no exchange caller does not offer the exchange

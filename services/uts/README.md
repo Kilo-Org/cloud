@@ -793,6 +793,56 @@ for an organization). It replaces the web app's `/api/internal/bot-token` and it
   registry and granted to each minting workload's STS policy; STS and its policy files are owned
   outside this service.
 
+## Sandbox grant issue and broker mint
+
+A Cloud Agent run reaches its destinations through a credential broker that holds no user bearer
+(design 5.10; contract C5). UTS records one grant per sandbox session at launch and the broker
+mints one short-lived access token per destination scope from it (`src/sandbox/`; wire contract
+`sandbox.ts` in `@kilocode/uts-contracts`).
+
+- **Switch.** The Worker var `UTS_SANDBOX_GRANT_ROUTES=on` serves
+  `POST /internal/sandbox-grants` and `POST /internal/sandbox-tokens`; any other value answers
+  `404 not_found`. The STS admission of their two scopes admits only the `cloud-agent-next`
+  workload, so production stays closed until its activation. Both scopes are registered in
+  `packages/sts-contracts`; no shipped policy grants them.
+- **Issue.** `{ "sub", "session_id", "authorization_id", "allocation_id", "org"?, "scopes",
+  "ttl" }` with `Authorization: Bearer <STS token>` for `uts:sandbox-grant.issue`. The statement
+  binds the grant to all five ids, the scopes and the organization; `ttl` is 60 seconds to 24
+  hours. `session_id` is the reserved key `<sessionId>:<generation>` (a decimal generation); any
+  other shape is `400 invalid_request`. The answer is `{ "grant_id", "expires_at" }`, the
+  persisted expiry in epoch seconds; a repeated launch with the same live binding answers the same
+  pair. A different, ended or expired binding for the session, or a retired session key, is
+  `session_conflict`. Only approved
+  sandbox destinations are eligible. Organization scopes also require a live membership and
+  the destination's required role. A subject reset at or after the request's arrival, less a
+  fixed 10-second clock-skew bound, is `subject_reset`; a launch in the 10 seconds after a reset
+  is therefore refused and retried.
+- **Broker mint.** `{ "grant_id", "scope" }` with `Authorization: Bearer <STS token>` for
+  `uts:sandbox-token.mint`. The grant must be active and unexpired, its account active, its
+  organization membership current, and the scope allowed both by the grant and by the current
+  destination policy. The answer is `200 { access_token, token_type, expires_in, audience, scope }`,
+  at most 5 minutes and no longer than the grant's remainder. The token carries `sub` =
+  the grant account, `sid` = the grant, `org` = the grant organization, `client_id` and `req` =
+  `cloud-agent-next`, and `act: { sub: "cloud-agent-next" }`; no refresh token. Renewal mints
+  again.
+- **End.** `DELETE /internal/sandbox-grants` with the issue scope and `{ "session_id",
+  "authorization_id", "allocation_id" }` retires the reserved session key and answers `204`,
+  ending its grant if one was issued. The key stays retired even when no grant exists yet, so a
+  delayed first issue for it is refused. A repeat with the same binding answers `204` again and
+  republishes the same entry if feed publication failed; another binding for the key is `403
+  access_denied`. A mint holds the grant row while it decides, so an end waits for it or the
+  mint sees the grant ended. Account revocation and organization membership
+  removal also end the affected grants and publish their `sandbox_grant` revocation entries.
+- **Refusals.** `400 invalid_request` (body), `400 invalid_scope` (a grant scope outside the
+  sandbox destination allowlist or the organization role), `401 invalid_token`, `403
+  insufficient_scope` (another scope or workload), `403 access_denied` with the closed reason from
+  `SANDBOX_GRANT_DENIALS` (`account_inactive`, `membership_denied`, `session_conflict`,
+  `subject_reset`) or `SANDBOX_TOKEN_DENIALS` (`unknown_grant`, `grant_ended`,
+  `scope_not_granted`, `account_inactive`, `membership_denied`); a mint whose grant expires before
+  the answer is `grant_ended`. `404 not_found` (off), `503 temporarily_unavailable` with
+  `Retry-After` (identity store, signer, or a mint in the second of an account reset), `500
+  server_error`.
+
 ## Account API, PATs and org bot keys
 
 Every account route takes a UTS access token for the `uts` audience with the route's scope and a
@@ -1426,11 +1476,13 @@ bearer, `uts-dev-sts:<workload>:<scope>`, for local testing only.
 0 to 2^53 - 1. An `operation_id` is kept 7 days; a repeat answers `already_applied` and hands the
 entries of the first run to the feed again.
 
-- `revoke` with `access_block`, `account_recovery` or `account_reset`: `revoked_before = now` (70
-  minutes in the feed), every browser session, device grant, third-party family, PAT, CI trust
-  policy and sandbox grant revoked, each grant and session with its `revoked_sids` entry and each
-  PAT with its `revoked_pat_ids` entry; an approved device code becomes denied, an authorization
-  code not yet exchanged is deleted and every third-party consent is revoked (migration 0021), so
+- `revoke` with `access_block`, `account_recovery` or `account_reset`: `revoked_before` = the clock
+  once the statement holds the subject lock, so it follows every token an earlier mint of the
+  subject signed (70 minutes in the feed), every browser session, device grant, third-party family,
+  PAT, CI trust policy and sandbox grant revoked, each grant and session with its `revoked_sids`
+  entry and each PAT with its `revoked_pat_ids` entry; an approved device code becomes denied, an
+  authorization code not yet exchanged is deleted and every third-party consent is revoked
+  (migration 0021), so
   neither code becomes a grant and the consent screen comes back; the active org bot keys the
   subject created are flagged (audit rows and org admin notices), not revoked, because a key
   belongs to its organization. `access_block` also blocks the account and lists it in

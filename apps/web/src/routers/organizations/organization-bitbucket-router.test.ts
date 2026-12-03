@@ -332,7 +332,9 @@ describe('organization Bitbucket router', () => {
       },
       { organization_id: organization.id, kilo_user_id: member.id, role: 'member' },
     ]);
-  });
+    // The first dynamic import of the app router compiles its whole module graph, which
+    // exceeds the default hook budget beside other suites in a full run.
+  }, 20_000);
 
   afterEach(async () => {
     jest.clearAllMocks();

@@ -82,6 +82,8 @@ import { isGatewayBackend } from '@kilocode/web-shared/lib/ai-gateway/providers/
  * The providers Kilo does not route the model to on its own accounts. OpenAI models never go to
  * Amazon Bedrock, and Claude goes to Anthropic only for non-trial enterprise organizations;
  * the other providers of the model serve those requests. A user's own keys are not affected.
+ * See "Providers Kilo does not route to" in `packages/web-shared/AGENTS.md` for the code that
+ * mirrors this rule.
  */
 export function getIgnoredProviders(
   requestedModel: string,

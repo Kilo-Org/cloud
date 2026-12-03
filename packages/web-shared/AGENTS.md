@@ -132,6 +132,28 @@ Deliberate limitations until users ask:
   Vercel model of that type; Vercel-only models are unsupported.
 - Transcriptions and image-only models are OpenRouter-only.
 
+## Providers Kilo does not route to
+
+On routes Kilo pays for (OpenRouter and the Vercel AI Gateway), Kilo never sends
+some models to some providers, although the provider serves the model:
+
+| Model | Provider | Applies to |
+|---|---|---|
+| OpenAI models (not gpt-oss) | Amazon Bedrock | Every caller |
+| Claude | Anthropic | Every caller except non-trial enterprise organizations |
+
+A user's or organization's own key for that provider still serves the model.
+
+| Where | What |
+|---|---|
+| `getIgnoredProviders` in `providers/apply-provider-specific-logic.ts` | Source of truth, added to `provider.ignore` |
+| `deniedAutoRoutingCandidates` in `auto-routing-denied-models.ts` | Auto routing skips a candidate whose allowed providers are all ignored, unless an organization key serves it |
+| `routeRejection` in `handlers/llm-proxy-provider-policy.ts` | Refuses such a request and names the providers that can serve the model |
+| `gateway-settings-candidates.ts` | Applies the rule under OpenRouter off and inference regions |
+| `isKiloByokOnlyOffering` in `apps/web/src/components/organizations/providers-and-models/kilo-byok-only-offerings.ts` | Hardcoded "BYOK only" tag for the Bedrock rule on the Providers & Models page |
+
+Keep these in sync when the rule changes.
+
 ## Autocomplete routes
 
 The FIM (autocomplete) handler intentionally skips the account rate

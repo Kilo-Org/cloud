@@ -750,6 +750,7 @@ describe('functions', () => {
       { routine: 'end_sandbox_grant', grantee: 'uts_app' },
       { routine: 'end_web_session', grantee: 'uts_app' },
       { routine: 'ensure_ci_bot_account', grantee: 'uts_app' },
+      { routine: 'ensure_internal_bot_account', grantee: 'uts_app' },
       { routine: 'exchange_authorization_code', grantee: 'uts_app' },
       { routine: 'exchange_ci_token', grantee: 'uts_app' },
       { routine: 'exchange_delegated_token', grantee: 'uts_app' },

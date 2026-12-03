@@ -11,6 +11,7 @@ import {
   UTS_BOT_TOKEN_PATH,
   UTS_CI_BOT_ACCOUNT_PATH,
   UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE,
+  UTS_INTERNAL_BOT_ACCOUNT_PATH,
   UtsAccessTokenClaimsSchema,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
@@ -23,7 +24,7 @@ import {
   BotTokenPolicySchema,
   botTokenPolicies,
 } from '../../src/bot-token/policy';
-import { handleCiBotAccount } from '../../src/bot-token/ci-account';
+import { handleCiBotAccount, handleInternalBotAccount } from '../../src/bot-token/ci-account';
 import { type BotTokenDeps, handleBotTokenRequest } from '../../src/bot-token/route';
 import type { BotTokenAccess, BotTokenInput, BotTokenResult } from '../../src/bot-token/store';
 import { handleRequest } from '../../src/http';
@@ -161,6 +162,57 @@ it('provisions only for the signed Web caller, exact scope and configured payer'
   expect(response.status).toBe(200);
   expect(await response.json()).toEqual({ outcome: 'ensured' });
   expect(ensure.mock.calls).toEqual([[ORG]]);
+});
+
+it('provisions a fixed internal bot only when on, for the signed Web caller and exact scope', async () => {
+  const ensure = vi.fn(async () => ({
+    outcome: 'ensured' as const,
+    accountCreated: true,
+    membershipCreated: true,
+  }));
+  const verify = vi.fn(
+    deployedStsCallers(config, createExecutionContext(), () => stsJwks).serviceTokens
+  );
+  const invoke = async (workload: string, scope: string, body: unknown, mode = 'on') =>
+    handleInternalBotAccount(
+      new Request(`${config.endpoints.issuer}${UTS_INTERNAL_BOT_ACCOUNT_PATH}`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${await stsToken(workload, scope)}` },
+        body: JSON.stringify(body),
+      }),
+      mode,
+      verify,
+      ensure
+    );
+
+  for (const mode of ['off', '', 'ON']) {
+    const off = await invoke('web', UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE, { bot: 'benchmark' }, mode);
+    expect(off.status).toBe(404);
+  }
+  expect(verify).not.toHaveBeenCalled();
+  expect(
+    (await invoke(WORKLOAD, UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE, { bot: 'benchmark' })).status
+  ).toBe(403);
+  expect((await invoke('web', UTS_AUTHORITY_SCOPE, { bot: 'benchmark' })).status).toBe(403);
+  for (const body of [
+    { bot: 'other' },
+    { bot: 'benchmark', organizationId: ORG },
+    { bot: 'benchmark', role: 'owner' },
+    { account: 'bot-internal-benchmark' },
+  ]) {
+    expect((await invoke('web', UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE, body)).status).toBe(400);
+  }
+  expect(ensure).not.toHaveBeenCalled();
+  const response = await invoke('web', UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE, {
+    bot: 'bouncer-watch',
+  });
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({
+    outcome: 'ensured',
+    accountCreated: true,
+    membershipCreated: true,
+  });
+  expect(ensure.mock.calls).toEqual([['bouncer-watch']]);
 });
 
 async function receiverVerifiers() {

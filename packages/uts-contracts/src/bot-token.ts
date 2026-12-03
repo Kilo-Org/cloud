@@ -32,6 +32,22 @@ export const CiBotAccountInputSchema = z.strictObject({
 });
 export const CiBotAccountResponseSchema = z.strictObject({ outcome: z.literal('ensured') });
 
+/**
+ * The internal bots the admin ensure may provision, each a fixed account and payer organization.
+ * A caller names only the key; the account, organization and `member` role are never inputs.
+ */
+export const UTS_INTERNAL_BOT_ACCOUNT_PATH = '/internal/internal-bot-account';
+export const InternalBotAccountInputSchema = z.strictObject({
+  bot: z.enum(['bouncer-watch', 'benchmark']),
+});
+export type EnsurableInternalBot = z.infer<typeof InternalBotAccountInputSchema>['bot'];
+export const InternalBotAccountResponseSchema = z.strictObject({
+  outcome: z.literal('ensured'),
+  accountCreated: z.boolean(),
+  membershipCreated: z.boolean(),
+});
+export type InternalBotAccountResponse = z.infer<typeof InternalBotAccountResponseSchema>;
+
 /** Design 5.3: a bot token lives at most 1 hour; each policy sets its own lifetime up to it. */
 export const UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS = 3600;
 

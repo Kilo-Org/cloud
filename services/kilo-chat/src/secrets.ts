@@ -7,16 +7,19 @@ import {
 
 /**
  * Every secret this Worker reads, by its STS bundle name (design 4.7: canonical names, no
- * environment suffix). `NEXTAUTH_SECRET` and `INTERNAL_API_SECRET` resolve from `/shared`; the R2
- * media credentials resolve from `/workloads/kilo-chat`. services/sts/policy/kilo-chat.yaml grants
- * them all.
+ * environment suffix) mapped to the binding the raw local profile reads. `NEXTAUTH_SECRET` and
+ * `INTERNAL_API_SECRET` resolve from `/shared`; the R2 media credentials resolve from
+ * `/workloads/kilo-chat`. services/sts/policy/kilo-chat.yaml grants them all.
  */
-export type KiloChatSecretName =
-  | 'NEXTAUTH_SECRET'
-  | 'GATEWAY_TOKEN_SECRET'
-  | 'R2_ACCESS_KEY_ID'
-  | 'R2_SECRET_ACCESS_KEY'
-  | 'INTERNAL_API_SECRET';
+const BINDINGS = {
+  NEXTAUTH_SECRET: 'NEXTAUTH_SECRET',
+  GATEWAY_TOKEN_SECRET: 'GATEWAY_TOKEN_SECRET',
+  R2_ACCESS_KEY_ID: 'R2_ACCESS_KEY_ID',
+  R2_SECRET_ACCESS_KEY: 'R2_SECRET_ACCESS_KEY',
+  INTERNAL_API_SECRET: 'INTERNAL_API_SECRET',
+} as const;
+
+export type KiloChatSecretName = keyof typeof BINDINGS;
 
 type LocalSecretBinding = string | { get(): Promise<string> };
 
@@ -38,8 +41,9 @@ export async function readKiloChatSecret(
   ctx?: SecretsExecutionContext
 ): Promise<string> {
   if (env.KILO_CHAT_LOCAL_SECRET_BINDINGS === 'true') {
-    const value = env[name];
-    if (value === undefined) throw new Error(`${name} is not configured`);
+    const binding = BINDINGS[name];
+    const value = env[binding];
+    if (value === undefined) throw new Error(`${binding} is not configured`);
     return typeof value === 'string' ? value : value.get();
   }
 

@@ -17,6 +17,7 @@ export * from './oauth';
 export * from './organization-authority-holds';
 export * from './revocation';
 export * from './scopes';
+export * from './selected-organization-mcp';
 export * from './signin';
 export * from './signin-methods';
 export * from './security';

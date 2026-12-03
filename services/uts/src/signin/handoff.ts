@@ -1,5 +1,8 @@
 import type { ConsentStep } from '../third-party/consent';
-import { UTS_BROWSER_REAUTH_MAX_AGE_SECONDS } from '@kilocode/uts-contracts';
+import {
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
+} from '@kilocode/uts-contracts';
 import type { AuthorizationHandoff } from '../oauth/authorize';
 import { classifyFailure } from '../oauth/errors';
 import { sha256 } from '../token/credentials';
@@ -43,6 +46,18 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
     let session: BrowserSession | null;
     try {
       session = await requestSession(request, deps);
+      if (
+        session !== null &&
+        pending.orgHint !== null &&
+        pending.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE)
+      ) {
+        const browser = session;
+        const organizationId = pending.orgHint;
+        const current = await deps.signIn(store =>
+          store.selectedOrganizationSsoIsCurrent(browser, organizationId)
+        );
+        if (!current) session = null;
+      }
     } catch (error) {
       return {
         status: 'interaction',

@@ -12,6 +12,8 @@ import {
   SubjectOperationSchema,
   OrganizationAuthorityHoldRequestSchema,
   type OrganizationAuthorityHoldAnswer,
+  SelectedOrganizationMcpCurrentRequestSchema,
+  type SelectedOrganizationMcpCurrentRequest,
   type OrganizationAuthorityHoldRequest,
   UTS_ACCOUNT_IMPORT_CONTINUITY_PATH,
   UTS_ACCOUNT_IMPORT_PATH,
@@ -28,6 +30,8 @@ import {
   UTS_EXACT_IMPORT_REPLAY,
   UTS_EXACT_MAILBOX_REPLAY,
   UTS_IMPORT_REPLAY_HEADER,
+  UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT_SCOPE,
+  UTS_SELECTED_ORGANIZATION_MCP_CURRENT_PATH,
   UTS_SUBJECT_OPERATIONS,
   UTS_SUBJECT_OPERATIONS_PATH_PREFIX,
   UTS_UNCONFIRMED_MAILBOX_PATH,
@@ -74,6 +78,9 @@ export type InternalDeps = {
   authorityHoldEnabled?: boolean;
   bulkRequested: boolean;
   readinessRequested?: boolean;
+  selectedOrganizationMcpCurrent?: (
+    request: SelectedOrganizationMcpCurrentRequest
+  ) => Promise<{ current: boolean }>;
   organizationHold?: (
     request: OrganizationAuthorityHoldRequest,
     workload: string
@@ -96,6 +103,7 @@ type Route =
   | { kind: 'authority'; authority: AuthoritySyncKind }
   | { kind: 'hold'; action: AuthorityHoldAction }
   | { kind: 'organization_hold' }
+  | { kind: 'selected_org_mcp_current' }
   | { kind: 'readiness'; heartbeat: boolean }
   | { kind: 'events_read' }
   | { kind: 'events_ack' };
@@ -107,6 +115,9 @@ function routeOf(pathname: string): Route | null {
     return { kind: 'readiness', heartbeat: pathname === BULK_HEARTBEAT_PATH };
   }
   if (pathname === UTS_ORGANIZATION_AUTHORITY_HOLD_PATH) return { kind: 'organization_hold' };
+  if (pathname === UTS_SELECTED_ORGANIZATION_MCP_CURRENT_PATH) {
+    return { kind: 'selected_org_mcp_current' };
+  }
   if (pathname.startsWith(UTS_AUTHORITY_HOLD_PATH_PREFIX)) {
     const action = AuthorityHoldActionSchema.safeParse(
       pathname.slice(UTS_AUTHORITY_HOLD_PATH_PREFIX.length)
@@ -145,6 +156,8 @@ function scopeOf(route: Route): string {
     case 'organization_hold':
     case 'readiness':
       return UTS_AUTHORITY_SCOPE;
+    case 'selected_org_mcp_current':
+      return UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT_SCOPE;
     case 'events_read':
     case 'events_ack':
       return UTS_APP_EVENTS_SCOPE;
@@ -341,6 +354,21 @@ export async function handleInternalRequest(
   const workloads: readonly string[] = UTS_INTERNAL_WORKLOADS;
   if (!workloads.includes(check.workload)) return workloadRefused(scope, check.workload);
   const body: unknown = await request.json().catch(() => undefined);
+  if (route.kind === 'selected_org_mcp_current') {
+    if (check.workload !== 'web') return workloadRefused(scope, check.workload);
+    const parsed = SelectedOrganizationMcpCurrentRequestSchema.safeParse(body);
+    if (!parsed.success) return invalidRequest();
+    if (deps.selectedOrganizationMcpCurrent === undefined) {
+      return unavailable(NO_VERIFIER_RETRY_SECONDS);
+    }
+    try {
+      return jsonResponse(await deps.selectedOrganizationMcpCurrent(parsed.data), 200, {
+        'Cache-Control': 'no-store',
+      });
+    } catch {
+      return unavailable(NO_VERIFIER_RETRY_SECONDS);
+    }
+  }
   if (route.kind === 'organization_hold') {
     const parsed = OrganizationAuthorityHoldRequestSchema.safeParse(body);
     if (!parsed.success) return invalidRequest();

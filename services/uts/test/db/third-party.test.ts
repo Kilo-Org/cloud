@@ -1,6 +1,10 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { AuditEventSchema } from '@kilocode/sts-contracts';
-import { UTS_SCOPE_REGISTRY } from '@kilocode/uts-contracts';
+import {
+  KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  UTS_SCOPE_REGISTRY,
+} from '@kilocode/uts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -595,6 +599,145 @@ describe('the broker exchange statement', () => {
         exchangeInput({ accountId, clientId, grantId: familyId, lifetimeSeconds: 301 })
       )
     ).rejects.toMatchObject({ sqlState: '22023' });
+  });
+});
+
+describe('selected organization MCP delegation', () => {
+  it('requires exact consent, origin-session SSO and live membership for the exchange', async () => {
+    const accountId = await insertAccount(owner);
+    const clientId = await client();
+    const orgId = randomUUID();
+    const browserSessionId = randomUUID();
+    const sessionTokenHash = sha256(token());
+    const workosOrganizationId = `org_${randomUUID()}`;
+    const workosConnectionId = `conn_${randomUUID()}`;
+    const authTime = new Date();
+    await owner.query(
+      `INSERT INTO uts.org_memberships (account_id, org_id, role, event_version)
+       VALUES ($1, $2, 'member', 1)`,
+      [accountId, orgId]
+    );
+    await owner.query(
+      `INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id)
+       VALUES ($1, $2, $3)`,
+      [orgId, workosConnectionId, workosOrganizationId]
+    );
+    await owner.query(
+      `INSERT INTO uts.browser_sessions
+       (id, account_id, token_hash, auth_time, amr, idle_expires_at, expires_at)
+       VALUES ($1, $2, $3, $4, '{sso}', now() + interval '1 day', now() + interval '2 days')`,
+      [browserSessionId, accountId, sessionTokenHash, authTime]
+    );
+
+    const approval = { environment, sessionTokenHash, clientId, orgId };
+    const genericConsent = await thirdParty.grantConsent({ ...approval, scopes: [SCOPE] });
+    const exactConsent = await thirdParty.grantConsent({
+      ...approval,
+      scopes: [KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE],
+    });
+    if (genericConsent.outcome !== 'granted' || exactConsent.outcome !== 'granted') {
+      throw new Error('expected consent from the active browser');
+    }
+    const codeHash = sha256(token());
+    const codeChallenge = sha256(token()).toString('base64url');
+    const redirectUri = 'https://client.example.com/callback';
+    const issue = {
+      environment,
+      codeHash,
+      client: { kind: 'third_party' as const, clientId, consentId: exactConsent.consentId },
+      accountId,
+      browserSessionId,
+      redirectUri,
+      audiences: ['kilo-mcp'],
+      scopes: [KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE],
+      orgId,
+      codeChallenge,
+      authTime,
+      amr: ['sso'],
+    };
+    await expect(grants.issueCode(issue)).resolves.toEqual({ outcome: 'access_denied' });
+    await owner.query(
+      'UPDATE uts.browser_sessions SET sso_connection_id = $2, sso_organization_id = $3 WHERE id = $1',
+      [browserSessionId, workosConnectionId, workosOrganizationId]
+    );
+    await expect(
+      grants.issueCode({ ...issue, client: { ...issue.client, consentId: genericConsent.consentId } })
+    ).resolves.toEqual({ outcome: 'consent_required' });
+    await expect(grants.issueCode(issue)).resolves.toEqual({ outcome: 'issued', orgRole: 'member' });
+
+    const grantId = randomUUID();
+    const refreshTokenHash = sha256(token());
+    await expect(
+      grants.exchangeCode({
+        environment,
+        codeHash,
+        clientId,
+        redirectUri,
+        codeChallenge,
+        binding: { kind: 'third_party' },
+        grantId,
+        refreshTokenHash,
+        scopes: null,
+        resources: null,
+      })
+    ).resolves.toMatchObject({ outcome: 'issued', orgId });
+
+    const scope = KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE;
+    const input = exchangeInput({
+      accountId,
+      clientId,
+      grantId,
+      orgId,
+      subjectScope: KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+      scope,
+    });
+    const current = async () => {
+      const row = await app.query<{ current: boolean }>(
+        'SELECT uts.selected_org_mcp_grant_is_current($1, $2, $3, $4, $5) AS current',
+        [accountId, grantId, clientId, orgId, scope]
+      );
+      return row.rows[0]?.current;
+    };
+    const exchange = (overrides: Partial<DelegatedExchangeInput> = {}) =>
+      grants.exchangeDelegated({ ...input, ...overrides });
+    await expect(current()).resolves.toBe(true);
+    await expect(exchange()).resolves.toMatchObject({ outcome: 'issued' });
+    for (const overrides of [
+      { orgId: randomUUID() },
+      { clientId: await client() },
+      { actor: 'web' },
+      { subjectScope: 'kilo-mcp:catalog.invoke' },
+    ]) {
+      await expect(exchange(overrides)).resolves.toEqual({ outcome: 'invalid_grant' });
+    }
+
+    await owner.query(
+      `UPDATE uts.sso_connections SET status = 'inactive' WHERE workos_connection_id = $1`,
+      [workosConnectionId]
+    );
+    await expect(current()).resolves.toBe(false);
+    await expect(exchange()).resolves.toEqual({ outcome: 'invalid_grant' });
+    await owner.query(
+      `UPDATE uts.sso_connections SET status = 'active' WHERE workos_connection_id = $1`,
+      [workosConnectionId]
+    );
+    await expect(current()).resolves.toBe(true);
+    await owner.query(
+      'UPDATE uts.browser_sessions SET idle_expires_at = now() - interval \'1 second\' WHERE id = $1',
+      [browserSessionId]
+    );
+    await expect(current()).resolves.toBe(false);
+    await expect(exchange()).resolves.toEqual({ outcome: 'invalid_grant' });
+    await expect(
+      grants.refreshThirdParty({
+        environment,
+        tokenHash: refreshTokenHash,
+        clientId,
+        newTokenHash: sha256(token()),
+        scopes: null,
+        resources: null,
+      })
+    ).resolves.toMatchObject({ outcome: 'invalid_grant' });
   });
 });
 

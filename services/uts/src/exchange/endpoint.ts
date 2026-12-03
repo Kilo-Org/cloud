@@ -1,6 +1,8 @@
 import {
   KILO_API_MCP_CALL_SCOPE,
+  KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_MCP_AUDIENCE,
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   UTS_TOKEN_EXCHANGE_TARGET_PARAM,
   UtsProcedureTargetSchema,
   type TokenExchangeResponse,
@@ -259,6 +261,18 @@ export async function handleTokenExchange(
     return oauthError('invalid_scope', 400, 'the subject token does not delegate this scope');
   }
   const client = identifyClient(claims.client_id);
+  if (
+    scope === KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE &&
+    (claims.scope !== KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE ||
+      client.kind !== 'third_party' ||
+      claims.org === undefined)
+  ) {
+    return oauthError(
+      'invalid_grant',
+      400,
+      'an organization pending-interactions consent is required'
+    );
+  }
   if (
     client.kind === 'unknown' ||
     clientScopeRefusal(

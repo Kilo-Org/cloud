@@ -231,7 +231,14 @@ describe('deleteSession', () => {
   it('resolves successfully on 200', async () => {
     mockFetch.mockResolvedValue({ ok: true, status: 200 });
 
-    await expect(deleteSession('ses_abc123', 'user_123')).resolves.toBeUndefined();
+    await expect(deleteSession('ses_abc123', 'user_123')).resolves.toBe('complete');
+  });
+
+  it('reports a committed delete awaiting physical cleanup as pending', async () => {
+    mockFetch.mockResolvedValue(
+      Response.json({ success: true, cleanup: 'pending' }, { status: 202 })
+    );
+    await expect(deleteSession('ses_abc123', { token: 'uts-token' })).resolves.toBe('pending');
   });
 
   it('calls DELETE on the correct URL', async () => {
@@ -288,17 +295,18 @@ describe('deleteSession', () => {
     );
   });
 
-  it('resolves successfully on 404 (idempotent delete)', async () => {
-    mockFetch.mockResolvedValue({
-      ok: false,
-      status: 404,
-      statusText: 'Not Found',
-      text: () => Promise.resolve(''),
-    });
-
-    await expect(deleteSession('ses_nonexistent', 'user_123')).resolves.toBeUndefined();
-    expect(mockCaptureException).not.toHaveBeenCalled();
-  });
+  it.each(['user_123', { token: 'uts-token' }])(
+    'does not treat a worker 404 as confirmed deletion',
+    async credential => {
+      mockFetch.mockResolvedValue(
+        Response.json({ success: false, error: 'session_not_found' }, { status: 404 })
+      );
+      await expect(deleteSession('ses_abc123', credential)).rejects.toMatchObject({
+        code: 'NOT_FOUND',
+      });
+      expect(mockCaptureException).not.toHaveBeenCalled();
+    }
+  );
 
   it.each([
     'workspace_requires_root_session',
@@ -332,6 +340,63 @@ describe('deleteSession', () => {
       'Session ingest delete failed: 409 Conflict - {"success":false,"error":"session_deleted"}'
     );
     expect(mockCaptureException).toHaveBeenCalled();
+  });
+
+  it('maps a repeated delete race to the retryable answer', async () => {
+    mockFetch.mockResolvedValue(
+      new Response(JSON.stringify({ success: false, error: 'session_delete_retry' }), {
+        status: 409,
+        statusText: 'Conflict',
+      })
+    );
+
+    await expect(deleteSession('ses_abc123', 'user_123')).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+    });
+    expect(mockCaptureException).not.toHaveBeenCalled();
+  });
+
+  it('uses a supplied scoped bearer without minting an internal token', async () => {
+    mockFetch.mockResolvedValue({ ok: true, status: 200 });
+
+    await deleteSession('ses_abc123', { token: 'uts-token' });
+
+    expect(mockGenerateBoundedInternalServiceToken).not.toHaveBeenCalled();
+    expect(mockFetch).toHaveBeenCalledWith(
+      'https://ingest.test.example.com/api/session/ses_abc123',
+      expect.objectContaining({
+        method: 'DELETE',
+        headers: { Authorization: 'Bearer uts-token' },
+        redirect: 'error',
+      })
+    );
+  });
+
+  it('keeps a scoped refusal typed and never reads its body', async () => {
+    const json = jest.fn();
+    mockFetch.mockResolvedValue({
+      ok: false,
+      status: 401,
+      statusText: 'Unauthorized',
+      body: null,
+      json,
+    });
+
+    await expect(deleteSession('ses_abc123', { token: 'uts-token' })).rejects.toBeInstanceOf(
+      SessionIngestAuthDeniedError
+    );
+    expect(json).not.toHaveBeenCalled();
+    expect(mockGenerateBoundedInternalServiceToken).not.toHaveBeenCalled();
+  });
+
+  it('keeps a scoped 503 retryable with the worker Retry-After', async () => {
+    mockFetch.mockResolvedValue(
+      new Response(null, { status: 503, headers: { 'Retry-After': '7' } })
+    );
+
+    await expect(deleteSession('ses_abc123', { token: 'uts-token' })).rejects.toMatchObject({
+      retryAfterSeconds: 7,
+    });
   });
 
   it('encodes session ID in URL', async () => {

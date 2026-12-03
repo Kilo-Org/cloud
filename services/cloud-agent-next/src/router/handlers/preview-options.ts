@@ -1,7 +1,8 @@
+import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { isPreviewEnabled, previewHostTemplate, previewTargetId } from '../../preview/host.js';
 import { previewTargetSchema } from '../../shared/preview-target.js';
-import { protectedProcedure } from '../auth.js';
+import { cloudAgentPreviewOptionsReadProcedure } from '../auth.js';
 
 const previewOptionsInputSchema = z
   .object({
@@ -24,9 +25,9 @@ const previewOptionsInputSchema = z
  * hostname with a `{port}` placeholder. The Worker's suffix turns preview on;
  * the Worker owns the label format, so the web app needs no preview
  * configuration of its own. The hostname is not a secret: entry needs a ticket.
- * `organizationId` is accepted from older clients and ignored.
+ * Legacy callers can pass `organizationId`, but it does not affect the result.
  */
-export const getPreviewOptions = protectedProcedure
+export const getPreviewOptions = cloudAgentPreviewOptionsReadProcedure
   .input(previewOptionsInputSchema)
   .output(
     z.discriminatedUnion('enabled', [
@@ -36,6 +37,9 @@ export const getPreviewOptions = protectedProcedure
   )
   .query(({ ctx, input }) => {
     const suffix = ctx.env.PREVIEW_HOST_SUFFIX;
+    if (ctx.utsSessionReaderUserId !== undefined && input.organizationId !== undefined) {
+      throw new TRPCError({ code: 'FORBIDDEN', message: 'Preview scope is personal only' });
+    }
     if (!isPreviewEnabled(suffix)) return { enabled: false as const };
     const targetId = previewTargetId(input.target);
     if (targetId === null) return { enabled: false as const };

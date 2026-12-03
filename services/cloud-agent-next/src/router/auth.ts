@@ -45,6 +45,7 @@ export const publicProcedure = t.procedure.use(opts => {
 type UtsCustomerPath =
   | 'getPreparationAttempts'
   | 'getSandboxSelectionOptions'
+  | 'getPreviewOptions'
   | 'deleteWorktree'
   | 'environment-build';
 
@@ -91,6 +92,7 @@ export const cloudAgentSoleWorktreeDeleteProcedure = customerProcedure('deleteWo
 export const cloudAgentAllocationOffersReadProcedure = customerProcedure(
   'getSandboxSelectionOptions'
 );
+export const cloudAgentPreviewOptionsReadProcedure = customerProcedure('getPreviewOptions');
 
 /**
  * Protected procedure that additionally accepts a Cloud Agent parent authority

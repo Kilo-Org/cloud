@@ -2,6 +2,8 @@ import 'server-only';
 import { createTRPCUntypedClient, httpLink, TRPCClientError } from '@trpc/client';
 import { TRPCError } from '@trpc/server';
 import { decodeJwt } from 'jose';
+import type { z } from 'zod';
+import { previewTargetSchema, type PreviewTarget } from '@cloud-agent-shared/preview-target';
 import {
   KILO_WEB_CLIENT_ID,
   resourceOriginOf,
@@ -19,6 +21,7 @@ import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import {
   baseGetMessageResultNextOutputSchema,
   baseGetSessionMessagesPageNextOutputSchema,
+  workerPreviewOptionsSchema,
 } from '@/routers/cloud-agent-next-schemas';
 import { CONTROL_PLANE_UPSTREAM_BUDGET_MS, untilAborted } from '@/lib/bounded-service-fetch';
 import { getResourceDelegationAuthority } from '@/lib/auth/resource-delegation';
@@ -38,7 +41,13 @@ type BrowserReadProcedures = {
     | 'getEnvironmentBuildLogs';
   'cloud-agent-next:message-result.read': 'getMessageResult';
   'cloud-agent-next:session-history.hydrate': 'getSessionMessagesPage';
+  'cloud-agent-next:preview-options.read': 'getPreviewOptions';
 };
+
+export type ScopedPreviewOptionsReader = (
+  target: PreviewTarget,
+  signal?: AbortSignal
+) => Promise<z.output<typeof workerPreviewOptionsSchema>>;
 
 type OrgReadScope =
   | 'cloud-agent-next:org-message-result.read'
@@ -301,5 +310,24 @@ export async function queryScopedSessionMessagesPage(
   );
   return baseGetSessionMessagesPageNextOutputSchema.parse(
     await query('getSessionMessagesPage', input)
+  );
+}
+
+/** Read the Worker's preview host template under one live browser-session permission. The
+ * target is the personal session or worktree only; the organization-bound read stays legacy. */
+export async function queryScopedPreviewOptions(
+  ctx: BrowserReadContext,
+  target: PreviewTarget,
+  unavailable: () => TRPCError,
+  signal?: AbortSignal
+): Promise<z.output<typeof workerPreviewOptionsSchema>> {
+  const query = await createScopedBrowserQuery(
+    ctx,
+    { scope: 'cloud-agent-next:preview-options.read' },
+    unavailable,
+    signal
+  );
+  return workerPreviewOptionsSchema.parse(
+    await query('getPreviewOptions', previewTargetSchema.parse(target))
   );
 }

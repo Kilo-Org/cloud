@@ -4,14 +4,14 @@ import { getCache } from '@vercel/functions';
 import { vercelIdentity } from '@kilocode/service-token-client/vercel';
 import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
-import { installSelectedSecretRead, internalApiSecretFromSts } from './sts-secret-reader';
+import { installStsSecretRead } from './sts-secret-reader';
 import {
   createStsSecretReader,
   stsEnvironmentOfDeployment,
   stsIssuerOfDeployment,
 } from './sts-secret-transport';
 
-// The shipped wiring end to end in one process: `installSelectedSecretRead` loads the
+// The shipped wiring end to end in one process: `installStsSecretRead` loads the
 // real transport on the first STS read, which uses the real `createHttpSecrets` against a faked
 // fetch.
 
@@ -37,7 +37,7 @@ jest.mock('@kilocode/service-token-client/vercel', () => ({
 const DELIVERED = 'sts-delivered-secret';
 const mockFetch = jest.fn<Promise<Response>, Parameters<typeof fetch>>();
 const realFetch = global.fetch;
-const runtimeNames = ['VERCEL_ENV', 'VERCEL_TARGET_ENV', 'SECRETS_SOURCE'] as const;
+const runtimeNames = ['VERCEL_ENV', 'VERCEL_TARGET_ENV'] as const;
 const originalEnv = process.env;
 
 function setRuntime(values: Partial<Record<(typeof runtimeNames)[number], string>>): void {
@@ -240,70 +240,25 @@ describe('createStsSecretReader', () => {
   });
 });
 
-describe('internalApiSecretFromSts', () => {
-  it.each(['sts', 'secrets-store'])(
-    'is false without the installed read, whatever SECRETS_SOURCE says (%s)',
-    source => {
-      setRuntime({ SECRETS_SOURCE: source });
-      expect(internalApiSecretFromSts()).toBe(false);
-    }
-  );
-
-  it('follows the selector once the read is installed', () => {
-    installSelectedSecretRead();
-    expect(internalApiSecretFromSts()).toBe(false);
-    setRuntime({ SECRETS_SOURCE: 'sts' });
-    expect(internalApiSecretFromSts()).toBe(true);
-    setRuntime({ SECRETS_SOURCE: 'secrets-store' });
-    expect(() => internalApiSecretFromSts()).toThrow('SECRETS_SOURCE must be either');
+describe('installStsSecretRead', () => {
+  it.each([
+    ['a plain preview target', { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' }],
+    ['the staging custom target', { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' }],
+    ['no deployment labels', {}],
+  ])('constructs nothing and calls nothing on %s', async (_label, labels) => {
+    setRuntime(labels);
+    installStsSecretRead(['MISTRAL_API_KEY'], { requireCompleteBundle: true });
+    const envBytes = '  env-fallback\r\nwith spacing  ';
+    await expect(readServerSecret('MISTRAL_API_KEY', envBytes)).resolves.toBe(envBytes);
+    await expect(readInternalApiSecret()).resolves.toBe('env-only-secret');
+    expect(getCache).not.toHaveBeenCalled();
+    expect(vercelIdentity).not.toHaveBeenCalled();
+    expect(mockFetch).not.toHaveBeenCalled();
   });
-});
-
-describe('installSelectedSecretRead', () => {
-  beforeEach(() => {
-    installSelectedSecretRead();
-  });
-
-  it.each([undefined, 'env'])(
-    'constructs nothing and calls nothing while the source is %s',
-    async source => {
-      setRuntime({
-        VERCEL_ENV: 'production',
-        VERCEL_TARGET_ENV: 'production',
-        SECRETS_SOURCE: source,
-      });
-      const envBytes = '  env-fallback\r\nwith spacing  ';
-      installSelectedSecretRead(['MISTRAL_API_KEY'], { requireCompleteBundle: true });
-      await expect(readServerSecret('MISTRAL_API_KEY', envBytes)).resolves.toBe(envBytes);
-      await expect(readInternalApiSecret()).resolves.toBe('env-only-secret');
-      expect(getCache).not.toHaveBeenCalled();
-      expect(vercelIdentity).not.toHaveBeenCalled();
-      expect(mockFetch).not.toHaveBeenCalled();
-    }
-  );
-
-  it.each(['', 'STS', 'secrets-store'])(
-    'refuses SECRETS_SOURCE=%j without reading either source',
-    async source => {
-      setRuntime({
-        VERCEL_ENV: 'production',
-        VERCEL_TARGET_ENV: 'production',
-        SECRETS_SOURCE: source,
-      });
-      await expect(readInternalApiSecret()).rejects.toThrow(
-        'SECRETS_SOURCE must be either "env" or "sts"'
-      );
-      expect(vercelIdentity).not.toHaveBeenCalled();
-      expect(mockFetch).not.toHaveBeenCalled();
-    }
-  );
 
   it('reads the delivered value from production STS with the exchanged Vercel identity', async () => {
-    setRuntime({
-      VERCEL_ENV: 'production',
-      VERCEL_TARGET_ENV: 'production',
-      SECRETS_SOURCE: 'sts',
-    });
+    setRuntime({ VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' });
+    installStsSecretRead();
     answer(okBundle({ INTERNAL_API_SECRET: DELIVERED }), 200);
 
     await expect(readInternalApiSecret()).resolves.toBe(DELIVERED);
@@ -319,12 +274,8 @@ describe('installSelectedSecretRead', () => {
   });
 
   it('shares one complete bundle across named reads', async () => {
-    setRuntime({
-      VERCEL_ENV: 'production',
-      VERCEL_TARGET_ENV: 'production',
-      SECRETS_SOURCE: 'sts',
-    });
-    installSelectedSecretRead(['MISTRAL_API_KEY', 'O11Y_KILO_GATEWAY_CLIENT_SECRET'], {
+    setRuntime({ VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' });
+    installStsSecretRead(['MISTRAL_API_KEY', 'O11Y_KILO_GATEWAY_CLIENT_SECRET'], {
       requireCompleteBundle: true,
     });
     answer(
@@ -348,12 +299,8 @@ describe('installSelectedSecretRead', () => {
   it.each(['missing', 'not_granted'] as const)(
     'refuses even an available name on the first request when another required name is %s',
     async reason => {
-      setRuntime({
-        VERCEL_ENV: 'production',
-        VERCEL_TARGET_ENV: 'production',
-        SECRETS_SOURCE: 'sts',
-      });
-      installSelectedSecretRead(['MISTRAL_API_KEY'], { requireCompleteBundle: true });
+      setRuntime({ VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' });
+      installStsSecretRead(['MISTRAL_API_KEY'], { requireCompleteBundle: true });
       answer(
         okBundle(
           { INTERNAL_API_SECRET: DELIVERED },
@@ -375,27 +322,14 @@ describe('installSelectedSecretRead', () => {
   );
 
   it('rejects a bundle with an empty enrolled replica URL rather than using env', async () => {
-    setRuntime({
-      VERCEL_ENV: 'production',
-      VERCEL_TARGET_ENV: 'production',
-      SECRETS_SOURCE: 'sts',
-    });
-    installSelectedSecretRead(['POSTGRES_REPLICA_US_URL'], { requireCompleteBundle: true });
+    setRuntime({ VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' });
+    installStsSecretRead(['POSTGRES_REPLICA_US_URL'], { requireCompleteBundle: true });
     answer(okBundle({ INTERNAL_API_SECRET: DELIVERED, POSTGRES_REPLICA_US_URL: '' }), 200);
 
     await expect(readInternalApiSecret()).rejects.toMatchObject({ reason: 'missing' });
     await expect(
       readServerSecret('POSTGRES_REPLICA_US_URL', 'postgres://legacy.example.test/db')
     ).rejects.toMatchObject({ reason: 'missing' });
-  });
-
-  it('refuses a staging deployment whose STS_URL is production without any request', async () => {
-    setRuntime({ VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging', SECRETS_SOURCE: 'sts' });
-    await expect(readInternalApiSecret()).rejects.toThrow(
-      'STS_URL is not the STS issuer of this deployment environment'
-    );
-    expect(vercelIdentity).not.toHaveBeenCalled();
-    expect(mockFetch).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -415,11 +349,8 @@ describe('installSelectedSecretRead', () => {
   ])(
     'rejects on %s and never falls back to the environment value',
     async (_case, result, status, reason) => {
-      setRuntime({
-        VERCEL_ENV: 'production',
-        VERCEL_TARGET_ENV: 'production',
-        SECRETS_SOURCE: 'sts',
-      });
+      setRuntime({ VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' });
+      installStsSecretRead();
       answer(result, status);
       const read = readInternalApiSecret();
       await expect(read).rejects.toBeInstanceOf(SecretUnavailableError);

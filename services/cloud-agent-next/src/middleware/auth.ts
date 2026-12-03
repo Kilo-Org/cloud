@@ -108,6 +108,12 @@ const pendingInteractionsRead = {
   org: 'forbidden',
 } as const;
 
+const previewOptionsRead = {
+  scope: 'cloud-agent-next:preview-options.read',
+  requiresSession: true,
+  org: 'forbidden',
+} as const;
+
 const orgMessageResultRead = {
   scope: 'cloud-agent-next:org-message-result.read',
   requiresSession: true,
@@ -182,6 +188,11 @@ const pendingInteractionsReaderGate = createUtsUserGate({
   routes: { getPendingInteractions: pendingInteractionsRead },
 });
 
+const previewOptionsReaderGate = createUtsUserGate({
+  audience: 'cloud-agent-next',
+  routes: { getPreviewOptions: previewOptionsRead },
+});
+
 const orgMessageResultReaderGate = createUtsUserGate({
   audience: 'cloud-agent-next',
   routes: { getMessageResult: orgMessageResultRead },
@@ -219,6 +230,9 @@ function readerMetadataGate(env: HonoContext['Bindings']) {
   };
   if (env.UTS_PENDING_INTERACTIONS_READ_ACCEPT === 'true') {
     routes.getPendingInteractions = pendingInteractionsRead;
+  }
+  if (env.UTS_PREVIEW_OPTIONS_READ_ACCEPT === 'true') {
+    routes.getPreviewOptions = previewOptionsRead;
   }
   if (env.UTS_ORG_MESSAGE_RESULT_READ_ACCEPT === 'true') {
     routes.getMessageResult = orgMessageResultRead;
@@ -301,6 +315,8 @@ export const authMiddleware = createMiddleware<HonoContext>(
       const pendingInteractionsReadRoute =
         pathname === '/trpc/getPendingInteractions' &&
         c.env.UTS_PENDING_INTERACTIONS_READ_ACCEPT === 'true';
+      const previewOptionsReadRoute =
+        pathname === '/trpc/getPreviewOptions' && c.env.UTS_PREVIEW_OPTIONS_READ_ACCEPT === 'true';
       const messageResultReadRoute =
         pathname === '/trpc/getMessageResult' &&
         c.env.UTS_ORG_MESSAGE_RESULT_READ_ACCEPT === 'true';
@@ -390,6 +406,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
           (c.req.method === 'GET' &&
             (readRoute !== null ||
               pendingInteractionsReadRoute ||
+              previewOptionsReadRoute ||
               offersRead ||
               messageResultRead ||
               personalRoute !== null ||
@@ -432,19 +449,26 @@ export const authMiddleware = createMiddleware<HonoContext>(
                           waitUntil,
                           readRoute.requestOrg
                         )
-                      : environmentBuildRead !== undefined
-                        ? await environmentBuildReaderGate.decide(
+                      : previewOptionsReadRoute
+                        ? await previewOptionsReaderGate.decide(
                             token,
                             env,
-                            environmentBuildRead,
+                            'getPreviewOptions',
                             waitUntil
                           )
-                        : await pendingInteractionsReaderGate.decide(
-                            token,
-                            env,
-                            'getPendingInteractions',
-                            waitUntil
-                          );
+                        : environmentBuildRead !== undefined
+                          ? await environmentBuildReaderGate.decide(
+                              token,
+                              env,
+                              environmentBuildRead,
+                              waitUntil
+                            )
+                          : await pendingInteractionsReaderGate.decide(
+                              token,
+                              env,
+                              'getPendingInteractions',
+                              waitUntil
+                            );
         if (decision.kind === 'refused') {
           logger
             .withFields({ reason: decision.reason })

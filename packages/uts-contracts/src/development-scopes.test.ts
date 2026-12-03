@@ -3,16 +3,10 @@ import { describe, expect, it } from 'vitest';
 import { developmentScopeEntry, utsScopeEntry } from './scopes';
 
 describe('development scope overlay', () => {
-  it('leaves the deployed share scope web-only', () => {
-    expect(utsScopeEntry('session-ingest:sessions.share')?.allowedClients).toEqual(['kilo-web']);
-  });
-
-  it('adds the local seed client to the share scope only through the overlay', () => {
-    const developed = developmentScopeEntry('session-ingest:sessions.share');
-    expect(developed?.allowedClients).toEqual(['kilo-web', 'kilo-cli']);
-    expect(utsScopeEntry('session-ingest:sessions.share')?.allowedClients).not.toContain(
-      'kilo-cli'
-    );
+  it('admits the web app and the CLI to the share scope in every environment', () => {
+    const deployed = utsScopeEntry('session-ingest:sessions.share');
+    expect(deployed?.allowedClients).toEqual(['kilo-web', 'kilo-cli']);
+    expect(developmentScopeEntry('session-ingest:sessions.share')).toBe(deployed);
   });
 
   it('admits the web preview only in the development Session Sync registry', () => {

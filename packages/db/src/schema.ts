@@ -2899,8 +2899,8 @@ export type MicrodollarUsage = typeof microdollar_usage.$inferSelect;
 // `autovacuum_vacuum_insert_scale_factor = 0` and
 // `autovacuum_vacuum_insert_threshold = 500000`, so insert-triggered vacuum
 // keeps the newest pages all-visible for index-only scans such as the
-// spend-alert hourly rollup. Migration 0426 adds `autovacuum_freeze_min_age = 0`
-// and `autovacuum_vacuum_cost_delay = 10` so those vacuums also freeze, in
+// spend-alert hourly rollup. Migration 0428 adds `autovacuum_freeze_min_age = 0`
+// and `autovacuum_vacuum_cost_delay = 20` so those vacuums also freeze, in
 // throttled steps. `schema.test.ts` asserts them.
 export const microdollar_usage = pgTable(
   'microdollar_usage',
@@ -3168,9 +3168,9 @@ export const usage_daily_days = pgTable('usage_daily_days', {
   built_at: timestamp({ withTimezone: true, mode: 'string' }).notNull().defaultNow(),
 });
 
-// Storage parameters that Drizzle cannot declare: migration 0426 sets an
+// Storage parameters that Drizzle cannot declare: migration 0428 sets an
 // insert-triggered vacuum every 500000 rows, `autovacuum_freeze_min_age = 0`,
-// and `autovacuum_vacuum_cost_delay = 10`, so rows are frozen in small,
+// and `autovacuum_vacuum_cost_delay = 20`, so rows are frozen in small,
 // throttled steps instead of one aggressive vacuum that outruns the read
 // replicas. `schema.test.ts` asserts them.
 export const microdollar_usage_metadata = pgTable(
@@ -5893,8 +5893,8 @@ export const organization_recommendation_dismissals = pgTable(
 export type OrganizationRecommendationDismissal =
   typeof organization_recommendation_dismissals.$inferSelect;
 
-// Migration 0426 throttles vacuum of its TOAST table
-// (`toast.autovacuum_vacuum_cost_delay = 10`); `schema.test.ts` asserts it.
+// Migration 0428 throttles vacuum of its TOAST table
+// (`toast.autovacuum_vacuum_cost_delay = 20`); `schema.test.ts` asserts it.
 export const webhook_events = pgTable(
   'webhook_events',
   {
@@ -5952,8 +5952,8 @@ export const webhook_events = pgTable(
 // Partitioned daily on created_at in the migration; Drizzle cannot express it.
 // `apps/web/src/lib/integrations/db/webhook-event-partitions.ts` creates future
 // partitions and drops ones past retention. Partitions carry vacuum storage
-// parameters that freeze their TOAST early (migration 0426 and
-// `WEBHOOK_EVENT_PARTITION_STORAGE_OPTIONS`); `schema.test.ts` asserts them.
+// parameters that freeze their TOAST early (migration 0428 and
+// `WEBHOOK_EVENT_PARTITION_RELOPTIONS`); `schema.test.ts` asserts them.
 //
 // No foreign keys to kilocode_users or organizations: creating, detaching or
 // dropping a partition of a table with those keys locks both referenced tables,

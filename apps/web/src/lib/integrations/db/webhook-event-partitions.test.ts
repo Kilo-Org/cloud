@@ -9,6 +9,8 @@ import {
   provisionWebhookEventPartitions,
   pruneExpiredWebhookEventSignatures,
   webhookEventPartitionDay,
+  WEBHOOK_EVENT_PARTITION_RELOPTIONS,
+  WEBHOOK_EVENT_PARTITION_TOAST_RELOPTIONS,
   webhookEventPartitionName,
 } from './webhook-event-partitions';
 
@@ -67,7 +69,7 @@ describe('provisionWebhookEventPartitions', () => {
     const result = await provisionWebhookEventPartitions(db, now);
 
     const expected = daysFrom(new Date('2020-06-01T00:00:00.000Z'), PARTITION_DAYS_AHEAD + 1);
-    expect(result).toEqual({ created: expected, errors: [], missingSoon: [] });
+    expect(result).toEqual({ created: expected, tuned: [], errors: [], missingSoon: [] });
     // pg_get_expr renders bounds in the session time zone, so read them as UTC.
     const partition = await db.transaction(async tx => {
       await tx.execute(sql`SET LOCAL TIME ZONE 'UTC'`);
@@ -90,7 +92,7 @@ describe('provisionWebhookEventPartitions', () => {
         'autovacuum_freeze_min_age=0',
         'autovacuum_vacuum_insert_scale_factor=0',
         'autovacuum_vacuum_insert_threshold=20000',
-        'autovacuum_vacuum_cost_delay=10',
+        'autovacuum_vacuum_cost_delay=20',
       ],
     });
   });
@@ -101,6 +103,7 @@ describe('provisionWebhookEventPartitions', () => {
 
     await expect(provisionWebhookEventPartitions(db, now)).resolves.toEqual({
       created: [],
+      tuned: [],
       errors: [],
       missingSoon: [],
     });
@@ -129,6 +132,66 @@ describe('provisionWebhookEventPartitions', () => {
     } finally {
       await db.execute(sql`DROP TABLE IF EXISTS public.webhook_events_v2_2020_10_02`);
     }
+  });
+
+  test('adds missing storage parameters to an attached partition', async () => {
+    const now = new Date('2020-11-01T10:00:00.000Z');
+    await provisionWebhookEventPartitions(db, now);
+    await db.execute(sql`
+      ALTER TABLE public.webhook_events_v2_2020_11_03
+        RESET (autovacuum_freeze_min_age, toast.autovacuum_vacuum_cost_delay)
+    `);
+
+    const result = await provisionWebhookEventPartitions(db, now);
+
+    expect(result).toEqual({
+      created: [],
+      tuned: ['webhook_events_v2_2020_11_03'],
+      errors: [],
+      missingSoon: [],
+    });
+    const { rows } = await db.execute<{ reloptions: string[]; toast_reloptions: string[] }>(sql`
+      SELECT c.reloptions, t.reloptions AS toast_reloptions
+      FROM pg_class c JOIN pg_class t ON t.oid = c.reltoastrelid
+      WHERE c.oid = 'public.webhook_events_v2_2020_11_03'::regclass
+    `);
+    expect(rows[0]?.reloptions).toEqual(expect.arrayContaining(WEBHOOK_EVENT_PARTITION_RELOPTIONS));
+    expect(rows[0]?.toast_reloptions).toEqual(
+      expect.arrayContaining(WEBHOOK_EVENT_PARTITION_TOAST_RELOPTIONS)
+    );
+  });
+
+  test('reports a lock timeout while adding storage parameters as transient', async () => {
+    const now = new Date('2020-12-01T10:00:00.000Z');
+    await provisionWebhookEventPartitions(db, now);
+    const target = 'webhook_events_v2_2020_12_02';
+    await db.execute(sql.raw(`ALTER TABLE public.${target} RESET (autovacuum_freeze_min_age)`));
+
+    let release!: () => void;
+    const released = new Promise<void>(resolve => (release = resolve));
+    let locked!: () => void;
+    const lockHeld = new Promise<void>(resolve => (locked = resolve));
+    const holder = db.transaction(async tx => {
+      await tx.execute(sql.raw(`LOCK TABLE public.${target} IN SHARE UPDATE EXCLUSIVE MODE`));
+      locked();
+      await released;
+    });
+    try {
+      await lockHeld;
+      const result = await provisionWebhookEventPartitions(db, now);
+
+      expect(result.tuned).toEqual([]);
+      expect(result.errors.map(error => error.name)).toEqual([target]);
+      expect(isTransientPartitionError(result.errors[0]?.error)).toBe(true);
+    } finally {
+      release();
+      await holder;
+    }
+
+    await expect(provisionWebhookEventPartitions(db, now)).resolves.toMatchObject({
+      tuned: [target],
+      errors: [],
+    });
   });
 
   test('reports a day whose name is taken by a table that is not a partition', async () => {

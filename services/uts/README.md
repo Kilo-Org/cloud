@@ -656,9 +656,11 @@ resource and revoke it when that authorization ends. A replacement or resumed re
 new grant ID.
 
 Unattended Security Analysis and Code Review enroll a root on configuration or installation
-enablement. Security targets are `security-config:<config UUID>` → `finding:<finding UUID>`.
-Review targets are `review-installation:<integration UUID>:<provider repository ID>` →
-`review-attempt:<attempt UUID>`. The enrolled root cannot mint. The exact workload sends
+enablement. Security targets are `security-config:<config UUID>` →
+`finding:<finding UUID>:<attempt digest>`, with a lowercase SHA-256 hex digest of the current
+random queue claim. A retry changes the attempt target; never send the claim itself.
+Review targets are `review-installation:<integration UUID>` → `review-attempt:<attempt UUID>`.
+Each review child resolves its immutable repository identity from the persisted attempt. The enrolled root cannot mint. The exact workload sends
 `{grant_id,target,scope}` to `POST /internal/work-grants/derive` with `uts:work-grant.derive`;
 UTS checks the current Web job link and returns one revocable child ID for that job and scope.
 The child cannot derive another grant, and a receiver checks revocation of both its `sid` and
@@ -674,17 +676,25 @@ an eligible work source.
 
 `POST /internal/work-grants/revoke` accepts `{grant_id,target}` from the same actor with STS
 `uts:work-grant.revoke`. A matching revoke returns `204` after publication to the revocation feed.
+Web can also revoke a Security Analysis or Code Review root or a bot installation grant when Web
+has durably marked that exact grant and target for retirement. Web cannot revoke a job child on
+this route.
 A retry after a lost answer republishes the same grant revocation. A browser grant owner can also
 use the existing device-revoke route. Enrollment and mint are off until `UTS_WORK_SOURCES=on` in
 the deployed configuration; enable only after the migration, exact STS policies, and paired
 resource checks ship.
+Security Analysis grant issuance also requires `UTS_SECURITY_WORK_GRANTS=on`. Keep it off until
+the alert request itself supplies immutable repository origin evidence. A current installation
+lookup alone cannot identify the original repository of a historical finding.
 
 Bot launch grants are ingress credentials, not runtime tokens. Once Cloud Agent has durably
 reserved the workspace, it can issue a lease through `POST /internal/work-grants/runtime` with
 `uts:work-grant.runtime` and `{launch_token,session_id,session_deadline}`. The response follows
-the runtime delegation exchange contract and includes `delegation_id`. The regular delegation
-renew/revoke routes apply. Renewal must still pass the current Web installation link, and the
-lease cannot change the workspace or outlive its original deadline. Enable separately through
+the runtime delegation exchange contract and includes `delegation_id`. The only accepted workspace
+is `workspace_<launch jti>` with deadline `launch iat + 24 hours`. An exact reservation may retry;
+it cannot extend the deadline or mint for another workspace. The regular delegation renew/revoke
+routes apply. Renewal still checks the current Web installation link. Session stop remains effective
+when issuance is disabled, including if stop arrives before the first mint. Enable separately through
 `UTS_BOT_RUNTIME_DELEGATIONS=on` only after the paired Web and Cloud Agent/Gateway paths ship.
 
 ## CI token exchange

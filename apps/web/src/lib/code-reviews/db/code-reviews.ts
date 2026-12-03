@@ -119,6 +119,7 @@ export type ReviewScope = {
   repoFullName: string;
   prNumber: number;
   platformIntegrationId?: string;
+  providerRepositoryId?: string | null;
 };
 
 /**
@@ -126,6 +127,14 @@ export type ReviewScope = {
  * requires it, so a review is matched only against reviews in the same scope.
  */
 export type IntegrationReviewScope = ReviewScope & { platformIntegrationId: string };
+
+function providerRepositoryCondition(id: string | null | undefined) {
+  return id === undefined
+    ? undefined
+    : id === null
+      ? isNull(cloud_agent_code_reviews.provider_repository_id)
+      : eq(cloud_agent_code_reviews.provider_repository_id, id);
+}
 
 function reviewScopeConditions(scope: ReviewScope) {
   return [
@@ -135,6 +144,7 @@ function reviewScopeConditions(scope: ReviewScope) {
     eq(cloud_agent_code_reviews.platform, scope.platform),
     eq(cloud_agent_code_reviews.repo_full_name, scope.repoFullName),
     eq(cloud_agent_code_reviews.pr_number, scope.prNumber),
+    providerRepositoryCondition(scope.providerRepositoryId),
     ...(scope.platformIntegrationId
       ? [
           eq(cloud_agent_code_reviews.platform_integration_id, scope.platformIntegrationId),
@@ -1820,6 +1830,7 @@ async function findConflictWinnerWithDatabase(
           : eq(cloud_agent_code_reviews.owned_by_user_id, scope.owner.id),
         eq(cloud_agent_code_reviews.platform, scope.platform),
         eq(cloud_agent_code_reviews.platform_integration_id, params.platformIntegrationId),
+        providerRepositoryCondition(scope.providerRepositoryId),
         eq(cloud_agent_code_reviews.repo_full_name, params.repoFullName),
         eq(cloud_agent_code_reviews.pr_number, params.prNumber),
         eq(cloud_agent_code_reviews.head_sha, params.headSha)
@@ -2264,26 +2275,12 @@ async function cancelReviewsForPR(
   scope: ReviewScope,
   excludeSha?: string
 ): Promise<CancelledReviewRow[]> {
-  const ownerCondition =
-    scope.owner.type === 'org'
-      ? sql`${cloud_agent_code_reviews.owned_by_organization_id} = ${scope.owner.id}`
-      : sql`${cloud_agent_code_reviews.owned_by_user_id} = ${scope.owner.id}`;
-  const excludedHeadCondition =
-    excludeSha === undefined
-      ? sql``
-      : sql`AND ${cloud_agent_code_reviews.head_sha} != ${excludeSha}`;
-  const platformIntegrationCondition =
-    scope.platformIntegrationId === undefined
-      ? sql``
-      : sql`AND ${cloud_agent_code_reviews.platform_integration_id} = ${scope.platformIntegrationId}
-            AND ${cloud_agent_code_reviews.manual_config} IS NULL`;
+  const targetPredicate = and(
+    ...reviewScopeConditions(scope),
+    excludeSha === undefined ? undefined : ne(cloud_agent_code_reviews.head_sha, excludeSha)
+  );
   return cancelCodeReviewsWithDatabase(database, {
-    targetPredicate: sql`${ownerCondition}
-      AND ${cloud_agent_code_reviews.platform} = ${scope.platform}
-      AND ${cloud_agent_code_reviews.repo_full_name} = ${scope.repoFullName}
-      AND ${cloud_agent_code_reviews.pr_number} = ${scope.prNumber}
-      ${excludedHeadCondition}
-      ${platformIntegrationCondition}`,
+    targetPredicate: sql`${targetPredicate}`,
     terminalReason: 'superseded',
     errorMessage: 'Superseded by new push',
     clearDispatchReservation: false,

@@ -118,6 +118,7 @@ const WEB_PRODUCTION_SECRETS = [
   'GITHUB_LITE_APP_PRIVATE_KEY',
   'GITHUB_LITE_APP_WEBHOOK_SECRET',
   'GITLAB_CLIENT_SECRET',
+  'GITLAB_PROJECT_WEBHOOK_SIGNING_KEY',
   'GOOGLE_CLIENT_SECRET',
   'GOOGLE_WEB_RISK_API_KEY',
   'GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET',
@@ -227,6 +228,7 @@ const WEB_PRODUCTION_SCOPES = [
   'cloud-agent-next:widget-approval-key.read',
   'uts:accounts.import',
   'uts:accounts.read',
+  'uts:work-grant.revoke',
   'ai-attribution:admin.read',
   'ai-attribution:admin.write',
   'uts-feed:revocation.read',
@@ -1809,7 +1811,7 @@ describe('the shipped kilo-mcp policy', () => {
   });
 
   it.each(STS_ENVIRONMENTS)(
-    'admits exchange only from the exact enrolled Workers in %s',
+    'limits STS exchange enrollment to the exact Workers in %s; UTS admission is separate',
     environment => {
       const exchangeCallers = policyIndex
         .forEnvironment(environment)
@@ -1833,7 +1835,7 @@ describe('the shipped kilo-mcp policy', () => {
         .filter(policy => policy.scopes.includes('uts:work-grant.revoke'))
         .map(policy => policy.workload)
         .sort()
-    ).toEqual(environment === 'production' ? [...WORKFLOW_EXCHANGE_WORKERS].sort() : []);
+    ).toEqual(environment === 'production' ? [...WORKFLOW_EXCHANGE_WORKERS, 'web'].sort() : []);
   });
 
   it.each(STS_ENVIRONMENTS)(
@@ -1862,10 +1864,13 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
     expect(STS_SCOPE_REGISTRY.uts.scopes).toEqual(expect.arrayContaining(ACCOUNT_SCOPES));
   });
 
-  it('grants exactly the two account scopes to web under uts in production', () => {
+  it('grants only account import, account read and root revocation to Web under uts', () => {
     const production = policyFor('production', 'web');
     expect(production?.audiences).toContain('uts');
-    expect(production?.scopes.filter(scope => scope.startsWith('uts:'))).toEqual(ACCOUNT_SCOPES);
+    expect(production?.scopes.filter(scope => scope.startsWith('uts:'))).toEqual([
+      ...ACCOUNT_SCOPES,
+      'uts:work-grant.revoke',
+    ]);
   });
 
   it.each(STS_ENVIRONMENTS)('grants them to web alone in %s', environment => {

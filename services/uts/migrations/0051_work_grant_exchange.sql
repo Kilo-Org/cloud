@@ -1,5 +1,39 @@
 SET LOCAL ROLE uts_owner;
 
+CREATE OR REPLACE FUNCTION uts.token_lifetimes(p_scopes text[]) RETURNS jsonb
+LANGUAGE sql
+IMMUTABLE PARALLEL SAFE
+SET search_path = pg_catalog, pg_temp
+AS $$
+  SELECT to_jsonb(ARRAY(
+    SELECT CASE WHEN item.scope IN (
+      'user-data-export:exports.dispatch',
+      'user-data-export:exports.download',
+      'git-token-service:github-user-authorizations.disconnect',
+      'pages-dev:tools.use',
+      'kilo-api:mcp.read',
+      'cloud-agent-next:review-session.start',
+      'cloud-agent-next:review-session.resume',
+      'cloud-agent-next:security-analysis.control',
+      'kilo-gateway:security-analysis.inference',
+      'cloud-agent-next:webhook.creator.execute',
+      'cloud-agent-next:webhook.personal.execute',
+      'cloud-agent-next:webhook.org-bot.execute',
+      'kilo-gateway:slack.inference',
+      'kilo-gateway:github-bot.inference',
+      'cloud-agent-next:slack.session.launch',
+      'cloud-agent-next:slack.session.continue',
+      'cloud-agent-next:github-bot.session.launch',
+      'cloud-agent-next:github-bot.session.continue',
+      'cloud-agent-next:discord.session.launch',
+      'cloud-agent-next:discord.session.continue',
+      'kilo-gateway:kiloclaw.runtime.inference'
+    ) THEN '300' ELSE '600' END
+    FROM unnest($1) WITH ORDINALITY AS item(scope, position)
+    ORDER BY item.position
+  ))
+$$;
+
 -- The C2 grant retains its owner, exact scopes, tenant and revocation SID. An immutable source
 -- binds it to one actor's exchange policy and one application resource.
 CREATE TABLE uts.work_sources (
@@ -286,6 +320,7 @@ BEGIN
     AND g.purpose = p_purpose AND p_scope = ANY(g.allowed_scopes)
     AND s.environment = p_environment AND s.kind <> 'root'
     AND s.kind = p_kind AND s.audience = p_audience AND s.target = p_target
+    AND (g.purpose NOT IN ('security-auto-analysis', 'code-review') OR s.parent_grant_id IS NOT NULL)
     AND (s.parent_grant_id IS NULL OR EXISTS (
       SELECT FROM uts.find_work_source_root(p_environment, s.parent_grant_id, p_actor, p_purpose, p_scope)
     ))
@@ -370,7 +405,19 @@ DECLARE
 BEGIN
   SELECT g.account_id, g.status INTO source FROM uts.work_sources AS s
   JOIN uts.workflow_grants AS g ON g.id = s.grant_id
-  WHERE g.id = p_grant AND g.requesting_workload = p_actor AND s.target = p_target
+  WHERE g.id = p_grant AND s.target = p_target
+    AND (
+      (p_actor <> 'web' AND g.requesting_workload = p_actor)
+      OR (p_actor = 'web' AND (
+        (s.kind = 'root' AND (
+          (g.requesting_workload = 'security-auto-analysis' AND g.purpose = 'security-auto-analysis')
+          OR (g.requesting_workload = 'kilo-code-review-worker' AND g.purpose = 'code-review')
+        ))
+        OR (s.kind = 'installation' AND g.requesting_workload = 'web' AND s.parent_grant_id IS NULL
+          AND g.purpose IN ('slack-bot', 'github-bot', 'discord-bot')
+          AND p_target ~ '^installation:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
+      ))
+    )
     AND s.environment = p_environment
   FOR UPDATE OF g;
   IF NOT FOUND THEN

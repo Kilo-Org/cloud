@@ -724,6 +724,9 @@ export async function prepareReviewPayload(
                 platform,
                 repoFullName: review.repo_full_name,
                 prNumber: review.pr_number,
+                ...(platform === PLATFORM.GITLAB
+                  ? { providerRepositoryId: review.provider_repository_id }
+                  : {}),
                 platformIntegrationId: requireProviderIntegrationId(
                   review.platform_integration_id,
                   reviewId

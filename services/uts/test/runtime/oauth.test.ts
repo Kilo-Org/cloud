@@ -8,6 +8,7 @@ import {
   UTS_SCOPE_REGISTRY,
   type UtsOrgRole,
   signerOfTokenKid,
+  audienceOfScope,
 } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
 import { createLocalJWKSet, decodeJwt, jwtVerify } from 'jose';
@@ -785,7 +786,7 @@ describe('authorization endpoint', () => {
     expect(issued.codeChallenge).toBe(base.code_challenge);
   });
 
-  it('persists all registered CLI scopes for a personal grant, even when more than eight', async () => {
+  it('persists a multi-audience personal CLI grant containing more scopes than one mint', async () => {
     const scopes = Object.entries(UTS_SCOPE_REGISTRY)
       .filter(
         ([, entry]) =>
@@ -795,16 +796,28 @@ describe('authorization endpoint', () => {
       )
       .map(([scope]) => scope)
       .sort();
-    expect(scopes.length).toBeGreaterThan(8);
+    const audiences = [...new Set(scopes.map(audienceOfScope))];
+    const supportedAudiences = new Set(audiences.slice(0, UTS_MAX_TOKENS_PER_CALL));
+    const requested = scopes.filter(scope => supportedAudiences.has(audienceOfScope(scope)));
+    expect(requested.length).toBeGreaterThan(UTS_MAX_TOKENS_PER_CALL);
     const grants = fakeGrants({ issueCode: async () => ({ outcome: 'issued', orgRole: null }) });
     const response = await call(
-      authorizeUrl({ ...base, scope: scopes.join(' ') }),
+      authorizeUrl({ ...base, scope: requested.join(' ') }),
       oauthDeps(grants.access, { handoff: approve })
     );
     expect(redirectOf(response).searchParams.get('code')).not.toBeNull();
     expect(grants.calls).toEqual([
-      { method: 'issueCode', input: expect.objectContaining({ scopes }) },
+      { method: 'issueCode', input: expect.objectContaining({ scopes: requested }) },
     ]);
+    if (audiences.length > UTS_MAX_TOKENS_PER_CALL) {
+      grants.calls.length = 0;
+      const refused = await call(
+        authorizeUrl({ ...base, scope: scopes.join(' ') }),
+        oauthDeps(grants.access, { handoff: approve })
+      );
+      expect(redirectOf(refused).searchParams.get('error')).toBe('invalid_target');
+      expect(grants.calls).toEqual([]);
+    }
   });
 
   it('accepts the public grant limit and refuses an otherwise valid scope beyond it', async () => {

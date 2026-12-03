@@ -1,3 +1,5 @@
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+import { readGitLabProjectWebhookSigningKey } from './project-webhook-auth';
 import {
   createProjectWebhook,
   deleteProjectWebhook,
@@ -5,6 +7,7 @@ import {
   GitLabAuthenticationError,
   GitLabWebhookPermissionError,
   type GitLabWebhook,
+  updateProjectWebhook,
 } from './adapter';
 import { syncWebhooksForRepositories } from './webhook-sync';
 
@@ -19,6 +22,9 @@ jest.mock('./adapter', () => ({
 const mockFindKiloWebhook = jest.mocked(findKiloWebhook);
 const mockCreateProjectWebhook = jest.mocked(createProjectWebhook);
 const mockDeleteProjectWebhook = jest.mocked(deleteProjectWebhook);
+const mockUpdateProjectWebhook = jest.mocked(updateProjectWebhook);
+const integrationId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+const webhook = { secret: 'webhook-secret', integrationId };
 
 function makeWebhook(id: number, projectId: number): GitLabWebhook {
   return {
@@ -47,6 +53,13 @@ function makeWebhook(id: number, projectId: number): GitLabWebhook {
 
 describe('syncWebhooksForRepositories', () => {
   beforeEach(() => {
+    installServerSecretRead(Object.assign(async () => 'a'.repeat(64), { fromSts: () => true }));
+  });
+
+  afterEach(() => {
+    globalThis.__kilocodeServerSecretRead = undefined;
+  });
+  beforeEach(() => {
     jest.clearAllMocks();
     mockFindKiloWebhook.mockResolvedValue(null);
   });
@@ -56,7 +69,7 @@ describe('syncWebhooksForRepositories', () => {
 
     const { result, updatedWebhooks } = await syncWebhooksForRepositories(
       'token',
-      'webhook-secret',
+      webhook,
       [123],
       [123],
       {}
@@ -72,9 +85,14 @@ describe('syncWebhooksForRepositories', () => {
     expect(recorded?.created_at).toMatch(/^[0-9]{4}-[0-9]{2}-[0-9]{2}T/);
   });
 
-  it('leaves a selected repository alone when its recorded webhook is already stored', async () => {
-    const { result } = await syncWebhooksForRepositories('token', 'webhook-secret', [123], [123], {
-      '123': { hook_id: 42, created_at: '2025-12-01T00:00:00.000Z' },
+  it('leaves a selected repository alone when its project-bound webhook is already recorded', async () => {
+    const signing = await readGitLabProjectWebhookSigningKey();
+    const { result } = await syncWebhooksForRepositories('token', webhook, [123], [123], {
+      '123': {
+        hook_id: 42,
+        created_at: '2025-12-01T00:00:00.000Z',
+        signing_key_version: signing.version,
+      },
     });
 
     expect(mockCreateProjectWebhook).not.toHaveBeenCalled();
@@ -83,12 +101,38 @@ describe('syncWebhooksForRepositories', () => {
     expect(result.errors).toEqual([]);
   });
 
+  it('upgrades a recorded shared-token hook in place on an unchanged selection', async () => {
+    const existing = makeWebhook(42, 123);
+    mockFindKiloWebhook.mockResolvedValueOnce(existing);
+    mockUpdateProjectWebhook.mockResolvedValueOnce(existing);
+
+    const { result, updatedWebhooks } = await syncWebhooksForRepositories(
+      'token',
+      webhook,
+      [123],
+      [123],
+      { '123': { hook_id: 42, created_at: existing.created_at } }
+    );
+
+    expect(result.updated).toEqual([{ projectId: 123, hookId: 42 }]);
+    expect(updatedWebhooks['123']?.signing_key_version).toMatch(/^[0-9a-f]{24}$/);
+    expect(mockCreateProjectWebhook).not.toHaveBeenCalled();
+    expect(mockUpdateProjectWebhook).toHaveBeenCalledWith(
+      'token',
+      123,
+      42,
+      expect.stringContaining(`?integration=${integrationId}&project=123`),
+      expect.not.stringMatching(/^webhook-secret$/),
+      'https://gitlab.com'
+    );
+  });
+
   it('still deletes a repository dropped from the selection', async () => {
     mockDeleteProjectWebhook.mockResolvedValueOnce(undefined);
 
     const { result, updatedWebhooks } = await syncWebhooksForRepositories(
       'token',
-      'webhook-secret',
+      webhook,
       [],
       [123],
       { '123': { hook_id: 42, created_at: '2025-12-01T00:00:00.000Z' } }
@@ -110,7 +154,7 @@ describe('syncWebhooksForRepositories', () => {
 
     const { result, updatedWebhooks } = await syncWebhooksForRepositories(
       'token',
-      'webhook-secret',
+      webhook,
       [123],
       [],
       {}
@@ -137,7 +181,7 @@ describe('syncWebhooksForRepositories', () => {
       )
     );
 
-    const { result } = await syncWebhooksForRepositories('token', 'webhook-secret', [123], [], {});
+    const { result } = await syncWebhooksForRepositories('token', webhook, [123], [], {});
 
     expect(result.errors).toEqual([
       {

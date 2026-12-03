@@ -297,7 +297,9 @@ export async function handleRequest(
       config.environment !== 'staging';
     if (botIssue && !botEnabled) return jsonResponse({ error: 'not_found' }, 404);
     if (oauth.kind !== 'ready') return temporarilyUnavailable();
-    const binding = botEnabled ? identityStoreBinding(env) : null;
+    const needsBotStore =
+      config.environment !== 'staging' && (botEnabled || delegationOperation === 'revoke');
+    const binding = needsBotStore ? identityStoreBinding(env) : null;
     const botRuntime =
       binding?.kind === 'ready'
         ? {
@@ -308,6 +310,7 @@ export async function handleRequest(
             sign: oauth.deps.sign,
           }
         : undefined;
+    if (needsBotStore && botRuntime === undefined) return temporarilyUnavailable();
     const runtime = oauth.deps.exchange?.runtime;
     if (botIssue) {
       const keys = oauth.deps.exchange?.keys;
@@ -327,6 +330,7 @@ export async function handleRequest(
         callers: mint.runtimeDelegationCallers,
         runtime,
         ...(botRuntime === undefined ? {} : { botRuntime }),
+        botRenewalEnabled: botEnabled,
         sign: oauth.deps.sign,
         now: Date.now,
         windows: delegationWindows[delegationOperation],
@@ -435,6 +439,7 @@ export async function handleRequest(
       callers: mint.serviceTokens,
       store: workSources(binding.connectionString, ctx),
       validateLink: workGrantLinkValidator(env.STS, config, ctx),
+      securityEnabled: env.UTS_SECURITY_WORK_GRANTS === 'on',
     });
   }
   if (pathname === UTS_WORK_GRANT_REVOKE_PATH) {
@@ -445,6 +450,7 @@ export async function handleRequest(
       callers: mint.serviceTokens,
       store: workSources(binding.connectionString, ctx),
       publish: feedPublisher(env, config, ctx),
+      validateWebRevocation: workGrantLinkValidator(env.STS, config, ctx),
     });
   }
   if (account !== null) {

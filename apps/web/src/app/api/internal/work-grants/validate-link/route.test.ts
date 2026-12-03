@@ -1,7 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect, it, jest } from '@jest/globals';
 import { exportJWK, generateKeyPair, SignJWT, type CryptoKey } from 'jose';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
+import { getGitLabReviewProjectConfig } from '@/lib/agent-config/db/agent-configs';
+import { MergeRequestPayloadSchema } from '@/lib/integrations/platforms/gitlab/webhook-schemas';
+import { buildGitLabPlatformRepositoryId } from '@/lib/integrations/platforms/gitlab/instance-url';
 import {
   agent_configs,
   cloud_agent_code_review_attempts as attempts,
@@ -9,13 +12,44 @@ import {
   github_app_installations as installations,
   organizations,
   platform_integrations as integrations,
+  work_grant_root_retirements,
 } from '@kilocode/db/schema';
 import { JWKS_PATH, LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import type * as StsContracts from '@kilocode/sts-contracts';
 import { UTS_WORK_GRANT_LINK_PATH, UTS_WORK_GRANT_LINK_SCOPE } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import type { verifyGitHubInstallationRepository as VerifyGitHubRepository } from '@/lib/integrations/platforms/github/adapter';
+import type * as GitLabAdapter from '@/lib/integrations/platforms/gitlab/adapter';
 import type { POST as LinkPost } from './route';
+
+jest.mock('@/lib/integrations/platforms/github/adapter', () => ({
+  verifyGitHubInstallationRepository: jest.fn(),
+}));
+
+let githubAccess: jest.MockedFunction<typeof VerifyGitHubRepository>;
+jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => ({
+  fetchGitLabMergeRequest: jest.fn(),
+  fetchGitLabProjectAccessLevel: jest.fn(),
+  GITLAB_ACCESS_LEVELS: jest.requireActual<typeof GitLabAdapter>(
+    '@/lib/integrations/platforms/gitlab/adapter'
+  ).GITLAB_ACCESS_LEVELS,
+  GitLabAuthenticationError: jest.requireActual<typeof GitLabAdapter>(
+    '@/lib/integrations/platforms/gitlab/adapter'
+  ).GitLabAuthenticationError,
+}));
+jest.mock('@/lib/integrations/gitlab-service', () => ({
+  getValidGitLabToken: async () => 'provider-fixture',
+  getOrCreateProjectAccessToken: async () => null,
+}));
+jest.mock('@/lib/bot-users/bot-user-service', () => ({
+  getBotUserId: async () => 'fixture-review-bot-principal',
+}));
+
+let projectAccess: jest.MockedFunction<typeof GitLabAdapter.fetchGitLabProjectAccessLevel>;
+jest.mock('@/lib/code-reviews/dispatch/dispatch-pending-reviews', () => ({
+  tryDispatchPendingReviews: async () => ({ dispatched: 0, notDispatched: 1, activeCount: 0 }),
+}));
 
 jest.mock('@/lib/internal-api-auth', () => ({
   ...jest.requireActual<Record<string, unknown>>('@/lib/internal-api-auth'),
@@ -29,19 +63,31 @@ jest.mock('@/lib/internal-api-auth', () => ({
 const START = 'cloud-agent-next:review-session.start';
 const RESUME = 'cloud-agent-next:review-session.resume';
 const installationId = '4242424242';
-const gitlabRepositoryId = '987654321';
+const gitlabProject = 987654321;
+const gitlabInstance = 'https://gitlab.example.test/company';
+const gitlabRepositoryId = buildGitLabPlatformRepositoryId({
+  instanceUrl: gitlabInstance,
+  projectId: gitlabProject,
+});
 const githubRepositoryId = '555000111';
-const orgRepositoryId = '24681012';
+const orgProject = 24681012;
+const orgRepositoryId = buildGitLabPlatformRepositoryId({ projectId: orgProject });
+const repository = (id: number) => ({
+  id,
+  name: 'review-repository',
+  full_name: 'fixture/review-repository',
+  private: false,
+});
+const githubRepositories = [repository(Number(githubRepositoryId))];
 
 const gitlabIntegrationId = randomUUID();
 const githubIntegrationId = randomUUID();
 const githubInstallationId = randomUUID();
 const orgIntegrationId = randomUUID();
 const nullRepositoryId = randomUUID();
-const gitlabRoot = `review-installation:${gitlabIntegrationId}:${gitlabRepositoryId}`;
-const githubRoot = `review-installation:${githubIntegrationId}:${githubRepositoryId}`;
-const nullRoot = `review-installation:${gitlabIntegrationId}:${nullRepositoryId}`;
-const orgRoot = `review-installation:${orgIntegrationId}:${orgRepositoryId}`;
+const gitlabRoot = `review-installation:${gitlabIntegrationId}`;
+const githubRoot = `review-installation:${githubIntegrationId}`;
+const orgRoot = `review-installation:${orgIntegrationId}`;
 const gitlabGrant = randomUUID();
 const githubGrant = randomUUID();
 const orgGrant = randomUUID();
@@ -49,7 +95,7 @@ const orgGrant = randomUUID();
 const gitlabConfigId = randomUUID();
 const githubConfigId = randomUUID();
 const orgConfigId = randomUUID();
-const gitlabReviewId = randomUUID();
+let gitlabReviewId: string;
 const githubReviewId = randomUUID();
 const nullReviewId = randomUUID();
 const terminalReviewId = randomUUID();
@@ -196,6 +242,10 @@ beforeAll(async () => {
   });
   // Load the route after Jest has installed the loopback deployment fixture.
   POST = (await import('./route')).POST;
+  const { verifyGitHubInstallationRepository } =
+    await import('@/lib/integrations/platforms/github/adapter');
+  githubAccess = jest.mocked(verifyGitHubInstallationRepository);
+  githubAccess.mockResolvedValue(true);
 
   const user = await insertTestUser();
   userId = user.id;
@@ -208,8 +258,9 @@ beforeAll(async () => {
       platform: 'gitlab',
       is_enabled: true,
       created_by: userId,
+      config: { selected_repository_ids: [gitlabProject] },
       runtime_state: {
-        uts_work_grants: { [gitlabRoot]: gitlabGrant, [nullRoot]: gitlabGrant },
+        uts_work_grants: { [gitlabRoot]: gitlabGrant },
       },
     },
     {
@@ -228,6 +279,7 @@ beforeAll(async () => {
       platform: 'gitlab',
       is_enabled: true,
       created_by: userId,
+      config: { selected_repository_ids: [orgProject] },
       runtime_state: { uts_work_grants: { [orgRoot]: orgGrant } },
     },
   ]);
@@ -236,64 +288,142 @@ beforeAll(async () => {
     github_app_type: 'standard',
     installation_id: installationId,
     lifecycle_state: 'active',
+    repositories: githubRepositories,
   });
-  await db.insert(integrations).values([
-    {
-      id: gitlabIntegrationId,
-      owned_by_user_id: userId,
-      platform: 'gitlab',
-      integration_type: 'oauth',
-      integration_status: 'active',
-    },
-    {
-      id: githubIntegrationId,
-      owned_by_user_id: userId,
-      platform: 'github',
-      integration_type: 'app',
-      platform_installation_id: installationId,
-      github_installation_id: githubInstallationId,
-      github_app_type: 'standard',
-      integration_status: 'active',
-      repository_access: 'all',
-    },
-    {
-      id: orgIntegrationId,
-      owned_by_organization_id: orgId,
-      platform: 'gitlab',
-      integration_type: 'oauth',
-      integration_status: 'active',
-    },
-  ]);
+  const [gitlabIntegration] = await db
+    .insert(integrations)
+    .values([
+      {
+        id: gitlabIntegrationId,
+        owned_by_user_id: userId,
+        platform: 'gitlab',
+        integration_type: 'oauth',
+        integration_status: 'active',
+        metadata: { gitlab_instance_url: gitlabInstance },
+        repositories: [repository(gitlabProject)],
+      },
+      {
+        id: githubIntegrationId,
+        owned_by_user_id: userId,
+        platform: 'github',
+        integration_type: 'app',
+        platform_installation_id: installationId,
+        github_installation_id: githubInstallationId,
+        github_app_type: 'standard',
+        github_connection_role: 'workflow',
+        integration_status: 'active',
+        repository_access: 'all',
+      },
+      {
+        id: orgIntegrationId,
+        owned_by_organization_id: orgId,
+        platform: 'gitlab',
+        integration_type: 'oauth',
+        integration_status: 'active',
+        repositories: [repository(orgProject)],
+      },
+    ])
+    .returning();
   await db.insert(reviews).values([
-    reviewRow(gitlabReviewId, 'gitlab', gitlabIntegrationId, gitlabRepositoryId, {
-      status: 'queued',
-      dispatch_reservation_id: 'fixture-reservation',
-    }),
     reviewRow(githubReviewId, 'github', githubIntegrationId, githubRepositoryId, {
       status: 'running',
       session_id: 'agent_fixture',
       cli_session_id: 'ses_fixture',
     }),
     reviewRow(nullReviewId, 'gitlab', gitlabIntegrationId, null, {
+      platform_project_id: gitlabProject,
       status: 'queued',
       dispatch_reservation_id: 'fixture-reservation',
       repo_full_name: nullRepositoryId,
     }),
     reviewRow(terminalReviewId, 'gitlab', gitlabIntegrationId, gitlabRepositoryId, {
+      platform_project_id: gitlabProject,
       status: 'queued',
       dispatch_reservation_id: 'fixture-reservation',
     }),
     reviewRow(supersededReviewId, 'gitlab', gitlabIntegrationId, gitlabRepositoryId, {
+      platform_project_id: gitlabProject,
       status: 'queued',
       dispatch_reservation_id: 'fixture-reservation',
     }),
     reviewRow(orgReviewId, 'gitlab', orgIntegrationId, orgRepositoryId, {
+      platform_project_id: orgProject,
       owned_by_user_id: null,
       owned_by_organization_id: orgId,
       status: 'queued',
       dispatch_reservation_id: 'fixture-reservation',
     }),
   ]);
+  const projectPath = 'fixture/review-repository';
+  const projectUrl = `${gitlabInstance}/${projectPath}`;
+  const url = `${projectUrl}/-/merge_requests/4100`;
+  const timestamp = new Date().toISOString();
+  const mr = {
+    iid: 4100,
+    state: 'opened',
+    source_project_id: gitlabProject,
+    target_project_id: gitlabProject,
+    source_branch: 'feature/fixture',
+    target_branch: 'main',
+  };
+  // Load the webhook after Jest registers the stand-in for the forge adapter.
+  const { fetchGitLabMergeRequest, fetchGitLabProjectAccessLevel } =
+    await import('@/lib/integrations/platforms/gitlab/adapter');
+  projectAccess = jest.mocked(fetchGitLabProjectAccessLevel);
+  projectAccess.mockImplementation(async (_token, project, instance) => {
+    if (project === String(gitlabProject) && instance === gitlabInstance) return 30;
+    if (project === String(orgProject) && instance === undefined) return 30;
+    return null;
+  });
+  const { handleMergeRequestCodeReview } =
+    await import('@/lib/integrations/platforms/gitlab/webhook-handlers/merge-request-handler');
+  jest
+    .mocked(fetchGitLabMergeRequest)
+    .mockResolvedValue({ ...mr, sha: 'fixture-sha-gitlab-ingress', web_url: url });
+  const response = await handleMergeRequestCodeReview(
+    MergeRequestPayloadSchema.parse({
+      object_kind: 'merge_request',
+      event_type: 'merge_request',
+      user: { id: 1, username: 'fixture', name: 'Fixture' },
+      project: {
+        id: gitlabProject,
+        name: 'review-repository',
+        web_url: projectUrl,
+        namespace: 'fixture',
+        path_with_namespace: projectPath,
+        default_branch: 'main',
+      },
+      object_attributes: {
+        ...mr,
+        id: 4100,
+        title: 'Fixture review',
+        url,
+        author_id: 1,
+        created_at: timestamp,
+        updated_at: timestamp,
+        action: 'open',
+        last_commit: { id: 'fixture-sha-gitlab-ingress', message: 'Fixture' },
+      },
+    }),
+    gitlabIntegration,
+    {
+      integration: gitlabIntegration,
+      instanceUrl: gitlabInstance,
+      projectId: gitlabProject,
+      claimDelivery: async () => true,
+    }
+  );
+  expect(response.status).toBe(202);
+  const [created] = await db
+    .select({ id: reviews.id, repository: reviews.provider_repository_id })
+    .from(reviews)
+    .where(eq(reviews.pr_number, 4100));
+  expect(created?.repository).toBe(gitlabRepositoryId);
+  gitlabReviewId = created.id;
+  await db
+    .update(reviews)
+    .set({ status: 'queued', dispatch_reservation_id: 'fixture-reservation' })
+    .where(eq(reviews.id, gitlabReviewId));
   await db.insert(attempts).values([
     attemptRow(gitlabAttemptId, gitlabReviewId, 1),
     attemptRow(githubAttemptId, githubReviewId, 1, {
@@ -337,8 +467,220 @@ it('validates a reserved queued attempt for a user and for an organization', asy
   await expectValid(orgQueued);
 });
 
+it('shares the GitLab webhook project allowlist regardless of stored mode', async () => {
+  const config = eq(agent_configs.id, gitlabConfigId);
+  const integration = eq(integrations.id, gitlabIntegrationId);
+  const owner = { type: 'user' as const, id: userId };
+  try {
+    for (const configValue of [
+      {},
+      { repository_selection_mode: 'all', selected_repository_ids: [] },
+    ]) {
+      await db.update(agent_configs).set({ config: configValue }).where(config);
+      expect(await getGitLabReviewProjectConfig(owner, gitlabProject)).toMatchObject({
+        projectSelected: false,
+      });
+      await expectNotFound(gitlabQueued);
+    }
+    await db.update(integrations).set({ repositories: [] }).where(integration);
+    await db
+      .update(agent_configs)
+      .set({
+        config: {
+          repository_selection_mode: 'all',
+          manually_added_repositories: [repository(gitlabProject)],
+        },
+      })
+      .where(config);
+    expect(await getGitLabReviewProjectConfig(owner, gitlabProject)).toMatchObject({
+      projectSelected: true,
+    });
+    projectAccess.mockResolvedValueOnce(null);
+    await expectNotFound(gitlabQueued);
+    expect(projectAccess).toHaveBeenLastCalledWith(
+      'provider-fixture',
+      String(gitlabProject),
+      gitlabInstance
+    );
+    projectAccess.mockResolvedValueOnce(10);
+    await expectNotFound(gitlabQueued);
+    projectAccess.mockResolvedValueOnce(20);
+    await expectValid(gitlabQueued);
+  } finally {
+    await db
+      .update(agent_configs)
+      .set({ config: { selected_repository_ids: [gitlabProject] } })
+      .where(config);
+    await db
+      .update(integrations)
+      .set({ repositories: [repository(gitlabProject)] })
+      .where(integration);
+  }
+});
+
+it('does not infer canonical GitLab authority from a legacy decimal repository ID', async () => {
+  const review = eq(reviews.id, gitlabReviewId);
+  try {
+    await db
+      .update(reviews)
+      .set({ provider_repository_id: String(gitlabProject) })
+      .where(review);
+    await expectNotFound(gitlabQueued);
+  } finally {
+    await db.update(reviews).set({ provider_repository_id: gitlabRepositoryId }).where(review);
+  }
+});
+
 it('validates a running resume session on the canonical GitHub installation', async () => {
   await expectValid(githubResumed);
+});
+
+it('refuses a cached GitHub repository when the exact installation no longer has live access', async () => {
+  githubAccess.mockResolvedValueOnce(false);
+  await expectNotFound(githubResumed);
+  expect(githubAccess).toHaveBeenLastCalledWith({
+    integrationId: githubIntegrationId,
+    installationId,
+    appType: 'standard',
+    repositoryId: Number(githubRepositoryId),
+    repositoryFullName: githubRepositories[0].full_name,
+  });
+  await expectValid(githubResumed);
+});
+
+it('refuses a GitHub repository removed from the installation or deselected for review', async () => {
+  const installation = eq(installations.id, githubInstallationId);
+  const config = eq(agent_configs.id, githubConfigId);
+  try {
+    await db
+      .update(installations)
+      .set({ repositories: [repository(42)] })
+      .where(installation);
+    await expectNotFound(githubResumed);
+    await db.update(installations).set({ repositories: githubRepositories }).where(installation);
+    await db
+      .update(agent_configs)
+      .set({ config: { repository_selection_mode: 'selected', selected_repository_ids: [42] } })
+      .where(config);
+    await expectNotFound(githubResumed);
+    await db
+      .update(agent_configs)
+      .set({
+        config: {
+          repository_selection_mode: 'selected',
+          selected_repository_ids: [Number(githubRepositoryId)],
+        },
+      })
+      .where(config);
+    await expectValid(githubResumed);
+  } finally {
+    await db.update(installations).set({ repositories: githubRepositories }).where(installation);
+    await db.update(agent_configs).set({ config: {} }).where(config);
+  }
+});
+
+it('refuses a GitLab integration reconnected to another instance with the same project number', async () => {
+  const integration = eq(integrations.id, gitlabIntegrationId);
+  try {
+    await db
+      .update(integrations)
+      .set({ metadata: { gitlab_instance_url: 'https://other.example.test/company' } })
+      .where(integration);
+    await expectNotFound(gitlabQueued);
+  } finally {
+    await db
+      .update(integrations)
+      .set({ metadata: { gitlab_instance_url: gitlabInstance } })
+      .where(integration);
+  }
+});
+
+it('preserves an installation root while excluding one repository and allows only the persisted pending retirement', async () => {
+  const config = eq(agent_configs.id, githubConfigId);
+  const runtime = { uts_work_grants: { [githubRoot]: githubGrant } };
+  const revocation = { grant_id: githubGrant, target: githubRoot };
+  try {
+    await expectNotFound(revocation);
+    await db
+      .update(agent_configs)
+      .set({
+        runtime_state: {
+          ...runtime,
+          uts_work_grant_removed_repository_ids: { [githubRoot]: [githubRepositoryId] },
+        },
+      })
+      .where(config);
+    await expectNotFound(githubResumed);
+    await db.insert(work_grant_root_retirements).values(revocation);
+    await expectValid(revocation);
+    await expectNotFound({ ...revocation, target: gitlabRoot });
+    await expectNotFound({ ...revocation, grant_id: randomUUID() });
+  } finally {
+    await db
+      .delete(work_grant_root_retirements)
+      .where(eq(work_grant_root_retirements.grant_id, githubGrant));
+    await db.update(agent_configs).set({ runtime_state: runtime }).where(config);
+  }
+});
+
+it('verifies an exact root retirement after its integration is gone', async () => {
+  const removedId = randomUUID();
+  const revocation = { grant_id: randomUUID(), target: `review-installation:${removedId}` };
+  try {
+    await db.transaction(async tx => {
+      await tx.insert(integrations).values({
+        id: removedId,
+        owned_by_user_id: userId,
+        platform: 'bitbucket',
+        integration_type: 'workspace_access_token',
+        integration_status: 'active',
+      });
+      await tx.insert(work_grant_root_retirements).values(revocation);
+      await tx.delete(integrations).where(eq(integrations.id, removedId));
+    });
+    await expectValid(revocation);
+    await expectNotFound({ ...revocation, target: githubRoot });
+  } finally {
+    await db
+      .delete(work_grant_root_retirements)
+      .where(eq(work_grant_root_retirements.grant_id, revocation.grant_id));
+  }
+});
+
+it('refuses unlinked or active bot grants and admits only exact pending installation retirements', async () => {
+  const integrationId = randomUUID();
+  const grantId = randomUUID();
+  const retirement = { grant_id: grantId, target: `installation:${integrationId}` };
+  const { rows } = await db.execute<{ installed: boolean }>(
+    sql`SELECT to_regclass('public.platform_bot_grants') IS NOT NULL AS installed`
+  );
+  const installed = rows[0]?.installed === true;
+  await expectNotFound(retirement);
+  if (!installed) {
+    await db.execute(sql`CREATE TABLE public.platform_bot_grants (
+      grant_id uuid PRIMARY KEY, environment text NOT NULL, platform_integration_id uuid NOT NULL,
+      platform text NOT NULL, provider_installation_id text NOT NULL, revoked_at timestamptz
+    )`);
+  }
+  try {
+    await db.execute(sql`INSERT INTO public.platform_bot_grants
+      (grant_id, environment, platform_integration_id, platform, provider_installation_id)
+      VALUES (${grantId}, 'development', ${integrationId}, 'slack', 'fixture')`);
+    await expectNotFound(retirement);
+    await db.execute(sql`UPDATE public.platform_bot_grants SET revoked_at = now(), environment = 'staging'
+      WHERE grant_id = ${grantId}`);
+    await expectNotFound(retirement);
+    await db.execute(sql`UPDATE public.platform_bot_grants SET environment = 'development'
+      WHERE grant_id = ${grantId}`);
+    await expectNotFound({ ...retirement, target: `installation:${randomUUID()}` });
+    await expectNotFound({ ...retirement, grant_id: randomUUID() });
+    await expectValid(retirement);
+    await expectValid(retirement);
+  } finally {
+    if (installed)
+      await db.execute(sql`DELETE FROM public.platform_bot_grants WHERE grant_id = ${grantId}`);
+    else await db.execute(sql`DROP TABLE public.platform_bot_grants`);
+  }
 });
 
 it('refuses a foreign grant, attempt, root, repository or tenant', async () => {
@@ -346,11 +688,11 @@ it('refuses a foreign grant, attempt, root, repository or tenant', async () => {
   await expectNotFound({ ...gitlabQueued, target: `review-attempt:${randomUUID()}` });
   await expectNotFound({
     ...gitlabQueued,
-    root: `review-installation:${randomUUID()}:${gitlabRepositoryId}`,
+    root: `review-installation:${randomUUID()}`,
   });
   await expectNotFound({
     ...gitlabQueued,
-    root: `review-installation:${gitlabIntegrationId}:${randomUUID()}`,
+    root: orgRoot,
   });
   await expectNotFound({ ...gitlabQueued, org: randomUUID() });
 });
@@ -366,7 +708,6 @@ it('refuses a review whose immutable repository identity was not stored', async 
   expect(stored).toEqual({ repository_name: nullRepositoryId, provider_repository_id: null });
   await expectNotFound({
     ...gitlabQueued,
-    root: nullRoot,
     target: `review-attempt:${nullAttemptId}`,
   });
 });
@@ -404,6 +745,9 @@ it('requires an active integration, connection and installation', async () => {
     await db.update(integrations).set({ github_disconnected_at: now }).where(integration);
     await expectNotFound(githubResumed);
     await db.update(integrations).set({ github_disconnected_at: null }).where(integration);
+    await db.update(integrations).set({ github_connection_role: 'agent_only' }).where(integration);
+    await expectNotFound(githubResumed);
+    await db.update(integrations).set({ github_connection_role: 'workflow' }).where(integration);
     await db.update(installations).set({ lifecycle_state: 'suspended' }).where(installation);
     await expectNotFound(githubResumed);
     await db.update(installations).set({ lifecycle_state: 'active' }).where(installation);
@@ -414,7 +758,12 @@ it('requires an active integration, connection and installation', async () => {
   } finally {
     await db
       .update(integrations)
-      .set({ integration_status: 'active', auth_invalid_at: null, github_disconnected_at: null })
+      .set({
+        integration_status: 'active',
+        auth_invalid_at: null,
+        github_disconnected_at: null,
+        github_connection_role: 'workflow',
+      })
       .where(integration);
     await db
       .update(installations)

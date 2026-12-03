@@ -5692,6 +5692,16 @@ export const agent_configs = pgTable(
   ]
 );
 
+export const work_grant_root_retirements = pgTable(
+  'work_grant_root_retirements',
+  {
+    grant_id: uuid().primaryKey(),
+    target: text().notNull(),
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+  },
+  table => [index('idx_work_grant_root_retirements_created').on(table.created_at, table.grant_id)]
+);
+
 // Per-organization dismissals of adoption recommendations. The recommendation
 // rules themselves live in code; this table only records which suggestions an
 // organization has explicitly dismissed so we stop showing them.
@@ -6754,8 +6764,8 @@ export const cloud_agent_code_reviews = pgTable(
     platform_project_id: integer(),
 
     // Immutable provider repository identity: GitHub numeric repository ID,
-    // GitLab numeric project ID, or Bitbucket repository UUID, as a decimal or
-    // canonical string. Null on legacy rows and on rows whose ingress could not
+    // instance-qualified GitLab project ID, or Bitbucket repository UUID.
+    // Null on legacy rows and on rows whose ingress could not
     // establish it; such rows are ineligible for name-independent grants.
     provider_repository_id: text(),
 
@@ -6803,8 +6813,15 @@ export const cloud_agent_code_reviews = pgTable(
       .$onUpdateFn(() => sql`now()`),
   },
   table => [
-    uniqueIndex('UQ_cloud_agent_code_reviews_webhook_integration_repo_pr_sha')
-      .on(table.platform_integration_id, table.repo_full_name, table.pr_number, table.head_sha)
+    uniqueIndex('UQ_code_reviews_webhook_integration_repo_pr_sha_identity')
+      .on(
+        table.platform_integration_id,
+        table.repo_full_name,
+        table.pr_number,
+        table.head_sha,
+        sql`(CASE WHEN ${table.platform} = 'gitlab' THEN COALESCE(${table.provider_repository_id}, '') ELSE '' END)`
+      )
+      .concurrently()
       .where(sql`${table.manual_config} IS NULL`),
     uniqueIndex('UQ_cloud_agent_code_reviews_active_provider_publisher').on(
       table.platform_integration_id,

@@ -16,6 +16,14 @@ CREATE TABLE uts.bot_runtime_delegations (
 CREATE INDEX bot_runtime_delegations_work_grant_idx ON uts.bot_runtime_delegations (work_grant_id);
 CREATE INDEX bot_runtime_delegations_deadline_idx ON uts.bot_runtime_delegations (deadline);
 
+CREATE TABLE uts.bot_runtime_stops (
+  environment text NOT NULL CHECK (environment IN ('production', 'development')),
+  id uuid NOT NULL,
+  expires_at timestamptz NOT NULL,
+  PRIMARY KEY (environment, id)
+);
+CREATE INDEX bot_runtime_stops_expires_idx ON uts.bot_runtime_stops (expires_at);
+
 CREATE FUNCTION uts.bot_runtime_source(p_environment text, p_grant uuid, p_launch_scope text)
 RETURNS TABLE (subject text, organization_id uuid, purpose text, target text)
 LANGUAGE plpgsql
@@ -68,6 +76,7 @@ AS $$
 DECLARE
   lease uts.bot_runtime_delegations%ROWTYPE;
 BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('bot_runtime:' || p_environment || ':' || p_id::text, 0));
   PERFORM FROM uts.runtime_delegation_pepper_generations
   WHERE environment = p_environment AND generation = p_generation FOR SHARE;
   IF NOT FOUND THEN
@@ -75,6 +84,10 @@ BEGIN
   END IF;
   IF p_id = p_grant OR p_deadline <= clock_timestamp() OR uts.subject_revoked_since(p_subject, p_issued_at)
     OR EXISTS (SELECT FROM uts.runtime_delegation_revoked_keys WHERE kid = p_kid)
+    OR EXISTS (
+      SELECT FROM uts.bot_runtime_stops
+      WHERE environment = p_environment AND id = p_id AND expires_at > clock_timestamp()
+    )
     OR NOT EXISTS (
       SELECT FROM uts.bot_runtime_source(p_environment, p_grant, p_scope) AS source
       WHERE source.subject = p_subject AND source.target = p_target
@@ -107,6 +120,8 @@ SET search_path = pg_catalog, pg_temp
 AS $$
   SELECT lease.work_grant_id, source.subject, source.organization_id, source.purpose, source.target
   FROM uts.bot_runtime_delegations AS lease
+  JOIN uts.runtime_delegation_pepper_generations AS pepper
+    ON pepper.environment = lease.environment AND pepper.generation = lease.pepper_generation
   CROSS JOIN LATERAL uts.bot_runtime_source(p_environment, lease.work_grant_id, lease.launch_scope) AS source
   WHERE lease.id = p_id AND lease.environment = p_environment
     AND lease.revoked_at IS NULL AND lease.deadline > clock_timestamp()
@@ -116,28 +131,37 @@ $$;
 
 CREATE FUNCTION uts.renew_bot_runtime_delegation(
   p_environment text, p_id uuid, p_generation integer, p_tag bytea, p_issued_at timestamptz
-) RETURNS TABLE (grant_id uuid, subject text, organization_id uuid, token_id uuid, lifetime_seconds integer)
+) RETURNS TABLE (outcome text, grant_id uuid, subject text, organization_id uuid, purpose text, token_id uuid, lifetime_seconds integer)
 LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
   lease uts.bot_runtime_delegations%ROWTYPE;
   principal record;
+  active_generation integer;
 BEGIN
-  PERFORM FROM uts.runtime_delegation_pepper_generations
-  WHERE environment = p_environment AND generation = p_generation FOR SHARE;
+  SELECT generation INTO active_generation FROM uts.runtime_delegation_pepper_generations
+  WHERE environment = p_environment FOR SHARE;
   IF NOT FOUND THEN RETURN; END IF;
   SELECT * INTO lease FROM uts.bot_runtime_delegations
-  WHERE id = p_id AND environment = p_environment
-    AND pepper_generation = p_generation AND pepper_tag = p_tag
+  WHERE id = p_id AND environment = p_environment AND pepper_generation = active_generation
   FOR SHARE;
   IF NOT FOUND THEN RETURN; END IF;
   SELECT * INTO principal FROM uts.read_bot_runtime_delegation(p_environment, p_id);
   IF NOT FOUND THEN RETURN; END IF;
   lifetime_seconds := least(300, floor(extract(epoch FROM lease.deadline - p_issued_at)))::integer;
   IF lifetime_seconds < 1 THEN RETURN; END IF;
+  IF active_generation IS DISTINCT FROM p_generation THEN
+    outcome := 'pepper_unavailable';
+    lifetime_seconds := NULL;
+    RETURN NEXT;
+    RETURN;
+  END IF;
+  IF lease.pepper_tag IS DISTINCT FROM p_tag THEN RETURN; END IF;
+  outcome := 'issued';
   grant_id := principal.grant_id;
   subject := principal.subject;
+  purpose := principal.purpose;
   organization_id := principal.organization_id;
   token_id := gen_random_uuid();
   PERFORM uts.write_audit_event(
@@ -158,17 +182,22 @@ LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
 BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('bot_runtime:' || p_environment || ':' || p_id::text, 0));
   UPDATE uts.bot_runtime_delegations SET revoked_at = now()
   WHERE id = p_id AND environment = p_environment AND revoked_at IS NULL;
   IF FOUND THEN
     INSERT INTO uts.revocations (kind, subject_id, feed_expires_at)
     VALUES ('workflow_grant', p_id::text, now() + interval '20 minutes')
     ON CONFLICT ON CONSTRAINT revocations_kind_subject_key DO NOTHING;
+  ELSIF NOT EXISTS (
+    SELECT FROM uts.bot_runtime_delegations WHERE id = p_id AND environment = p_environment
+  ) THEN
+    INSERT INTO uts.bot_runtime_stops (environment, id, expires_at)
+    VALUES (p_environment, p_id, now() + interval '20 minutes')
+    ON CONFLICT (environment, id) DO NOTHING;
+    RETURN '[]'::jsonb;
   END IF;
-  IF EXISTS (SELECT FROM uts.bot_runtime_delegations WHERE id = p_id AND environment = p_environment) THEN
-    RETURN uts.live_feed_entries('workflow_grant', ARRAY[p_id::text]);
-  END IF;
-  RETURN '[]'::jsonb;
+  RETURN uts.live_feed_entries('workflow_grant', ARRAY[p_id::text]);
 END
 $$;
 
@@ -181,8 +210,16 @@ AS $$
     ORDER BY deadline LIMIT 5000 FOR UPDATE SKIP LOCKED
   ), cleared AS (
     DELETE FROM uts.bot_runtime_delegations AS lease USING expired WHERE lease.id = expired.id RETURNING 1
+  ), expired_stops AS (
+    SELECT environment, id FROM uts.bot_runtime_stops WHERE expires_at <= now()
+    ORDER BY expires_at LIMIT 5000 FOR UPDATE SKIP LOCKED
+  ), cleared_stops AS (
+    DELETE FROM uts.bot_runtime_stops AS stop USING expired_stops
+    WHERE stop.environment = expired_stops.environment AND stop.id = expired_stops.id RETURNING 1
   )
-  SELECT 'bot_runtime_delegations'::text, count(*)::integer FROM cleared;
+  SELECT 'bot_runtime_delegations'::text, count(*)::integer FROM cleared
+  UNION ALL
+  SELECT 'bot_runtime_stops'::text, count(*)::integer FROM cleared_stops;
 $$;
 
 REVOKE ALL ON FUNCTION uts.bot_runtime_source(text, uuid, text),

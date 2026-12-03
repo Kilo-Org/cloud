@@ -20,8 +20,15 @@ import {
 import { base64urlToBytes } from '@kilocode/worker-utils/base64url';
 import { INTERNAL_CALLER_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import { readStsToken, senderAuth } from '@kilocode/worker-utils/sts-sender';
-import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import type { WebInternalAuthEnv } from '@kilocode/worker-utils/web-internal-credential';
+import type { BundleBinding, SecretsExecutionContext } from '@kilocode/secrets-client';
 import { readAutoRoutingBenchmarkSecret, type AutoRoutingBenchmarkSecretsEnv } from './secrets';
+
+/**
+ * The Worker's full `STS` handle: the secret bundle and the web service-token mint. Declared
+ * here without the Worker-global `Env` so this module also typechecks in the web proof program.
+ */
+export type BenchmarkStsBinding = BundleBinding & NonNullable<WebInternalAuthEnv['STS']>;
 
 const TokenResponseSchema = z.object({ token: z.string().min(1), expiresAt: z.string() });
 
@@ -72,14 +79,14 @@ export function benchmarkDebugCliTokenMode(env: BenchmarkBotTokenEnv) {
   return env.BENCHMARK_BOT_TOKEN_SOURCE === 'uts' ? 'split' : 'uts-source-required';
 }
 
-export type BenchmarkBotTokenEnv = Omit<AutoRoutingBenchmarkSecretsEnv, 'STS'> &
-  Pick<Env, 'STS'> & {
-    KILO_CLI_API_URL: string;
-    KILO_WEB_API_BASE_URL: string;
-    BENCHMARK_BOT_TOKEN_SOURCE?: string;
-    BENCHMARK_BOT_MINT_SENDER_AUTH?: string;
-    BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER?: string;
-  };
+export type BenchmarkBotTokenEnv = Omit<AutoRoutingBenchmarkSecretsEnv, 'STS'> & {
+  STS?: BenchmarkStsBinding;
+  KILO_CLI_API_URL: string;
+  KILO_WEB_API_BASE_URL: string;
+  BENCHMARK_BOT_TOKEN_SOURCE?: string;
+  BENCHMARK_BOT_MINT_SENDER_AUTH?: string;
+  BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER?: string;
+};
 
 const CATALOG_SCOPE = {
   [KILO_API_AUDIENCE]: KILO_API_BENCHMARK_CATALOG_SCOPE,

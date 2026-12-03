@@ -274,7 +274,8 @@ export const internalApiProtectedProcedure = t.procedure.use(
           : admission.method === 'binding' && platform === 'code-review';
         if (!allowed || (path !== 'prepareSession' && (platform !== 'code-review' || path !== 'updateSession')))
           throw botGrantDenied();
-        observeInternalAuth('cloud-agent-next', path, admission.method, callerLabel(workload));
+        if (admission.method === 'binding') observeCodeReviewBinding(path);
+        else observeInternalAuth('cloud-agent-next', path, 'sts', callerLabel(workload));
         return next({ ctx: { ...ctx, internalServiceWorkload: workload } });
       }
       if (path !== 'prepareSession' || admission.method !== 'sts' || admission.workload !== 'web')

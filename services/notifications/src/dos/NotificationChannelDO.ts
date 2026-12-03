@@ -236,9 +236,10 @@ export class NotificationChannelDO extends DurableObject<Env> {
         .from(user_push_tokens)
         .where(eq(user_push_tokens.user_id, input.userId))
     );
+    const liveness = utsGrantLiveness(this.env, this.ctx);
     const tokens = await deliverableRows(
       tokenRows.map(row => ({ ...row, userId: input.userId })),
-      utsGrantLiveness(this.env, this.ctx)
+      liveness
     );
 
     // Preview mode + notification kind routing. Resolved before the sink
@@ -323,7 +324,7 @@ export class NotificationChannelDO extends DurableObject<Env> {
     // 7. Send via Expo. Each token resolves its own locale and gets its own
     //    title/body pair; a user with two tokens can receive two locales in
     //    one dispatch.
-    const messages: ExpoPushMessage[] = tokens.map(({ token, app_version, locale }) => {
+    const builtMessages: ExpoPushMessage[] = tokens.map(({ token, app_version, locale }) => {
       // Null and unsupported tags fall back to English.
       const resolvedLocale = resolvePushLocale(locale);
 
@@ -424,6 +425,24 @@ export class NotificationChannelDO extends DurableObject<Env> {
     );
     let briefingSuppression = await agentBriefingDispatchGate(db, input);
     if (briefingSuppression) return briefingSuppression;
+    // The grant check repeats right before the provider batch: a grant ended
+    // since the token read above must not receive this push.
+    const grantOf = new Map(tokens.map(row => [row.token, row]));
+    const messages = (
+      await deliverableRows(
+        builtMessages.map(message => {
+          const row = grantOf.get(String(message.to));
+          return { message, userId: input.userId, utsSid: row?.utsSid ?? 'unlisted' };
+        }),
+        liveness
+      )
+    ).map(row => row.message);
+    if (messages.length === 0) {
+      const ts = Date.now();
+      await this.ctx.storage.put<IdemRecord>(idemKey, { stage: 'no_tokens', ts });
+      await this.ensureCleanupAlarm(ts);
+      return { kind: 'no_tokens' };
+    }
     let result: SendResult;
     try {
       if (input.push.data.type === 'agent_briefing') {

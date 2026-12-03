@@ -5,7 +5,6 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   deliverableRows,
   pairKey,
-  perPassLiveness,
   utsGrantLiveness,
   type GrantLiveness,
 } from './delivery-grants';
@@ -147,18 +146,4 @@ describe('delivery grant liveness', () => {
     expect(kept).toHaveLength(200);
   });
 
-  it('reuses an answered pair within one pass and asks again after an outage', async () => {
-    let up = false;
-    const ask = vi.fn<GrantLiveness>(async pairs =>
-      up ? new Set(pairs.filter(p => p.sid === LIVE_SID).map(p => pairKey(p.user_id, p.sid))) : null
-    );
-    const pass = perPassLiveness(ask);
-    const pair = { user_id: 'user-a', sid: LIVE_SID };
-
-    expect(await pass([pair])).toBeNull();
-    up = true;
-    expect(await pass([pair])).toEqual(new Set([pairKey('user-a', LIVE_SID)]));
-    expect(await pass([pair])).toEqual(new Set([pairKey('user-a', LIVE_SID)]));
-    expect(ask).toHaveBeenCalledTimes(2);
-  });
 });

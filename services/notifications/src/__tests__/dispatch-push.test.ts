@@ -2839,11 +2839,13 @@ describe('NotificationChannelDO.dispatchPush with UTS delivery grants', () => {
 
     expect(result.kind).toBe('delivered');
     expect(sentTokens().sort()).toEqual(['legacy-token', 'live-token']);
+    // Once at the token read and again right before the Expo batch.
     expect(asked).toEqual([
       [
         { user_id: 'user-1', sid: LIVE_SID },
         { user_id: 'user-1', sid: DEAD_SID },
       ],
+      [{ user_id: 'user-1', sid: LIVE_SID }],
     ]);
   });
 
@@ -2851,6 +2853,25 @@ describe('NotificationChannelDO.dispatchPush with UTS delivery grants', () => {
     grantsAnswer(503);
 
     const result = await getDO('grants-outage').dispatchPush(baseInput({ idempotencyKey: 'g2' }));
+
+    expect(result.kind).toBe('delivered');
+    expect(sentTokens()).toEqual(['legacy-token']);
+  });
+
+  it('skips a grant revoked between the token read and the Expo batch', async () => {
+    grantsAnswer(200);
+    vi.mocked(env.UTS.fetch).mockImplementationOnce(async (input, init) => {
+      const body = (await new Request(input, init).json()) as {
+        pairs: { user_id: string; sid: string }[];
+      };
+      asked.push(body.pairs);
+      return Response.json({ live: body.pairs.filter(pair => pair.sid === LIVE_SID) });
+    });
+    vi.mocked(env.UTS.fetch).mockImplementationOnce(async () => Response.json({ live: [] }));
+
+    const result = await getDO('grants-revoked-late').dispatchPush(
+      baseInput({ idempotencyKey: 'g4' })
+    );
 
     expect(result.kind).toBe('delivered');
     expect(sentTokens()).toEqual(['legacy-token']);

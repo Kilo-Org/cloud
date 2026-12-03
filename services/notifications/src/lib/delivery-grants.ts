@@ -39,7 +39,11 @@ const GRANTS_LIVE_URL = `https://uts${UTS_GRANTS_LIVE_PATH}`;
 
 export type DeliveryGrantsEnv = { STS?: MintBinding; UTS?: Fetcher };
 
-/** One UTS call per invocation, with a `uts:grants.live.read` STS token. */
+/**
+ * One UTS call per invocation, with a `uts:grants.live.read` STS token. Nothing is cached: a
+ * caller asks right before each provider batch, so a grant ended between two batches stops the
+ * later one.
+ */
 export function utsGrantLiveness(
   env: DeliveryGrantsEnv,
   ctx: SecretsExecutionContext
@@ -87,31 +91,6 @@ export function utsGrantLiveness(
       console.warn('delivery_grants_unavailable', { reason: 'error' });
       return null;
     }
-  };
-}
-
-/**
- * `liveness` for one delivery pass: each answered pair is reused for the rest of the pass, an
- * unanswered pair (UTS down) is asked again by the next read of that pass. A pass is one dispatch
- * or one glanceable refresh, never longer.
- */
-export function perPassLiveness(liveness: GrantLiveness): GrantLiveness {
-  const answered = new Map<string, boolean>();
-  return async pairs => {
-    const unknown = pairs.filter(pair => !answered.has(pairKey(pair.user_id, pair.sid)));
-    if (unknown.length > 0) {
-      const live = await liveness(unknown);
-      if (live === null) return null;
-      for (const pair of unknown) {
-        const key = pairKey(pair.user_id, pair.sid);
-        answered.set(key, live.has(key));
-      }
-    }
-    return new Set(
-      pairs
-        .map(pair => pairKey(pair.user_id, pair.sid))
-        .filter(key => answered.get(key) === true)
-    );
   };
 }
 

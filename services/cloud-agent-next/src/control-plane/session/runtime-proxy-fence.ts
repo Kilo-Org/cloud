@@ -12,6 +12,7 @@ import type {
 } from '../sandbox/sandbox-do.js';
 import type { ScopeGrantView } from '../sandbox/scope-view.js';
 import { RuntimeTokenDestinationRequiredError } from '../../session/runtime-authorization-persistence.js';
+import { SessionIngestRuntimeDeniedError } from '../../session-ingest-runtime-token.js';
 
 /** Stable searchable tag for one failed runtime credential proxy fence read. */
 export const RUNTIME_PROXY_FENCE_LOG_TAG = 'runtime_proxy_fence_failed';
@@ -89,7 +90,9 @@ export type RuntimeProxyFenceErrorOutcome = 'deny' | 'retry' | RuntimeProxyAutho
 export function classifyRuntimeProxyFenceError(error: unknown): RuntimeProxyFenceErrorOutcome {
   if (
     isRuntimeProxyScopeViewDenialError(error) ||
-    error instanceof RuntimeTokenDestinationRequiredError
+    error instanceof RuntimeTokenDestinationRequiredError ||
+    // A runtime lease's refused parent: terminal, never served through another scope member.
+    error instanceof SessionIngestRuntimeDeniedError
   )
     return 'deny';
   return runtimeProxyAuthorizationDenial(error) ?? 'retry';

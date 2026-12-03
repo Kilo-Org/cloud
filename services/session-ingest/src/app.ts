@@ -12,6 +12,7 @@ import {
   kiloJwtAuthMiddleware,
   rejectUnscopedUtsBearer,
   rejectUtsBearerOnInvalidation,
+  selectRuntimeIngestRoute,
   selectUtsCliRoute,
   selectUtsUserRoute,
   userBearerMetadata,
@@ -174,6 +175,14 @@ app.on(
   selectUtsUserRoute('renameNotify'),
   requireWebRouteCredential('rename', 'POST')
 );
+// After the user routes above, so a runtime Session Ingest token replaces their choice on its four
+// routes (src/runtime-ingest.ts).
+app.on(
+  'POST',
+  ['/api/session', '/api/session/:sessionId/ingest', '/api/session/:sessionId/title'],
+  selectRuntimeIngestRoute('POST')
+);
+app.on('GET', '/api/session/:sessionId/export', selectRuntimeIngestRoute('GET'));
 app.use('/api/*', rejectUnscopedUtsBearer, kiloJwtAuthMiddleware);
 app.route('/api', api);
 app.route('/', accountErasureApi);

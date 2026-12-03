@@ -3,7 +3,10 @@ import { TRPCClientError } from '@trpc/client';
 import { TRPCError } from '@trpc/server';
 import type { z } from 'zod';
 import { previewTargetSchema, type PreviewTarget } from '@cloud-agent-shared/preview-target';
-import { workerPreviewOptionsSchema } from '@/routers/cloud-agent-next-schemas';
+import {
+  baseGetMessageResultNextOutputSchema,
+  workerPreviewOptionsSchema,
+} from '@/routers/cloud-agent-next-schemas';
 import {
   createScopedCloudAgentClient,
   staleBrowserSession,
@@ -20,6 +23,7 @@ type BrowserReadProcedures = {
   'cloud-agent-next:environment-build.read':
     | 'getEnvironmentBuildStatus'
     | 'getEnvironmentBuildLogs';
+  'cloud-agent-next:message-result.read': 'getMessageResult';
   'cloud-agent-next:preview-options.read': 'getPreviewOptions';
 };
 
@@ -120,6 +124,36 @@ export async function queryScopedEnvironmentBuild(
     unavailable
   );
   return query(procedure, input);
+}
+
+/** One stored send result for the owner's personal session, read under its own scope. */
+export async function queryScopedMessageResult(
+  ctx: BrowserReadContext,
+  input: { cloudAgentSessionId: string; messageId: string },
+  unavailable: () => TRPCError,
+  signal?: AbortSignal
+) {
+  const query = await createScopedBrowserQuery(
+    ctx,
+    { scope: 'cloud-agent-next:message-result.read' },
+    unavailable,
+    signal
+  );
+  // As on the legacy client: only the Worker's "Message not found" means the send never landed.
+  let result: unknown;
+  try {
+    result = await query('getMessageResult', input);
+  } catch (error) {
+    if (
+      error instanceof TRPCClientError &&
+      error.data?.code === 'NOT_FOUND' &&
+      error.message === 'Message not found'
+    ) {
+      return null;
+    }
+    throw error;
+  }
+  return baseGetMessageResultNextOutputSchema.nullable().parse(result);
 }
 
 /** Read the Worker's preview host template under one live browser-session permission. The

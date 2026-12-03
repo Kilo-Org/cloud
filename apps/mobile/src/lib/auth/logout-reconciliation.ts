@@ -10,6 +10,8 @@ import { chainSave } from '@/lib/hooks/save-chain';
 import { getDevicePushTokenOutcome } from '@/lib/notifications';
 import { LOGOUT_CLEANUP_TOMBSTONE_KEY } from '@/lib/storage-keys';
 import { trpcClient } from '@/lib/trpc';
+import { retireOwnedActivityTokens, retireOwnedPushToken } from './delivery-versions';
+import { MOBILE_USES_UTS } from './token-issuer';
 
 /**
  * Reconciliation for remote cleanup that failed at logout ("next authenticated
@@ -229,6 +231,20 @@ async function persistRecords(epoch: number, records: LogoutCleanupRecord[]): Pr
 }
 
 /**
+ * Unregisters one push token. A managed session retires the row an owned
+ * lookup observed; a row a newer registration rewrote meanwhile stays, and the
+ * token stays owed. Throws on a retryable failure.
+ */
+async function unregisterPushToken(token: string): Promise<boolean> {
+  if (MOBILE_USES_UTS) {
+    const retired = await retireOwnedPushToken(trpcClient.user, token);
+    return retired;
+  }
+  await trpcClient.user.unregisterPushToken.mutate({ token });
+  return true;
+}
+
+/**
  * Attempts the outstanding push unregisters. A retryable failure (network,
  * 5xx, deadline) keeps the token or the pending lookup for the next attempt.
  */
@@ -242,8 +258,7 @@ async function reconcilePushUnregister(record: LogoutCleanupRecord): Promise<{
       const outcome = await getDevicePushTokenOutcome();
       if (outcome.kind === 'token') {
         try {
-          await trpcClient.user.unregisterPushToken.mutate({ token: outcome.token });
-          lookupPending = false;
+          lookupPending = !(await unregisterPushToken(outcome.token));
         } catch {
           // Retryable failure keeps the lookup pending.
         }
@@ -261,8 +276,8 @@ async function reconcilePushUnregister(record: LogoutCleanupRecord): Promise<{
   const settled = await Promise.all(
     record.pushTokens.map(async token => {
       try {
-        await trpcClient.user.unregisterPushToken.mutate({ token });
-        return { token, ok: true };
+        const ok = await unregisterPushToken(token);
+        return { token, ok };
       } catch {
         return { token, ok: false };
       }
@@ -286,6 +301,10 @@ async function reconcileActivityUnregister(record: LogoutCleanupRecord): Promise
     return true;
   }
   try {
+    if (MOBILE_USES_UTS) {
+      const kept = await retireOwnedActivityTokens(trpcClient.user, record.activityTokens);
+      return kept.size === 0;
+    }
     await Promise.all(
       record.activityTokens.map(async token => {
         await trpcClient.user.unregisterActivityToken.mutate({ token });

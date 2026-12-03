@@ -1,5 +1,5 @@
 /* eslint-disable max-lines -- one cohesive reconciliation suite: read/clean/write of the per-account record store shares the same mocks */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { type LogoutCleanupRecord } from '@/lib/auth/logout-cleanup';
 
@@ -39,9 +39,12 @@ const cleanupMock = vi.hoisted(() => {
 });
 
 const trpcMock = vi.hoisted(() => ({
+  lookupDeliveryRegistrations: { query: vi.fn() },
   unregisterPushToken: { mutate: vi.fn() },
   unregisterActivityToken: { mutate: vi.fn() },
 }));
+
+const issuer = vi.hoisted(() => ({ uts: false }));
 
 const notificationsMock = vi.hoisted(() => ({
   getDevicePushTokenOutcome: vi.fn(),
@@ -49,6 +52,11 @@ const notificationsMock = vi.hoisted(() => ({
 
 /* eslint-disable import/first */
 vi.mock('@/lib/auth/logout-cleanup', () => cleanupMock);
+vi.mock('@/lib/auth/token-issuer', () => ({
+  get MOBILE_USES_UTS() {
+    return issuer.uts;
+  },
+}));
 vi.mock('@/lib/trpc', () => ({
   trpcClient: { user: trpcMock },
 }));
@@ -533,5 +541,131 @@ describe('attemptLogoutReconciliation', () => {
     // No record of that payload is readable for this build, so registration
     // does not wait while it exists.
     await expect(hasPendingActivityUnregister('u1')).resolves.toBe(false);
+  });
+});
+
+describe('attemptLogoutReconciliation with a managed session', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    issuer.uts = true;
+    resetLogoutReconciliationForTests();
+    cleanupMock.readState.records = [];
+    cleanupMock.readState.unreadable = false;
+    cleanupMock.readState.unsupported = false;
+    cleanupMock.readState.corrupt = false;
+    cleanupMock.readLogoutCleanupStore.mockImplementation(cleanupMock.defaultStoreRead);
+    cleanupMock.writeLogoutCleanupRecords.mockResolvedValue(undefined);
+    trpcMock.unregisterPushToken.mutate.mockResolvedValue({
+      success: true,
+      pendingRegistrationIds: [],
+    });
+    trpcMock.unregisterActivityToken.mutate.mockResolvedValue({
+      success: true,
+      pendingRegistrationIds: [],
+    });
+  });
+
+  afterEach(() => {
+    issuer.uts = false;
+  });
+
+  it('retires each recorded token at the version its owned lookup observed', async () => {
+    cleanupMock.readState.records = [
+      makeRecord({
+        pushTokens: ['push-stored'],
+        pushLookupPending: false,
+        needsActivityUnregister: true,
+        activityTokens: ['activity-1'],
+      }),
+    ];
+    trpcMock.lookupDeliveryRegistrations.query.mockImplementation(
+      async (input: { expoToken?: string }) => {
+        await Promise.resolve();
+        return input.expoToken === undefined
+          ? {
+              expo: null,
+              activity: [{ id: 'a1', updatedAt: '7.5', token: 'activity-1', sessionId: null }],
+            }
+          : { expo: { id: 'p1', updatedAt: '4.5' }, activity: [] };
+      }
+    );
+
+    const outcome = await attemptLogoutReconciliation('u1');
+
+    expect(outcome).toEqual({ kind: 'attempted', tombstoneDeleted: true });
+    expect(trpcMock.lookupDeliveryRegistrations.query).toHaveBeenCalledWith({
+      expoToken: 'push-stored',
+    });
+    expect(trpcMock.unregisterPushToken.mutate.mock.calls).toEqual([
+      [{ registration: { id: 'p1', updatedAt: '4.5' } }],
+    ]);
+    expect(trpcMock.unregisterActivityToken.mutate.mock.calls).toEqual([
+      [{ registrations: [{ id: 'a1', updatedAt: '7.5' }] }, { signal: undefined }],
+    ]);
+    expect(cleanupMock.writeLogoutCleanupRecords).toHaveBeenCalledWith([]);
+  });
+
+  it('re-reads the device token and retires its observed push row', async () => {
+    cleanupMock.readState.records = [makeRecord({ pushLookupPending: true })];
+    notificationsMock.getDevicePushTokenOutcome.mockResolvedValue({
+      kind: 'token',
+      token: 'push-9',
+    });
+    trpcMock.lookupDeliveryRegistrations.query.mockResolvedValue({
+      expo: { id: 'p9', updatedAt: '9.5' },
+      activity: [],
+    });
+
+    const outcome = await attemptLogoutReconciliation('u1');
+
+    expect(outcome).toEqual({ kind: 'attempted', tombstoneDeleted: true });
+    expect(trpcMock.unregisterPushToken.mutate).toHaveBeenCalledWith({
+      registration: { id: 'p9', updatedAt: '9.5' },
+    });
+  });
+
+  it('keeps the obligation when a newer registration kept the row', async () => {
+    const record = makeRecord({
+      pushTokens: ['push-stored'],
+      pushLookupPending: false,
+      needsActivityUnregister: true,
+      activityTokens: ['activity-1'],
+    });
+    cleanupMock.readState.records = [record];
+    trpcMock.lookupDeliveryRegistrations.query.mockResolvedValue({
+      expo: { id: 'p1', updatedAt: '4.5' },
+      activity: [{ id: 'a1', updatedAt: '7.5', token: 'activity-1', sessionId: null }],
+    });
+    trpcMock.unregisterPushToken.mutate.mockResolvedValue({
+      success: false,
+      pendingRegistrationIds: ['p1'],
+    });
+    trpcMock.unregisterActivityToken.mutate.mockResolvedValue({
+      success: false,
+      pendingRegistrationIds: ['a1'],
+    });
+
+    const outcome = await attemptLogoutReconciliation('u1');
+
+    expect(outcome).toEqual({ kind: 'attempted', tombstoneDeleted: false });
+    expect(cleanupMock.writeLogoutCleanupRecords).toHaveBeenCalledWith([record]);
+  });
+
+  it('sends no retire when the account owns no row for a recorded token', async () => {
+    cleanupMock.readState.records = [
+      makeRecord({
+        pushTokens: ['push-stored'],
+        pushLookupPending: false,
+        needsActivityUnregister: true,
+        activityTokens: ['activity-1'],
+      }),
+    ];
+    trpcMock.lookupDeliveryRegistrations.query.mockResolvedValue({ expo: null, activity: [] });
+
+    const outcome = await attemptLogoutReconciliation('u1');
+
+    expect(outcome).toEqual({ kind: 'attempted', tombstoneDeleted: true });
+    expect(trpcMock.unregisterPushToken.mutate).not.toHaveBeenCalled();
+    expect(trpcMock.unregisterActivityToken.mutate).not.toHaveBeenCalled();
   });
 });

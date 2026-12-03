@@ -6,14 +6,13 @@ import {
 } from '@/lib/glanceable/sink-registry';
 import { emitNotificationTokenUpdated, getDevicePushTokenOutcome } from '@/lib/notifications';
 import { type DeliveryCleanup } from './delivery-cleanup-record';
+import { readActivityRegistrations, retireActivityRegistrations } from './delivery-versions';
 import {
   readRecordedInstallationPushToken,
   retirePushRegistration,
 } from './push-registration-queue';
 import { MobileUtsError } from './uts-error';
 import { createDeliveryRetirementClient, type DeliveryRetirementClient } from './uts-reconnect';
-
-const BATCH_SIZE = 100;
 
 type Checkpoint = (update: Partial<DeliveryCleanup>) => Promise<void>;
 type Retirement = Pick<ReconnectActivityRetirement, 'userId' | 'assertCurrent' | 'restoreUsing'> & {
@@ -61,53 +60,6 @@ async function retireExpo(
   }
 }
 
-type Activity = NonNullable<DeliveryCleanup['activity']>;
-
-async function readActivities(
-  client: DeliveryRetirementClient,
-  tokens: readonly string[],
-  signal: AbortSignal
-): Promise<Activity> {
-  const rows: Activity = [];
-  for (let offset = 0; offset < tokens.length; offset += BATCH_SIZE) {
-    // eslint-disable-next-line no-await-in-loop -- bound the size of each authenticated lookup
-    const { activity } = await client.lookupDeliveryRegistrations.query(
-      { activityTokens: tokens.slice(offset, offset + BATCH_SIZE) },
-      { signal }
-    );
-    for (const row of activity) {
-      rows.push(row);
-    }
-  }
-  return rows;
-}
-
-async function retireActivities(
-  client: DeliveryRetirementClient,
-  rows: Activity,
-  signal: AbortSignal
-): Promise<Activity> {
-  const pending: Activity = [];
-  for (let offset = 0; offset < rows.length; offset += BATCH_SIZE) {
-    const batch = rows.slice(offset, offset + BATCH_SIZE);
-    // eslint-disable-next-line no-await-in-loop -- retire bounded batches of the already persisted versions
-    const result = await client.unregisterActivityToken.mutate(
-      { registrations: batch.map(({ id, updatedAt }) => ({ id, updatedAt })) },
-      { signal }
-    );
-    if (!result.success) {
-      const remaining =
-        'pendingRegistrationIds' in result ? new Set(result.pendingRegistrationIds) : undefined;
-      for (const row of batch) {
-        if (remaining === undefined || remaining.has(row.id)) {
-          pending.push(row);
-        }
-      }
-    }
-  }
-  return pending;
-}
-
 export async function retireManagedDelivery(retirement: Retirement): Promise<void> {
   await withDeadline(CONTROL_PLANE_DEADLINE_MS, async signal => {
     const assertCurrent = () => {
@@ -133,19 +85,21 @@ export async function retireManagedDelivery(retirement: Retirement): Promise<voi
             assertCurrent,
             restoreUsing: retirement.restoreUsing,
             async deleteTokens(tokens, dispatched) {
-              const rows = await readActivities(client, tokens, signal);
+              const rows = await readActivityRegistrations(client, tokens, signal);
               assertCurrent();
               await checkpoint?.save({ activity: rows });
               assertCurrent();
               for (const row of rows) {
                 dispatched.add(row.token);
               }
-              const pending = await retireActivities(client, rows, signal);
+              const pending = await retireActivityRegistrations(client, rows, signal);
               await checkpoint?.save({ activity: pending });
             },
           })
         : (async () => {
-            await checkpoint?.save({ activity: await retireActivities(client, recorded, signal) });
+            await checkpoint?.save({
+              activity: await retireActivityRegistrations(client, recorded, signal),
+            });
           })();
     const [pushOutcome, activityOutcome] = await Promise.allSettled([push, activities]);
     if (pushOutcome.status === 'rejected') {

@@ -4,6 +4,7 @@ import { getManagedAuthOwner } from '@/lib/auth/managed-owner';
 import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
 import { getAuthTokenForRequest } from '@/lib/auth/token-owner';
 import { isUnauthorizedTrpcError } from '@/lib/auth/trpc-unauthorized';
+import { retireOwnedActivityTokens } from '@/lib/auth/delivery-versions';
 import { trpcClient } from '@/lib/trpc';
 
 /**
@@ -54,7 +55,9 @@ export function unionTokens(records: readonly Set<string>[]): string[] {
 /**
  * Delete each token for the authenticated owner and drop every deleted token
  * from the given record sets. Returns the tokens whose delete failed, so the
- * caller keeps them for a later cleanup.
+ * caller keeps them for a later cleanup. A managed session retires the rows an
+ * owned lookup observed, only `sessionId`'s rows when given; a row a newer
+ * registration rewrote meanwhile stays, and its token stays recorded.
  */
 export async function deleteActivityTokens(
   tokens: readonly string[],
@@ -64,17 +67,29 @@ export async function deleteActivityTokens(
   if (tokens.length === 0) {
     return [];
   }
-  let legacyToken: string | null = null;
   if (MOBILE_USES_UTS) {
     const owner = getManagedAuthOwner();
     if (owner.kind !== 'account' || !isCurrentAuthEpoch(owner.epoch) || isSignOutTeardownActive()) {
       return [...tokens];
     }
-  } else {
-    legacyToken = await readUnregisterAuthToken();
-    if (legacyToken === null) {
+    let kept: ReadonlySet<string>;
+    try {
+      kept = await retireOwnedActivityTokens(trpcClient.user, tokens, sessionId);
+    } catch {
       return [...tokens];
     }
+    for (const token of tokens) {
+      if (!kept.has(token)) {
+        for (const record of records) {
+          record.delete(token);
+        }
+      }
+    }
+    return tokens.filter(token => kept.has(token));
+  }
+  const legacyToken = await readUnregisterAuthToken();
+  if (legacyToken === null) {
+    return [...tokens];
   }
   const results = await Promise.all(
     tokens.map(async token => {
@@ -85,9 +100,7 @@ export async function deleteActivityTokens(
         }
         return true;
       } catch (error) {
-        if (legacyToken !== null) {
-          noteUnregisterFailure(legacyToken, error);
-        }
+        noteUnregisterFailure(legacyToken, error);
         return false;
       }
     })

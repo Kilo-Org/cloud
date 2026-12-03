@@ -24,6 +24,7 @@ import {
 } from '@kilocode/auto-routing-contracts';
 import {
   STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ,
+  STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE,
   STS_ISSUERS,
 } from '@kilocode/sts-contracts';
 import { deriveCallbackToken } from '@kilocode/worker-utils/callback-token';
@@ -122,6 +123,7 @@ beforeEach(() => {
   process.env = { ...originalEnv, INTERNAL_API_SECRET: ENV_SECRET };
   delete process.env.SECRETS_SOURCE;
   delete process.env.AUTO_ROUTING_DENIED_MODELS_CREDENTIAL_ACCEPT;
+  delete process.env.BENCHMARK_CASE_INFERENCE_CREDENTIAL_ACCEPT;
   installedRead.mockResolvedValue(DELIVERED);
   globalThis.__kilocodeServerSecretRead = undefined;
 });
@@ -293,6 +295,58 @@ describe('denied-models service-token admission', () => {
     expect((await deniedModels(`${await bearer()}, Bearer ${DELIVERED}`)).status).toBe(400);
     expect(installedRead).not.toHaveBeenCalled();
     expect(deniedAutoRoutingModelIdsForMember).not.toHaveBeenCalled();
+  });
+
+  it('authenticates benchmark inference under its own scope and never reads the old secret in strict mode', async () => {
+    process.env.BENCHMARK_CASE_INFERENCE_CREDENTIAL_ACCEPT = 'sts-only';
+    const scope = STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE.scope;
+    for (const [workload, tokenScope, status] of [
+      ['auto-routing', scope, 403],
+      ['auto-routing-benchmark', STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ.scope, 403],
+      ['auto-routing-benchmark', scope, 200],
+    ] as const) {
+      const request = await caseInferenceRequest(DELIVERED);
+      request.headers.set('authorization', await bearer(workload, tokenScope));
+      const response = await handleBenchmarkCaseInference(request);
+      expect(response.status).toBe(status);
+      if (status === 403) {
+        expect(response.headers.get('www-authenticate')).toContain('error="insufficient_scope"');
+        await expect(response.json()).resolves.toMatchObject({
+          error: { code: 'insufficient_scope', reason: 'assignment_invalid', retryable: false },
+        });
+      }
+      expect(request.bodyUsed).toBe(status === 200);
+    }
+    const invalid = await caseInference(DELIVERED);
+    expect(invalid.status).toBe(401);
+    expect(invalid.headers.get('www-authenticate')).toContain('resource_metadata=');
+    expect(handleLlmProxyRequest).toHaveBeenCalledTimes(1);
+    expect(installedRead).not.toHaveBeenCalled();
+  });
+
+  it('does not advertise an STS challenge when benchmark inference only accepts legacy', async () => {
+    process.env.BENCHMARK_CASE_INFERENCE_CREDENTIAL_ACCEPT = 'legacy-only';
+    const invalid = await caseInference('wrong');
+    expect(invalid.status).toBe(401);
+    expect(invalid.headers.get('www-authenticate')).toBeNull();
+  });
+
+  it('refuses an invalid benchmark receiver mode without reading credentials or the request body', async () => {
+    process.env.BENCHMARK_CASE_INFERENCE_CREDENTIAL_ACCEPT = 'both';
+    const request = await caseInferenceRequest(DELIVERED);
+    const readHeader = jest.spyOn(request.headers, 'get');
+    const response = await handleBenchmarkCaseInference(request);
+
+    expect(response.status).toBe(500);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('x-kilo-benchmark-admission')).toBe('refused');
+    await expect(response.json()).resolves.toEqual({
+      error: { code: 'server_misconfigured', reason: 'server_misconfigured', retryable: false },
+    });
+    expect(readHeader).not.toHaveBeenCalled();
+    expect(request.bodyUsed).toBe(false);
+    expect(installedRead).not.toHaveBeenCalled();
+    expect(handleLlmProxyRequest).not.toHaveBeenCalled();
   });
 
   it('publishes the canonical metadata only on the production STS arm', async () => {

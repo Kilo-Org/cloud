@@ -752,11 +752,29 @@ describe('the UTS configs themselves', () => {
     }
   });
 
-  it('keep the bot-token mint off in production, and every configured bot-token policy list valid', () => {
+  it('admit only the benchmark bot policy in production, and keep every bot-token policy list valid', () => {
     const VarsSchema = z.object({ vars: z.record(z.string(), z.unknown()).optional() }).loose();
     const policiesOf = (block: unknown) => VarsSchema.parse(block).vars?.BOT_TOKEN_POLICIES;
     const mint = experimental_readRawConfig({ config: join(repoRoot, MINT_CONFIG) }).rawConfig;
-    expect(policiesOf(mint)).toBeUndefined();
+    expect(
+      botTokenPolicies({ BOT_TOKEN_POLICIES: z.string().parse(policiesOf(mint)) }, utsScopeEntry)
+    ).toEqual({
+      status: 'on',
+      policies: [
+        {
+          workload: 'auto-routing-benchmark',
+          account: 'bot-internal-benchmark',
+          org: '9d278969-5453-4ae3-a51f-a8d2274a7b56',
+          scopes: [
+            'kilo-gateway:inference',
+            'kilo-gateway:benchmark-catalog.read',
+            'kilo-api:benchmark-catalog.read',
+            'kilo-api:auto-routing.read',
+          ],
+          lifetimeSeconds: 600,
+        },
+      ],
+    });
     const staging = z.object({ env: z.object({ staging: z.unknown() }) }).parse(mint).env.staging;
     for (const block of [
       staging,

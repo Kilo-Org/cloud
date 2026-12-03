@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from '@jest/globals';
 import type { User } from '@kilocode/db/schema';
-import type { CustomLlmCredentials, CustomLlmDefinition } from '@kilocode/db/schema-types';
+import type { StoredCustomLlmCredentials, CustomLlmDefinition } from '@kilocode/db/schema-types';
 import { getProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/get-provider';
 import { getProviderInput } from '@kilocode/web-shared/tests/helpers/get-provider-input.helper';
 import { onlyRoute } from '@kilocode/web-shared/tests/helpers/get-provider-result.helper';
@@ -28,11 +28,11 @@ const definition: CustomLlmDefinition = {
   organization_ids: [ORG_ID],
 };
 
-async function insertCustomLlm(credentials: CustomLlmCredentials) {
+async function insertCustomLlm(credentials: StoredCustomLlmCredentials) {
   await insertCustomLlmForTest(
     PUBLIC_ID,
     definition,
-    testCustomLlmCredentialsEnvelope(credentials)
+    testCustomLlmCredentialsEnvelope(JSON.stringify(credentials))
   );
 }
 
@@ -60,10 +60,13 @@ describe('getProvider custom LLM credentials', () => {
     await cleanupDbForTest();
   });
 
-  it('routes secure_proxy credentials through the proxy in base_url', async () => {
+  it.each([
+    ['new record', {}],
+    ['existing record', { proxy_secret: 'retired-proxy-secret' }],
+  ])('routes a secure proxy %s without using the retired credential', async (_label, fields) => {
     await insertCustomLlm({
       type: 'secure_proxy',
-      proxy_secret: 'proxy-secret',
+      ...fields,
       config: {
         url: 'https://llm.example.com/v1/chat/completions',
         extra_headers: { Authorization: 'Bearer upstream-key' },
@@ -79,7 +82,7 @@ describe('getProvider custom LLM credentials', () => {
         type: 'custom',
         apiUrl: 'https://llm.example.com/v1/chat/completions',
         disableUrlSuffix: true,
-        apiKey: 'proxy-secret',
+        apiKey: '',
         secureProxy: {
           url: 'https://secure-proxy.example.com/api/proxy',
           upstreamAuthHeaders: { Authorization: 'Bearer upstream-key' },

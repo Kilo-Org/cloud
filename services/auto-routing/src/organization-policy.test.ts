@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ } from '@kilocode/sts-contracts';
 import { clearOrganizationPolicyCache, deniedOrganizationModelIds } from './organization-policy';
+import { stsBinding } from './test-support/sts-bundle';
 
 const fetchMock = vi.fn<typeof fetch>();
 
 const env = {
   INTERNAL_API_SECRET_PROD: { get: async () => 'internal-secret' },
+  STS: stsBinding({ INTERNAL_API_SECRET: 'internal-secret' }),
   KILO_AI_GATEWAY_BASE_URL: 'https://gateway.example.test',
 } as unknown as Env;
 
@@ -60,7 +62,7 @@ function gatewayStsEnv() {
     KILO_AI_GATEWAY_BASE_URL: 'https://ai-gateway.kilo.ai' as const,
     INTERNAL_API_SECRET_PROD: { get: legacy },
     AUTO_ROUTING_DENIED_MODELS_SENDER_AUTH: 'sts',
-    STS: { mintTokens },
+    STS: { ...stsBinding({ INTERNAL_API_SECRET: 'internal-secret' }), mintTokens },
   };
   return { selected, legacy, mintTokens };
 }
@@ -114,7 +116,7 @@ it.each([
     ...env,
     KILO_AI_GATEWAY_BASE_URL: origin as Env['KILO_AI_GATEWAY_BASE_URL'],
     AUTO_ROUTING_DENIED_MODELS_SENDER_AUTH: 'sts',
-    STS: { mintTokens },
+    STS: { ...stsBinding({ INTERNAL_API_SECRET: 'internal-secret' }), mintTokens },
   };
   await expect(deniedOrganizationModelIds(selected, request)).resolves.toBeNull();
   expect(mintTokens).not.toHaveBeenCalled();

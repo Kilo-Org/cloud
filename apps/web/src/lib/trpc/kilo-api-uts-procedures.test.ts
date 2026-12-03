@@ -482,7 +482,6 @@ describe('hosted CLI GitHub inventory authorization', () => {
 describe('policy table against the router', () => {
   const leaves = new Map(collectCatalogLeaves(rootRouter).map(leaf => [leaf.path, leaf]));
   test.each(Object.keys(KILO_API_UTS_PROCEDURE_SCOPES))('%s exists', path => {
-
     expect(leaves.has(path)).toBe(true);
   });
 
@@ -502,6 +501,8 @@ describe('policy table against the router', () => {
       expect(catalog).not.toHaveProperty([path, 'admin']);
       expect(catalog).not.toHaveProperty([path, 'debug']);
     }
+  });
+
   test.each(Object.entries(KILO_API_UTS_PROCEDURE_SCOPES))(
     '%s maps to a scope its real method shape allows',
     (path, scope) => {

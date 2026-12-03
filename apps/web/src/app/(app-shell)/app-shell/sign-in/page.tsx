@@ -9,7 +9,7 @@ import {
   utsBrowserSessionEnvironment,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { SignInForm } from '@/components/auth/SignInForm';
-import { Button } from '@/components/ui/button';
+import { UtsSignInButton } from '@/components/auth/UtsSignInButton';
 import getSignInCallbackUrl from '@/lib/getSignInCallbackUrl';
 import { validateReturnPath } from '@/lib/integrations/validate-return-path';
 import { APP_SHELL_PREFIX } from '@/lib/app-shell/shell-paths';
@@ -25,8 +25,8 @@ export const metadata: Metadata = {
  * one shell page that starts from an unauthenticated browser, with a callback path restricted to
  * the device-auth page. Where `UTS_BROWSER_SESSIONS` does not select UTS it is the NextAuth SSO
  * form, with no marketing aside and no link that leaves the shell, as before; where it does, a
- * button submits the UTS sign-in start, which returns to that callback path. Like the SSO form,
- * it renders no link.
+ * button navigates to the UTS sign-in start, which returns to that callback path. Like the SSO
+ * form, it renders no link.
  */
 const ALLOWED_CALLBACK_ROOTS = [APP_SHELL_PREFIX, '/device-auth'];
 
@@ -94,14 +94,11 @@ export default async function AppShellSignInPage({ searchParams }: PageProps) {
         {reconnect ? 'Reconnect to Kilo' : 'Enterprise SSO'}
       </h1>
       <p className="text-muted-foreground">Use your work email to sign in to Kilo.</p>
-      <form action="/api/auth/uts/start" method="get">
-        <input
-          type="hidden"
-          name="callbackPath"
-          value={getSignInCallbackUrl({ ...params, callbackPath, signup: undefined })}
-        />
-        <Button type="submit">{reconnect ? 'Reconnect to Kilo' : 'Continue to Kilo'}</Button>
-      </form>
+      <UtsSignInButton
+        callbackPath={getSignInCallbackUrl({ ...params, callbackPath, signup: undefined })}
+      >
+        {reconnect ? 'Reconnect to Kilo' : 'Continue to Kilo'}
+      </UtsSignInButton>
     </div>
   );
 }

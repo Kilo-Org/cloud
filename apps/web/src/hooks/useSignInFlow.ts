@@ -12,16 +12,10 @@ import { SignInDiscoveryResponseSchema } from '@/lib/schemas/sso-organizations';
 import { orderNewAccountProviders, resolveSignInMethods } from '@/lib/auth/sign-in-methods';
 import { UTS_GUIDED_WEB_PATH } from '@kilocode/uts-contracts';
 import { UtsSignInContext } from '@/lib/auth/browser-sign-out';
+import { startUtsBrowserSignIn } from '@/lib/auth/uts-browser-start';
 
 export type FlowState = 'landing' | 'provider-select' | 'magic-link-sent' | 'redirecting';
 export type Tier = 'returning' | 'new' | 'invite';
-
-/** UTS browser sign-in: every provider or SSO choice continues on the one authorization flow. */
-function startUtsBrowserSignIn(callbackUrl: string): void {
-  window.location.assign(
-    `/api/auth/uts/start?${new URLSearchParams({ callbackPath: callbackUrl })}`
-  );
-}
 
 /**
  * Guided OAuth proofs only accept the previous-method callback, so an SSO requirement found

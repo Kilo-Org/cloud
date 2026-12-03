@@ -1862,6 +1862,19 @@ jobs:
       - name: Run session-sync account database tests
         run: NODE_ENV=development pnpm drizzle migrate && pnpm --filter cloudflare-session-sync test:postgres
 
+  # Applies every pending UTS identity-store migration on each push to main, before CI can report
+  # success. Both deploy workflows start only from a successful main CI run, so a Worker or web
+  # release can never go live before the migrations of its commit; a failed apply fails CI, and
+  # with it the deploy. The called workflow binds the environment and reads the credential; this
+  # job only grants its permission ceiling. Dispatch `UTS production migrations` on main to read
+  # the ledger or to apply by hand.
+  uts-migrations:
+    if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/uts-production-migrations.yml
+
   # The UTS identity-store suite needs a Postgres server; the `test (cloudflare-uts)`
   # row of workspace-tests runs only the suites that need none. The image is
   # the release services/uts/scripts/local-db.sh pins, and the server keeps

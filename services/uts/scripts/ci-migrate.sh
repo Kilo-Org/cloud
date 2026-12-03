@@ -3,9 +3,8 @@ set +x
 # Runs the production migration launcher (scripts/migrate.sh) for
 # .github/workflows/uts-production-migrations.yml (README "Production migrations from CI").
 #
-#   ci-migrate.sh status               prints `applied <name>` or `pending <name>` per migration
-#   ci-migrate.sh apply <NNNN_name>    applies that migration, which must be the next pending one,
-#                                      then prints the ledger as status does
+#   ci-migrate.sh status   prints `applied <name>` or `pending <name>` per migration
+#   ci-migrate.sh apply    applies every pending migration in order, then prints the ledger
 #
 # UTS_MIGRATION_TARGET is a JSON file holding exactly `projectRef`, `caSha256` and `poolerHost`,
 # UTS_MIGRATION_CA the CA file whose digest it pins, and UTS_MIGRATION_DB_PASSWORD the admin
@@ -13,15 +12,11 @@ set +x
 # the session-pooler URL (`postgres.<projectRef>` on `poolerHost`, port 5432) from it; it never
 # prints the password or the URL.
 #
-# apply runs only on a run's first attempt (UTS_MIGRATION_RUN_ATTEMPT), before
-# UTS_MIGRATION_WINDOW_END (UTC, `YYYY-MM-DDTHH:MM[:SS]Z`, at most 20 minutes after
-# UTS_MIGRATION_DISPATCHED_AT), and only while `main` at UTS_MIGRATION_MAIN_URL is still this
-# checkout's commit. The script checks both first; the launcher waits for the migration lock only
-# until the window ends and checks both again under the lock, right before it writes. It moves
-# every migration after <NNNN_name> out of the checkout while the launcher applies, so the launcher
-# sees a release that ends at the approved one, and puts them back before printing the ledger.
+# apply reads the pending list from the launcher first, then applies exactly that ordered list.
+# The launcher takes the migration lock before it rechecks the list, waiting at most five minutes,
+# and refuses without writing when the list changed; a concurrent run that applied part of the
+# list is handled by reading the pending list once more.
 set -euo pipefail
-export LC_ALL=C
 
 fail() {
   printf '%s\n' "$1" >&2
@@ -29,37 +24,13 @@ fail() {
 }
 
 case ${1-}:$# in
-  status:1) ;;
-  apply:2)
-    top=${2%.sql}
-    [[ $top =~ ^[0-9]{4}_[a-z0-9_]+$ ]] || fail 'Name the migration to apply as NNNN_name.'
-    ;;
-  *) fail 'Usage: ci-migrate.sh status | apply <NNNN_name>' ;;
+  status:1 | apply:1) ;;
+  *) fail 'Usage: ci-migrate.sh status | apply' ;;
 esac
 [[ -n ${UTS_MIGRATION_DB_PASSWORD-} ]] || fail 'UTS_MIGRATION_DB_PASSWORD is not set.'
 
 scripts=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 launcher=$scripts/migrate.sh
-migrations=$(cd "$scripts/../migrations" && pwd -P)
-
-utc_seconds() {
-  [[ $1 =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2})?Z$ ]] && date -u -d "$1" +%s
-}
-
-if [[ $1 == apply ]]; then
-  [[ ${UTS_MIGRATION_RUN_ATTEMPT-} == 1 ]] ||
-    fail 'apply runs only on the first attempt of a run; dispatch again inside a new window.'
-  end=$(utc_seconds "${UTS_MIGRATION_WINDOW_END-}") ||
-    fail 'Give window_end as a UTC time, YYYY-MM-DDTHH:MMZ.'
-  start=$(utc_seconds "${UTS_MIGRATION_DISPATCHED_AT-}") || fail 'The dispatch time is unknown.'
-  ((end > start && end - start <= 1200)) ||
-    fail 'window_end must be at most 20 minutes after the dispatch.'
-  (($(date -u +%s) < end)) || fail 'The migration window has ended; dispatch again inside a new window.'
-  [[ -f $migrations/$top.sql ]] || fail "$top is not a migration in this checkout."
-  main=$(git ls-remote "$UTS_MIGRATION_MAIN_URL" refs/heads/main | cut -f1)
-  [[ -n $main && $main == "$(git -C "$scripts" rev-parse HEAD)" ]] ||
-    fail 'main has moved since this dispatch; dispatch again from the current main.'
-fi
 
 ref=$(jq -er '.projectRef' "$UTS_MIGRATION_TARGET")
 pooler=$(jq -er '.poolerHost' "$UTS_MIGRATION_TARGET")
@@ -82,20 +53,27 @@ export UTS_MIGRATION_DATABASE_URL
 unset UTS_MIGRATION_DB_PASSWORD password
 
 # Names only: the launcher's status line also carries each applied file's SHA-256.
-print_ledger() {
-  "$launcher" --status | awk '{ print $1, $2 }'
+pending_names() {
+  "$launcher" --status | awk '$1 == "pending" { print $2 }' | paste -sd, -
 }
 
-result=0
+deadline=''
+apply() {
+  local expected
+  expected=$(pending_names)
+  "$launcher" --expect="$expected" --apply --deadline="$deadline"
+}
+
 if [[ $1 == apply ]]; then
-  held=$(mktemp -d)
-  for file in "$migrations"/*.sql; do
-    if [[ ${file##*/} > $top.sql ]]; then mv -- "$file" "$held/"; fi
-  done
-  "$launcher" --expect="$top.sql" --apply --deadline="$UTS_MIGRATION_WINDOW_END" \
-    --main-url="$UTS_MIGRATION_MAIN_URL" || result=$?
-  find "$held" -name '*.sql' -exec mv -t "$migrations" -- {} +
-  rmdir "$held"
+  # Bounds the wait for the migration lock, well inside the job's fifteen minutes.
+  deadline=$(date -u -d "@$(($(date -u +%s) + 300))" +%Y-%m-%dT%H:%M:%SZ)
+  if ! apply; then
+    # A concurrent run may have applied part or all of the list; try once more with what is
+    # pending then, and accept only a ledger with nothing pending.
+    if ! apply; then
+      remaining=$(pending_names)
+      [[ -z $remaining ]] || exit 1
+    fi
+  fi
 fi
-print_ledger
-exit "$result"
+"$launcher" --status | awk '{ print $1, $2 }'

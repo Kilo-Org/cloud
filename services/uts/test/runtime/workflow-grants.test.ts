@@ -2,6 +2,8 @@ import { createExecutionContext } from 'cloudflare:test';
 import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import {
   UTS_BITBUCKET_WORKSPACE_ACCESS_TOKEN_GRANT_REVOKE_PATH,
+  BITBUCKET_CODE_REVIEW_SCOPES,
+  UTS_BITBUCKET_CODE_REVIEW_GRANT_REVOKE_PATH,
   UTS_CLIENT_ASSERTION_TYPE,
   UTS_WORKFLOW_GRANTS_PATH,
   UTS_WORKFLOW_TOKENS_PATH,
@@ -27,6 +29,7 @@ import {
   type WorkflowGrantDeps,
   type WorkflowTokenDeps,
   handleBitbucketWorkspaceAccessTokenGrantRevoke,
+  handleBitbucketCodeReviewGrantRevoke,
   handleWorkflowGrantRequest,
   handleWorkflowTokenRequest,
 } from '../../src/workflow-grants/routes';
@@ -139,6 +142,7 @@ function recordingGrants(
         return await mint();
       },
       revokeBitbucketWorkspaceAccessToken: async () => [],
+      revokeBitbucketCodeReview: async () => [],
     });
   return { access, creates, mints };
 }
@@ -607,6 +611,86 @@ describe('POST /internal/workflow-tokens', () => {
     expect(other.status).toBe(400);
     expect(await other.json()).toMatchObject({ error: 'invalid_scope' });
   });
+
+  it.each(Object.values(BITBUCKET_CODE_REVIEW_SCOPES))(
+    'signs %s as the consent organization’s bot',
+    async scope => {
+      const forgePolicies = workflowTokenPolicies(
+        {
+          WORKFLOW_TOKEN_POLICIES: JSON.stringify([
+            { workload: WORKLOAD, purpose: 'git-forge', scopes: [scope] },
+          ]),
+        },
+        utsScopeEntry
+      );
+      const store = recordingGrants(undefined, async () => ({
+        outcome: 'issued',
+        tokenId: crypto.randomUUID(),
+        subjectId: 'consenting-manager',
+        orgId: ORG,
+        purpose: 'git-forge',
+        grantId: GRANT,
+      }));
+      const response = await handleWorkflowTokenRequest(
+        mintRequest({ grant_id: GRANT, scope }, await stsToken(WORKLOAD)),
+        tokenDeps({ grants: store.access, policies: forgePolicies })
+      );
+      expect(response.status).toBe(200);
+      const body = WorkflowTokenResponseSchema.parse(await response.json());
+      const claims = UtsAccessTokenClaimsSchema.parse(decodeJwt(body.access_token));
+      expect(claims).toMatchObject({
+        aud: 'git-token-service',
+        scope,
+        sub: `bot-code-review-${ORG}`,
+        org: ORG,
+        sid: GRANT,
+        req: WORKLOAD,
+        workflow_grant: true,
+      });
+    }
+  );
+});
+
+it('authenticates Bitbucket grant retirement as Web and refuses a caller-supplied actor', async () => {
+  const revoke = vi.fn(async () => []);
+  const publish = vi.fn(async () => 'published' as const);
+  const deps = {
+    ...tokenDeps(),
+    grants: (async work =>
+      work({
+        create: async () => {
+          throw new Error('unexpected consent');
+        },
+        mint: async () => {
+          throw new Error('unexpected mint');
+        },
+        revokeBitbucketWorkspaceAccessToken: async () => [],
+        revokeBitbucketCodeReview: revoke,
+      })) satisfies WorkflowGrantAccess,
+    publish,
+  };
+  const call = async (workload: string, body: object) =>
+    handleBitbucketCodeReviewGrantRevoke(
+      new Request(`${config.endpoints.issuer}${UTS_BITBUCKET_CODE_REVIEW_GRANT_REVOKE_PATH}`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${await stsToken(workload)}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(body),
+      }),
+      deps
+    );
+  const body = { grant_id: GRANT, org: ORG };
+  expect((await call('security-auto-analysis', body)).status).toBe(403);
+  expect((await call(WORKLOAD, { ...body, subject: 'other-user' })).status).toBe(400);
+  expect(revoke).not.toHaveBeenCalled();
+  expect((await call(WORKLOAD, body)).status).toBe(204);
+  expect(revoke).toHaveBeenCalledWith({
+    environment: config.environment,
+    grantId: GRANT,
+    organizationId: ORG,
+  });
 });
 
 describe('POST the Bitbucket workspace grant revocation', () => {
@@ -626,6 +710,7 @@ describe('POST the Bitbucket workspace grant revocation', () => {
           mint: async () => {
             throw new Error('unexpected mint');
           },
+          revokeBitbucketCodeReview: async () => [],
           revokeBitbucketWorkspaceAccessToken: revoke,
         })) satisfies WorkflowGrantAccess,
       publish,

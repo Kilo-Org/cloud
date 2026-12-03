@@ -1,10 +1,13 @@
 import 'server-only';
 
 import { z } from 'zod';
+import { BITBUCKET_CODE_REVIEW_SCOPES } from '@kilocode/uts-contracts';
 import { BITBUCKET_MAX_REPOSITORY_ITEMS } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import type { GitTokenRoute } from '@kilocode/worker-utils/git-token-assertion';
 import { GIT_TOKEN_SERVICE_API_URL } from '@kilocode/web-shared/lib/config.server';
 import { gitTokenServiceAuth } from '../git-token-service-auth';
+import { mintGitForgeToken } from '../git-forge-grants';
+import { bitbucketCodeReviewIssuer, liveBitbucketCodeReviewGrant } from './code-review-grant';
 
 export const BitbucketRepositorySchema = z
   .object({
@@ -89,6 +92,9 @@ const BitbucketCodeReviewFailureReasonSchema = z.enum([
   'workspace_mismatch',
   'repository_mismatch',
   'pull_request_not_found',
+  // The UTS issuer found no live Code Reviewer grant, or UTS or the service refused it. Final:
+  // a manager enables Code Reviewer again to give a new grant.
+  'authorization_required',
 ]);
 
 const BitbucketCodeReviewFailureSchema = z
@@ -187,13 +193,26 @@ export type BitbucketCodeReviewRepositoryIdentity = {
   repositoryFullName: string;
 };
 
+type BitbucketCodeReviewFailure = z.infer<typeof BitbucketCodeReviewFailureSchema>;
+
+const TEMPORARILY_UNAVAILABLE: BitbucketCodeReviewFailure = {
+  success: false,
+  reason: 'temporarily_unavailable',
+};
+const AUTHORIZATION_REQUIRED: BitbucketCodeReviewFailure = {
+  success: false,
+  reason: 'authorization_required',
+};
+
 type TokenServiceCallOptions<Result> = {
   actorUserId: string;
   organizationId: string;
+  workspace: BitbucketCodeReviewWorkspaceIdentity;
   path: GitTokenRoute;
+  /** The one scope this operation mints under the UTS issuer. */
+  scope: (typeof BITBUCKET_CODE_REVIEW_SCOPES)[keyof typeof BITBUCKET_CODE_REVIEW_SCOPES];
   requestBody: object;
   resultSchema: z.ZodType<Result>;
-  fallback: Result;
 };
 
 async function readBoundedTokenServiceJson(response: Response, maxBytes: number): Promise<unknown> {
@@ -237,13 +256,41 @@ async function readBoundedTokenServiceJson(response: Response, maxBytes: number)
   return JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(body));
 }
 
+/**
+ * One Code Reviewer operation. Under the UTS issuer each call mints a fresh token for its own
+ * scope from the organization's live grant and acts as the grant's subject; a missing grant or a
+ * refusal by UTS or the service is final (`authorization_required`), never retried on the legacy
+ * token.
+ */
 async function callBitbucketCodeReviewTokenService<Result>(
   options: TokenServiceCallOptions<Result>
-): Promise<Result> {
-  if (!GIT_TOKEN_SERVICE_API_URL) return options.fallback;
+): Promise<Result | BitbucketCodeReviewFailure> {
+  if (!GIT_TOKEN_SERVICE_API_URL) return TEMPORARILY_UNAVAILABLE;
   const requestBody = JSON.stringify(options.requestBody);
   if (new TextEncoder().encode(requestBody).byteLength > BITBUCKET_CODE_REVIEW_REQUEST_MAX_BYTES) {
-    return options.fallback;
+    return TEMPORARILY_UNAVAILABLE;
+  }
+
+  const uts = bitbucketCodeReviewIssuer() === 'uts';
+  let utsBearer: string | undefined;
+  if (uts) {
+    let grant;
+    try {
+      grant = await liveBitbucketCodeReviewGrant(options);
+    } catch {
+      return TEMPORARILY_UNAVAILABLE;
+    }
+    if (!grant) return AUTHORIZATION_REQUIRED;
+    const minted = await mintGitForgeToken({
+      grantId: grant.grantId,
+      scope: options.scope,
+      userId: options.actorUserId,
+      org: options.organizationId,
+      destination: GIT_TOKEN_SERVICE_API_URL,
+    });
+    if (minted.kind === 'refused') return AUTHORIZATION_REQUIRED;
+    if (minted.kind === 'unavailable') return TEMPORARILY_UNAVAILABLE;
+    utsBearer = minted.token;
   }
 
   let response: Response;
@@ -252,7 +299,8 @@ async function callBitbucketCodeReviewTokenService<Result>(
       options.path,
       options.actorUserId,
       options.organizationId,
-      requestBody
+      requestBody,
+      utsBearer
     );
     response = await fetch(`${GIT_TOKEN_SERVICE_API_URL}${options.path}`, {
       method: 'POST',
@@ -266,17 +314,18 @@ async function callBitbucketCodeReviewTokenService<Result>(
       signal: AbortSignal.timeout(30_000),
     });
   } catch {
-    return options.fallback;
+    return TEMPORARILY_UNAVAILABLE;
   }
-  if (!response.ok || response.redirected) return options.fallback;
+  if (uts && (response.status === 401 || response.status === 403)) return AUTHORIZATION_REQUIRED;
+  if (!response.ok || response.redirected) return TEMPORARILY_UNAVAILABLE;
 
   try {
     const parsed = options.resultSchema.safeParse(
       await readBoundedTokenServiceJson(response, BITBUCKET_CODE_REVIEW_RESPONSE_MAX_BYTES)
     );
-    return parsed.success ? parsed.data : options.fallback;
+    return parsed.success ? parsed.data : TEMPORARILY_UNAVAILABLE;
   } catch {
-    return options.fallback;
+    return TEMPORARILY_UNAVAILABLE;
   }
 }
 
@@ -290,10 +339,11 @@ export async function fetchBitbucketPullRequestFromTokenService(params: {
   return callBitbucketCodeReviewTokenService({
     actorUserId: params.botUserId,
     organizationId: params.organizationId,
+    workspace: params.workspace,
     path: '/internal/bitbucket/code-review/pull-request',
+    scope: BITBUCKET_CODE_REVIEW_SCOPES.pullRequest,
     requestBody: { ...params.workspace, ...params.repository, pullRequestId: params.pullRequestId },
     resultSchema: BitbucketPullRequestResultSchema,
-    fallback: { success: false, reason: 'temporarily_unavailable' },
   });
 }
 
@@ -307,14 +357,15 @@ export async function ensureBitbucketWorkspaceWebhookFromTokenService(params: {
   return callBitbucketCodeReviewTokenService({
     actorUserId: params.managerUserId,
     organizationId: params.organizationId,
+    workspace: params.workspace,
     path: '/internal/bitbucket/code-review/webhooks/ensure',
+    scope: BITBUCKET_CODE_REVIEW_SCOPES.webhookEnsure,
     requestBody: {
       ...params.workspace,
       callbackUrl: params.callbackUrl,
       secret: params.secret,
     },
     resultSchema: BitbucketEnsureWebhookResultSchema,
-    fallback: { success: false, reason: 'temporarily_unavailable' },
   });
 }
 
@@ -327,9 +378,10 @@ export async function deleteBitbucketWorkspaceWebhooksFromTokenService(params: {
   return callBitbucketCodeReviewTokenService({
     actorUserId: params.managerUserId,
     organizationId: params.organizationId,
+    workspace: params.workspace,
     path: '/internal/bitbucket/code-review/webhooks/delete',
+    scope: BITBUCKET_CODE_REVIEW_SCOPES.webhookDelete,
     requestBody: { ...params.workspace, callbackUrl: params.callbackUrl },
     resultSchema: BitbucketDeleteWebhookResultSchema,
-    fallback: { success: false, reason: 'temporarily_unavailable' },
   });
 }

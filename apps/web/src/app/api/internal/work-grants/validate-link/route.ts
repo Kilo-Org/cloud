@@ -35,6 +35,7 @@ import {
   UTS_WORK_GRANT_LINK_SCOPE,
   UtsGitHubForgeRetirementTargetSchema,
   WorkGrantLinkSchema,
+  WorkGrantRevokeSchema,
   WebWorkGrantRevokeSchema,
 } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -421,9 +422,14 @@ export async function POST(request: Request): Promise<Response> {
   );
   if (!authorization.ok) return authorization.response;
 
-  const input = LinkRequest.safeParse(await request.json().catch(() => null));
+  const body: unknown = await request.json().catch(() => null);
+  const input = LinkRequest.safeParse(body);
   if (!input.success) {
-    return Response.json({ error: 'invalid_request' }, { status: 400, headers: NO_STORE });
+    // A revoke for a target the web app no longer retires is a miss, not a malformed request.
+    const revoke = WorkGrantRevokeSchema.safeParse(body);
+    return revoke.success
+      ? Response.json({ error: 'not_found' }, { status: 404, headers: NO_STORE })
+      : Response.json({ error: 'invalid_request' }, { status: 400, headers: NO_STORE });
   }
   const valid = !('scope' in input.data)
     ? await pendingWebRevocation(input.data, deployment)

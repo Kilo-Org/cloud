@@ -1,5 +1,7 @@
 import 'server-only';
+import type { KILO_API_MCP_READ_SCOPE } from '@kilocode/uts-contracts';
 import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import type { KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE } from '@kilocode/uts-contracts';
 import type { UtsEnvironmentTransport } from '@kilocode/web-shared/lib/user/uts-environment-transport';
 
 /**
@@ -100,7 +102,10 @@ export const KILO_API_UTS_SCOPES = {
   /** The mobile app's personal Cloud Agent history hydration (effectful first page). */
   cloudAgentSessionHistoryHydrate: `${KILO_API_AUDIENCE}:cloud-agent.session-history.hydrate`,
 } as const;
-export type KiloApiUtsScope = (typeof KILO_API_UTS_SCOPES)[keyof typeof KILO_API_UTS_SCOPES];
+export type KiloApiUtsScope =
+  | (typeof KILO_API_UTS_SCOPES)[keyof typeof KILO_API_UTS_SCOPES]
+  | typeof KILO_API_MCP_READ_SCOPE
+  | typeof KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE;
 
 /**
  * The environment transport plus this app's RFC 9728 resource: the exact origin UTS maps to
@@ -130,6 +135,16 @@ export type KiloApiUtsRoute = {
    * policy after verification, so a scope's registry clients do not bound every receiver.
    */
   allowedClients?: readonly string[];
+  /**
+   * The one workload whose delegated runtime token this route admits, and only that token: a
+   * route that names it refuses a user's own token, and every other route refuses any actor.
+   */
+  runtimeActor?: 'cloud-agent-next';
+  /**
+   * The request names no procedure the presented token's scope covers: a token that verifies gets
+   * 403 and the request never runs, while an invalid, expired or revoked one keeps its 401.
+   */
+  refuseVerified?: true;
 };
 
 /**

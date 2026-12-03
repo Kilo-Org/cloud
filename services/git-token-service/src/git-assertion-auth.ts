@@ -9,6 +9,7 @@ import {
   userBearerFamily,
   type UtsFeedBinding,
 } from '@kilocode/worker-uts-auth';
+import { GITLAB_CREDENTIALS_READ_SCOPE } from '@kilocode/worker-utils/gitlab-credential';
 import {
   GIT_TOKEN_REQUEST_MAX_BYTES,
   readGitAssertionVerifyingKeys,
@@ -34,6 +35,9 @@ export type GitAssertionEnv = InternalReceiverEnv & {
   USER_BEARER_ACCEPT?: string;
   GITHUB_USER_TOKEN_BEARER_ACCEPT?: string;
   BITBUCKET_WORKSPACE_TOKEN_BEARER_ACCEPT?: string;
+  /** The GitLab project-exact credential read's own `USER_BEARER_ACCEPT` mode. */
+  GITLAB_CREDENTIALS_BEARER_ACCEPT?: string;
+  BITBUCKET_CODE_REVIEW_BEARER_ACCEPT?: string;
   WORKER_ENV?: string;
   ENVIRONMENT?: string;
   UTS_FEED?: UtsFeedBinding;
@@ -96,9 +100,53 @@ const utsGate = createUtsUserGate({
       feed: 'refresh',
       actorWorkloads: FORGE_WORKLOADS,
     },
+    // An integration's unattended project-exact read, from the `git-forge` grant its user gave
+    // while enabling the integration's projects. Personal or organization integrations.
+    // `feed: 'refresh'` bounds a revoked grant's already-minted bearer: it can still release
+    // only until the feed serves a head dated after the revocation (about a second by design,
+    // 30 s at worst; see the verifier's `Route.feed`).
+    gitlabCredentials: {
+      scope: GITLAB_CREDENTIALS_READ_SCOPE,
+      requiresSession: true,
+      org: 'optional',
+      feed: 'refresh',
+      actorWorkloads: FORGE_WORKLOADS,
+    },
+    // The Code Reviewer bot's three operations release a provider credential from a workflow-grant
+    // bearer for as long as the integration stays live. Refetch the feed so an issuer-side
+    // revocation stops the release within the 30 s revoke bound, not on the verifier's next
+    // liveness refresh.
+    bitbucketCodeReviewPullRequest: {
+      scope: 'git-token-service:bitbucket.code-review.pull-request',
+      requiresSession: true,
+      org: 'required',
+      feed: 'refresh',
+      actorWorkloads: FORGE_WORKLOADS,
+    },
+    bitbucketCodeReviewWebhookEnsure: {
+      scope: 'git-token-service:bitbucket.code-review.webhooks.ensure',
+      requiresSession: true,
+      org: 'required',
+      feed: 'refresh',
+      actorWorkloads: FORGE_WORKLOADS,
+    },
+    bitbucketCodeReviewWebhookDelete: {
+      scope: 'git-token-service:bitbucket.code-review.webhooks.delete',
+      requiresSession: true,
+      org: 'required',
+      feed: 'refresh',
+      actorWorkloads: FORGE_WORKLOADS,
+    },
   },
 });
-type UtsGateRoute = 'disconnect' | 'githubUserToken' | 'bitbucketWorkspaceToken';
+type UtsGateRoute =
+  | 'disconnect'
+  | 'githubUserToken'
+  | 'bitbucketWorkspaceToken'
+  | 'gitlabCredentials'
+  | 'bitbucketCodeReviewPullRequest'
+  | 'bitbucketCodeReviewWebhookEnsure'
+  | 'bitbucketCodeReviewWebhookDelete';
 
 /**
  * The routes that accept a UTS user assertion beside the web app's STS workload token. Each row
@@ -115,7 +163,9 @@ const UTS_ASSERTION_ROUTES: Partial<
       acceptVar:
         | 'USER_BEARER_ACCEPT'
         | 'GITHUB_USER_TOKEN_BEARER_ACCEPT'
-        | 'BITBUCKET_WORKSPACE_TOKEN_BEARER_ACCEPT';
+        | 'BITBUCKET_WORKSPACE_TOKEN_BEARER_ACCEPT'
+        | 'GITLAB_CREDENTIALS_BEARER_ACCEPT'
+        | 'BITBUCKET_CODE_REVIEW_BEARER_ACCEPT';
       workflow: boolean;
     }
   >
@@ -133,6 +183,26 @@ const UTS_ASSERTION_ROUTES: Partial<
   '/internal/bitbucket/workspace-access-token': {
     gate: 'bitbucketWorkspaceToken',
     acceptVar: 'BITBUCKET_WORKSPACE_TOKEN_BEARER_ACCEPT',
+    workflow: true,
+  },
+  '/internal/gitlab/credentials': {
+    gate: 'gitlabCredentials',
+    acceptVar: 'GITLAB_CREDENTIALS_BEARER_ACCEPT',
+    workflow: true,
+  },
+  '/internal/bitbucket/code-review/pull-request': {
+    gate: 'bitbucketCodeReviewPullRequest',
+    acceptVar: 'BITBUCKET_CODE_REVIEW_BEARER_ACCEPT',
+    workflow: true,
+  },
+  '/internal/bitbucket/code-review/webhooks/ensure': {
+    gate: 'bitbucketCodeReviewWebhookEnsure',
+    acceptVar: 'BITBUCKET_CODE_REVIEW_BEARER_ACCEPT',
+    workflow: true,
+  },
+  '/internal/bitbucket/code-review/webhooks/delete': {
+    gate: 'bitbucketCodeReviewWebhookDelete',
+    acceptVar: 'BITBUCKET_CODE_REVIEW_BEARER_ACCEPT',
     workflow: true,
   },
 };

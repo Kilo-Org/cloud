@@ -1,5 +1,7 @@
 import {
   BitbucketWorkspaceAccessTokenGrantRevokeRequestSchema,
+  BITBUCKET_CODE_REVIEW_SCOPES,
+  BitbucketCodeReviewGrantRevokeRequestSchema,
   SessionHandleSchema,
   UTS_WORKFLOW_GRANT_MAX_SCOPES,
   UTS_WORKFLOW_PURPOSES,
@@ -12,6 +14,7 @@ import {
   WorkflowTokenRequestSchema,
   WorkflowTokenResponseSchema,
   audienceOfScope,
+  bitbucketCodeReviewerSubject,
 } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
 import { z } from 'zod';
@@ -55,7 +58,8 @@ import {
  *   it. The answer is the grant id the web app stores on the automation's row.
  * * `POST /internal/workflow-tokens` is the unattended mint: an STS workload with
  *   `uts:workflow-token.mint`, and a policy in `WORKFLOW_TOKEN_POLICIES` for the grant's purpose
- *   and scope. The answer is an ordinary 5-minute access token of the grant's user.
+ *   and scope. The 5-minute token acts as the grant's user except for Bitbucket Code Reviewer,
+ *   which acts as the organization's built-in bot.
  */
 
 /** The create route's dependency: the BFF objects and the workflow-grant store. */
@@ -83,6 +87,8 @@ export type WorkflowTokenDeps = {
 };
 
 const OrgSchema = z.uuid();
+const BITBUCKET_SCOPES = new Set<string>(Object.values(BITBUCKET_CODE_REVIEW_SCOPES));
+const BITBUCKET_WORKLOAD = UTS_WORKFLOW_PURPOSES['git-forge'];
 
 function policiesOff(policies: WorkflowTokenPolicies): Response | null {
   if (policies.status === 'misconfigured') {
@@ -132,6 +138,15 @@ async function createGrant(
     );
   }
   const orgId = org?.data ?? null;
+  if (
+    scopes.some(scope => BITBUCKET_SCOPES.has(scope)) &&
+    (purpose.data !== 'git-forge' ||
+      orgId === null ||
+      scopes.length !== BITBUCKET_SCOPES.size ||
+      scopes.some(scope => !BITBUCKET_SCOPES.has(scope)))
+  ) {
+    return oauthError('invalid_scope', 400, 'Bitbucket Code Reviewer needs an organization grant');
+  }
   const binding =
     target?.data === undefined
       ? null
@@ -331,12 +346,23 @@ export async function handleWorkflowTokenRequest(
   if (accountOnlyRefusal([scope], stored.orgId, deps.scopes) !== null) {
     return oauthError('invalid_scope', 400, 'the scope is account-only');
   }
+  let subject = stored.subjectId;
+  if (BITBUCKET_SCOPES.has(scope)) {
+    if (
+      stored.purpose !== 'git-forge' ||
+      stored.orgId === null ||
+      workload !== BITBUCKET_WORKLOAD
+    ) {
+      return oauthError('access_denied', 403, 'grant_inactive');
+    }
+    subject = bitbucketCodeReviewerSubject(stored.orgId);
+  }
   const audience = audienceOfScope(scope);
   const claims = UtsAccessTokenClaimsSchema.parse({
     iss: deps.config.endpoints.issuer,
     exp: nowSeconds + lifetimeSeconds,
     aud: audience,
-    sub: stored.subjectId,
+    sub: subject,
     client_id: 'kilo-web',
     iat: nowSeconds,
     jti: stored.tokenId,
@@ -406,5 +432,43 @@ export async function handleBitbucketWorkspaceAccessTokenGrantRevoke(
     return new Response(null, { status: 204 });
   } catch (error) {
     return failureResponse(error, 'bitbucket_workspace_access_token_grant_revoke');
+  }
+}
+
+export async function handleBitbucketCodeReviewGrantRevoke(
+  request: Request,
+  deps: Pick<WorkflowTokenDeps, 'config' | 'callers' | 'grants'> & { publish: FeedPublish }
+): Promise<Response> {
+  if (request.method !== 'POST') {
+    return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
+  }
+  const caller = await deps.callers(
+    request.headers.get('Authorization'),
+    UTS_WORKFLOW_TOKEN_MINT_SCOPE
+  );
+  if (caller.status === 'unavailable') return temporarilyUnavailable();
+  if (caller.status === 'invalid' || caller.status === 'missing') {
+    return jsonResponse({ error: 'invalid_token' }, 401);
+  }
+  if (caller.status !== 'verified' || caller.workload !== BITBUCKET_WORKLOAD) {
+    return jsonResponse({ error: 'insufficient_scope' }, 403);
+  }
+  const body = BitbucketCodeReviewGrantRevokeRequestSchema.safeParse(
+    await request.json().catch(() => null)
+  );
+  if (!body.success) return oauthError('invalid_request', 400, 'grant_id and org are required');
+  if (deps.grants === null) return temporarilyUnavailable();
+  try {
+    const entries = await deps.grants(store =>
+      store.revokeBitbucketCodeReview({
+        environment: deps.config.environment,
+        grantId: body.data.grant_id,
+        organizationId: body.data.org,
+      })
+    );
+    if ((await deps.publish(entries)) !== 'published') return temporarilyUnavailable();
+    return new Response(null, { status: 204 });
+  } catch (error) {
+    return failureResponse(error, 'bitbucket_code_review_grant_revoke');
   }
 }

@@ -262,6 +262,17 @@ export type WebWorkGrantRevokeValidator = (
   input: z.infer<typeof WebWorkGrantRevokeSchema>
 ) => Promise<'valid' | 'not_found' | 'unavailable'>;
 
+/**
+ * The scope of the `git-forge` grant class the web app retires, or null for a target UTS revokes
+ * through its work sources. The web app is the only workload that creates these grants.
+ */
+function forgeRetirementScope(target: string): string | null {
+  if (UtsGitHubForgeRetirementTargetSchema.safeParse(target).success) {
+    return 'git-token-service:github-user-authorizations.read';
+  }
+  return null;
+}
+
 export async function handleWorkSourceRevoke(
   request: Request,
   deps: {
@@ -270,7 +281,7 @@ export async function handleWorkSourceRevoke(
     store: WorkSources;
     publish: FeedPublish;
     validateWebRevocation: WebWorkGrantRevokeValidator;
-    revokeGitHubForgeGrant?: (grantId: string) => ReturnType<WorkSources['revoke']>;
+    revokeGitForgeGrant?: (grantId: string, scope: string) => ReturnType<WorkSources['revoke']>;
   }
 ): Promise<Response> {
   if (request.method !== 'POST') {
@@ -284,8 +295,8 @@ export async function handleWorkSourceRevoke(
   const body = WorkGrantRevokeSchema.safeParse(await request.json().catch(() => null));
   if (!body.success) return oauthError('invalid_request', 400, 'grant_id and target are required');
   try {
-    const githubForge = UtsGitHubForgeRetirementTargetSchema.safeParse(body.data.target).success;
-    if (githubForge && (caller.workload !== 'web' || !deps.revokeGitHubForgeGrant)) {
+    const forgeScope = forgeRetirementScope(body.data.target);
+    if (forgeScope !== null && (caller.workload !== 'web' || !deps.revokeGitForgeGrant)) {
       return jsonResponse({ error: 'not_found' }, 404);
     }
     const grantId = body.data.grant_id.toLowerCase();
@@ -300,8 +311,8 @@ export async function handleWorkSourceRevoke(
       if (verified !== 'valid') return jsonResponse({ error: 'not_found' }, 404);
     }
     const result =
-      githubForge && deps.revokeGitHubForgeGrant
-        ? await deps.revokeGitHubForgeGrant(grantId)
+      forgeScope !== null && deps.revokeGitForgeGrant
+        ? await deps.revokeGitForgeGrant(grantId, forgeScope)
         : await deps.store.revoke({
             environment: deps.config.environment,
             actor: caller.workload,

@@ -26,6 +26,7 @@ import { loadUtsAccountSnapshot } from '@kilocode/web-shared/lib/uts-bff/account
 import {
   advanceUserAuthorityVersion,
   enqueueUserAuthority,
+  withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
   createWebAuthoritySender,
@@ -353,7 +354,7 @@ proof('signed Web authority mailbox retries', () => {
       ).toMatchObject(timing === 'before' ? { done: 1 } : { retry: 1 });
       expect(receiver(mailbox)).toBe(user.google_user_email);
       if (timing === 'after') {
-        await db.transaction(tx => advanceUserAuthorityVersion(tx, user.id));
+        await withWebAuthorityWriter(tx => advanceUserAuthorityVersion(tx, user.id));
         expect((await queued())[0]).toMatchObject({ operation_id: first.operation_id });
         await move(correction);
         expect((await queued())[0]).toMatchObject({
@@ -375,7 +376,7 @@ proof('signed Web authority mailbox retries', () => {
       });
       const org = randomUUID();
       if (effect === 'membership') {
-        await db.transaction(tx =>
+        await withWebAuthorityWriter(tx =>
           enqueueUserAuthority(tx, user.id, {
             kind: 'membership',
             body: { actor, app_organization_id: org, role: 'member' },
@@ -398,7 +399,7 @@ proof('signed Web authority mailbox retries', () => {
           success: true,
         });
       } else {
-        await db.transaction(tx =>
+        await withWebAuthorityWriter(tx =>
           enqueueUserAuthority(
             tx,
             user.id,
@@ -565,7 +566,7 @@ proof('signed Web authority mailbox retries', () => {
     await expect(drain()).resolves.toMatchObject({ retry: 1 });
     const [first] = await queued();
     if (!first) throw new Error('missing retrying mailbox');
-    await db.transaction(tx =>
+    await withWebAuthorityWriter(tx =>
       enqueueUserAuthority(
         tx,
         user.id,
@@ -604,7 +605,7 @@ proof('signed Web authority mailbox retries', () => {
     await move(conflicting);
     await expect(drain()).resolves.toMatchObject({ retry: 1 });
     const app_organization_id = randomUUID();
-    await db.transaction(tx =>
+    await withWebAuthorityWriter(tx =>
       enqueueUserAuthority(
         tx,
         user.id,
@@ -802,7 +803,7 @@ proof('signed Web authority mailbox retries', () => {
     const { browser } = receiverCredentials(receiver);
     const first = await retryingMailbox(f);
     const org = randomUUID();
-    await db.transaction(tx =>
+    await withWebAuthorityWriter(tx =>
       enqueueUserAuthority(
         tx,
         user.id,

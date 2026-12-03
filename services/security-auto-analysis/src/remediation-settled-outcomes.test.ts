@@ -25,6 +25,7 @@ import {
   type SecurityRemediationCallbackPayload,
 } from './remediation.js';
 import { DEFAULT_SECURITY_AGENT_CONFIG } from './types.js';
+import { mintPrepareToken } from './sts-token.test-fixture.js';
 
 vi.mock('@kilocode/db/operation-ledger', () => ({
   admitOperation: vi.fn(),
@@ -1232,6 +1233,7 @@ describe('processRemediationAttempt pre-initiation cancellation settle', () => {
         HYPERDRIVE: { connectionString: 'postgres://worker' },
         NEXTAUTH_SECRET: { get: async () => 'next-auth-secret' },
         INTERNAL_API_SECRET: { get: async () => 'internal-api-secret' },
+        STS: { mintTokens: mintPrepareToken },
         CALLBACK_TOKEN_SECRET: { get: async () => 'callback-token-secret' },
         ENVIRONMENT: 'development',
         SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE: 'web',

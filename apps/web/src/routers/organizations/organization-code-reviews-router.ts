@@ -53,6 +53,7 @@ import {
 } from '@/lib/integrations/platforms/gitlab/webhook-sync';
 import { mutateGitLabMetadata } from '@/lib/integrations/platforms/gitlab/metadata-mutation';
 import {
+  enrollSelectedGitLabProjects,
   getValidGitLabToken,
   isGitLabCredentialConnected,
 } from '@/lib/integrations/gitlab-service';
@@ -75,6 +76,11 @@ import {
   type BitbucketCodeReviewWebhookWorkspace,
 } from '@/lib/integrations/platforms/bitbucket/code-review-webhooks';
 import { cleanupBitbucketCodeReviewerForIntegration } from '@/lib/integrations/platforms/bitbucket/code-review-cleanup';
+import {
+  bitbucketCodeReviewIssuer,
+  enrollBitbucketCodeReviewGrant,
+  revokeBitbucketCodeReviewGrants,
+} from '@/lib/integrations/platforms/bitbucket/code-review-grant';
 import {
   ManualBitbucketCodeReviewTriggerError,
   triggerManualBitbucketCodeReview,
@@ -344,6 +350,8 @@ function bitbucketWebhookSetupFailureMessage(reason?: string): string {
     case 'not_connected':
     case 'reconnect_required':
       return 'Reconnect the Bitbucket Workspace Access Token and try again';
+    case 'authorization_required':
+      return 'Bitbucket Code Reviewer is no longer authorized. Disable and enable it again, then try again';
     case 'temporarily_unavailable':
       return 'Bitbucket webhook setup is temporarily unavailable. Check GIT_TOKEN_SERVICE_API_URL and the git-token-service, then try again';
     default:
@@ -365,10 +373,37 @@ function manualBitbucketCodeReviewErrorCode(error: ManualBitbucketCodeReviewTrig
   }
 }
 
+/**
+ * Ensures the workspace webhook. Under the `enroll` and `uts` issuers the signed-in manager first
+ * gives the organization's Code Reviewer grant from their own browser session (`keepLive` keeps a
+ * live grant for the same integration and workspace).
+ */
 async function ensureBitbucketWorkspaceWebhook(input: {
   organizationId: string;
   workspace: BitbucketCodeReviewWebhookWorkspace;
+  grant: { headers: Headers | undefined; userId: string; keepLive: boolean };
 }): Promise<void> {
+  if (bitbucketCodeReviewIssuer() !== 'legacy') {
+    const enrollment = await enrollBitbucketCodeReviewGrant({
+      headers: input.grant.headers ?? new Headers(),
+      userId: input.grant.userId,
+      organizationId: input.organizationId,
+      workspace: input.workspace,
+      keepLive: input.grant.keepLive,
+    });
+    if (enrollment.kind === 'denied') {
+      throw new TRPCError({
+        code: 'PRECONDITION_FAILED',
+        message: 'Sign in to Kilo again, then enable Bitbucket Code Reviewer',
+      });
+    }
+    if (enrollment.kind === 'unavailable') {
+      throw new TRPCError({
+        code: 'PRECONDITION_FAILED',
+        message: 'Bitbucket Code Reviewer authorization is temporarily unavailable. Try again',
+      });
+    }
+  }
   let result;
   try {
     result = await ensureBitbucketCodeReviewWorkspaceWebhook(input);
@@ -710,6 +745,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
             await ensureBitbucketWorkspaceWebhook({
               organizationId: input.organizationId,
               workspace,
+              grant: { headers: ctx.headersList, userId: ctx.user.id, keepLive: true },
             });
           }
         }
@@ -775,6 +811,12 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           isEnabled: isBitbucket && !previousConfig ? false : undefined,
           createdBy: ctx.user.id,
         });
+        if (platform === PLATFORM.GITLAB) {
+          await enrollSelectedGitLabProjects(
+            { type: 'org', id: input.organizationId },
+            ctx.user.id
+          );
+        }
 
         // For GitLab: sync webhooks if auto-configure is enabled
         let webhookSyncResult = null;
@@ -823,7 +865,6 @@ export const organizationReviewAgentRouter = createTRPCRouter({
                 await mutateGitLabMetadata(integration.id, {
                   set: { configured_webhooks: updatedWebhooks },
                 });
-
                 webhookSyncResult = {
                   created: result.created.length,
                   updated: result.updated.length,
@@ -1129,6 +1170,12 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           preserveCodeReviewFeatureSettings: !isBitbucket,
           createdBy: ctx.user.id,
         });
+        if (isGitLab && patchesSelection) {
+          await enrollSelectedGitLabProjects(
+            { type: 'org', id: input.organizationId },
+            ctx.user.id
+          );
+        }
 
         // GitLab webhook sync runs ONLY when the patch actually carries
         // `selectedRepositoryIds` or `selectedRepositoryDelta`. A patch that
@@ -1179,7 +1226,6 @@ export const organizationReviewAgentRouter = createTRPCRouter({
                 await mutateGitLabMetadata(integration.id, {
                   set: { configured_webhooks: updatedWebhooks },
                 });
-
                 webhookSyncResult = {
                   created: result.created.length,
                   updated: result.updated.length,
@@ -1297,6 +1343,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           await ensureBitbucketWorkspaceWebhook({
             organizationId: input.organizationId,
             workspace,
+            grant: { headers: ctx.headersList, userId: ctx.user.id, keepLive: false },
           });
 
           const [freshConfig, freshReadiness] = await Promise.all([
@@ -1344,6 +1391,9 @@ export const organizationReviewAgentRouter = createTRPCRouter({
             });
           } else if (existingConfig) {
             await setAgentEnabled(input.organizationId, 'code_review', platform, false);
+            if (bitbucketCodeReviewIssuer() !== 'legacy') {
+              await revokeBitbucketCodeReviewGrants(input.organizationId);
+            }
           } else {
             didChange = false;
           }

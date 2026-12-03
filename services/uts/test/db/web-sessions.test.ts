@@ -923,6 +923,30 @@ describe('an organization-bound token from the browser session', () => {
       orgRole: 'member',
     });
   });
+
+  it('mints the workspace scopes without an organization, and holds a named one to membership', async () => {
+    const { accountId, handle } = await webSession();
+    const other = await webSession();
+    const memberOrg = await joinOrg(accountId, 'member');
+    const othersOrg = await joinOrg(other.accountId, 'owner');
+    for (const scope of [
+      'cloud-agent-next:worktrees.chat.create',
+      'cloud-agent-next:workspaces.parent.register',
+    ]) {
+      expect(await mint(handle, scope, null)).toMatchObject({
+        outcome: 'issued',
+        orgId: null,
+        scopes: [scope],
+      });
+      expect((await mint(handle, scope, othersOrg)).outcome).toBe('org_denied');
+      expect((await mint(handle, scope, randomUUID())).outcome).toBe('org_denied');
+      expect(await mint(handle, scope, memberOrg)).toMatchObject({
+        outcome: 'issued',
+        orgId: memberOrg,
+        orgRole: 'member',
+      });
+    }
+  });
 });
 
 describe('end, end-all and device revoke', () => {

@@ -15,6 +15,7 @@ import {
   enqueueSsoAuthority,
   enqueueUserAuthority,
   primaryEmailAuthorityEvent,
+  withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { AUTHORITY_HOLD_MAX_EFFECTS } from '@kilocode/uts-contracts';
 import {
@@ -390,7 +391,7 @@ async function captureDirectoryDomain(
       });
   };
   if (!(await requiresWebOrganizationAuthorityHold(organizationId))) {
-    await db.transaction(async tx => {
+    await withWebAuthorityWriter(async tx => {
       const choice = await select(tx);
       if (choice) await apply(tx, choice, true);
     });
@@ -796,9 +797,13 @@ async function applyDirectoryUserChanges(
     }
     return updated.rowCount === 1;
   };
-  if (!effect || !held) {
-    await db.transaction(async tx => {
-      if (effect) await assertPrimaryMailboxAvailable(tx, bound.id, input.email);
+  if (!effect) {
+    await db.transaction(apply);
+    return;
+  }
+  if (!held) {
+    await withWebAuthorityWriter(async tx => {
+      await assertPrimaryMailboxAvailable(tx, bound.id, input.email);
       return apply(tx);
     });
     return;
@@ -1495,7 +1500,7 @@ export async function revokeAllDirectoryMemberships(
           return { value, effects: effects(value) };
         },
       })) ?? [])
-    : await db.transaction(async tx => revoke(tx, await lockAndRead(tx), true));
+    : await withWebAuthorityWriter(async tx => revoke(tx, await lockAndRead(tx), true));
 
   // Best-effort, after commit: a network call must not run inside the
   // transaction, and `removeUserFromOrganization` skipped it for every removal
@@ -1556,7 +1561,7 @@ export async function deleteDirectoryOrganization(
 async function retireDirectoryOrganization(
   directoryId: string
 ): Promise<DirectorySyncDeleteResult | null> {
-  return db.transaction(async tx => {
+  return withWebAuthorityWriter(async tx => {
     const ownerRows = await tx
       .select({ id: organizations.id })
       .from(organizations)

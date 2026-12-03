@@ -20,7 +20,14 @@ import {
 import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
 import { updateRepositoriesForIntegration } from '@/lib/integrations/db/platform-integrations';
 import { ownerCondition } from '@/lib/integrations/db/predicates';
-import { resetCodeReviewConfigForOwner } from '@/lib/agent-config/db/agent-configs';
+import {
+  resetCodeReviewConfigForOwner,
+  type AgentConfigOwner,
+} from '@/lib/agent-config/db/agent-configs';
+import {
+  enrollGitLabForgeGrant,
+  gitLabCredentialIssuer,
+} from '@/lib/integrations/platforms/gitlab/forge-grant';
 import {
   fetchGitLabProjects,
   fetchGitLabBranches,
@@ -80,6 +87,7 @@ import {
   type StoredProjectTokenRemoval,
 } from '@/lib/integrations/platforms/gitlab/project-token-handles';
 import {
+  GITLAB_FORGE_GRANT_METADATA_KEY,
   GitLabPersonalAccessTokenMetadataSchema,
   GitLabProjectAccessTokenMetadataSchema,
 } from '@kilocode/worker-utils/gitlab-credential';
@@ -270,23 +278,33 @@ export async function getValidGitLabToken(
   );
 }
 
-export async function getValidGitLabProjectAccessToken(
+export function getValidGitLabProjectAccessToken(
   integration: PlatformIntegration,
   projectId: string | number,
   actor: GitLabCredentialActor
+): Promise<string> {
+  return readGitLabProjectAccessToken(integration, projectId, actor, false);
+}
+
+async function readGitLabProjectAccessToken(
+  integration: PlatformIntegration,
+  projectId: string | number,
+  actor: GitLabCredentialActor,
+  enrollment: boolean
 ): Promise<string> {
   const metadata = requireMetadataRecord(integration.metadata);
   const expectedInstanceUrl = normalizeInstanceUrl(
     readOptionalMetadataString(metadata, 'gitlab_instance_url')
   );
-  return requireAvailableGitLabCredential(
-    await fetchGitLabCredential(actor, {
-      credential: 'project-exact',
-      integrationId: integration.id,
-      projectId: requireGitLabProjectId(projectId),
-    }),
-    expectedInstanceUrl
-  );
+  const selector = {
+    credential: 'project-exact',
+    integrationId: integration.id,
+    projectId: requireGitLabProjectId(projectId),
+  } as const;
+  const result = enrollment
+    ? await fetchGitLabCredential(actor, selector, 'enrollment')
+    : await fetchGitLabCredential(actor, selector);
+  return requireAvailableGitLabCredential(result, expectedInstanceUrl);
 }
 
 /**
@@ -815,6 +833,7 @@ export async function disconnectGitLabIntegration(owner: Owner, actingUserId: st
         'client_id',
         'client_secret',
         'auth_type',
+        GITLAB_FORGE_GRANT_METADATA_KEY,
       ],
     });
     await tx
@@ -988,10 +1007,45 @@ async function validateStoredProjectAccessToken(
  * @param projectId - GitLab project ID
  * @returns The Project Access Token to use for API calls
  */
-export async function getOrCreateProjectAccessToken(
+export function getOrCreateProjectAccessToken(
   integration: PlatformIntegration,
   projectId: string | number,
   actor: GitLabCredentialActor
+): Promise<string> {
+  return gitLabCredentialIssuer() === 'uts'
+    ? getValidGitLabProjectAccessToken(integration, projectId, actor)
+    : provisionGitLabProjectAccessToken(integration, projectId, actor, false);
+}
+
+export async function enrollSelectedGitLabProjects(owner: AgentConfigOwner, userId: string) {
+  const outcome = await enrollGitLabForgeGrant(owner, userId, (integration, projectId, actor) =>
+    provisionGitLabProjectAccessToken(integration, projectId, actor, true)
+  );
+  if (outcome === 'denied') {
+    throw new TRPCError({
+      code: 'UNAUTHORIZED',
+      message: 'Sign in again before enabling GitLab reviews.',
+    });
+  }
+  if (outcome === 'unavailable') {
+    throw new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'GitLab project authorization is temporarily unavailable.',
+    });
+  }
+  if (outcome === 'connection_changed') {
+    throw new TRPCError({
+      code: 'CONFLICT',
+      message: 'GitLab authorization changed. Reload the integration and try again.',
+    });
+  }
+}
+
+async function provisionGitLabProjectAccessToken(
+  integration: PlatformIntegration,
+  projectId: string | number,
+  actor: GitLabCredentialActor,
+  enrollment: boolean
 ): Promise<string> {
   const metadata = integration.metadata as GitLabIntegrationMetadata | null;
   const instanceUrl = normalizeInstanceUrl(metadata?.gitlab_instance_url);
@@ -1032,7 +1086,12 @@ export async function getOrCreateProjectAccessToken(
 
     if (!isExpiringSoon) {
       // Validate the token is still valid on GitLab (might have been manually revoked)
-      const projectToken = await getValidGitLabProjectAccessToken(integration, projectIdStr, actor);
+      const projectToken = await readGitLabProjectAccessToken(
+        integration,
+        projectIdStr,
+        actor,
+        enrollment
+      );
       const validation = await validateStoredProjectAccessToken(projectToken, instanceUrl);
 
       if (validation.status === 'unverified') {
@@ -1620,6 +1679,7 @@ export async function connectWithPAT(
           'token_expires_at',
           'client_id',
           'client_secret',
+          GITLAB_FORGE_GRANT_METADATA_KEY,
           ...(isInstanceChange ? ['configured_webhooks', 'project_tokens'] : []),
         ],
       });

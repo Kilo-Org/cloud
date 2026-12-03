@@ -13,6 +13,7 @@ import {
   enqueueUserAuthority,
   providerRemovalEvent,
   webAuthorityEnabled,
+  withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
   requiresWebAuthorityHold,
@@ -672,7 +673,7 @@ export async function createOrUpdateUser(
         const isNewWorkosLink = !existingProviders.some(
           p => p.provider === 'workos' && p.provider_account_id === args.provider_account_id
         );
-        const settled = await db.transaction(async tx => {
+        const settled = await withWebAuthorityWriter(async tx => {
           const removed = await tx
             .delete(user_auth_provider)
             .where(eq(user_auth_provider.kilo_user_id, userByEmail.id))
@@ -2424,7 +2425,7 @@ export async function softDeleteUser(userId: string) {
   }
 
   await deleteUserClaudeProfiles(userId);
-  await db.transaction(async tx => {
+  await withWebAuthorityWriter(async tx => {
     await anonymizeCloudUserData(tx, userId);
   });
 }
@@ -2764,7 +2765,7 @@ export async function linkAuthProviderToUser(
   const insert = (executor: typeof db | DrizzleTransaction) =>
     executor.insert(user_auth_provider).values(authProviderData).returning();
   const [newAuthProvider] = webAuthorityEnabled()
-    ? await db.transaction(async tx => {
+    ? await withWebAuthorityWriter(async tx => {
         const rows = await insert(tx);
         if (rows.length > 0) await advanceUserAuthorityVersion(tx, kiloUserId);
         return rows;
@@ -2915,7 +2916,7 @@ export async function unlinkAuthProviderFromUser(
         },
       })) ?? [])
     : webAuthorityEnabled() || provider === 'discord'
-      ? await db.transaction(remove)
+      ? await withWebAuthorityWriter(remove)
       : await remove(db);
 
   // Unlinking OpenAI drops the personal delegated ChatGPT credential: it

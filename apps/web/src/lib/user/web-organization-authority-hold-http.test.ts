@@ -20,7 +20,10 @@ import {
   requiresWebOrganizationAuthorityHold,
   assertNoHeldOrganizationAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-organization-authority-hold';
-import { enqueueOrganizationAuthority } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import {
+  enqueueOrganizationAuthority,
+  withWebAuthorityWriter,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 
 const proof = process.env.UTS_WEB_ORG_AUTHORITY_LOCAL_RECEIVER === 'on' ? describe : describe.skip;
 const issuer = 'http://127.0.0.1:8806/';
@@ -278,7 +281,7 @@ describe('organization authority keys', () => {
   });
 
   it('enqueues an organization under the canonical key', async () => {
-    await db.transaction(tx =>
+    await withWebAuthorityWriter(tx =>
       enqueueOrganizationAuthority(tx, unheld.toUpperCase(), {
         kind: 'sso-organization',
         body: { actor: 'system:fixture', domain: null, released: true },

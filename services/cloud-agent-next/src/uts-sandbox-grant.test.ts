@@ -119,7 +119,7 @@ describe('admitSandboxGrant', () => {
         'alloc-1',
         authorization({ organizationId: '44444444-4444-4444-8444-444444444444' })
       )
-    ).toBe('admitted');
+    ).toEqual({ sessionKey: expect.any(String) });
     expect(request).toHaveBeenCalledWith(
       env,
       '/internal/sandbox-grants',
@@ -143,7 +143,7 @@ describe('admitSandboxGrant', () => {
     await admit(storage, 'alloc-1');
     const stored = await storage.get<{ current: { expiresAt: number } }>(UTS_SANDBOX_GRANT_KEY);
     expect(stored?.current.expiresAt).toBe(EXPIRES * 1000);
-    expect(await admit(storage, 'alloc-1')).toBe('admitted');
+    expect(await admit(storage, 'alloc-1')).toEqual({ sessionKey: expect.any(String) });
     expect(request).toHaveBeenCalledTimes(1);
 
     request.mockResolvedValueOnce({ status: 'ok', body: { grant_id: NEXT, expires_at: EXPIRES + 1800 } });
@@ -156,7 +156,7 @@ describe('admitSandboxGrant', () => {
         allocationId: 'alloc-1',
         now: EXPIRES * 1000,
       })
-    ).toBe('admitted');
+    ).toEqual({ sessionKey: expect.any(String) });
     expect(request.mock.calls[1][3]).toMatchObject({ session_id: 'session-1:1' });
   });
 
@@ -165,7 +165,7 @@ describe('admitSandboxGrant', () => {
     request.mockResolvedValueOnce({ status: 'ok', body: { grant_id: GRANT, expires_at: EXPIRES } });
     await admit(storage, 'alloc-1');
     request.mockResolvedValueOnce({ status: 'ok', body: { grant_id: NEXT, expires_at: EXPIRES } });
-    expect(await admit(storage, 'alloc-2')).toBe('admitted');
+    expect(await admit(storage, 'alloc-2')).toEqual({ sessionKey: expect.any(String) });
     expect(request.mock.calls[1][3]).toMatchObject({
       session_id: 'session-1:1',
       allocation_id: 'alloc-2',
@@ -200,13 +200,33 @@ describe('admitSandboxGrant', () => {
     expect(request).not.toHaveBeenCalled();
   });
 
-  it('fails the launch on refusal and moves past the refused key', async () => {
+  it('fails the launch on a named grant refusal and moves past the refused key', async () => {
     const storage = memory();
-    request.mockResolvedValueOnce({ status: 'denied', error: 'access_denied' });
+    request.mockResolvedValueOnce({
+      status: 'denied',
+      error: 'access_denied',
+      description: 'account_inactive',
+    });
     expect(await admit(storage, 'alloc-1')).toBe('refused');
+    expect(await sandboxGrantRetryAt(storage)).toBe(NOW);
     request.mockResolvedValueOnce({ status: 'unavailable' });
     expect(await admit(storage, 'alloc-1')).toBe('unavailable');
     expect(request.mock.calls[1][3]).toMatchObject({ session_id: 'session-1:1' });
+    request.mockResolvedValue({ status: 'ok', body: null });
+    expect(await retireSandboxGrants({ env, storage, all: false, now: NOW })).toBeNull();
+    expect(request.mock.calls[2][3]).toMatchObject({ session_id: 'session-1:0' });
+    expect(request.mock.calls[2][5]).toBe('DELETE');
+    request.mockReset();
+  });
+
+  it('keeps the reservation when access is denied without a grant reason', async () => {
+    const storage = memory();
+    request.mockResolvedValueOnce({ status: 'denied', error: 'access_denied', description: null });
+    expect(await admit(storage, 'alloc-1')).toBe('unavailable');
+    expect(await sandboxGrantPending(storage)).toEqual({
+      sessionKey: 'session-1:0',
+      grantId: null,
+    });
   });
 });
 
@@ -222,7 +242,7 @@ describe('admitSandboxGrant before an answer', () => {
     });
     expect(await admit(storage, 'alloc-1')).toBe('unavailable');
     request.mockResolvedValueOnce({ status: 'ok', body: { grant_id: GRANT, expires_at: EXPIRES } });
-    expect(await admit(storage, 'alloc-1')).toBe('admitted');
+    expect(await admit(storage, 'alloc-1')).toEqual({ sessionKey: expect.any(String) });
     expect(request.mock.calls[1][3]).toMatchObject({ session_id: 'session-1:0' });
   });
 
@@ -341,15 +361,20 @@ describe('retireSandboxGrants', () => {
     expect(request).toHaveBeenCalledTimes(3);
   });
 
-  it('keeps the end when UTS refuses the caller, and drops it once UTS finds no grant', async () => {
+  it('keeps an end queued on every refusal and drops it only on 204', async () => {
     const storage = memory();
     request.mockResolvedValueOnce({ status: 'ok', body: { grant_id: GRANT, expires_at: EXPIRES } });
     await admit(storage, 'alloc-1');
-    request.mockResolvedValueOnce({ status: 'denied', error: 'insufficient_scope' });
-    expect(await retireSandboxGrants({ env, storage, all: true, now: NOW })).toBe(NOW + 60_000);
-    request.mockResolvedValueOnce({ status: 'denied', error: null });
-    expect(await retireSandboxGrants({ env, storage, all: false, now: NOW })).toBe(NOW + 60_000);
-    request.mockResolvedValueOnce({ status: 'denied', error: 'access_denied' });
+    for (const refusal of [
+      { error: 'insufficient_scope', description: null },
+      { error: null, description: null },
+      { error: 'access_denied', description: null },
+      { error: 'access_denied', description: 'session_conflict' },
+    ]) {
+      request.mockResolvedValueOnce({ status: 'denied', ...refusal });
+      expect(await retireSandboxGrants({ env, storage, all: true, now: NOW })).toBe(NOW + 60_000);
+    }
+    request.mockResolvedValueOnce({ status: 'ok', body: null });
     expect(await retireSandboxGrants({ env, storage, all: false, now: NOW })).toBeNull();
   });
 

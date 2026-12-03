@@ -1,5 +1,6 @@
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
+  SANDBOX_GRANT_DENIALS,
   type SandboxGrantEndRequest,
   SandboxGrantResponseSchema,
   SandboxTokenResponseSchema,
@@ -76,6 +77,11 @@ async function readState(storage: Storage): Promise<State> {
   return parsed.success ? parsed.data : EMPTY;
 }
 
+const GRANT_DENIALS: ReadonlySet<string> = new Set(SANDBOX_GRANT_DENIALS);
+function isGrantDenial(description: string | null): boolean {
+  return description !== null && GRANT_DENIALS.has(description);
+}
+
 type IssueOutcome = { grantId: string; expiresAt: number } | 'refused' | 'unavailable';
 
 /** Asks UTS for the grant of `binding`; a repeat of an issued binding answers the same grant. */
@@ -100,10 +106,13 @@ async function issue(
     },
     ctx
   );
-  // `access_denied` refuses the grant itself (inactive account, removed membership, or a key whose
-  // grant ended or expired), so no live grant has this key. Any other refusal is the caller's.
-  if (answer.status === 'denied')
-    return answer.error === 'access_denied' ? 'refused' : 'unavailable';
+  // Only a named grant refusal (inactive account, removed membership, or a key that is retired or
+  // bound elsewhere) is final: no live grant has this key. Any other refusal is the caller's.
+  if (answer.status === 'denied') {
+    return answer.error === 'access_denied' && isGrantDenial(answer.description)
+      ? 'refused'
+      : 'unavailable';
+  }
   if (answer.status !== 'ok') return 'unavailable';
   const issued = SandboxGrantResponseSchema.safeParse(answer.body);
   return issued.success
@@ -129,7 +138,8 @@ export function sandboxGrantScope(
  * session's serial queue, so a stop or delete sees every grant it reserved. A replay for the same
  * authorization and allocation keeps the recorded grant; a new allocation or authorization
  * supersedes it, and the superseded grant waits in `retiring` for its end. `refused` is terminal
- * for this allocation; `unavailable` is retryable. Either fails the handle.
+ * for this allocation; `unavailable` is retryable. Either fails the handle. An admitted grant
+ * answers its reserved key, which the runtime handle names so UTS finds the grant.
  */
 export async function admitSandboxGrant(input: {
   env: SandboxGrantEnv;
@@ -139,7 +149,7 @@ export async function admitSandboxGrant(input: {
   authorization: RuntimeAuthorization;
   allocationId: string;
   now?: number;
-}): Promise<'admitted' | 'refused' | 'unavailable'> {
+}): Promise<{ sessionKey: string } | 'refused' | 'unavailable'> {
   const now = input.now ?? Date.now();
   const { authorization } = input;
   // The grant acts for the owner alone; a delegated actor has no sandbox grant.
@@ -161,7 +171,7 @@ export async function admitSandboxGrant(input: {
     binding.authorizationId === authorization.id &&
     binding.allocationId === input.allocationId &&
     (binding.expiresAt === null || binding.expiresAt > now);
-  if (same && binding?.grantId !== null) return 'admitted';
+  if (same && binding !== null && binding.grantId !== null) return { sessionKey: binding.sessionKey };
   if (!same || binding === null) {
     // Reserve a fresh key, and keep any earlier grant for its end, before UTS is asked.
     const retiring = state.current === null ? state.retiring : [...state.retiring, state.current];
@@ -186,14 +196,20 @@ export async function admitSandboxGrant(input: {
   const outcome = await issue(input.env, input.ctx, binding, ttl);
   if (outcome === 'unavailable') return 'unavailable';
   if (outcome === 'refused') {
-    await input.storage.put(UTS_SANDBOX_GRANT_KEY, { ...state, current: null });
+    // The key serves no more, but only a confirmed end lets go of it.
+    await input.storage.put(UTS_SANDBOX_GRANT_KEY, {
+      ...state,
+      current: null,
+      retiring: [...state.retiring, binding],
+      retryAt: now,
+    });
     return 'refused';
   }
   await input.storage.put(UTS_SANDBOX_GRANT_KEY, {
     ...state,
     current: { ...binding, ...outcome },
   });
-  return 'admitted';
+  return { sessionKey: binding.sessionKey };
 }
 
 /**
@@ -240,7 +256,7 @@ export async function mintSandboxGrantToken(input: {
 
 /**
  * Ends superseded grants, and with `all` the current one too. Each end is idempotent and stays
- * recorded until UTS confirms it; the answer is the next retry time, or null when none remain.
+ * recorded until UTS confirms it with 204; the answer is the next retry time, or null when none remain.
  */
 export async function retireSandboxGrants(input: {
   env: SandboxGrantEnv;
@@ -272,11 +288,9 @@ export async function retireSandboxGrants(input: {
       input.ctx,
       'DELETE'
     );
-    // 204 retired the key; `access_denied` means the key holds another binding, never this one.
-    // Anything else, a refused caller included, keeps the end for a retry.
-    const ended =
-      answer.status === 'ok' || (answer.status === 'denied' && answer.error === 'access_denied');
-    if (!ended) left.push(binding);
+    // Only 204 confirms the key is retired. Every refusal, the caller's or the issuer's, keeps the
+    // end queued for a retry.
+    if (answer.status !== 'ok') left.push(binding);
   }
   const retryAt = left.length === 0 ? null : now + RETRY_MS;
   await input.storage.put(UTS_SANDBOX_GRANT_KEY, { ...state, retiring: left, retryAt });

@@ -1621,6 +1621,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     );
     // C5: the allocation admits its sandbox grant before the handle exists; a failed write fails it.
     // It runs in the serial queue, so a stop or delete either ends what it reserved or runs first.
+    let sandboxSessionKey: string | undefined;
     if (sandboxGrantSelected(this.env)) {
       if (!authorization.success || metadata === null) return null;
       const admission = await this.enqueue(async () => {
@@ -1639,6 +1640,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       });
       if (admission === 'refused') return { type: 'denied', reason: 'issuer_refused' };
       if (admission === 'unavailable') return null;
+      sandboxSessionKey = admission.sessionKey;
     }
     return issuePersistedRuntimeProxyGrant({
       env: this.env,
@@ -1649,6 +1651,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       fence,
       token,
       mode: 'contained',
+      ...(sandboxSessionKey === undefined ? {} : { sandboxSessionKey }),
     });
   }
 

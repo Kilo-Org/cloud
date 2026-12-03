@@ -482,4 +482,34 @@ describe('C5 sandbox grant through the Session DO', () => {
     await stub.finishWorktreeDeletion(worktreeId);
     expect(await utsMints(grantId)).toBe(403);
   });
+
+  it('issues a UTS runtime handle that names the reserved key, and serves the gateway through it', async () => {
+    const { stub, peer, state } = await launch();
+    await runInDurableObject(stub, instance => {
+      Object.assign(instance.env, { RUNTIME_HANDLE_ISSUER: 'uts' });
+    });
+    const handle = await stub.issueRuntimeCredentialProxyGrant(fence('alloc_1'));
+    expect(typeof handle).toBe('string');
+    if (typeof handle !== 'string') return;
+    const current = (await state())?.current;
+    expect(current?.grantId).toEqual(expect.any(String));
+    expect(decodeJwt(handle)).toMatchObject({
+      sandboxSessionKey: expect.stringMatching(/:0$/),
+    });
+
+    peer.runtimeCredentialProxyFence = fence('alloc_1');
+    const served = await stub.resolveRuntimeCredentialProxyGrant(handle, undefined, 'kilo-gateway');
+    expect(served && 'token' in served ? decodeJwt(served.token).sid : null).toBe(current?.grantId);
+
+    // Once the stop retires the key, a reissue for it is refused and never retried.
+    await runInDurableObject(stub, instance =>
+      Reflect.apply(Reflect.get(instance, 'enqueue'), instance, [
+        () => Reflect.apply(Reflect.get(instance, 'settleWorkspaceStop'), instance, [1, Date.now()]),
+      ])
+    );
+    peer.runtimeCredentialProxyFence = fence('alloc_1');
+    await expect(
+      stub.resolveRuntimeCredentialProxyGrant(handle, undefined, 'kilo-gateway')
+    ).resolves.toBeNull();
+  });
 });

@@ -17,7 +17,10 @@ export function localCredentialIssuer(value: string | undefined): 'legacy' | 'ut
   return value === 'uts' ? 'uts' : null;
 }
 
-const DenialSchema = z.object({ error: z.string() });
+const DenialSchema = z.object({
+  error: z.string(),
+  error_description: z.string().optional(),
+});
 
 function canMint(binding: Partial<MintBinding> | undefined): binding is MintBinding {
   return typeof binding?.mintTokens === 'function';
@@ -32,7 +35,7 @@ export async function requestUtsLocalCredential(
   method: 'POST' | 'DELETE' = 'POST'
 ): Promise<
   | { status: 'ok'; body: unknown }
-  | { status: 'denied'; error: string | null }
+  | { status: 'denied'; error: string | null; description: string | null }
   | { status: 'unavailable'; dispatched?: true }
 > {
   const environment = UtsEnvironmentSchema.safeParse(env.ENVIRONMENT);
@@ -57,7 +60,13 @@ export async function requestUtsLocalCredential(
       const parsed = refusal?.ok
         ? DenialSchema.safeParse(JSON.parse(new TextDecoder().decode(refusal.bytes)))
         : null;
-      return { status: 'denied', error: parsed?.success ? parsed.data.error : null };
+      return parsed?.success
+        ? {
+            status: 'denied',
+            error: parsed.data.error,
+            description: parsed.data.error_description ?? null,
+          }
+        : { status: 'denied', error: null, description: null };
     }
     if (response.status === 204) return { status: 'ok', body: null };
     if (!response.ok || !response.body) return { status: 'unavailable', dispatched: true };

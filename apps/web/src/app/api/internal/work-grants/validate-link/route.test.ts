@@ -601,6 +601,31 @@ it('refuses a GitLab integration reconnected to another instance with the same p
   }
 });
 
+it('admits a GitLab forge retirement only while its active integration does not bind it', async () => {
+  const integration = eq(integrations.id, gitlabIntegrationId);
+  const grant = randomUUID();
+  const retirement = { grant_id: grant, target: `gitlab-credential:${gitlabIntegrationId}` };
+  try {
+    await expectValid(retirement);
+    await db
+      .update(integrations)
+      .set({ metadata: { gitlab_instance_url: gitlabInstance, uts_forge_grant: { grant_id: grant } } })
+      .where(integration);
+    await expectNotFound(retirement);
+    await expectNotFound({ ...retirement, target: `gitlab-credential:${randomUUID()}` });
+    await db.update(integrations).set({ integration_status: 'suspended' }).where(integration);
+    await expectNotFound(retirement);
+  } finally {
+    await db
+      .update(integrations)
+      .set({
+        integration_status: 'active',
+        metadata: { gitlab_instance_url: gitlabInstance },
+      })
+      .where(integration);
+  }
+});
+
 it('preserves an installation root while excluding one repository and allows only the persisted pending retirement', async () => {
   const config = eq(agent_configs.id, githubConfigId);
   const runtime = { uts_work_grants: { [githubRoot]: githubGrant } };

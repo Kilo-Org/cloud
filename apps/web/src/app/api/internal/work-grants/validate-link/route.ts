@@ -34,9 +34,11 @@ import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import {
   UTS_WORK_GRANT_LINK_SCOPE,
   UtsGitHubForgeRetirementTargetSchema,
+  UtsGitLabForgeRetirementTargetSchema,
   WorkGrantLinkSchema,
   WebWorkGrantRevokeSchema,
 } from '@kilocode/uts-contracts';
+import { GITLAB_FORGE_GRANT_METADATA_KEY } from '@kilocode/worker-utils/gitlab-credential';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { utsBrowserSessionServingEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { TRPCError } from '@trpc/server';
@@ -91,6 +93,32 @@ async function pendingWebRevocation(
       generation: input.target.slice('github-user-authorization:'.length),
       environment,
     });
+  }
+  if (UtsGitLabForgeRetirementTargetSchema.safeParse(input.target).success) {
+    const environment = utsBrowserSessionServingEnvironment();
+    if (
+      environment === null ||
+      (environment === 'development'
+        ? deployment.issuer !== LOCAL_STS_ISSUER
+        : deployment.environment !== environment)
+    )
+      return false;
+    // The web app retires a GitLab forge grant only once its active integration no longer binds it.
+    const integrationId = input.target.slice('gitlab-credential:'.length);
+    const [integration] = await db
+      .select({
+        bound: sql<boolean>`COALESCE(${integrations.metadata}->${GITLAB_FORGE_GRANT_METADATA_KEY}::text->>'grant_id' = ${input.grant_id}, false)`,
+      })
+      .from(integrations)
+      .where(
+        and(
+          eq(integrations.id, integrationId),
+          eq(integrations.platform, 'gitlab'),
+          eq(integrations.integration_status, 'active')
+        )
+      )
+      .limit(1);
+    return integration !== undefined && !integration.bound;
   }
   if (input.target.startsWith('installation:')) {
     const environment = utsBrowserSessionServingEnvironment();

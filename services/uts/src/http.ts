@@ -88,7 +88,7 @@ import {
 } from './workflow-grants/routes';
 import { workflowGrantAccess } from './workflow-grants/store';
 import { handleWorkSourceDerive, handleWorkSourceRevoke } from './workflow-grants/work-source';
-import { revokeGitHubForgeGrant, workSources } from './workflow-grants/work-source-store';
+import { revokeGitForgeGrant, workSources } from './workflow-grants/work-source-store';
 import {
   botRuntimeLinkValidator,
   workGrantLinkValidator,
@@ -613,10 +613,8 @@ export async function handleRequest(
       store: workSources(binding.connectionString, ctx),
       publish: feedPublisher(env, config, ctx),
       validateWebRevocation: workGrantLinkValidator(env.STS, config, ctx),
-      ...(env.UTS_GITHUB_USER_FORGE_RETIREMENTS === 'on' && {
-        revokeGitHubForgeGrant: (grantId: string) =>
-          revokeGitHubForgeGrant(binding.connectionString, ctx, config.environment, grantId),
-      }),
+      revokeGitForgeGrant: (grantId: string, scope: string) =>
+        revokeGitForgeGrant(binding.connectionString, ctx, config.environment, grantId, scope),
     });
   }
   if (account !== null) {

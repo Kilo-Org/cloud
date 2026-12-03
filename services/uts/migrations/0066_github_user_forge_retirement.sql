@@ -13,6 +13,7 @@ AS $$
         'user-data-export:exports.download',
         'git-token-service:github-user-authorizations.disconnect',
         'git-token-service:github-user-authorizations.read',
+        'git-token-service:gitlab.credentials.read',
         'pages-dev:tools.use',
         'kilo-api:mcp.read',
         'cloud-agent-next:review-session.start',
@@ -41,7 +42,7 @@ AS $$
   ))
 $$;
 
-CREATE FUNCTION uts.revoke_github_user_forge_grant(p_environment text, p_grant uuid)
+CREATE FUNCTION uts.revoke_git_forge_grant(p_environment text, p_grant uuid, p_scope text)
 RETURNS TABLE (outcome text, feed_entries jsonb)
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -53,8 +54,11 @@ BEGIN
   SELECT * INTO g FROM uts.workflow_grants WHERE id = p_grant FOR UPDATE;
   IF FOUND THEN
     IF g.purpose <> 'git-forge' OR g.requesting_workload <> 'web'
-      OR g.org_id IS NOT NULL
-      OR g.allowed_scopes <> ARRAY['git-token-service:github-user-authorizations.read']::text[] THEN
+      OR g.allowed_scopes <> ARRAY[p_scope]::text[]
+      OR p_scope NOT IN (
+        'git-token-service:github-user-authorizations.read',
+        'git-token-service:gitlab.credentials.read'
+      ) THEN
       RETURN QUERY SELECT 'not_found'::text, '[]'::jsonb;
       RETURN;
     END IF;
@@ -73,5 +77,5 @@ BEGIN
 END
 $$;
 
-REVOKE ALL ON FUNCTION uts.revoke_github_user_forge_grant(text, uuid) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION uts.revoke_github_user_forge_grant(text, uuid) TO uts_app;
+REVOKE ALL ON FUNCTION uts.revoke_git_forge_grant(text, uuid, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION uts.revoke_git_forge_grant(text, uuid, text) TO uts_app;

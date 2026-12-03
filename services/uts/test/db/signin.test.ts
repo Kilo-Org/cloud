@@ -1246,7 +1246,7 @@ describe('one-time tickets', () => {
   it('mint a mapped audience ticket only from a grant holding its scope, under the organization rule', async () => {
     const STREAM_SCOPE = 'cloud-agent-next:stream';
     const accountId = await insertAccount(owner);
-    const grant = await firstPartyGrant(accountId, ['gateway:models.read', STREAM_SCOPE]);
+    const grant = await firstPartyGrant(accountId, [STREAM_SCOPE, 'gateway:models.read']);
     const issue = (
       overrides: Partial<Parameters<TicketStore['issueForScope']>[0]> = {},
       from = grant
@@ -1266,12 +1266,24 @@ describe('one-time tickets', () => {
         ...overrides,
       });
     const redeem = (ticket: string) =>
-      tickets.redeem(environment, sha256(ticket), 'cloud-agent-stream', 'stream', 'stream:session-1');
+      tickets.redeem(
+        environment,
+        sha256(ticket),
+        'cloud-agent-stream',
+        'stream',
+        'stream:session-1'
+      );
 
     const ticket = token();
     expect((await issue({ ticketHash: sha256(ticket) })).outcome).toBe('issued');
     expect(
-      await tickets.redeem(environment, sha256(ticket), 'cloud-agent-stream', 'stream', 'stream:session-2')
+      await tickets.redeem(
+        environment,
+        sha256(ticket),
+        'cloud-agent-stream',
+        'stream',
+        'stream:session-2'
+      )
     ).toEqual({ outcome: 'unknown' });
     expect(await redeem(ticket)).toMatchObject({
       outcome: 'redeemed',

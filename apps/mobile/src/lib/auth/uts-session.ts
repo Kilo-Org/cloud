@@ -13,12 +13,7 @@ import { isCurrentAuthEpoch } from './auth-epoch';
 import { isSignOutTeardownActive } from './auth-transition-state';
 import { readStoredValueWithRetry } from './secure-store-read';
 import { deleteStoredValue, writeStoredValue } from './secure-store-value';
-import {
-  MOBILE_SCOPES,
-  mobileUtsConfig,
-  PROFILE_SCOPE,
-  STREAM_TICKET_SCOPE,
-} from './uts-config';
+import { MOBILE_SCOPES, mobileUtsConfig, PROFILE_SCOPE, STREAM_TICKET_SCOPE } from './uts-config';
 import { MobileUtsError } from './uts-error';
 import {
   readScopedTokens,

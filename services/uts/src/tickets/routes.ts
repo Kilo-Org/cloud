@@ -14,7 +14,12 @@ import {
 import { z } from 'zod';
 import type { UtsConfig } from '../env';
 import { requestFirstPartyClient } from '../oauth/clients';
-import { classifyFailure, failureResponse, oauthError, temporarilyUnavailable } from '../oauth/errors';
+import {
+  classifyFailure,
+  failureResponse,
+  oauthError,
+  temporarilyUnavailable,
+} from '../oauth/errors';
 import { readForm } from '../oauth/params';
 import { firstPartyProof, replayedDpopProof } from '../oauth/proof';
 import { grantError, required } from '../oauth/token-endpoint';

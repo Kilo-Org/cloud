@@ -251,7 +251,9 @@ async function launchBot({
   const stub = sessions.getByName(sessionDoName(GRANT_OWNER, sessionId));
   const peer = new FakeSandboxPeer();
   let published = 0;
-  let initialInput: Parameters<SandboxSessionV2['createSessionWithInitialAdmission']>[0] | undefined;
+  let initialInput:
+    | Parameters<SandboxSessionV2['createSessionWithInitialAdmission']>[0]
+    | undefined;
   const registered = await runInDurableObject(stub, async (instance, state) => {
     Object.assign(instance.env, {
       NEXTAUTH_SECRET: SECRET,

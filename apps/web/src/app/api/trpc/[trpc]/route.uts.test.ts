@@ -1351,7 +1351,11 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
     await data(await mutate('user.unregisterPushToken', { registration: owned.expo }, otherToken));
     await data(await mutate('user.unregisterPushToken', { token: push }, otherToken));
     await data(await mutate('user.unregisterActivityToken', { token: activity }, otherToken));
-    const claim = await mutate('user.registerPushToken', { token: push, platform: 'ios' }, otherToken);
+    const claim = await mutate(
+      'user.registerPushToken',
+      { token: push, platform: 'ios' },
+      otherToken
+    );
     const [claimItem] = (await claim.json()) as BatchItem[];
     expect(claimItem?.error?.data?.code).toBe('CONFLICT');
 

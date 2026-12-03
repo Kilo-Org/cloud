@@ -226,6 +226,10 @@ export type DeviceExchangeResult =
 
 export type SignInStore = {
   readSession(sessionTokenHash: Uint8Array): Promise<BrowserSession | null>;
+  selectedOrganizationSsoIsCurrent(
+    session: BrowserSession,
+    organizationId: string
+  ): Promise<boolean>;
   endSession(environment: UtsEnvironment, sessionTokenHash: Uint8Array): Promise<FeedEntry[]>;
   createChallenge(input: ChallengeInput): Promise<ChallengeResult>;
   readAssertion(input: AssertionInput): Promise<AssertionRead>;
@@ -416,6 +420,15 @@ export function identityStoreSignIn(store: IdentityStore): SignInStore {
             authTime: row.session_auth_time,
             amr: row.session_amr,
           };
+    },
+
+    async selectedOrganizationSsoIsCurrent(session, organizationId) {
+      const row = await one(
+        'SELECT EXISTS (SELECT 1 FROM uts.selected_org_sso_from_browser($1, $2, $3, $4)) AS current',
+        [session.sessionId, session.accountId, organizationId, session.authTime],
+        z.object({ current: z.boolean() })
+      );
+      return row.current;
     },
 
     async endSession(environment, sessionTokenHash) {

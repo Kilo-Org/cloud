@@ -34,7 +34,7 @@ export type LegacyHomeWidgetCredential = {
   expiresAt: number;
 };
 
-export type LegacyRefreshRevocation = {
+type LegacyRefreshRevocation = {
   scopeKey: string;
   authEpoch: number;
   orgConfirmationEpoch: number;

@@ -623,6 +623,10 @@ organization, if present, and carries `act.sub = cloud-agent-next`. Direct infer
 the Kilo MCP exchange do not change. The session read scope does not delegate: reads never mint
 inference, and only the write scope carries `delegatesTo`.
 
+UTS stores the earliest of `session_deadline`, 24 hours after the exchange, and the expiry of the
+subject's refresh grant. It refuses a past `session_deadline`, a refresh grant that is revoked,
+expired, idle or ends before the first token, and a revoked device session.
+
 Call `POST /internal/delegations/renew` with JSON `{ "delegation_id": "<uuid>" }` and a
 Cloud Agent Next STS token for `uts` with scope `uts:delegation-renew`. Renewal returns the token
 exchange response without a new delegation ID and never extends past the session deadline. A

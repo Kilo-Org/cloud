@@ -303,6 +303,11 @@ describe('spawnCloudAgentSession delegation', () => {
                 scope: 'bot-session-callback',
                 resourceParts: ['request-1'],
               }),
+              'X-Bot-Callback-Proof': await deriveCallbackToken({
+                secret,
+                scope: 'bot-session-callback-proof',
+                resourceParts: ['request-1', '0'],
+              }),
             },
           }),
         })

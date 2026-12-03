@@ -207,7 +207,7 @@ Verify the running local app and capture request counts.
 
 ### Implementation and local evidence
 
-- Migration `0378_workspace_read_model` adds tab state and activity. Its four concurrent indexes are on `cli_sessions_v2` and `cloud_agent_session_runs`. Existing rows need no backfill because reads also use the newest root chat.
+- Migration `0425_workspace_read_model` adds tab state and activity. Its four concurrent indexes are on `cli_sessions_v2` and `cloud_agent_session_runs`. Existing rows need no backfill because reads also use the newest root chat.
 - Workspace reads classify compact directory signals before loading selected tab summaries. PR reads run per workspace, not per chat.
 - Summary refresh reads status and run signals only for the requested connected stacks. Chat pagination uses creation time and the session ID, including PostgreSQL microseconds.
 - Summaries return at most 50 recent chats plus the root, latest open chat, and activity source. They report the exact total and whether the preview omits tabs. The selected workspace uses paged chat data to restore the full open and closed tab order. Activity polling does not reload those pages unless tab state or membership changes.

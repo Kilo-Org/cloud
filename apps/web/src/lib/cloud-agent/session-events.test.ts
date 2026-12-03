@@ -2,6 +2,7 @@ import {
   generateBoundedInternalServiceToken,
   generatePurposeLabelledInternalServiceToken,
 } from '@/lib/auth/kilo-token-signing';
+import { captureException } from '@sentry/nextjs';
 import { notifyCliSessionRenamed, queueWorkspaceUpdates } from './session-events';
 
 const mockAfter = jest.fn();
@@ -41,6 +42,22 @@ it('queues unique workspace events in bounded authenticated batches after the re
   });
   expect(bodies.map(body => body.worktreeIds.length)).toEqual([200, 200, 1]);
   expect(bodies.flatMap(body => body.worktreeIds)).toEqual(worktreeIds);
+});
+
+it('records a refused workspace notification by status without logging workspace IDs', async () => {
+  mockAfter.mockClear();
+  mockFetch.mockReset().mockResolvedValue({ ok: false, status: 404 });
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    queueWorkspaceUpdates({ userId: 'user-1', organizationId: null }, ['worktree-example']);
+    await mockAfter.mock.calls[0][0]();
+    expect(warn.mock.calls).toEqual([[{ event: 'workspace_update_notify_failed', status: 404 }]]);
+    expect(captureException).toHaveBeenCalledWith(expect.any(Error), {
+      tags: { source: 'workspace-update-notification' },
+    });
+  } finally {
+    warn.mockRestore();
+  }
 });
 
 describe('notifyCliSessionRenamed', () => {

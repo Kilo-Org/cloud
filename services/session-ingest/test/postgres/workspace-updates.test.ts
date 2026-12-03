@@ -113,7 +113,7 @@ beforeEach(async () => {
 async function notify(
   organization: string | null,
   userId = owner,
-  worktreeIds?: readonly string[]
+  worktreeIds: readonly string[] = [worktreeId]
 ) {
   const app = new Hono<ApiContext>();
   app.use('*', async (c, next) => {
@@ -122,12 +122,12 @@ async function notify(
   });
   app.route('/api', api);
   return app.fetch(
-    new Request(`http://local/api/workspaces/${worktreeIds ? 'notify' : `${worktreeId}/notify`}`, {
+    new Request('http://local/api/workspaces/notify', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         organizationId: organization,
-        ...(worktreeIds ? { worktreeIds } : {}),
+        worktreeIds,
       }),
     }),
     env
@@ -139,17 +139,14 @@ async function readWorkspace() {
   return result.rows[0];
 }
 
-describe.each(['single', 'batch'] as const)('%s workspace update access boundaries', mode => {
-  const request = (organization: string | null, userId = owner) =>
-    notify(organization, userId, mode === 'batch' ? [worktreeId] : undefined);
-
+describe('workspace update access boundaries', () => {
   it('notifies owned personal tombstones without changing the workspace', async () => {
     await client.db.execute(sql`
       UPDATE pg_temp.cloud_agent_worktrees
       SET deletion_started_at = now(), deletion_completed_at = now()
     `);
     const before = await readWorkspace();
-    const response = await request(null);
+    const response = await notify(null);
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ delivered: 2 });
     expect(notifyWorkspaceUpdates).toHaveBeenCalledWith([worktreeId]);
@@ -157,8 +154,8 @@ describe.each(['single', 'batch'] as const)('%s workspace update access boundari
   });
 
   it('rejects another owner and an inexact organization scope', async () => {
-    expect((await request(null, otherOwner)).status).toBe(404);
-    expect((await request(organizationId)).status).toBe(404);
+    expect((await notify(null, otherOwner)).status).toBe(404);
+    expect((await notify(organizationId)).status).toBe(404);
     expect(notifyWorkspaceUpdates).not.toHaveBeenCalled();
   });
 
@@ -166,18 +163,29 @@ describe.each(['single', 'batch'] as const)('%s workspace update access boundari
     await client.db.execute(sql`
       UPDATE pg_temp.cloud_agent_worktrees SET organization_id = ${organizationId}
     `);
-    expect((await request(organizationId)).status).toBe(404);
+    expect((await notify(organizationId)).status).toBe(404);
     await client.db.execute(sql`
       INSERT INTO pg_temp.organization_memberships (organization_id, kilo_user_id, role)
       VALUES (${organizationId}, ${owner}, 'member')
     `);
-    expect((await request(null)).status).toBe(404);
-    expect((await request(organizationId)).status).toBe(200);
+    expect((await notify(null)).status).toBe(404);
+    expect((await notify(parentOrganizationId)).status).toBe(404);
+    expect(notifyWorkspaceUpdates).not.toHaveBeenCalled();
+    expect((await notify(organizationId)).status).toBe(200);
+    expect(notifyWorkspaceUpdates).toHaveBeenCalledWith([worktreeId]);
+    await client.db.execute(sql`DELETE FROM pg_temp.organization_memberships`);
+    notifyWorkspaceUpdates.mockClear();
+    expect((await notify(organizationId)).status).toBe(404);
+    expect(notifyWorkspaceUpdates).not.toHaveBeenCalled();
+    await client.db.execute(sql`
+      INSERT INTO pg_temp.organization_memberships (organization_id, kilo_user_id, role)
+      VALUES (${organizationId}, ${owner}, 'member')
+    `);
     await client.db.execute(sql`
       UPDATE pg_temp.organizations SET deleted_at = now() WHERE id = ${organizationId}
     `);
-    expect((await request(organizationId)).status).toBe(404);
-    expect(notifyWorkspaceUpdates).toHaveBeenCalledTimes(1);
+    expect((await notify(organizationId)).status).toBe(404);
+    expect(notifyWorkspaceUpdates).not.toHaveBeenCalled();
   });
 
   it('allows inherited parent access only for an eligible role and active parent', async () => {
@@ -188,13 +196,13 @@ describe.each(['single', 'batch'] as const)('%s workspace update access boundari
       INSERT INTO pg_temp.organization_memberships (organization_id, kilo_user_id, role)
       VALUES (${parentOrganizationId}, ${owner}, 'member')
     `);
-    expect((await request(organizationId)).status).toBe(404);
+    expect((await notify(organizationId)).status).toBe(404);
     await client.db.execute(sql`UPDATE pg_temp.organization_memberships SET role = 'owner'`);
-    expect((await request(organizationId)).status).toBe(200);
+    expect((await notify(organizationId)).status).toBe(200);
     await client.db.execute(sql`
       UPDATE pg_temp.organizations SET deleted_at = now() WHERE id = ${parentOrganizationId}
     `);
-    expect((await request(organizationId)).status).toBe(404);
+    expect((await notify(organizationId)).status).toBe(404);
     expect(notifyWorkspaceUpdates).toHaveBeenCalledTimes(1);
   });
 });

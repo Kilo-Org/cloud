@@ -615,6 +615,7 @@ async function notifyWorkspaceUpdates(
       )
     );
   if (new Set(workspaces.map(workspace => workspace.worktreeId)).size !== worktreeIds.length) {
+    console.warn({ event: 'workspace_update_notify_refused', count: worktreeIds.length });
     return c.json({ success: false, error: 'workspace_not_found' }, 404);
   }
 
@@ -635,7 +636,6 @@ api.post('/workspaces/notify', bodyLimit({ maxSize: 16 * 1024 }), async c => {
   if (!body.success) return c.json({ success: false, error: 'Invalid body' }, 400);
   return notifyWorkspaceUpdates(c, body.data.organizationId, body.data.worktreeIds);
 });
-
 
 api.post('/session', zodJsonValidator(createSessionSchema), async c => {
   const body = c.req.valid('json');

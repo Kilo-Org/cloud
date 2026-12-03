@@ -514,6 +514,8 @@ const MigrationRunGrantSchema = z.strictObject({ grant: z.literal(MIGRATION_RUN_
 
 export const KILO_BENCH_READ_GRANT = 'kilo-bench-read';
 const KiloBenchReadGrantSchema = z.strictObject({ grant: z.literal(KILO_BENCH_READ_GRANT) });
+const RELEASE_SMOKE_JOB = `${GITHUB_LEGACY_SUBJECT_REPOSITORY.repository}/.github/workflows/smoke-test.yml@${GITHUB_PRODUCTION_REF}`;
+const RELEASE_SMOKE_PUBLISH = `${GITHUB_LEGACY_SUBJECT_REPOSITORY.repository}/.github/workflows/publish.yml@${GITHUB_PRODUCTION_REF}`;
 
 export type MigrationRunGrant = z.infer<typeof MigrationRunGrantSchema>;
 
@@ -684,6 +686,7 @@ function dynamicProblems(policy: Policy, pins: CloudflareDeployPins): string[] {
   if (hasDuplicates(policy.dynamic.map(entry => entry.grant))) {
     problems.push('dynamic lists a grant twice');
   }
+  const { identity } = policy;
   for (const entry of policy.dynamic) {
     if (entry.grant === CLOUDFLARE_DEPLOY_GRANT) {
       problems.push(...cloudflareDeployProblems(policy, entry, pins));
@@ -696,11 +699,21 @@ function dynamicProblems(policy: Policy, pins: CloudflareDeployPins): string[] {
     if (entry.grant === KILO_BENCH_READ_GRANT) {
       if (
         policy.workload !== 'ci-kilocode-release-smoke' ||
-        policy.identity.kind !== 'github-oidc' ||
-        policy.identity.environment !== 'release' ||
-        !sameList(policy.environments, ['production'])
+        !sameList(policy.environments, ['production']) ||
+        identity.kind !== 'github-oidc' ||
+        identity.repository !== GITHUB_LEGACY_SUBJECT_REPOSITORY.repository ||
+        identity.repositoryId !== GITHUB_LEGACY_SUBJECT_REPOSITORY.repositoryId ||
+        identity.repositoryOwnerId !== GITHUB_LEGACY_SUBJECT_REPOSITORY.repositoryOwnerId ||
+        identity.environment !== 'release' ||
+        !sameList(identity.refs, [GITHUB_PRODUCTION_REF]) ||
+        !sameList(identity.jobWorkflowRefs, [RELEASE_SMOKE_JOB]) ||
+        !identity.callerWorkflowRefs ||
+        !sameList(identity.callerWorkflowRefs, [RELEASE_SMOKE_JOB, RELEASE_SMOKE_PUBLISH]) ||
+        !sameList(identity.events, ['workflow_dispatch']) ||
+        identity.jobWorkflowEvents !== undefined ||
+        identity.directWorkflow !== undefined
       ) {
-        problems.push(`${KILO_BENCH_READ_GRANT} is only for the production release smoke policy`);
+        problems.push(`${KILO_BENCH_READ_GRANT} requires the exact production release smoke identity`);
       }
       continue;
     }

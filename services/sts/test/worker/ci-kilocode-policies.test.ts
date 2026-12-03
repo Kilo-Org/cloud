@@ -358,6 +358,31 @@ describe('shipped Kilo-Org/kilocode policies', () => {
     }
   });
 
+  it.each([
+    { repository: 'Kilo-Org/other' },
+    { repositoryId: '1' },
+    { repositoryOwnerId: '1' },
+    { environment: 'release-keys' },
+    { refs: [MAIN, V2] },
+    { jobWorkflowRefs: [pinned('smoke-test.yml'), pinned('other.yml')] },
+    { callerWorkflowRefs: undefined },
+    { callerWorkflowRefs: [pinned('smoke-test.yml'), pinned('publish.yml'), pinned('other.yml')] },
+    { events: ['workflow_dispatch', 'push'] },
+    { jobWorkflowEvents: { [pinned('smoke-test.yml')]: ['push'] } },
+    { directWorkflow: true },
+  ])('binds benchmark checkout to the release smoke identity: %j', change => {
+    const policy = policyIndex.get('production', 'ci-kilocode-release-smoke');
+    if (!policy) throw new Error('release smoke policy missing');
+    expect(() =>
+      loadPolicies({
+        'ci-kilocode-release-smoke.yaml': JSON.stringify({
+          ...policy,
+          identity: { ...policy.identity, ...change },
+        }),
+      })
+    ).toThrow(/kilo-bench-read requires the exact production release smoke identity/);
+  });
+
   it('admits only standalone dispatch or the publish caller for the release smoke job', async () => {
     const { verify } = await fixture('production');
     const base = {

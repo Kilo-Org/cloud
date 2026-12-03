@@ -59,6 +59,11 @@
     // a missing origin fails closed (src/env.ts). Web reads the same switch name.
     "UTS_BROWSER_SESSIONS": "on",
     "UTS_GUIDED_WEB_ORIGIN": "https://app.kilo.ai",
+    // The D206 readiness arm's removal and hold legs, each independently revertible. Credential
+    // removals and durable subject authority holds stay paused unless their gate is on, and the arm
+    // also requires UTS_WEB_AUTHORITY_CALLERS, so both stay dormant until the Web gate is enabled.
+    "UTS_CREDENTIAL_REMOVAL_SYNC_MODE": "on",
+    "UTS_AUTHORITY_HOLD_MODE": "on",
     // Benchmark keeps its pinned catalog and inference access. Release smoke may only mint
     // inference for its separate, capped fixture organization.
     "RELEASE_SMOKE_PAYER_ORGANIZATION_ID": "94947e28-8963-4217-9d15-da7c0531023a",

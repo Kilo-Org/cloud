@@ -28,6 +28,7 @@ import {
   runtimeProxyClaimsMatchFence,
   sameRuntimeProxyControlBinding,
   sameRuntimeProxyPhysicalBinding,
+  isUtsRuntimeHandle,
   verifyRuntimeCredentialProxyHandle,
   verifyRuntimeCredentialProxyHandleWithSecret,
   type RuntimeProxyFence,
@@ -57,6 +58,9 @@ export type RuntimeProxyBacking = Pick<
   RuntimeAuthorization,
   'id' | 'userId' | 'resourceId' | 'state' | 'delegationExpiresAt'
 >;
+
+/** The issuance context the Sandbox DO sends with each handle request; not part of the handle. */
+export type RuntimeProxyIssuance = { attemptId: string };
 
 export type RuntimeProxyCredential = {
   token: string;
@@ -97,11 +101,19 @@ export async function confirmRuntimeProxyAuthorizationDenial(input: {
   authorization: () => Promise<Pick<RuntimeAuthorization, 'id'> | null>;
   allocation: (sandboxId: string) => Promise<AllocationView | null>;
   route: (sandboxId: string) => Promise<ControlPlaneRouteView['state']>;
+  /** The session's handle issuer, chosen by its runtime kind; defaults to the selected one. */
+  issuer?: 'legacy' | 'uts' | null;
 }): Promise<RuntimeProxyAuthorizationDenial | null> {
-  const issuer = localCredentialIssuer(input.env.RUNTIME_HANDLE_ISSUER);
+  const issuer =
+    input.issuer === undefined
+      ? localCredentialIssuer(input.env.RUNTIME_HANDLE_ISSUER)
+      : input.issuer;
   let claims;
   if (issuer === 'uts') {
-    claims = await verifyRuntimeCredentialProxyHandle(input.env, input.handle, input.ctx);
+    // Only a UTS handle: a Worker-signed one is a bot runtime's, never this session's.
+    claims = isUtsRuntimeHandle(input.handle)
+      ? await verifyRuntimeCredentialProxyHandle(input.env, input.handle, input.ctx)
+      : null;
   } else if (issuer === 'legacy') {
     const secret = await readCloudAgentNextSecret(input.env, 'NEXTAUTH_SECRET', input.ctx);
     if (secret.length === 0) throw new Error('Runtime proxy signing secret is empty');
@@ -222,6 +234,10 @@ export async function issuePersistedRuntimeProxyGrant(input: {
   mode: RuntimeProxyGrant['mode'];
   /** The UTS sandbox grant's reserved session key; UTS refuses a handle without it. */
   sandboxSessionKey?: string;
+  /** The session's handle issuer, chosen by its runtime kind; defaults to the selected one. */
+  issuer?: 'legacy' | 'uts' | null;
+  /** The session verified its stored bot reservation: the Worker-signed handle says so. */
+  botRuntime?: boolean;
   now?: number;
 }): Promise<RuntimeProxyGrantIssuance> {
   const now = input.now ?? Date.now();
@@ -238,7 +254,10 @@ export async function issuePersistedRuntimeProxyGrant(input: {
     delegationExpiresAt <= now
   )
     return null;
-  const issuer = localCredentialIssuer(input.env.RUNTIME_HANDLE_ISSUER);
+  const issuer =
+    input.issuer === undefined
+      ? localCredentialIssuer(input.env.RUNTIME_HANDLE_ISSUER)
+      : input.issuer;
   if (issuer === null) return null;
   const persistUtsHandle = async (grant: RuntimeProxyGrant, issuedAt: number) => {
     const { allocationId, ...fence } = current.fence;
@@ -330,7 +349,13 @@ export async function issuePersistedRuntimeProxyGrant(input: {
       return persistUtsHandle(refreshed, existingIssuedAt);
     }
     if (refreshed !== stored) await input.storage.put(RUNTIME_PROXY_GRANT_KEY, refreshed);
-    return issueRuntimeCredentialProxyHandle(input.env, refreshed, existingIssuedAt, input.ctx);
+    return issueRuntimeCredentialProxyHandle(
+      input.env,
+      refreshed,
+      existingIssuedAt,
+      input.ctx,
+      input.botRuntime
+    );
   }
   const issuedAt = now;
   const { fence, ...identity } = current;
@@ -348,7 +373,7 @@ export async function issuePersistedRuntimeProxyGrant(input: {
     return persistUtsHandle(grant, issuedAt);
   }
   await input.storage.put(RUNTIME_PROXY_GRANT_KEY, grant);
-  return issueRuntimeCredentialProxyHandle(input.env, grant, issuedAt, input.ctx);
+  return issueRuntimeCredentialProxyHandle(input.env, grant, issuedAt, input.ctx, input.botRuntime);
 }
 
 export async function resolvePersistedRuntimeProxyCredential(input: {
@@ -360,6 +385,13 @@ export async function resolvePersistedRuntimeProxyCredential(input: {
   authorization: () => Promise<RuntimeProxyBacking | null>;
   fence: () => Promise<RuntimeProxyFence | null>;
   token: (secret: string, beforeRenew: () => Promise<boolean>) => Promise<string | null>;
+  /**
+   * The token is minted fresh for this request (a C5 sandbox grant destination): the fence is read
+   * before it, and the request mints exactly once and reuses that token.
+   */
+  mintsPerRequest?: boolean;
+  /** The session's handle issuer, chosen by its runtime kind; defaults to the selected one. */
+  issuer?: 'legacy' | 'uts' | null;
   now?: number;
 }): Promise<RuntimeProxyCredential | null> {
   const now = input.now ?? Date.now();
@@ -367,10 +399,15 @@ export async function resolvePersistedRuntimeProxyCredential(input: {
   const secret = await readCloudAgentNextSecret(input.env, 'NEXTAUTH_SECRET', input.ctx).catch(
     () => null
   );
-  const issuer = localCredentialIssuer(input.env.RUNTIME_HANDLE_ISSUER);
+  const issuer =
+    input.issuer === undefined
+      ? localCredentialIssuer(input.env.RUNTIME_HANDLE_ISSUER)
+      : input.issuer;
   const claims =
     issuer === 'uts'
-      ? await verifyRuntimeCredentialProxyHandle(input.env, input.handle, input.ctx)
+      ? isUtsRuntimeHandle(input.handle)
+        ? await verifyRuntimeCredentialProxyHandle(input.env, input.handle, input.ctx)
+        : null
       : issuer === 'legacy'
         ? verifyRuntimeCredentialProxyHandleWithSecret(secret, input.handle)
         : null;
@@ -431,6 +468,10 @@ export async function resolvePersistedRuntimeProxyCredential(input: {
     return renewalStarted;
   };
   const readToken = () => input.token(secret, beforeRenew);
+  if (input.mintsPerRequest) {
+    grantFence = readGrantFence();
+    if (!(await grantFence)) return null;
+  }
   const backingToken = await readToken().catch(async (error: unknown) => {
     if (grantFence) throw error;
     grantFence = readGrantFence();
@@ -448,11 +489,16 @@ export async function resolvePersistedRuntimeProxyCredential(input: {
     context: current,
     token: backingToken,
     now,
-    renew: async () => (await readToken()) ?? '',
+    renew: input.mintsPerRequest ? async () => backingToken : async () => (await readToken()) ?? '',
   });
   if (!resolved?.token) return reject('resolve', { metadata, fence });
 
-  const latestFence = renewalStarted || 'fence' in claims ? await input.fence() : fence;
+  const latestFence =
+    renewalStarted || input.mintsPerRequest || 'fence' in claims ? await input.fence() : fence;
+  // A per-request mint is used only if the fence it was minted under still holds.
+  if (input.mintsPerRequest && JSON.stringify(latestFence) !== JSON.stringify(fence)) {
+    return reject('fence', { metadata, fence: latestFence });
+  }
   const [latestMetadata, latestAuthorization, latestGrant] = await Promise.all([
     input.metadata(),
     input.authorization(),

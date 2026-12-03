@@ -435,7 +435,11 @@ export class NotificationChannelDO extends DurableObject<Env> {
           candidates.map(message => {
             const row = grantOf.get(String(message.to));
             // Every message was built from a token row; one that was not is never sent.
-            return { message, userId: input.userId, utsSid: row === undefined ? 'unlisted' : row.utsSid };
+            return {
+              message,
+              userId: input.userId,
+              utsSid: row === undefined ? 'unlisted' : row.utsSid,
+            };
           }),
           liveness
         )

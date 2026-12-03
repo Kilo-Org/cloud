@@ -130,6 +130,7 @@ describe('notifications wrangler.jsonc', () => {
         entrypoint: 'FeedReader',
         props: { caller: 'notifications' },
       },
+      { binding: 'UTS', service: 'uts' },
     ]);
     expect(production.secrets_store_secrets).toEqual([
       {

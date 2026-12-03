@@ -173,7 +173,9 @@ describe('sendPushNotifications', () => {
     };
     sendPushNotificationsAsync
       .mockResolvedValueOnce([rateLimited, rateLimited])
-      .mockResolvedValueOnce([{ status: 'error', message: 'Gone', details: { error: 'DeviceNotRegistered' } }]);
+      .mockResolvedValueOnce([
+        { status: 'error', message: 'Gone', details: { error: 'DeviceNotRegistered' } },
+      ]);
     const readmit = vi.fn(async (retried: ExpoPushMessage[]) =>
       retried.filter(candidate => candidate.to !== revoked.to)
     );

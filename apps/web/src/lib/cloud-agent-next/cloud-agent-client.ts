@@ -87,6 +87,8 @@ import {
 import type { PreviewTarget } from '@cloud-agent-shared/preview-target';
 import {
   readCloudAgentErrorFields,
+  UNCONFIRMED_SESSION_REGISTRATION_MESSAGE,
+  isUnconfirmedInitialAdmission,
   workspaceStopRetryMessage,
 } from '@kilocode/app-shared/cloud-agent-error';
 import { isTRPCErrorCode } from './cloud-agent-error';
@@ -552,8 +554,7 @@ export class CloudAgentBillingError extends Error {
 }
 
 /**
- * The worker answers these six codes, and a 404, to a delete the caller may
- * report itself instead of swallowing.
+ * Delete failures the caller can act on instead of treating deletion as unconfirmed.
  */
 const DELETE_SESSION_VISIBLE_CODES = new Set<TRPC_ERROR_CODE_KEY>([
   'NOT_FOUND',
@@ -562,6 +563,7 @@ const DELETE_SESSION_VISIBLE_CODES = new Set<TRPC_ERROR_CODE_KEY>([
   'UNAUTHORIZED',
   'PRECONDITION_FAILED',
   'BAD_REQUEST',
+  'SERVICE_UNAVAILABLE',
 ]);
 
 function isDeleteSessionFailureVisible(error: unknown): boolean {
@@ -573,7 +575,7 @@ function isDeleteSessionFailureVisible(error: unknown): boolean {
 /**
  * Re-throws a Cloud Agent error as a TRPCError for the web tRPC response.
  * Billing errors keep their billing status. A worker 4xx error keeps its tRPC
- * code and message; tRPC reports any other error as a 500.
+ * code and message, as does the known unconfirmed-admission response.
  */
 export function rethrowCloudAgentError(error: unknown): never {
   if (error instanceof CloudAgentBillingError) {
@@ -598,7 +600,10 @@ export function rethrowCloudAgentError(error: unknown): never {
     const { code } = readCloudAgentErrorFields(error);
     if (code !== undefined && isTRPCErrorCode(code)) {
       const workerError = new TRPCError({ code, message: error.message, cause: error });
-      if (getHTTPStatusCodeFromError(workerError) < 500) {
+      if (
+        getHTTPStatusCodeFromError(workerError) < 500 ||
+        isUnconfirmedInitialAdmission(code, error.message)
+      ) {
         throw workerError;
       }
     }
@@ -1291,6 +1296,17 @@ export class CloudAgentNextClient {
     } catch (error) {
       const normalizedError = normalizeCloudAgentProtocolError(error);
       preserveBillingFailure(normalizedError);
+      if (
+        normalizedError instanceof TRPCClientError &&
+        readCloudAgentErrorFields(normalizedError).code === 'SERVICE_UNAVAILABLE' &&
+        normalizedError.message === UNCONFIRMED_SESSION_REGISTRATION_MESSAGE
+      ) {
+        throw new TRPCError({
+          code: 'SERVICE_UNAVAILABLE',
+          message: UNCONFIRMED_SESSION_REGISTRATION_MESSAGE,
+          cause: normalizedError,
+        });
+      }
 
       console.log('[CloudAgentNextClient.prepareSession] Request failed', {
         elapsed: Date.now() - startTime,

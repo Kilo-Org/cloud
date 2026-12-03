@@ -6,6 +6,7 @@ import { sessionCheckResponseHeaders } from '@kilocode/web-shared/lib/uts-bff/br
 import { sessionIngestResponseHeaders } from '@/lib/session-ingest-client';
 import { rootRouter } from '@/routers/root-router';
 import {
+  hostedRepositoryUtsPolicy,
   kiloApiUtsProcedurePolicy,
   kiloApiUtsResponseMeta,
   presentedUtsScope,
@@ -88,6 +89,7 @@ const handler = async (req: Request): Promise<Response> => {
         const ctx = await createTRPCContext({
           ...opts,
           uts:
+            hostedRepositoryUtsPolicy(req.method, opts.info) ??
             orgPendingInteractionsUtsPolicy(req, opts.info) ??
             kiloApiUtsProcedurePolicy(
               {

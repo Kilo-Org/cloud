@@ -9,6 +9,7 @@ import {
   GuidedAccountImportRequestSchema,
   SelectedOrganizationMobileCurrentRequestSchema,
   type SelectedOrganizationMobileCurrentRequest,
+  GuidedImportStatusRequestSchema,
   type SubjectOperation,
   type SubjectOperationAnswer,
   type SubjectOperationResult,
@@ -32,6 +33,10 @@ import {
   UTS_ORGANIZATION_AUTHORITY_HOLD_PATH,
   UTS_EXACT_IMPORT_REPLAY,
   UTS_EXACT_MAILBOX_REPLAY,
+  UTS_EXACT_PORTABLE_REPLAY,
+  UTS_GUIDED_IMPORT_STATUS_PATH,
+  canAttestPortableImport,
+  type ImportReplayMode,
   UTS_IMPORT_REPLAY_HEADER,
   UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT_SCOPE,
   UTS_SELECTED_ORGANIZATION_MCP_CURRENT_PATH,
@@ -106,6 +111,7 @@ export type InternalDeps = {
 type Route =
   | { kind: 'operation'; operation: SubjectOperation }
   | { kind: 'import' }
+  | { kind: 'import_status' }
   | { kind: 'import_continuity' }
   | { kind: 'authority'; authority: AuthoritySyncKind }
   | { kind: 'hold'; action: AuthorityHoldAction }
@@ -149,6 +155,7 @@ function routeOf(pathname: string): Route | null {
     return authority.success ? { kind: 'authority', authority: authority.data } : null;
   }
   if (pathname === UTS_ACCOUNT_IMPORT_PATH) return { kind: 'import' };
+  if (pathname === UTS_GUIDED_IMPORT_STATUS_PATH) return { kind: 'import_status' };
   if (pathname === UTS_ACCOUNT_IMPORT_CONTINUITY_PATH) return { kind: 'import_continuity' };
   if (pathname === UTS_APP_EVENTS_READ_PATH) return { kind: 'events_read' };
   if (pathname === UTS_APP_EVENTS_ACK_PATH) return { kind: 'events_ack' };
@@ -160,6 +167,7 @@ function scopeOf(route: Route): string {
     case 'operation':
       return UTS_SUBJECT_OPERATIONS[route.operation].scope;
     case 'import':
+    case 'import_status':
     case 'import_continuity':
       return UTS_ACCOUNT_IMPORT_SCOPE;
     case 'authority':
@@ -273,6 +281,7 @@ type RoutedRoute = Exclude<
   {
     kind:
       | 'import'
+      | 'import_status'
       | 'import_continuity'
       | 'readiness'
       | 'organization_hold'
@@ -323,6 +332,20 @@ function workloadRefused(scope: string, workload: string | null): Response {
   return jsonResponse({ error: 'insufficient_scope' }, 403);
 }
 
+function importCohort(deps: InternalDeps, subjects: SubjectDeps, appUserId: string) {
+  const pinned = accountCanaryAdmits(deps.canary, appUserId);
+  if (deps.bulkRequested && (!pinned || deps.canary.environment !== 'production')) {
+    return deps.bulk
+      ? { subjects: deps.bulk.subjects, enforceSsoPolicy: undefined }
+      : bulkNotReady();
+  }
+  if (!pinned) {
+    logAccountCanaryRefused(UTS_ACCOUNT_IMPORT_SCOPE);
+    return accountCanaryRefused();
+  }
+  return { subjects, enforceSsoPolicy: deps.importSsoPolicyEnabled };
+}
+
 /** Answers an `/internal/` route, or null for any other path. */
 export async function handleInternalRequest(
   request: Request,
@@ -339,7 +362,10 @@ export async function handleInternalRequest(
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
   }
-  if ((route.kind === 'import' || route.kind === 'authority') && !deps.authoritySyncEnabled) {
+  if (
+    (route.kind === 'import' || route.kind === 'import_status' || route.kind === 'authority') &&
+    !deps.authoritySyncEnabled
+  ) {
     return unavailable(AUTHORITY_SYNC_PAUSED_RETRY_SECONDS);
   }
   if (route.kind === 'hold' && (!deps.authoritySyncEnabled || !deps.authorityHoldEnabled)) {
@@ -435,6 +461,26 @@ export async function handleInternalRequest(
       : bulkNotReady();
   }
   if (deps.subjects === null) return unavailable(NO_VERIFIER_RETRY_SECONDS);
+  if (route.kind === 'import_status') {
+    if (check.workload !== 'web') return workloadRefused(scope, check.workload);
+    if (!deps.guidedReplayEnabled) return unavailable(AUTHORITY_SYNC_PAUSED_RETRY_SECONDS);
+    const status = GuidedImportStatusRequestSchema.safeParse(body);
+    if (!status.success) return invalidRequest();
+    const appUserId = status.data.app_user_id;
+    const cohort = importCohort(deps, deps.subjects, appUserId);
+    if (cohort instanceof Response) return cohort;
+    const { subjects, environment } = cohort.subjects;
+    try {
+      const imported = await subjects(store =>
+        store.readGuidedImportStatus(appUserId, environment)
+      );
+      return imported === null
+        ? bulkNotReady()
+        : jsonResponse({ imported }, 200, { 'Cache-Control': 'no-store' });
+    } catch {
+      return unavailable(NO_VERIFIER_RETRY_SECONDS);
+    }
+  }
   if (route.kind === 'import') {
     const requestedMode = request.headers.get(UTS_IMPORT_REPLAY_HEADER);
     const ordinary = AccountImportRequestSchema.safeParse(body).data;
@@ -444,7 +490,7 @@ export async function handleInternalRequest(
         : undefined;
     const snapshot = ordinary ?? guided;
     if (snapshot === undefined) return invalidRequest();
-    let replayMode: typeof UTS_EXACT_IMPORT_REPLAY | typeof UTS_EXACT_MAILBOX_REPLAY | undefined;
+    let replayMode: ImportReplayMode | undefined;
     if (requestedMode !== null) {
       if (requestedMode === UTS_EXACT_IMPORT_REPLAY) {
         if (
@@ -463,29 +509,21 @@ export async function handleInternalRequest(
         )
           return invalidRequest();
         replayMode = requestedMode;
+      } else if (requestedMode === UTS_EXACT_PORTABLE_REPLAY) {
+        if (check.workload !== 'web') return workloadRefused(scope, check.workload);
+        if (!ordinary || !canAttestPortableImport(ordinary)) return invalidRequest();
+        replayMode = requestedMode;
       } else {
         return invalidRequest();
       }
       if (!deps.guidedReplayEnabled) return unavailable(AUTHORITY_SYNC_PAUSED_RETRY_SECONDS);
     }
     const guidedImport = guided?.guided_import;
-    const pinned = accountCanaryAdmits(deps.canary, snapshot.app_user_id);
-    if (deps.bulkRequested && (!pinned || deps.canary.environment !== 'production')) {
-      if (!deps.bulk) return bulkNotReady();
-      return importResponse(
-        await runAccountImport(deps.bulk.subjects, snapshot, check.workload, {
-          replayMode,
-          guidedImport,
-        })
-      );
-    }
-    if (!pinned) {
-      logAccountCanaryRefused(scope);
-      return accountCanaryRefused();
-    }
+    const cohort = importCohort(deps, deps.subjects, snapshot.app_user_id);
+    if (cohort instanceof Response) return cohort;
     return importResponse(
-      await runAccountImport(deps.subjects, snapshot, check.workload, {
-        enforceSsoPolicy: deps.importSsoPolicyEnabled,
+      await runAccountImport(cohort.subjects, snapshot, check.workload, {
+        enforceSsoPolicy: cohort.enforceSsoPolicy,
         replayMode,
         guidedImport,
       })

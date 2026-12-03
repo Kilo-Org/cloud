@@ -43,6 +43,8 @@ import { readConversationSource } from './conversation-history.js';
 import {
   cloudAgentWorktreeIdSchema,
   cloudAgentWorktreeLocationSchema,
+  createSessionForCloudAgentSchema,
+  type CreateSessionForCloudAgentParams,
   type CloudAgentChildSessionLineage,
   type CloudAgentWorktreeLocation,
 } from '@kilocode/session-ingest-contracts';
@@ -56,8 +58,14 @@ import { sessionIngestExportCredential } from '../../session-ingest-caller-auth.
 import type { CallbackTarget } from '../../callbacks/index.js';
 import type { DurableAdmissionAck } from '../../execution/types.js';
 import { getSandboxProviderBinding } from '../../persistence/session-metadata.js';
+import { withStackedWorkspaceInstruction } from '../../session/stacked-workspace-instruction.js';
 import { sameSandboxProviderBinding } from '../../sandbox-provider-binding.js';
 import { logger } from '../../logger.js';
+import type { BotGrantBinding, BotReservation } from '../../bot-work-grant.js';
+import {
+  BOT_LAUNCH_CONSUMED_KEY,
+  createBotSessionRuntime,
+} from '../../session/bot-session-runtime.js';
 import type { WrapperPty } from '../../terminal/types.js';
 import type { OperationResult } from '../../persistence/types.js';
 import {
@@ -73,12 +81,33 @@ import {
   resolvePersistedRuntimeProxyCredential,
   runtimeProxyAuthorizationDenial,
   type RuntimeProxyAuthorizationDenial,
+  type RuntimeProxyBacking,
   type RuntimeProxyCredential,
   type RuntimeProxyGrantIssuance,
+  type RuntimeProxyIssuance,
   type RuntimeProxyGrantResolution,
 } from '../../runtime-credential-proxy-rpc.js';
+import {
+  RUNTIME_PROXY_GRANT_KEY,
+  runtimeProxyGrantSchema,
+} from '../../runtime-credential-proxy.js';
+import {
+  admitSandboxGrant,
+  mintSandboxGrantToken,
+  recordSandboxAttempt,
+  sandboxStateAfterStop,
+  retireSandboxGrants,
+  sandboxGrantRetryAt,
+  sandboxGrantScope,
+  sandboxGrantSelected,
+} from '../../uts-sandbox-grant.js';
+import { localCredentialIssuer } from '../../uts-local-credentials.js';
 import { classifyRuntimeProxyFenceError, readRuntimeProxyFence } from './runtime-proxy-fence.js';
-import type { ScopeHandleResolution } from '../sandbox/accepted-handles.js';
+import {
+  SCOPE_BACKING_DENIED,
+  type ScopeBackingAnswer,
+  type ScopeHandleResolution,
+} from '../sandbox/accepted-handles.js';
 import type { AllocationView } from '../sandbox/allocation.js';
 import {
   getRuntimeAuthorizationRecoveryState as readRuntimeAuthorizationRecoveryState,
@@ -87,6 +116,11 @@ import {
   renewStoredRuntimeAuthorization,
   runtimeTokenAudienceMode,
 } from '../../session/runtime-authorization-persistence.js';
+import {
+  type HeldRuntimeToken,
+  SessionIngestRuntimeDeniedError,
+  sessionIngestRuntimeToken,
+} from '../../session-ingest-runtime-token.js';
 import { sessionRuntimeLocator } from '../../sandbox-control/worktree-ownership.js';
 import { logRuntimeAuthorizationDiagnostic } from '../../session/runtime-authorization-diagnostics.js';
 import { applyControlPlanePreparingEvent } from '../../sandbox-session/control-plane-preparing.js';
@@ -224,7 +258,7 @@ import {
   answerPromptText,
   sameContinuationIntent,
 } from './answers.js';
-import { messageFailureText } from './failure-messages.js';
+import { messageFailureText, specificWorkspaceSubtypeMessage } from './failure-messages.js';
 import { projectMessageResult } from './message-result-projection.js';
 import {
   parseMessageSettlement,
@@ -343,6 +377,23 @@ type ControlPlaneMessageSource = 'coordinator' | 'wrapper_outcome' | 'operation_
 const GENERATION_KEY = 'control_plane_generation';
 const GENERATION = 2;
 const REGISTRATION_KEY = 'control_plane_session';
+const DELETE_GENERATION_KEY = 'personal_delete_generation';
+const DELETE_RECEIPT_PREFIX = 'personal_delete_receipt:';
+
+type PersonalSessionDeletionIdentity = {
+  ownerId: string;
+  cloudAgentSessionId: string;
+  kiloSessionId: string;
+  workspaceId?: string;
+};
+
+type PersonalSessionDeletionReceipt = PersonalSessionDeletionIdentity & {
+  generation: string | null;
+};
+type PersonalSessionDeletionTarget =
+  | { kind: 'deleted'; receipt: PersonalSessionDeletionReceipt }
+  | { kind: 'absent'; receipt: PersonalSessionDeletionReceipt }
+  | { kind: 'live'; receipt: PersonalSessionDeletionReceipt };
 const SESSION_METADATA_KEY = 'session_metadata';
 const ROUTE_KEY = 'control_plane_route';
 const TRANSPORT_RECOVERY_KEY = 'control_plane_transport_recovery_at';
@@ -527,6 +578,7 @@ const LEGACY_CHILD_REGISTRY_EXPORT_LIMIT = 1_000;
 export type ControlPlaneSendResult =
   | { type: 'ok' }
   | { type: 'session-not-found' }
+  | { type: 'bot-runtime-stopped' }
   | { type: 'queue-full' };
 
 export type RuntimeTokenPreflightOutcome = string | null | { type: 'revoked' };
@@ -849,6 +901,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   /** Present only after the transactional wipe of an issuer with accepted handles. */
   private wipeLocator: WipeLocator | null = null;
   private runtimeAuthorization: RuntimeAuthorization | undefined;
+  private readonly botRuntime;
   private messages: SessionMessage[] = [];
   private route: ControlPlaneRouteView = { state: 'unknown' };
   private workspaceStop: WorkspaceStopState = { epoch: 0, at: 0, attempts: [] };
@@ -864,6 +917,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   /** A Kilo v2 rename of the root not yet handed to the list status outbox. */
   private pendingRootRename: string | undefined;
   private readonly historyHydrations = new Map<string, Promise<void>>();
+  /** The runtime Session Ingest token minted last (session-ingest-runtime-token.ts). */
+  private readonly sessionIngestRuntimeHeld: { current: HeldRuntimeToken } = { current: null };
   /** Report obligations for terminal messages (plan B5); repair is best effort. */
   private readonly reportOutbox: ReportOutbox;
   private readonly listStatusOutbox: ReturnType<typeof createSessionListStatusOutbox>;
@@ -902,6 +957,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.sessionId = sessionIdFromDoName(ctx.id.name ?? ctx.id.toString()) as SessionId;
+    this.botRuntime = createBotSessionRuntime(ctx, env, this.sessionId);
     this.db = drizzle(ctx.storage, { logger: false });
     this.eventQueries = createSessionEventQueries(this.db, ctx.storage);
     this.partText = createPartTextBuffer({
@@ -1381,6 +1437,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     const { metadata, message, sandboxSelection, runtimeAuthorizationSeal } = parsed.data;
 
     if (this.metadata !== null && this.registration !== null) {
+      // A bot session is registered and driven only through the split registration.
+      if (this.metadata.auth.botRuntime || metadata.auth.botRuntime) {
+        return createFailure('BAD_REQUEST', 'Bot runtime reservation denied');
+      }
       if (!this.matchesExistingRegistration(metadata, message.messageId, sandboxSelection)) {
         return createFailure(
           'BAD_REQUEST',
@@ -1426,8 +1486,27 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     const sealed = await this.unsealAuthorization(runtimeAuthorizationSeal, validated.data);
     if (sealed.type === 'failure') return sealed.failure;
 
-    await this.enqueue(async () => {
+    const registrationFailure = await this.enqueue(async () => {
+      if (this.isRetiredRegistration(validated.data))
+        return createFailure('NOT_FOUND', 'Session was deleted');
+      if (this.metadata !== null && this.registration !== null) {
+        if (this.metadata.auth.botRuntime || metadata.auth.botRuntime) {
+          return createFailure('BAD_REQUEST', 'Bot runtime reservation denied');
+        }
+        return this.matchesExistingRegistration(metadata, message.messageId, sandboxSelection)
+          ? null
+          : createFailure('BAD_REQUEST', 'Registration does not match the existing session intent');
+      }
+      // A bot registers only through the split registration, which publishes its Session Ingest
+      // ownership first; this create refuses it before it stores or sends anything.
+      const botRefusal = await this.botRegistrationRefusal(
+        validated.data,
+        runtimeAuthorizationSeal !== undefined,
+        false
+      );
+      if (botRefusal !== null) return botRefusal;
       if (validated.data.clone === undefined) markHistoryHydrated(this.ctx.storage);
+      this.ctx.storage.kv.delete(DELETE_GENERATION_KEY);
       await this.ctx.storage.put(REGISTRATION_KEY, registration);
       this.registration = registration;
       await this.ctx.storage.put(SESSION_METADATA_KEY, serializeSessionMetadata(validated.data));
@@ -1436,17 +1515,108 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         await this.ctx.storage.put(RUNTIME_AUTHORIZATION_KEY, sealed.authorization);
         this.runtimeAuthorization = sealed.authorization;
       }
+      return null;
     });
+    if (registrationFailure !== null) return registrationFailure;
 
     const sent = await this.send(message);
     // A fresh session has an empty queue, so the bound cannot refuse its first
     // message; a refusal is a transport error the caller retries, not a create
     // failure code.
     if (sent.type === 'queue-full') throw new Error('Pending message queue is full');
-    if (sent.type === 'session-not-found') {
+    if (sent.type !== 'ok') {
       return createFailure('INTERNAL', 'Session registration failed');
     }
     return this.admissionAck(message.messageId);
+  }
+
+  /**
+   * The bot invariant every first registration keeps, checked in its queue turn before it commits.
+   * A session holding a stored bot reservation registers only as that bot: the flag, the matching
+   * reservation and live lease, the lease's token and no user seal. A bot registration needs that
+   * reservation. So the flag Stop and Delete read agrees with the stored authority handles read.
+   * Only the split registration, which publishes the bot's Session Ingest ownership, may register
+   * a bot at all. Later metadata writes carry the registered auth forward unchanged.
+   */
+  private async botRegistrationRefusal(
+    metadata: SessionMetadata,
+    userSealed: boolean,
+    botRegistration: boolean
+  ): Promise<ReturnType<typeof createFailure> | null> {
+    if (metadata.auth.botRuntime && !botRegistration) {
+      return createFailure('BAD_REQUEST', 'Bot runtime reservation denied');
+    }
+    if (!metadata.auth.botRuntime) {
+      return (await this.botRuntime.hasReservation())
+        ? createFailure('BAD_REQUEST', 'Bot runtime reservation denied')
+        : null;
+    }
+    const bot = await this.botRuntime.read();
+    const now = Date.now() / 1000;
+    return !bot ||
+      userSealed ||
+      metadata.identity.sessionId !== this.sessionId ||
+      bot.reservation.binding.subject !== metadata.identity.userId ||
+      bot.reservation.binding.organizationId !== (metadata.identity.orgId ?? null) ||
+      bot.reservation.kiloSessionId !== metadata.auth.kiloSessionId ||
+      bot.reservation.initialMessageId !== metadata.initialMessage?.id ||
+      bot.reservation.deadline <= now ||
+      bot.lease.state !== 'active' ||
+      bot.lease.expiresAt <= now ||
+      bot.lease.token !== metadata.auth.kilocodeToken
+      ? createFailure('BAD_REQUEST', 'Bot runtime reservation denied')
+      : null;
+  }
+
+  async reserveBotRuntime(reservation: BotReservation, launchToken: string) {
+    await this.initialized;
+    return this.enqueue(() =>
+      this.botRuntime.reserve(reservation, launchToken, this.metadata !== null)
+    );
+  }
+
+  async hasBotReservation(): Promise<boolean> {
+    await this.initialized;
+    return this.enqueue(() => this.botRuntime.hasReservation());
+  }
+
+  async hasLiveBotRuntime(binding: BotGrantBinding): Promise<boolean> {
+    await this.initialized;
+    if (
+      !this.metadata ||
+      !this.metadata.auth.botRuntime ||
+      !(await this.botRuntime.matches(binding))
+    )
+      return false;
+    try {
+      return typeof (await this.botRuntime.getToken()) === 'string';
+    } catch (error) {
+      if (
+        error instanceof RuntimeAuthorizationExpiredError ||
+        error instanceof RuntimeAuthorizationRevokedError
+      )
+        return false;
+      throw error;
+    }
+  }
+
+  private async runtimeProxyBacking(): Promise<RuntimeProxyBacking | null> {
+    if (await this.isReservedBot()) {
+      const bot = await this.botRuntime.read();
+      return (
+        bot && {
+          id: bot.lease.delegationId,
+          resourceId: this.sessionId,
+          userId: bot.reservation.binding.subject,
+          state: bot.lease.state,
+          delegationExpiresAt: new Date(bot.reservation.deadline * 1000).toISOString(),
+        }
+      );
+    }
+    const parsed = RuntimeAuthorizationSchema.safeParse(
+      await this.ctx.storage.get(RUNTIME_AUTHORIZATION_KEY)
+    );
+    return parsed.success ? parsed.data : null;
   }
 
   /**
@@ -1454,7 +1624,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
    * metadata so no caller has to. No message is admitted.
    */
   async registerSessionFromMetadata(
-    input: ControlPlaneSessionRegisterInput
+    input: ControlPlaneSessionRegisterInput,
+    botOwnership?: CreateSessionForCloudAgentParams
   ): Promise<ControlPlaneSessionRegisterResult> {
     await this.initialized;
     const parsed = controlPlaneSessionRegisterInputSchema.safeParse(input);
@@ -1464,12 +1635,74 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         rejectionReason: 'invalid_input',
       };
     }
-    const { metadata, sandboxSelection, runtimeAuthorizationSeal, initialCommands } = parsed.data;
+    return this.enqueue(() => this.registerSplitSession(parsed.data, botOwnership));
+  }
+
+  private async registerSplitSession(
+    {
+      metadata,
+      sandboxSelection,
+      runtimeAuthorizationSeal,
+      initialCommands,
+    }: ControlPlaneSessionRegisterInput,
+    botOwnership?: CreateSessionForCloudAgentParams
+  ): Promise<ControlPlaneSessionRegisterResult> {
     // N3: a repeated register (for example a `withDORetry` replay carrying the
     // seal) must not touch the seal again. Match the stored intent and replay
     // success before unsealing; a different intent is rejected.
     if (this.metadata !== null && this.registration !== null) {
-      if (!this.matchesExistingRegistration(metadata, undefined, sandboxSelection)) {
+      if (metadata.auth.botRuntime && !(await this.botRuntime.read())) {
+        return {
+          ...createFailure('BAD_REQUEST', 'Bot runtime reservation denied'),
+          rejectionReason: 'invalid_input',
+        };
+      }
+      // Auth can renew or be issued per attempt; lifecycle uses Date.now() on each build.
+      // tryUpdate owns callback changes. Rebuilds refilter profile.builtinAgents and can replace
+      // credentials ignored by profileCreateIntent. The keyed ledger owns profile intent.
+      // Base adoption rewrites the base (ignored by repositoryFingerprint) and the stacked line.
+      // The authorization seal and initialCommands catalog are per-attempt values.
+      const sortedJson = (value: unknown) =>
+        JSON.stringify(value, (_key, entry: unknown) =>
+          entry !== null && typeof entry === 'object' && !Array.isArray(entry)
+            ? Object.fromEntries(
+                Object.keys(entry)
+                  .sort()
+                  .map(key => [key, Reflect.get(entry, key)])
+              )
+            : entry
+        );
+      const selectionIntent = ({
+        containment: _containment,
+        ...selection
+      }: ControlPlaneSandboxSelection) => sortedJson(selection);
+      const storedSelection = this.registration.sandboxSelection;
+      const sameSelection =
+        storedSelection === undefined
+          ? getSandboxProviderBinding(this.metadata).kind === sandboxSelection.provider
+          : selectionIntent(storedSelection) === selectionIntent(sandboxSelection);
+      const storedAgent = this.metadata.agent;
+      const incomingAgent = metadata.agent;
+      const storedEnvironment = this.registration.environment ?? this.metadata.environment;
+      if (
+        this.metadata.auth.botRuntime !== metadata.auth.botRuntime ||
+        (metadata.auth.botRuntime &&
+          this.metadata.auth.kiloSessionId !== metadata.auth.kiloSessionId) ||
+        !this.matchesExistingRegistration(
+          metadata,
+          metadata.initialMessage?.id,
+          sandboxSelection
+        ) ||
+        sortedJson(this.metadata.initialMessage) !== sortedJson(metadata.initialMessage) ||
+        storedAgent?.mode !== incomingAgent?.mode ||
+        storedAgent?.model !== incomingAgent?.model ||
+        storedAgent?.variant !== incomingAgent?.variant ||
+        withStackedWorkspaceInstruction(storedAgent?.appendSystemPrompt, undefined, '') !==
+          withStackedWorkspaceInstruction(incomingAgent?.appendSystemPrompt, undefined, '') ||
+        sortedJson(this.metadata.finalization) !== sortedJson(metadata.finalization) ||
+        JSON.stringify(storedEnvironment) !== JSON.stringify(metadata.environment) ||
+        !sameSelection
+      ) {
         return {
           ...createFailure(
             'BAD_REQUEST',
@@ -1508,19 +1741,59 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (sealed.type === 'failure') {
       return { ...sealed.failure, rejectionReason: sealed.rejectionReason };
     }
-    await this.enqueue(async () => {
-      // Finish seeding before metadata can make a registration retry return success.
-      if (initialCommands !== undefined) await this.cacheAvailableCommands(initialCommands);
-      if (metadata.clone === undefined) markHistoryHydrated(this.ctx.storage);
-      await this.ctx.storage.put(REGISTRATION_KEY, registration);
-      this.registration = registration;
-      await this.ctx.storage.put(SESSION_METADATA_KEY, serializeSessionMetadata(metadata));
-      this.metadata = metadata;
-      if (sealed.authorization !== undefined) {
-        await this.ctx.storage.put(RUNTIME_AUTHORIZATION_KEY, sealed.authorization);
-        this.runtimeAuthorization = sealed.authorization;
+    if (this.isRetiredRegistration(metadata)) {
+      return {
+        ...createFailure('NOT_FOUND', 'Session was deleted'),
+        rejectionReason: 'intent_mismatch',
+      };
+    }
+    const serialized = serializeSessionMetadata(metadata);
+    const botRefusal = await this.botRegistrationRefusal(
+      metadata,
+      runtimeAuthorizationSeal !== undefined,
+      true
+    );
+    if (botRefusal !== null) return { ...botRefusal, rejectionReason: 'intent_mismatch' };
+    if (metadata.auth.botRuntime) {
+      const ownership = createSessionForCloudAgentSchema.safeParse(botOwnership);
+      if (
+        !ownership.success ||
+        ownership.data.sessionId !== metadata.auth.kiloSessionId ||
+        ownership.data.kiloUserId !== metadata.identity.userId ||
+        ownership.data.organizationId !== metadata.identity.orgId ||
+        ownership.data.cloudAgentSessionId !== this.sessionId ||
+        ownership.data.cloneFromKiloSessionId !== undefined ||
+        ownership.data.cloudAgentWorktreeId !== undefined
+      ) {
+        return {
+          ...createFailure('BAD_REQUEST', 'Invalid bot session ownership'),
+          rejectionReason: 'intent_mismatch',
+        };
       }
+      // The queue turn is the only place this session's ownership is
+      // published, so concurrent registrations cannot publish it twice.
+      const outcome = await this.env.SESSION_INGEST.createSessionForCloudAgent(ownership.data);
+      if (outcome.status !== 'ready') {
+        return {
+          ...createFailure('BAD_REQUEST', 'Bot session ownership was not accepted'),
+          rejectionReason: 'intent_mismatch',
+        };
+      }
+    }
+    // Finish seeding before metadata can make a registration retry return success.
+    if (initialCommands !== undefined) await this.cacheAvailableCommands(initialCommands);
+    if (metadata.clone === undefined) markHistoryHydrated(this.ctx.storage);
+    this.ctx.storage.kv.delete(DELETE_GENERATION_KEY);
+    await this.ctx.storage.put({
+      [REGISTRATION_KEY]: registration,
+      [SESSION_METADATA_KEY]: serialized,
+      ...(sealed.authorization === undefined
+        ? {}
+        : { [RUNTIME_AUTHORIZATION_KEY]: sealed.authorization }),
     });
+    this.registration = registration;
+    this.metadata = metadata;
+    this.runtimeAuthorization = sealed.authorization;
     return { success: true };
   }
 
@@ -1591,32 +1864,75 @@ export class SandboxSessionV2 extends DurableObject<Env> {
    * without a confirmed authorization denial.
    */
   async issueRuntimeCredentialProxyGrant(
-    fence: ControlRuntimeCredentialProxyFence
+    fence: ControlRuntimeCredentialProxyFence,
+    issuance?: RuntimeProxyIssuance
   ): Promise<RuntimeProxyGrantIssuance> {
     await this.initialized;
+    // A stop that settles while this call is in flight fences it even before its attempt is known.
+    const stopEpoch = this.workspaceStop.epoch;
     // Read the backing token first so metadata/authorization are read after it and
     // reflect the latest state at issuance time (parity with the legacy
     // `SandboxSession.ts` token-then-fence read order). Only its expiry is read,
     // and every destination's token shares it.
-    const token = await this.getRuntimeToken('kilo-api').catch((error: unknown) => {
+    const botRuntime = await this.isReservedBot();
+    const destination = botRuntime ? 'kilo-gateway' : 'kilo-api';
+    const token = await this.getRuntimeToken(destination).catch((error: unknown) => {
       const denial = runtimeProxyAuthorizationDenial(error);
       if (denial) return denial;
       throw error;
     });
     if (token !== null && typeof token !== 'string') return token;
-    const metadata = await this.getMetadata();
-    const authorization = RuntimeAuthorizationSchema.safeParse(
-      await this.ctx.storage.get<unknown>(RUNTIME_AUTHORIZATION_KEY)
-    );
+    let metadata = await this.getMetadata();
+    // C5: the allocation admits its sandbox grant before the handle exists; a failed write fails it.
+    // It runs in the serial queue, so a stop or delete either ends what it reserved or runs first.
+    let sandboxSessionKey: string | undefined;
+    const issuer = botRuntime ? 'legacy' : localCredentialIssuer(this.env.RUNTIME_HANDLE_ISSUER);
+    if (!botRuntime && sandboxGrantSelected(this.env)) {
+      const attemptId = issuance?.attemptId;
+      if (attemptId === undefined) return null;
+      const admission = await this.enqueue(async () => {
+        // Checked in the queue after any stop or delete queued ahead of this call: only the
+        // session's current route attempt, with no stop settled since the call began, admits.
+        // A Stop clears the current attempt and a new attempt replaces it, so a frame of any
+        // earlier attempt, even on an allocation a newer attempt shares, admits nothing.
+        if (this.registration === null || this.workspaceStop.epoch !== stopEpoch) {
+          return 'unavailable' as const;
+        }
+        metadata = await this.getMetadata();
+        const authorization = RuntimeAuthorizationSchema.safeParse(
+          await this.ctx.storage.get<unknown>(RUNTIME_AUTHORIZATION_KEY)
+        );
+        if (!authorization.success || metadata === null) return 'unavailable' as const;
+        const outcome = await admitSandboxGrant({
+          env: this.env,
+          ctx: this.ctx,
+          storage: this.ctx.storage,
+          sessionId: metadata.identity.sessionId,
+          authorization: authorization.data,
+          allocationId: fence.allocationId,
+          attemptId,
+        });
+        // A superseded allocation's grant ends now, or from the alarm, whatever this admission found.
+        await this.retireSandboxGrantsNow(false);
+        return outcome;
+      });
+      if (admission === 'refused') return { type: 'denied', reason: 'issuer_refused' };
+      if (admission === 'unavailable') return null;
+      sandboxSessionKey = admission.sessionKey;
+    }
+    const authorization = await this.runtimeProxyBacking();
     return issuePersistedRuntimeProxyGrant({
       env: this.env,
       ctx: this.ctx,
       storage: this.ctx.storage,
       metadata,
-      authorization: authorization.success ? authorization.data : null,
+      authorization,
       fence,
       token,
       mode: 'contained',
+      ...(sandboxSessionKey === undefined ? {} : { sandboxSessionKey }),
+      issuer,
+      botRuntime,
     });
   }
 
@@ -1628,10 +1944,16 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   async resolveRuntimeCredentialProxyGrant(
     handle: string,
     originProof?: string,
-    destination?: RuntimeTokenDestination
+    destination?: RuntimeTokenDestination | 'ingest-binding'
   ): Promise<RuntimeProxyGrantResolution> {
     await this.initialized;
-    const target = RuntimeTokenDestinationSchema.optional().parse(destination);
+    const botRuntime = await this.isReservedBot();
+    const target =
+      destination === 'ingest-binding'
+        ? botRuntime
+          ? 'kilo-gateway'
+          : 'session-ingest'
+        : RuntimeTokenDestinationSchema.optional().parse(destination);
     let local: RuntimeProxyCredential | null = null;
     let localScopeView: ScopeGrantView | undefined;
     let localDenial: RuntimeProxyAuthorizationDenial | null = null;
@@ -1642,12 +1964,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       storage: this.ctx.storage,
       handle,
       metadata: () => this.getMetadata(),
-      authorization: async () => {
-        const parsed = RuntimeAuthorizationSchema.safeParse(
-          await this.ctx.storage.get<unknown>(RUNTIME_AUTHORIZATION_KEY)
-        );
-        return parsed.success ? parsed.data : null;
-      },
+      authorization: () => this.runtimeProxyBacking(),
     };
     try {
       local = await resolvePersistedRuntimeProxyCredential({
@@ -1675,6 +1992,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           return result?.fence ?? null;
         },
         token: (secret, beforeRenew) => this.getStoredRuntimeToken(secret, target, beforeRenew),
+        mintsPerRequest: (await this.sandboxGrantScope(target)) !== null,
+        issuer: await this.runtimeHandleIssuer(),
       });
     } catch (error) {
       const fenceOutcome = classifyRuntimeProxyFenceError(error);
@@ -1686,8 +2005,14 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       // that scope resolution serves, through a surviving member.
       localDenial = fenceOutcome;
     }
-    if (local)
-      return localScopeView === undefined ? local : { ...local, scopeView: localScopeView };
+    if (local) {
+      if (!botRuntime && localScopeView === undefined) return local;
+      return {
+        ...local,
+        ...(botRuntime ? { botRuntime: true } : {}),
+        ...(localScopeView === undefined ? {} : { scopeView: localScopeView }),
+      };
+    }
     if (this.hasSharedScope()) {
       // A caller without a destination cannot be served under a split issuer
       // mode, so it never asks the scope members. An invalid mode throws here.
@@ -1712,6 +2037,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (!localDenial) return null;
     return confirmRuntimeProxyAuthorizationDenial({
       ...readers,
+      issuer: await this.runtimeHandleIssuer(),
       denial: localDenial,
       admittedSandboxId,
       allocation: sandboxId =>
@@ -1811,19 +2137,25 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     destination?: RuntimeTokenDestination,
     revocation?: 'return-revoked'
   ): Promise<RuntimeTokenPreflightOutcome> {
+    try {
+      return await this.readRuntimeToken(destination);
+    } catch (error) {
+      if (revocation === 'return-revoked' && error instanceof RuntimeAuthorizationRevokedError) {
+        return { type: 'revoked' };
+      }
+      // A refused runtime parent has no token, and no other credential stands in for it.
+      if (error instanceof SessionIngestRuntimeDeniedError) return null;
+      throw error;
+    }
+  }
+
+  private async readRuntimeToken(destination?: RuntimeTokenDestination): Promise<string | null> {
     const target = RuntimeTokenDestinationSchema.optional().parse(destination);
     const secret = await readCloudAgentNextSecret(this.env, 'NEXTAUTH_SECRET', this.ctx).catch(
       () => null
     );
     if (!secret) throw new Error('NEXTAUTH_SECRET is not configured on the worker');
-    try {
-      return await this.getStoredRuntimeToken(secret, target);
-    } catch (error) {
-      if (revocation === 'return-revoked' && error instanceof RuntimeAuthorizationRevokedError) {
-        return { type: 'revoked' };
-      }
-      throw error;
-    }
+    return await this.getStoredRuntimeToken(secret, target);
   }
 
   private async getStoredRuntimeToken(
@@ -1831,7 +2163,41 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     destination: RuntimeTokenDestination | undefined,
     beforeRenew?: () => Promise<boolean>
   ) {
+    const grantScope = await this.sandboxGrantScope(destination);
+    if (grantScope !== null) {
+      // A selected destination is served only from the grant: no backing token, no fallback.
+      const [authorization, proxyGrant] = await Promise.all([
+        this.ctx.storage.get<unknown>(RUNTIME_AUTHORIZATION_KEY),
+        this.ctx.storage.get<unknown>(RUNTIME_PROXY_GRANT_KEY),
+      ]);
+      const parsedAuthorization = RuntimeAuthorizationSchema.safeParse(authorization);
+      const parsedGrant = runtimeProxyGrantSchema.safeParse(proxyGrant);
+      return mintSandboxGrantToken({
+        env: this.env,
+        ctx: this.ctx,
+        storage: this.ctx.storage,
+        scope: grantScope,
+        authorization: parsedAuthorization.success ? parsedAuthorization.data : null,
+        allocationId: parsedGrant.success ? parsedGrant.data.allocationId : null,
+      });
+    }
     const metadata = await this.getMetadata();
+    if (await this.isReservedBot()) {
+      return destination === 'kilo-gateway' ? this.botRuntime.getToken(beforeRenew) : null;
+    }
+    if (destination === 'session-ingest') {
+      // A runtime lease's own Session Ingest token, minted per destination from its parent;
+      // `undefined` keeps the backing session token for a session without one. A refused parent
+      // throws `SessionIngestRuntimeDeniedError`, which ends the request with no fallback.
+      const runtime = await sessionIngestRuntimeToken({
+        env: this.env,
+        ctx: this.ctx,
+        storage: this.ctx.storage,
+        held: this.sessionIngestRuntimeHeld,
+        beforeMint: beforeRenew,
+      });
+      if (runtime !== undefined) return runtime;
+    }
     return renewStoredRuntimeAuthorization({
       metadata,
       beforeRenew,
@@ -1892,16 +2258,12 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     kiloSessionId: string;
     /** The service that receives the token. Only an earlier Worker version omits it. */
     destination?: RuntimeTokenDestination;
-  }): Promise<{
-    token: string;
-    organizationId?: string;
-    runtimeAuthorization: { userId: string; authorizationId: string; resourceId: string };
-  } | null> {
+  }): Promise<ScopeBackingAnswer> {
     await this.initialized;
     if (!this.runtimeProxyScopeMatches(input)) return null;
     let token: string | null;
     try {
-      token = await this.getRuntimeToken(input.destination);
+      token = await this.readRuntimeToken(input.destination);
     } catch (error) {
       // Revoked/expired is a known denial for this member; anything else is a
       // real failure the Sandbox DO treats as `unavailable`.
@@ -1911,6 +2273,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       ) {
         return null;
       }
+      // A refused runtime parent denies the whole handle: no other member serves it.
+      if (error instanceof SessionIngestRuntimeDeniedError) return SCOPE_BACKING_DENIED;
       throw error;
     }
     if (!token) return null;
@@ -2079,6 +2443,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       // A delete queued ahead of this task made the session not-found; do not
       // persist a queued row against wiped storage.
       if (this.registration === null) return { type: 'session-not-found' };
+      if (await this.isBotStopped()) {
+        return { type: 'bot-runtime-stopped' };
+      }
       const admitted = await this.admitMessage(await this.withSessionCallbackContext(parsed));
       return admitted === 'queue-full' ? { type: 'queue-full' } : { type: 'ok' };
     });
@@ -2123,16 +2490,23 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       if (reduction.rejected === 'queue-full') return 'queue-full';
     }
     if (reduction.changed.length > 0) {
-      const clearedTransportFailure = await this.ctx.storage.transaction(async () => {
-        await this.persistMessages(reduction.changed);
-        if (this.readRetainedTransportFailure() === null) return false;
-        this.db.delete(events).where(eq(events.entity_id, CLOUD_STATUS_ENTITY_ID)).run();
-        return true;
-      });
+      const { queuedEvents, clearedTransportFailure } = await this.ctx.storage.transaction(
+        async () => {
+          await this.persistMessages(reduction.changed);
+          this.ensureReportAnchor(reduction.changed[0]);
+          const clearedTransportFailure = this.readRetainedTransportFailure() !== null;
+          if (clearedTransportFailure) {
+            this.db.delete(events).where(eq(events.entity_id, CLOUD_STATUS_ENTITY_ID)).run();
+          }
+          return {
+            queuedEvents: reduction.changed.map(message => this.persistQueuedEvent(message)),
+            clearedTransportFailure,
+          };
+        }
+      );
       this.messages = reduction.messages;
       if (clearedTransportFailure) this.emitCloudStatus(null);
-      for (const message of reduction.changed) this.emitQueued(message);
-      this.ensureReportAnchor(reduction.changed[0]);
+      for (const event of queuedEvents) this.broadcast(event);
       if (this.messages.length === 1 && this.metadata !== null) {
         this.ctx.waitUntil(generateSessionTitle(this.env, this.metadata, parsed.turn));
       }
@@ -2152,70 +2526,107 @@ export class SandboxSessionV2 extends DurableObject<Env> {
 
   async stop(): Promise<{ interrupted: boolean } | { state: 'workspace-stop-retry' }> {
     await this.initialized;
-    if (this.registration === null) return { interrupted: false };
     return this.enqueue(async () => {
-      const open = openMessages(this.messages).map(m => m.messageId);
-      // A user cancel: mark the interruption so the next idle schedules a
-      // capture that shows the cancelled worktree state.
-      this.worktreeChanges.markInterrupted();
-      const peer = this.sandboxPeer();
-      const pass = this.transportPass();
-      const status = await this.readSandboxStatus(peer, pass);
-      if (status !== null && status.workspaceStopEpoch > this.workspaceStop.epoch) {
-        const localAttempt = this.route.state === 'unknown' ? undefined : this.route.attemptId;
-        const authoritativeRetired =
-          localAttempt !== undefined &&
-          (status.view.state === 'unknown' || status.view.attemptId !== localAttempt);
-        await this.settleWorkspaceStop(
-          status.workspaceStopEpoch,
-          status.workspaceStopAt,
-          authoritativeRetired ? localAttempt : undefined
-        );
-        const newerWork =
-          this.route.state === 'preparing' ||
-          status.workspacePreparing ||
-          openMessages(this.messages).some(message => message.createdAt > status.workspaceStopAt);
-        if (!newerWork) return { interrupted: open.length > 0 };
-      }
-      const workspacePreparing =
-        this.route.state === 'preparing' || status?.workspacePreparing === true;
-      if (workspacePreparing) {
-        const requestedAt = Math.max(Date.now(), this.workspaceStop.at + 1);
-        const current = openMessages(this.messages).map(message => message.messageId);
-        let result: ControlPlaneCancelWorkspaceResult;
-        try {
-          if (peer === null) throw new Error('Sandbox unavailable');
-          result = await withDORetry(
-            () => this.sandboxPeer() ?? peer,
-            current => current.cancelWorkspace({ sessionId: this.sessionId, requestedAt }),
-            'session.cancel_workspace',
-            this.sandboxRpcConfig(this.transportPass())
-          );
-        } catch {
-          return { state: 'workspace-stop-retry' };
-        }
-        await this.settleWorkspaceStop(
-          result.stopEpoch,
-          result.stopAt,
-          this.route.state === 'unknown' ? undefined : this.route.attemptId
-        );
-        return { interrupted: open.length > 0 || current.length > 0 };
-      }
-      await this.settleMessages(open, 'cancelled', 'interrupted');
-      if (peer !== null) {
-        try {
-          await withDORetry(
-            () => this.sandboxPeer() ?? peer,
-            current => current.abort({ sessionId: this.sessionId }),
-            'session.abort',
-            this.sandboxRpcConfig(this.transportPass())
-          );
-        } catch {
-          // Abort is best effort (spec §5).
-        }
-      }
-      return { interrupted: open.length > 0 };
+      const botLaunch =
+        this.metadata?.auth.botRuntime === true ||
+        (this.registration === null && (await this.botRuntime.hasReservation()));
+      return botLaunch ? this.stopBotRuntime() : this.stopRegisteredWork();
     });
+  }
+
+  private async stopBotRuntime(): Promise<
+    { interrupted: boolean } | { state: 'workspace-stop-retry' }
+  > {
+    let interrupted = false;
+    const stopped = await this.botRuntime.stop(async workspaceCancellationPending => {
+      const result = await this.stopRegisteredWork({ workspaceCancellationPending });
+      if ('state' in result) return false;
+      interrupted = result.interrupted;
+      return true;
+    });
+    if (stopped === 'retry') return { state: 'workspace-stop-retry' };
+    return { interrupted: interrupted || stopped === 'completed-retry' };
+  }
+
+  private async stopRegisteredWork(bot?: {
+    workspaceCancellationPending: boolean;
+  }): Promise<{ interrupted: boolean } | { state: 'workspace-stop-retry' }> {
+    if (this.registration === null) return { interrupted: false };
+    const open = openMessages(this.messages).map(m => m.messageId);
+    this.worktreeChanges.markInterrupted();
+    // Bot Stop is terminal even while remote revocation is pending.
+    if (bot) await this.settleMessages(open, 'cancelled', 'interrupted');
+    const peer = this.sandboxPeer();
+    const pass = this.transportPass();
+    const status = await this.readSandboxStatus(peer, pass);
+    if (status !== null && status.workspaceStopEpoch > this.workspaceStop.epoch) {
+      const localAttempt = this.route.state === 'unknown' ? undefined : this.route.attemptId;
+      const authoritativeRetired =
+        localAttempt !== undefined &&
+        (status.view.state === 'unknown' || status.view.attemptId !== localAttempt);
+      // The route the status names survived the Stop: it keeps its attempt and grant.
+      await this.settleWorkspaceStop(
+        status.workspaceStopEpoch,
+        status.workspaceStopAt,
+        authoritativeRetired ? localAttempt : undefined,
+        status.view.state === 'unknown' ? undefined : status.view.attemptId
+      );
+      const newerWork =
+        this.route.state === 'preparing' ||
+        status.workspacePreparing ||
+        openMessages(this.messages).some(message => message.createdAt > status.workspaceStopAt);
+      if (!newerWork && !bot?.workspaceCancellationPending) {
+        return { interrupted: open.length > 0 };
+      }
+    }
+    const workspacePreparing =
+      bot?.workspaceCancellationPending ||
+      this.route.state === 'preparing' ||
+      status?.workspacePreparing === true;
+    if (workspacePreparing) {
+      if (bot && !bot.workspaceCancellationPending) {
+        // The Sandbox may publish a Stop epoch before physical cancellation is confirmed.
+        await this.botRuntime.recordPendingWorkspaceCancellation();
+      }
+      const requestedAt = Math.max(Date.now(), this.workspaceStop.at + 1);
+      const current = openMessages(this.messages).map(message => message.messageId);
+      let result: ControlPlaneCancelWorkspaceResult;
+      try {
+        if (peer === null) throw new Error('Sandbox unavailable');
+        result = await withDORetry(
+          () => this.sandboxPeer() ?? peer,
+          current => current.cancelWorkspace({ sessionId: this.sessionId, requestedAt }),
+          'session.cancel_workspace',
+          this.sandboxRpcConfig(this.transportPass())
+        );
+      } catch {
+        return { state: 'workspace-stop-retry' };
+      }
+      await this.settleWorkspaceStop(
+        result.stopEpoch,
+        result.stopAt,
+        this.route.state === 'unknown' ? undefined : this.route.attemptId
+      );
+      return { interrupted: open.length > 0 || current.length > 0 };
+    }
+    if (!bot) await this.settleMessages(open, 'cancelled', 'interrupted');
+    if (peer !== null) {
+      try {
+        await withDORetry(
+          () => this.sandboxPeer() ?? peer,
+          current => current.abort({ sessionId: this.sessionId }),
+          'session.abort',
+          this.sandboxRpcConfig(this.transportPass())
+        );
+      } catch {
+        // Abort is best effort (spec §5).
+      }
+    }
+    return { interrupted: open.length > 0 };
+  }
+
+  private async isBotStopped(): Promise<boolean> {
+    return this.metadata?.auth.botRuntime === true && (await this.botRuntime.isStopped());
   }
 
   private async readSandboxStatus(
@@ -2242,26 +2653,100 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   private async settleWorkspaceStop(
     stopEpoch: number,
     stopAt: number,
-    retiredAttemptId?: string
+    retiredAttemptId?: string,
+    survivingAttemptId?: string
   ): Promise<boolean> {
-    if (stopEpoch <= this.workspaceStop.epoch) return false;
+    if (stopEpoch <= this.workspaceStop.epoch) {
+      // A replay, or a later notice naming the attempt, finishes whatever is still open. Only a
+      // named attempt is closed here: an unnamed replay must not close a newer attempt.
+      const replayed =
+        retiredAttemptId === undefined
+          ? null
+          : await sandboxStateAfterStop(this.ctx.storage, retiredAttemptId, Date.now());
+      if (replayed !== null) await this.ctx.storage.put(replayed.key, replayed.value);
+      await this.retireSandboxGrantsNow(false);
+      return false;
+    }
+    // The stop's C5 transition: its attempt (or, unnamed, the current one) closes, and that
+    // attempt's grant becomes an owed end.
+    const sandbox = await sandboxStateAfterStop(
+      this.ctx.storage,
+      retiredAttemptId,
+      Date.now(),
+      survivingAttemptId
+    );
     const newerIntent = openMessages(this.messages).some(message => message.createdAt > stopAt);
     this.workspaceStop = {
       epoch: stopEpoch,
       at: Math.max(this.workspaceStop.at, stopAt),
       attempts: this.workspaceStop.attempts,
     };
-    await this.ctx.storage.put(WORKSPACE_STOP_STATE_KEY, this.workspaceStop);
+    // The stop epoch, the closed attempt and the grant end it owes are written together.
+    await this.ctx.storage.put({
+      [WORKSPACE_STOP_STATE_KEY]: this.workspaceStop,
+      ...(sandbox === null ? {} : { [sandbox.key]: sandbox.value }),
+    });
     const cancel = openMessages(this.messages)
       .filter(message => message.createdAt <= stopAt)
       .map(message => message.messageId);
     if (cancel.length > 0) await this.settleMessages(cancel, 'cancelled', 'interrupted');
+    // The stopped attempt's grant ends even when newer work will prepare another one.
+    await this.retireSandboxGrantsNow(false);
     if (newerIntent) {
       await this.armAlarm();
       return true;
     }
     await this.settleCancelledRoute(retiredAttemptId);
     return true;
+  }
+
+  /**
+   * The session is a bot runtime exactly when its stored reservation and lease match its
+   * registered identity, as registration itself checks. The metadata flag takes no part.
+   */
+  private async isReservedBot(): Promise<boolean> {
+    const metadata = this.metadata;
+    if (metadata === null) return false;
+    const bot = await this.botRuntime.read();
+    return (
+      bot !== null &&
+      metadata.identity.sessionId === this.sessionId &&
+      bot.reservation.binding.subject === metadata.identity.userId &&
+      bot.reservation.binding.organizationId === (metadata.identity.orgId ?? null) &&
+      bot.reservation.kiloSessionId === metadata.auth.kiloSessionId &&
+      bot.reservation.initialMessageId === metadata.initialMessage?.id
+    );
+  }
+
+  /**
+   * The handle issuer by runtime kind, never as a fallback: the selected UTS issuer serves user
+   * runtimes through their sandbox grant, and a reserved bot keeps its lease-backed handle.
+   */
+  private async runtimeHandleIssuer(): Promise<'legacy' | 'uts' | null> {
+    return (await this.isReservedBot())
+      ? 'legacy'
+      : localCredentialIssuer(this.env.RUNTIME_HANDLE_ISSUER);
+  }
+
+  /** C5 serves user runtimes; a reserved bot has no runtime authorization and keeps its lease. */
+  private async sandboxGrantSelected(): Promise<boolean> {
+    return sandboxGrantSelected(this.env) && !(await this.isReservedBot());
+  }
+
+  private async sandboxGrantScope(destination: RuntimeTokenDestination | undefined) {
+    return (await this.sandboxGrantSelected()) ? sandboxGrantScope(this.env, destination) : null;
+  }
+
+  /** Ends superseded (or with `all`, every) sandbox grant; pending ends retry from the alarm. */
+  private async retireSandboxGrantsNow(all: boolean): Promise<number | null> {
+    const retryAt = await retireSandboxGrants({
+      env: this.env,
+      ctx: this.ctx,
+      storage: this.ctx.storage,
+      all,
+    });
+    if (retryAt !== null) await this.armAlarm();
+    return retryAt;
   }
 
   private async rememberStoppedAttempt(attemptId: string): Promise<void> {
@@ -2300,6 +2785,31 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     });
   }
 
+  /**
+   * A wrapper restart replaced the ready attempt `lostAttemptId` with `view`'s attempt. The
+   * Sandbox DO calls this before it dispatches the new attempt, so the attempt is current here
+   * before its first handle request. It never calls back into the Sandbox DO.
+   */
+  async onRestartedAttempt(input: {
+    lostAttemptId: string;
+    view: ControlPlaneRouteView;
+    /** This session's stop epoch as the Sandbox DO saw it when it published the attempt. */
+    stopEpoch: number;
+  }): Promise<void> {
+    await this.initialized;
+    if (this.registration === null) return;
+    const view = controlPlaneRouteViewSchema.parse(input.view);
+    if (view.state === 'unknown') return;
+    await this.enqueue(async () => {
+      if (this.registration === null) return;
+      // Any Stop settled since the Sandbox DO published the attempt refuses it.
+      if (this.workspaceStop.epoch !== input.stopEpoch) return;
+      const current = this.currentAttemptId();
+      if (current !== null && current !== input.lostAttemptId) return;
+      await this.persistRoute(view);
+    });
+  }
+
   async cancelQueuedMessage(messageId: string): Promise<{ dropped: boolean }> {
     await this.initialized;
     if (this.registration === null) return { dropped: false };
@@ -2316,6 +2826,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (this.registration === null) return 'not_connected';
     const parsed = controlPlaneAnswerPayloadSchema.parse(payload);
     return this.enqueue(async () => {
+      if (await this.isBotStopped()) return 'not_connected';
       const target = pendingInteractionTarget(parsed.reply);
       if (!this.hasPendingInteraction(target.collection, target.id)) return 'not_connected';
       // A live turn takes the answer directly (spec §5). The route is named by
@@ -2383,6 +2894,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (this.registration === null) return 'not_connected';
     const parsed = controlPlaneAdmitAnswerPayloadSchema.parse(payload);
     return this.enqueue(async () => {
+      if (await this.isBotStopped()) {
+        return 'not_connected';
+      }
       const target = pendingInteractionTarget(parsed.reply);
       const pending = this.hasPendingInteraction(target.collection, target.id);
       const existing = this.messages.find(message => message.messageId === parsed.intent.messageId);
@@ -2934,6 +3448,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       this.messages = await this.loadMessages();
       // Retry any report/callback obligation a previous attempt could not send.
       await this.repairOutboxes();
+      if (((await sandboxGrantRetryAt(this.ctx.storage)) ?? Infinity) <= Date.now()) {
+        await this.retireSandboxGrantsNow(false);
+      }
       const now = Date.now();
       let due = dueBackstopMessages(this.messages, now, this.sessionTimers());
       let reconciled = false;
@@ -3051,6 +3568,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       this.messageCallbacks.nextCallbackDueAt() ?? null,
       statusDueAt,
       harnessDueAt,
+      await sandboxGrantRetryAt(this.ctx.storage),
     ].filter((value): value is number => value !== null);
     if (candidates.length === 0) {
       await this.ctx.storage.deleteAlarm();
@@ -3457,6 +3975,15 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     workspaceSessionId?: string;
   }> {
     await this.initialized;
+    if (this.metadata?.auth.botRuntime) {
+      const bot = await this.botRuntime.read();
+      return {
+        state:
+          bot?.lease.state === 'active' && bot.reservation.deadline > Date.now() / 1000
+            ? 'active'
+            : 'revoked',
+      };
+    }
     const status = await readRuntimeAuthorizationRecoveryState({
       metadata: this.metadata,
       getAuthorization: () => this.ctx.storage.get<unknown>(RUNTIME_AUTHORIZATION_KEY),
@@ -3625,33 +4152,175 @@ export class SandboxSessionV2 extends DurableObject<Env> {
 
   /**
    * Delete the session (legacy `deleteSession`): remove its sandbox route (spec
-   * §6 `release (session deleted)`), then tear the session down. Idempotent: a
-   * second call finds no registration and does nothing. `release` is retried and
-   * a persistent failure aborts before the wipe, so deletion stays retryable.
+   * §6 `release (session deleted)`), then tear the session down. A reserved bot
+   * launch must be revoked even if registration never committed.
    */
-  async deleteSession(): Promise<void> {
+  async deleteSession(): Promise<'deleted' | 'revocation-pending'> {
     await this.initialized;
-    if (this.registration === null) return;
-    await this.enqueue(async () => {
-      if (this.registration === null) return;
-      const peer = this.sandboxPeer();
-      if (peer !== null) {
-        const standalone =
-          this.metadata !== null && this.metadata.workspace?.worktreeId === undefined;
-        await withDORetry(
-          () => peer,
-          current =>
-            current.release(
-              standalone
-                ? { sessionId: this.sessionId, reason: 'standalone_session_deleted' }
-                : { sessionId: this.sessionId }
-            ),
-          'release'
-        );
+    return this.enqueue(async () => {
+      const botLaunch =
+        this.metadata?.auth.botRuntime === true ||
+        (this.registration === null && (await this.botRuntime.hasReservation()));
+      if (botLaunch && 'state' in (await this.stopBotRuntime())) {
+        return 'revocation-pending';
       }
-      await this.settleWorkspaceAuthorityBeforeDelete();
-      await this.tearDownSession();
+      if (this.registration === null) {
+        if (botLaunch) await this.resetSessionStorage(undefined, true);
+        return 'deleted';
+      }
+      await this.deleteRegisteredSession();
+      return 'deleted';
     });
+  }
+
+  async preparePersonalSessionDeletion(
+    identity: PersonalSessionDeletionIdentity
+  ): Promise<PersonalSessionDeletionTarget | null> {
+    await this.initialized;
+    return this.enqueue(async () => {
+      const completed = this.completedPersonalDeletion(identity);
+      if (completed !== undefined) return { kind: 'deleted' as const, receipt: completed };
+      if (this.registration === null && this.metadata === null) {
+        // A reservation outlives a reset that dropped the registration, and Cloud Ingest may
+        // already own the session, so it must be revoked before the deletion is acknowledged.
+        const reservation = await this.botRuntime.reservation();
+        if (!this.matchesPersonalDeletionReservation(reservation, identity)) {
+          return { kind: 'absent' as const, receipt: { ...identity, generation: null } };
+        }
+      } else if (!this.matchesPersonalDeletion(identity)) {
+        return null;
+      }
+      let generation = this.ctx.storage.kv.get<string>(DELETE_GENERATION_KEY);
+      if (generation === undefined) {
+        generation = crypto.randomUUID();
+        this.ctx.storage.kv.put(DELETE_GENERATION_KEY, generation);
+      }
+      return {
+        kind: 'live' as const,
+        receipt: { ...identity, workspaceId: this.metadata?.workspace?.worktreeId, generation },
+      };
+    });
+  }
+
+  async deletePersonalSessionIfCurrent(
+    receipt: PersonalSessionDeletionReceipt
+  ): Promise<boolean | 'revocation-pending'> {
+    await this.initialized;
+    return this.enqueue(async () => {
+      const completed = this.completedPersonalDeletion(receipt);
+      if (completed !== undefined) {
+        return receipt.generation === null || completed.generation === receipt.generation;
+      }
+      // A bot session must revoke its remote runtime before the wipe; an
+      // unconfirmed revocation keeps the session so the delete is retried.
+      const reservation = await this.botRuntime.reservation();
+      const reservationOwnsReceipt = this.matchesPersonalDeletionReservation(reservation, receipt);
+      const revokeBot = async () => {
+        if (this.metadata?.auth.botRuntime !== true && !reservationOwnsReceipt) return true;
+        return !('state' in (await this.stopBotRuntime()));
+      };
+      if (this.registration === null && this.metadata === null && reservationOwnsReceipt) {
+        // Only the reservation identifies this session after a reset; keep the auth and
+        // tenant check, then revoke before writing the receipt and the consumed-launch marker.
+        if (!(await revokeBot())) return 'revocation-pending';
+        await this.resetSessionStorage(receipt, true);
+        return true;
+      }
+      if (receipt.generation === null) {
+        if (
+          this.registration?.spec.kiloSessionId !== receipt.kiloSessionId &&
+          this.metadata?.auth.kiloSessionId !== receipt.kiloSessionId
+        ) {
+          this.ctx.storage.kv.put(DELETE_RECEIPT_PREFIX + receipt.kiloSessionId, receipt);
+          return true;
+        }
+        if (!this.matchesPersonalDeletion(receipt)) return false;
+        if (!(await revokeBot())) return 'revocation-pending';
+        await this.deleteRegisteredSession({
+          ...receipt,
+          generation: this.ctx.storage.kv.get<string>(DELETE_GENERATION_KEY) ?? null,
+          workspaceId: this.metadata?.workspace?.worktreeId,
+        });
+        return true;
+      }
+      if (
+        !this.matchesPersonalDeletion(receipt) ||
+        this.ctx.storage.kv.get<string>(DELETE_GENERATION_KEY) !== receipt.generation
+      )
+        return false;
+      if (!(await revokeBot())) return 'revocation-pending';
+      await this.deleteRegisteredSession(receipt);
+      return true;
+    });
+  }
+
+  private matchesPersonalDeletionReservation(
+    reservation: BotReservation | null,
+    identity: PersonalSessionDeletionIdentity
+  ): boolean {
+    return (
+      reservation !== null &&
+      reservation.binding.subject === identity.ownerId &&
+      reservation.binding.organizationId === null &&
+      reservation.sessionId === identity.cloudAgentSessionId &&
+      reservation.kiloSessionId === identity.kiloSessionId
+    );
+  }
+
+  private matchesPersonalDeletion(identity: PersonalSessionDeletionIdentity): boolean {
+    const metadata = this.metadata;
+    return (
+      this.registration?.spec.kiloSessionId === identity.kiloSessionId &&
+      metadata?.auth.kiloSessionId === identity.kiloSessionId &&
+      metadata.identity.userId === identity.ownerId &&
+      metadata.identity.sessionId === identity.cloudAgentSessionId &&
+      metadata.identity.orgId === undefined &&
+      (identity.workspaceId === undefined ||
+        metadata.workspace?.worktreeId === identity.workspaceId)
+    );
+  }
+
+  private completedPersonalDeletion(identity: PersonalSessionDeletionIdentity) {
+    const completed = this.ctx.storage.kv.get<PersonalSessionDeletionReceipt>(
+      DELETE_RECEIPT_PREFIX + identity.kiloSessionId
+    );
+    return completed?.ownerId === identity.ownerId &&
+      completed.cloudAgentSessionId === identity.cloudAgentSessionId &&
+      (identity.workspaceId === undefined || completed.workspaceId === identity.workspaceId)
+      ? completed
+      : undefined;
+  }
+
+  private isRetiredRegistration(metadata: SessionMetadata): boolean {
+    const kiloSessionId = metadata.auth.kiloSessionId;
+    return (
+      kiloSessionId !== undefined &&
+      this.completedPersonalDeletion({
+        ownerId: metadata.identity.userId,
+        cloudAgentSessionId: metadata.identity.sessionId,
+        kiloSessionId,
+      }) !== undefined
+    );
+  }
+
+  private async deleteRegisteredSession(receipt?: PersonalSessionDeletionReceipt): Promise<void> {
+    const peer = this.sandboxPeer();
+    if (peer !== null) {
+      const standalone =
+        this.metadata !== null && this.metadata.workspace?.worktreeId === undefined;
+      await withDORetry(
+        () => peer,
+        current =>
+          current.release(
+            standalone
+              ? { sessionId: this.sessionId, reason: 'standalone_session_deleted' }
+              : { sessionId: this.sessionId }
+          ),
+        'release'
+      );
+    }
+    await this.settleWorkspaceAuthorityBeforeDelete();
+    await this.tearDownSession(receipt);
   }
 
   /**
@@ -3729,7 +4398,12 @@ export class SandboxSessionV2 extends DurableObject<Env> {
    * pending report/callback obligation regardless of backoff, then wipe. Always
    * runs under the serial queue.
    */
-  private async tearDownSession(): Promise<void> {
+  private async tearDownSession(receipt?: PersonalSessionDeletionReceipt): Promise<void> {
+    // The grant must be ended before the storage that records it is gone; a failure retries the
+    // delete, for a session delete and a worktree delete alike.
+    if ((await this.retireSandboxGrantsNow(true)) !== null) {
+      throw new Error('Sandbox grant end unavailable');
+    }
     const parentSessionId = this.metadata?.parentCloudAgentSessionId;
     const ownerId = this.metadata?.identity.userId;
     for (const socket of this.ctx.getWebSockets()) socket.close(1001, 'Session deleted');
@@ -3741,7 +4415,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     }
     await this.repairOutboxes(Number.MAX_SAFE_INTEGER);
     this.logDiscardedObligations();
-    await this.resetSessionStorage();
+    await this.resetSessionStorage(receipt);
     if (
       parentSessionId !== undefined &&
       parentSessionId !== this.sessionId &&
@@ -3817,19 +4491,44 @@ export class SandboxSessionV2 extends DurableObject<Env> {
    * generation key is restored so a later instance runs the normal V2 init
    * rather than the old-plane wipe.
    *
-   * An issuer whose handle was accepted on a shared scope keeps a locator
-   * tombstone so the facade can still resolve that handle through a survivor;
-   * every other session keeps the original `deleteAll` wipe unchanged.
+   * Retain a locator for an accepted shared handle and a consumed-launch
+   * marker for a bot workspace; other sessions use the original wipe.
    */
-  private async resetSessionStorage(): Promise<void> {
+  private async resetSessionStorage(
+    completed?: PersonalSessionDeletionReceipt,
+    consumedBotLaunch = this.metadata?.auth.botRuntime === true
+  ): Promise<void> {
     const locator = await this.acceptedHandleLocatorForWipe();
     // A later flush must not write buffered text back into wiped storage.
     this.partText.clear();
-    if (locator === null) {
-      await this.resetSessionStorageByDeleteAll();
-      return;
+    const metadata = this.metadata;
+    const generation = this.ctx.storage.kv.get<string>(DELETE_GENERATION_KEY);
+    const kiloSessionId = metadata?.auth.kiloSessionId;
+    const receipt =
+      completed ??
+      (generation !== undefined &&
+      kiloSessionId !== undefined &&
+      metadata !== null &&
+      metadata.identity.orgId === undefined
+        ? {
+            generation,
+            kiloSessionId,
+            ownerId: metadata.identity.userId,
+            cloudAgentSessionId: metadata.identity.sessionId,
+            workspaceId: metadata.workspace?.worktreeId,
+          }
+        : undefined);
+    if (locator === null && receipt === undefined && !consumedBotLaunch) {
+      const [existingReceipt] = this.ctx.storage.kv.list({
+        prefix: DELETE_RECEIPT_PREFIX,
+        limit: 1,
+      });
+      if (existingReceipt === undefined) {
+        await this.resetSessionStorageByDeleteAll();
+        return;
+      }
     }
-    await this.resetSessionStorageWithLocator(locator);
+    await this.resetSessionStorageWithTombstones(locator, consumedBotLaunch, receipt);
   }
 
   private async resetSessionStorageByDeleteAll(): Promise<void> {
@@ -3840,20 +4539,28 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   }
 
   /**
-   * Tombstone-first transactional wipe: write the locator, delete the
-   * application tables through Drizzle, delete every other KV key, and restore
-   * the generation in one synchronous transaction. The schema and the
-   * `__drizzle_migrations` bookkeeping survive, so no re-migration is needed.
-   * A throw rolls the whole transaction back, leaving the live session intact.
-   * The alarm is cleared outside the transaction after the in-memory reset.
+   * Keep the deletion tombstones and wipe application state atomically.
    */
-  private async resetSessionStorageWithLocator(locator: WipeLocator): Promise<void> {
+  private async resetSessionStorageWithTombstones(
+    locator: WipeLocator | null,
+    consumedBotLaunch: boolean,
+    receipt: PersonalSessionDeletionReceipt | undefined
+  ): Promise<void> {
     runTransactionalWipe({
       storage: this.ctx.storage,
-      locatorKey: WIPE_LOCATOR_KEY,
       generationKey: GENERATION_KEY,
       generation: GENERATION,
+      locatorKey: WIPE_LOCATOR_KEY,
       locator,
+      ...(consumedBotLaunch ? { retained: { [BOT_LAUNCH_CONSUMED_KEY]: true } } : {}),
+      retainKey: key => key.startsWith(DELETE_RECEIPT_PREFIX),
+      writeReceipt:
+        receipt === undefined
+          ? undefined
+          : () => {
+              const key = DELETE_RECEIPT_PREFIX + receipt.kiloSessionId;
+              if (this.ctx.storage.kv.get(key) === undefined) this.ctx.storage.kv.put(key, receipt);
+            },
       deleteApplicationTables: () => {
         this.db.delete(controlPlaneMessages).run();
         this.db.delete(events).run();
@@ -4193,7 +4900,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         await this.deliverQueued(pass);
         return;
       }
-      case 'failed':
+      case 'failed': {
         this.finishWorktreePreparation();
         logger
           .withFields({
@@ -4203,8 +4910,15 @@ export class SandboxSessionV2 extends DurableObject<Env> {
             ...(route.subtype === undefined ? {} : { subtype: route.subtype }),
           })
           .warn('Control-plane workspace preparation failed');
-        this.finalizePreparingRoute(previous, { status: 'failed', safeError: route.reason });
-        this.emitCloudStatus({ type: 'error', message: route.reason });
+        // Only the reviewed opt-in subtype projects the specific sentence; the
+        // machine reason and every pre-existing subtype keep the legacy copy.
+        const failureText = specificWorkspaceSubtypeMessage(route.subtype) ?? route.reason;
+        this.finalizePreparingRoute(
+          previous,
+          { status: 'failed', safeError: failureText },
+          route.reason
+        );
+        this.emitCloudStatus({ type: 'error', message: failureText });
         await this.settleMessages(
           openMessages(this.messages).map(message => message.messageId),
           'failed',
@@ -4214,16 +4928,18 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           route.billingFailure
         );
         return;
+      }
     }
   }
 
   /** Close the previous route's open preparation row when the route leaves it. */
   private finalizePreparingRoute(
     previous: ControlPlaneRouteView,
-    outcome: PreparationOutcome
+    outcome: PreparationOutcome,
+    diagnosticReason?: string
   ): void {
     if (previous.state !== 'preparing') return;
-    this.finalizeAttempt(previous.attemptId, outcome);
+    this.finalizeAttempt(previous.attemptId, outcome, diagnosticReason);
   }
 
   /** Clears a `preparing` state that did not reach `ready` (spec §10 hooks). */
@@ -4234,6 +4950,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   }
 
   private async deliverQueued(pass = this.transportPass()): Promise<void> {
+    // The bot stop read is a storage round trip, so keep it off the non-bot path:
+    // the post-attach capture is scheduled beside this delivery and must not win.
+    if (this.metadata?.auth.botRuntime === true && (await this.isBotStopped())) return;
     if (await this.failRetiredPendingMessages()) return;
     const queued = this.messages.filter(message => message.state === 'queued');
     if (queued.length === 0) return;
@@ -4362,6 +5081,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   }
 
   private async prepareSandbox(pass = this.transportPass()): Promise<ControlPlaneRouteView | null> {
+    if (await this.isBotStopped()) return null;
     if (await this.failRetiredPendingMessages()) return null;
     const peer = this.sandboxPeer();
     const registration = this.registration;
@@ -4490,10 +5210,12 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         const authoritativeRetired =
           localAttempt !== undefined &&
           (status.view.state === 'unknown' || status.view.attemptId !== localAttempt);
+        // The route the status names survived the Stop: it keeps its attempt and grant.
         await this.settleWorkspaceStop(
           status.workspaceStopEpoch,
           status.workspaceStopAt,
-          authoritativeRetired ? localAttempt : undefined
+          authoritativeRetired ? localAttempt : undefined,
+          status.view.state === 'unknown' ? undefined : status.view.attemptId
         );
         return this.messages.some(message => message.state === 'queued')
           ? { state: 'unknown' }
@@ -4735,8 +5457,17 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     }
   }
 
-  /** Close one route attempt's open row by persisted identity, never by a scan. */
-  private finalizeAttempt(attemptId: string, outcome: PreparationOutcome): void {
+  /**
+   * Close one route attempt's open row by persisted identity, never by a scan.
+   * `diagnosticReason` is the machine reason for `session_startup_finished` when
+   * the attempt's stored copy is a display sentence; it defaults to the outcome's
+   * own `safeError`, which is already the machine reason.
+   */
+  private finalizeAttempt(
+    attemptId: string,
+    outcome: PreparationOutcome,
+    diagnosticReason?: string
+  ): void {
     this.preparationRecorders.delete(attemptId);
     const attempt = readPreparationAttempt(this.eventQueries, attemptId);
     const timestamp = Date.now();
@@ -4746,7 +5477,14 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     });
     if (events.length > 0 && attempt !== null) {
       const trigger = this.messages.find(message => message.messageId === attempt.triggerMessageId);
-      this.logStartupFinished(attemptId, outcome, timestamp, trigger?.createdAt, attempt.startedAt);
+      this.logStartupFinished(
+        attemptId,
+        outcome,
+        timestamp,
+        trigger?.createdAt,
+        attempt.startedAt,
+        diagnosticReason
+      );
     }
     for (const event of events) this.broadcast(event);
   }
@@ -4756,13 +5494,18 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     outcome: PreparationOutcome,
     timestamp: number,
     admittedAt: number | undefined,
-    preparationStartedAt?: number
+    preparationStartedAt?: number,
+    diagnosticReason?: string
   ): void {
     const container =
       this.route.state !== 'unknown' && this.route.attemptId === attemptId
         ? this.route.container
         : undefined;
-    const reason = outcome.status === 'failed' ? outcome.safeError : undefined;
+    // The machine reason is supplied explicitly (or is the outcome's own
+    // `safeError`); it is never inferred from the current route, so a
+    // replacement attempt and this attempt each keep their own reason.
+    const reason =
+      outcome.status === 'failed' ? (diagnosticReason ?? outcome.safeError) : undefined;
     logControlDiagnostic('session_startup_finished', {
       sessionId: this.sessionId,
       sandboxId: this.registration?.sandboxId,
@@ -4960,8 +5703,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     }
   }
 
-  private emitQueued(message: SessionMessage): void {
-    this.emitSynthetic(
+  private persistQueuedEvent(message: SessionMessage): StoredEvent {
+    return this.persistSynthetic(
       'cloud.message.queued',
       {
         messageId: message.messageId,
@@ -5014,7 +5757,13 @@ export class SandboxSessionV2 extends DurableObject<Env> {
                 : { billingFailure: message.billingFailure }),
               ...(message.reason === null
                 ? {}
-                : { reason: message.reason, error: messageFailureText(message.reason) }),
+                : {
+                    reason: message.reason,
+                    error:
+                      specificWorkspaceSubtypeMessage(
+                        message.settlement?.facts?.workspaceSubtype
+                      ) ?? messageFailureText(message.reason),
+                  }),
             };
     const timestamp = message.settledAt ?? Date.now();
     const id = this.eventQueries.insertUnique({
@@ -5052,13 +5801,22 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     this.emitSynthetic('cloud.status', { cloudStatus: status }, CLOUD_STATUS_ENTITY_ID);
   }
 
-  /** One row per entity keeps synthetic state replayable by cursor without unbounded growth. */
   private emitSynthetic(
     streamEventType: StoredEvent['stream_event_type'],
     data: unknown,
     entityId: string,
-    timestamp: number = Date.now()
+    timestamp?: number
   ): void {
+    this.broadcast(this.persistSynthetic(streamEventType, data, entityId, timestamp));
+  }
+
+  /** One row per entity keeps synthetic state replayable by cursor without unbounded growth. */
+  private persistSynthetic(
+    streamEventType: StoredEvent['stream_event_type'],
+    data: unknown,
+    entityId: string,
+    timestamp: number = Date.now()
+  ): StoredEvent {
     const payload = JSON.stringify(data);
     const id = this.eventQueries.upsert({
       executionId: '',
@@ -5068,14 +5826,14 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       timestamp,
       entityId,
     });
-    this.broadcast({
+    return {
       id,
       execution_id: '',
       session_id: this.sessionId,
       stream_event_type: streamEventType,
       payload,
       timestamp,
-    });
+    };
   }
 
   private broadcast(event: StoredEvent): void {
@@ -5113,7 +5871,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       case 'reconnecting':
         return { type: 'ready' };
       case 'failed':
-        return { type: 'error', message: this.route.reason };
+        return {
+          type: 'error',
+          message: specificWorkspaceSubtypeMessage(this.route.subtype) ?? this.route.reason,
+        };
     }
   }
 
@@ -5237,7 +5998,12 @@ export class SandboxSessionV2 extends DurableObject<Env> {
               : { billingFailure: message.billingFailure }),
             ...(message.reason === null
               ? { error: 'The message failed' }
-              : { reason: message.reason, error: messageFailureText(message.reason) }),
+              : {
+                  reason: message.reason,
+                  error:
+                    specificWorkspaceSubtypeMessage(message.settlement?.facts?.workspaceSubtype) ??
+                    messageFailureText(message.reason),
+                }),
             timestamp: message.settledAt ?? timestamp,
           };
         }
@@ -5316,6 +6082,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       // A replaced attempt retires its questions and permissions with its
       // runtime: a stale interaction id must not be answerable on the new one.
       await this.clearPendingInteractions();
+    }
+    if (view.state !== 'unknown' && (await this.sandboxGrantSelected())) {
+      await recordSandboxAttempt(this.ctx.storage, view.attemptId);
     }
     await this.ctx.storage.put(ROUTE_KEY, view);
     this.route = view;

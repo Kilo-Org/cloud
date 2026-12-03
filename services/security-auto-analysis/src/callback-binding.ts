@@ -19,7 +19,11 @@ export async function receiveSecurityCallback(
 ): Promise<Response> {
   const mode = securityCallbackAcceptMode(env);
   if (mode === null) return new Response(null, { status: 500 });
-  if (mode !== 'legacy-and-binding' && mode !== 'binding-only') {
+  if (
+    mode !== 'legacy-and-binding' &&
+    mode !== 'legacy-binding-and-sts' &&
+    mode !== 'binding-only'
+  ) {
     return new Response(null, { status: 404 });
   }
   const props = context && 'props' in context ? context.props : undefined;

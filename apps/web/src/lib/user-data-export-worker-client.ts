@@ -42,7 +42,7 @@ import {
 import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 
 const LOCAL_EXPORT_WORKER_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
-const DEPLOYED_EXPORT_WORKER_HOSTS = new Set(['user-data-export.kilosessions.ai']);
+const DEPLOYED_EXPORT_WORKER_HOST = 'user-data-export.kilosessions.ai';
 const REQUEST_TIMEOUT_MS = 10_000;
 const SENDER_AUTH = 'USER_DATA_EXPORT_SENDER_AUTH';
 const EXPORT_REQUEST_SCOPES = {
@@ -73,7 +73,7 @@ function exportWorkerUrl(value: string | undefined): URL | null {
   try {
     const url = new URL(value);
     const isLocal = url.protocol === 'http:' && LOCAL_EXPORT_WORKER_HOSTS.has(url.hostname);
-    const isDeployed = url.protocol === 'https:' && DEPLOYED_EXPORT_WORKER_HOSTS.has(url.hostname);
+    const isDeployed = url.protocol === 'https:' && url.hostname === DEPLOYED_EXPORT_WORKER_HOST;
     return isLocal || isDeployed ? url : null;
   } catch {
     return null;
@@ -185,12 +185,14 @@ async function postExportWorker(
   browserSession?: ExportBrowserSession,
   target?: { exportId: string; generation: number }
 ): Promise<Response | null> {
-  const baseUrl = exportWorkerUrl(USER_DATA_EXPORT_WORKER_URL);
+  const configuredUrl = USER_DATA_EXPORT_WORKER_URL;
+  const baseUrl = exportWorkerUrl(configuredUrl);
   if (!baseUrl) return null;
   const credential = await serviceSenderHeaders({
     sender: resolveServiceSenderAuth({
       auth: process.env[SENDER_AUTH],
-      url: baseUrl.href,
+      url: configuredUrl,
+      productionOrigin: `https://${DEPLOYED_EXPORT_WORKER_HOST}`,
       runtime: process.env,
     }),
     label: 'User Data Export',

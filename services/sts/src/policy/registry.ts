@@ -81,7 +81,7 @@ export const POLICY_FILES = [
   'ci-kilo-app-release-preflight.yaml',
   'ci-kilo-app-release-notes.yaml',
   'ci-kilo-app-changelog-history.yaml',
-  'ci-auto-docs.yaml',
+  'ci-uts-migrate.yaml',
 ] as const;
 
 export type PolicyFile = (typeof POLICY_FILES)[number];

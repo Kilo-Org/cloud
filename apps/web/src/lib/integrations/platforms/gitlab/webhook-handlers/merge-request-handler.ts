@@ -16,12 +16,12 @@ import {
   type CancelledReviewRow,
   type ReviewScope,
 } from '@/lib/code-reviews/db/code-reviews';
+import type { GitLabLegacyReviewIdentity } from '@/lib/code-reviews/db/gitlab-review-identity';
 import { tryDispatchPendingReviews } from '@/lib/code-reviews/dispatch/dispatch-pending-reviews';
-import { getAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
+import { getGitLabReviewProjectConfig } from '@/lib/agent-config/db/agent-configs';
 import type { PlatformIntegration } from '@kilocode/db/schema';
 import type { Owner } from '@/lib/code-reviews/core';
 import { getBotUserId } from '@/lib/bot-users/bot-user-service';
-import type { CodeReviewAgentConfig } from '@/lib/agent-config/core/types';
 import {
   addReactionToMR,
   fetchGitLabMergeRequest,
@@ -173,7 +173,7 @@ export async function handleMergeRequestCodeReview(
       ...(owner.type === 'org' ? { organizationId: owner.id } : {}),
     };
 
-    const agentConfig = await getAgentConfigForOwner(owner, 'code_review', PLATFORM.GITLAB);
+    const agentConfig = await getGitLabReviewProjectConfig(owner, project.id);
 
     if (!agentConfig || !agentConfig.is_enabled) {
       logExceptInTest(
@@ -189,21 +189,7 @@ export async function handleMergeRequestCodeReview(
       `Code review agent enabled for ${owner.type} ${owner.id}, processing ${project.path_with_namespace}!${mr.iid}`
     );
 
-    const config = agentConfig.config as CodeReviewAgentConfig;
-    // GitLab code review has no 'all' repository mode, so the allowlist applies to
-    // every delivery: a project is reviewed only when it is selected or was added
-    // manually. A legacy row stored with 'all' therefore reviews nothing until it
-    // selects repositories, which is what the config reads report.
-    const selectedRepositoryIds = Array.isArray(config?.selected_repository_ids)
-      ? config.selected_repository_ids
-      : [];
-    const isInSelectedList = selectedRepositoryIds.includes(project.id);
-    const isInManuallyAddedList = Array.isArray(config?.manually_added_repositories)
-      ? config.manually_added_repositories.some(repo => repo.id === project.id)
-      : false;
-    const isRepositoryAllowed = isInSelectedList || isInManuallyAddedList;
-
-    if (!isRepositoryAllowed) {
+    if (!agentConfig.projectSelected) {
       logExceptInTest(
         `Project ${project.path_with_namespace} (ID: ${project.id}) not in allowed list for ${owner.type} ${owner.id}`
       );
@@ -260,15 +246,23 @@ export async function handleMergeRequestCodeReview(
     const dedupScope = providerRepositoryId
       ? reviewScope
       : { ...reviewScope, gitLabInstanceUrl: undefined };
+    const gitLabLegacyReview = {
+      platformIntegrationId: integration.id,
+      platformProjectId: project.id,
+      prUrl: buildGitLabMergeRequestUrl(instanceUrl, project.path_with_namespace, mr.iid),
+    };
 
-    // Target-branch exclusions skip automatic admission. Computed before the merge-commit
+    // Branch exclusions skip automatic admission. Computed before the merge-commit
     // optimization so an excluded merge update cannot migrate a review to the new SHA or
     // publish a fresh pending status, which would keep alive a review the exclusion skips.
     // Manual reviews and direct user retries never reach this handler.
-    const branchExclusionScope = automatedReviewBranchExclusion(config, {
-      repositoryId: project.id,
-      baseBranch: mr.target_branch,
-    });
+    const branchExclusionScope = automatedReviewBranchExclusion(
+      agentConfig.branchExclusions ?? {},
+      {
+        repositoryId: project.id,
+        headBranch: mr.source_branch,
+      }
+    );
 
     // Skip merge commits on update (e.g. merging base branch into feature branch).
     // Runs before cancellation so that an in-flight review at an earlier SHA is preserved:
@@ -302,15 +296,18 @@ export async function handleMergeRequestCodeReview(
         projectId: project.id,
         newHeadSha: headSha,
         reviewScope,
+        gitLabLegacyReview,
         credentialActor,
       });
 
       return NextResponse.json({ message: 'Skipped merge commit' }, { status: 200 });
     }
 
-    // Cancel any existing reviews for this MR (different SHA).
-    // This prevents spam when user pushes multiple commits quickly.
-    const cancelledReviews = await cancelSupersededReviewsForPR(reviewScope, headSha);
+    const cancelledReviews = await cancelSupersededReviewsForPR(
+      reviewScope,
+      headSha,
+      gitLabLegacyReview
+    );
     if (providerRepositoryId && branchExclusionScope !== null) {
       const legacyCancelled = await cancelSupersededReviewsForPR(
         { ...reviewScope, providerRepositoryId: null, platformProjectId: project.id },
@@ -384,7 +381,9 @@ export async function handleMergeRequestCodeReview(
         platformIntegrationId: integration.id,
         repoFullName: project.path_with_namespace,
         prNumber: mr.iid,
-        gitLabInstanceUrl: providerRepositoryId ? null : instanceUrl,
+        gitLabInstanceUrl: instanceUrl,
+        gitLabLegacyReview,
+        retiringGitLabWebhookOwner: providerRepositoryId ? owner : undefined,
       })
     ) {
       return NextResponse.json(
@@ -673,10 +672,15 @@ async function migrateInFlightReviewsToMergeCommitHead(args: {
   projectId: number;
   newHeadSha: string;
   reviewScope: ReviewScope;
+  gitLabLegacyReview: GitLabLegacyReviewIdentity;
   credentialActor: GitLabCredentialActor;
 }) {
   try {
-    const activeReviewIds = await findActiveReviewsForPR(args.reviewScope, args.newHeadSha);
+    const activeReviewIds = await findActiveReviewsForPR(
+      args.reviewScope,
+      args.newHeadSha,
+      args.gitLabLegacyReview
+    );
     if (activeReviewIds.length === 0) return;
     const [reviewIdToContinue, ...duplicateReviewIds] = activeReviewIds;
     if (!reviewIdToContinue) return;
@@ -692,7 +696,16 @@ async function migrateInFlightReviewsToMergeCommitHead(args: {
       // so there's nothing to clean up. If it succeeds but setCommitStatus
       // fails below, the eventual completion callback will still target the
       // correct (new) SHA — we just miss the transient pending badge.
-      await updateReviewHeadShaAndCheckRun(reviewIdToContinue, args.newHeadSha, null);
+      const moved = await updateReviewHeadShaAndCheckRun(
+        reviewIdToContinue,
+        args.newHeadSha,
+        null,
+        {
+          instanceUrl,
+          legacyReview: args.gitLabLegacyReview,
+        }
+      );
+      if (!moved) return;
     } catch (reviewMigrateError) {
       logExceptInTest('Failed to migrate in-flight review onto merge commit head:', {
         reviewId: reviewIdToContinue,

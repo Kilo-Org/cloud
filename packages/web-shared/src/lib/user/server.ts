@@ -76,6 +76,10 @@ import type {
   AdminNetworkRefusal,
 } from '@kilocode/web-shared/lib/admin/admin-network';
 import { z } from 'zod';
+import {
+  guidedWorkosBinding,
+  type GuidedWorkosBinding,
+} from '@kilocode/web-shared/lib/uts-bff/guided-method-key';
 import { v5 as uuidv5 } from 'uuid';
 import {
   isWebSessionCurrent,
@@ -217,17 +221,17 @@ function acceptsBrowserSessions(): boolean {
  */
 async function readSession(
   cookieHeader: string | null,
-  onVerifiedExpiry?: (exp: unknown) => void
+  onVerifiedToken?: (token: Record<string, unknown>) => void
 ): Promise<Session | null> {
   if (!acceptsBrowserSessions() || !hasNextAuthSessionCredential(cookieHeader)) return null;
   const options = await readSessionAuthOptions();
-  const selectedOptions = onVerifiedExpiry
+  const selectedOptions = onVerifiedToken
     ? {
         ...options,
         callbacks: {
           ...options.callbacks,
           async session(params: Parameters<typeof options.callbacks.session>[0]) {
-            onVerifiedExpiry(params.token.exp);
+            onVerifiedToken(params.token);
             return await options.callbacks.session(params);
           },
         },
@@ -270,8 +274,8 @@ async function readSessionWithVerifiedExpiry(cookieHeader: string | null): Promi
   expires: string;
 } | null> {
   let verifiedExp: unknown;
-  const session = await readSession(cookieHeader, exp => {
-    verifiedExp = exp;
+  const session = await readSession(cookieHeader, token => {
+    verifiedExp = token.exp;
   });
   if (session === null) return null;
   if (typeof verifiedExp !== 'number' || !Number.isFinite(verifiedExp)) {
@@ -504,6 +508,8 @@ type ScopedBrowserSession = {
   handle: string | null;
   ended?: 'none' | 'pending' | null;
   authProvider?: string;
+  guidedMethodKey?: string;
+  guidedWorkos?: GuidedWorkosBinding;
 };
 
 const ScopedLegacyClaims = z.strictObject({
@@ -513,6 +519,11 @@ const ScopedLegacyClaims = z.strictObject({
   authenticatedAt: z.int().nonnegative(),
   isNewUser: z.boolean(),
   authProvider: z.string(),
+  guidedMethodKey: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .optional(),
+  guidedWorkos: guidedWorkosBinding.optional(),
   ssoSourceOrganizationId: z.string().optional(),
   iat: z.int(),
   exp: z.int(),
@@ -605,6 +616,8 @@ async function resolveScopedBrowserSession(
     expires: new Date(current.expires_at).toISOString(),
     handle: null,
     authProvider: token.data.authProvider,
+    guidedMethodKey: token.data.guidedMethodKey,
+    guidedWorkos: token.data.guidedWorkos,
   };
 }
 
@@ -829,6 +842,7 @@ type GetAuthResponse =
       utsBrowserRefusal?: true;
       userBearerFamily?: undefined;
       orgPendingInteractionsGrant?: undefined;
+      userBearerSid?: undefined;
     }
   | {
       user: User;
@@ -878,6 +892,8 @@ type GetAuthResponse =
       /** `uts` only when a verified UTS user bearer authenticated the request. */
       userBearerFamily?: 'uts';
       orgPendingInteractionsGrant?: OrgPendingInteractionsGrant & { environment: UtsEnvironment };
+      /** That bearer's signed `sid` (its UTS grant), when it carries one. */
+      userBearerSid?: string;
     };
 
 export async function getUserFromAuth(opts: RequiredPermissions): Promise<GetAuthResponse> {
@@ -1061,6 +1077,43 @@ export async function getUserFromSessionForCredentialIssuance(options?: {
   includeVerifiedExpiry: true;
 }): Promise<GetAuthResponse & { verifiedExpiresAt?: string }> {
   return resolveSessionOnly({ adminOnly: false }, options?.includeVerifiedExpiry);
+}
+
+/** The login time and method come from the same live legacy browser credential. */
+export async function readLegacyMigrationSession() {
+  const requestHeaders = await headers();
+  if (authViaTokenFromHeaders(requestHeaders)) return null;
+  const cookieHeader = requestHeaders.get('cookie');
+  const opts = { adminOnly: false };
+  const scoped = await resolveScopedBrowserSession(opts, db, cookieHeader);
+  if (scoped !== null) {
+    throwIfSessionCheckUnavailable(scoped.auth);
+    if (scoped.family !== 'nextauth') return null;
+    return {
+      auth: scoped.auth,
+      provider: scoped.authProvider,
+      methodKey: scoped.guidedMethodKey,
+      workos: scoped.guidedWorkos,
+    };
+  }
+  const uts = await resolveUtsBrowserSession(opts, db, cookieHeader);
+  if (uts !== null) {
+    throwIfSessionCheckUnavailable(uts.auth);
+    return null;
+  }
+  const proof: { methodKey?: string; workos?: GuidedWorkosBinding } = {};
+  const legacy = await readSession(cookieHeader, token => {
+    proof.methodKey = typeof token.guidedMethodKey === 'string' ? token.guidedMethodKey : undefined;
+    proof.workos = guidedWorkosBinding.safeParse(token.guidedWorkos).data;
+  });
+  if (legacy === null) return null;
+  const auth = await resolveNextAuthSession(legacy, opts, db);
+  throwIfSessionCheckUnavailable(auth);
+  return {
+    auth,
+    provider: legacy.authProvider,
+    ...proof,
+  };
 }
 
 /**
@@ -1561,7 +1614,7 @@ async function resolveKiloApiBearer(
       { 'www-authenticate': bearerChallenge('error="invalid_token"', verifierState.resource) }
     );
   }
-  const { subject, org, actor } = verified.caller;
+  const { subject, org, actor, sessionId } = verified.caller;
   const mcpCall = uts.scope === KILO_API_MCP_CALL_SCOPE;
   const mcpDelegation = mcpCall || uts.scope === KILO_API_MCP_READ_SCOPE;
   const actorAllowed = mcpDelegation
@@ -1687,6 +1740,7 @@ async function resolveKiloApiBearer(
     },
     userBearerFamily: 'uts',
     ...(pendingGrant !== undefined && { orgPendingInteractionsGrant: pendingGrant }),
+    ...(sessionId !== null && { userBearerSid: sessionId }),
   };
 }
 

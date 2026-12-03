@@ -2,6 +2,7 @@ import type { TRPCError } from '@trpc/server';
 import {
   KILO_API_MCP_CALL_SCOPE,
   KILO_API_MCP_READ_SCOPE,
+  KILO_CLI_CLIENT_ID,
   mcpInvokeProcedureV1,
   mcpInvokeTenantMatches,
   utsScopeEntry,
@@ -28,6 +29,12 @@ export const KILO_API_UTS_PROCEDURE_SCOPES: Readonly<Record<string, KiloApiUtsSc
   'user.getMe': KILO_API_UTS_SCOPES.profileRead,
   'user.getBalance': KILO_API_UTS_SCOPES.profileRead,
   'organizations.list': KILO_API_UTS_SCOPES.organizationsRead,
+  'user.lookupDeliveryRegistrations': KILO_API_UTS_SCOPES.deliveryManage,
+  'user.registerActivityToken': KILO_API_UTS_SCOPES.deliveryManage,
+  'user.unregisterActivityToken': KILO_API_UTS_SCOPES.deliveryManage,
+  'user.getMyPushTokens': KILO_API_UTS_SCOPES.deliveryManage,
+  'user.registerPushToken': KILO_API_UTS_SCOPES.deliveryManage,
+  'user.unregisterPushToken': KILO_API_UTS_SCOPES.deliveryManage,
   'feedback.submit': KILO_API_UTS_SCOPES.feedbackWrite,
   'models.preferred': KILO_API_MCP_READ_SCOPE,
   'models.providerNames': KILO_API_MCP_READ_SCOPE,
@@ -47,7 +54,31 @@ export const KILO_API_UTS_PROCEDURE_SCOPES: Readonly<Record<string, KiloApiUtsSc
 const KILO_API_UTS_CLIENT_ENFORCED_SCOPES: ReadonlySet<KiloApiUtsScope> = new Set([
   KILO_API_UTS_SCOPES.modelPreferencesRead,
   KILO_API_UTS_SCOPES.modelPreferencesWrite,
+  KILO_API_UTS_SCOPES.deliveryManage,
 ]);
+
+export function hostedRepositoryUtsPolicy(
+  method: string,
+  info: ControlPlaneRequestInfo
+): KiloApiUtsPolicy | undefined {
+  const call = info.calls?.[0];
+  if (
+    method === 'GET' &&
+    info.type === 'query' &&
+    info.calls?.length === 1 &&
+    (call?.path === 'cloudAgentNext.listGitHubRepositories' ||
+      call?.path === 'organizations.cloudAgentNext.listGitHubRepositories') &&
+    info.url?.pathname === `/api/trpc/${call.path}` &&
+    !info.url.searchParams.has('batch')
+  ) {
+    return {
+      scope: KILO_API_UTS_SCOPES.hostedRepositoriesRead,
+      requiresSession: true,
+      allowedClients: [KILO_CLI_CLIENT_ID],
+    };
+  }
+  return undefined;
+}
 
 /**
  * The `scope` an unverified UTS access token names, or null for any other bearer (a legacy token,
@@ -156,7 +187,11 @@ export function kiloApiUtsProcedurePolicy(
   const allowedClients = KILO_API_UTS_CLIENT_ENFORCED_SCOPES.has(scope)
     ? utsScopeEntry(scope)?.allowedClients
     : undefined;
-  return { scope, ...(allowedClients !== undefined && { allowedClients }) };
+  return {
+    scope,
+    ...(allowedClients !== undefined && { allowedClients }),
+    ...(scope === KILO_API_UTS_SCOPES.deliveryManage && { requiresSession: true }),
+  };
 }
 
 /**

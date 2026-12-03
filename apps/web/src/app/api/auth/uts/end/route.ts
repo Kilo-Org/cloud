@@ -23,6 +23,7 @@ import {
   completedBrowserEnd,
   consumeBrowserContinuation,
   deletedBrowserCookies,
+  endInitialBrowserSession,
   hasBrowserBinding,
   hasScopedBrowserAuthority,
   markBrowserEndRotation,
@@ -136,7 +137,8 @@ export async function POST(request: Request): Promise<Response> {
     if (selected.kind === 'unavailable') return retry();
     if (selected.kind === 'unbound' || selected.kind === 'initial') {
       if (body.data.action !== 'prepare' || tagged) return refused();
-      if (scoped && browserSessionSetup() === null) return refused();
+      const rollback = scoped && browserSessionSetup() === null;
+      if (rollback && selected.kind !== 'initial') return refused();
       const setCookies = retiredNextAuthSessionCookies(cookieHeader);
       if (setCookies.length === 0 || cookieValues(cookieHeader, setup.cookies.session).length !== 0)
         return refused();
@@ -151,11 +153,24 @@ export async function POST(request: Request): Promise<Response> {
         return retry(auth.sessionCheckUnavailable.retryAfterSeconds);
       if (!auth.user || auth.browserSessionFamily === 'uts' || auth.webSessionPepper === undefined)
         return refused();
-      if (
+      if (rollback && selected.kind === 'initial') {
+        if (
+          !(await endInitialBrowserSession(
+            cookieHeader,
+            secure,
+            selected.authority,
+            auth.user.id,
+            auth.webSessionPepper,
+            body.data.revokeAllBrowsers
+          ))
+        )
+          return retry();
+      } else if (
         body.data.revokeAllBrowsers &&
         !(await revokeCurrentWebSessions(auth.user.id, auth.webSessionPepper))
-      )
+      ) {
         return retry();
+      }
       await recordAuthEvent(authAuditRequestFromHeaders(request.headers, '/api/auth/uts/end'), {
         action: 'auth.sign_out',
         outcome: 'success',

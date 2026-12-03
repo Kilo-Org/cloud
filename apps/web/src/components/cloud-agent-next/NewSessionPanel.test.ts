@@ -321,6 +321,12 @@ jest.mock('./RepositoryProviderOnboardingPanel', () => ({
   RepositoryProviderOnboardingPanel: () => null,
 }));
 jest.mock('@radix-ui/react-popover', () => ({ Arrow: () => null }));
+jest.mock('@/components/ui/tooltip', () => ({
+  Tooltip: ({ children }: { children: React.ReactNode }) => children,
+  TooltipTrigger: ({ children }: { children: React.ReactNode }) => children,
+  TooltipContent: () => null,
+  TooltipProvider: ({ children }: { children: React.ReactNode }) => children,
+}));
 jest.mock('@/components/ui/popover', () => {
   const OpenContext = React.createContext(false);
   return {

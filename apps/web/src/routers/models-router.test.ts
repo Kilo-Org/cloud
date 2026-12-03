@@ -259,3 +259,96 @@ describe('modelsRouter.selectorList', () => {
     expect(mockLoadAvailableModelsForOrganization).not.toHaveBeenCalled();
   });
 });
+
+describe('modelsRouter.autoModelPreview', () => {
+  it('returns an illustrative routing preview and rejects whitespace-only prompts', async () => {
+    mockGetPersonalModelList.mockResolvedValue({
+      data: [
+        {
+          id: 'anthropic/claude-opus-4.6',
+          name: 'Claude Opus 4.6',
+          pricing: { prompt: '0.000015', completion: '0.000075' },
+        },
+      ],
+    });
+
+    const result = await caller().autoModelPreview({
+      prompt: 'Refactor the authentication helper to handle expired tokens and add tests.',
+      agent: 'code',
+      currentModel: {
+        providerID: 'kilo',
+        id: 'anthropic/claude-opus-4.6',
+        name: 'Claude Opus 4.6',
+      },
+    });
+
+    expect(result.profile).toBe('efficient');
+    expect(result.illustrative).toBe(true);
+    expect(result.task.category).toBe('Code refactoring & tests');
+    expect(result.attributes.risk).toEqual({ level: 'high', detail: 'authentication' });
+    expect(result.selection.modelName).toBe('Claude Sonnet');
+    expect(
+      result.candidates.some(item => item.predicted && item.modelName === 'Claude Sonnet')
+    ).toBe(true);
+    expect(result.candidates.some(item => item.current && item.modelName === 'Claude Opus')).toBe(
+      true
+    );
+    expect(result.recommendation?.suggestedProfile).toBe('frontier');
+
+    await expect(caller().autoModelPreview({ prompt: '   ' })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
+  });
+
+  it('enriches explicit catalog models with estimated cost and degrades cleanly when catalog fails', async () => {
+    mockGetPersonalModelList.mockResolvedValueOnce({
+      data: [
+        {
+          id: 'openai/gpt-5.4',
+          name: 'GPT-5.4',
+          pricing: { prompt: '0.000005', completion: '0.000015' },
+        },
+      ],
+    });
+
+    const priced = await caller().autoModelPreview({
+      prompt: 'Refactor the authentication helper to handle expired tokens and add tests.',
+      currentModel: { id: 'openai/gpt-5.4' },
+    });
+    const currentPriced = priced.candidates.find(item => item.current);
+    expect(currentPriced).toMatchObject({
+      modelID: 'openai/gpt-5.4',
+      modelName: 'GPT-5.4',
+      estimatedCostUsd: 0.07,
+    });
+
+    mockGetPersonalModelList.mockRejectedValueOnce(new Error('catalog down'));
+    const fallback = await caller().autoModelPreview({
+      prompt: 'Add a dark mode toggle to the settings card.',
+      currentModel: { id: 'acme/custom-coder', name: 'Acme Coder' },
+    });
+    const currentFallback = fallback.candidates.find(item => item.current);
+    expect(currentFallback).toMatchObject({
+      modelID: 'acme/custom-coder',
+      modelName: 'Acme Coder',
+      estimatedCostUsd: null,
+    });
+  });
+
+  it('enforces organization access when organizationId is supplied', async () => {
+    mockResolveOrganizationAccess.mockRejectedValueOnce(
+      new TRPCError({
+        code: 'UNAUTHORIZED',
+        message: 'You do not have access to this organization',
+      })
+    );
+
+    await expect(
+      caller().autoModelPreview({
+        organizationId: ORGANIZATION_ID,
+        prompt: 'Explain how session inbox delivery works.',
+      })
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    expect(mockLoadAvailableModelsForOrganization).not.toHaveBeenCalled();
+  });
+});

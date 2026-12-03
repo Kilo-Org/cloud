@@ -40,6 +40,7 @@ import { stoppedWorkspaceSnapshots } from '../../src/control-plane/sandbox/stopp
 import {
   createFakeCredentialBroker,
   FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN,
+  fakeRuntimeProxyOrigin,
   installFakeSandboxEnv,
 } from './helpers/fake-credentials.js';
 import { installFakeRuntimeProxyPeer } from './helpers/fake-session-peer.js';
@@ -941,17 +942,20 @@ describe('idle workspace disk checkpoint', () => {
     const original = await test.start();
     const sibling = await test.attachSibling(original);
     const directory = test.registration.spec.directory;
+    const originProof = await fakeRuntimeProxyOrigin(test.sandboxId, 'cloudflare-containers');
     const deletedMember = {
       ownerId: USER,
       sessionId: sibling.id,
       kiloSessionId: sibling.registration.spec.kiloSessionId,
       directory,
+      originProof,
     };
     const survivingMember = {
       ownerId: USER,
       sessionId: test.sessionId,
       kiloSessionId: KILO,
       directory,
+      originProof,
     };
     const priorFence = await test.sandbox.getRuntimeCredentialProxyFence(deletedMember);
     expect(priorFence?.allocationId).toBe(test.launchEnvs[0].CONTROL_PLANE_ALLOCATION_ID);

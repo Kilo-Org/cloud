@@ -59,9 +59,12 @@ const ENV = {
   RUNTIME_RELEASE_BUCKET: {},
 } as unknown as Env;
 
+const CONTEXT = { waitUntil: vi.fn() };
+
 function target(commands: string[] = [], egressMode: EgressMode | null = null) {
   return resolveEnvironmentBuildTarget({
     env: ENV,
+    ctx: CONTEXT,
     db: {} as WorkerDb,
     reference: REFERENCE,
     repoFullName: 'acme/widgets',
@@ -106,11 +109,20 @@ describe('resolveEnvironmentBuildTarget', () => {
         baseImage: `aws-ec2-ebs:v1:${CREDENTIAL_ID}/${INSTALLATION}`,
       },
     });
-    expect(fetchAwsConnection).toHaveBeenCalledWith(ENV, { organizationId: OWNER.id });
-    expect(resolveEc2Configuration).toHaveBeenCalledWith(ENV, {
-      organizationId: OWNER.id,
-      credentialId: CREDENTIAL_ID,
-    });
+    expect(fetchAwsConnection).toHaveBeenCalledWith(
+      ENV,
+      { organizationId: OWNER.id },
+      undefined,
+      CONTEXT
+    );
+    expect(resolveEc2Configuration).toHaveBeenCalledWith(
+      ENV,
+      {
+        organizationId: OWNER.id,
+        credentialId: CREDENTIAL_ID,
+      },
+      CONTEXT
+    );
   });
 
   it('pins the BYOC credential, account and base snapshot of a saved Vercel allocation', async () => {

@@ -8,7 +8,11 @@ import {
   type GitHubIdentityPrecondition,
 } from '@kilocode/db/github-identity';
 import { evictGitHubUserAccessTokenCache } from './user-token-client';
-import { bindGitHubForgeGrant, retireGitHubForgeGrants, type GitHubForgeGrantConsent } from './forge-grant';
+import {
+  bindGitHubForgeGrant,
+  retireGitHubForgeGrants,
+  type GitHubForgeGrantConsent,
+} from './forge-grant';
 
 export async function storeGitHubIdentity(
   values: typeof user_github_app_tokens.$inferInsert,

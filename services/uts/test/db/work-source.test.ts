@@ -133,10 +133,8 @@ it('retires only the personal GitHub workflow grant and keeps its revocation on 
   const grant = rows[0]?.grant_id;
   if (!grant) throw new Error('test grant not created');
   const separateGrant = await enrolled(hash);
-  const revoke = (id: string) => app.query(
-    'SELECT * FROM uts.revoke_github_user_forge_grant($1, $2)',
-    [environment, id]
-  );
+  const revoke = (id: string) =>
+    app.query('SELECT * FROM uts.revoke_github_user_forge_grant($1, $2)', [environment, id]);
   expect((await revoke(separateGrant)).rows).toEqual([{ outcome: 'not_found', feed_entries: [] }]);
   const context = { waitUntil: () => undefined };
   const target = `github-user-authorization:${randomUUID()}`;

@@ -84,7 +84,8 @@ async function pendingWebRevocation(
       (environment === 'development'
         ? deployment.issuer !== LOCAL_STS_ISSUER
         : deployment.environment !== environment)
-    ) return false;
+    )
+      return false;
     return githubForgeGrantRetirementPending({
       grantId: input.grant_id,
       generation: input.target.slice('github-user-authorization:'.length),

@@ -164,7 +164,8 @@ describe.skipIf(!databaseUrl)('GitHub credential release to a git-forge workflow
     const authorizationId = authorizations.get(userId);
     if (!authorizationId) throw new Error('not connected');
     const generation = randomUUID();
-    await database.db.update(user_github_app_tokens)
+    await database.db
+      .update(user_github_app_tokens)
       .set({ connection_generation: generation })
       .where(eq(user_github_app_tokens.id, authorizationId));
     await database.db.insert(user_github_forge_grants).values({
@@ -196,7 +197,8 @@ describe.skipIf(!databaseUrl)('GitHub credential release to a git-forge workflow
   beforeEach(async () => {
     oauthResponse = undefined;
     if (authorizations.size > 0) {
-      await database.db.delete(user_github_forge_grants)
+      await database.db
+        .delete(user_github_forge_grants)
         .where(inArray(user_github_forge_grants.authorization_id, [...authorizations.values()]));
     }
     await database.db
@@ -231,7 +233,8 @@ describe.skipIf(!databaseUrl)('GitHub credential release to a git-forge workflow
       vi.fn(async (input: RequestInfo | URL) => {
         const url = String(input instanceof Request ? input.url : input);
         if (url === `${STS_ISSUERS.staging}/.well-known/jwks.json`) return Response.json(jwks);
-        if (url === 'http://127.0.0.1:8890/login/oauth/access_token' && oauthResponse) return oauthResponse();
+        if (url === 'http://127.0.0.1:8890/login/oauth/access_token' && oauthResponse)
+          return oauthResponse();
         throw new Error('Unexpected network destination');
       })
     );
@@ -241,7 +244,8 @@ describe.skipIf(!databaseUrl)('GitHub credential release to a git-forge workflow
     vi.unstubAllGlobals();
     if (!database) return;
     if (authorizations.size > 0)
-      await database.db.delete(user_github_forge_grants)
+      await database.db
+        .delete(user_github_forge_grants)
         .where(inArray(user_github_forge_grants.authorization_id, [...authorizations.values()]));
     await database.db.delete(kilocode_users).where(inArray(kilocode_users.id, [owner, other]));
     await database.pool.end();
@@ -301,12 +305,15 @@ describe.skipIf(!databaseUrl)('GitHub credential release to a git-forge workflow
         { keyId: 'test', publicKeyPem: rsa.publicKey },
         `github-user-authorization:v1:${owner}:standard:7001:refresh`
       );
-      await database.db.update(user_github_app_tokens).set({
-        credential_source: 'github_app',
-        refresh_token_encrypted: encrypted,
-        refresh_token_expires_at: new Date(Date.now() + 86_400_000).toISOString(),
-        access_token_expires_at: new Date(Date.now() - 60_000).toISOString(),
-      }).where(eq(user_github_app_tokens.id, authorizationId));
+      await database.db
+        .update(user_github_app_tokens)
+        .set({
+          credential_source: 'github_app',
+          refresh_token_encrypted: encrypted,
+          refresh_token_expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+          access_token_expires_at: new Date(Date.now() - 60_000).toISOString(),
+        })
+        .where(eq(user_github_app_tokens.id, authorizationId));
       const refreshed = {
         access_token: 'synthetic-fresh-access-material',
         refresh_token: 'synthetic-fresh-refresh-material',
@@ -317,14 +324,17 @@ describe.skipIf(!databaseUrl)('GitHub credential release to a git-forge workflow
         if (scenario === 'concurrent reconnect') {
           // A replacement commits while the first operation waits on the upstream response.
           // No binding writes: this is a reconnect with enrollment off.
-          await database.db.update(user_github_app_tokens).set({
-            connection_generation: randomUUID(),
-            credential_version: 2,
-            credential_source: 'provided_token',
-            access_token_expires_at: null,
-            refresh_token_expires_at: null,
-            refresh_token_encrypted: null,
-          }).where(eq(user_github_app_tokens.id, authorizationId));
+          await database.db
+            .update(user_github_app_tokens)
+            .set({
+              connection_generation: randomUUID(),
+              credential_version: 2,
+              credential_source: 'provided_token',
+              access_token_expires_at: null,
+              refresh_token_expires_at: null,
+              refresh_token_encrypted: null,
+            })
+            .where(eq(user_github_app_tokens.id, authorizationId));
         }
         return Response.json(refreshed);
       };
@@ -332,7 +342,8 @@ describe.skipIf(!databaseUrl)('GitHub credential release to a git-forge workflow
       const result = await release(token);
       if (scenario === 'refresh') {
         expect(result).toMatchObject({
-          status: 200, body: { connected: true, credentialVersion: 2, token: refreshed.access_token },
+          status: 200,
+          body: { connected: true, credentialVersion: 2, token: refreshed.access_token },
         });
       } else {
         expect(result).toEqual({ status: 403, body: { error: 'grant_not_bound' } });

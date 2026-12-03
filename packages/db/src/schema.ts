@@ -5345,7 +5345,9 @@ export const user_github_forge_grants = pgTable(
     authorization_id: uuid().notNull(),
     connection_generation: uuid().notNull().unique('UQ_user_github_forge_grants_generation'),
     environment: text().notNull(),
-    next_retire_attempt_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+    next_retire_attempt_at: timestamp({ withTimezone: true, mode: 'string' })
+      .defaultNow()
+      .notNull(),
   },
   table => [
     index('idx_user_github_forge_grants_retirement').on(

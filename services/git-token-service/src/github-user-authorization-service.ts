@@ -237,7 +237,11 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
               )
           )
     );
-    const [authorization] = await db.select().from(user_github_app_tokens).where(connection).limit(1);
+    const [authorization] = await db
+      .select()
+      .from(user_github_app_tokens)
+      .where(connection)
+      .limit(1);
     if (!authorization) {
       return grantId === undefined
         ? { connected: false, reason: 'not_connected' }

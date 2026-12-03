@@ -230,21 +230,18 @@ describe('the UTS scope registry', () => {
     KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
     KILO_API_BENCHMARK_CATALOG_SCOPE,
     KILO_API_WATCH_CATALOG_SCOPE,
-  ])(
-    'reserves %s for the organization-bound bot mint',
-    scope => {
-      expect(utsScopeEntry(scope)).toMatchObject({
-        issuance: 'bot_mint',
-        allowedClients: [],
-        requiresOrgClaim: true,
-        subjects: { kind: 'org_member', roles: ['owner', 'member'] },
-      });
-      expect(
-        clientScopeRefusal([scope], { kind: 'first_party', clientId: 'kilo-cli' }, utsScopeEntry)
-      ).toBe(scope);
-      expect(credentialScopeCheck(scope, null)).toEqual({ status: 'not_pat_eligible' });
-    }
-  );
+  ])('reserves %s for the organization-bound bot mint', scope => {
+    expect(utsScopeEntry(scope)).toMatchObject({
+      issuance: 'bot_mint',
+      allowedClients: [],
+      requiresOrgClaim: true,
+      subjects: { kind: 'org_member', roles: ['owner', 'member'] },
+    });
+    expect(
+      clientScopeRefusal([scope], { kind: 'first_party', clientId: 'kilo-cli' }, utsScopeEntry)
+    ).toBe(scope);
+    expect(credentialScopeCheck(scope, null)).toEqual({ status: 'not_pat_eligible' });
+  });
 
   it('lists the one AI gateway scope for the CLI, the mobile app and the browser extension, 10 minutes, PAT-eligible', () => {
     expect(KILO_GATEWAY_INFERENCE_SCOPE).toBe('kilo-gateway:inference');

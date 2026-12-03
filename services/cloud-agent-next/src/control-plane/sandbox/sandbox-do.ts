@@ -1,3 +1,4 @@
+import jwt from 'jsonwebtoken';
 import { assertContainerAccountAvailable } from '../../container-account-admission.js';
 import { billingFailureFromAdmission } from '../../billing-failure.js';
 import { isContainersLaunchInterrupted } from '../../sandbox-containers/launch-interrupted.js';
@@ -798,6 +799,25 @@ export type ControlRuntimeCredentialProxyFence = {
   wrapperInstanceId: string;
 };
 
+const READY_RUNTIME_RETRY_KEY = 'ready_runtime_handle_retry';
+const READY_RUNTIME_RETRY_MS = 1_000;
+type ReadyRuntimeRetryRoute = { sessionId: string; deadline: number };
+type ReadyRuntimeRetry = {
+  connectionId: string;
+  at: number;
+  routes?: ReadyRuntimeRetryRoute[];
+};
+
+// A persisted, already-bound handle only supplies an upper bound; it confers no authority here.
+function persistedHandleDeadline(handle: string): number | null {
+  const claims = jwt.decode(handle);
+  return claims !== null &&
+    typeof claims === 'object' &&
+    Number.isSafeInteger(claims.exp) &&
+    typeof claims.exp === 'number'
+    ? claims.exp * 1000
+    : null;
+}
 /** Why an adopted handle cannot serve the caller's canonical scope view. */
 export type RuntimeProxyScopeViewUnavailableReason = 'scope_mismatch' | 'missing_canonical_grant';
 
@@ -1059,6 +1079,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   private readonly pendingProviderHellos = new WeakSet<WebSocket>();
   /** Earliest retry per grant scope after a failed renewal; in memory, so eviction retries once. */
   private readonly credentialRenewalRetryAt: CredentialRenewalRetries = new Map();
+  private readyRuntimeRetryFlight: string | null = null;
   private readonly workspaceHistoryReaders = new WeakMap<
     WebSocket,
     ReturnType<typeof createWorkspaceHistoryReader>
@@ -3225,7 +3246,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
         nextAllocationId: crypto.randomUUID(),
         retryAllowed: await this.retryAllowed(),
       });
-      await this.armAlarm(await this.readAllocation());
+      const current = await this.readAllocation();
+      this.launchReadyRuntimeRefresh(current);
+      await this.armAlarm(current);
     });
     this.ctx.waitUntil(this.sweepWorkspaceArtifactOrphans());
     this.ctx.waitUntil(this.captureIdleWorkspaceSnapshot());
@@ -4876,9 +4899,15 @@ export class SandboxControlV2 extends DurableObject<Env> {
         this.env.RUNTIME_HANDLE_ISSUER === 'uts' &&
         !restarted &&
         previous.connectionId !== null &&
+        next.connectionId !== null &&
         previous.connectionId !== next.connectionId
       ) {
-        this.ctx.waitUntil(this.refreshReadyRuntimeHandles(next).catch(() => undefined));
+        this.ctx.storage.kv.put<ReadyRuntimeRetry>(READY_RUNTIME_RETRY_KEY, {
+          connectionId: next.connectionId,
+          at: Date.now(),
+        });
+        this.launchReadyRuntimeRefresh(next);
+        await this.armAlarm(next);
       }
       return;
     }
@@ -5264,27 +5293,86 @@ export class SandboxControlV2 extends DurableObject<Env> {
     }
   }
 
-  private async refreshReadyRuntimeHandles(state: AllocationState): Promise<void> {
+  private launchReadyRuntimeRefresh(state: AllocationState): void {
+    if (this.env.RUNTIME_HANDLE_ISSUER !== 'uts' || state.kind !== 'connected') return;
+    const pending = this.ctx.storage.kv.get<ReadyRuntimeRetry>(READY_RUNTIME_RETRY_KEY);
+    if (
+      pending === undefined ||
+      pending.connectionId !== state.connectionId ||
+      pending.at > Date.now() ||
+      this.readyRuntimeRetryFlight === pending.connectionId
+    )
+      return;
+    this.readyRuntimeRetryFlight = pending.connectionId;
+    this.ctx.waitUntil(
+      (async () => {
+        let routes = pending.routes ?? [];
+        try {
+          routes = await this.refreshReadyRuntimeHandles(state, pending.routes);
+        } finally {
+          await this.enqueue(async () => {
+            if (this.readyRuntimeRetryFlight === pending.connectionId)
+              this.readyRuntimeRetryFlight = null;
+            const current = await this.readAllocation();
+            if (current.connectionId !== pending.connectionId) return;
+            if (routes.length === 0) {
+              this.ctx.storage.kv.delete(READY_RUNTIME_RETRY_KEY);
+            } else {
+              const at = routes.reduce(
+                (next, route) => Math.min(next, route.deadline),
+                Date.now() + READY_RUNTIME_RETRY_MS
+              );
+              this.ctx.storage.kv.put<ReadyRuntimeRetry>(READY_RUNTIME_RETRY_KEY, {
+                connectionId: pending.connectionId,
+                at,
+                routes,
+              });
+            }
+            await this.armAlarm(current);
+          });
+        }
+      })().catch(() => undefined)
+    );
+  }
+
+  private async refreshReadyRuntimeHandles(
+    state: AllocationState,
+    retry?: ReadyRuntimeRetryRoute[]
+  ): Promise<ReadyRuntimeRetryRoute[]> {
     const fence = this.runtimeProxyFenceFor(state);
-    if (fence === null) return;
+    if (fence === null) return [];
     const ownerId = await this.requireOwner();
-    if (ownerId === null) return;
+    if (ownerId === null) return [];
+    const nextRetry: ReadyRuntimeRetryRoute[] = [];
+    const deadlines = retry && new Map(retry.map(route => [route.sessionId, route.deadline]));
     for (const route of await listRoutes(this.db)) {
       const grant = route.grant;
       if (route.state !== 'ready' || grant?.kilo.runtimeProxy === undefined) continue;
+      if (deadlines && !deadlines.has(route.sessionId)) continue;
       const shared = await this.enqueue(async () => {
         const current = await this.readAllocation();
         if (current.kind !== 'connected' || current.connectionId !== fence.connectionId)
           return true;
         if (!(await this.isAdoptedScopeAtFence(grant, fence))) return false;
-        await this.ensureRouteCredentialsCurrent(route.sessionId, current);
+        await this.ensureRouteCredentialsCurrent(route.sessionId, current).catch(() => undefined);
         return true;
       });
       if (shared) continue;
+      const oldHandle = memberHandleForSession(grant, route.sessionId);
+      if (oldHandle === null) continue;
+      const originalDeadline =
+        deadlines?.get(route.sessionId) ?? persistedHandleDeadline(oldHandle);
+      if (originalDeadline === null || originalDeadline <= Date.now()) continue;
+      const retryRoute = { sessionId: route.sessionId, deadline: originalDeadline };
       const peer = this.sessionPeerFor(ownerId, route.sessionId);
-      if (peer === null) continue;
-      const handle = await this.mintRuntimeProxyGrant(peer, fence);
+      const handle = peer === null ? null : await this.mintRuntimeProxyGrant(peer, fence);
+      if (handle === null) {
+        nextRetry.push(retryRoute);
+        continue;
+      }
       if (typeof handle !== 'string') continue;
+      const deadline = persistedHandleDeadline(handle);
+      if (deadline === null || deadline > originalDeadline || deadline <= Date.now()) continue;
       try {
         await this.bindRuntimeCredentialProxyHandle({
           ownerId,
@@ -5294,27 +5382,33 @@ export class SandboxControlV2 extends DurableObject<Env> {
           handle,
         });
       } catch {
+        nextRetry.push(retryRoute);
         continue;
       }
-      await this.enqueue(async () => {
+      const sent = await this.enqueue(async () => {
         const current = await this.readAllocation();
-        if (current.kind !== 'connected' || current.connectionId !== fence.connectionId) return;
+        if (current.kind !== 'connected' || current.connectionId !== fence.connectionId)
+          return true;
         const latest = await readRoute(this.db, route.sessionId);
         if (
           latest?.state !== 'ready' ||
           latest.grant === null ||
-          memberHandleForSession(latest.grant, route.sessionId) !== handle
+          memberHandleForSession(latest.grant, route.sessionId) !== handle ||
+          deadline <= Date.now()
         )
-          return;
+          return true;
         const socket = this.boundWrapperSocket(current);
-        if (socket !== null) {
+        return (
+          socket !== null &&
           this.trySendFrame(socket, {
             type: 'session.credentials',
             ...sessionCredentialsPayloadFromGrant(latest.grant, route.sessionId),
-          });
-        }
+          })
+        );
       });
+      if (!sent) nextRetry.push(retryRoute);
     }
+    return nextRetry;
   }
 
   /**
@@ -8487,12 +8581,23 @@ export class SandboxControlV2 extends DurableObject<Env> {
             state.allocationId
           )
         : undefined;
+    const readyRetry =
+      this.env.RUNTIME_HANDLE_ISSUER === 'uts' && state.kind === 'connected'
+        ? this.ctx.storage.kv.get<ReadyRuntimeRetry>(READY_RUNTIME_RETRY_KEY)
+        : undefined;
+    const readyRetryAt =
+      readyRetry !== undefined && readyRetry.connectionId === state.connectionId
+        ? this.readyRuntimeRetryFlight === readyRetry.connectionId
+          ? Math.max(readyRetry.at, Date.now() + READY_RUNTIME_RETRY_MS)
+          : readyRetry.at
+        : null;
     const candidates = [
       lifetimeAt ?? null,
       admissionAt ?? null,
       allocationAt,
       routeAt,
       renewalAt,
+      readyRetryAt,
       retryAt,
       snapshotAt,
       this.earliestHelloDeadlineAt(),

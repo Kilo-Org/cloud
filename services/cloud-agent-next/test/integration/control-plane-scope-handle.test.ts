@@ -48,6 +48,8 @@ import {
 import { FakeWrapper } from './helpers/fake-wrapper.js';
 import { waitFor } from './wait-for.js';
 
+const { failNextIssue } = vi.hoisted(() => ({ failNextIssue: new Set<string>() }));
+
 vi.mock('../../src/uts-local-credentials.js', async importOriginal => {
   const real = await importOriginal<typeof LocalCredentialTransport>();
   const requestUtsLocalCredential: typeof real.requestUtsLocalCredential = async (
@@ -58,6 +60,7 @@ vi.mock('../../src/uts-local-credentials.js', async importOriginal => {
   ) => {
     if (path === UTS_RUNTIME_HANDLE_PATH) {
       const { binding } = RuntimeHandleIssueSchema.parse(body);
+      if (failNextIssue.delete(binding.sessionId)) return { status: 'unavailable' };
       const claims = {
         ...binding,
         aud: UTS_RUNTIME_HANDLE_AUDIENCE,
@@ -587,6 +590,8 @@ it.each(['shared', 'per-session'] as const)(
     const { credential, allocationId } = launchIdentity(provider);
     try {
       for (let offset = 1; offset <= 2; offset += 1) {
+        const injectFailure = mode === 'per-session' && offset === 2;
+        if (injectFailure) failNextIssue.add(member.sessionId);
         activeWrapper.close();
         activeWrapper = await FakeWrapper.connect({
           sandboxId,
@@ -596,7 +601,8 @@ it.each(['shared', 'per-session'] as const)(
         expect(await activeWrapper.hello({ wrapperId: 'wr_1', allocationId })).toMatchObject({
           type: 'welcome',
         });
-        const frame = await activeWrapper.nextSkipping(['worktree.snapshot']);
+        const frame = await activeWrapper.nextSkipping(['worktree.snapshot'], 5_000);
+        if (injectFailure) expect(failNextIssue.has(member.sessionId)).toBe(false);
         if (frame?.type !== 'session.credentials' || !frame.proxy?.handle) {
           throw new Error(`Expected credentials, got ${frame?.type}`);
         }
@@ -611,6 +617,7 @@ it.each(['shared', 'per-session'] as const)(
         activeHandle = frame.proxy.handle;
       }
     } finally {
+      failNextIssue.delete(member.sessionId);
       activeWrapper.close();
       await runInDurableObject(sandbox, instance => {
         delete instance.env.RUNTIME_HANDLE_ISSUER;

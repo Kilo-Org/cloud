@@ -356,7 +356,12 @@ describe('C5 sandbox grant through the Session DO', () => {
     await session.createSessionWithInitialAdmission({
       metadata: parseSessionMetadata({
         metadataSchemaVersion: 2,
-        identity: { sessionId, userId: GRANT_OWNER, orgId: GRANT_ORG, createdOnPlatform: 'cloud-agent-web' },
+        identity: {
+          sessionId,
+          userId: GRANT_OWNER,
+          orgId: GRANT_ORG,
+          createdOnPlatform: 'cloud-agent-web',
+        },
         auth: { kiloSessionId, kilocodeToken: kiloToken },
         agent: { mode: 'code', model: 'test/model' },
         repository: { type: 'git', url: 'https://github.com/acme/widgets.git', platform: 'github' },

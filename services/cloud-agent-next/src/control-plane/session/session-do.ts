@@ -2291,9 +2291,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   async stop(): Promise<{ interrupted: boolean } | { state: 'workspace-stop-retry' }> {
     await this.initialized;
     return this.enqueue(async () => {
-      return !this.metadata || this.metadata.auth.botRuntime
-        ? this.stopBotRuntime()
-        : this.stopRegisteredWork();
+      const botLaunch =
+        this.metadata?.auth.botRuntime === true ||
+        (this.registration === null && (await this.botRuntime.hasReservation()));
+      return botLaunch ? this.stopBotRuntime() : this.stopRegisteredWork();
     });
   }
 
@@ -4428,7 +4429,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   }
 
   private async deliverQueued(pass = this.transportPass()): Promise<void> {
-    if (await this.isBotStopped()) return;
+    // The bot stop read is a storage round trip, so keep it off the non-bot path:
+    // the post-attach capture is scheduled beside this delivery and must not win.
+    if (this.metadata?.auth.botRuntime === true && (await this.isBotStopped())) return;
     if (await this.failRetiredPendingMessages()) return;
     const queued = this.messages.filter(message => message.state === 'queued');
     if (queued.length === 0) return;

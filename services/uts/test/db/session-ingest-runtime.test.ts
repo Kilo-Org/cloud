@@ -75,7 +75,12 @@ async function register(parent: Parent): Promise<boolean> {
 }
 
 async function livePersonalParent(): Promise<Parent> {
-  const parent = { id: randomUUID(), accountId: await insertAccount(), orgId: null, root: rootSession() };
+  const parent = {
+    id: randomUUID(),
+    accountId: await insertAccount(),
+    orgId: null,
+    root: rootSession(),
+  };
   expect(await register(parent)).toBe(true);
   return parent;
 }
@@ -116,7 +121,9 @@ describe('uts.register_session_ingest_runtime_parent', () => {
       )
     ).toBe('42501');
     expect(
-      await sqlStateOf(() => app.query('SELECT uts.end_session_ingest_runtime_parent($1)', [parent.id]))
+      await sqlStateOf(() =>
+        app.query('SELECT uts.end_session_ingest_runtime_parent($1)', [parent.id])
+      )
     ).toBe('42501');
   });
 });
@@ -131,7 +138,13 @@ describe('uts.mint_session_ingest_runtime_token', () => {
   });
 
   it('never outlives the parent', async () => {
-    const parent = { id: randomUUID(), accountId: await insertAccount(), orgId: null, root: rootSession(), expiresInSeconds: 90 };
+    const parent = {
+      id: randomUUID(),
+      accountId: await insertAccount(),
+      orgId: null,
+      root: rootSession(),
+      expiresInSeconds: 90,
+    };
     expect(await register(parent)).toBe(true);
     const result = await mint(input(parent));
     if (result.outcome !== 'issued') throw new Error(`expected issued, got ${result.outcome}`);
@@ -152,7 +165,9 @@ describe('uts.mint_session_ingest_runtime_token', () => {
   });
 
   it('refuses an unknown, ended or expired parent', async () => {
-    expect(await mint(input({ id: randomUUID(), accountId: 'x', orgId: null, root: rootSession() }))).toEqual({
+    expect(
+      await mint(input({ id: randomUUID(), accountId: 'x', orgId: null, root: rootSession() }))
+    ).toEqual({
       outcome: 'unknown_parent',
     });
 
@@ -212,7 +227,8 @@ describe('uts.mint_session_ingest_runtime_token', () => {
     expect((await mint(input(parent))).outcome).toBe('issued');
     expect(await mint(input(parent, { orgId: null }))).toEqual({ outcome: 'binding_mismatch' });
     await owner.query(
-      `UPDATE uts.org_memberships SET status = 'removed' WHERE org_id = $1 AND account_id = $2`,
+      `UPDATE uts.org_memberships SET status = 'removed', removed_at = now()
+       WHERE org_id = $1 AND account_id = $2`,
       [ORG, parent.accountId]
     );
     expect(await mint(input(parent))).toEqual({ outcome: 'membership_denied' });

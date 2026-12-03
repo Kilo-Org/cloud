@@ -337,7 +337,11 @@ describe('a runtime-lease route', () => {
         [WRITE]: { allowedClients: [FIXTURE_CLIENT] },
       }),
     });
-    const env: UserBearerEnv = { mode: 'legacy-and-uts', environment: 'development', feed: fixture.feed };
+    const env: UserBearerEnv = {
+      mode: 'legacy-and-uts',
+      environment: 'development',
+      feed: fixture.feed,
+    };
     const decide = (token: string, route: 'runtime' | 'write' = 'runtime') =>
       gate.decide(token, env, route, () => {});
     const now = Math.floor(Date.now() / 1000);

@@ -529,8 +529,19 @@ export async function addSsoUserToOrganization(
   userId: User['id'],
   options?: { isNewUser?: boolean; invitationToken?: string }
 ): Promise<boolean> {
-  return withWebAuthorityWriter(async tx => {
+  const canJoin = async (tx: DrizzleTransaction) => {
     await lockOrganizationMembershipMutation(tx, organizationId, userId);
+    const [existing] = await tx
+      .select({ userId: organization_memberships.kilo_user_id })
+      .from(organization_memberships)
+      .where(
+        and(
+          eq(organization_memberships.organization_id, organizationId),
+          eq(organization_memberships.kilo_user_id, userId)
+        )
+      )
+      .limit(1);
+    if (existing) return false;
     const [removal] = await tx
       .select({ id: organization_membership_removals.id })
       .from(organization_membership_removals)
@@ -588,6 +599,11 @@ export async function addSsoUserToOrganization(
       );
       return false;
     }
+    return true;
+  };
+
+  const join = async (tx: DrizzleTransaction) => {
+    if (!(await canJoin(tx))) return false;
 
     const added = await addUserToOrganization(organizationId, userId, 'member', tx);
 
@@ -603,7 +619,13 @@ export async function addSsoUserToOrganization(
     }
 
     return added;
-  });
+  };
+
+  if (!webAuthorityEnabled()) return db.transaction(join);
+  // Avoid waiting on the authority fence for no-op sign-ins. Recheck under the
+  // membership lock after admission because membership or eligibility can change.
+  if (!(await db.transaction(canJoin))) return false;
+  return withWebAuthorityWriter(join);
 }
 
 export async function updateUserRoleInOrganization(

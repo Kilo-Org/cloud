@@ -40,7 +40,7 @@ import {
   KiloPassWelcomePromoPaymentFingerprintType,
 } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import Stripe from 'stripe';
 import type * as affiliateEventsModule from '@/lib/impact/affiliate-events';
 import { randomUUID } from 'node:crypto';
@@ -578,6 +578,72 @@ beforeEach(async () => {
 });
 
 describe('handleKiloPassInvoicePaid', () => {
+  test('settles a routine paid invoice while the authority fence is active', async () => {
+    // Load the handler after beforeEach has installed the fixture price IDs.
+    const { handleKiloPassInvoicePaid } =
+      await import('@/lib/kilo-pass/stripe-handlers-invoice-paid');
+    const user = await insertTestUser();
+    const subscriptionId = `sub_routine_${randomUUID()}`;
+    const invoiceId = `in_routine_${randomUUID()}`;
+    const metadata = kiloPassMetadata({
+      kiloUserId: user.id,
+      tier: KiloPassTier.Tier19,
+      cadence: KiloPassCadence.Yearly,
+    });
+    const subscription = makeStripeSubscription({
+      id: subscriptionId,
+      start_date_seconds: 1_735_689_600,
+      metadata,
+    });
+    const priceId = await getKiloPassPriceId({
+      tier: KiloPassTier.Tier19,
+      cadence: KiloPassCadence.Yearly,
+    });
+    const flags = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      UTS_WEB_AUTHORITY_OUTBOX: 'on',
+      UTS_WEB_AUTHORITY_SCRUB: 'on',
+    });
+    const renewalId = randomUUID();
+    try {
+      await db.execute(sql`
+        INSERT INTO web_uts_authority.uts_web_authority_sender_fences (renewal_id, held_until)
+        VALUES (${renewalId}::uuid, clock_timestamp() + interval '10 seconds')
+      `);
+      await handleKiloPassInvoicePaid({
+        eventId: `evt_routine_${randomUUID()}`,
+        invoice: makeStripeInvoice({
+          id: invoiceId,
+          amount_paid_cents: 22_800,
+          created_seconds: 1_735_689_600,
+          priceId,
+          subscriptionIdOrExpanded: subscriptionId,
+          metadata,
+          billingReason: 'subscription_cycle',
+        }),
+        stripe: {
+          subscriptions: { retrieve: jest.fn(async () => subscription) },
+        } as unknown as Stripe,
+      });
+      const { rows } = await db.execute<{ live: boolean }>(sql`
+        SELECT held_until > clock_timestamp() AS live
+        FROM web_uts_authority.uts_web_authority_sender_fences WHERE renewal_id = ${renewalId}::uuid
+      `);
+      expect(rows).toEqual([{ live: true }]);
+      await expect(
+        db.query.kilo_pass_issuances.findFirst({
+          where: eq(kilo_pass_issuances.stripe_invoice_id, invoiceId),
+        })
+      ).resolves.toMatchObject({ source: KiloPassIssuanceSource.StripeInvoice });
+    } finally {
+      flags.restore();
+      await db.execute(sql`
+        DELETE FROM web_uts_authority.uts_web_authority_sender_fences
+        WHERE renewal_id = ${renewalId}::uuid
+      `);
+    }
+  }, 15_000);
+
   describe('kilo_pass_purchase_completed tracking', () => {
     test('first invoice.paid emits one track call with stripe properties', async () => {
       const trackingMock = getPosthogTrackingMock();

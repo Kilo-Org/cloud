@@ -123,10 +123,15 @@ export async function withWebAuthorityWriter<T>(
   }
 }
 
-async function requireWebAuthorityWriter(tx: DrizzleTransaction): Promise<void> {
-  if (fencedWriters.has(tx)) return;
-  if ((await writerFenceWaitMs(tx)) > 0) throw new Error('Web authority is busy; retry the write');
-  fencedWriters.add(tx);
+export class UnfencedWebAuthorityWriterError extends Error {
+  constructor() {
+    super('Web authority writes require withWebAuthorityWriter');
+    this.name = 'UnfencedWebAuthorityWriterError';
+  }
+}
+
+function requireWebAuthorityWriter(tx: DrizzleTransaction): void {
+  if (!fencedWriters.has(tx)) throw new UnfencedWebAuthorityWriterError();
 }
 
 /** Records a renewal window in the transaction holding the exclusive sender lock. */
@@ -263,7 +268,7 @@ export async function enqueueOrganizationAuthority(
 
 export async function advanceUserAuthorityVersion(tx: DrizzleTransaction, subject: string) {
   if (!webAuthorityEnabled()) return;
-  await requireWebAuthorityWriter(tx);
+  requireWebAuthorityWriter(tx);
   const updated = await tx.execute(sql`
     INSERT INTO ${uts_web_authority_versions} AS v (stream, subject, source_version)
     SELECT 'user', u.id, 1 + greatest(floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint,
@@ -315,7 +320,7 @@ async function enqueue(
     stream === 'organization'
       ? input.map(event => ({ ...event, subject: event.subject.toLowerCase() }))
       : input;
-  if (webAuthorityEnabled()) await requireWebAuthorityWriter(tx);
+  if (webAuthorityEnabled()) requireWebAuthorityWriter(tx);
   const rows = events.map(event => ({
     ...event,
     terminal:

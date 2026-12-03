@@ -537,7 +537,7 @@ export async function handleKiloPassInvoicePaid(params: {
   let duplicateCardEnforcement: DuplicateCardEnforcement | null = null;
 
   try {
-    duplicateCardEnforcement = await withWebAuthorityWriter(async tx => {
+    duplicateCardEnforcement = await db.transaction(async tx => {
       const subscription = await getInvoiceSubscription({ invoice, stripe });
       if (!subscription) {
         throw new KiloPassError('Kilo Pass invoice has no subscription reference', {
@@ -749,12 +749,6 @@ export async function handleKiloPassInvoicePaid(params: {
           .where(eq(kilo_pass_subscriptions.id, kiloPassSubscriptionId));
         await closePauseEvent(tx, { kiloPassSubscriptionId, resumedAt: duplicateCardEndedAt });
 
-        await blockUser({
-          kiloUserId,
-          reason: 'kilo_pass_duplicate_card',
-          dbOrTx: tx,
-        });
-
         affiliateSaleState.context = null;
         kiloUserIdForCache = null;
         return {
@@ -960,6 +954,13 @@ export async function handleKiloPassInvoicePaid(params: {
 
       return null;
     });
+    if (duplicateCardEnforcement) {
+      // The committed decision can be replayed if the block has to wait for readiness.
+      const { kiloUserId } = duplicateCardEnforcement;
+      await withWebAuthorityWriter(tx =>
+        blockUser({ kiloUserId, reason: 'kilo_pass_duplicate_card', dbOrTx: tx })
+      );
+    }
   } catch (error) {
     // Write failure audit log outside the transaction (non-transactional)
     // so it persists even when the transaction rolls back. Omit

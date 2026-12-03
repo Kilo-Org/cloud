@@ -273,7 +273,7 @@ describe('durable Web authority hold', () => {
   it('rolls back unprepared nested legacy mutations for an enrolled subject', async () => {
     const subject = await setup();
     await expect(
-      db.transaction(tx =>
+      withWebAuthorityWriter(tx =>
         blockUser({ kiloUserId: subject, reason: 'synthetic-block', dbOrTx: tx })
       )
     ).rejects.toThrow('no prepared hold');

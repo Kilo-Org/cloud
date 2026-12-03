@@ -94,19 +94,21 @@ const publicJwk = await exportJWK(keyPair.publicKey);
 const kid = `uts-token-05-${await calculateJwkThumbprint(publicJwk, 'sha256')}`;
 const key = UtsPublicJwkSchema.parse({ ...publicJwk, kid, alg: 'EdDSA', use: 'sig' });
 // The signer's own claim admission runs first, as UtsSignerDO does.
-const sign: SignerAccess = async (_, claims) =>
-  claims.every(payload => SignableClaimsSchema.safeParse(payload).success)
-    ? {
-        status: 'signed',
-        tokens: await Promise.all(
-          claims.map(payload =>
-            new SignJWT(payload)
-              .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid })
-              .sign(keyPair.privateKey)
-          )
-        ),
-      }
-    : { status: 'refused', reason: 'invalid_claims' };
+const sign: SignerAccess = async (_, claims) => {
+  if (!claims.every(payload => SignableClaimsSchema.safeParse(payload).success)) {
+    return { status: 'refused', reason: 'invalid_claims' };
+  }
+  return {
+    status: 'signed',
+    tokens: await Promise.all(
+      claims.map(payload =>
+        new SignJWT(payload)
+          .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid })
+          .sign(keyPair.privateKey)
+      )
+    ),
+  };
+};
 const cachedBundle: UtsSecrets = {
   status: 'read',
   values: { UTS_RUNTIME_DELEGATION_PEPPER: `1:${'fixture-old-pepper-'.repeat(3)}` },

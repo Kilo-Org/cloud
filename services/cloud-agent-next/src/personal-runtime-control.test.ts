@@ -204,10 +204,10 @@ it('uses only scoped continuation admission and leaves the pending interaction w
     expect(response.status).toBe(402);
     expect(fetchBalance).toHaveBeenCalledOnce();
     const [url, init] = fetchBalance.mock.calls[0];
-    expect(String(url)).toBe('http://127.0.0.1:3000/api/cloud-agent-next/balance');
+    expect(url).toEqual(new URL('http://127.0.0.1:3000/api/cloud-agent-next/balance'));
     expect(init).toMatchObject({ method: 'POST', redirect: 'error' });
     expect(new Headers(init?.headers).get('authorization') === `Bearer ${token}`).toBe(true);
-    expect(JSON.parse(String(init?.body))).toEqual({ operation, sessionId });
+    expect(init?.body).toBe(JSON.stringify({ operation, sessionId }));
     expect(admitAnswerContinuation).not.toHaveBeenCalled();
   } finally {
     fetchBalance.mockRestore();
@@ -222,6 +222,7 @@ it('does not reach the runtime for wrong credentials, wrong method, a mixed batc
     [token, { method: 'GET' }],
     [token, { path: '/trpc/cancelQueuedMessage,answerQuestion?batch=1' }],
     [token, { headers: { 'x-kilocode-organizationid': 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' } }],
+    [await mint({ org: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' }), {}],
     [await mint({ scope: PERSONAL_RUNTIME_CONTROL_SCOPES.answerQuestion }), {}],
     [await mint({ scope: 'cloud-agent-next:sessions.read' }), {}],
     [await mint({ sid: FIXTURE_REVOKED_SESSION }), {}],

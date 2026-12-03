@@ -3,14 +3,12 @@ import {
   BOUNCER_WATCH_BOT,
   GATEWAY_CI_INFERENCE,
   gatewayCiBotAccountId,
-  gatewayCiBotMaxLifetimeSeconds,
   isGatewayCiBotWorkload,
   isGatewayCiClientId,
   KILO_GATEWAY_INFERENCE_SCOPE,
   KILO_WEB_CLIENT_ID,
   UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
   UTS_RUNTIME_DELEGATION_ACTOR,
-  RELEASE_SMOKE_WORKLOAD,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { isBenchmarkBotGrant } from '../../user/benchmark-bot-grant';
@@ -81,7 +79,6 @@ export type GatewayChatContext = {
   allowBot?: boolean;
   allowBotRuntime?: boolean;
   allowCi?: boolean;
-  allowReleaseSmokeMessages?: boolean;
   watch?: boolean;
 };
 
@@ -119,7 +116,7 @@ export async function verifyGatewayUtsAccess(
     const organizationId = org === null ? null : canonicalUuid(org);
     if (
       !ci ||
-      (!ci.allowCi && !(ci.allowReleaseSmokeMessages && clientId === RELEASE_SMOKE_WORKLOAD)) ||
+      !ci.allowCi ||
       organizationId === null ||
       subject !== gatewayCiBotAccountId(organizationId) ||
       claims.req !== clientId ||
@@ -128,7 +125,7 @@ export async function verifyGatewayUtsAccess(
       claims.sid !== undefined ||
       claims.auth_time !== undefined ||
       claims.amr !== undefined ||
-      claims.exp - claims.iat > gatewayCiBotMaxLifetimeSeconds(clientId)
+      claims.exp - claims.iat > GATEWAY_CI_INFERENCE.lifetimeSeconds
     ) {
       return insufficientScope('ci_bot_grant');
     }

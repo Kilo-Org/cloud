@@ -2,6 +2,17 @@ import jwt from 'jsonwebtoken';
 import { decodeProtectedHeader } from 'jose';
 import { Buffer } from 'node:buffer';
 import { z } from 'zod';
+import {
+  RuntimeHandleClaimsSchema,
+  UTS_RUNTIME_HANDLE_VERIFY_PATH,
+  UTS_RUNTIME_HANDLE_VERIFY_SCOPE,
+  type RuntimeHandleClaims,
+} from '@kilocode/uts-contracts';
+import {
+  localCredentialIssuer,
+  requestUtsLocalCredential,
+  type UtsLocalCredentialsEnv,
+} from './uts-local-credentials.js';
 import { readCloudAgentNextSecret, type CloudAgentNextSecretsEnv } from './secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
@@ -27,7 +38,7 @@ const sessionClaimsSchema = z
   .strict()
   .refine(claims => claims.exp > claims.iat);
 
-export type RuntimeProxyHandleClaims = z.infer<typeof sessionClaimsSchema>;
+export type RuntimeProxyHandleClaims = z.infer<typeof sessionClaimsSchema> | RuntimeHandleClaims;
 
 export const RUNTIME_PROXY_GRANT_KEY = 'runtime_proxy_grant';
 const runtimeProxyGrantBaseSchema = z
@@ -44,6 +55,7 @@ const runtimeProxyGrantBaseSchema = z
     issuedAt: z.number().int().positive().optional(),
     leaseExpiresAt: z.number().int().positive(),
     state: z.literal('active'),
+    utsHandle: z.string().max(4096).optional(),
   })
   .strict();
 
@@ -165,15 +177,41 @@ export async function issueRuntimeCredentialProxyHandle(
 }
 
 export async function verifyRuntimeCredentialProxyHandle(
-  env: CloudAgentNextSecretsEnv,
+  env: UtsLocalCredentialsEnv,
   value: string,
   ctx?: SecretsExecutionContext,
   onSecretReadStart?: () => void
 ): Promise<RuntimeProxyHandleClaims | null> {
+  const issuer = localCredentialIssuer(env.RUNTIME_HANDLE_ISSUER);
+  if (issuer === 'uts') return verifyUtsRuntimeHandle(env, value, ctx);
+  if (issuer === null) return null;
   return verifyRuntimeCredentialProxyHandleWithSecretReader(value, () => {
     onSecretReadStart?.();
     return readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null);
   });
+}
+
+async function verifyUtsRuntimeHandle(
+  env: UtsLocalCredentialsEnv,
+  value: string,
+  ctx: SecretsExecutionContext | undefined,
+  expiryOnly = false
+): Promise<RuntimeHandleClaims | null> {
+  if (value.length > 4096) return null;
+  try {
+    const { typ, alg } = decodeProtectedHeader(value);
+    if (typ !== 'uts-runtime-handle' || alg !== 'UTS-opaque') return null;
+  } catch {
+    return null;
+  }
+  const result = await requestUtsLocalCredential(
+    env, UTS_RUNTIME_HANDLE_VERIFY_PATH, UTS_RUNTIME_HANDLE_VERIFY_SCOPE,
+    { credential: value, ...(expiryOnly ? { expiryOnly: true } : {}) }, ctx
+  );
+  if (result.status === 'unavailable') throw new Error('Runtime handle verification unavailable');
+  if (result.status !== 'ok') return null;
+  const claims = RuntimeHandleClaimsSchema.safeParse(result.body);
+  return claims.success && (expiryOnly || claims.data.exp * 1000 > Date.now()) ? claims.data : null;
 }
 
 export async function verifyRuntimeCredentialProxyHandleWithSecretReader(
@@ -211,10 +249,16 @@ export function verifyRuntimeCredentialProxyHandleWithSecret(
  * not a signed handle.
  */
 export async function verifyRuntimeCredentialProxyHandleExpiresAt(
-  env: CloudAgentNextSecretsEnv,
+  env: UtsLocalCredentialsEnv,
   value: string,
   ctx?: SecretsExecutionContext
 ): Promise<number | null> {
+  const issuer = localCredentialIssuer(env.RUNTIME_HANDLE_ISSUER);
+  if (issuer === 'uts') {
+    const claims = await verifyUtsRuntimeHandle(env, value, ctx, true);
+    return claims === null ? null : claims.exp * 1000;
+  }
+  if (issuer === null) return null;
   const secret = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null);
   if (!secret || value.length > 4096) return null;
   try {
@@ -235,7 +279,25 @@ export async function verifyRuntimeCredentialProxyHandleExpiresAt(
 export function runtimeProxyHandleGrantId(handle: string): string | null {
   const decoded = jwt.decode(handle);
   const claims = sessionClaimsSchema.safeParse(decoded);
+  if (!claims.success) {
+    const uts = RuntimeHandleClaimsSchema.safeParse(decoded);
+    if (uts.success) return uts.data.grantId;
+  }
   return claims.success ? claims.data.grantId : null;
+}
+
+export function runtimeProxyClaimsMatchFence(
+  claims: RuntimeProxyHandleClaims,
+  fence: RuntimeProxyFence
+): boolean {
+  if (!('fence' in claims)) return true;
+  if (claims.allocationId !== fence.allocationId) return false;
+  const issued = claims.fence;
+  return issued.plane === 'legacy'
+    ? fence.plane === 'legacy' && issued.instanceGeneration === fence.instanceGeneration
+    : fence.plane === 'control' && issued.connectionId === fence.connectionId &&
+        issued.providerInstanceId === fence.providerInstanceId &&
+        issued.wrapperInstanceId === fence.wrapperInstanceId;
 }
 
 export function matchesRuntimeProxyGrantHandle(
@@ -249,7 +311,8 @@ export function matchesRuntimeProxyGrantHandle(
     grant.sessionId === handle.sessionId &&
     grant.kiloSessionId === handle.kiloSessionId &&
     grant.userId === handle.userId &&
-    grant.nonce === handle.nonce
+    grant.nonce === handle.nonce &&
+    (!('fence' in handle) || (grant.orgId === handle.orgId && grant.mode === handle.mode))
   );
 }
 
@@ -273,6 +336,7 @@ export function matchesRuntimeProxyGrant(
     current.state === 'active' &&
     current.leaseExpiresAt > context.now &&
     matchesRuntimeProxyGrantHandle(current, handle) &&
+    runtimeProxyClaimsMatchFence(handle, context.fence) &&
     current.authorizationId === context.authorizationId &&
     current.sessionId === context.sessionId &&
     current.kiloSessionId === context.kiloSessionId &&
@@ -288,8 +352,7 @@ export function matchesRuntimeProxyGrant(
 }
 
 export async function resolveRuntimeProxyCredential(input: {
-  handle: string;
-  secret: string;
+  claims: RuntimeProxyHandleClaims,
   grant: unknown;
   authorization: { id: string; state: string; delegationExpiresAt: string } | null;
   context: {
@@ -303,12 +366,10 @@ export async function resolveRuntimeProxyCredential(input: {
   token: string;
   renew: () => Promise<string>;
 }): Promise<{ token: string; transportProofRequired: boolean } | null> {
-  const claims = verifyRuntimeCredentialProxyHandleWithSecret(input.secret, input.handle);
+  const { claims } = input;
   const now = input.now ?? Date.now();
   const parsedGrant = runtimeProxyGrantSchema.safeParse(input.grant);
   if (
-    !claims ||
-    !('sessionId' in claims) ||
     !input.authorization ||
     input.authorization.state !== 'active' ||
     Date.parse(input.authorization.delegationExpiresAt) <= now ||

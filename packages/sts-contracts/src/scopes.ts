@@ -815,6 +815,16 @@ export const STS_UTS_SANDBOX_TOKEN_MINT = {
   scope: 'uts:sandbox-token.mint',
 } as const;
 
+export const STS_UTS_RUNTIME_HANDLE_ISSUE = {
+  audience: 'uts',
+  scope: 'uts:runtime-handle.issue',
+} as const;
+
+export const STS_UTS_RUNTIME_HANDLE_VERIFY = {
+  audience: 'uts',
+  scope: 'uts:runtime-handle.verify',
+} as const;
+
 /**
  * The pilot pair (decision D6c): usage-ingest's canary calls the web app and the web app calls
  * usage-ingest back, each with a token of the other's canary scope. `canary` holds only the
@@ -892,6 +902,8 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_UTS_ACCOUNTS_GUIDED_RESUME.scope,
       STS_UTS_SANDBOX_GRANT_ISSUE.scope,
       STS_UTS_SANDBOX_TOKEN_MINT.scope,
+      STS_UTS_RUNTIME_HANDLE_ISSUE.scope,
+      STS_UTS_RUNTIME_HANDLE_VERIFY.scope,
     ],
   },
   [STS_SECURE_PROXY_FORWARD.audience]: { scopes: [STS_SECURE_PROXY_FORWARD.scope] },

@@ -5,6 +5,8 @@ import {
   UTS_PAT_PROBE_PATH,
   UTS_ORGANIZATION_AUTHORITY_HOLD_PATH,
   UTS_PROTECTED_RESOURCE_METADATA_PATH,
+  UTS_RUNTIME_HANDLE_PATH,
+  UTS_RUNTIME_HANDLE_VERIFY_PATH,
   UTS_SANDBOX_GRANT_PATH,
   UTS_SANDBOX_TOKEN_PATH,
   utsScopeEntry,
@@ -56,6 +58,7 @@ import { type BotTokenDeps, handleBotTokenRequest } from './bot-token/route';
 import { botTokenAccess } from './bot-token/store';
 import { handleSandboxRequest, type SandboxRouteDeps, type SandboxRoutes } from './sandbox/routes';
 import { sandboxGrantAccess } from './sandbox/store';
+import { handleRuntimeHandleRequest } from './sandbox/runtime-handles';
 
 /**
  * What only the development entry adds: a choice of the synthetic sign-in hand-off, a failing
@@ -324,6 +327,16 @@ export async function handleRequest(
       sandboxRouteDeps(env, ctx, config, mint)
     );
     if (sandbox !== null) return sandbox;
+  }
+  if (pathname === UTS_RUNTIME_HANDLE_PATH || pathname === UTS_RUNTIME_HANDLE_VERIFY_PATH) {
+    if (env.UTS_SANDBOX_GRANT_ROUTES !== 'on') return jsonResponse({ error: 'not_found' }, 404);
+    const binding = identityStoreBinding(env);
+    return await handleRuntimeHandleRequest(request, {
+      config,
+      context: ctx,
+      callers: mint.serviceTokens,
+      connectionString: binding.kind === 'ready' ? binding.connectionString : null,
+    });
   }
   if (account !== null) {
     const response = await handleAccountRequest(request, pathname, account);

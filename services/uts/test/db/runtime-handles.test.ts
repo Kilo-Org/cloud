@@ -1,0 +1,111 @@
+import { randomUUID } from 'node:crypto';
+import type { RuntimeHandleBinding } from '@kilocode/uts-contracts';
+import type pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { insertAccount, randomHash, TestDatabase } from './harness';
+
+let db: TestDatabase;
+let owner: pg.Client;
+let app: pg.Client;
+
+beforeAll(async () => {
+  db = await TestDatabase.create();
+  owner = await db.connectAsOwner();
+  app = await db.connect('uts_app_a');
+});
+afterAll(async () => db?.drop());
+
+async function grant() {
+  const accountId = await insertAccount(owner);
+  const iat = Math.floor(Date.now() / 1000);
+  const binding = {
+    sessionId: `agent_${randomUUID()}`,
+    kiloSessionId: `ses_${randomUUID()}`,
+    grantId: randomUUID(),
+    authorizationId: randomUUID(),
+    allocationId: randomUUID(),
+    fence: {
+      plane: 'control',
+      connectionId: randomUUID(),
+      providerInstanceId: randomUUID(),
+      wrapperInstanceId: randomUUID(),
+    },
+    mode: 'contained',
+    nonce: randomHash().toString('base64url'),
+    exp: iat + 3_600,
+  } satisfies RuntimeHandleBinding;
+  const issued = await app.query<{ grant_id: string }>(
+    'SELECT grant_id FROM uts.issue_sandbox_grant($1, NULL, $2, $3, $4, $5, 1800)',
+    [accountId, binding.sessionId, binding.authorizationId, binding.allocationId, ['kilo-api:profile.read']]
+  );
+  return { accountId, binding, sandboxGrantId: issued.rows[0].grant_id };
+}
+
+function issue(binding: RuntimeHandleBinding, hash: Buffer, previous: Buffer | null = null) {
+  return app.query<{ claims: { exp: number }; reused: boolean }>(
+    'SELECT * FROM uts.issue_runtime_handle($1, $2, $3, $4)',
+    ['development', hash, previous, binding]
+  );
+}
+
+async function verify(hash: Buffer, expiryOnly = false) {
+  const answer = await app.query<{ claims: unknown }>(
+    'SELECT uts.verify_runtime_handle($1, $2) AS claims', [hash, expiryOnly]
+  );
+  return answer.rows[0].claims;
+}
+
+describe('UTS runtime handles', () => {
+  it('binds the live grant and does not extend the deadline or replay a retired connection', async () => {
+    const { binding, accountId, sandboxGrantId } = await grant();
+    const firstHash = randomHash();
+    const denied = await issue({ ...binding, allocationId: randomUUID() }, firstHash);
+    expect(denied.rows).toEqual([]);
+    const accepted = await issue(binding, firstHash);
+    const first = accepted.rows[0].claims;
+    expect(first).toMatchObject({ userId: accountId, fence: binding.fence });
+    expect(first.exp).toBeLessThan(binding.exp);
+    expect(await verify(firstHash)).toEqual(first);
+
+    const ignoredHash = randomHash();
+    const reissue = await issue(binding, ignoredHash, firstHash);
+    expect(reissue.rows).toEqual([{ claims: first, reused: true }]);
+    expect(await verify(ignoredHash)).toBeNull();
+
+    const nextBinding = {
+      ...binding,
+      exp: binding.exp + 1_000,
+      fence: { ...binding.fence, connectionId: randomUUID() },
+    };
+    const nextHash = randomHash();
+    const next = await issue(nextBinding, nextHash, firstHash);
+    expect(next.rows[0]).toEqual({
+      reused: false,
+      claims: { ...first, fence: nextBinding.fence },
+    });
+    expect(await verify(firstHash)).toBeNull();
+    expect((await issue(binding, randomHash(), firstHash)).rows).toEqual([]);
+
+    await app.query("SELECT uts.end_sandbox_grant('development', $1, $2, $3, $4)", [
+      sandboxGrantId, binding.sessionId, binding.authorizationId, binding.allocationId,
+    ]);
+    expect(await verify(nextHash)).toBeNull();
+    expect((await issue(nextBinding, randomHash(), nextHash)).rows).toEqual([]);
+    const audit = await owner.query<{ activity: number }>(`
+      SELECT (event #>> '{data,activityId}')::integer AS activity FROM uts.audit_events
+      WHERE account_id = $1 AND event_type = 'ai.kilo.uts.runtime_handle.issued'
+      ORDER BY activity
+    `, [accountId]);
+    expect(audit.rows).toEqual([{ activity: 1 }, { activity: 2 }, { activity: 2 }]);
+  });
+
+  it('refuses issue or use after the deadline while allowing expiry diagnosis', async () => {
+    const { binding, sandboxGrantId } = await grant();
+    const hash = randomHash();
+    const issued = await issue(binding, hash);
+    await owner.query("UPDATE uts.runtime_handles SET expires_at = now() - interval '1 second' WHERE sandbox_grant_id = $1", [sandboxGrantId]);
+    expect(await verify(hash)).toBeNull();
+    expect(await verify(hash, true)).toEqual(issued.rows[0].claims);
+    expect((await issue(binding, randomHash(), hash)).rows).toEqual([]);
+  });
+});

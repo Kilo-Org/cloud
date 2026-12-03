@@ -823,9 +823,9 @@ const deleteHostedWorkspaceSessionHandler = cloudAgentHostedWorkspaceDeleteProce
       if (
         recorded?.cloudAgentSessionId !== input.sessionId ||
         (input.kiloSessionId !== undefined && recorded.kiloSessionId !== input.kiloSessionId) ||
-        (personalOnly && recorded.generation === undefined)
+        (recorded.generation === undefined && (personalOnly || row !== null))
       ) {
-        if (!personalOnly && recorded?.generation === undefined) {
+        if (!personalOnly && row === null && recorded?.generation === undefined) {
           throw new TRPCError({ code: 'NOT_FOUND', message: 'workspace_session_not_found' });
         }
         throw new TRPCError({ code: 'CONFLICT', message: WORKSPACE_IDENTITY_CONFLICT });
@@ -905,14 +905,14 @@ const deleteHostedWorkspaceSessionHandler = cloudAgentHostedWorkspaceDeleteProce
     });
 
     const recorded = readDeletionProgress(admission.row);
+    const replacedKiloSession = recorded !== undefined && recorded.kiloSessionId !== row.sessionId;
     if (
       recorded &&
       (recorded.cloudAgentSessionId !== input.sessionId ||
-        (recorded.kiloSessionId !== row.sessionId &&
-          (personalOnly || recorded.generation !== undefined)) ||
+        replacedKiloSession ||
         (personalOnly && recorded.generation !== target?.receipt.generation))
     ) {
-      if (!personalOnly && recorded.generation === undefined) {
+      if (!personalOnly && !replacedKiloSession && recorded.generation === undefined) {
         throw new TRPCError({ code: 'NOT_FOUND', message: 'workspace_session_not_found' });
       }
       throw new TRPCError({ code: 'CONFLICT', message: WORKSPACE_IDENTITY_CONFLICT });

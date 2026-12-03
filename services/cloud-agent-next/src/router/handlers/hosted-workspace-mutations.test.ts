@@ -1048,6 +1048,53 @@ describe('deleteHostedWorkspaceSession partial-failure recovery', () => {
     expect(mocks.recordOperationProgress).not.toHaveBeenCalled();
     expect(mocks.settleOperation).not.toHaveBeenCalled();
   });
+
+  describe('when the Cloud session now hosts a replacement Kilo session', () => {
+    const replacement = { ...LIVE_SESSION_ROW, sessionId: 'ses_99999999999999999999999999' };
+    const generationless = {
+      ...LIVE_LEDGER_ROW,
+      status: 'reconcile_pending',
+      canonical_result: { cloudAgentSessionId, kiloSessionId },
+    };
+
+    it('refuses the generationless journal replay before any teardown', async () => {
+      mocks.getPgDb.mockReturnValue(
+        sequenceDb([{ organizationId: null, deletionStartedAt: null }], [replacement])
+      );
+      mocks.admitOperation.mockResolvedValue({
+        admission: 'duplicate_reconcile_pending',
+        row: generationless,
+      });
+      const ingest = vi.fn();
+      const deleteSession = vi.fn();
+      const caller = appRouter.createCaller(liveDeleteContext(ingest, deleteSession));
+
+      await expect(caller.deleteHostedWorkspaceSession(liveDeleteInput)).rejects.toMatchObject({
+        code: 'CONFLICT',
+        message: 'workspace_identity_conflict',
+      });
+      expect(ingest).not.toHaveBeenCalled();
+      expect(deleteSession).not.toHaveBeenCalled();
+      expect(mocks.settleOperation).not.toHaveBeenCalled();
+    });
+
+    it('refuses to resume the recorded Kilo session the caller names', async () => {
+      mocks.getPgDb.mockReturnValue(
+        sequenceDb([{ organizationId: null, deletionStartedAt: null }], [replacement])
+      );
+      mocks.getOperation.mockResolvedValue(generationless);
+      const ingest = vi.fn();
+      const deleteSession = vi.fn();
+      const caller = appRouter.createCaller(liveDeleteContext(ingest, deleteSession));
+
+      await expect(
+        caller.deleteHostedWorkspaceSession({ ...liveDeleteInput, kiloSessionId })
+      ).rejects.toMatchObject({ code: 'CONFLICT', message: 'workspace_identity_conflict' });
+      expect(mocks.admitOperation).not.toHaveBeenCalled();
+      expect(ingest).not.toHaveBeenCalled();
+      expect(deleteSession).not.toHaveBeenCalled();
+    });
+  });
 });
 
 describe('createHostedWorkspaceSession organization authorization', () => {

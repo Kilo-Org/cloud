@@ -39,8 +39,9 @@ const MAX_RELAY_BATCH_FRAMES = 64;
 const MAX_RELAY_BATCH_BYTES = 2 * 1024 * 1024;
 const oversizedInteractionIdentity = z.object({ id: z.string().min(1).max(256) });
 const RELAY_BATCH_DELAY_MS = 5;
+type CliRelaySender = { ws: WebSocket; attachment: CliAttachment };
 type CliRelayBatch = {
-  frames: CliRelayFrame[];
+  frames: { frame: CliRelayFrame; sender: CliRelaySender }[];
   wireBytes: number;
   done: PromiseWithResolvers<void>;
 };
@@ -919,7 +920,7 @@ export class UserConnectionDO extends DurableObject<Env> {
           this.handleCliEvent(msg);
           break;
         }
-        return this.queueCliEvent(attachment.kiloUserId, msg, raw, binaryByteCount);
+        return this.queueCliEvent({ ws, attachment }, msg, raw, binaryByteCount);
       }
       case 'response':
         // Extend the DO lifetime for the async durable write (fix: reply
@@ -1295,7 +1296,7 @@ export class UserConnectionDO extends DurableObject<Env> {
   }
 
   private queueCliEvent(
-    owner: string | undefined,
+    sender: CliRelaySender,
     frame: CliRelayFrame,
     raw: string,
     binaryByteCount: number | undefined
@@ -1311,7 +1312,7 @@ export class UserConnectionDO extends DurableObject<Env> {
       (parentSessionId && this.isSessionDeleted(parentSessionId))
     )
       return;
-    const kiloUserId = this.ctx.id.name ?? owner;
+    const kiloUserId = this.ctx.id.name ?? sender.attachment.kiloUserId;
     if (!kiloUserId) {
       this.resyncCliViewers();
       return;
@@ -1347,7 +1348,7 @@ export class UserConnectionDO extends DurableObject<Env> {
       this.resyncCliViewers();
       return;
     }
-    batch.frames.push(frame);
+    batch.frames.push({ frame, sender });
     batch.wireBytes += wireBytes;
     if (this.cliRelay !== relay) {
       this.cliRelay = relay;
@@ -1366,11 +1367,12 @@ export class UserConnectionDO extends DurableObject<Env> {
         const generation = relay.generation;
         try {
           const ids = new Set<string>();
-          const prepared: { frame: CliRelayFrame; serialized: string }[] = [];
-          for (const frame of batch.frames) {
+          const prepared: { frame: CliRelayFrame; sender: CliRelaySender; serialized: string }[] =
+            [];
+          for (const { frame, sender } of batch.frames) {
             ids.add(frame.sessionId);
             if (frame.parentSessionId) ids.add(frame.parentSessionId);
-            prepared.push({ frame, serialized: JSON.stringify(frame) });
+            prepared.push({ frame, sender, serialized: JSON.stringify(frame) });
           }
           await sendWithSessionRetirementFence(
             getWorkerDb(this.env.HYPERDRIVE.connectionString, { connectionTimeoutMillis: 2_000 }),
@@ -1378,10 +1380,11 @@ export class UserConnectionDO extends DurableObject<Env> {
             Array.from(ids),
             retired => {
               if (relay.generation !== generation) return;
-              for (const { frame, serialized } of prepared) {
+              for (const { frame, sender, serialized } of prepared) {
                 if (
                   !retired.has(frame.sessionId) &&
-                  (!frame.parentSessionId || !retired.has(frame.parentSessionId))
+                  (!frame.parentSessionId || !retired.has(frame.parentSessionId)) &&
+                  this.isCurrentCliSender(sender, frame)
                 ) {
                   this.handleCliEvent(frame, serialized);
                 }
@@ -1400,6 +1403,18 @@ export class UserConnectionDO extends DurableObject<Env> {
     } finally {
       this.cliRelay = undefined;
     }
+  }
+
+  /**
+   * A queued frame was admitted while its sender was the current CLI socket. The fence can hold
+   * it past that socket's grant or its replacement, so the sender is checked again on release.
+   */
+  private isCurrentCliSender({ ws, attachment }: CliRelaySender, frame: CliRelayFrame): boolean {
+    if (!attachment.grant) return true;
+    return (
+      this.isLiveGrantSocket(ws, attachment.grant) &&
+      this.isCurrentCliSocket(ws, attachment, frame.sessionId, frame.parentSessionId)
+    );
   }
 
   private resyncCliViewers(): void {

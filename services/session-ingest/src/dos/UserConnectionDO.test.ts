@@ -41,8 +41,19 @@ vi.mock('cloudflare:workers', () => {
   return { DurableObject: WorkerBase, WorkerEntrypoint: WorkerBase };
 });
 vi.mock('@kilocode/db/client', () => ({ getWorkerDb: vi.fn() }));
+const relayFence = vi.hoisted(() => ({
+  send: vi.fn(
+    async (
+      _db: unknown,
+      _owner: string,
+      _ids: readonly string[],
+      send: (retired: ReadonlySet<string>) => void
+    ) => send(new Set())
+  ),
+}));
 vi.mock('../services/session-creation-fence', () => ({
   readCommittedSessionRetirement: async () => false,
+  sendWithSessionRetirementFence: relayFence.send,
 }));
 vi.mock('../../../notifications/src/lib/expo-push', async importOriginal => ({
   ...(await importOriginal<typeof ExpoPushModule>()),
@@ -531,6 +542,64 @@ describe('UTS CLI relay authorization', () => {
       authorized.resolve({ ok: true });
       clock.mockRestore();
       verify.mockRestore();
+    }
+  });
+
+  it('drops a fenced relay frame whose sending grant expired before the fence released', async () => {
+    vi.stubGlobal('scheduler', { wait: async () => undefined });
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    const verify = vi.spyOn(relayAuth, 'checkCliRelayGrant').mockResolvedValue({ ok: true });
+    vi.mocked(getWorkerDb).mockReturnValue(drizzle(async () => ({ rows: [] })) as never);
+    const { doInstance, mockCtx } = setup({
+      ...databaseEnv(),
+      USER_BEARER_ACCEPT: 'legacy-and-uts',
+      SESSION_INGEST_UTS_DELETE: 'legacy-and-uts',
+    });
+    const cli = createMockWs(['cli', 'uts-cli'], {
+      role: 'cli',
+      connectionId: 'granted-cli',
+      kiloUserId: 'usr_1',
+      sessions: [],
+      grant: {
+        sid: FIXTURE_SESSION,
+        kid: 'uts-token-fixture',
+        issuedAt: Math.floor(now / 1000),
+        expiresAt: now + 60_000,
+        personal: false,
+      },
+    });
+    mockCtx.addSocket(cli);
+    const viewer = addWebSocket(mockCtx, 'viewer', ['alpha']);
+    const event = (id: string) =>
+      JSON.stringify({ type: 'event', sessionId: 'alpha', event: 'message.updated', data: { id } });
+    try {
+      await doInstance.webSocketMessage(cli as never, event('live'));
+      expect(allSent(viewer).filter(message => message.type === 'event')).toEqual([
+        expect.objectContaining({ sessionId: 'alpha', data: { id: 'live' } }),
+      ]);
+
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      relayFence.send.mockImplementationOnce(async (_db, _owner, _ids, send) => {
+        entered.resolve();
+        await release.promise;
+        send(new Set());
+      });
+      const held = doInstance.webSocketMessage(cli as never, event('held'));
+      await entered.promise;
+      clock.mockReturnValue(now + 60_000);
+      release.resolve();
+      await held;
+      expect(allSent(viewer).filter(message => message.type === 'event')).toEqual([
+        expect.objectContaining({ sessionId: 'alpha', data: { id: 'live' } }),
+      ]);
+      expect(cli.close).toHaveBeenCalledWith(4001, 'renew relay token');
+    } finally {
+      clock.mockRestore();
+      verify.mockRestore();
+      vi.unstubAllGlobals();
+      vi.mocked(getWorkerDb).mockReset();
     }
   });
 });

@@ -47,6 +47,10 @@ const { GET: mint } = jest.requireActual<typeof HandoffStart>(
 const { GET: redeem } = jest.requireActual<typeof Handoff>(
   '@/app/(app-shell)/app-shell/handoff/route'
 );
+// The page and outcome JSX compile to `React.createElement`, and Next supplies
+// the binding its own build; here it comes from the test.
+Object.assign(globalThis, { React });
+
 const { default: AppShellGitHubAppPage } = jest.requireActual<typeof GithubAppPage>(
   '@/app/(app-shell)/app-shell/github-app/page'
 );

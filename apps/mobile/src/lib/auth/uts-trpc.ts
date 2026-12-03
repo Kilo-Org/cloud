@@ -60,19 +60,19 @@ function scopedBatch(scope: string): TRPCLink<MobileRouter> {
   });
 }
 
-const unavailableUtsLink: TRPCLink<MobileRouter> = httpLink({
-  url,
-  headers: () => {
-    throw new MobileUtsError('route_not_available');
-  },
-});
-
 export function createMobileUtsTrpcLink(): TRPCLink<MobileRouter> {
-  // One link for every admitted procedure: the one mobile session scope covers the whole mobile
-  // router, so a batch never mixes scopes. A deny-listed path keeps `route_not_available`.
+  // One link for every admitted procedure: the one mobile session scope covers the whole
+  // allow-list, so a batch never mixes scopes. A path outside it keeps `route_not_available`.
+  // The refusal link is built here, not at module load, so importing this module opens no
+  // transport for a build whose sign-in is unavailable.
   return splitLink({
     condition: op => mobileUtsProcedureScope(op.path) !== null,
     true: scopedBatch(MOBILE_SESSION_SCOPE),
-    false: unavailableUtsLink,
+    false: httpLink({
+      url,
+      headers: () => {
+        throw new MobileUtsError('route_not_available');
+      },
+    }),
   });
 }

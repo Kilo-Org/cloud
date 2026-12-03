@@ -68,9 +68,10 @@ describe('kiloApiUtsProcedurePolicy', () => {
       allowedClients: ['kilo-mobile'],
       requiresSession: true,
     });
-    expect(
-      kiloApiUtsProcedurePolicy(calls('query', 'user.getNotificationPreferences'))
-    ).toBeUndefined();
+    expect(kiloApiUtsProcedurePolicy(calls('query', 'user.getNotificationPreferences'))).toEqual({
+      scope: KILO_API_UTS_SCOPES.mobileSession,
+      allowedClients: ['kilo-mobile'],
+    });
   });
 
   test.each([
@@ -86,7 +87,7 @@ describe('kiloApiUtsProcedurePolicy', () => {
 
   test.each([
     ['unlisted procedures', calls('query', 'user.listDeviceSessions', 'admin.users.list')],
-    ['models.list, which reads the caller country', calls('query', 'models.list')],
+    ['a procedure outside the mobile router', calls('query', 'factory.uiAccess')],
     ['no procedure', calls('query')],
     ['no request info', undefined],
   ])('%s keep the legacy bearer only', (_label, info) => {
@@ -94,13 +95,15 @@ describe('kiloApiUtsProcedurePolicy', () => {
   });
 
   test('a delegated MCP read token on an unlisted request is verified, then refused', () => {
-    expect(kiloApiUtsProcedurePolicy(calls('query', 'models.list'), 'kilo-api:mcp.read')).toEqual({
+    expect(
+      kiloApiUtsProcedurePolicy(calls('query', 'factory.uiAccess'), 'kilo-api:mcp.read')
+    ).toEqual({
       scope: KILO_API_MCP_READ_SCOPE,
       requiresSession: true,
       refuseVerified: true,
     });
     expect(
-      kiloApiUtsProcedurePolicy(calls('query', 'models.list'), KILO_API_UTS_SCOPES.profileRead)
+      kiloApiUtsProcedurePolicy(calls('query', 'factory.uiAccess'), KILO_API_UTS_SCOPES.profileRead)
     ).toBeUndefined();
   });
 
@@ -151,27 +154,32 @@ describe('kiloApiUtsProcedurePolicy', () => {
     });
   });
 
+  test('the personal hydrator keeps its own scope and its organization route stays unlisted', () => {
+    expect(
+      kiloApiUtsProcedurePolicy(calls('query', 'cloudAgentNext.getSessionMessagesPage'))
+    ).toEqual({
+      scope: KILO_API_UTS_SCOPES.cloudAgentSessionHistoryHydrate,
+      allowedClients: ['kilo-mobile'],
+    });
+    expect(
+      kiloApiUtsProcedurePolicy(
+        calls('query', 'organizations.cloudAgentNext.getSessionMessagesPage')
+      )
+    ).toBeUndefined();
+  });
+
   test.each(['cloudAgentNext', 'organizations.cloudAgentNext'])(
-    '%s does not admit UTS for procedures without a matching receiver',
+    '%s worktree reads and refreshes take the mobile session scope',
     prefix => {
-      // The personal hydrator is admitted under its own scope (mobile); its organization route is not.
-      expect(
-        kiloApiUtsProcedurePolicy(calls('query', 'cloudAgentNext.getSessionMessagesPage'))
-      ).toEqual({
-        scope: KILO_API_UTS_SCOPES.cloudAgentSessionHistoryHydrate,
-        allowedClients: ['kilo-mobile'],
-      });
-      if (prefix === 'organizations.cloudAgentNext') {
-        expect(
-          kiloApiUtsProcedurePolicy(calls('query', `${prefix}.getSessionMessagesPage`))
-        ).toBeUndefined();
+      for (const info of [
+        calls('query', `${prefix}.getWorktreeChanges`),
+        calls('mutation', `${prefix}.refreshWorktreeChanges`),
+      ]) {
+        expect(kiloApiUtsProcedurePolicy(info)).toEqual({
+          scope: KILO_API_UTS_SCOPES.mobileSession,
+          allowedClients: ['kilo-mobile'],
+        });
       }
-      expect(
-        kiloApiUtsProcedurePolicy(calls('query', `${prefix}.getWorktreeChanges`))
-      ).toBeUndefined();
-      expect(
-        kiloApiUtsProcedurePolicy(calls('mutation', `${prefix}.refreshWorktreeChanges`))
-      ).toBeUndefined();
     }
   );
 

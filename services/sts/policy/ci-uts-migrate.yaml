@@ -1,5 +1,5 @@
 # The UTS production migration run: the migrate job of uts-production-migrations.yml, dispatched by
-# hand on main in GitHub environment uts-production-migrations, whose reviewers approve each run
+# hand on main in GitHub environment uts-production-migrations, which admits main only
 # (services/uts/README.md, "Production migrations from CI"). Its one secret is the password of the
 # identity store's admin login, kept only in /ci/ci-uts-migrate, never /shared.
 workload: ci-uts-migrate

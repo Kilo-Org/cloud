@@ -2540,8 +2540,10 @@ push workflow runs it.
   release that ends at the approved migration, then prints the ledger again. Apply one migration
   per dispatch, in order.
 
-The `migrate` job runs in the GitHub environment `uts-production-migrations`. Its required
-reviewers approve each run, in place of the secret admin's approval of a manual break-glass read.
+The `migrate` job runs in the GitHub environment `uts-production-migrations`, which admits
+deployments from `main` only and has no required reviewers. The decision to run is the operator's
+dispatch inside an approved migration window, in place of the secret admin's approval of a manual
+break-glass read.
 The job installs the committed target (`production-migration-target.json`, pinning the project
 reference and the SHA-256 of the Supabase Root 2021 CA file
 `services/migration-proxy/container/ca-bundle.pem`) as the runner's operator policy and copies the

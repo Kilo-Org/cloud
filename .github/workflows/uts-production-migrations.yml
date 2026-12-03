@@ -2,8 +2,8 @@ name: UTS production migrations
 
 # Reads or advances the production identity-store migration ledger through the UTS launcher
 # (services/uts/README.md, "Production migrations from CI"). Manual dispatch on main only; no other
-# workflow calls it. The migrate job waits for the reviewers of the GitHub environment
-# uts-production-migrations, then reads the admin login's password from STS (workload
+# workflow calls it. The migrate job runs in the GitHub environment uts-production-migrations
+# (deployments from main only) and reads the admin login's password from STS (workload
 # ci-uts-migrate).
 on:
   workflow_dispatch:

@@ -259,9 +259,10 @@ export async function issuePersistedRuntimeProxyGrant(input: {
   };
   const existing = await input.storage.get<unknown>(RUNTIME_PROXY_GRANT_KEY);
   const parsedExisting = runtimeProxyGrantSchema.safeParse(existing);
+  const existingIssuedAt = parsedExisting.success ? parsedExisting.data.issuedAt : undefined;
   if (
     parsedExisting.success &&
-    parsedExisting.data.issuedAt !== undefined &&
+    existingIssuedAt !== undefined &&
     parsedExisting.data.authorizationId === input.authorization.id &&
     parsedExisting.data.sessionId === current.sessionId &&
     parsedExisting.data.kiloSessionId === current.kiloSessionId &&
@@ -283,9 +284,9 @@ export async function issuePersistedRuntimeProxyGrant(input: {
       upgraded.connectionId !== current.fence.connectionId
         ? { ...upgraded, connectionId: current.fence.connectionId }
         : upgraded;
-    if (issuer === 'uts') return persistUtsHandle(refreshed, stored.issuedAt);
+    if (issuer === 'uts') return persistUtsHandle(refreshed, existingIssuedAt);
     if (refreshed !== stored) await input.storage.put(RUNTIME_PROXY_GRANT_KEY, refreshed);
-    return issueRuntimeCredentialProxyHandle(input.env, refreshed, stored.issuedAt, input.ctx);
+    return issueRuntimeCredentialProxyHandle(input.env, refreshed, existingIssuedAt, input.ctx);
   }
   const issuedAt = now;
   const { fence, ...identity } = current;

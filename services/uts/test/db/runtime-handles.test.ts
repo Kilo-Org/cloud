@@ -32,6 +32,7 @@ async function grant() {
     },
     mode: 'contained',
     nonce: randomHash().toString('base64url'),
+    iat,
     exp: iat + 3_600,
   } satisfies RuntimeHandleBinding;
   const issued = await app.query<{ grant_id: string }>(

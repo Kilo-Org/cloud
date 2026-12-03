@@ -5,6 +5,7 @@ import {
   UTS_AUTHORIZATION_SERVER_METADATA_PATH,
   UTS_BOT_RUNTIME_ISSUE_PATH,
   UTS_BOT_TOKEN_PATH,
+  UTS_BITBUCKET_WORKSPACE_ACCESS_TOKEN_GRANT_REVOKE_PATH,
   UTS_PAT_PROBE_PATH,
   UTS_ORGANIZATION_AUTHORITY_HOLD_PATH,
   UTS_RUNTIME_DELEGATION_PATHS,
@@ -83,6 +84,7 @@ import { workflowTokenPolicies } from './workflow-grants/policy';
 import {
   type WorkflowGrantDeps,
   type WorkflowTokenDeps,
+  handleBitbucketWorkspaceAccessTokenGrantRevoke,
   handleWorkflowGrantRequest,
   handleWorkflowTokenRequest,
 } from './workflow-grants/routes';
@@ -592,6 +594,12 @@ export async function handleRequest(
   }
   if (pathname === UTS_WORKFLOW_TOKENS_PATH) {
     return await handleWorkflowTokenRequest(request, workflowTokenDeps(env, ctx, config, mint));
+  }
+  if (pathname === UTS_BITBUCKET_WORKSPACE_ACCESS_TOKEN_GRANT_REVOKE_PATH) {
+    return await handleBitbucketWorkspaceAccessTokenGrantRevoke(request, {
+      ...workflowTokenDeps(env, ctx, config, mint),
+      publish: feedPublisher(env, config, ctx),
+    });
   }
   if (pathname === UTS_WORK_GRANT_DERIVE_PATH && env.UTS_WORK_SOURCES === 'on') {
     const binding = identityStoreBinding(env);

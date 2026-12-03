@@ -32,6 +32,19 @@ import { UtsWorkGrantTargetSchema } from './work-grants';
 /** The BFF create route, and the STS mint route. */
 export const UTS_WORKFLOW_GRANTS_PATH = '/account/workflow-grants';
 export const UTS_WORKFLOW_TOKENS_PATH = '/internal/workflow-tokens';
+/**
+ * Ends the exact `git-forge` grant the web app created for one organization's Bitbucket
+ * workspace access token. The caller presents the STS mint scope, as it does to mint, and the
+ * grant must be that scope's alone for the named organization; a missing grant answers 204 as
+ * an already-ended one does.
+ */
+export const UTS_BITBUCKET_WORKSPACE_ACCESS_TOKEN_GRANT_REVOKE_PATH =
+  '/internal/bitbucket-workspace-access-token-grants/revoke';
+
+export const BitbucketWorkspaceAccessTokenGrantRevokeRequestSchema = z.strictObject({
+  grant_id: z.uuid(),
+  org: z.uuid(),
+});
 
 /** The STS scope (audience `uts`) a caller's service token must carry to mint. */
 export const UTS_WORKFLOW_TOKEN_MINT_SCOPE = 'uts:workflow-token.mint';

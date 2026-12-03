@@ -827,6 +827,7 @@ describe('functions', () => {
       { routine: 'renew_bot_runtime_delegation', grantee: 'uts_app' },
       { routine: 'renew_runtime_delegation', grantee: 'uts_app' },
       { routine: 'resolve_authority_hold', grantee: 'uts_app' },
+      { routine: 'revoke_bitbucket_workspace_access_token_grant', grantee: 'uts_app' },
       { routine: 'revoke_bot_key', grantee: 'uts_app' },
       { routine: 'revoke_bot_runtime_delegation', grantee: 'uts_app' },
       { routine: 'revoke_github_user_forge_grant', grantee: 'uts_app' },

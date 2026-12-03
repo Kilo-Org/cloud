@@ -508,5 +508,43 @@ describe.skipIf(!databaseUrl)(
       expect(revoked).toMatchObject({ status: 401, cache: 'no-store' });
       expect(JSON.stringify(revoked.body)).not.toContain(credential);
     });
+
+    it('refuses an already-issued bearer once a refreshed head lists its grant', async () => {
+      const token = await workflowToken(connector, grantId);
+      expect((await release(token)).status).toBe(200);
+
+      // A feed head carries whole seconds and the verifier adopts only a strictly newer head, so
+      // wait out the fetch's second before the revocation can appear in a head that counts.
+      await new Promise(resolve => setTimeout(resolve, 1_100));
+      await uts.setRevokedSessions([grantId]);
+      expect(await release(token)).toEqual({
+        status: 401,
+        cache: 'no-store',
+        body: { error: 'invalid_token' },
+      });
+    });
+
+    it('keeps releasing while the refreshed head lists no revocation', async () => {
+      const token = await workflowToken(connector, grantId);
+      expect((await release(token)).status).toBe(200);
+      const heads = uts.calls.head;
+      expect((await release(token)).status).toBe(200);
+      expect(uts.calls.head).toBeGreaterThan(heads);
+    });
+
+    it('fails closed when the feed offers no fresh head', async () => {
+      const token = await workflowToken(connector, grantId);
+      expect((await release(token)).status).toBe(200);
+      uts.setAvailable(false);
+      try {
+        expect(await release(token)).toEqual({
+          status: 503,
+          cache: 'no-store',
+          body: { error: 'temporarily_unavailable' },
+        });
+      } finally {
+        uts.setAvailable(true);
+      }
+    });
   }
 );

@@ -1,6 +1,7 @@
 import { createExecutionContext } from 'cloudflare:test';
 import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import {
+  UTS_BITBUCKET_WORKSPACE_ACCESS_TOKEN_GRANT_REVOKE_PATH,
   UTS_CLIENT_ASSERTION_TYPE,
   UTS_WORKFLOW_GRANTS_PATH,
   UTS_WORKFLOW_TOKENS_PATH,
@@ -16,6 +17,8 @@ import { webClientKeys } from '../../src/bff/client-auth';
 import { handleRequest } from '../../src/http';
 import { deployedStsCallers, resetStsCallerVerifier } from '../../src/sts-callers';
 import { type SignerAccess, signerAccess } from '../../src/token/mint';
+import type { FeedEntry } from '../../src/revocation/entries';
+import type { FeedPublish } from '../../src/revocation/publish';
 import {
   type WorkflowTokenPolicies,
   workflowTokenPolicies,
@@ -23,6 +26,7 @@ import {
 import {
   type WorkflowGrantDeps,
   type WorkflowTokenDeps,
+  handleBitbucketWorkspaceAccessTokenGrantRevoke,
   handleWorkflowGrantRequest,
   handleWorkflowTokenRequest,
 } from '../../src/workflow-grants/routes';
@@ -134,6 +138,7 @@ function recordingGrants(
         mints.push(input);
         return await mint();
       },
+      revokeBitbucketWorkspaceAccessToken: async () => [],
     });
   return { access, creates, mints };
 }
@@ -601,6 +606,79 @@ describe('POST /internal/workflow-tokens', () => {
     );
     expect(other.status).toBe(400);
     expect(await other.json()).toMatchObject({ error: 'invalid_scope' });
+  });
+});
+
+describe('POST the Bitbucket workspace grant revocation', () => {
+  const body = { grant_id: GRANT, org: ORG };
+  type RevokeDeps = Pick<WorkflowTokenDeps, 'config' | 'callers' | 'grants'> & {
+    publish: FeedPublish;
+  };
+
+  function revokeDeps(revoke: () => Promise<FeedEntry[]>, publish: FeedPublish): RevokeDeps {
+    return {
+      ...tokenDeps(),
+      grants: (async work =>
+        work({
+          create: async () => {
+            throw new Error('unexpected consent');
+          },
+          mint: async () => {
+            throw new Error('unexpected mint');
+          },
+          revokeBitbucketWorkspaceAccessToken: revoke,
+        })) satisfies WorkflowGrantAccess,
+      publish,
+    };
+  }
+
+  async function call(deps: RevokeDeps, workload: string, input: object = body): Promise<Response> {
+    return await handleBitbucketWorkspaceAccessTokenGrantRevoke(
+      new Request(
+        `${config.endpoints.issuer}${UTS_BITBUCKET_WORKSPACE_ACCESS_TOKEN_GRANT_REVOKE_PATH}`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${await stsToken(workload)}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(input),
+        }
+      ),
+      deps
+    );
+  }
+
+  it('ends the grant only for the web workload and publishes its entry', async () => {
+    const revoke = vi.fn(async () => []);
+    const publish = vi.fn(async () => 'published' as const);
+    const deps = revokeDeps(revoke, publish);
+
+    expect((await call(deps, 'security-auto-analysis')).status).toBe(403);
+    expect((await call(deps, WORKLOAD, { ...body, subject: 'other-user' })).status).toBe(400);
+    expect(revoke).not.toHaveBeenCalled();
+    expect(publish).not.toHaveBeenCalled();
+
+    expect((await call(deps, WORKLOAD)).status).toBe(204);
+    expect(revoke).toHaveBeenCalledWith({
+      environment: config.environment,
+      grantId: GRANT,
+      organizationId: ORG,
+    });
+    expect(publish).toHaveBeenCalledWith([]);
+  });
+
+  it('answers unavailable when the revocation cannot reach the feed', async () => {
+    const revoke = vi.fn(async () => []);
+    expect(
+      (
+        await call(
+          revokeDeps(revoke, async () => 'unpublished'),
+          WORKLOAD
+        )
+      ).status
+    ).toBe(503);
+    expect(revoke).toHaveBeenCalledTimes(1);
   });
 });
 

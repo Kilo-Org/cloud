@@ -1,4 +1,5 @@
 import {
+  BitbucketWorkspaceAccessTokenGrantRevokeRequestSchema,
   SessionHandleSchema,
   UTS_WORKFLOW_GRANT_MAX_SCOPES,
   UTS_WORKFLOW_PURPOSES,
@@ -17,6 +18,7 @@ import { z } from 'zod';
 import type { UtsConfig } from '../env';
 import { type Params, readForm } from '../oauth/params';
 import { failureResponse, oauthError, temporarilyUnavailable } from '../oauth/errors';
+import type { FeedPublish } from '../revocation/publish';
 import { jsonResponse } from '../responses';
 import { type WebClientKeys, authenticateWebClient } from '../bff/client-auth';
 import {
@@ -357,4 +359,52 @@ export async function handleWorkflowTokenRequest(
     scope,
   });
   return jsonResponse(answer, 200, { Pragma: 'no-cache' });
+}
+
+/** The one workload that consents to and mints from a `git-forge` grant: the web app. */
+const FORGE_WORKLOAD = 'web';
+
+/**
+ * Answers `POST /internal/bitbucket-workspace-access-token-grants/revoke`: ends the `git-forge`
+ * grant the web app created for one organization's Bitbucket workspace access token, then
+ * publishes its revocation. The caller presents the STS mint scope and must be the web workload.
+ * A grant of another purpose, workload, scope or organization is not ended, and a retried
+ * retirement succeeds because the statement answers the live feed entries of the grant.
+ */
+export async function handleBitbucketWorkspaceAccessTokenGrantRevoke(
+  request: Request,
+  deps: Pick<WorkflowTokenDeps, 'config' | 'callers' | 'grants'> & { publish: FeedPublish }
+): Promise<Response> {
+  if (request.method !== 'POST') {
+    return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
+  }
+  const caller = await deps.callers(
+    request.headers.get('Authorization'),
+    UTS_WORKFLOW_TOKEN_MINT_SCOPE
+  );
+  if (caller.status === 'unavailable') return temporarilyUnavailable();
+  if (caller.status === 'missing' || caller.status === 'invalid') {
+    return jsonResponse({ error: 'invalid_token' }, 401);
+  }
+  if (caller.status !== 'verified' || caller.workload !== FORGE_WORKLOAD) {
+    return jsonResponse({ error: 'insufficient_scope' }, 403);
+  }
+  const body = BitbucketWorkspaceAccessTokenGrantRevokeRequestSchema.safeParse(
+    await request.json().catch(() => null)
+  );
+  if (!body.success) return oauthError('invalid_request', 400, 'grant_id and org are required');
+  if (deps.grants === null) return temporarilyUnavailable();
+  try {
+    const entries = await deps.grants(store =>
+      store.revokeBitbucketWorkspaceAccessToken({
+        environment: deps.config.environment,
+        grantId: body.data.grant_id,
+        organizationId: body.data.org,
+      })
+    );
+    if ((await deps.publish(entries)) !== 'published') return temporarilyUnavailable();
+    return new Response(null, { status: 204 });
+  } catch (error) {
+    return failureResponse(error, 'bitbucket_workspace_access_token_grant_revoke');
+  }
 }

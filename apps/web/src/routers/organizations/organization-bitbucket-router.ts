@@ -11,7 +11,12 @@ import {
   refreshBitbucketOAuthRepositories,
   selectBitbucketOAuthWorkspace,
 } from '@/lib/integrations/platforms/bitbucket/oauth-integration';
-import { createGitForgeGrant, gitForgeIssuer } from '@/lib/integrations/platforms/git-forge-grants';
+import {
+  BitbucketWorkspaceGrantRetirementError,
+  createGitForgeGrant,
+  gitForgeIssuer,
+  retireBitbucketWorkspaceAccessTokenGrant,
+} from '@/lib/integrations/platforms/git-forge-grants';
 import {
   BitbucketWorkspaceAccessTokenRepositoryCacheAuthorizationError,
   getBitbucketWorkspaceAccessTokenStatus,
@@ -127,6 +132,13 @@ async function findOrganizationBitbucketIntegration(input: {
 }
 
 function rethrowBitbucketMutationError(error: unknown): never {
+  if (error instanceof BitbucketWorkspaceGrantRetirementError) {
+    throw new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Retiring the Bitbucket authorization failed. Try again.',
+    });
+  }
+
   if (error instanceof BitbucketWorkspaceAccessTokenRepositoryCacheAuthorizationError) {
     throw new TRPCError({ code: 'UNAUTHORIZED', message: error.message });
   }
@@ -217,6 +229,8 @@ export const organizationBitbucketRouter = createTRPCRouter({
                     message: 'Connecting Bitbucket is temporarily unavailable. Try again.',
                   });
                 },
+                retireWorkflowGrant: (grantId: string) =>
+                  retireBitbucketWorkspaceAccessTokenGrant(grantId, input.organizationId),
               }),
         });
       } catch (error) {
@@ -315,6 +329,12 @@ export const organizationBitbucketRouter = createTRPCRouter({
                   integrationId: input.integrationId,
                   workspace: integration.workspace,
                 }),
+              ...(gitForgeIssuer('BITBUCKET_WORKSPACE_TOKEN_ISSUER') === 'legacy'
+                ? {}
+                : {
+                    retireWorkflowGrant: (grantId: string) =>
+                      retireBitbucketWorkspaceAccessTokenGrant(grantId, input.organizationId),
+                  }),
             });
           } catch (error) {
             rethrowBitbucketMutationError(error);

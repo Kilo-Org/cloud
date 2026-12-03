@@ -396,6 +396,68 @@ describe('uts.mint_workflow_token', () => {
   });
 });
 
+describe('uts.revoke_bitbucket_workspace_access_token_grant', () => {
+  const BITBUCKET_SCOPE = 'git-token-service:bitbucket.workspace-access-token';
+  const revoke = (grantId: string, orgId: string) =>
+    owner.query<{ feed_entries: unknown }>(
+      'SELECT uts.revoke_bitbucket_workspace_access_token_grant($1, $2, $3) AS feed_entries',
+      [environment, grantId, orgId]
+    );
+
+  it('ends the workspace grant and answers its feed entry on every retry', async () => {
+    const accountId = await member();
+    const { result } = await created(accountId, {
+      purpose: 'git-forge',
+      scopes: [BITBUCKET_SCOPE],
+      orgId: ORG,
+    });
+    expect(result.outcome).toBe('created');
+    if (result.outcome !== 'created') return;
+
+    // Another organization, and any grant that is not this one scope, are unknown grants.
+    expect((await revoke(result.grantId, randomUUID())).rows).toEqual([{ feed_entries: [] }]);
+    const { rows } = await revoke(result.grantId, ORG);
+    expect(rows[0]?.feed_entries).toEqual([
+      {
+        kind: 'workflow_grant',
+        id: result.grantId,
+        revoked_before: null,
+        revoked_at: expect.any(Number),
+        expires_at: expect.any(Number),
+      },
+    ]);
+
+    const ended = await owner.query<{ status: string; revoked_at: Date | null }>(
+      'SELECT status, revoked_at FROM uts.workflow_grants WHERE id = $1',
+      [result.grantId]
+    );
+    expect(ended.rows[0]?.status).toBe('revoked');
+    expect(ended.rows[0]?.revoked_at).not.toBeNull();
+    expect((await auditRows(accountId)).map(audit => audit.type)).toContain(
+      'ai.kilo.uts.workflow_grant.revoked'
+    );
+
+    // A retried retirement answers the same live entry and changes nothing further.
+    const again = await revoke(result.grantId, ORG);
+    expect(again.rows).toEqual(rows);
+  });
+
+  it('leaves a grant of another purpose or scope alone', async () => {
+    const accountId = await member();
+    const otherScope = await created(accountId, {
+      purpose: 'git-forge',
+      scopes: [SCOPE],
+      orgId: ORG,
+    });
+    if (otherScope.result.outcome !== 'created') throw new Error('the grant was not created');
+    expect((await revoke(otherScope.result.grantId, ORG)).rows).toEqual([{ feed_entries: [] }]);
+    const kept = await owner.query('SELECT status FROM uts.workflow_grants WHERE id = $1', [
+      otherScope.result.grantId,
+    ]);
+    expect(kept.rows[0]).toEqual({ status: 'active' });
+  });
+});
+
 describe('POST /account/devices/revoke of a workflow grant', () => {
   it('revokes the grant, publishes its feed entry and stays revoked', async () => {
     const accountId = await member();

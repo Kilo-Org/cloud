@@ -90,6 +90,10 @@ const utsGate = createUtsUserGate({
       scope: 'git-token-service:bitbucket.workspace-access-token',
       requiresSession: true,
       org: 'required',
+      // The workspace credential is released for as long as the connection stays live, so a
+      // grant revoked at the issuer must stop the release within the revoke bound: refetch the
+      // feed, and refuse on a held list when no fresh head counts.
+      feed: 'refresh',
       actorWorkloads: FORGE_WORKLOADS,
     },
   },

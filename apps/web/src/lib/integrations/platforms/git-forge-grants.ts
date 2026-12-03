@@ -4,6 +4,7 @@ import { decodeJwt } from 'jose';
 import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import {
   KILO_WEB_CLIENT_ID,
+  UTS_BITBUCKET_WORKSPACE_ACCESS_TOKEN_GRANT_REVOKE_PATH,
   UTS_ENDPOINTS,
   UTS_WORKFLOW_PURPOSES,
   UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS,
@@ -120,6 +121,52 @@ export async function gitForgeUtsConnection() {
     return null;
   }
   return { environment, issuer: UTS_ENDPOINTS[environment].issuer, sts: deployment.issuer };
+}
+
+/**
+ * A retirement UTS did not confirm: the grant may still be live, so the caller must keep the
+ * binding that names it and may retry the same call.
+ */
+export class BitbucketWorkspaceGrantRetirementError extends Error {
+  constructor() {
+    super('The Bitbucket workspace authorization could not be retired');
+    this.name = 'BitbucketWorkspaceGrantRetirementError';
+  }
+}
+
+/**
+ * Ends the web app's `git-forge` grant `grantId` for one organization's Bitbucket workspace access
+ * token. The caller presents the STS mint scope the grant was minted with; UTS ends the grant only
+ * if it is this workload's `git-forge` consent for exactly `organizationId`, holding exactly the
+ * workspace scope. A 204 confirms the grant is gone; any other answer throws a retryable error.
+ */
+export async function retireBitbucketWorkspaceAccessTokenGrant(
+  grantId: string,
+  organizationId: string
+): Promise<void> {
+  const connection = await gitForgeUtsConnection();
+  if (connection === null) throw new BitbucketWorkspaceGrantRetirementError();
+  let response: Response;
+  try {
+    const sts = await stsServiceTokenFrom(connection.sts, {
+      audience: 'uts',
+      scope: UTS_WORKFLOW_TOKEN_MINT_SCOPE,
+    });
+    response = await fetch(
+      new URL(UTS_BITBUCKET_WORKSPACE_ACCESS_TOKEN_GRANT_REVOKE_PATH, connection.issuer),
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${sts}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ grant_id: grantId, org: organizationId }),
+        cache: 'no-store',
+        redirect: 'error',
+        signal: AbortSignal.timeout(8_000),
+      }
+    );
+  } catch {
+    throw new BitbucketWorkspaceGrantRetirementError();
+  }
+  if (response.status !== 204) throw new BitbucketWorkspaceGrantRetirementError();
 }
 
 export type GitForgeTokenMint =

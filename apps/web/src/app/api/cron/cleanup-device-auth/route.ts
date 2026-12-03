@@ -8,6 +8,7 @@ import {
   emitScheduledJobEvent,
 } from '@kilocode/worker-utils/scheduled-job-observability';
 import { cleanupExpiredDeviceAuthRequests } from '@/lib/device-auth/device-auth';
+import { flushPendingBotGrantRevocations } from '@/lib/bot-grants';
 import {
   cleanupExpiredDesktopPollTokenProvenance,
   reportDesktopPollProvenanceFailure,
@@ -107,6 +108,8 @@ export async function GET(request: Request) {
     } catch {
       reportDesktopPollProvenanceFailure('sweep');
     }
+
+    await flushPendingBotGrantRevocations();
 
     emitScheduledJobEvent(
       buildScheduledJobSuccessEvent(run, {

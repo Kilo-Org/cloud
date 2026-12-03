@@ -91,7 +91,8 @@ export const KILO_API_UTS_SCOPES = {
   /**
    * The Cloud Agent session reads: the active-session list and instances, the CLI session lists
    * and transcripts, the Cloud Agent session reads and the worktree-change reads, and the stream
-   * ticket. The extension and mobile hold it; a request mints its Worker control token from it.
+   * ticket, plus the mobile app's personal history. The extension and mobile hold it; a request
+   * mints its Worker control token from it.
    */
   cloudAgentSessionsRead: `${KILO_API_AUDIENCE}:cloud-agent.sessions.read`,
   /**
@@ -106,8 +107,6 @@ export const KILO_API_UTS_SCOPES = {
   /** `POST /api/exa/[...path]`, the Web app's Exa proxy. */
   exaSearch: `${KILO_API_AUDIENCE}:exa.search`,
   hostedRepositoriesRead: `${KILO_API_AUDIENCE}:cloud-agent.repositories.read`,
-  /** The mobile app's personal Cloud Agent history reads: session lists and transcripts. */
-  cloudAgentSessionsRead: `${KILO_API_AUDIENCE}:cloud-agent.sessions.read`,
   /** The mobile app's personal Cloud Agent history hydration (effectful first page). */
   cloudAgentSessionHistoryHydrate: `${KILO_API_AUDIENCE}:cloud-agent.session-history.hydrate`,
 } as const;

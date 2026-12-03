@@ -397,3 +397,4 @@ export * from './benchmark-inference';
 export * from './benchmark-project';
 export * from './paid-benchmark-admin';
 export * from './alias-promotion';
+export * from './auto-model-preview';

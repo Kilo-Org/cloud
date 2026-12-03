@@ -2,6 +2,11 @@ import { KILO_API_MCP_READ_SCOPE, KILO_API_UTS_SCOPES } from '@kilocode/uts-cont
 import * as z from 'zod';
 import { ORGANIZATION_MODEL_AUDIENCES } from '@kilocode/app-shared/organizations';
 import {
+  AutoModelPreviewInputSchema,
+  AutoModelPreviewResultSchema,
+  type AutoModelPreviewCurrentModel,
+} from '@kilocode/auto-routing-contracts';
+import {
   baseProcedure,
   createTRPCRouter,
   type TRPCContext,
@@ -16,6 +21,61 @@ import { getModelsByProviderSnapshot } from '@kilocode/web-shared/lib/ai-gateway
 import { requestCountryCode } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/country-deny-list';
 import { loadAvailableModelsForOrganization } from '@kilocode/web-shared/routers/organizations/organization-available-models-procedure';
 import { resolveOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import { createAutoModelPreviewCache } from '@/lib/auto-model-preview/cache';
+import { isAutoModelId, normalizePreviewModelId } from '@/lib/auto-model-preview/model-utils';
+import type { EnrichedPreviewCurrentModel } from '@/lib/auto-model-preview/stub';
+
+const autoModelPreviewCache = createAutoModelPreviewCache();
+
+function parsePerMillionPrice(perToken: string | undefined): number | null {
+  if (perToken === undefined) return null;
+  const parsed = Number(perToken);
+  if (!Number.isFinite(parsed) || parsed < 0) return null;
+  return parsed * 1_000_000;
+}
+
+async function resolveCurrentModelForPreview(
+  currentModel: AutoModelPreviewCurrentModel,
+  organizationId: string | undefined,
+  ctx: TRPCContext
+): Promise<EnrichedPreviewCurrentModel> {
+  const normalizedId = normalizePreviewModelId(currentModel.id);
+  if (!normalizedId || isAutoModelId(normalizedId)) {
+    return currentModel;
+  }
+
+  try {
+    const catalog = organizationId
+      ? await loadAvailableModelsForOrganization({
+          userId: ctx.user.id,
+          organizationId,
+          audience: 'member',
+          headersList: ctx.headersList,
+          fromDb: ctx.fromDb,
+        })
+      : await getPersonalModelList({
+          user: ctx.user,
+          countryCode: requestCountryCode(ctx.headersList),
+          fromDb: ctx.fromDb,
+        });
+    const found = catalog.data.find(
+      item => item.id === currentModel.id || normalizePreviewModelId(item.id) === normalizedId
+    );
+    const inputCost = parsePerMillionPrice(found?.pricing?.prompt);
+    const outputCost = parsePerMillionPrice(found?.pricing?.completion);
+    const name = currentModel.name ?? found?.name;
+    return {
+      ...currentModel,
+      id: normalizedId,
+      ...(name ? { name } : {}),
+      ...(inputCost !== null && outputCost !== null
+        ? { cost: { input: inputCost, output: outputCost } }
+        : {}),
+    };
+  } catch {
+    return { ...currentModel, id: normalizedId };
+  }
+}
 
 async function loadSelectorList(
   input: {
@@ -133,5 +193,34 @@ export const modelsRouter = createTRPCRouter({
         }
         throw error;
       }
+    }),
+
+  /**
+   * Previews how Auto Model classifies a prompt, which model it would pick,
+   * and how cost and task fit compare against candidate models. Currently
+   * backed by the illustrative placeholder classifier (`illustrative: true`)
+   * until the Cloud auto-routing preview service ships.
+   */
+  autoModelPreview: baseProcedure
+    .input(
+      AutoModelPreviewInputSchema.extend({
+        organizationId: z.uuid().optional(),
+      })
+    )
+    .output(AutoModelPreviewResultSchema)
+    .query(async ({ ctx, input }) => {
+      if (input.organizationId) {
+        await resolveOrganizationAccess(ctx, input.organizationId);
+      }
+      const currentModel = input.currentModel
+        ? await resolveCurrentModelForPreview(input.currentModel, input.organizationId, ctx)
+        : undefined;
+      const scope = `${ctx.user.id}:${input.organizationId ?? ''}`;
+      return autoModelPreviewCache.getOrCompute(scope, {
+        prompt: input.prompt,
+        ...(input.agent ? { agent: input.agent } : {}),
+        ...(input.profile ? { profile: input.profile } : {}),
+        ...(currentModel ? { currentModel } : {}),
+      });
     }),
 });

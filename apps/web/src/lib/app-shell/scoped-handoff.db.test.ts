@@ -302,9 +302,33 @@ describe('app-shell start from the system browser', () => {
     );
   });
 
-  test('refuses a navigation from another site without asking the browser to sign in', async () => {
+  // The header set an Android Custom Tab sent when the app opened the start URL.
+  const CUSTOM_TAB_OPEN = {
+    'sec-fetch-site': 'cross-site',
+    'sec-fetch-mode': 'navigate',
+    'sec-fetch-dest': 'document',
+  };
+
+  test('sends the signed-out Custom Tab the app opens to sign in', async () => {
     await installIssuer();
-    const request = browserRequest(START_PATH, '', { 'sec-fetch-site': 'cross-site' });
-    expect(location(await mint(request))).toBe(EXPIRED_PATH);
+    delete process.env.APP_SHELL_HANDOFF_ISSUER;
+    expect(location(await mint(browserRequest(START_PATH, '', CUSTOM_TAB_OPEN)))).toBe(
+      SIGN_IN_PATH
+    );
+  });
+
+  test('never mints for a navigation from another site, even with a live session', async () => {
+    const uts = await installIssuer();
+    delete process.env.APP_SHELL_HANDOFF_ISSUER;
+    const user = await insertTestUser();
+    const browser = await signIn(uts, user.id);
+    expect(location(await mint(browserRequest(START_PATH, browser, CUSTOM_TAB_OPEN)))).toBe(
+      EXPIRED_PATH
+    );
+    const embedded = { ...CUSTOM_TAB_OPEN, 'sec-fetch-dest': 'iframe' };
+    expect(location(await mint(browserRequest(START_PATH, '', embedded)))).toBe(EXPIRED_PATH);
+    expect(location(await mint(browserRequest(START_PATH, browser)))).toMatch(
+      /^\/app-shell\/handoff\?token=/
+    );
   });
 });

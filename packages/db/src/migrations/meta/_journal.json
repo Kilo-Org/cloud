@@ -2899,6 +2899,13 @@
       "when": 1796250740231,
       "tag": "0413_drop_superseded_review_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 414,
+      "version": "7",
+      "when": 1796262177915,
+      "tag": "0414_session_retirements",
+      "breakpoints": true
     }
   ]
 }

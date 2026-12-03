@@ -38,6 +38,7 @@ import { getHTTPStatusCodeFromError } from '@trpc/server/http';
 import type { verifyOrgOwnsSessionV2ByCloudAgentId } from '@/lib/cloud-agent/session-ownership';
 import type * as PendingUploadsModule from '@/lib/r2/cloud-agent-pending-uploads';
 import type * as StreamTicketModule from '@/lib/cloud-agent/stream-ticket';
+import type * as UtsEntryTicketModule from '@/lib/cloud-agent/uts-entry-ticket';
 import type {
   organizationPrepareSessionNextSchema,
   SandboxStatusSnapshot,
@@ -141,6 +142,8 @@ const mockGetSandboxSelectionOptions =
 const mockListPreviewServices = jest.fn<CloudAgentNextClient['listPreviewServices']>();
 const mockDeleteWorkspaceArtifact = jest.fn<CloudAgentNextClient['deleteWorkspaceArtifact']>();
 
+const mockCreateTerminal = jest.fn<CloudAgentNextClient['createTerminal']>();
+const mockCloseTerminal = jest.fn<CloudAgentNextClient['closeTerminal']>();
 const mockInterruptSession = jest.fn<CloudAgentNextClient['interruptSession']>();
 const mockCreateCloudAgentNextClient = jest.fn((_authToken: string) => ({
   interruptSession: mockInterruptSession,
@@ -162,6 +165,8 @@ const mockCreateCloudAgentNextClient = jest.fn((_authToken: string) => ({
   refreshWorktreeChanges: mockRefreshWorktreeChanges,
   getWorktreeFile: mockGetWorktreeFile,
   deleteWorkspaceArtifact: mockDeleteWorkspaceArtifact,
+  createTerminal: mockCreateTerminal,
+  closeTerminal: mockCloseTerminal,
 }));
 
 const mockCreateCloudAgentNextClientForModel = jest.fn(
@@ -185,6 +190,7 @@ const mockVerifyOrgOwnsSessionV2ByCloudAgentId =
 const mockVerifyOrgOwnsPreviewWorktree =
   jest.fn<typeof PreviewWorktreeAccess.verifyOrgOwnsPreviewWorktree>();
 const mockSignPreviewTicket = jest.fn<typeof StreamTicketModule.signPreviewTicket>();
+const mockMintTerminalTicket = jest.fn<typeof UtsEntryTicketModule.mintTerminalTicket>();
 const mockFetchBitbucketRepositoriesForOrganization =
   jest.fn<
     (
@@ -327,6 +333,14 @@ jest.mock('@/lib/cloud-agent/stream-ticket', () => {
   const actual = jest.requireActual<typeof StreamTicketModule>('@/lib/cloud-agent/stream-ticket');
   mockSignPreviewTicket.mockImplementation(actual.signPreviewTicket);
   return { ...actual, signPreviewTicket: mockSignPreviewTicket };
+});
+
+jest.mock('@/lib/cloud-agent/uts-entry-ticket', () => {
+  const actual = jest.requireActual<typeof UtsEntryTicketModule>(
+    '@/lib/cloud-agent/uts-entry-ticket'
+  );
+  mockMintTerminalTicket.mockImplementation(actual.mintTerminalTicket);
+  return { ...actual, mintTerminalTicket: mockMintTerminalTicket };
 });
 
 jest.mock('@/lib/r2/cloud-agent-attachments', () => ({
@@ -2035,6 +2049,68 @@ describe('organizationCloudAgentNextRouter terminal ownership', () => {
             : caller.closeTerminal({ ...baseInput, ptyId: 'pty_org_other' });
 
     await expect(call).rejects.toThrow('Organization does not own this session');
+  });
+});
+
+describe('organizationCloudAgentNextRouter.createTerminal ticket failure', () => {
+  const cloudAgentSessionId = 'workspace_12345678-1234-4234-9234-123456789abc';
+  const user = { id: 'member-user', is_admin: false } as User;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockEnsureOrganizationAccess.mockResolvedValue('member');
+    mockVerifyOrgOwnsSessionV2ByCloudAgentId.mockResolvedValue({
+      kiloSessionId: 'ses_12345678901234567890123456',
+    });
+    mockCreateTerminal.mockResolvedValue({
+      pty: {
+        id: 'pty_org_new',
+        title: 'Terminal',
+        command: 'bash',
+        args: [],
+        cwd: '/workspace',
+        status: 'running',
+        pid: 1,
+      },
+    });
+    mockCloseTerminal.mockResolvedValue({ success: true });
+  });
+
+  it.each(['UNAUTHORIZED', 'SERVICE_UNAVAILABLE'] as const)(
+    'closes the new PTY and fails when the ticket mint answers %s',
+    async code => {
+      mockMintTerminalTicket.mockRejectedValueOnce(new TRPCError({ code, message: 'refused' }));
+
+      await expect(
+        createCaller({ user }).createTerminal({
+          organizationId: ORGANIZATION_ID,
+          cloudAgentSessionId,
+        })
+      ).rejects.toMatchObject({ code });
+      expect(mockCloseTerminal).toHaveBeenCalledWith({ cloudAgentSessionId, ptyId: 'pty_org_new' });
+    }
+  );
+
+  it('keeps the mint failure when closing the PTY also fails', async () => {
+    mockMintTerminalTicket.mockRejectedValueOnce(
+      new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'Ticket issuance is unavailable' })
+    );
+    mockCloseTerminal.mockRejectedValueOnce(new Error('worker down'));
+
+    await expect(
+      createCaller({ user }).createTerminal({
+        organizationId: ORGANIZATION_ID,
+        cloudAgentSessionId,
+      })
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+  });
+
+  it('leaves the PTY open when its ticket is minted', async () => {
+    await createCaller({ user }).createTerminal({
+      organizationId: ORGANIZATION_ID,
+      cloudAgentSessionId,
+    });
+    expect(mockCloseTerminal).not.toHaveBeenCalled();
   });
 });
 

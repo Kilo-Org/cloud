@@ -345,6 +345,10 @@ describe('app shell hand-off start callback', () => {
       )
     );
 
-    expect(response.headers.get('location')).toBe('http://localhost:3000/profile');
+    // The dropped destinations fall back to the profile landing, which goes
+    // through the app-link interstitial.
+    expect(response.headers.get('location')).toBe(
+      'http://localhost:3000/users/continue?to=%2Fprofile'
+    );
   });
 });

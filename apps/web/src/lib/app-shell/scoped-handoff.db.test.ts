@@ -207,7 +207,11 @@ describe('app-shell hand-off with scoped sign-in', () => {
     ).toBe(EXPIRED_PATH);
     const generation = original.split('; ').find(pair => pair.startsWith('kilo-web-authority-'));
     if (!generation) throw new Error('Missing published authority cookie');
-    expect(location(await mint(browserRequest(START_PATH, generation)))).toBe(EXPIRED_PATH);
+    // A generation without its binding cannot be resolved, so it mines nothing
+    // and offers the same entry again instead of ending the session.
+    expect(location(await mint(browserRequest(START_PATH, generation)))).toBe(
+      '/app-shell/unavailable?page=connected-accounts'
+    );
 
     const handoff = location(await mint(browserRequest(START_PATH, original)));
     expect(new URL(handoff, APP_ORIGIN).pathname).toBe('/app-shell/handoff');

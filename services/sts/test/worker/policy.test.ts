@@ -235,6 +235,7 @@ const WEB_PRODUCTION_SCOPES = [
   'cloud-agent-next:widget-approval-key.read',
   'uts:accounts.import',
   'uts:accounts.read',
+  'uts:ci-bot-account.provision',
   'uts:work-grant.revoke',
   'uts:grants.live.read',
   'uts:browser-sessions.end',
@@ -1676,6 +1677,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'web:work-grant-link.validate': 'UTS',
     'web:bot-link.validate': 'UTS bot enrollment verification',
     'uts:bot-token.mint': 'UTS',
+    'uts:ci-bot-account.provision': 'UTS',
     'uts:accounts.import': 'UTS',
     'uts:accounts.read': 'UTS',
     'uts:grants.live.read': 'UTS',
@@ -1851,7 +1853,13 @@ describe('Bouncer Watch credentials', () => {
     });
     expect(policyFor('staging', 'bouncer-watch')).toBeNull();
     const productionHolders: Readonly<Record<string, readonly string[]>> = {
-      'uts:bot-token.mint': ['auto-routing-benchmark', 'bouncer-watch'],
+      'uts:bot-token.mint': [
+        'auto-routing-benchmark',
+        'bouncer-watch',
+        'ci-kilocode-docs-sync',
+        'ci-kilocode-landing-review-bot',
+        'ci-kilocode-v2-port-tracker',
+      ],
       'web:bot-token.watch.mint': ['bouncer-watch'],
     };
     for (const environment of STS_ENVIRONMENTS) {
@@ -1860,7 +1868,9 @@ describe('Bouncer Watch credentials', () => {
           .forEnvironment(environment)
           .filter(policy => policy.scopes.includes(scope))
           .map(policy => policy.workload);
-        expect(holders).toEqual(environment === 'production' ? productionHolders[scope] : []);
+        expect(holders.sort()).toEqual(
+          environment === 'production' ? productionHolders[scope] : []
+        );
       }
     }
   });
@@ -1927,16 +1937,23 @@ describe('the shipped kilo-mcp policy', () => {
 
 describe('UTS account grants of the shipped web policy (D151)', () => {
   const ACCOUNT_SCOPES = [STS_UTS_ACCOUNTS_IMPORT.scope, STS_UTS_ACCOUNTS_READ.scope];
+  const CI_BOT_PROVISION_SCOPE = 'uts:ci-bot-account.provision';
   const GUIDED_SCOPES = [
     'uts:accounts.guided.start',
     'uts:accounts.guided.claim',
     'uts:accounts.guided.resume',
   ];
   /**
-   * Every uts scope web holds besides the grant liveness read: the account pair, its own sign out
-   * everywhere, and the guided account migration calls of the Web sign-in.
+   * Every uts scope web holds besides the grant liveness read: the account pair, CI bot account
+   * provisioning, its own sign out everywhere, and the guided account migration calls of the Web
+   * sign-in.
    */
-  const WEB_UTS_SCOPES = [...ACCOUNT_SCOPES, 'uts:browser-sessions.end', ...GUIDED_SCOPES];
+  const WEB_UTS_SCOPES = [
+    ...ACCOUNT_SCOPES,
+    CI_BOT_PROVISION_SCOPE,
+    'uts:browser-sessions.end',
+    ...GUIDED_SCOPES,
+  ];
   const WEB_PREVIEW = { customEnvironmentId: 'env_AWLwIFdyYSjUqXEoh7aH9E8Kg39b' } as const;
 
   it('registers both scopes under the uts audience', () => {
@@ -1945,11 +1962,12 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
     expect(STS_SCOPE_REGISTRY.uts.scopes).toEqual(expect.arrayContaining(ACCOUNT_SCOPES));
   });
 
-  it('grants only the account scopes, root revocation, the browser-session end and guided migration to Web under uts', () => {
+  it('grants only the account scopes, root revocation, live grant reads, the browser-session end, guided migration and CI bot provisioning to Web under uts', () => {
     const production = policyFor('production', 'web');
     expect(production?.audiences).toContain('uts');
     expect(production?.scopes.filter(scope => scope.startsWith('uts:'))).toEqual([
       ...ACCOUNT_SCOPES,
+      CI_BOT_PROVISION_SCOPE,
       'uts:work-grant.revoke',
       STS_UTS_GRANTS_LIVE_READ.scope,
       'uts:browser-sessions.end',
@@ -2012,7 +2030,9 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
       expect(vercelStsEnvironments(environment)).toEqual(['staging']);
       const staging = policyFor('staging', 'web');
       expect(staging?.audiences ?? []).not.toContain('uts');
-      expect(staging?.scopes ?? []).not.toEqual(expect.arrayContaining(ACCOUNT_SCOPES));
+      expect(staging?.scopes ?? []).not.toEqual(
+        expect.arrayContaining([...ACCOUNT_SCOPES, CI_BOT_PROVISION_SCOPE])
+      );
     }
   });
 });

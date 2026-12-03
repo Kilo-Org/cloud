@@ -97,7 +97,7 @@ function invalidToken(reason: string): GatewayBearer {
 /** The signature/feed decision is request-scoped and can also key the inference account cap. */
 export function resolveGatewayBearer(
   headers: Headers,
-  route?: 'ci-chat' | 'bot-chat' | 'bot-runtime'
+  route?: 'ci-chat' | 'bot-chat' | 'other-chat'
 ): GatewayBearer | Promise<GatewayBearer> {
   const acceptance = kiloApiBearerAcceptance(process.env.KILO_GATEWAY_BEARER_ACCEPT ?? '');
   if (acceptance?.legacy && !acceptance.uts) return LEGACY;
@@ -125,7 +125,7 @@ export function resolveGatewayBearer(
       requestedOrganizationId: headers.get(ORGANIZATION_ID_HEADER),
       allowBot: route === 'bot-chat' && process.env.KILO_GATEWAY_BOT_INFERENCE === 'true',
       allowBotRuntime: process.env.KILO_GATEWAY_BOT_INFERENCE === 'true',
-      allowCi: route !== 'bot-runtime',
+      allowCi: route === 'ci-chat' || route === 'bot-chat',
     }
   );
 }

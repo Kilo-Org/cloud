@@ -202,6 +202,7 @@ describe('the UTS scope registry', () => {
       'kilo-api:delivery.manage',
       'kilo-api:organizations.read',
       'kilo-api:cloud-agent.sessions.read',
+      'kilo-api:cloud-agent.session-history.hydrate',
       'kilo-api:home-widget.use',
     ]);
     expect(credentialScopeCheck('kilo-api:organizations.read', null)).toEqual({
@@ -446,6 +447,7 @@ describe('the UTS scope registry', () => {
       'kilo-api:auto-routing.write',
       KILO_API_BENCHMARK_CATALOG_SCOPE,
       'kilo-api:cloud-agent.repositories.read',
+      'kilo-api:cloud-agent.session-history.hydrate',
       'kilo-api:cloud-agent.sessions.read',
       'kilo-api:cloud-agent.sessions.write',
       'kilo-api:credits.redeem',

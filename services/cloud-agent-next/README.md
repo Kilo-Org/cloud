@@ -768,8 +768,8 @@ the shared key on STS failure.
   BYOC, stream close, and widget approval-key routes. Production routes accept nothing else, so
   the production Web sender must stay on `sts`.
 
-Roll back each sender independently to `legacy` (or unset) while its receiver still accepts
-legacy. Keep tRPC in `legacy-and-sts` when using the
+Roll back the tRPC sender to `legacy` (or unset) while its receiver still accepts legacy. Keep
+tRPC in `legacy-and-sts` when using the
 [Code Review binding](../code-review-infra/README.md#cloud-agent-next-caller-credential).
 
 #### Running

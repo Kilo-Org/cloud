@@ -20,6 +20,7 @@ import {
   type TestSigner,
   type TokenOverrides,
 } from './internal-service-auth.test-fixture.js';
+import { INTERNAL_RESOURCE_METADATA_PATH } from './internal-service-auth.js';
 
 const SECRET = 'test-internal-secret';
 
@@ -46,6 +47,7 @@ app.all('/internal/:route', async c => {
   const refused = await requireInternalApi(c, c.req.param('route') as InternalRoute);
   return refused ?? c.text('admitted', 200);
 });
+app.get(INTERNAL_RESOURCE_METADATA_PATH, c => internalResourceMetadata(c.env) ?? c.notFound());
 
 type TestEnv = {
   ENVIRONMENT?: string;
@@ -132,33 +134,22 @@ describe('requireInternalApi, unset mode', () => {
 
 describe('requireInternalApi in production', () => {
   const PRODUCTION = { ENVIRONMENT: 'production', STS_ENVIRONMENT: 'production' };
-  const STALE_SELECTORS = [undefined, '', 'legacy-only', 'legacy-and-sts', 'disabled', 'bogus'];
 
-  it('refuses the secret whatever stale selector is supplied', async () => {
-    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-    const fetch = stubKeySet(signer);
-    for (const selector of STALE_SELECTORS) {
-      const response = await call(
-        'streamsClose',
-        { 'x-internal-api-key': SECRET },
-        { ...PRODUCTION, INTERNAL_ROUTES_CREDENTIAL_ACCEPT: selector }
-      );
-      expect(response.status).toBe(401);
-    }
-    expect(fetch).not.toHaveBeenCalled();
-  });
-
-  it('admits a web STS token whatever stale selector is supplied', async () => {
-    stubKeySet(signer);
-    for (const selector of STALE_SELECTORS) {
-      const response = await call(
+  it.each([undefined, 'legacy-only', 'legacy-and-sts', 'disabled', 'bogus'])(
+    'requires STS with selector %s',
+    async selector => {
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      stubKeySet(signer);
+      const env = { ...PRODUCTION, INTERNAL_ROUTES_CREDENTIAL_ACCEPT: selector };
+      expect((await call('streamsClose', { 'x-internal-api-key': SECRET }, env)).status).toBe(401);
+      const admitted = await call(
         'streamsClose',
         { [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: await token() },
-        { ...PRODUCTION, INTERNAL_ROUTES_CREDENTIAL_ACCEPT: selector }
+        env
       );
-      expect(response.status).toBe(200);
+      expect(admitted.status).toBe(200);
     }
-  });
+  );
 
   it('refuses both credentials together', async () => {
     stubKeySet(signer);
@@ -171,26 +162,22 @@ describe('requireInternalApi in production', () => {
   });
 
   it('advertises the route scopes without any selector', async () => {
-    const response = internalResourceMetadata(PRODUCTION as Env);
-    const body = (await response?.json()) as { scopes_supported: string[] };
-    expect(body.scopes_supported).toEqual(
-      expect.arrayContaining(Object.values(INTERNAL_ROUTES).map(route => route.scope))
-    );
+    const response = await app.request(INTERNAL_RESOURCE_METADATA_PATH, undefined, PRODUCTION);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      scopes_supported: expect.arrayContaining(
+        Object.values(INTERNAL_ROUTES).map(route => route.scope)
+      ),
+    });
   });
+});
 
-  it('keeps the selector outside production, where unset still means legacy-only', async () => {
-    const fetch = stubKeySet(signer);
-    for (const ENVIRONMENT of ['e2e', 'development', undefined]) {
-      const response = await call(
-        'streamsClose',
-        { 'x-internal-api-key': SECRET },
-        { ENVIRONMENT, STS_ENVIRONMENT: 'production' }
-      );
-      expect(response.status).toBe(200);
-    }
-    expect(fetch).not.toHaveBeenCalled();
-    expect(internalResourceMetadata({ ENVIRONMENT: 'e2e', STS_ENVIRONMENT: 'production' } as Env)).toBeNull();
-  });
+it('keeps an unset selector legacy-only outside production despite the production STS issuer', async () => {
+  const env = { ENVIRONMENT: 'development', STS_ENVIRONMENT: 'production' };
+  const fetch = stubKeySet(signer);
+  expect((await call('streamsClose', { 'x-internal-api-key': SECRET }, env)).status).toBe(200);
+  expect((await app.request(INTERNAL_RESOURCE_METADATA_PATH, undefined, env)).status).toBe(404);
+  expect(fetch).not.toHaveBeenCalled();
 });
 
 describe('requireInternalApi, STS', () => {

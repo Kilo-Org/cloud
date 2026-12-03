@@ -165,14 +165,10 @@ async function stsCheck(
   return null;
 }
 
-/**
- * The credentials the `/internal/*` routes accept. Production always takes STS only, whatever
- * `INTERNAL_ROUTES_CREDENTIAL_ACCEPT` says; every other environment reads that selector, where
- * unset or empty means `legacy-only`.
- */
 function internalRoutesAcceptance(env: Env) {
-  if (env.ENVIRONMENT === 'production') return credentialAcceptance('sts-only');
-  return credentialAcceptance(env.INTERNAL_ROUTES_CREDENTIAL_ACCEPT);
+  return credentialAcceptance(
+    env.ENVIRONMENT === 'production' ? 'sts-only' : env.INTERNAL_ROUTES_CREDENTIAL_ACCEPT
+  );
 }
 
 /**

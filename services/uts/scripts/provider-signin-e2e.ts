@@ -39,10 +39,17 @@ import {
   GuidedStartAnswerSchema,
   GuidedResumePrepareAnswerSchema,
   KILO_API_HOME_WIDGET_SCOPE,
+  KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_PROFILE_READ_SCOPE,
+  KILO_MCP_CATALOG_INVOKE_SCOPE,
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  TokenExchangeResponseSchema,
+  UTS_ACCESS_TOKEN_TYPE_URN,
+  UTS_TOKEN_EXCHANGE_STS_SCOPE,
   UTS_GRANT_TYPES,
   UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT_SCOPE,
+  UTS_SELECTED_ORGANIZATION_MCP_CURRENT_PATH,
   UTS_SELECTED_ORGANIZATION_MOBILE_CURRENT_PATH,
   UTS_REFRESH_TOKEN_TYPE_URN,
   TokenResponseSchema,
@@ -95,6 +102,7 @@ const WORKOS = `http://127.0.0.1:${PORT + 5}`;
 const WEB = `http://localhost:${PORT + 2}`;
 const GUIDED = process.env.UTS_E2E_GUIDED === 'on';
 const MOBILE_SELECTED = process.env.UTS_E2E_MOBILE_SELECTED === 'on';
+const MCP_SELECTED = process.env.UTS_E2E_MCP_SELECTED === 'on';
 const MOBILE_REDIRECT = 'com.kilocode.kiloapp:/oauth/callback';
 const CLI_REDIRECT = 'http://127.0.0.1:4100/callback';
 const EXTENSION_REDIRECT = 'https://abcdefghijklmnopabcdefghijklmnop.chromiumapp.org/kilo-account';
@@ -268,6 +276,8 @@ async function main() {
   const idp = await generateKeyPair('RS256', { extractable: true });
   const idpJwk = { ...(await exportJWK(idp.publicKey)), kid: 'e2e-idp', alg: 'RS256', use: 'sig' };
   const apple = await generateKeyPair('ES256', { extractable: true });
+  const sts = MCP_SELECTED ? await generateKeyPair('EdDSA', { extractable: true }) : null;
+  const stsJwk = sts && { ...(await exportJWK(sts.publicKey)), kid: 'e2e-sts', alg: 'EdDSA' };
   const settings = {
     googleSecret: keep(randomBytes(24).toString('base64url')),
     githubSecret: keep(randomBytes(24).toString('base64url')),
@@ -346,6 +356,9 @@ async function main() {
 
   const workosServer = createServer(async (request, response) => {
     const url = new URL(request.url ?? '/', WORKOS);
+    if (url.pathname === '/sts-jwks' && stsJwk !== null) {
+      return json(response, 200, { keys: [stsJwk] });
+    }
     if (url.pathname === '/sso/authorize') {
       if (url.searchParams.get('connection') !== SSO_CONNECTION) {
         return json(response, 400, { error: 'unknown connection' });
@@ -382,6 +395,12 @@ async function main() {
     SIGNIN_GOOGLE_CLIENT_ID: 'e2e-google',
     ...(MOBILE_SELECTED
       ? { UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE: 'on', HOME_WIDGET_GRANT_ENABLED: 'true' }
+      : {}),
+    ...(MCP_SELECTED
+      ? {
+          UTS_MCP_ORG_PENDING_INTERACTIONS_MODE: 'on',
+          DEV_STS_JWKS_URL: `${WORKOS}/sts-jwks`,
+        }
       : {}),
     ...(GUIDED
       ? {
@@ -457,7 +476,7 @@ async function main() {
       stdio: ['ignore', 'ignore', 'pipe'],
     }
   );
-  const feed = MOBILE_SELECTED
+  const feed = MOBILE_SELECTED || MCP_SELECTED
     ? spawn(
         './node_modules/.bin/wrangler',
         [
@@ -484,7 +503,24 @@ async function main() {
     }
     await admin.connect();
     await admin.query('SET ROLE uts_owner');
-    if (MOBILE_SELECTED) await runMobileSelected(admin);
+    if (sts !== null) {
+      await runMcpSelected(admin, async workload =>
+        new SignJWT({
+          client_id: workload,
+          req: workload,
+          scope: UTS_TOKEN_EXCHANGE_STS_SCOPE,
+          env: 'staging',
+        })
+          .setProtectedHeader({ alg: 'EdDSA', kid: 'e2e-sts', typ: 'at+jwt' })
+          .setIssuer('http://localhost:8825')
+          .setSubject(`service:${workload}`)
+          .setAudience('uts')
+          .setJti(randomUUID())
+          .setIssuedAt()
+          .setExpirationTime('4m')
+          .sign(sts.privateKey)
+      );
+    } else if (MOBILE_SELECTED) await runMobileSelected(admin);
     else if (GUIDED) await runGuided(admin);
     else await run(admin);
   } finally {
@@ -1015,12 +1051,11 @@ async function runGuided(admin: pg.Client) {
   console.log('guided provider HTTP proof: all checks passed');
 }
 
-async function runMobileSelected(admin: pg.Client) {
+async function createSelectedOrganizationSession(admin: pg.Client) {
   adminClient = admin;
   const organizationId = randomUUID();
   const otherOrganizationId = randomUUID();
   const email = `member@${SSO_DOMAIN}`;
-  const scope = KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE;
   await admin.query(
     `INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id) VALUES ($1, $2, 'org_e2e')`,
     [organizationId, SSO_CONNECTION]
@@ -1046,6 +1081,13 @@ async function runMobileSelected(admin: pg.Client) {
     `INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $3, 'member', 1), ($2, $3, 'member', 1)`,
     [organizationId, otherOrganizationId, subject]
   );
+  return { organizationId, otherOrganizationId, subject };
+}
+
+async function runMobileSelected(admin: pg.Client) {
+  const { organizationId, otherOrganizationId, subject } =
+    await createSelectedOrganizationSession(admin);
+  const scope = KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE;
 
   async function mobileAuthorization(requested: string, org?: string) {
     const client = await cliAuthorization();
@@ -1220,6 +1262,151 @@ async function runMobileSelected(admin: pg.Client) {
   );
   console.log(
     'Live lookup, wrong organization/account, revoked connection and grant, and widget isolation passed'
+  );
+}
+
+async function runMcpSelected(admin: pg.Client, callerToken: (workload: string) => Promise<string>) {
+  const { organizationId, otherOrganizationId, subject } =
+    await createSelectedOrganizationSession(admin);
+  const clientId = 'https://mcp-client.example.com/oauth/client.json';
+  const redirectUri = 'https://mcp-client.example.com/oauth/callback';
+  const consent = KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE;
+  const scope = KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE;
+  await admin.query(
+    `INSERT INTO uts.third_party_clients
+      (client_id, client_name, redirect_uris, document, fetched_at, cache_expires_at)
+     VALUES ($1, 'MCP fixture', ARRAY[$2], $3, now(), now() + interval '20 minutes')`,
+    [
+      clientId,
+      redirectUri,
+      { client_id: clientId, client_name: 'MCP fixture', redirect_uris: [redirectUri] },
+    ]
+  );
+
+  const authorize = (requestedScope: string, org: string) => {
+    const verifier = keep(randomBytes(32).toString('base64url'));
+    const query = new URLSearchParams({
+      client_id: clientId,
+      redirect_uri: redirectUri,
+      response_type: 'code',
+      code_challenge: b64(sha256(verifier)),
+      code_challenge_method: 'S256',
+      scope: requestedScope,
+      org,
+      dev_handoff: 'signin',
+    });
+    return { url: `${base}/authorize?${query}`, verifier };
+  };
+  const token = (fields: Record<string, string>, authorization?: string) =>
+    fetch(`${base}/token`, {
+      method: 'POST',
+      headers: authorization === undefined ? {} : { Authorization: `Bearer ${authorization}` },
+      body: new URLSearchParams(fields),
+    });
+  const authorizeAndRedeem = async (requestedScope: string) => {
+    const { url, verifier } = authorize(requestedScope, organizationId);
+    const before = await browse(url);
+    check(before.status === 200 && !before.headers.has('Location'), 'explicit consent required');
+    const approved = await browse(url, formPost({ decision: 'allow', consent: requestedScope }));
+    const location = new URL(approved.headers.get('Location') ?? 'about:blank');
+    const code = location.searchParams.get('code');
+    if (approved.status !== 302 || code === null) {
+      throw new Error(`MCP consent did not return a code (${approved.status})`);
+    }
+    const minted = await token({
+      grant_type: UTS_GRANT_TYPES.authorizationCode,
+      client_id: clientId,
+      redirect_uri: redirectUri,
+      code: keep(code),
+      code_verifier: verifier,
+    });
+    check(minted.ok, `consent redemption ${minted.status}`);
+    return TokenResponseSchema.parse(await minted.json());
+  };
+  const olderGrant = await authorizeAndRedeem(KILO_MCP_CATALOG_INVOKE_SCOPE);
+  const wrongOrg = await browse(authorize(consent, otherOrganizationId).url);
+  check((await wrongOrg.text()).includes('Sign in with SSO'), 'wrong target organization refused');
+  const mixed = await browse(
+    authorize(`${consent} ${KILO_MCP_CATALOG_INVOKE_SCOPE}`, organizationId).url
+  );
+  check(mixed.status === 400, 'dedicated and ordinary consents cannot be combined');
+  const grant = await authorizeAndRedeem(consent);
+
+  const exchange = async (accessToken: string, workload = 'kilo-mcp') =>
+    token(
+      {
+        grant_type: UTS_GRANT_TYPES.tokenExchange,
+        subject_token: accessToken,
+        subject_token_type: UTS_ACCESS_TOKEN_TYPE_URN,
+        resource: 'http://localhost:3000',
+        scope,
+      },
+      keep(await callerToken(workload))
+    );
+  const subjectToken = keep(grant.issued_tokens[0].access_token);
+  check(
+    (await exchange(keep(olderGrant.issued_tokens[0].access_token))).status === 400,
+    'ordinary consent cannot authorize this scope'
+  );
+  check((await exchange(subjectToken, 'web')).status === 401, 'only the MCP broker can exchange');
+  const delegated = await exchange(subjectToken);
+  check(delegated.ok, `broker exchange ${delegated.status}`);
+  const packet = TokenExchangeResponseSchema.parse(await delegated.json());
+  const keys = createRemoteJWKSet(new URL(`http://127.0.0.1:${PORT + 6}/.well-known/jwks.json`));
+  const { payload } = await jwtVerify(keep(packet.access_token), keys, {
+    issuer,
+    audience: 'kilo-api',
+  });
+  const claims = UtsAccessTokenClaimsSchema.parse(payload);
+  check(
+    claims.sub === subject &&
+      claims.client_id === clientId &&
+      claims.org === organizationId &&
+      claims.sid === decodeJwt(subjectToken).sid &&
+      claims.scope === scope &&
+      claims.act?.sub === 'kilo-mcp' &&
+      claims.req === 'kilo-mcp',
+    'exact delegated actor, client, subject, scope, session and organization'
+  );
+
+  const lookup = (workload: string, org: string) =>
+    fetch(base + UTS_SELECTED_ORGANIZATION_MCP_CURRENT_PATH, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer uts-dev-sts:${workload}:${UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT_SCOPE}`,
+      },
+      body: JSON.stringify({ subject, grantId: claims.sid, clientId, organizationId: org, scope }),
+    });
+  const current = async (org: string) => {
+    const response = await lookup('web', org);
+    check(response.ok, `Web lookup ${response.status}`);
+    return z.strictObject({ current: z.boolean() }).parse(await response.json()).current;
+  };
+  check(await current(organizationId), 'signed organization grant is current');
+  check(!(await current(otherOrganizationId)), 'wrong organization grant is refused');
+  check((await lookup('kilo-mcp', organizationId)).status === 403, 'issuer lookup is Web-only');
+
+  await admin.query(`UPDATE uts.sso_connections SET status = 'inactive' WHERE org_id = $1`, [
+    organizationId,
+  ]);
+  check(!(await current(organizationId)), 'inactive WorkOS connection invalidates active grant');
+  check((await exchange(subjectToken)).status === 400, 'inactive connection blocks broker exchange');
+  await admin.query(`UPDATE uts.sso_connections SET status = 'active' WHERE org_id = $1`, [
+    organizationId,
+  ]);
+  const revoked = await fetch(`${base}/revoke`, {
+    method: 'POST',
+    body: new URLSearchParams({
+      client_id: clientId,
+      token: keep(z.string().parse(grant.refresh_token)),
+      token_type_hint: UTS_GRANT_TYPES.refreshToken,
+    }),
+  });
+  check(revoked.ok && !(await current(organizationId)), 'revocation invalidates Web lookup');
+  check((await exchange(subjectToken)).status === 400, 'revocation invalidates broker exchange');
+  console.log(
+    'WorkOS consent, exact RFC 8693 exchange, Web liveness checks and stale SSO/revocation denials passed'
   );
 }
 

@@ -3,32 +3,29 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
-  KILO_API_UTS_PROCEDURE_SCOPES,
+  KILO_API_MOBILE_SESSION_DENY_PROCEDURES,
   THIRD_PARTY_CLIENTS,
   UTS_SCOPE_REGISTRY,
 } from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
 
-import { mobileUtsRoutedProcedures } from './uts-procedures';
+import { MOBILE_SESSION_SCOPE } from './uts-config';
+import { mobileUtsProcedureScope } from './uts-procedures';
 
 /**
- * The mobile UTS client routes only procedures in the shared procedure→scope table whose scope the
- * sign-in grant holds, and the table is what the Web receiver accepts. This suite fails when the
- * app grows a call path that the link does not route and that is not in the checked-in ratchet of
- * known gaps, so the two sides cannot drift.
+ * The mobile UTS client routes every path the shared policy admits under the one mobile session
+ * scope, and the Web receiver reads the same policy. This suite fails when the app grows a call
+ * path outside the mobile router's namespaces or outside the checked-in deny-list, so the two
+ * sides cannot drift.
  *
  * The app reaches the router through three fixed entries (`trpc` from `useTRPC()` and from
  * parameters typed from it, the `trpcClient` exported by `lib/trpc`, and `utils` from `useUtils()`)
  * plus any client a file builds with `createTRPCClient`, `createTRPCOptionsProxy` or a fixture
  * client; those bound names are discovered from their constructor line.
- *
- * `uts-procedure-gaps.json` lists the paths the app calls today that the link does not route.
- * Phase B removes entries as it routes them, and the last one deletes the file.
  */
 
 const SOURCE_ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const COVERAGE_FILE = fileURLToPath(new URL('uts-procedure-coverage.test.ts', import.meta.url));
-const RATCHET_FILE = fileURLToPath(new URL('uts-procedure-gaps.json', import.meta.url));
 
 /** The fixed client entries: `useTRPC()`, the imperative client, and `useUtils()`. */
 const CLIENT_ENTRIES = ['trpc', 'trpcClient', 'utils'] as const;
@@ -164,36 +161,38 @@ function calledProcedurePaths(): ReadonlySet<string> {
   return paths;
 }
 
-const ROUTED = mobileUtsRoutedProcedures();
-const RATCHET: readonly string[] = JSON.parse(readFileSync(RATCHET_FILE, 'utf8')) as string[];
+const CALLED = calledProcedurePaths();
 
 describe('mobile UTS procedure coverage', () => {
-  it('routes no call path outside the shared table except the checked-in ratchet', () => {
-    const uncovered = [...calledProcedurePaths()]
-      .filter(path => !ROUTED.has(path) && !RATCHET.includes(path))
+  it('routes every call path except the checked-in deny-list', () => {
+    const uncovered = [...CALLED]
+      .filter(
+        path =>
+          mobileUtsProcedureScope(path) === null &&
+          !Object.hasOwn(KILO_API_MOBILE_SESSION_DENY_PROCEDURES, path)
+      )
       .sort();
     expect(uncovered).toEqual([]);
   });
 
-  it('keeps the ratchet to paths the mobile link does not route', () => {
-    expect(RATCHET.filter(path => ROUTED.has(path))).toEqual([]);
-  });
-
-  it('keeps the ratchet sorted so a shrink is a reviewable diff', () => {
-    expect([...RATCHET].sort()).toEqual([...RATCHET]);
-  });
-
-  it('routes only paths the shared table admits under a held scope', () => {
-    expect([...ROUTED].filter(path => !Object.hasOwn(KILO_API_UTS_PROCEDURE_SCOPES, path))).toEqual(
-      []
-    );
-    const scopes = new Set(Object.values(KILO_API_UTS_PROCEDURE_SCOPES));
-    expect([...scopes].filter(scope => !Object.hasOwn(UTS_SCOPE_REGISTRY, scope))).toEqual([]);
+  it('never sends a deny-listed path', () => {
     expect(
-      [...scopes].filter(scope => {
-        const clients = UTS_SCOPE_REGISTRY[scope]?.allowedClients ?? [];
-        return !clients.some(client => client !== THIRD_PARTY_CLIENTS);
-      })
+      [...CALLED].filter(
+        path =>
+          Object.hasOwn(KILO_API_MOBILE_SESSION_DENY_PROCEDURES, path) &&
+          mobileUtsProcedureScope(path) !== null
+      )
     ).toEqual([]);
+  });
+
+  it('registers the one mobile session scope for the mobile client', () => {
+    const entry = UTS_SCOPE_REGISTRY[MOBILE_SESSION_SCOPE];
+    expect(entry).toBeDefined();
+    expect(entry?.allowedClients).toContain('kilo-mobile');
+    expect(entry?.allowedClients).not.toContain(THIRD_PARTY_CLIENTS);
+    expect(entry?.patEligible).toBe(false);
+    expect(entry?.requiresSession).toBe(true);
+    expect(entry?.accountOnly).toBe(true);
+    expect(entry?.delegable).toBe(false);
   });
 });

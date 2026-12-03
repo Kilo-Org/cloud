@@ -210,6 +210,12 @@ export const KILO_API_UTS_SCOPES = {
   hostedRepositoriesRead: `${KILO_API_AUDIENCE}:cloud-agent.repositories.read`,
   /** The mobile app's personal Cloud Agent history hydration (effectful first page). */
   cloudAgentSessionHistoryHydrate: `${KILO_API_AUDIENCE}:cloud-agent.session-history.hydrate`,
+  /**
+   * The mobile app's one Kilo API session scope: act as this signed-in user from the mobile app.
+   * Authorization stays per procedure; the deny-list below keeps step-up, admin, credential,
+   * payment, cross-user, export and webhook-provisioning procedures out.
+   */
+  mobileSession: `${KILO_API_AUDIENCE}:mobile.session`,
 } as const;
 export type KiloApiUtsScope =
   | (typeof KILO_API_UTS_SCOPES)[keyof typeof KILO_API_UTS_SCOPES]
@@ -219,14 +225,20 @@ export type KiloApiUtsScope =
 /**
  * The `/api/trpc` procedures that accept a UTS token, each with the one scope it needs. First-party
  * scopes are for ordinary self-scoped procedures whose scope is already registered: never an admin,
- * step-up, test, debug, Cloud Agent, KiloClaw, credential, session, cross-resource or
- * cost-incurring procedure — except the Cloud Agent and session reads that appear only where the
- * registry entry itself admits the mobile client, and those routes stay personal. The delegated
- * Kilo MCP read scope covers only the two global model queries its consent names. Every other
- * procedure takes the legacy bearer only.
+ * step-up, test, debug, credential, cross-resource or cost-incurring procedure — except the Cloud
+ * Agent and session reads that appear only where the registry entry itself admits the mobile
+ * client, and those routes stay personal. The delegated Kilo MCP read scope covers only the two
+ * global model queries its consent names.
+ *
+ * The mobile app's one session scope is admitted separately, below: `kilo-api:mobile.session` for
+ * every procedure of the routers `packages/trpc/src/mobile.ts` mounts, except
+ * `KILO_API_MOBILE_SESSION_DENY_PROCEDURES` (step-up, staff admin, credential, payment, cross-user,
+ * export-creation and webhook-provisioning surfaces). A procedure listed here keeps its specific
+ * scope as well, so another first-party client is unaffected. Every other procedure takes the
+ * legacy bearer only.
  *
  * Both the Web receiver and the mobile client read this one table: a path a client routes must be
- * listed here, and the Web refuses a path that is not.
+ * listed here or admitted by the mobile session scope, and the Web refuses a path that is not.
  */
 export const KILO_API_UTS_PROCEDURE_SCOPES: Readonly<Record<string, KiloApiUtsScope>> = {
   'user.getMe': KILO_API_UTS_SCOPES.profileRead,
@@ -279,6 +291,153 @@ export const KILO_API_UTS_PROCEDURE_SCOPES: Readonly<Record<string, KiloApiUtsSc
   'modelPreferences.removeFavorite': KILO_API_UTS_SCOPES.modelPreferencesWrite,
   'modelPreferences.setFavorites': KILO_API_UTS_SCOPES.modelPreferencesWrite,
 };
+
+/**
+ * The routers `packages/trpc/src/mobile.ts` mounts. `kilo-api:mobile.session` admits every
+ * procedure in them except the deny-list below; a namespace the mobile router mounts must be
+ * listed here too, and the Web test pins this list to the router's own namespaces. The mobile
+ * app's tRPC client is typed by that router, so a procedure that reaches the app was reachable
+ * under its legacy session bearer as well: the scope restores that authentication, and every
+ * procedure keeps its own authorization.
+ */
+export const KILO_API_MOBILE_SESSION_NAMESPACES: readonly string[] = [
+  'activeSessions',
+  'agentBriefing',
+  'agentProfiles',
+  'appShell',
+  'byok',
+  'cliSessionsV2',
+  'cloudAgentNext',
+  'cloudAgentSettings',
+  'cloudEnvironments',
+  'codeReviews',
+  'computeBilling',
+  'credits',
+  'discord',
+  'githubApps',
+  'githubPrReview',
+  'gitlab',
+  'kiloChat',
+  'kiloPass',
+  'linear',
+  'modelPreferences',
+  'models',
+  'moderation',
+  'organizations',
+  'personalReviewAgent',
+  'platformIntegrations',
+  'providerReview',
+  'reviewMemory',
+  'securityAgent',
+  'slack',
+  'spendAlerts',
+  'todos',
+  'usageAnalytics',
+  'user',
+  'userExports',
+  'webhookTriggers',
+];
+
+/**
+ * The procedures `kilo-api:mobile.session` never admits, with the reason. Each one is a step-up,
+ * staff-admin, credential, payment, cross-user, export-creation or webhook-provisioning surface;
+ * the security review owns this set. A mobile caller gets `route_not_available` for these paths
+ * and the procedure stays legacy-only, exactly as before the mobile session scope existed.
+ */
+export const KILO_API_MOBILE_SESSION_DENY_PROCEDURES: Readonly<Record<string, string>> = {
+  // Staff admin: these mount `adminProcedure`, which accepts only a staff browser session.
+  'organizations.admin.addMember': 'staff admin',
+  'organizations.admin.clearKiloPassPaymentReview': 'staff admin',
+  'organizations.admin.create': 'staff admin',
+  'organizations.admin.creditTransactions': 'staff admin',
+  'organizations.admin.delete': 'staff admin',
+  'organizations.admin.getDetails': 'staff admin',
+  'organizations.admin.getHierarchy': 'staff admin',
+  'organizations.admin.getKiloPassSummary': 'staff admin',
+  'organizations.admin.getMetrics': 'staff admin',
+  'organizations.admin.getServiceFeeExemption': 'staff admin',
+  'organizations.admin.grantCredit': 'staff admin',
+  'organizations.admin.list': 'staff admin',
+  'organizations.admin.nextCreditExpiration': 'staff admin',
+  'organizations.admin.nullifyCredits': 'staff admin',
+  'organizations.admin.pullAnthropicUserProfileStatus': 'staff admin',
+  'organizations.admin.search': 'staff admin',
+  'organizations.admin.searchParentMembers': 'staff admin',
+  'organizations.admin.setParent': 'staff admin',
+  'organizations.admin.setServiceFeeExemption': 'staff admin',
+  'organizations.admin.updateAllowNonSsoSignInMethods': 'staff admin',
+  'organizations.admin.updateCreatedBy': 'staff admin',
+  'organizations.admin.updateFreeTrialEndAt': 'staff admin',
+  'organizations.admin.updateKiloEncrypt': 'staff admin',
+  'organizations.admin.updateSuppressTrialMessaging': 'staff admin',
+  'organizations.reviewAgent.triggerBitbucketCodeReview': 'staff admin',
+  'organizations.seatPurchases': 'staff admin',
+  'organizations.sso.clearSsoDomain': 'staff admin',
+  'organizations.sso.createConfig': 'staff admin',
+  'organizations.sso.deleteConfig': 'staff admin',
+  'organizations.sso.generateAdminPortalLink': 'staff admin',
+  'organizations.sso.updateSsoDomain': 'staff admin',
+  'organizations.updatePlan': 'staff admin',
+  'organizations.updateSeatsRequired': 'staff admin',
+
+  // Provider credentials: reveal, rotation and write of BYOK keys.
+  'byok.create': 'provider credential',
+  'byok.createPrivateProvider': 'provider credential',
+  'byok.delete': 'provider credential',
+  'byok.list': 'provider credential',
+  'byok.listCatalogModeSupportedModels': 'provider credential',
+  'byok.listModelsDevProvidersForPrivateProvider': 'provider credential',
+  'byok.listModelsFromPrivateProvider': 'provider credential',
+  'byok.listPrivateProviderCatalogModelIds': 'provider credential',
+  'byok.listProviders': 'provider credential',
+  'byok.listSupportedModels': 'provider credential',
+  'byok.previewRouting': 'provider credential',
+  'byok.privateProvidersEnabled': 'provider credential',
+  'byok.proposePrivateProviderFromModelsDev': 'provider credential',
+  'byok.reorder': 'provider credential',
+  'byok.setCatalogMode': 'provider credential',
+  'byok.setEnabled': 'provider credential',
+  'byok.testApiKey': 'provider credential',
+  'byok.update': 'provider credential',
+  'byok.updatePrivateProvider': 'provider credential',
+
+  // Payment and checkout: completing a store purchase grants credits.
+  'credits.completeAppStorePurchase': 'purchase',
+  'credits.completePlayPurchase': 'purchase',
+
+  // Cross-user reads: the organization's member list.
+  'organizations.withMembers': 'cross-user read',
+
+  // Export creation: an export is a one-shot capability over the account's data.
+  'userExports.createDownload': 'export creation',
+  'userExports.request': 'export creation',
+  'userExports.requestDownloadCode': 'export creation',
+  'userExports.requestOrganization': 'export creation',
+
+  // Webhook provisioning: a trigger runs with the caller's authority on an external target.
+  'webhookTriggers.create': 'webhook provisioning',
+  'webhookTriggers.delete': 'webhook provisioning',
+  'webhookTriggers.invoke': 'webhook provisioning',
+  'webhookTriggers.update': 'webhook provisioning',
+
+  // Sign-in and credential changes: these already refuse every bearer credential.
+  'user.deletePasskey': 'credential change',
+  'user.linkAuthProvider': 'credential change',
+  'user.renamePasskey': 'credential change',
+  'user.requestSignInMethodChangeCode': 'credential change',
+  'user.resetAPIKey': 'credential change',
+  'user.unlinkAuthProvider': 'credential change',
+};
+
+const MOBILE_SESSION_NAMESPACES = new Set(KILO_API_MOBILE_SESSION_NAMESPACES);
+
+/** Whether `kilo-api:mobile.session` admits this `/api/trpc` procedure path. */
+export function kiloApiMobileSessionAcceptsProcedure(path: string): boolean {
+  if (Object.hasOwn(KILO_API_MOBILE_SESSION_DENY_PROCEDURES, path)) return false;
+  const end = path.indexOf('.');
+  return end > 0 && MOBILE_SESSION_NAMESPACES.has(path.slice(0, end));
+}
+
 /**
  * The web app's Kilo Chat credential: the browser session mints it for the Kilo Chat service
  * origin, and that service takes it on every chat read and write.
@@ -527,6 +686,16 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'kilo-api:cloud-agent.session-history.hydrate': firstPartyScope(KILO_API_AUDIENCE, [MOBILE], {
     requiresSession: true,
     accountOnly: true,
+  }),
+  // The mobile app's one Kilo API session scope: act as this signed-in user from the mobile app.
+  // Authorization stays per procedure; the procedure deny-list keeps step-up, staff-admin,
+  // credential, payment, cross-user, export-creation and webhook-provisioning surfaces out. It
+  // holds no org claim and no PAT carries it, so it names the one account session it was minted
+  // for; not privileged, so the registry's step-up rule needs no passkey.
+  [KILO_API_UTS_SCOPES.mobileSession]: firstPartyScope(KILO_API_AUDIENCE, [MOBILE], {
+    requiresSession: true,
+    accountOnly: true,
+    lifetimeSeconds: 600,
   }),
   // The extension's Cloud Agent session actions: prepare, send, answer, interrupt, reject.
   'kilo-api:cloud-agent.sessions.write': firstPartyScope(KILO_API_AUDIENCE, [EXTENSION], {

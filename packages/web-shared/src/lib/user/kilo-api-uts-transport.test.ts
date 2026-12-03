@@ -117,7 +117,8 @@ describe('UTS deployment selection', () => {
     expect(entry?.audience).toBe('kilo-api');
     if (
       scope === KILO_API_UTS_SCOPES.deliveryManage ||
-      scope === KILO_API_UTS_SCOPES.cloudAgentSessionHistoryHydrate
+      scope === KILO_API_UTS_SCOPES.cloudAgentSessionHistoryHydrate ||
+      scope === KILO_API_UTS_SCOPES.mobileSession
     ) {
       // Mobile-only authorities: no CLI or extension client is named.
       expect(entry?.allowedClients).toEqual([KILO_MOBILE_CLIENT_ID]);

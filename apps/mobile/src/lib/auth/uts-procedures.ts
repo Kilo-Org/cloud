@@ -1,32 +1,13 @@
-import { KILO_API_UTS_PROCEDURE_SCOPES } from '@kilocode/uts-contracts';
+import { kiloApiMobileSessionAcceptsProcedure } from '@kilocode/uts-contracts';
 
-import { MOBILE_SCOPES } from './uts-config';
+import { MOBILE_SESSION_SCOPE } from './uts-config';
 
 /**
- * The procedures this sign-in's grant can mint a token for, grouped by the one scope each needs.
- * The table is shared with the Web receiver, so a path is routed here exactly when the Web accepts
- * it under a scope the grant holds; a path absent from the table is not routed.
+ * The scope that mints the token for a `/api/trpc` procedure path, or null when the mobile UTS
+ * client does not route it. The Web and the app read the one checked-in policy in
+ * `@kilocode/uts-contracts`: the mobile router's procedures minus the deny-list, so a path the Web
+ * refuses is never sent and a deny-listed path keeps `route_not_available`.
  */
-export function mobileUtsProcedureScopes(): ReadonlyMap<string, ReadonlySet<string>> {
-  const grantScopes = new Set<string>(MOBILE_SCOPES);
-  const groups = new Map<string, Set<string>>();
-  for (const [path, scope] of Object.entries(KILO_API_UTS_PROCEDURE_SCOPES)) {
-    if (grantScopes.has(scope)) {
-      const paths = groups.get(scope) ?? new Set<string>();
-      paths.add(path);
-      groups.set(scope, paths);
-    }
-  }
-  return groups;
-}
-
-/** Every procedure path the mobile UTS link routes, in any scope. */
-export function mobileUtsRoutedProcedures(): ReadonlySet<string> {
-  const paths = new Set<string>();
-  for (const scoped of mobileUtsProcedureScopes().values()) {
-    for (const path of scoped) {
-      paths.add(path);
-    }
-  }
-  return paths;
+export function mobileUtsProcedureScope(path: string): string | null {
+  return kiloApiMobileSessionAcceptsProcedure(path) ? MOBILE_SESSION_SCOPE : null;
 }

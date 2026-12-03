@@ -6,7 +6,7 @@ import { isCurrentAuthEpoch } from './auth-epoch';
 import { isSignOutTeardownActive } from './auth-transition-state';
 import { readStoredValueWithRetry } from './secure-store-read';
 import { deleteStoredValue, writeStoredValue } from './secure-store-value';
-import { MOBILE_SCOPES, mobileUtsConfig, PROFILE_SCOPE } from './uts-config';
+import { MOBILE_SCOPES, MOBILE_SESSION_SCOPE, mobileUtsConfig } from './uts-config';
 import { MobileUtsError } from './uts-error';
 import {
   exchangeHomeWidgetGrant,
@@ -100,8 +100,8 @@ async function refresh(key: string, refreshToken: string, scope: string) {
 /**
  * Refusals that mean this grant can no longer mint the requested scope, so only a fresh
  * interactive sign-in can recover: the grant itself ended, or it never included this scope (a
- * profile-only restore is still a valid grant for profile, but the issuer refuses it
- * `invalid_scope` when Session Sync is first exchanged).
+ * grant minted before the mobile session scope existed still restores its profile token, but the
+ * issuer refuses the session scope with `invalid_scope`).
  */
 function isScopeRefusal(error: unknown): error is MobileUtsError {
   return (
@@ -121,7 +121,7 @@ export async function restoreMobileGrant(
   }
   const { key, refreshToken } = record;
   try {
-    const { subject, tokens } = await refresh(key, refreshToken, PROFILE_SCOPE);
+    const { subject, tokens } = await refresh(key, refreshToken, MOBILE_SESSION_SCOPE);
     return { key, refreshToken, subject, tokens };
   } catch (error) {
     if (

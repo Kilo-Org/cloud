@@ -512,7 +512,7 @@ describe('/api/trpc with a UTS token', () => {
     expect(JSON.stringify(item?.result?.data)).toContain(user.id);
   });
 
-  test('a batch under two scopes is refused with 403 and the scope challenge', async () => {
+  test('a batch of mobile procedures refuses a procedure-specific token', async () => {
     const user = await insertTestUser();
     const token = await fixture.token({ sub: user.id });
 
@@ -520,13 +520,13 @@ describe('/api/trpc with a UTS token', () => {
 
     expect(response.status).toBe(403);
     expect(response.headers.get('www-authenticate')).toBe(
-      `Bearer error="insufficient_scope", resource_metadata="${UTS_FIXTURE_RESOURCE}/.well-known/oauth-protected-resource"`
+      `Bearer error="insufficient_scope", scope="${KILO_API_UTS_SCOPES.mobileSession}", resource_metadata="${UTS_FIXTURE_RESOURCE}/.well-known/oauth-protected-resource"`
     );
     expect(response.headers.get('cache-control')).toBe('no-store');
     const items = (await response.json()) as BatchItem[];
     expect(items.map(item => item.error?.data?.bearerRefusal)).toEqual([
-      { error: 'insufficient_scope' },
-      { error: 'insufficient_scope' },
+      { error: 'insufficient_scope', scope: KILO_API_UTS_SCOPES.mobileSession },
+      { error: 'insufficient_scope', scope: KILO_API_UTS_SCOPES.mobileSession },
     ]);
   });
 
@@ -1049,11 +1049,12 @@ describe('/api/trpc with a UTS token on the Chat model preferences', () => {
     });
   });
 
-  test('refuses a batch that mixes the model preference read with another scope', async () => {
+  test('refuses a batch under a scope the token does not hold', async () => {
     const user = await insertTestUser();
 
     // A read and a write cannot share one HTTP batch, so the read/write pairing is covered by
-    // `kiloApiUtsProcedurePolicy`; this proves the route refuses two real scopes in one batch.
+    // `kiloApiUtsProcedurePolicy`; this proves the route refuses a batch that needs the mobile
+    // session scope when the token holds only a procedure scope.
     const response = await trpcBatch(
       ['modelPreferences.get', 'user.getMe'],
       await fixture.token({ sub: user.id, scope: KILO_API_UTS_SCOPES.modelPreferencesRead }),
@@ -1064,8 +1065,8 @@ describe('/api/trpc with a UTS token on the Chat model preferences', () => {
     expect(response.status).toBe(403);
     const items = (await response.json()) as BatchItem[];
     expect(items.map(item => item.error?.data?.bearerRefusal)).toEqual([
-      { error: 'insufficient_scope' },
-      { error: 'insufficient_scope' },
+      { error: 'insufficient_scope', scope: KILO_API_UTS_SCOPES.mobileSession },
+      { error: 'insufficient_scope', scope: KILO_API_UTS_SCOPES.mobileSession },
     ]);
   });
 
@@ -1246,7 +1247,7 @@ describe('/api/trpc without any credential', () => {
 
   test.each([
     ['the default mode', 'legacy-only', 'user.getMe'],
-    ['a procedure that did not opt in', 'legacy-and-uts', 'user.getProfileLinks'],
+    ['a procedure that did not opt in', 'legacy-and-uts', 'factory.uiAccess'],
   ])('%s keeps the 401 without a challenge', async (_label, mode, path) => {
     process.env[KILO_API_BEARER_ACCEPT_ENV] = mode;
 
@@ -1303,7 +1304,7 @@ describe('/api/trpc with a legacy token', () => {
     process.env[KILO_API_BEARER_ACCEPT_ENV] = 'uts-only';
     const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
 
-    const response = await trpcBatch(['user.getProfileLinks'], await legacyToken(user));
+    const response = await trpcBatch(['factory.uiAccess'], await legacyToken(user));
 
     expect(response.status).toBe(200);
   });

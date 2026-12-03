@@ -4,6 +4,7 @@ import {
   KILO_API_MCP_READ_SCOPE,
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_PROFILE_READ_SCOPE,
+  KILO_API_UTS_SCOPES,
   KILO_GATEWAY_INFERENCE_SCOPE,
   KILO_MCP_CATALOG_READ_SCOPE,
   PAGES_DEV_TOOLS_USE_SCOPE,
@@ -205,6 +206,41 @@ describe('the UTS scope registry', () => {
     }
   );
 
+  it('lists the mobile session scope for the mobile app only, account-only and session-bound', () => {
+    const scope = KILO_API_UTS_SCOPES.mobileSession;
+    expect(scope).toBe('kilo-api:mobile.session');
+    expect(utsScopeEntry(scope)).toEqual({
+      audience: 'kilo-api',
+      maxLifetimeSeconds: 600,
+      allowedClients: ['kilo-mobile'],
+      subjects: { kind: 'any_user' },
+      thirdPartySafe: false,
+      stepUp: false,
+      patEligible: false,
+      privileged: false,
+      requiresSession: true,
+      requiresOrgClaim: false,
+      accountOnly: true,
+      delegable: false,
+      issuance: 'grant',
+      delegatesTo: [],
+      consentText: null,
+    });
+    for (const client of [
+      { kind: 'first_party', clientId: 'kilo-cli' },
+      { kind: 'confidential_web', clientId: 'kilo-web' },
+      { kind: 'first_party', clientId: 'kilo-extension' },
+      { kind: 'third_party', clientId: 'https://client.example.com/oauth/client.json' },
+    ] as const) {
+      expect(clientScopeRefusal([scope], client, utsScopeEntry)).toBe(scope);
+    }
+    expect(
+      clientScopeRefusal([scope], { kind: 'first_party', clientId: 'kilo-mobile' }, utsScopeEntry)
+    ).toBeNull();
+    expect(credentialScopeCheck(scope, null)).toEqual({ status: 'not_pat_eligible' });
+    expect(accountOnlyRefusal([scope], 'org-1', utsScopeEntry)).toBe(scope);
+  });
+
   it('limits mobile Kilo API grants to approved operations', () => {
     const mobile = { kind: 'first_party', clientId: 'kilo-mobile' } as const;
     const webApiScopes = Object.keys(UTS_SCOPE_REGISTRY).filter(scope =>
@@ -218,6 +254,7 @@ describe('the UTS scope registry', () => {
       'kilo-api:organizations.read',
       'kilo-api:cloud-agent.sessions.read',
       'kilo-api:cloud-agent.session-history.hydrate',
+      KILO_API_UTS_SCOPES.mobileSession,
       KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
       'kilo-api:home-widget.use',
     ]);

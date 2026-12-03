@@ -42,15 +42,28 @@ describe('kiloApiUtsProcedurePolicy', () => {
     ).toEqual({ scope: KILO_API_MCP_READ_SCOPE, requiresSession: true });
   });
 
-  test.each([
-    ['beside an unlisted read', calls('query', 'models.preferred', 'models.list')],
-    ['beside a first-party read', calls('query', 'models.providerNames', 'user.getMe')],
-  ])('a global model read %s needs more than one scope', (_label, info) => {
-    expect(kiloApiUtsProcedurePolicy(info)).toBe(KILO_API_UTS_MIXED_SCOPES);
+  test('a global model read beside a procedure outside the mobile router needs two scopes', () => {
+    expect(
+      kiloApiUtsProcedurePolicy(calls('query', 'models.preferred', 'admin.users.list'))
+    ).toBe(KILO_API_UTS_MIXED_SCOPES);
+  });
+
+  test('a global model read beside a mobile read takes the mobile session scope', () => {
+    for (const info of [
+      calls('query', 'models.preferred', 'models.list'),
+      calls('query', 'models.providerNames', 'user.getMe'),
+    ]) {
+      expect(kiloApiUtsProcedurePolicy(info)).toEqual({
+        scope: KILO_API_UTS_SCOPES.mobileSession,
+        allowedClients: ['kilo-mobile'],
+      });
+    }
   });
 
   test('a mutation request never takes the MCP read scope', () => {
-    expect(kiloApiUtsProcedurePolicy(calls('mutation', 'models.preferred'))).toBeUndefined();
+    expect(
+      kiloApiUtsProcedurePolicy(calls('mutation', 'models.preferred'), KILO_API_MCP_READ_SCOPE)
+    ).toEqual({ scope: KILO_API_UTS_SCOPES.mobileSession, allowedClients: ['kilo-mobile'] });
   });
 
   test('delivery retirement needs a live delivery grant but cannot read notification settings', () => {
@@ -70,23 +83,21 @@ describe('kiloApiUtsProcedurePolicy', () => {
     });
     expect(
       kiloApiUtsProcedurePolicy(calls('query', 'user.getNotificationPreferences'))
-    ).toBeUndefined();
+    ).toEqual({ scope: KILO_API_UTS_SCOPES.mobileSession, allowedClients: ['kilo-mobile'] });
   });
 
   test.each([
-    ['two first-party scopes', calls('query', 'user.getMe', 'organizations.list')],
+    ['an unlisted procedure beside an admitted one', calls('query', 'user.getMe', 'admin.users.list')],
     [
-      'an unlisted procedure beside a listed one',
-      calls('query', 'user.getMe', 'user.listDeviceSessions'),
+      'unlisted procedures beside an admitted one',
+      calls('query', 'factory.uiAccess', 'stepUp.getStatus', 'user.getMe'),
     ],
-    ['a global model read beside a listed one', calls('query', 'models.preferred', 'user.getMe')],
   ])('%s is mixed', (_label, info) => {
     expect(kiloApiUtsProcedurePolicy(info)).toBe(KILO_API_UTS_MIXED_SCOPES);
   });
 
   test.each([
-    ['unlisted procedures', calls('query', 'user.listDeviceSessions', 'admin.users.list')],
-    ['models.list, which reads the caller country', calls('query', 'models.list')],
+    ['procedures outside the mobile router', calls('query', 'admin.users.list', 'factory.uiAccess')],
     ['no procedure', calls('query')],
     ['no request info', undefined],
   ])('%s keep the legacy bearer only', (_label, info) => {
@@ -94,19 +105,21 @@ describe('kiloApiUtsProcedurePolicy', () => {
   });
 
   test('a delegated MCP read token on an unlisted request is verified, then refused', () => {
-    expect(kiloApiUtsProcedurePolicy(calls('query', 'models.list'), 'kilo-api:mcp.read')).toEqual({
+    expect(
+      kiloApiUtsProcedurePolicy(calls('query', 'factory.uiAccess'), 'kilo-api:mcp.read')
+    ).toEqual({
       scope: KILO_API_MCP_READ_SCOPE,
       requiresSession: true,
       refuseVerified: true,
     });
     expect(
-      kiloApiUtsProcedurePolicy(calls('query', 'models.list'), KILO_API_UTS_SCOPES.profileRead)
+      kiloApiUtsProcedurePolicy(calls('query', 'factory.uiAccess'), KILO_API_UTS_SCOPES.profileRead)
     ).toBeUndefined();
   });
 
   test('a path that only resembles an approved one is unlisted', () => {
     expect(kiloApiUtsProcedurePolicy(calls('query', 'toString'))).toBeUndefined();
-    expect(kiloApiUtsProcedurePolicy(calls('query', 'user.getMe.extra'))).toBeUndefined();
+    expect(kiloApiUtsProcedurePolicy(calls('query', 'users.getMe'))).toBeUndefined();
   });
 
   test.each([
@@ -152,28 +165,28 @@ describe('kiloApiUtsProcedurePolicy', () => {
   });
 
   test.each(['cloudAgentNext', 'organizations.cloudAgentNext'])(
-    '%s does not admit UTS for procedures without a matching receiver',
+    '%s worktree reads and refreshes take the mobile session scope',
     prefix => {
-      // The personal hydrator is admitted under its own scope (mobile); its organization route is not.
-      expect(
-        kiloApiUtsProcedurePolicy(calls('query', 'cloudAgentNext.getSessionMessagesPage'))
-      ).toEqual({
-        scope: KILO_API_UTS_SCOPES.cloudAgentSessionHistoryHydrate,
-        allowedClients: ['kilo-mobile'],
-      });
-      if (prefix === 'organizations.cloudAgentNext') {
-        expect(
-          kiloApiUtsProcedurePolicy(calls('query', `${prefix}.getSessionMessagesPage`))
-        ).toBeUndefined();
+      for (const info of [
+        calls('query', `${prefix}.getWorktreeChanges`),
+        calls('mutation', `${prefix}.refreshWorktreeChanges`),
+      ]) {
+        expect(kiloApiUtsProcedurePolicy(info)).toEqual({
+          scope: KILO_API_UTS_SCOPES.mobileSession,
+          allowedClients: ['kilo-mobile'],
+        });
       }
-      expect(
-        kiloApiUtsProcedurePolicy(calls('query', `${prefix}.getWorktreeChanges`))
-      ).toBeUndefined();
-      expect(
-        kiloApiUtsProcedurePolicy(calls('mutation', `${prefix}.refreshWorktreeChanges`))
-      ).toBeUndefined();
     }
   );
+
+  test('the personal hydrator keeps its own scope', () => {
+    expect(
+      kiloApiUtsProcedurePolicy(calls('query', 'cloudAgentNext.getSessionMessagesPage'))
+    ).toEqual({
+      scope: KILO_API_UTS_SCOPES.cloudAgentSessionHistoryHydrate,
+      allowedClients: ['kilo-mobile'],
+    });
+  });
 
   test('two Cloud Agent reads share the read scope', () => {
     expect(
@@ -184,18 +197,18 @@ describe('kiloApiUtsProcedurePolicy', () => {
     });
   });
 
-  test('a Cloud Agent read with a Cloud Agent write is mixed', () => {
+  test('a Cloud Agent read with a Cloud Agent write takes the mobile session scope', () => {
     expect(
       kiloApiUtsProcedurePolicy(
         calls('query', 'cloudAgentNext.getSession', 'cloudAgentNext.sendMessage')
       )
-    ).toBe(KILO_API_UTS_MIXED_SCOPES);
+    ).toEqual({ scope: KILO_API_UTS_SCOPES.mobileSession, allowedClients: ['kilo-mobile'] });
   });
 
-  test('another Cloud Agent procedure keeps the legacy bearer only', () => {
+  test('another Cloud Agent procedure takes the mobile session scope', () => {
     expect(
       kiloApiUtsProcedurePolicy(calls('mutation', 'cloudAgentNext.deleteWorkspaceArtifact'))
-    ).toBeUndefined();
+    ).toEqual({ scope: KILO_API_UTS_SCOPES.mobileSession, allowedClients: ['kilo-mobile'] });
   });
 
   test('a signed organization selects only a target-bound Cloud Agent procedure', () => {
@@ -291,12 +304,12 @@ describe('utsSignedOrganizationId', () => {
     ).toEqual({ scope: 'kilo-api:model-preferences.write', allowedClients: ['kilo-extension'] });
   });
 
-  test('a model preference read beside a write needs two scopes', () => {
+  test('a model preference read beside a write takes the mobile session scope', () => {
     expect(
       kiloApiUtsProcedurePolicy(
         calls('query', 'modelPreferences.get', 'modelPreferences.addFavorite')
       )
-    ).toBe(KILO_API_UTS_MIXED_SCOPES);
+    ).toEqual({ scope: KILO_API_UTS_SCOPES.mobileSession, allowedClients: ['kilo-mobile'] });
   });
 });
 

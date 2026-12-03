@@ -6,7 +6,8 @@ import { z } from 'zod';
 import { isCurrentAuthEpoch } from './auth-epoch';
 import { isSignOutTeardownActive } from './auth-transition-state';
 import { buildAuthHeaders } from './auth-header';
-import { mobileUtsProcedureScopes } from './uts-procedures';
+import { mobileUtsProcedureScope } from './uts-procedures';
+import { MOBILE_SESSION_SCOPE } from './uts-config';
 import { MobileUtsError } from './uts-error';
 import { buildClientMetadataHeaders } from '@/lib/client-metadata';
 import { WEB_BASE_URL } from '@/lib/config';
@@ -67,14 +68,11 @@ const unavailableUtsLink: TRPCLink<MobileRouter> = httpLink({
 });
 
 export function createMobileUtsTrpcLink(): TRPCLink<MobileRouter> {
-  let rest: TRPCLink<MobileRouter> = unavailableUtsLink;
-  // Innermost first, so the first table group ends up the outermost split link.
-  for (const [scope, paths] of [...mobileUtsProcedureScopes()].toReversed()) {
-    rest = splitLink({
-      condition: op => paths.has(op.path),
-      true: scopedBatch(scope),
-      false: rest,
-    });
-  }
-  return rest;
+  // One link for every admitted procedure: the one mobile session scope covers the whole mobile
+  // router, so a batch never mixes scopes. A deny-listed path keeps `route_not_available`.
+  return splitLink({
+    condition: op => mobileUtsProcedureScope(op.path) !== null,
+    true: scopedBatch(MOBILE_SESSION_SCOPE),
+    false: unavailableUtsLink,
+  });
 }

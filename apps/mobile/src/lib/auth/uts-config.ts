@@ -2,7 +2,6 @@ import {
   audienceOfScope,
   firstPartyClient,
   KILO_API_AUDIENCE,
-  KILO_API_PROFILE_READ_SCOPE,
   KILO_API_UTS_SCOPES,
   KILO_GATEWAY_INFERENCE_SCOPE,
   KILO_MOBILE_CLIENT_ID,
@@ -19,8 +18,13 @@ if (client?.kind !== 'public_native' || client.redirect.kind !== 'private_use_sc
   throw new Error('Mobile OAuth redirect is not registered');
 }
 export const MOBILE_UTS_REDIRECT = client.redirect.uri;
-export { KILO_API_PROFILE_READ_SCOPE as PROFILE_SCOPE };
-export const ORGANIZATIONS_SCOPE = KILO_API_UTS_SCOPES.organizationsRead;
+/**
+ * The one Kilo API scope this sign-in asks for: act as this signed-in user from the mobile app.
+ * The Web admits the mobile router's procedures under it, minus its checked-in deny-list, so a
+ * batch of procedures shares one token instead of one per procedure (the grant mints at most
+ * `UTS_MAX_TOKENS_PER_CALL`). Authorization stays per procedure on the server.
+ */
+export const MOBILE_SESSION_SCOPE = KILO_API_UTS_SCOPES.mobileSession;
 export const EVENT_SCOPE = 'event-service:events.subscribe';
 export const GATEWAY_SCOPE = KILO_GATEWAY_INFERENCE_SCOPE;
 /**
@@ -30,8 +34,7 @@ export const GATEWAY_SCOPE = KILO_GATEWAY_INFERENCE_SCOPE;
  */
 export const SESSION_SYNC_SCOPE = 'session-sync:grants.exchange';
 export const MOBILE_SCOPES: readonly string[] = [
-  KILO_API_PROFILE_READ_SCOPE,
-  ORGANIZATIONS_SCOPE,
+  MOBILE_SESSION_SCOPE,
   EVENT_SCOPE,
   GATEWAY_SCOPE,
   SESSION_SYNC_SCOPE,

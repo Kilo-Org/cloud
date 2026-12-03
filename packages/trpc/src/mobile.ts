@@ -43,7 +43,7 @@ import { webhookTriggersRouter } from '@/routers/webhook-triggers-router';
  * source of the server router composition: every namespace listed here must
  * also be mounted there, or the call fails at runtime.
  */
-const mobileRouter = createTRPCRouter({
+export const mobileRouter = createTRPCRouter({
   organizations: organizationsRouter,
   user: userRouter,
   cliSessionsV2: cliSessionsV2Router,

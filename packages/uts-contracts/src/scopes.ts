@@ -386,7 +386,8 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'session-ingest:sessions.share': firstPartyScope('session-ingest', [BFF, CLI], {
     requiresSession: true,
   }),
-  [SESSION_INGEST_DELETE_SCOPE]: firstPartyScope('session-ingest', [BFF], {
+  // Deleting the caller's own personal session tree: the web app and the CLI.
+  [SESSION_INGEST_DELETE_SCOPE]: firstPartyScope('session-ingest', [BFF, CLI], {
     requiresSession: true,
   }),
   'cloud-agent-next:sessions.read': firstPartyScope('cloud-agent-next', [BFF], {

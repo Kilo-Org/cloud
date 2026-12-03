@@ -116,7 +116,7 @@ describe('network secret admission', () => {
     const fixture = await networkSecretFixture();
     await expect(
       prepareCredentialGrant({ ...fixture.preparation, provider: 'vercel' })
-    ).rejects.toThrow('Network secrets require a Cloudflare sandbox');
+    ).rejects.toThrow('Network secrets require a Cloudflare or AWS EC2 sandbox');
   });
   it('rejects configured platform hosts before decryption', async () => {
     const fixture = await networkSecretFixture();

@@ -281,6 +281,9 @@ void test('fresh bootstrap selects the runtime and leaves user files, configurat
   const runtime = await fixtureRuntime();
   const observed = await succeeds(root, runtime);
   assert.equal(observed.id, 'B');
+  const logsDirectory = await fs.stat(path.join(root, 'platform/logs'));
+  assert.equal(logsDirectory.isDirectory(), true);
+  assert.equal(logsDirectory.mode & 0o777, 0o755);
   assert.deepEqual(observed.pid1.split('\0').filter(Boolean), [
     '/bin/sh',
     '/usr/local/bin/kilocode-control-plane-supervisor.sh',
@@ -456,6 +459,12 @@ void test('a restored symlink in a platform directory cannot redirect extraction
   await fails(root, await fixtureRuntime(), 'artifact_invalid', 73);
   assert.equal(await fs.readFile(path.join(root, 'workspace/user-file'), 'utf8'), 'user-file');
   assert.deepEqual(await fs.readdir(path.join(root, 'workspace/node_modules')), ['user-tool']);
+});
+
+void test('a symlink at the sandbox log directory is rejected as an invalid runtime artifact', async () => {
+  const root = await setup();
+  await fs.symlink('/workspace/app', path.join(root, 'platform/logs'));
+  await fails(root, await fixtureRuntime(), 'artifact_invalid', 73);
 });
 
 async function waitHeld() {

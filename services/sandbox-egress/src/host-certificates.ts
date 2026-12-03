@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { X509Certificate } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -7,16 +7,45 @@ import { egressDomainSchema } from '@kilocode/worker-utils/egress-allowlist';
 export type HostTlsMaterial = { certificate: string; privateKey: string };
 
 const execute = promisify(execFile);
-const MAX_CACHED_HOSTS = 128;
-const MAX_PENDING_HOSTS = 8;
+const LEAF_LIFETIME_MS = 2 * 24 * 60 * 60_000;
+const LEAF_RENEW_MS = 24 * 60 * 60_000;
+/** A sandbox clock slightly behind the proxy must still accept a fresh leaf. */
+const LEAF_BACKDATE_MS = 60 * 60_000;
 
-/** Keep the ephemeral key material in the supervisor's root-only volatile directory. */
-export async function createHostCertificates(runtimePath: string) {
-  const directory = await mkdtemp(join(runtimePath, 'tls-'));
-  const run = (args: string[]) =>
+function asn1Time(at: number) {
+  return new Date(at).toISOString().replace(/[-:T]|\.\d{3}/g, '');
+}
+const AUTHORITY_DAYS = 3650;
+const LEAF_CA_CONFIG = `
+[ca]
+default_ca = leaf_ca
+
+[leaf_ca]
+database = index
+serial = serial
+new_certs_dir = .
+certificate = ../ca.pem
+private_key = ../ca.key
+default_md = sha256
+policy = leaf_subject
+
+[leaf_subject]
+commonName = supplied
+`;
+
+function openssl(directory: string) {
+  return (args: string[]) =>
     execute('openssl', args, { cwd: directory, timeout: 5_000, maxBuffer: 16_384 });
+}
+
+/**
+ * A new long-lived proxy CA. The stack keeps it in SSM, so sandboxes that trusted it at boot keep
+ * working when the proxy restarts or is replaced.
+ */
+export async function createProxyAuthority(runtimePath: string): Promise<HostTlsMaterial> {
+  const directory = await mkdtemp(join(runtimePath, 'ca-'));
   try {
-    await run([
+    await openssl(directory)([
       'req',
       '-x509',
       '-newkey',
@@ -26,18 +55,46 @@ export async function createHostCertificates(runtimePath: string) {
       '-noenc',
       '-sha256',
       '-days',
-      '2',
+      String(AUTHORITY_DAYS),
       '-keyout',
       'ca.key',
       '-out',
       'ca.pem',
       '-subj',
-      '/CN=Kilo EC2 Workspace Egress',
+      '/CN=Kilo AWS Sandbox Egress',
       '-addext',
       'basicConstraints=critical,CA:TRUE,pathlen:0',
       '-addext',
       'keyUsage=critical,keyCertSign,cRLSign',
     ]);
+    const [certificate, privateKey] = await Promise.all([
+      readFile(join(directory, 'ca.pem'), 'utf8'),
+      readFile(join(directory, 'ca.key'), 'utf8'),
+    ]);
+    return { certificate, privateKey };
+  } catch {
+    throw new Error('Proxy CA generation failed');
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
+/** Issues short-lived leaves from the proxy CA. Key material stays in a root-only volatile directory. */
+export async function createHostCertificates(
+  runtimePath: string,
+  authority: HostTlsMaterial,
+  limits: { cachedHosts?: number; pendingHosts?: number; now?: () => number } = {}
+) {
+  const maxCachedHosts = limits.cachedHosts ?? 128;
+  const maxPendingHosts = limits.pendingHosts ?? 8;
+  const now = limits.now ?? Date.now;
+  const directory = await mkdtemp(join(runtimePath, 'tls-'));
+  const run = openssl(directory);
+  try {
+    if (!new X509Certificate(authority.certificate).ca) throw new Error('Invalid proxy CA');
+    await writeFile(join(directory, 'ca.pem'), authority.certificate, { mode: 0o600 });
+    await writeFile(join(directory, 'ca.key'), authority.privateKey, { mode: 0o600 });
+    await writeFile(join(directory, 'leaf-ca.cnf'), LEAF_CA_CONFIG, { mode: 0o600 });
     await run([
       'req',
       '-new',
@@ -52,21 +109,20 @@ export async function createHostCertificates(runtimePath: string) {
       '-out',
       'leaf.csr',
       '-subj',
-      '/CN=Kilo EC2 Workload Proxy',
+      '/CN=Kilo AWS Sandbox Egress Proxy',
     ]);
-    const [authority, privateKey] = await Promise.all([
-      readFile(join(directory, 'ca.pem'), 'utf8'),
-      readFile(join(directory, 'leaf.key'), 'utf8'),
-    ]);
-    const cached = new Map<string, HostTlsMaterial>();
+    const privateKey = await readFile(join(directory, 'leaf.key'), 'utf8');
+    const cached = new Map<string, { material: HostTlsMaterial; renewAt: number }>();
     const pending = new Map<string, Promise<HostTlsMaterial>>();
     let closed = false;
     async function issue(host: string) {
-      const serial = randomBytes(16).toString('hex');
-      const ext = serial + '.ext';
+      // OpenSSL 3.0 sets explicit validity dates through `ca`. Each signing process
+      // gets its own temporary database so parallel requests cannot share its state.
+      const signingDirectory = await mkdtemp(join(directory, 'sign-'));
       try {
+        await writeFile(join(signingDirectory, 'index'), '', { mode: 0o600 });
         await writeFile(
-          join(directory, ext),
+          join(signingDirectory, 'leaf.ext'),
           [
             'basicConstraints=critical,CA:FALSE',
             'keyUsage=critical,digitalSignature',
@@ -74,49 +130,51 @@ export async function createHostCertificates(runtimePath: string) {
             'authorityKeyIdentifier=keyid,issuer',
             'subjectAltName=DNS:' + host,
           ].join('\n'),
-          { mode: 0o600, flag: 'wx' }
+          { mode: 0o600 }
         );
-        const { stdout } = await run([
-          'x509',
-          '-req',
+        const issuedAt = now();
+        const { stdout } = await openssl(signingDirectory)([
+          'ca',
+          '-config',
+          '../leaf-ca.cnf',
+          '-batch',
+          '-notext',
+          '-rand_serial',
           '-in',
-          'leaf.csr',
-          '-CA',
-          'ca.pem',
-          '-CAkey',
-          'ca.key',
-          '-set_serial',
-          '0x' + serial,
-          '-days',
-          '2',
-          '-sha256',
+          '../leaf.csr',
+          '-startdate',
+          asn1Time(issuedAt - LEAF_BACKDATE_MS),
+          '-enddate',
+          asn1Time(issuedAt + LEAF_LIFETIME_MS),
           '-extfile',
-          ext,
+          'leaf.ext',
         ]);
         return { certificate: stdout, privateKey };
       } finally {
-        await rm(join(directory, ext), { force: true });
+        await rm(signingDirectory, { recursive: true, force: true });
       }
     }
     return {
-      authority,
+      authority: authority.certificate,
       async certificate(hostname: string): Promise<HostTlsMaterial> {
         const host = egressDomainSchema.parse(hostname);
         if (closed) throw new Error('Host TLS authority closed');
         const existing = cached.get(host);
-        if (existing) return existing;
+        // A leaf lasts two days; renew it after one so a long-lived proxy never serves an expired one.
+        if (existing && existing.renewAt > now()) return existing.material;
         const current = pending.get(host);
         if (current) return current;
-        if (pending.size >= MAX_PENDING_HOSTS) throw new Error('Host TLS signing busy');
+        if (pending.size >= maxPendingHosts) throw new Error('Host TLS signing busy');
         const signing = issue(host);
         pending.set(host, signing);
         try {
           const material = await signing;
-          if (cached.size >= MAX_CACHED_HOSTS) {
+          cached.delete(host);
+          if (cached.size >= maxCachedHosts) {
             const oldest = cached.keys().next().value;
             if (oldest) cached.delete(oldest);
           }
-          cached.set(host, material);
+          cached.set(host, { material, renewAt: now() + LEAF_RENEW_MS });
           return material;
         } finally {
           pending.delete(host);

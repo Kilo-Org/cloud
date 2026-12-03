@@ -1,9 +1,13 @@
 import { createHmac, timingSafeEqual } from 'crypto';
 import { NextResponse, type NextRequest } from 'next/server';
 import { TRPCError } from '@trpc/server';
+import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 
+import { kilocode_users } from '@kilocode/db/schema';
+import { db } from '@kilocode/web-shared/lib/drizzle';
 import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
+import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { callerLabel, observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
 import { buildGlanceableDeliveryForUser } from '@/lib/glanceable-agents-snapshot-server';
 import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
@@ -45,8 +49,13 @@ async function authorizeLegacy(req: NextRequest): Promise<NextResponse | null> {
   return null;
 }
 
+type AccountBlockLookupFailure = 'account_block_lookup_failed';
+
 type SnapshotOutcome = { status: number } & (
-  | ActiveSessionsReadFailure
+  | (ActiveSessionsReadFailure & {
+      classification?: 'account_blocked';
+      failureCode?: AccountBlockLookupFailure;
+    })
   | {
       stage: 'authorization';
       reason: 'authorization_failed' | 'scope_denied' | 'scope_check_failed';
@@ -57,18 +66,36 @@ type SnapshotOutcome = { status: number } & (
 
 function logOutcome(outcome: SnapshotOutcome): void {
   const line = JSON.stringify({ event: 'glanceable_agents_snapshot_outcome', ...outcome });
-  if (outcome.status >= 500 && outcome.reason !== 'read_deadline') console.error(line);
+  if (
+    outcome.status >= 500 &&
+    outcome.reason !== 'read_deadline' &&
+    !('classification' in outcome && outcome.classification === 'account_blocked')
+  )
+    console.error(line);
   else if (outcome.status >= 400) console.warn(line);
   else console.info(line);
+}
+
+async function readSnapshotAccountBlockStatus(
+  userId: string
+): Promise<'blocked' | 'not_blocked' | AccountBlockLookupFailure> {
+  try {
+    const user = await db.query.kilocode_users.findFirst({
+      columns: { blocked_at: true, blocked_reason: true },
+      where: eq(kilocode_users.id, userId),
+    });
+    return user !== undefined && isBlockedAccount(user) ? 'blocked' : 'not_blocked';
+  } catch {
+    return 'account_block_lookup_failed';
+  }
 }
 
 /**
  * Internal server-to-server snapshot builder for background glanceable
  * delivery. The notifications worker is the only caller; mobile never calls
- * this route. Requires the internal secret or, under
- * `GLANCEABLE_SNAPSHOT_RECEIVER_AUTH`, the notifications workload's STS token,
- * and — whichever authenticated — when `organizationId` is a string re-checks
- * that `userId` is a member of that organization with the same helper the
+ * this route. Production requires the notifications workload's STS token.
+ * When `organizationId` is a string, the route also re-checks that `userId`
+ * is a member of that organization with the same helper the
  * active-sessions router uses, so a compromised worker cannot read another
  * user's org snapshot.
  */
@@ -131,11 +158,28 @@ export async function POST(req: NextRequest) {
     return result;
   } catch (error) {
     if (error instanceof ActiveSessionsReadError) {
-      if (error.failure.reason === 'read_deadline') {
-        logOutcome({ ...error.failure, status: 503 });
+      const { failure } = error;
+      if (failure.reason === 'read_deadline') {
+        logOutcome({ ...failure, status: 503 });
         return NextResponse.json({ error: 'Snapshot temporarily unavailable' }, { status: 503 });
       }
-      logOutcome({ ...error.failure, status: 500 });
+      if (
+        failure.reason === 'upstream_non_ok' &&
+        failure.stage === 'fetch_headers' &&
+        failure.upstreamStatus === 401 &&
+        failure.refusalId
+      ) {
+        const blockStatus = await readSnapshotAccountBlockStatus(userId);
+        if (blockStatus === 'blocked') {
+          logOutcome({ ...failure, classification: 'account_blocked', status: 500 });
+          return new Response(null, { status: 500 });
+        }
+        if (blockStatus === 'account_block_lookup_failed') {
+          logOutcome({ ...failure, failureCode: blockStatus, status: 500 });
+          throw error;
+        }
+      }
+      logOutcome({ ...failure, status: 500 });
     } else {
       logOutcome({ reason: 'unexpected_failure', stage: 'snapshot', status: 500 });
     }

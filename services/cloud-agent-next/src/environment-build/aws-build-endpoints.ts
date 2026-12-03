@@ -10,7 +10,6 @@ export function createAwsBuildEndpoints(deps: {
 }) {
   const { aws } = deps;
   return {
-    policy: aws.policy,
     audit: aws.audit,
     admitScm: aws.admitScm,
     async retireScm(auth: RunnerAuth): Promise<'ok' | RunnerRefusal> {

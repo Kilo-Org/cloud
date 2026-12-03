@@ -1,10 +1,12 @@
 import type { PersonalRuntimeControlAuthority } from './personal-runtime-control.js';
 import type { SessionId } from './types/ids.js';
 import type { EnvironmentBuild } from './environment-build/environment-build-do.js';
+import type { AwsStackProxy } from './aws-stack-proxy/aws-stack-proxy-do.js';
 import type { PreviewTunnel } from './preview-tunnel/preview-tunnel-do.js';
 import type { CloudAgentQueueReport } from '@kilocode/worker-utils/cloud-agent-queue-report';
 import type { CloudAgentAuthority } from '@kilocode/worker-utils/cloud-agent-authority';
 import type { BotWorkGrant } from './bot-work-grant.js';
+import type { WebhookRuntimeAdmissionBinding } from '@kilocode/uts-contracts';
 import type {
   GitHubBrokerRejectionProvenance,
   GitHubRepositoryAuthorizationFailureReason,
@@ -529,6 +531,8 @@ export type Env = {
   UTS_ORG_MESSAGE_RESULT_READ_ACCEPT?: string;
   UTS_SOLE_WORKTREE_DELETE_ACCEPT?: string;
   UTS_BOT_WORK_GRANT_ACCEPT?: string;
+  UTS_AUTOMATION_WORK_GRANT_ACCEPT?: string;
+  WEBHOOK_RUNTIME_ADMISSION?: WebhookRuntimeAdmissionBinding;
   /**
    * `on`: a session whose runtime lease recorded a Session Ingest parent
    * (session-ingest-runtime-token.ts) gets its `session-ingest` token from UTS, never from the
@@ -583,6 +587,8 @@ export type Env = {
   ENVIRONMENT_BUILD: DurableObjectNamespace<EnvironmentBuild>;
   /** One preview tunnel per sandbox allocation, named `<sandboxId>:<allocationId>`. */
   PREVIEW_TUNNEL: DurableObjectNamespace<PreviewTunnel>;
+  /** One egress authority per AWS stack, named by its installation ID. */
+  AWS_STACK_PROXY: DurableObjectNamespace<AwsStackProxy>;
   /** Durable Object namespace for per-user Kilo SDK facade coordination */
   USER_KILO_FACADE: DurableObjectNamespace<UserKiloFacade>;
   /** Durable Object namespace for one-time stream/terminal ticket nonce consumption */

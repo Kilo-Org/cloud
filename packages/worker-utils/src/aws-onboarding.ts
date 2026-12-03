@@ -109,5 +109,7 @@ export const AWS_SETUP_ERRORS = {
   byoc_aws_stack_mismatch:
     'The AWS stack does not match this setup. Use its generated stack name and parameters.',
   byoc_aws_setup_changed: 'AWS setup changed. Reload the page and try again.',
+  byoc_aws_secret_unavailable:
+    'Kilo could not save this secret in your AWS account. Check the AWS stack, then try again.',
 } as const;
 export type AwsSetupErrorCode = keyof typeof AWS_SETUP_ERRORS;

@@ -1,11 +1,10 @@
 import { createServer, type IncomingMessage } from 'node:http';
 import { egressDomainSchema } from '@kilocode/worker-utils/egress-allowlist';
 import { buildEgressAuditRequest } from '@kilocode/worker-utils/egress-audit';
-import type { ControlPlaneClient } from './control-plane.js';
 import { admitConnect } from './connect-admission.js';
+import { intercepted, permitted, type EgressLease, type EgressLeases } from './egress-lease.js';
 import { incomingRequest, sendHttpResponse } from './http-message.js';
 import { fetchHttpAtAddress, type PublicResolver } from './https-transport.js';
-import { createPolicyRegistry, intercepted, permitted, type PolicyLease } from './policies.js';
 
 function originTarget(request: IncomingMessage) {
   const authority = /^([A-Za-z0-9.-]+)(?::80)?$/.exec(request.headers.host ?? '');
@@ -23,28 +22,20 @@ function originTarget(request: IncomingMessage) {
   return hostname ? new URL(request.url, `http://${hostname}`) : undefined;
 }
 
-/** Accept direct HTTP only from the firewall-owned bridge. Managed SCM requires HTTPS. */
+/** Plain HTTP egress. The lease source selects the policy; managed SCM requires HTTPS. */
 export function createTransparentHttpServer(input: {
-  control: ControlPlaneClient;
-  token: string;
+  leases: EgressLeases;
   resolve: PublicResolver;
-  expiresAt: number;
   forward?: typeof fetchHttpAtAddress;
+  /** The total for the listener. The lease source bounds each allocation's share. */
+  maxConnections?: number;
 }) {
-  const registry = createPolicyRegistry({
-    load: (token, signal) => input.control.loadPolicy(token, signal),
-    maxEntries: 1,
-  });
   const server = createServer({ maxHeaderSize: 16_384 }, (request, response) => {
     response.shouldKeepAlive = false;
     const close = (code: number) => response.writeHead(code, { Connection: 'close' }).end();
     const url = originTarget(request);
     if (!url) {
       close(400);
-      return;
-    }
-    if (input.expiresAt <= Date.now()) {
-      close(503);
       return;
     }
     const controller = new AbortController();
@@ -54,13 +45,18 @@ export function createTransparentHttpServer(input: {
       close(400);
       return;
     }
-    let lease: PolicyLease | undefined;
+    let lease: EgressLease | undefined;
     response.once('close', () => {
       controller.abort();
       lease?.release();
     });
     void (async () => {
-      lease = await registry.acquire(input.token, url.hostname, () => response.destroy(), signal);
+      lease = await input.leases.acquire(
+        request.socket.remoteAddress,
+        url.hostname,
+        () => response.destroy(),
+        signal
+      );
       const decision = await admitConnect({
         hostname: url.hostname,
         policy: lease.policy(),
@@ -70,8 +66,7 @@ export function createTransparentHttpServer(input: {
       const policy = lease.policy();
       const allowed = decision.kind === 'tunnel';
       if (policy.audit)
-        await input.control.recordAudit(
-          input.token,
+        await lease.audit(
           buildEgressAuditRequest({
             requestId: crypto.randomUUID(),
             allocationRef: policy.allocationRef,
@@ -95,7 +90,7 @@ export function createTransparentHttpServer(input: {
       else response.destroy();
     });
   });
-  server.maxConnections = 64;
+  server.maxConnections = input.maxConnections ?? 64;
   server.maxRequestsPerSocket = 1;
   server.headersTimeout = 10_000;
   server.requestTimeout = 120_000;
@@ -105,7 +100,6 @@ export function createTransparentHttpServer(input: {
   return {
     server,
     close() {
-      registry.close();
       server.close();
       server.closeAllConnections();
     },

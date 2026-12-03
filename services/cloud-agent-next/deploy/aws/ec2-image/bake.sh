@@ -1,0 +1,97 @@
+#!/bin/sh
+# Bake one Kilo EC2 image layer in a maintainer AWS account.
+#
+#   bake.sh base <debian-13-amd64-ami>
+#       Debian plus the sandbox toolset (toolset.sh).
+#   bake.sh release <base-ami> <bundle.tar.gz>
+#       The base image plus a release bundle from build-bundle.mjs, with the runtime releases.
+#
+# Environment: AWS_PROFILE and AWS_REGION select the account. KILO_BAKE_SUBNET_ID is a subnet
+# with internet access for the builder. KILO_BAKE_BUCKET is a private bucket for the bundle.
+# The builder powers off only after every step and check passed, so a stopped builder is the
+# success signal; a builder that is still running at the deadline is a failed bake.
+set -eu
+
+here=$(cd "$(dirname "$0")" && pwd)
+layer=${1:?layer}
+source_ami=${2:?source AMI}
+: "${KILO_BAKE_SUBNET_ID:?}"
+region=${AWS_REGION:?}
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+aws() { command aws --region "$region" --output text "$@"; }
+
+{
+	printf '#!/bin/sh\nset -eu\nexec >/dev/console 2>&1\n'
+	printf 'trap '\''echo KILO-BAKE-FAILED'\'' EXIT\n'
+	case "$layer" in
+	base)
+		sed '1d' "$here/toolset.sh"
+		;;
+	release)
+		bundle=${3:?bundle}
+		: "${KILO_BAKE_BUCKET:?}"
+		sha=$(shasum -a 256 "$bundle" | cut -d' ' -f1)
+		key="ec2-image/$sha.tar.gz"
+		aws s3 cp --quiet "$bundle" "s3://$KILO_BAKE_BUCKET/$key"
+		# The presigned URL is in user data for the build only. Do not print it.
+		url=$(aws s3 presign "s3://$KILO_BAKE_BUCKET/$key" --expires-in 900)
+		printf 'bundle=$(mktemp)\n'
+		printf 'curl -fsS --max-time 600 -o "$bundle" '\''%s'\''\n' "$url"
+		printf 'echo '\''%s  '\''"$bundle" | sha256sum -c -\n' "$sha"
+		printf 'unpack=$(mktemp -d)\ntar -xzf "$bundle" -C "$unpack" ./install\n'
+		printf 'sh "$unpack/install" "$bundle"\n'
+		printf 'node --check /opt/kilo/proxy/stack-proxy.mjs\n'
+		printf 'node -e '\''import("/opt/kilo/aws/launch-document.mjs").then(m => { if (typeof m.startLaunchFromProxy !== "function") process.exit(1) })'\''\n'
+		printf 'systemctl is-enabled kilo-role.service kilo-proxy.service kilo-proxy-dns.service kilo-proxy-resolver.service kilo-sandbox.service\n'
+		printf 'test -f /etc/cloud/cloud-init.disabled\n'
+		printf 'test ! -e /etc/netplan/50-cloud-init.yaml\n'
+		printf 'test -f /etc/netplan/90-kilo.yaml\n'
+		;;
+	*)
+		echo "Unknown layer: $layer" >&2
+		exit 2
+		;;
+	esac
+	printf 'cloud-init clean --logs --machine-id\n'
+	printf 'trap - EXIT\necho KILO-BAKE-OK\nsystemctl poweroff\n'
+} >"$work/user-data"
+test "$(wc -c <"$work/user-data")" -lt 16000
+
+builder=$(aws ec2 run-instances --image-id "$source_ami" --instance-type m7i.large \
+	--subnet-id "$KILO_BAKE_SUBNET_ID" --associate-public-ip-address \
+	--metadata-options HttpTokens=required,HttpEndpoint=enabled \
+	--block-device-mappings 'DeviceName=/dev/xvda,Ebs={VolumeSize=16,VolumeType=gp3,Encrypted=true}' \
+	--user-data "file://$work/user-data" \
+	--tag-specifications "ResourceType=instance,Tags=[{Key=Name,Value=kilo-image-bake-$layer}]" \
+	--query 'Instances[0].InstanceId')
+echo "Builder $builder"
+cleanup() { aws ec2 terminate-instances --instance-ids "$builder" >/dev/null || true; }
+trap 'cleanup; rm -rf "$work"' EXIT
+
+deadline=$(($(date +%s) + 1800))
+while :; do
+	set -- $(aws ec2 describe-instances --instance-ids "$builder" \
+		--query 'Reservations[0].Instances[0].[State.Name,StateReason.Code]')
+	if [ "$1" = stopped ]; then
+		test "${2:-}" = Client.InstanceInitiatedShutdown || {
+			echo "Builder stopped for another reason: ${2:-unknown}" >&2
+			exit 1
+		}
+		break
+	fi
+	if [ "$(date +%s)" -ge "$deadline" ]; then
+		echo 'Bake failed: the builder did not power off. Console tail:' >&2
+		aws ec2 get-console-output --latest --instance-id "$builder" --query Output |
+			grep -a -E 'KILO-BAKE|error|failed' | tail -20 >&2 || true
+		exit 1
+	fi
+	sleep 15
+done
+
+image=$(aws ec2 create-image --instance-id "$builder" \
+	--name "kilo-sandbox-$layer-$(date -u +%Y%m%dT%H%M%SZ)" \
+	--tag-specifications "ResourceType=image,Tags=[{Key=kilo:image-layer,Value=$layer}]" \
+	--query ImageId)
+aws ec2 wait image-available --image-ids "$image"
+echo "Image $image"

@@ -14,6 +14,10 @@ export type KiloApiDelegationRequest = {
   /** The verified kilo-mcp access token. Never logged; sent only to UTS. */
   subjectToken: string;
   signal: AbortSignal;
+  /**
+   * The one catalog procedure an invoke exchange is for. Absent only for a read grant.
+   */
+  target?: string;
 };
 
 export type KiloApiDelegationResult =
@@ -90,7 +94,8 @@ function retryable(retryAfterSeconds: number): DelegationRefused {
  * isolate, holding plain data only (design 7: no promise is shared between requests):
  *
  * - each delegated token until 80 % of its life or the subject token's own expiry, whichever is
- *   first, so a burst of calls costs one exchange and no reuse outlives the subject;
+ *   first, so a burst of calls costs one exchange and no reuse outlives the subject. An invoke
+ *   token names one procedure, so its cache entry is keyed by the subject token and that target;
  * - an isolate-wide "unavailable until" time after a 503 or a transport failure, bounded at 60 s,
  *   during which a miss fails at once;
  * - a per-`sid` "throttled until" time after a `429 slow_down`, bounded at 60 s and at 1,024
@@ -102,7 +107,11 @@ function retryable(retryAfterSeconds: number): DelegationRefused {
  * Nothing is retried here: a retryable answer goes back to the agent.
  */
 export function createKiloApiAuthorizer(): {
-  authorization(subject: DelegationSubject, delegation: KiloApiDelegation): Promise<string>;
+  authorization(
+    subject: DelegationSubject,
+    delegation: KiloApiDelegation,
+    target?: string
+  ): Promise<string>;
 } {
   const held = new Map<string, Held>();
   const inFlight = new Map<string, { startedAt: number }>();
@@ -111,12 +120,13 @@ export function createKiloApiAuthorizer(): {
   const throttledUntil = new Map<string, number>();
 
   return {
-    async authorization(subject, delegation) {
+    async authorization(subject, delegation, target) {
+      const cacheKey = `${subject.tokenId}\u0000${target ?? ''}`;
       const nowMs = Date.now();
       const now = nowMs / 1000;
-      const cached = held.get(subject.tokenId);
+      const cached = held.get(cacheKey);
       if (cached !== undefined && cached.reuseUntil > now) return cached.authorization;
-      held.delete(subject.tokenId);
+      held.delete(cacheKey);
       if (subject.expiresAt - now < MIN_SUBJECT_REMAINING_SECONDS) {
         throw new DelegationRefused({ reason: 'invalid_grant' });
       }
@@ -132,11 +142,11 @@ export function createKiloApiAuthorizer(): {
       for (const [tokenId, attempt] of inFlight) {
         if (nowMs - attempt.startedAt > DELEGATION_TIMEOUT_MS) inFlight.delete(tokenId);
       }
-      if (inFlight.has(subject.tokenId) || inFlight.size >= MAX_EXCHANGES_IN_FLIGHT) {
+      if (inFlight.has(cacheKey) || inFlight.size >= MAX_EXCHANGES_IN_FLIGHT) {
         throw retryable(BUSY_RETRY_AFTER_SECONDS);
       }
       const attempt = { startedAt: nowMs };
-      inFlight.set(subject.tokenId, attempt);
+      inFlight.set(cacheKey, attempt);
 
       const controller = new AbortController();
       const unavailable: KiloApiDelegationResult = { status: 'unavailable', retryAfterSeconds: 5 };
@@ -149,17 +159,21 @@ export function createKiloApiAuthorizer(): {
       try {
         result = await Promise.race([
           deadline.promise,
-          delegation({ subjectToken: subject.subjectToken, signal: controller.signal }),
+          delegation({
+            subjectToken: subject.subjectToken,
+            signal: controller.signal,
+            ...(target === undefined ? {} : { target }),
+          }),
         ]);
       } catch {
         result = unavailable;
       } finally {
         clearTimeout(timer);
       }
-      if (inFlight.get(subject.tokenId) !== attempt) {
+      if (inFlight.get(cacheKey) !== attempt) {
         throw retryable(BUSY_RETRY_AFTER_SECONDS);
       }
-      inFlight.delete(subject.tokenId);
+      inFlight.delete(cacheKey);
       if (Date.now() - nowMs >= DELEGATION_TIMEOUT_MS) {
         controller.abort();
         result = unavailable;
@@ -209,7 +223,7 @@ export function createKiloApiAuthorizer(): {
         const oldest = held.keys().next();
         if (!oldest.done) held.delete(oldest.value);
       }
-      held.set(subject.tokenId, { authorization, reuseUntil });
+      held.set(cacheKey, { authorization, reuseUntil });
       return authorization;
     },
   };

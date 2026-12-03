@@ -325,7 +325,7 @@ describe('request parameters', () => {
     expect(protectedResourceMetadataFor('production', 'kilo-mcp', 'Kilo MCP')).toEqual({
       resource: 'https://mcp.kiloapps.io/mcp',
       authorization_servers: ['https://uts.kiloapps.io'],
-      scopes_supported: ['kilo-mcp:catalog.read'],
+      scopes_supported: ['kilo-mcp:catalog.read', 'kilo-mcp:catalog.invoke'],
       bearer_methods_supported: ['header'],
       resource_name: 'Kilo MCP',
     });

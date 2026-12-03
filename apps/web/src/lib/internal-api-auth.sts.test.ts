@@ -10,6 +10,7 @@ import {
 import { ENKRYPT_USAGE_WRITE_PATH, EXA_USAGE_WRITE_PATH } from '@kilocode/usage-contracts';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
+import type * as WebConstants from '@kilocode/web-shared/lib/constants';
 import { resetInternalAuthObservation } from '@kilocode/worker-utils/internal-auth-observation';
 import { deriveCallbackToken } from '@kilocode/worker-utils/callback-token';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
@@ -88,6 +89,16 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   SECURITY_AUTO_ANALYSIS_WORKER_URL: 'http://127.0.0.1:8797',
 }));
 
+jest.mock('@kilocode/web-shared/lib/constants', () => {
+  const actual = jest.requireActual<typeof WebConstants>('@kilocode/web-shared/lib/constants');
+  return {
+    ...actual,
+    get APP_URL() {
+      return process.env.VERCEL_ENV === 'production' ? 'https://app.kilo.ai' : actual.APP_URL;
+    },
+  };
+});
+
 jest.mock('@kilocode/web-shared/lib/notifications-worker-client', () => ({
   dispatchSecurityFindingPush: jest.fn(),
   dispatchSecurityLifecyclePush: jest.fn(),
@@ -144,24 +155,32 @@ const ORIGIN = new URL(APP_URL).origin;
 // The STS resource `/api/internal`, never the origin document that describes the UTS `kilo-api`.
 const CHALLENGE = `resource_metadata="${ORIGIN}/.well-known/oauth-protected-resource/api/internal"`;
 // A local run may name either the staging issuer or the loopback `sts-local` issuer.
-const JWKS_URLS = [STS_ISSUERS.staging, LOCAL_STS_ISSUER].map(issuer => `${issuer}${JWKS_PATH}`);
-const SWITCHES = [
+const JWKS_URLS = [STS_ISSUERS.staging, STS_ISSUERS.production, LOCAL_STS_ISSUER].map(
+  issuer => `${issuer}${JWKS_PATH}`
+);
+const mockStsConfig = jest.requireMock<{ STS_URL: string }>(
+  '@kilocode/web-shared/lib/config.server'
+);
+const PRODUCTION_STRICT_SELECTORS = [
   'AUTO_ROUTING_POOL_PINS_RECEIVER_AUTH',
   'AUTO_ROUTING_PRODUCTION_PROFILE_RECEIVER_AUTH',
-  'BOT_SESSION_CALLBACK_RECEIVER_AUTH',
   'BYOC_CREDENTIALS_RECEIVER_AUTH',
-  'CODE_REVIEW_STATUS_RECEIVER_AUTH',
   'COMPUTE_BALANCE_ALERT_RECEIVER_AUTH',
   'GLANCEABLE_SNAPSHOT_RECEIVER_AUTH',
   'HOSTED_WORKSPACE_REFRESH_RECEIVER_AUTH',
-  'KILO_API_BEARER_ACCEPT',
-  'MODELS_HEALTH_RECEIVER_AUTH',
   'SCIM_SYNC_RECEIVER_AUTH',
-  'SECURITY_ANALYSIS_CALLBACK_RECEIVER_AUTH',
   'SECURITY_NOTIFICATIONS_RECEIVER_AUTH',
   'USAGE_RECEIPTS_RECEIVER_AUTH',
-  'USAGE_RECORD_AUTH',
   'USER_DATA_EXPORT_READY_RECEIVER_AUTH',
+] as const;
+const SWITCHES = [
+  ...PRODUCTION_STRICT_SELECTORS,
+  'BOT_SESSION_CALLBACK_RECEIVER_AUTH',
+  'CODE_REVIEW_STATUS_RECEIVER_AUTH',
+  'KILO_API_BEARER_ACCEPT',
+  'MODELS_HEALTH_RECEIVER_AUTH',
+  'SECURITY_ANALYSIS_CALLBACK_RECEIVER_AUTH',
+  'USAGE_RECORD_AUTH',
   'VERCEL_ENV',
   'VERCEL_TARGET_ENV',
 ] as const;
@@ -197,6 +216,7 @@ afterAll(() => {
 });
 
 beforeEach(() => {
+  mockStsConfig.STS_URL = STS_ISSUERS.staging;
   for (const name of SWITCHES) delete process.env[name];
   delete process.env.INTERNAL_AUTH_OBSERVATION_ENABLED;
   resetInternalAuthObservation();
@@ -276,33 +296,130 @@ function observations(): Record<string, unknown>[] {
   return observed.mock.calls.map(call => JSON.parse(String(call[0])) as Record<string, unknown>);
 }
 
-// Declared first: no test before these has fetched the key set.
-describe('a switch absent, empty or legacy', () => {
-  it.each([[undefined], [''], ['legacy']])('runs only the legacy check (%p)', async mode => {
-    if (mode !== undefined) process.env.SCIM_SYNC_RECEIVER_AUTH = mode;
-    const accepted = await authorize('scim_sync', secret);
-    expect(accepted.result).toEqual({ credential: 'legacy' });
-    expect(accepted.legacyCalls).toBe(1);
-    // A valid STS token is no credential here; nothing verifies it.
-    const withToken = await authorize('scim_sync', await bearer(SCIM));
-    await expectRefused(withToken, 401, { error: 'Unauthorized' });
-    expect(withToken.legacyCalls).toBe(1);
-    expect(keySetFetches).toEqual([]);
+describe('strict internal service edges', () => {
+  beforeEach(() => {
+    process.env.VERCEL_ENV = 'production';
+    process.env.VERCEL_TARGET_ENV = 'production';
+    mockStsConfig.STS_URL = STS_ISSUERS.production;
+    for (const selector of PRODUCTION_STRICT_SELECTORS) process.env[selector] = 'legacy';
+  });
+
+  const cases = [
+    ['byoc_credentials_read', 'web:byoc-credentials.read', 'cloud-agent-next', 'cloud-agent-next'],
+    [
+      'byoc_credentials_write',
+      'web:byoc-credentials.write',
+      'cloud-agent-next',
+      'cloud-agent-next',
+    ],
+    [
+      'hosted_workspace_refresh',
+      'web:hosted-workspace-pull-requests.refresh',
+      'cloud-agent-next',
+      'cloud-agent-next',
+    ],
+    [
+      'auto_routing_pool_pins',
+      'web:auto-routing.pool-pins.write',
+      'auto-routing-benchmark',
+      'auto-routing-benchmark',
+    ],
+    [
+      'usage_receipts',
+      'web:usage.receipts.read',
+      'auto-routing-benchmark',
+      'auto-routing-benchmark',
+    ],
+    [
+      'auto_routing_production_profile',
+      'web:auto-routing.production-profile.read',
+      'auto-routing-benchmark',
+      'auto-routing-benchmark',
+    ],
+    [
+      'compute_balance_alert',
+      'web:compute-balance-alert.send',
+      'container-usage-meter',
+      'container-usage-meter',
+    ],
+    ['glanceable_snapshot', 'web:glanceable-snapshot.read', 'notifications', 'notifications'],
+    [
+      'security_notifications',
+      'web:security-notifications.dispatch',
+      'cloudflare-security-sync',
+      'security-sync',
+    ],
+    [
+      'security_notifications',
+      'web:security-notifications.lifecycle',
+      'security-auto-analysis',
+      'security-auto-analysis',
+    ],
+    [
+      'user_data_exports_ready',
+      'web:user-data-exports.ready',
+      'user-data-export',
+      'user-data-export',
+    ],
+    ['scim_sync', 'web:scim.sync', 'cloudflare-scim-sync', 'scim-sync'],
+  ] as const satisfies readonly (readonly [InternalServiceEdge, string, string, string])[];
+
+  it.each(cases)('%s requires a scoped STS token for %s', async (edge, scope, workload, caller) => {
+    const legacy: Record<string, string> =
+      edge === 'auto_routing_production_profile'
+        ? { authorization: ['Bearer', 'retired-profile-fixture'].join(' ') }
+        : edge === 'glanceable_snapshot'
+          ? { 'x-internal-secret': internalApiSecret }
+          : secret;
+    const refused = await authorize(edge, legacy);
+    const response = await expectRefused(refused, 401);
+    expect(response.headers.get('www-authenticate')).toContain(
+      `${APP_URL}/.well-known/oauth-protected-resource/api/internal`
+    );
+    expect(refused.legacyCalls).toBe(0);
+
+    const claims = { scope, env: 'production', issuer: STS_ISSUERS.production };
+    const headers = await bearer({ workload, ...claims });
+    const wrongWorkload = await authorize(edge, await bearer({ workload: 'web', ...claims }));
+    await expectRefused(wrongWorkload, 403, { error: 'insufficient_scope' });
+    expect(wrongWorkload.legacyCalls).toBe(0);
+    const mixed = await authorize(edge, { ...headers, ...secret });
+    await expectRefused(mixed, 400, { error: 'invalid_request' });
+    expect(mixed.legacyCalls).toBe(0);
+    expect(observations()).toEqual([]);
+
+    expect(await authorize(edge, headers, edge)).toEqual({
+      result: { credential: 'sts', scope },
+      legacyCalls: 0,
+    });
+    expect(observations()).toEqual([expect.objectContaining({ route: edge, auth: 'sts', caller })]);
   });
 });
 
-describe('an unknown switch value', () => {
-  it.each([['STS'], ['sts-only'], ['bogus']])(
-    'refuses every request with 503 (%s)',
-    async value => {
-      process.env.SCIM_SYNC_RECEIVER_AUTH = value;
-      for (const headers of [secret, await bearer(SCIM), {}]) {
-        const outcome = await authorize('scim_sync', headers);
-        await expectRefused(outcome, 503, { error: 'Service unavailable' });
-        expect(outcome.legacyCalls).toBe(0);
-      }
-    }
-  );
+describe('an edge that retains its receiver switch', () => {
+  it('keeps staging SCIM on the legacy credential until its sender migrates', async () => {
+    process.env.VERCEL_ENV = 'preview';
+    process.env.VERCEL_TARGET_ENV = 'staging';
+    expect(await authorize('scim_sync', secret)).toEqual({
+      result: { credential: 'legacy' },
+      legacyCalls: 1,
+    });
+  });
+
+  it.each([undefined, '', 'legacy'])('keeps the legacy check in mode %p', async mode => {
+    if (mode !== undefined) process.env.CODE_REVIEW_STATUS_RECEIVER_AUTH = mode;
+    expect(await authorize('code_review_status', secret)).toEqual({
+      result: { credential: 'legacy' },
+      legacyCalls: 1,
+    });
+  });
+
+  it('fails closed on an invalid mode without invoking the legacy check', async () => {
+    process.env.CODE_REVIEW_STATUS_RECEIVER_AUTH = 'bogus';
+    const outcome = await authorize('code_review_status', secret);
+    await expectRefused(outcome, 503, { error: 'Service unavailable' });
+    expect(outcome.legacyCalls).toBe(0);
+  });
 });
 
 describe('code review callbacks', () => {
@@ -579,32 +696,9 @@ describe('scoped bot and security-analysis callback routes', () => {
   );
 });
 
-describe('dual', () => {
+describe('strict SCIM verification', () => {
   beforeEach(() => {
-    process.env.SCIM_SYNC_RECEIVER_AUTH = 'dual';
-  });
-
-  it('admits the granted workload with its scope and records a fixed sts line', async () => {
-    const outcome = await authorize('scim_sync', await bearer(SCIM), 'scim_user');
-    expect(outcome.result).toEqual({ credential: 'sts', scope: 'web:scim.sync' });
-    expect(outcome.legacyCalls).toBe(0);
-    expect(observations()).toEqual([
-      expect.objectContaining({ route: 'scim_user', auth: 'sts', caller: 'scim-sync' }),
-    ]);
-  });
-
-  it('keeps the legacy check for a secret, both header spellings, and for no credential', async () => {
-    const apiKey = await authorize('scim_sync', secret);
-    expect(apiKey.result).toEqual({ credential: 'legacy' });
-    const internalSecret = await authorize('scim_sync', {
-      'x-internal-secret': internalApiSecret,
-    });
-    expect(internalSecret.result).toEqual({ credential: 'legacy' });
-    const wrong = await authorize('scim_sync', { 'x-internal-api-key': 'wrong' });
-    await expectRefused(wrong, 401, { error: 'Unauthorized' });
-    const none = await authorize('scim_sync', {});
-    await expectRefused(none, 401, { error: 'Unauthorized' });
-    expect([apiKey, internalSecret, wrong, none].map(o => o.legacyCalls)).toEqual([1, 1, 1, 1]);
+    process.env.SCIM_SYNC_RECEIVER_AUTH = 'sts';
   });
 
   it.each([
@@ -663,29 +757,6 @@ describe('dual', () => {
     }
   });
 
-  it('without an STS deployment answers tokens 503 and keeps the secret', async () => {
-    // Production labels select the production issuer, which is not this process's STS_URL.
-    process.env.VERCEL_ENV = 'production';
-    process.env.VERCEL_TARGET_ENV = 'production';
-    await expectRefused(await authorize('scim_sync', await bearer(SCIM)), 503, {
-      error: 'Service unavailable',
-    });
-    expect((await authorize('scim_sync', secret)).result).toEqual({ credential: 'legacy' });
-  });
-});
-
-describe('sts', () => {
-  beforeEach(() => {
-    process.env.SCIM_SYNC_RECEIVER_AUTH = 'sts';
-  });
-
-  it('admits the granted token', async () => {
-    expect((await authorize('scim_sync', await bearer(SCIM))).result).toEqual({
-      credential: 'sts',
-      scope: 'web:scim.sync',
-    });
-  });
-
   it.each([
     ['the correct secret', secret],
     ['x-internal-secret', { 'x-internal-secret': internalApiSecret }],
@@ -712,11 +783,14 @@ describe('sts', () => {
 });
 
 describe('the legacy secret as a bearer (production profile)', () => {
+  beforeEach(() => {
+    process.env.AUTO_ROUTING_PRODUCTION_PROFILE_RECEIVER_AUTH = 'sts';
+  });
+
   const PROFILE = {
     workload: 'auto-routing-benchmark',
     scope: 'web:auto-routing.production-profile.read',
   };
-  const OPAQUE = 'opaque-legacy-secret';
 
   /**
    * The route's legacy check, as `production-profile/route.ts` runs it: the bearer compared with
@@ -754,118 +828,32 @@ describe('the legacy secret as a bearer (production profile)', () => {
     jwsSecret = await token({ ...PROFILE, key: otherKey });
   });
 
-  describe('under dual', () => {
-    beforeEach(() => {
-      process.env.AUTO_ROUTING_PRODUCTION_PROFILE_RECEIVER_AUTH = 'dual';
-    });
-
-    it('admits the exact legacy secret, opaque or JWS-shaped, as legacy', async () => {
-      for (const secret of [OPAQUE, jwsSecret]) {
-        const outcome = await profile({ authorization: `Bearer ${secret}` }, secret);
-        expect(outcome.result).toEqual({ credential: 'legacy' });
-        expect(outcome.legacyCalls).toBe(1);
-      }
-    });
-
-    it('admits a valid STS token after the legacy check refuses it', async () => {
-      const outcome = await profile(await bearer(PROFILE), jwsSecret);
-      expect(outcome.result).toEqual({ credential: 'sts', scope: PROFILE.scope });
-      expect(outcome.legacyCalls).toBe(1);
-    });
-
-    it('refuses a forged token, a wrong secret and a malformed bearer at STS, finally', async () => {
-      for (const headers of [
-        await bearer({ ...PROFILE, key: otherKey }),
-        { authorization: `Bearer ${OPAQUE}-wrong` },
-        { authorization: 'Bearer not-a-token' },
-      ]) {
-        const outcome = await profile(headers, jwsSecret);
-        const response = await expectRefused(outcome, 401, { error: 'invalid_token' });
-        expect(response.headers.get('www-authenticate')).toContain(CHALLENGE);
-        expect(outcome.legacyCalls).toBe(1);
-      }
-    });
-
-    it('refuses a bearer beside another legacy credential header with 400', async () => {
-      const outcome = await profile(
-        { authorization: `Bearer ${jwsSecret}`, 'x-internal-api-key': OPAQUE },
-        jwsSecret
-      );
-      await expectRefused(outcome, 400, { error: 'invalid_request' });
-      expect(outcome.legacyCalls).toBe(0);
-    });
-
-    it('depends on the legacy secret read for every bearer', async () => {
-      await expect(profile(await bearer(PROFILE), new Error('secret unavailable'))).rejects.toThrow(
-        'secret unavailable'
-      );
-    });
+  it('never reads the legacy secret: a valid token passes even when the read would fail', async () => {
+    const outcome = await profile(await bearer(PROFILE), new Error('secret unavailable'));
+    expect(outcome.result).toEqual({ credential: 'sts', scope: PROFILE.scope });
+    expect(outcome.legacyCalls).toBe(0);
   });
 
-  describe('under sts', () => {
-    beforeEach(() => {
-      process.env.AUTO_ROUTING_PRODUCTION_PROFILE_RECEIVER_AUTH = 'sts';
-    });
-
-    it('never reads the legacy secret: a valid token passes even when the read would fail', async () => {
-      const outcome = await profile(await bearer(PROFILE), new Error('secret unavailable'));
-      expect(outcome.result).toEqual({ credential: 'sts', scope: PROFILE.scope });
-      expect(outcome.legacyCalls).toBe(0);
-    });
-
-    it('refuses the exact legacy secret, opaque or JWS-shaped, at STS', async () => {
-      for (const secret of [OPAQUE, jwsSecret]) {
-        const outcome = await profile({ authorization: `Bearer ${secret}` }, secret);
-        await expectRefused(outcome, 401, { error: 'invalid_token' });
-        expect(outcome.legacyCalls).toBe(0);
-      }
-    });
-
-    it('refuses no credential with 401 and the challenge', async () => {
-      const outcome = await profile({}, jwsSecret);
-      const response = await expectRefused(outcome, 401, { error: 'Unauthorized' });
-      expect(response.headers.get('www-authenticate')).toBe(`Bearer ${CHALLENGE}`);
-      expect(outcome.legacyCalls).toBe(0);
-    });
+  it('refuses an exact legacy match even when the secret looks like a signed JWT', async () => {
+    const outcome = await profile({ authorization: `Bearer ${jwsSecret}` }, jwsSecret);
+    const response = await expectRefused(outcome, 401, { error: 'invalid_token' });
+    expect(response.headers.get('www-authenticate')).toContain(CHALLENGE);
+    expect(outcome.legacyCalls).toBe(0);
   });
 });
 
 describe('per-edge scopes and workloads', () => {
+  beforeEach(() => {
+    process.env.BYOC_CREDENTIALS_RECEIVER_AUTH = 'sts';
+  });
+
   it('keeps BYOC reads and writes apart', async () => {
-    process.env.BYOC_CREDENTIALS_RECEIVER_AUTH = 'dual';
     const read = { workload: 'cloud-agent-next', scope: 'web:byoc-credentials.read' };
     expect((await authorize('byoc_credentials_read', await bearer(read))).result).toEqual({
       credential: 'sts',
       scope: read.scope,
     });
     await expectRefused(await authorize('byoc_credentials_write', await bearer(read)), 403);
-  });
-
-  it('admits each security notification sender with its own scope only', async () => {
-    process.env.SECURITY_NOTIFICATIONS_RECEIVER_AUTH = 'dual';
-    const dispatch = {
-      workload: 'cloudflare-security-sync',
-      scope: 'web:security-notifications.dispatch',
-    };
-    const lifecycle = {
-      workload: 'security-auto-analysis',
-      scope: 'web:security-notifications.lifecycle',
-    };
-    expect((await authorize('security_notifications', await bearer(dispatch))).result).toEqual({
-      credential: 'sts',
-      scope: dispatch.scope,
-    });
-    expect((await authorize('security_notifications', await bearer(lifecycle))).result).toEqual({
-      credential: 'sts',
-      scope: lifecycle.scope,
-    });
-    await expectRefused(
-      await authorize(
-        'security_notifications',
-        await bearer({ ...dispatch, workload: lifecycle.workload })
-      ),
-      403
-    );
   });
 
   it('restricts the model health route to the dedicated workload and never reads the old key in STS mode', async () => {
@@ -887,7 +875,7 @@ describe('per-edge scopes and workloads', () => {
 
 describe('an unreachable STS key set', () => {
   it('answers STS tokens 503 with Retry-After and never runs the legacy check', async () => {
-    process.env.SCIM_SYNC_RECEIVER_AUTH = 'dual';
+    process.env.SCIM_SYNC_RECEIVER_AUTH = 'sts';
     keySetUp = false;
     try {
       let load: typeof authorizeInternalServiceRequest | undefined;
@@ -919,8 +907,8 @@ describe('an unreachable STS key set', () => {
 
 describe('one verifier for every edge', () => {
   it('fetches the STS key set once across edges and the usage record routes', async () => {
-    process.env.SCIM_SYNC_RECEIVER_AUTH = 'dual';
-    process.env.BYOC_CREDENTIALS_RECEIVER_AUTH = 'dual';
+    process.env.SCIM_SYNC_RECEIVER_AUTH = 'sts';
+    process.env.BYOC_CREDENTIALS_RECEIVER_AUTH = 'sts';
     process.env.USAGE_RECORD_AUTH = 'dual';
     let shared: typeof SharedAuth | undefined;
     let usage: typeof UsageRecordAuth | undefined;
@@ -1036,6 +1024,10 @@ describe('the usage record writers (USAGE_RECORD_AUTH=dual)', () => {
 });
 
 describe('security notifications bind each scope to its body', () => {
+  beforeEach(() => {
+    process.env.SECURITY_NOTIFICATIONS_RECEIVER_AUTH = 'sts';
+  });
+
   const lifecycleBody = {
     event: 'analysis_completed',
     findingId: crypto.randomUUID(),
@@ -1060,10 +1052,6 @@ describe('security notifications bind each scope to its body', () => {
     workload: 'security-auto-analysis',
     scope: 'web:security-notifications.lifecycle',
   };
-
-  beforeEach(() => {
-    process.env.SECURITY_NOTIFICATIONS_RECEIVER_AUTH = 'dual';
-  });
 
   it('admits a lifecycle event under the lifecycle scope', async () => {
     const response = await post(LIFECYCLE, lifecycleBody);
@@ -1092,42 +1080,37 @@ describe('security notifications bind each scope to its body', () => {
 describe('the /api/internal protected-resource metadata', () => {
   const METADATA_URL = `${ORIGIN}/.well-known/oauth-protected-resource/api/internal`;
 
-  it('advertises the Watch mint and Claude payer-state scopes even when no receiver switches are enabled', async () => {
-    process.env.SCIM_SYNC_RECEIVER_AUTH = 'bogus';
-    const response = await internalResourceMetadata();
-    expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({
-      scopes_supported: ['web:bot-token.watch.mint', 'web:claude-billing.payer-state.read'],
-    });
-  });
-
-  it('describes the enabled edges with this deployment issuer only', async () => {
-    process.env.SCIM_SYNC_RECEIVER_AUTH = 'dual';
-    process.env.SECURITY_NOTIFICATIONS_RECEIVER_AUTH = 'sts';
-    process.env.BYOC_CREDENTIALS_RECEIVER_AUTH = 'legacy';
+  it('advertises production strict scopes without a selector and includes enabled dual scopes', async () => {
+    process.env.CODE_REVIEW_STATUS_RECEIVER_AUTH = 'dual';
+    process.env.VERCEL_ENV = 'production';
+    process.env.VERCEL_TARGET_ENV = 'production';
+    mockStsConfig.STS_URL = STS_ISSUERS.production;
     const before = keySetFetches.length;
 
     const response = await internalResourceMetadata();
 
     expect(response.status).toBe(200);
     expect(response.headers.get('cache-control')).toBe('no-store');
-    expect(await response.json()).toEqual({
-      resource: `${ORIGIN}/api/internal`,
-      authorization_servers: [STS_ISSUERS.staging],
-      scopes_supported: [
+    const metadata = (await response.json()) as { scopes_supported: string[] };
+    expect(metadata).toEqual({
+      resource: `${APP_URL}/api/internal`,
+      authorization_servers: [STS_ISSUERS.production],
+      scopes_supported: expect.arrayContaining([
         'web:bot-token.watch.mint',
         'web:claude-billing.payer-state.read',
+        'web:byoc-credentials.read',
         'web:scim.sync',
         'web:security-notifications.dispatch',
         'web:security-notifications.lifecycle',
-      ],
+        'web:code-review.status-callback',
+      ]),
       bearer_methods_supported: ['header'],
     });
+    expect(metadata.scopes_supported).not.toContain('web:models-health.read');
     expect(keySetFetches).toHaveLength(before);
   });
 
   it('is a 404 without an STS deployment', async () => {
-    process.env.SCIM_SYNC_RECEIVER_AUTH = 'sts';
     process.env.VERCEL_ENV = 'production';
     process.env.VERCEL_TARGET_ENV = 'production';
 
@@ -1157,7 +1140,6 @@ describe('the /api/internal protected-resource metadata', () => {
 
   it('stays separate from the UTS kilo-api document at the origin root', async () => {
     process.env.SCIM_SYNC_RECEIVER_AUTH = 'sts';
-
     const refused = await authorize('scim_sync', {});
 
     const challenge = (refused.result as Response).headers.get('www-authenticate') ?? '';
@@ -1203,8 +1185,6 @@ describe('a local run naming the loopback issuer sts-local serves', () => {
   });
 
   it('names the local issuer in the protected-resource metadata', async () => {
-    process.env.SCIM_SYNC_RECEIVER_AUTH = 'dual';
-
     const document = (await (await internalResourceMetadata()).json()) as {
       authorization_servers: string[];
     };

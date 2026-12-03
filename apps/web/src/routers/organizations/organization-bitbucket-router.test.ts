@@ -28,7 +28,10 @@ import type {
 } from '@/routers/test-utils';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import type { BitbucketRepositoryListResult } from '@/lib/integrations/platforms/bitbucket/token-service-client';
+import type {
+  BitbucketRepositoryListOutcome,
+  BitbucketRepositoryListResult,
+} from '@/lib/integrations/platforms/bitbucket/token-service-client';
 import type * as TokenServiceClientModule from '@/lib/integrations/platforms/bitbucket/token-service-client';
 import type * as BitbucketRepositoryCacheModule from '@/lib/integrations/platforms/bitbucket/repository-cache';
 import {
@@ -39,7 +42,12 @@ import {
 import { generateBotUserId } from '@/lib/bot-users/types';
 
 const mockFetchBitbucketRepositoriesFromTokenService =
-  jest.fn<(kiloUserId: string, organizationId: string) => Promise<BitbucketRepositoryListResult>>();
+  jest.fn<
+    (
+      kiloUserId: string,
+      organizationId: string
+    ) => Promise<BitbucketRepositoryListResult | BitbucketRepositoryListOutcome>
+  >();
 const mockDeleteBitbucketWorkspaceWebhooksFromTokenService =
   jest.fn<(input: unknown) => Promise<unknown>>();
 const mockScheduleBitbucketRepositoryCachePrime =
@@ -57,7 +65,7 @@ jest.mock('@/lib/integrations/platforms/bitbucket/token-service-client', () => (
   ).BitbucketRepositorySchema,
   deleteBitbucketWorkspaceWebhooksFromTokenService:
     mockDeleteBitbucketWorkspaceWebhooksFromTokenService,
-  fetchBitbucketWorkspaceAccessTokenRepositoriesFromTokenService:
+  fetchBitbucketWorkspaceAccessTokenRepositoriesOutcome:
     mockFetchBitbucketRepositoriesFromTokenService,
 }));
 
@@ -761,16 +769,19 @@ describe('organization Bitbucket router', () => {
         .delete(organization_memberships)
         .where(eq(organization_memberships.kilo_user_id, refreshManager.id));
       return {
-        status: 'available',
-        repositories: [
-          {
-            id: '33333333-3333-4333-8333-333333333333',
-            workspaceUuid: WORKSPACE_UUID,
-            name: 'Web',
-            fullName: 'acme/web',
-            private: false,
-          },
-        ],
+        result: {
+          status: 'available',
+          repositories: [
+            {
+              id: '33333333-3333-4333-8333-333333333333',
+              workspaceUuid: WORKSPACE_UUID,
+              name: 'Web',
+              fullName: 'acme/web',
+              private: false,
+            },
+          ],
+        },
+        refusal: false,
       };
     });
     const caller = await createCallerForUser(refreshManager.id);

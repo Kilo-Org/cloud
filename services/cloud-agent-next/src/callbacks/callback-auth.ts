@@ -179,8 +179,13 @@ export async function callbackAuth(
   pinnedWebhookAuth?: CallbackJob['webhookAuth']
 ): Promise<CallbackAuth> {
   const stored: Record<string, string> = { 'Content-Type': 'application/json', ...target.headers };
-  const route = callbackRouteOf(target.url);
-  if (route === null) return { kind: 'headers', headers: stored };
+  const route =
+    callbackRouteOf(target.url) ??
+    (env.CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST === 'binding' &&
+    target.url === 'http://localhost:8793/api/callbacks/execution'
+      ? CALLBACK_ROUTES.find(route => route.switch === 'CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST')
+      : undefined);
+  if (!route) return { kind: 'headers', headers: stored };
   const configured = env[route.switch];
   const isWebhook = route.switch === 'CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST';
   // An unpinned job was enqueued before the STS rollout or while the switch was off.

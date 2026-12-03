@@ -8,7 +8,7 @@ declare global {
     STS?: Service & BundleBinding;
     /**
      * The credentials `POST /api/callbacks/execution` accepts (src/util/callback-sts.ts). The
-     * production config sets `legacy-and-sts`; unset is `legacy-only`.
+     * production config sets `sts-only`; the development binding uses `binding-only`.
      */
     EXECUTION_CALLBACK_CREDENTIAL_ACCEPT?: string;
   }

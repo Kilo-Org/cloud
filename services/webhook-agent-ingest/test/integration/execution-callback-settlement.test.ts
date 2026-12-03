@@ -9,6 +9,7 @@ import {
 import type { MintRequest } from '@kilocode/sts-contracts';
 import { deriveCallbackToken } from '@kilocode/worker-utils';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
+import { deliverCallbackJob } from '../../../cloud-agent-next/src/callbacks/delivery.js';
 import type { CallbackJob, CallbackTarget } from '../../../cloud-agent-next/src/callbacks/types.js';
 import { CALLBACK_OUTBOX_PREFIX } from '../../../cloud-agent-next/src/control-plane/session/callbacks.js';
 import type { SandboxSessionV2 } from '../../../cloud-agent-next/src/control-plane/session/session-do.js';
@@ -30,6 +31,12 @@ import {
 import type { WebhookDeliveryMessage } from '../../src/util/queue';
 import { serviceClaims, signToken, testSigner, type TestSigner } from '../unit/sts-token-fixture';
 import { observeCallbackQueue } from '../__tests__/callback-test-worker';
+
+declare global {
+  interface Env {
+    WEBHOOK_EXECUTION_FIXTURE: Fetcher;
+  }
+}
 
 const ownerId = 'callback-fixture-user';
 const namespace = `user/${ownerId}`;
@@ -80,8 +87,7 @@ beforeAll(async () => {
   Object.defineProperties(env, {
     ENVIRONMENT: { configurable: true, value: 'development' },
     STS_ENVIRONMENT: { configurable: true, value: 'production' },
-    EXECUTION_CALLBACK_CREDENTIAL_ACCEPT: { configurable: true, value: 'legacy-and-sts' },
-    CALLBACK_TOKEN_SECRET: { configurable: true, value: { get: async () => callbackSecret } },
+    EXECUTION_CALLBACK_CREDENTIAL_ACCEPT: { configurable: true, value: 'sts-only' },
   });
   vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
     const request = new Request(input, init);
@@ -112,12 +118,7 @@ beforeAll(async () => {
 
 afterAll(() => {
   vi.unstubAllGlobals();
-  for (const name of [
-    'ENVIRONMENT',
-    'STS_ENVIRONMENT',
-    'EXECUTION_CALLBACK_CREDENTIAL_ACCEPT',
-    'CALLBACK_TOKEN_SECRET',
-  ]) {
+  for (const name of ['ENVIRONMENT', 'STS_ENVIRONMENT', 'EXECUTION_CALLBACK_CREDENTIAL_ACCEPT']) {
     Reflect.deleteProperty(env, name);
   }
 });
@@ -211,6 +212,7 @@ async function dispatch(
     prior?: Prepared;
     expectRetry?: boolean;
     readFailure?: 'getRequest' | 'getConfig';
+    callbackOrigin?: string;
   } = {}
 ): Promise<Prepared> {
   let prepared: Prepared | undefined;
@@ -249,9 +251,8 @@ async function dispatch(
                 };
               },
             },
-      WEBHOOK_AGENT_URL: receiverOrigin,
+      WEBHOOK_AGENT_URL: options.callbackOrigin ?? receiverOrigin,
       ENVIRONMENT: 'development',
-      CALLBACK_TOKEN_SECRET: { get: async () => callbackSecret },
       INTERNAL_API_SECRET: { get: async () => internalSecret },
       WEBHOOK_TOKEN_CACHE: {
         get: async () => FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN,
@@ -336,10 +337,10 @@ async function startMessage(agent: AgentStub, webhookAuth?: 'sts') {
   return messageId;
 }
 
-it('redelivers a persisted legacy-compatible target through STS and settles once', async () => {
+it('redelivers a persisted capability-only target through STS and settles once', async () => {
   const request = await capture();
   const { sessionId, stored } = await dispatch(request.requestId);
-  expect(stored.headers).toHaveProperty('X-Callback-Token');
+  expect(new Headers(stored.headers).has('x-callback-token')).toBe(false);
   expect(await rawRow(request)).toMatchObject({
     process_status: 'inprogress',
     cloud_agent_session_id: sessionId,
@@ -398,6 +399,51 @@ it('redelivers a persisted legacy-compatible target through STS and settles once
   expect(await writeCount(request)).toBe(1);
 }, 20_000);
 
+it('settles a development target through the caller-bound service, not HTTP', async () => {
+  const request = await capture();
+  const prepared = await dispatch(request.requestId, { callbackOrigin: 'http://localhost:8793' });
+  const url = `http://localhost:8793${callbackPath}`;
+  expect(prepared.stored.url).toBe(url);
+  const payload = {
+    sessionId: prepared.sessionId,
+    cloudAgentSessionId: prepared.sessionId,
+    executionId: 'fixture-execution',
+    status: 'failed' as const,
+  };
+  await countSettlementWrites(request.trigger);
+  Object.defineProperty(env, 'EXECUTION_CALLBACK_CREDENTIAL_ACCEPT', {
+    configurable: true,
+    value: 'binding-only',
+  });
+  try {
+    const headers = new Headers(prepared.stored.headers);
+    headers.set('content-type', 'application/json');
+    headers.set('authorization', `Bearer ${await signCallback()}`);
+    const withoutProps = await SELF.fetch(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+    });
+    expect(withoutProps.status).toBe(401);
+    expect(await writeCount(request)).toBe(0);
+    await expect(
+      deliverCallbackJob(prepared.stored, payload, 1, {
+        env: {
+          CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST: 'binding',
+          WEBHOOK_AGENT_INGEST: env.WEBHOOK_EXECUTION_FIXTURE,
+        },
+      })
+    ).resolves.toEqual({ type: 'success' });
+    expect(await rawRow(request)).toMatchObject({ process_status: 'failed' });
+    expect(await writeCount(request)).toBe(1);
+  } finally {
+    Object.defineProperty(env, 'EXECUTION_CALLBACK_CREDENTIAL_ACCEPT', {
+      configurable: true,
+      value: 'sts-only',
+    });
+  }
+});
+
 it.each(['legacy', 'sts'] as const)(
   'does not bypass the execution capability check for a persisted target in %s mode',
   async mode => {
@@ -434,45 +480,25 @@ it.each(['legacy', 'sts'] as const)(
       callback_capability_expires_at: null,
     });
     await countSettlementWrites(request.trigger);
+    const headers = new Headers(target.headers);
     if (mode === 'sts') {
-      const headers = new Headers(target.headers);
       headers.delete('x-callback-token');
       headers.set('authorization', `Bearer ${await signCallback()}`);
-      headers.set('content-type', 'application/json');
-      const response = await SELF.fetch(`http://localhost${callbackPath}`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          sessionId: prepared.sessionId,
-          cloudAgentSessionId: prepared.sessionId,
-          executionId: 'fixture',
-          status: 'completed',
-        }),
-      });
-      expect(response.status).toBe(403);
-      expect(await rawRow(request)).toEqual(before);
-      expect(await writeCount(request)).toBe(0);
-      return;
     }
-
-    const deliveries = observeCallbackQueue({
-      STS: sts,
-      CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST: mode,
+    headers.set('content-type', 'application/json');
+    const response = await SELF.fetch(`http://localhost${callbackPath}`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        sessionId: prepared.sessionId,
+        cloudAgentSessionId: prepared.sessionId,
+        executionId: 'fixture',
+        status: 'completed',
+      }),
     });
-    await abortAllDurableObjects();
-    const agent = agentFor(prepared.sessionId);
-    const lastMessageId = await startMessage(agent);
-    await agent.onOutcome({ sessionId: prepared.sessionId, status: 'completed', lastMessageId });
-    await waitFor(() => expect(deliveries[0]?.disposition).toEqual({ type: 'ack' }));
-    expect(deliveries).toHaveLength(1);
-    expect(deliveries[0]?.job.target).toEqual(target);
-    const posted = wire.find(d => d.headers.get('x-webhook-request-id') === request.requestId);
-    expect(posted?.status).toBe(200);
-    expect(posted?.headers.has('x-callback-token')).toBe(true);
-    expect(posted?.headers.has('authorization')).toBe(false);
-    expect(posted?.headers.has(CALLBACK_CAPABILITY_HEADER)).toBe(false);
-    expect(await rawRow(request)).toMatchObject({ process_status: 'success' });
-    expect(await writeCount(request)).toBe(1);
+    expect(response.status).toBe(mode === 'sts' ? 403 : 401);
+    expect(await rawRow(request)).toEqual(before);
+    expect(await writeCount(request)).toBe(0);
   },
   20_000
 );
@@ -480,8 +506,9 @@ it.each(['legacy', 'sts'] as const)(
 it('settles once when two authenticated callbacks reach the request concurrently', async () => {
   const request = await capture();
   const prepared = await dispatch(request.requestId);
-  const callbackToken = prepared.stored.headers?.['X-Callback-Token'];
-  if (!callbackToken) throw new Error('Missing stored legacy token');
+  const capability = new Headers(prepared.stored.headers).get(CALLBACK_CAPABILITY_HEADER);
+  if (!capability) throw new Error('Missing stored capability');
+  const authorization = `Bearer ${await signCallback()}`;
   const trigger = request.trigger;
   await countSettlementWrites(trigger);
 
@@ -494,18 +521,13 @@ it('settles once when two authenticated callbacks reach the request concurrently
   }
   const routeEnv = {
     ENVIRONMENT: 'development',
-    EXECUTION_CALLBACK_CREDENTIAL_ACCEPT: 'legacy-and-sts',
-    CALLBACK_TOKEN_SECRET: { get: async () => callbackSecret },
+    STS_ENVIRONMENT: 'production',
+    EXECUTION_CALLBACK_CREDENTIAL_ACCEPT: 'sts-only',
     TRIGGER_DO: {
       idFromName: () => trigger.id,
       get: () => ({
-        async getRequest(requestId: string) {
-          const result = await trigger.getRequest(requestId);
-          await rendezvous();
-          return result;
-        },
-        updateRequest: (...args: Parameters<TriggerDO['updateRequest']>) =>
-          trigger.updateRequest(...args),
+        hasLiveCallbackCapability: (...args: Parameters<TriggerDO['hasLiveCallbackCapability']>) =>
+          trigger.hasLiveCallbackCapability(...args),
         async settleExecutionCallback(...args: Parameters<TriggerDO['settleExecutionCallback']>) {
           await rendezvous();
           return trigger.settleExecutionCallback(...args);
@@ -523,7 +545,8 @@ it('settles once when two authenticated callbacks reach the request concurrently
             'x-webhook-namespace': namespace,
             'x-webhook-trigger-id': triggerId,
             'x-webhook-request-id': request.requestId,
-            'X-Callback-Token': callbackToken,
+            Authorization: authorization,
+            [CALLBACK_CAPABILITY_HEADER]: capability,
           },
           body: JSON.stringify({
             sessionId: prepared.sessionId,

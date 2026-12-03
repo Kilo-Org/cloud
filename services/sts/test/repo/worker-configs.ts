@@ -710,6 +710,7 @@ type BindingEdge = {
   caller: string;
   binding: string;
   service: string;
+  devService?: string;
   entrypoint?: string;
   envs: readonly (string | null)[];
 };
@@ -719,7 +720,8 @@ const BINDING_EDGES: readonly BindingEdge[] = [
     caller: 'cloud-agent-next',
     binding: 'WEBHOOK_AGENT_INGEST',
     service: 'cloudflare-webhook-agent-ingest',
-    envs: [null],
+    devService: 'cloudflare-webhook-agent-ingest-dev',
+    envs: [null, 'dev'],
   },
   {
     caller: 'cloud-agent-next',
@@ -779,7 +781,17 @@ function serviceBindingCallerProblems(
         problems.push(`${where}: a preview may not set service binding caller props`);
       } else if (!props.success) {
         problems.push(`${where}: props must contain exactly caller`);
-      } else if (binding.service !== receiver) {
+      } else if (
+        binding.service !== receiver &&
+        !BINDING_EDGES.some(
+          edge =>
+            block.env === 'dev' &&
+            edge.caller === caller &&
+            edge.binding === binding.binding &&
+            edge.service === receiver &&
+            edge.devService === binding.service
+        )
+      ) {
         problems.push(`${where}: caller props may bind only ${receiver}, not ${binding.service}`);
       } else if (props.data.caller !== caller) {
         problems.push(`${where}: props.caller must match its top-level name ${caller}`);
@@ -792,6 +804,7 @@ function serviceBindingCallerProblems(
   for (const edge of BINDING_EDGES) {
     if (edge.caller !== caller) continue;
     for (const env of edge.envs) {
+      const service = env === 'dev' ? (edge.devService ?? edge.service) : edge.service;
       const block = blocks.find(candidate => !candidate.preview && candidate.env === env);
       const matching = block?.bindings.services?.filter(
         binding =>
@@ -801,13 +814,13 @@ function serviceBindingCallerProblems(
       if (
         matching?.length !== 1 ||
         binding?.binding !== edge.binding ||
-        binding.service !== edge.service ||
+        binding.service !== service ||
         binding.entrypoint !== edge.entrypoint ||
         binding.environment !== undefined ||
         binding.props?.caller !== caller
       ) {
         const where = block?.where ?? `${worker.path} (env.${env})`;
-        problems.push(`${where}: ${edge.binding} must bind ${edge.service} as ${caller}`);
+        problems.push(`${where}: ${edge.binding} must bind ${service} as ${caller}`);
       }
     }
     for (const block of blocks) {

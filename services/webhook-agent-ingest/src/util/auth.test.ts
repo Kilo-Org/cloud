@@ -184,7 +184,7 @@ it('admits legacy trigger and callback traffic in the production dual modes', as
     bearer_methods_supported: ['header'],
     scopes_supported: ['webhook-agent-ingest:internal.call'],
   });
-  expect(vars).toHaveProperty('EXECUTION_CALLBACK_CREDENTIAL_ACCEPT', 'legacy-and-sts');
+  expect(vars).toHaveProperty('EXECUTION_CALLBACK_CREDENTIAL_ACCEPT', 'sts-only');
   const callback = await call(undefined, '/api/callbacks/execution');
   await expect(callback.json()).resolves.toEqual({ reached: 'callbacks' });
 

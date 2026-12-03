@@ -19,7 +19,7 @@ describe('webhook-agent-ingest wrangler.jsonc secrets', () => {
       INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
       STS_ENVIRONMENT: 'production',
       STS_RESOURCE_ORIGIN: 'https://hooks.kilosessions.ai',
-      EXECUTION_CALLBACK_CREDENTIAL_ACCEPT: 'legacy-and-sts',
+      EXECUTION_CALLBACK_CREDENTIAL_ACCEPT: 'sts-only',
       KILOCODE_BACKEND_BASE_URL: 'https://api.kilo.ai',
       WEBHOOK_AGENT_URL: 'https://hooks.kilosessions.ai',
       KILOCLAW_API_URL: 'https://claw.kilosessions.ai',
@@ -52,6 +52,7 @@ describe('webhook-agent-ingest wrangler.jsonc secrets', () => {
     expect(dev.name).toBe('cloudflare-webhook-agent-ingest-dev');
     expect(dev.vars).toEqual({
       ENVIRONMENT: 'development',
+      EXECUTION_CALLBACK_CREDENTIAL_ACCEPT: 'binding-only',
       KILOCODE_BACKEND_BASE_URL: 'http://localhost:3000',
       KILOCLAW_API_URL: 'http://localhost:8795',
       WEBHOOK_AGENT_URL: 'http://localhost:8793',

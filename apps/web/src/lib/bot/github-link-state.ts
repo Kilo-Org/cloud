@@ -1,4 +1,6 @@
 import 'server-only';
+import { createHash } from 'node:crypto';
+import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import { createSignedToken, verifySignedToken } from '@/lib/signed-token';
 import { z } from 'zod';
 
@@ -67,4 +69,30 @@ export async function verifyGitHubBotLinkState(
     ttlSeconds: STATE_TTL_SECONDS,
     parse: parseGitHubBotLinkState,
   });
+}
+
+export async function rememberGitHubBotConsent(
+  state: string,
+  organizationId: string | null
+): Promise<void> {
+  const redis = await getRedisClient();
+  await redis.set(
+    `github-bot-consent:${createHash('sha256').update(state).digest('hex')}`,
+    { organizationId },
+    { ex: STATE_TTL_SECONDS }
+  );
+}
+
+export async function consumeGitHubBotConsent(
+  state: string,
+  organizationId: string | null
+): Promise<boolean> {
+  const redis = await getRedisClient();
+  const consent = await redis.getdel(
+    `github-bot-consent:${createHash('sha256').update(state).digest('hex')}`
+  );
+  return (
+    z.object({ organizationId: z.uuid().nullable() }).safeParse(consent).data?.organizationId ===
+    organizationId
+  );
 }

@@ -33,6 +33,8 @@ import {
 } from '@/lib/slack-bot/gitlab-repository-context';
 import { recordBotRequestCloudAgentSession } from '@/lib/bot/request-logging';
 import { resolveOrganizationBotModel } from '@/lib/bot/organization-model';
+import { botInferenceAuthorization } from './inference-authorization';
+import { generateApiToken } from '@/lib/auth/kilo-token-signing';
 
 type AgentOptions = {
   instructions: string;
@@ -66,6 +68,10 @@ jest.mock('ai', () => ({
 jest.mock('@ai-sdk/openai-compatible', () => ({
   createOpenAICompatible: () => ({ chatModel: jest.fn() }),
 }));
+jest.mock('./inference-authorization', () => ({
+  botInferenceAuthorization: jest.fn(async () => null),
+}));
+jest.mock('@/lib/bot/state', () => ({ getBotState: jest.fn() }));
 jest.mock('@/lib/bot/platforms', () => ({
   getBotPlatform: async () => ({
     documentationUrl: 'https://kilo.ai/docs',
@@ -149,7 +155,7 @@ jest.mock('@kilocode/web-shared/lib/constants', () => ({
   APP_URL: 'https://app.example.test',
 }));
 jest.mock('@/lib/auth/kilo-token-signing', () => ({
-  generateApiToken: async () => 'auth-token',
+  generateApiToken: jest.fn(async () => 'auth-token'),
   generateCloudAgentWorkflowToken: async () => 'workflow-token',
   TOKEN_EXPIRY: { oneHour: 3600 },
 }));
@@ -473,6 +479,18 @@ it('says nothing about attachments when none were referenced', async () => {
   await runBotAgent(runParams());
 
   expect(mockGenerate.mock.calls[0]?.[0]).toEqual({ prompt: 'Review the current pull request' });
+});
+
+it('does not sign the legacy inference credential when a UTS sender is armed', async () => {
+  jest.mocked(generateApiToken).mockClear();
+  jest.mocked(botInferenceAuthorization).mockResolvedValueOnce({
+    baseURL: 'https://gateway.example.test/api/openrouter',
+    fetch: globalThis.fetch,
+  });
+  mockGenerate.mockResolvedValueOnce({ text: 'answer' });
+  const result = await runBotAgent(runParams('slack'));
+  expect(result.finalText).toBe('answer');
+  expect(generateApiToken).not.toHaveBeenCalled();
 });
 
 describe.each(['slack', 'linear'] as const)('%s repository selection', platform => {

@@ -114,7 +114,11 @@ describe('UTS deployment selection', () => {
   test.each(Object.values(KILO_API_UTS_SCOPES))('uses the owner entry for %s', scope => {
     const entry = utsScopeEntry(scope);
     expect(entry?.audience).toBe('kilo-api');
-    if (scope === KILO_API_UTS_SCOPES.deliveryManage) {
+    if (
+      scope === KILO_API_UTS_SCOPES.deliveryManage ||
+      scope === KILO_API_UTS_SCOPES.cloudAgentSessionHistoryHydrate
+    ) {
+      // Mobile-only authorities: no CLI or extension client is named.
       expect(entry?.allowedClients).toEqual([KILO_MOBILE_CLIENT_ID]);
     } else {
       expect(

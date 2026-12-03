@@ -21,6 +21,7 @@ import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import { isOwnerByokModelId } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/owner-byok-model-id';
 import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import {
+  allowsAnonymousCustomLlm,
   findCustomLlm,
   isPublicCustomLlm,
 } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
@@ -410,6 +411,10 @@ export async function handleLlmProxyRequest(
     !isPrivateCustomLlm &&
     (await isFreeModel(servedModelLowerCased)) &&
     !(await isOwnerByokModelId(effectiveModelIdLowerCased));
+  // A free public custom LLM can still require authentication; signed-in callers keep the free
+  // model rate limits.
+  const allowsAnonymousCaller =
+    isPubliclyFreeModel && (customLlm === null || allowsAnonymousCustomLlm(customLlm.definition));
 
   // Bouncer takes a bare IP literal. Normalize once here and reuse the value for
   // the report-only decide call and the usage event, which share this request.
@@ -418,6 +423,9 @@ export async function handleLlmProxyRequest(
   if (isPubliclyFreeModel) {
     const freeModelCaller = await callerPromise;
     if (freeModelCaller.kind === 'rejected') return freeModelCaller.response;
+    if (freeModelCaller.kind === 'anonymous' && !allowsAnonymousCaller) {
+      return paidModelAuthRequiredResponse();
+    }
     const rateLimited = await freeModelRateLimitRejection({
       request,
       caller: freeModelCaller,
@@ -431,7 +439,7 @@ export async function handleLlmProxyRequest(
   const caller = await callerPromise;
   authSpan.end();
   if (caller.kind === 'rejected') return caller.response;
-  if (caller.kind === 'anonymous' && !isPubliclyFreeModel) return paidModelAuthRequiredResponse();
+  if (caller.kind === 'anonymous' && !allowsAnonymousCaller) return paidModelAuthRequiredResponse();
   const { user } = caller;
   const organizationId = caller.kind === 'signed-in' ? caller.organizationId : undefined;
   const botId = caller.kind === 'signed-in' ? caller.botId : undefined;

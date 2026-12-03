@@ -10,6 +10,7 @@ const mockGrantLiveness = jest.fn();
 let mockDeadlineMs: number | undefined;
 /** Account ids whose read runs a real query that fails in the database. */
 const mockFailingAccountReads = new Set<string>();
+let mockReplicaSelect: typeof db.select | undefined;
 
 // The direct route calls below, and the UTS browser-session cookie read, use `headers()`; tRPC and
 // the REST wrapper otherwise pass their request.
@@ -70,6 +71,19 @@ jest.mock('@sentry/nextjs', () => ({
   setTag: (...args: unknown[]) => mockSetTag(...args),
 }));
 
+jest.mock('@kilocode/web-shared/lib/drizzle', () => {
+  const actual = jest.requireActual<typeof WebDb>('@kilocode/web-shared/lib/drizzle');
+  return {
+    ...actual,
+    readDb: new Proxy(actual.readDb, {
+      get(target, property) {
+        if (property === 'select' && mockReplicaSelect !== undefined) return mockReplicaSelect;
+        return Reflect.get(target, property, target);
+      },
+    }),
+  };
+});
+
 // The account read is real. For a listed id it adds a condition the database rejects, so the
 // failure is Drizzle's own query error, carrying the SQL and its parameters (the account id).
 jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => {
@@ -92,7 +106,16 @@ jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => {
   };
 });
 
-import { afterEach, beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
+const mockPage = jest.fn();
+jest.mock('@/lib/session-ingest-client', () => ({
+  ...jest.requireActual('@/lib/session-ingest-client'),
+  fetchSessionMessagesPage: (...args: unknown[]) => mockPage(...args),
+}));
+jest.mock('@/lib/auth/interactive-session-ingest', () => ({
+  ...jest.requireActual('@/lib/auth/interactive-session-ingest'),
+  sessionIngestUserCredential: async () => 'session-ingest-fixture-user',
+}));
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
 import { NextRequest } from 'next/server';
 import { GET as trpcGet, POST as trpcPost } from './route';
 import { GET as resourceMetadata } from '@/app/.well-known/oauth-protected-resource/route';
@@ -105,6 +128,7 @@ import type { HomeWidgetPrincipal } from '@/lib/auth/home-widget-uts-receiver';
 import {
   KILO_API_BEARER_ACCEPT_ENV,
   KILO_API_UTS_SCOPES,
+  type KiloApiUtsScope,
 } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { createKiloApiUserVerifier } from '@kilocode/web-shared/lib/user/kilo-api-uts-transport';
 import {
@@ -117,13 +141,26 @@ import {
   type UtsFixtureScopePolicy,
 } from '@kilocode/web-shared/tests/helpers/uts-fixture.helper';
 import {
+  KILO_API_MCP_READ_SCOPE,
   KILO_CLI_CLIENT_ID,
   KILO_EXTENSION_CLIENT_ID,
   KILO_MOBILE_CLIENT_ID,
+  UTS_TOKEN_EXCHANGE_ACTOR,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
+import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { cli_sessions_v2, user_activity_tokens, user_push_tokens } from '@kilocode/db/schema';
+import type * as WebDb from '@kilocode/web-shared/lib/drizzle';
+import {
+  cli_sessions_v2,
+  organization_memberships,
+  user_activity_tokens,
+  user_push_tokens,
+} from '@kilocode/db/schema';
+import {
+  directOrganizationMembershipCondition,
+  hasEffectiveOrganizationAccess,
+} from '@kilocode/worker-utils/organization-membership';
 import { eq, sql } from 'drizzle-orm';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
@@ -158,8 +195,9 @@ const registeredPolicy: UtsFixtureScopePolicy = (audience, scope) => {
 };
 
 beforeAll(async () => {
-  fixture = await createUtsFixture(Object.values(KILO_API_UTS_SCOPES));
-  policyFixture = await createUtsFixture(Object.values(KILO_API_UTS_SCOPES), registeredPolicy);
+  const scopes = [...Object.values(KILO_API_UTS_SCOPES), KILO_API_MCP_READ_SCOPE];
+  fixture = await createUtsFixture(scopes);
+  policyFixture = await createUtsFixture(scopes, registeredPolicy);
 });
 
 beforeEach(() => {
@@ -290,6 +328,158 @@ test('hosted organization inventory distinguishes a nonmember from an invalid si
   expect((await request(`${token}x`)).status).toBe(401);
 });
 
+describe('/api/trpc managed personal history', () => {
+  const origin = 'https://cloud-agent-next.kilosessions.ai';
+  const cloud = 'workspace_00000000-0000-4000-8000-000000000002';
+  const kilo = 'ses_uts_route_forward_01';
+  const runtimePath = 'cloudAgentNext.getSession';
+  const hydratePath = 'cloudAgentNext.getSessionMessagesPage';
+  const readScope = KILO_API_UTS_SCOPES.cloudAgentSessionsRead;
+  const hydrateScope = KILO_API_UTS_SCOPES.cloudAgentSessionHistoryHydrate;
+  let owner: User;
+  let upstream: jest.SpiedFunction<typeof fetch>;
+
+  beforeAll(async () => {
+    owner = await insertTestUser();
+    await db.insert(cli_sessions_v2).values({
+      session_id: kilo,
+      kilo_user_id: owner.id,
+      title: 'UTS route forwarding',
+      created_on_platform: 'cli',
+      cloud_agent_session_id: cloud,
+    });
+  });
+
+  afterAll(async () => {
+    await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, kilo));
+  });
+
+  beforeEach(() => {
+    useRegisteredPolicy();
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      CLOUD_AGENT_NEXT_API_URL: origin,
+      CLOUD_AGENT_NEXT_TRPC_SENDER_AUTH: 'legacy',
+      CLOUD_AGENT_RUNTIME_READ_TOKEN_ISSUER: 'uts',
+      CLOUD_AGENT_FIRST_PAGE_READ_TOKEN_ISSUER: 'uts',
+      CLOUD_AGENT_SESSION_HISTORY_TOKEN_ISSUER: 'uts',
+    });
+    upstream = jest.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const { pathname } = new URL(String(input));
+      switch (pathname) {
+        case '/trpc/getSession':
+          return Response.json({
+            result: {
+              data: {
+                sessionId: cloud,
+                userId: owner.id,
+                execution: null,
+                timestamp: 1,
+                version: 1,
+                latestEventId: 11,
+              },
+            },
+          });
+        case '/trpc/getPreparationAttempts':
+          return Response.json({ result: { data: [] } });
+        case '/trpc/getSessionMessagesPage':
+          return Response.json({ result: { data: null } });
+        default:
+          throw new Error('Unexpected forwarding request');
+      }
+    });
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  function historyToken(user: User, scope: KiloApiUtsScope, clientId = KILO_MOBILE_CLIENT_ID) {
+    return policyFixture.token({
+      sub: user.id,
+      scope,
+      client_id: clientId,
+      sid: crypto.randomUUID(),
+    });
+  }
+
+  function forwardedPaths(token: string): string[] {
+    return upstream.mock.calls.map(([input, init]) => {
+      const request = new Request(input, init);
+      expect(request.headers.get('authorization') === `Bearer ${token}`).toBe(true);
+      const url = new URL(request.url);
+      return `${url.origin}${url.pathname}`;
+    });
+  }
+
+  test('forwards the signed mobile bearer for personal runtime and first page', async () => {
+    const token = await historyToken(owner, readScope);
+    mockPage.mockReset();
+    mockPage.mockResolvedValue({
+      kiloSessionId: kilo,
+      history: { messages: [], nextCursor: null, omittedItemCount: 0 },
+      sessionMetadata: null,
+    });
+    const response = await trpcBatch(
+      ['cliSessionsV2.getWithRuntimeState', 'cliSessionsV2.getSessionMessagesPage', runtimePath],
+      token,
+      {},
+      { 0: { session_id: kilo }, 1: { session_id: kilo }, 2: { cloudAgentSessionId: cloud } }
+    );
+    expect(response.status).toBe(200);
+    const body = await response.text();
+    expect(body).toContain(cloud);
+    expect(body).toContain('"watermarkEventId":11');
+    expect(forwardedPaths(token).sort()).toEqual([
+      `${origin}/trpc/getPreparationAttempts`,
+      `${origin}/trpc/getSession`,
+      `${origin}/trpc/getSession`,
+      `${origin}/trpc/getSession`,
+    ]);
+  });
+
+  test('forwards the separately scoped mobile bearer for personal history hydration', async () => {
+    const token = await historyToken(owner, hydrateScope);
+    const response = await trpcBatch([hydratePath], token, {}, { 0: { sessionId: cloud } });
+    expect(response.status).toBe(200);
+    expect(forwardedPaths(token)).toEqual([`${origin}/trpc/getSessionMessagesPage`]);
+  });
+
+  test.each([
+    [runtimePath, readScope, { cloudAgentSessionId: cloud }],
+    [hydratePath, hydrateScope, { sessionId: cloud }],
+  ] as const)('refuses a CLI history grant on %s', async (path, scope, input) => {
+    const token = await historyToken(owner, scope, KILO_CLI_CLIENT_ID);
+    const response = await trpcBatch([path], token, {}, { 0: input });
+    expect(response.status).toBe(403);
+    const [item] = (await response.json()) as BatchItem[];
+    expect(item?.error?.data?.bearerRefusal).toEqual({ error: 'insufficient_scope', scope });
+    expect(upstream).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['uts', 403, 'FORBIDDEN'],
+    ['legacy', 503, 'SERVICE_UNAVAILABLE'],
+  ] as const)(
+    'refuses non-owner runtime reads with the %s selector before forwarding',
+    async (mode, status, code) => {
+      process.env.CLOUD_AGENT_RUNTIME_READ_TOKEN_ISSUER = mode;
+      const otherUser = await insertTestUser();
+      const token = await historyToken(otherUser, readScope);
+      const response = await trpcBatch(
+        [runtimePath],
+        token,
+        {},
+        { 0: { cloudAgentSessionId: cloud } }
+      );
+      expect(response.status).toBe(status);
+      const [item] = (await response.json()) as BatchItem[];
+      expect(item?.error?.data?.code).toBe(code);
+      expect(upstream).not.toHaveBeenCalled();
+    }
+  );
+});
+
 describe('/api/trpc with a UTS token', () => {
   test('an approved procedure answers for the token subject', async () => {
     const user = await insertTestUser();
@@ -379,6 +569,185 @@ describe('/api/trpc with a UTS token', () => {
     // A refusal never becomes an AuthContextError, so no client signs out on it. The body's
     // concrete serialization belongs to the adapter, not to this route's metadata.
     expect(await response.text()).not.toContain('"authRequired":true');
+  });
+});
+
+describe('/api/trpc with a Kilo MCP read token', () => {
+  const paths = ['models.preferred', 'models.providerNames'];
+
+  function mcpToken(user: User, claims: Record<string, unknown> = {}) {
+    const iat = Math.floor(Date.now() / 1000);
+    return fixture.token({
+      sub: user.id,
+      client_id: 'https://mcp-client.example.com/client.json',
+      scope: KILO_API_MCP_READ_SCOPE,
+      act: { sub: UTS_TOKEN_EXCHANGE_ACTOR },
+      req: UTS_TOKEN_EXCHANGE_ACTOR,
+      sid: crypto.randomUUID(),
+      iat,
+      exp: iat + 300,
+      ...claims,
+    });
+  }
+
+  function query(path: string, token: string, organizationId?: string) {
+    const headers = new Headers({ authorization: `Bearer ${token}` });
+    if (organizationId !== undefined) headers.set(ORGANIZATION_ID_HEADER, organizationId);
+    return trpcGet(new Request(`http://localhost:3000/api/trpc/${path}`, { headers }));
+  }
+
+  test.each(paths)('%s answers the Kilo MCP actor', async path => {
+    const response = await query(path, await mcpToken(await insertTestUser()));
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({ result: { data: expect.any(Array) } });
+  });
+
+  test('a batch of both reads answers', async () => {
+    const response = await trpcBatch(paths, await mcpToken(await insertTestUser()));
+
+    expect(response.status).toBe(200);
+  });
+
+  test.each(['models.list', 'user.getMe', 'debug.badInputError'])(
+    '%s refuses the token',
+    async path => {
+      const response = await query(path, await mcpToken(await insertTestUser()));
+
+      expect(response.status).toBe(403);
+    }
+  );
+
+  test('an expired token on an unlisted procedure keeps its 401', async () => {
+    const iat = Math.floor(Date.now() / 1000) - 600;
+    const token = await mcpToken(await insertTestUser(), { iat, exp: iat + 300 });
+
+    expect((await query('models.list', token)).status).toBe(401);
+  });
+
+  test('an unlisted mutation refuses the token without running it', async () => {
+    const response = await trpcPostBatch(
+      ['agentProfiles.create'],
+      [{ name: `mcp-${crypto.randomUUID()}` }],
+      await mcpToken(await insertTestUser())
+    );
+
+    expect(response.status).toBe(403);
+  });
+
+  test('a mutation refuses the token without running it', async () => {
+    const user = await insertTestUser();
+    const response = await trpcPostBatch(
+      ['modelPreferences.setLastSelected'],
+      [{ model: 'anthropic/claude-sonnet-4' }],
+      await mcpToken(user)
+    );
+
+    expect(response.status).toBe(403);
+  });
+
+  test.each([
+    ['models.preferred', 'models.list'],
+    ['models.providerNames', 'user.getMe'],
+  ])('a batch of %s beside %s is refused whole', async (...batch) => {
+    const response = await trpcBatch(batch, await mcpToken(await insertTestUser()));
+
+    expect(response.status).toBe(403);
+  });
+
+  test.each([
+    ['another actor', { act: { sub: 'another-workload' } }],
+    [
+      'a nested actor',
+      { act: { sub: UTS_TOKEN_EXCHANGE_ACTOR, act: { sub: 'another-workload' } } },
+    ],
+    ['an actor client', { act: { sub: UTS_TOKEN_EXCHANGE_ACTOR, client_id: 'other' } }],
+    ['no actor', { act: undefined }],
+    ['another requester', { req: 'another-workload' }],
+    ['no requester', { req: undefined }],
+    ['another audience', { aud: 'kilo-mcp' }],
+  ])('refuses %s', async (_label, claims) => {
+    const response = await query(
+      'models.preferred',
+      await mcpToken(await insertTestUser(), claims)
+    );
+
+    expect(response.status).toBe(403);
+  });
+
+  test('refuses a missing or revoked session and a subject revoked by the feed cutoff', async () => {
+    const user = await insertTestUser();
+    const sid = crypto.randomUUID();
+    feed.list.revoked_sids.push(sid);
+    const cutoffSubject = await insertTestUser();
+    const cutoff = Math.floor(Date.now() / 1000);
+    feed.list.revoked_before[cutoffSubject.id] = cutoff;
+
+    for (const token of await Promise.all([
+      mcpToken(user, { sid: undefined }),
+      mcpToken(user, { sid }),
+      mcpToken(cutoffSubject, { iat: cutoff }),
+    ])) {
+      expect((await query('models.preferred', token)).status).toBe(401);
+    }
+  });
+
+  test('uses only the signed organization and still requires membership', async () => {
+    const user = await insertTestUser();
+    const outsider = await insertTestUser();
+    const org = await createTestOrganization(`mcp-${crypto.randomUUID()}`, user.id, 0);
+    const bound = await mcpToken(user, { org: org.id });
+
+    expect((await query('models.preferred', bound, org.id)).status).toBe(200);
+    expect((await query('models.preferred', bound, crypto.randomUUID())).status).toBe(403);
+    expect((await query('models.preferred', await mcpToken(user), org.id)).status).toBe(403);
+    const denied = await query(
+      'models.preferred',
+      await mcpToken(outsider, { org: org.id }),
+      org.id
+    );
+    expect(denied.status).toBe(403);
+  });
+
+  test('a committed membership removal refuses the next request despite replica lag', async () => {
+    const user = await insertTestUser();
+    const org = await createTestOrganization(`mcp-${crypto.randomUUID()}`, user.id, 0);
+    const token = await mcpToken(user, { org: org.id });
+    const membership = { organizationId: org.id, kiloUserId: user.id };
+
+    expect((await query('models.preferred', token, org.id)).status).toBe(200);
+    await db.transaction(
+      async replica => {
+        expect(await hasEffectiveOrganizationAccess(replica, membership)).toBe(true);
+        await db
+          .delete(organization_memberships)
+          .where(directOrganizationMembershipCondition(membership));
+        expect(await hasEffectiveOrganizationAccess(replica, membership)).toBe(true);
+        mockReplicaSelect = replica.select.bind(replica);
+        try {
+          expect((await query('models.preferred', token, org.id)).status).toBe(403);
+        } finally {
+          mockReplicaSelect = undefined;
+        }
+      },
+      { isolationLevel: 'repeatable read', accessMode: 'read only' }
+    );
+  });
+
+  test('the default mode refuses the token and leaves legacy responses unchanged', async () => {
+    const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
+    const legacy = await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
+    delete process.env[KILO_API_BEARER_ACCEPT_ENV];
+    expect((await query('models.preferred', await mcpToken(user))).status).toBe(401);
+    const before = await Promise.all(paths.map(path => query(path, legacy)));
+    process.env[KILO_API_BEARER_ACCEPT_ENV] = 'legacy-and-uts';
+    const after = await Promise.all(paths.map(path => query(path, legacy)));
+
+    expect(before.map(response => response.status)).toEqual([200, 200]);
+    expect(after.map(response => response.status)).toEqual([200, 200]);
+    expect(await Promise.all(after.map(response => response.text()))).toEqual(
+      await Promise.all(before.map(response => response.text()))
+    );
   });
 });
 
@@ -705,7 +1074,7 @@ describe('/api/trpc with a legacy token', () => {
     process.env[KILO_API_BEARER_ACCEPT_ENV] = 'uts-only';
     const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
 
-    const response = await trpcBatch(['models.preferred'], await legacyToken(user));
+    const response = await trpcBatch(['user.getProfileLinks'], await legacyToken(user));
 
     expect(response.status).toBe(200);
   });
@@ -950,11 +1319,12 @@ describe('a selected UTS browser session beside a valid NextAuth session', () =>
     return trpcBatch(['user.getMe'], null, { cookie, ...format });
   }
 
-  test('the NextAuth fixture alone authenticates the request', async () => {
+  test('an unscoped browser cookie cannot authenticate the request', async () => {
     const response = await cookieBatch({}, 'theme=dark; next-auth.session-token=test-session');
 
-    expect(response.status).toBe(200);
-    expect(await response.text()).toContain(user.id);
+    expect(response.status).toBe(401);
+    expect(await response.text()).not.toContain(user.id);
+    expect(mockGetServerSession).not.toHaveBeenCalled();
     expect(mockBrowserSessionSetup).not.toHaveBeenCalled();
   });
 

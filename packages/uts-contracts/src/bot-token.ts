@@ -25,6 +25,13 @@ export const UTS_BOT_TOKEN_PATH = '/internal/bot-tokens';
 /** The STS scope (audience `uts`) a caller's service token must carry. */
 export const UTS_BOT_TOKEN_MINT_SCOPE = 'uts:bot-token.mint';
 
+export const UTS_CI_BOT_ACCOUNT_PATH = '/internal/ci-bot-account';
+export const UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE = 'uts:ci-bot-account.provision';
+export const CiBotAccountInputSchema = z.strictObject({
+  organizationId: z.uuid().transform(id => id.toLowerCase()),
+});
+export const CiBotAccountResponseSchema = z.strictObject({ outcome: z.literal('ensured') });
+
 /** Design 5.3: a bot token lives at most 1 hour; each policy sets its own lifetime up to it. */
 export const UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS = 3600;
 
@@ -38,14 +45,13 @@ export const BOUNCER_WATCH_BOT = {
 /**
  * A bot account id, in either shape the product makes: an internal bot as the web app makes it,
  * `bot-internal-` and a slug of 1 to 41 lower-case letters, digits and hyphens that starts with a
- * letter or digit; or a per-organization product bot as the webhook ingest makes it,
- * `bot-webhook-` and the organization's lower-case UUID. Both are exact: a policy names the one
- * account string and the mint compares it exactly, so neither shape is a prefix match.
+ * letter or digit; or a per-organization webhook or CI bot with the organization's lower-case UUID.
+ * A policy names the whole account string, never a prefix.
  */
 export const UtsBotAccountSchema = z
   .string()
   .regex(
-    /^(?:bot-internal-[a-z0-9][a-z0-9-]{0,40}|bot-webhook-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/
+    /^(?:bot-internal-[a-z0-9][a-z0-9-]{0,40}|bot-(?:webhook|ci)-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/
   );
 
 export const BotTokenRequestSchema = z.strictObject({
@@ -54,6 +60,7 @@ export const BotTokenRequestSchema = z.strictObject({
   scope: UtsScopeSchema,
 });
 export type BotTokenRequest = z.infer<typeof BotTokenRequestSchema>;
+export const CiBotTokenRequestSchema = BotTokenRequestSchema.omit({ account: true });
 
 /** The success answer. `expires_in` is the token's whole lifetime in seconds. */
 export const BotTokenResponseSchema = z.strictObject({

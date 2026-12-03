@@ -39,6 +39,7 @@ export type GatewayBearer =
   | { kind: 'uts'; subject: string; boundOrganizationId?: string }
   | { kind: 'uts-ci'; subject: string; organizationId: string }
   | { kind: 'uts-watch'; subject: string; organizationId: string }
+  | { kind: 'uts-ci-bot'; subject: string; organizationId: string }
   | ({ kind: 'uts-bot' } & GatewayBotLink)
   | {
       kind: 'uts-bot-runtime';
@@ -166,17 +167,19 @@ async function resolveDualBearer(
   return result.kind === 'refused' ? { kind: 'refused', auth: refuse(result) } : result;
 }
 
+const CI_BOT_REFUSAL = { error: 'insufficient_scope', reason: 'ci_bot_account' } as const;
+const BENCHMARK_BOT_REFUSAL = { error: 'access_denied', reason: 'benchmark_account' } as const;
+const WATCH_BOT_REFUSAL = { error: 'access_denied', reason: 'bot_account' } as const;
+
 async function getGatewayUtsAccount(
   subject: string,
   organizationId: string | undefined,
-  requireBot = false
+  botRefusal?: { error: string; reason: string }
 ) {
   try {
     const user = await findUserById(subject, readDb);
     if (!user) return refuse({ status: 401, error: 'invalid_token', reason: 'user_missing' });
-    if (requireBot && !user.is_bot) {
-      return refuse({ status: 403, error: 'access_denied', reason: 'benchmark_account' });
-    }
+    if (botRefusal && !user.is_bot) return refuse({ status: 403, ...botRefusal });
     if (await isUserBlacklistedByDomain(user, readDb)) {
       return refuse({
         status: 403,
@@ -233,7 +236,10 @@ async function authorizePresentedBearer(
   if (bearer.kind === 'refused') return bearer.auth;
   if (bearer.kind === 'uts-ci') return getGatewayUtsAccount(bearer.subject, bearer.organizationId);
   if (bearer.kind === 'uts-watch') {
-    return getGatewayUtsAccount(bearer.subject, bearer.organizationId, true);
+    return getGatewayUtsAccount(bearer.subject, bearer.organizationId, WATCH_BOT_REFUSAL);
+  }
+  if (bearer.kind === 'uts-ci-bot') {
+    return getGatewayUtsAccount(bearer.subject, bearer.organizationId, CI_BOT_REFUSAL);
   }
   if (bearer.kind === 'uts-bot') {
     const live = await validateGatewayBotLink(bearer);
@@ -295,7 +301,7 @@ async function authorizePresentedBearer(
       : account;
   }
   if (bearer.kind === 'uts-benchmark') {
-    return getGatewayUtsAccount(bearer.subject, bearer.organizationId, true);
+    return getGatewayUtsAccount(bearer.subject, bearer.organizationId, BENCHMARK_BOT_REFUSAL);
   }
   if (bearer.kind === 'uts') {
     const requested = headers.get(ORGANIZATION_ID_HEADER) ?? undefined;

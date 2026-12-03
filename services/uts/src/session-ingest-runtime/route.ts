@@ -122,21 +122,27 @@ export async function handleRuntimeTokenRequest(
       orgId,
       maxLifetimeSeconds: SESSION_INGEST_RUNTIME_TOKEN_MAX_LIFETIME_SECONDS,
     });
-    if (stored.outcome !== 'issued') {
+    // The expiry is the statement's absolute one, never past the parent's; this clock only caps
+    // the lifetime and refuses an expiry it already sees as past.
+    const now = deps.nowSeconds();
+    const expiresAt =
+      stored.outcome === 'issued'
+        ? Math.min(stored.expiresAt, now + SESSION_INGEST_RUNTIME_TOKEN_MAX_LIFETIME_SECONDS)
+        : now;
+    if (stored.outcome !== 'issued' || expiresAt <= now) {
       console.warn(
         JSON.stringify({
           event: 'uts.session_ingest_runtime.refused',
-          reason: stored.outcome,
+          reason: stored.outcome === 'issued' ? 'parent_ended' : stored.outcome,
           parent: parentId,
         })
       );
       return oauthError('invalid_grant', 400);
     }
 
-    const now = deps.nowSeconds();
     const claims = UtsAccessTokenClaimsSchema.parse({
       iss: deps.config.endpoints.issuer,
-      exp: now + stored.lifetimeSeconds,
+      exp: expiresAt,
       aud: audienceOfScope(SESSION_INGEST_RUNTIME_WRITE_SCOPE),
       sub: stored.accountId,
       client_id: SESSION_INGEST_RUNTIME_ACTOR,
@@ -156,7 +162,7 @@ export async function handleRuntimeTokenRequest(
     const answer: SessionIngestRuntimeTokenResponse = {
       access_token: signed.tokens[0],
       token_type: 'Bearer',
-      expires_in: stored.lifetimeSeconds,
+      expires_in: expiresAt - now,
       scope: SESSION_INGEST_RUNTIME_WRITE_SCOPE,
     };
     return jsonResponse(answer, 200, { Pragma: 'no-cache' });

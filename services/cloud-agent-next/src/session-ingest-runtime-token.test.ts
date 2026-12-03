@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   type HeldRuntimeToken,
   recordSessionIngestRuntimeParent,
+  SessionIngestRuntimeDeniedError,
   sessionIngestRuntimeToken,
 } from './session-ingest-runtime-token.js';
 
@@ -102,15 +103,17 @@ describe('sessionIngestRuntimeToken', () => {
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
-  it('answers null with no fallback when UTS refuses the parent or the caller declines', async () => {
+  it('throws the terminal denial when UTS refuses the parent or the caller declines', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(answer(400)));
     const storage = memoryStorage();
     await recordSessionIngestRuntimeParent(storage, PARENT);
     const held = { current: null as HeldRuntimeToken };
-    expect(await sessionIngestRuntimeToken({ env, storage, held })).toBeNull();
-    expect(
-      await sessionIngestRuntimeToken({ env, storage, held, beforeMint: async () => false })
-    ).toBeNull();
+    await expect(sessionIngestRuntimeToken({ env, storage, held })).rejects.toBeInstanceOf(
+      SessionIngestRuntimeDeniedError
+    );
+    await expect(
+      sessionIngestRuntimeToken({ env, storage, held, beforeMint: async () => false })
+    ).rejects.toBeInstanceOf(SessionIngestRuntimeDeniedError);
   });
 
   it('throws on a UTS outage so the caller retries instead of using another token', async () => {

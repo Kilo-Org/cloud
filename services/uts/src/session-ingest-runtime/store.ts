@@ -25,8 +25,9 @@ export type RuntimeTokenDenial =
   | 'account_inactive'
   | 'membership_denied';
 
+/** `expiresAt`: the token's absolute expiry in epoch seconds, never past the parent's expiry. */
 export type RuntimeTokenResult =
-  | { outcome: 'issued'; tokenId: string; accountId: string; lifetimeSeconds: number }
+  | { outcome: 'issued'; tokenId: string; accountId: string; expiresAt: number }
   | { outcome: RuntimeTokenDenial };
 
 export type RuntimeTokenStore = (input: RuntimeTokenInput) => Promise<RuntimeTokenResult>;
@@ -36,7 +37,7 @@ const RowSchema = z.discriminatedUnion('outcome', [
     outcome: z.literal('issued'),
     token_id: z.uuid(),
     account_id: z.string().min(1),
-    lifetime_seconds: z.number().int().positive(),
+    token_expires_at: z.date(),
   }),
   z.object({
     outcome: z.enum([
@@ -72,7 +73,7 @@ export function identityStoreRuntimeTokens(store: IdentityStore): RuntimeTokenSt
           outcome: 'issued',
           tokenId: row.token_id,
           accountId: row.account_id,
-          lifetimeSeconds: row.lifetime_seconds,
+          expiresAt: Math.floor(row.token_expires_at.getTime() / 1000),
         }
       : { outcome: row.outcome };
   };

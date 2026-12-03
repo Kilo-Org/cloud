@@ -89,6 +89,7 @@ import {
 } from '../../session/runtime-authorization-persistence.js';
 import {
   type HeldRuntimeToken,
+  SessionIngestRuntimeDeniedError,
   sessionIngestRuntimeToken,
 } from '../../session-ingest-runtime-token.js';
 import { sessionRuntimeLocator } from '../../sandbox-control/worktree-ownership.js';
@@ -1828,6 +1829,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       if (revocation === 'return-revoked' && error instanceof RuntimeAuthorizationRevokedError) {
         return { type: 'revoked' };
       }
+      // A refused runtime parent has no token, and no other credential stands in for it.
+      if (error instanceof SessionIngestRuntimeDeniedError) return null;
       throw error;
     }
   }
@@ -1840,7 +1843,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     const metadata = await this.getMetadata();
     if (destination === 'session-ingest') {
       // A runtime lease's own Session Ingest token, minted per destination from its parent;
-      // `undefined` keeps the backing session token for a session without one.
+      // `undefined` keeps the backing session token for a session without one. A refused parent
+      // throws `SessionIngestRuntimeDeniedError`, which ends the request with no fallback.
       const runtime = await sessionIngestRuntimeToken({
         env: this.env,
         ctx: this.ctx,

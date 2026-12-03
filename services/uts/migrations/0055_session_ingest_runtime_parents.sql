@@ -9,8 +9,10 @@
 -- * `uts.end_session_ingest_runtime_parent` ends a parent and records its id on the revocation
 --   feed, so verifiers refuse the tokens already minted from it (`sid`).
 -- * `uts.mint_session_ingest_runtime_token` is the app login's one way in: it answers the token id
---   and lifetime, or why the parent does not mint.
--- * `uts.maintain_session_ingest_runtime_parents` removes expired parents (minute cron).
+--   and the token's absolute expiry, or why the parent does not mint.
+--
+-- A row is never deleted while its account exists: an ended or expired parent stays as the
+-- tombstone of its id, so an id never registers again under another binding.
 
 SET LOCAL ROLE uts_owner;
 
@@ -28,8 +30,6 @@ CREATE TABLE uts.session_ingest_runtime_parents (
   ended_at timestamptz,
   CONSTRAINT session_ingest_runtime_parents_lifetime CHECK (expires_at > created_at)
 );
-CREATE INDEX session_ingest_runtime_parents_expiry_idx
-  ON uts.session_ingest_runtime_parents (expires_at);
 CREATE INDEX session_ingest_runtime_parents_account_idx
   ON uts.session_ingest_runtime_parents (account_id);
 
@@ -91,8 +91,9 @@ BEGIN
 END
 $$;
 
--- Outcomes: `issued` with a fresh token id and the token's lifetime (at most the requested
--- maximum and never past the parent's expiry); otherwise `unknown_parent`, `parent_ended`
+-- Outcomes: `issued` with a fresh token id and the token's absolute expiry (at most the requested
+-- lifetime from now and never past the parent's expiry, in whole seconds); otherwise
+-- `unknown_parent`, `parent_ended`
 -- (ended or expired), `binding_mismatch` (another workload, environment, root session or
 -- organization), `account_inactive` (blocked, or revoked after the parent was issued) or
 -- `membership_denied` (no longer an active member of the parent's organization).
@@ -103,7 +104,7 @@ CREATE FUNCTION uts.mint_session_ingest_runtime_token(
   p_root_session_id text,
   p_org_id uuid,
   p_max_lifetime_seconds integer
-) RETURNS TABLE (outcome text, token_id uuid, account_id text, lifetime_seconds integer)
+) RETURNS TABLE (outcome text, token_id uuid, account_id text, token_expires_at timestamptz)
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
@@ -163,11 +164,11 @@ BEGIN
     END IF;
   END IF;
 
-  lifetime_seconds := least(
-    p_max_lifetime_seconds,
-    floor(extract(epoch FROM parent.expires_at - clock_timestamp()))
-  )::integer;
-  IF lifetime_seconds < 1 THEN
+  token_expires_at := date_trunc(
+    'second',
+    least(clock_timestamp() + make_interval(secs => p_max_lifetime_seconds), parent.expires_at)
+  );
+  IF token_expires_at <= clock_timestamp() THEN
     outcome := 'parent_ended';
     RETURN NEXT;
     RETURN;
@@ -179,28 +180,11 @@ BEGIN
 END
 $$;
 
-CREATE FUNCTION uts.maintain_session_ingest_runtime_parents()
-RETURNS TABLE (kind text, deleted integer)
-LANGUAGE sql
-SECURITY DEFINER
-SET search_path = pg_catalog, pg_temp
-AS $$
-  WITH removed AS (
-    DELETE FROM uts.session_ingest_runtime_parents WHERE id IN (
-      SELECT id FROM uts.session_ingest_runtime_parents WHERE expires_at <= now()
-      ORDER BY expires_at LIMIT 5000 FOR UPDATE SKIP LOCKED
-    ) RETURNING 1
-  )
-  SELECT 'session_ingest_runtime_parents'::text, count(*)::integer FROM removed
-$$;
-
 REVOKE ALL ON FUNCTION
   uts.register_session_ingest_runtime_parent(text, uuid, text, text, uuid, text, timestamptz),
   uts.end_session_ingest_runtime_parent(uuid),
-  uts.mint_session_ingest_runtime_token(text, text, uuid, text, uuid, integer),
-  uts.maintain_session_ingest_runtime_parents()
+  uts.mint_session_ingest_runtime_token(text, text, uuid, text, uuid, integer)
 FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION
-  uts.mint_session_ingest_runtime_token(text, text, uuid, text, uuid, integer),
-  uts.maintain_session_ingest_runtime_parents()
+  uts.mint_session_ingest_runtime_token(text, text, uuid, text, uuid, integer)
 TO uts_app;

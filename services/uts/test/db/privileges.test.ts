@@ -86,7 +86,7 @@ const FUNCTION_ONLY_TABLES = [
   // Migration 0017: only the attestation claim and settle functions reach them.
   'app_attest_keys',
   'code_attestations',
-  // Only the runtime Session Ingest mint and maintenance functions reach it.
+  // Only the runtime Session Ingest functions reach it.
   'session_ingest_runtime_parents',
 ];
 
@@ -763,7 +763,6 @@ describe('functions', () => {
       { routine: 'maintain_notice_rows', grantee: 'uts_app' },
       { routine: 'maintain_oauth_rows', grantee: 'uts_app' },
       { routine: 'maintain_provider_sign_in_rows', grantee: 'uts_app' },
-      { routine: 'maintain_session_ingest_runtime_parents', grantee: 'uts_app' },
       { routine: 'maintain_sign_in_rows', grantee: 'uts_app' },
       { routine: 'maintain_subject_operation_rows', grantee: 'uts_app' },
       { routine: 'maintain_third_party_client_rows', grantee: 'uts_app' },

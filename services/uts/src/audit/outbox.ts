@@ -83,8 +83,6 @@ const ROW_MAINTENANCE = {
   subject_operation_rows: 'SELECT kind, deleted FROM uts.maintain_subject_operation_rows()',
   attestation_rows: 'SELECT kind, deleted FROM uts.maintain_attestation_rows()',
   third_party_client_rows: 'SELECT kind, deleted FROM uts.maintain_third_party_client_rows()',
-  session_ingest_runtime_parents:
-    'SELECT kind, deleted FROM uts.maintain_session_ingest_runtime_parents()',
 } as const;
 
 export type RowMaintenance = keyof typeof ROW_MAINTENANCE;

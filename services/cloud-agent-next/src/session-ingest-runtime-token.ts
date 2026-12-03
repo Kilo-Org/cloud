@@ -78,6 +78,18 @@ async function readParentRequest(
   return parsed.success ? parsed.data : null;
 }
 
+/**
+ * UTS refused the recorded parent, or the caller's own admission declined before a mint. Terminal
+ * for the session's `session-ingest` destination: the runtime credential proxy denies on it and
+ * never resolves the destination through a shared scope's other members.
+ */
+export class SessionIngestRuntimeDeniedError extends Error {
+  constructor() {
+    super('Session Ingest runtime parent denied');
+    this.name = 'SessionIngestRuntimeDeniedError';
+  }
+}
+
 type MintAnswer = { status: 'issued'; token: string; expiresIn: number } | { status: 'denied' };
 
 async function mintFromParent(
@@ -141,9 +153,9 @@ async function mintFromParent(
 /**
  * The `session-ingest` token of a session whose runtime lease recorded a parent: the held token
  * while it has more than a minute left, else a new one from UTS. `undefined` when the selector is
- * off or no parent is recorded (the caller keeps its existing token); `null` when UTS refuses the
- * parent or `beforeMint` declines (no fallback). A UTS or STS failure throws, so the caller
- * answers a retryable error.
+ * off or no parent is recorded (the caller keeps its existing token). Throws
+ * `SessionIngestRuntimeDeniedError` when UTS refuses the parent or `beforeMint` declines (no
+ * fallback); a UTS or STS failure throws a plain error, so the caller answers a retryable error.
  */
 export async function sessionIngestRuntimeToken(input: {
   env: SessionIngestRuntimeEnv;
@@ -153,7 +165,7 @@ export async function sessionIngestRuntimeToken(input: {
   /** Re-checks the caller's own admission before a new token is minted. */
   beforeMint?: () => Promise<boolean>;
   now?: () => number;
-}): Promise<string | null | undefined> {
+}): Promise<string | undefined> {
   if (!sessionIngestRuntimeTokenSelected(input.env)) return undefined;
   const parent = await readParentRequest(input.storage);
   if (parent === null) return undefined;
@@ -163,10 +175,12 @@ export async function sessionIngestRuntimeToken(input: {
     return held.token;
   }
   input.held.current = null;
-  if (input.beforeMint && !(await input.beforeMint())) return null;
+  if (input.beforeMint && !(await input.beforeMint())) {
+    throw new SessionIngestRuntimeDeniedError();
+  }
   const startedAt = now();
   const answer = await mintFromParent(input.env, parent, input.ctx);
-  if (answer.status === 'denied') return null;
+  if (answer.status === 'denied') throw new SessionIngestRuntimeDeniedError();
   input.held.current = {
     parentId: parent.parent_id,
     token: answer.token,

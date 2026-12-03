@@ -131,13 +131,15 @@ describe('uts.register_session_ingest_runtime_parent', () => {
 describe('uts.mint_session_ingest_runtime_token', () => {
   it('issues a token bound to the parent, capped at the requested lifetime', async () => {
     const parent = await livePersonalParent();
+    const before = Math.floor(Date.now() / 1000);
     const result = await mint(input(parent));
     if (result.outcome !== 'issued') throw new Error(`expected issued, got ${result.outcome}`);
     expect(result.accountId).toBe(parent.accountId);
-    expect(result.lifetimeSeconds).toBe(300);
+    expect(result.expiresAt).toBeGreaterThanOrEqual(before + 299);
+    expect(result.expiresAt).toBeLessThanOrEqual(Math.floor(Date.now() / 1000) + 300);
   });
 
-  it('never outlives the parent', async () => {
+  it('answers an absolute expiry that never passes the parent expiry', async () => {
     const parent = {
       id: randomUUID(),
       accountId: await insertAccount(),
@@ -148,8 +150,13 @@ describe('uts.mint_session_ingest_runtime_token', () => {
     expect(await register(parent)).toBe(true);
     const result = await mint(input(parent));
     if (result.outcome !== 'issued') throw new Error(`expected issued, got ${result.outcome}`);
-    expect(result.lifetimeSeconds).toBeGreaterThan(80);
-    expect(result.lifetimeSeconds).toBeLessThanOrEqual(90);
+    const parentExpiry = await owner.query<{ epoch: number }>(
+      `SELECT extract(epoch FROM expires_at)::float8 AS epoch
+       FROM uts.session_ingest_runtime_parents WHERE id = $1`,
+      [parent.id]
+    );
+    expect(result.expiresAt).toBeLessThanOrEqual(parentExpiry.rows[0].epoch);
+    expect(result.expiresAt).toBeGreaterThan(parentExpiry.rows[0].epoch - 2);
   });
 
   it('refuses another root, organization, workload or environment', async () => {
@@ -234,7 +241,7 @@ describe('uts.mint_session_ingest_runtime_token', () => {
     expect(await mint(input(parent))).toEqual({ outcome: 'membership_denied' });
   });
 
-  it('removes expired parents in maintenance', async () => {
+  it('keeps an expired parent as the tombstone of its id', async () => {
     const parent = await livePersonalParent();
     await owner.query(
       `UPDATE uts.session_ingest_runtime_parents
@@ -242,11 +249,14 @@ describe('uts.mint_session_ingest_runtime_token', () => {
        WHERE id = $1`,
       [parent.id]
     );
-    const result = await app.query<{ kind: string; deleted: number }>(
-      'SELECT kind, deleted FROM uts.maintain_session_ingest_runtime_parents()'
-    );
-    expect(result.rows[0].kind).toBe('session_ingest_runtime_parents');
-    expect(result.rows[0].deleted).toBeGreaterThanOrEqual(1);
-    expect(await mint(input(parent))).toEqual({ outcome: 'unknown_parent' });
+    expect(await mint(input(parent))).toEqual({ outcome: 'parent_ended' });
+    for (const rebound of [
+      { root: rootSession() },
+      { orgId: ORG },
+      { accountId: await insertAccount() },
+    ]) {
+      expect(await register({ ...parent, ...rebound })).toBe(false);
+    }
+    expect(await mint(input(parent))).toEqual({ outcome: 'parent_ended' });
   });
 });

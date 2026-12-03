@@ -1,4 +1,5 @@
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { retireInstallationBotGrants } from '@/lib/bot-grants';
 import { github_app_installations, platform_integrations } from '@kilocode/db/schema';
 import {
   organizationWorkflowGitHubConnectionSql,
@@ -697,6 +698,10 @@ export async function deleteGitHubInstallationRecords(
           associations.map(association => association.id)
         )
       );
+      await retireInstallationBotGrants(
+        tx,
+        associations.map(association => association.id)
+      );
     }
     return cancelled;
   });
@@ -1187,7 +1192,16 @@ export async function deleteIntegrationForOwner(
 ) {
   const conditions = ownerIntegrationScope(owner, platform, githubAppType, installationId);
 
-  await db.delete(platform_integrations).where(and(...conditions));
+  await db.transaction(async tx => {
+    const removed = await tx
+      .delete(platform_integrations)
+      .where(and(...conditions))
+      .returning({ id: platform_integrations.id });
+    await retireInstallationBotGrants(
+      tx,
+      removed.map(({ id }) => id)
+    );
+  });
 }
 
 /**
@@ -1206,15 +1220,22 @@ export async function suspendIntegrationForOwner(
 ) {
   const conditions = ownerIntegrationScope(owner, platform, githubAppType, installationId);
 
-  await db
-    .update(platform_integrations)
-    .set({
-      integration_status: INTEGRATION_STATUS.SUSPENDED,
-      suspended_at: new Date().toISOString(),
-      suspended_by: suspendedBy,
-      updated_at: new Date().toISOString(),
-    })
-    .where(and(...conditions));
+  await db.transaction(async tx => {
+    const suspended = await tx
+      .update(platform_integrations)
+      .set({
+        integration_status: INTEGRATION_STATUS.SUSPENDED,
+        suspended_at: new Date().toISOString(),
+        suspended_by: suspendedBy,
+        updated_at: new Date().toISOString(),
+      })
+      .where(and(...conditions))
+      .returning({ id: platform_integrations.id });
+    await retireInstallationBotGrants(
+      tx,
+      suspended.map(({ id }) => id)
+    );
+  });
 }
 
 /**

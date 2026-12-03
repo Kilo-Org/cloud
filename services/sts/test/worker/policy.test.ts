@@ -267,6 +267,7 @@ const GATEWAY_PRODUCTION_SCOPES = [
   'bouncer:usage.write',
   'web:usage.region-handoff.record',
   'web:claude-billing.payer-state.read',
+  'web:bot-link.validate',
   'auto-routing:decide',
   'auto-routing-benchmark:routing-tables.read',
   'auto-routing-benchmark:case-inference',
@@ -1797,8 +1798,10 @@ describe('phase 2 C1 grants of the shipped policies', () => {
       }
       if (workload === 'auto-routing-benchmark') own.unshift('uts:bot-token.mint');
       own.push(...(UTS_LOCAL_CREDENTIAL_SCOPES[workload] ?? []));
-      if (workload === 'cloud-agent-next')
+      if (workload === 'cloud-agent-next') {
+        own.splice(own.indexOf('web:bot-session.callback') + 1, 0, 'web:bot-link.validate');
         own.push('uts:token-exchange', 'uts:delegation-renew', 'uts:work-grant.runtime');
+      }
       expect(policyFor('production', workload)?.scopes).toEqual(own);
     }
   });

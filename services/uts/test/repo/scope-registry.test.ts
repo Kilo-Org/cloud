@@ -3,6 +3,7 @@ import {
   KILO_API_WATCH_CATALOG_SCOPE,
   KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
   KILO_API_MCP_READ_SCOPE,
+  KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_PROFILE_READ_SCOPE,
   KILO_GATEWAY_INFERENCE_SCOPE,
   KILO_MCP_CATALOG_READ_SCOPE,
@@ -217,6 +218,8 @@ describe('the UTS scope registry', () => {
       'kilo-api:delivery.manage',
       'kilo-api:organizations.read',
       'kilo-api:cloud-agent.sessions.read',
+      'kilo-api:cloud-agent.session-history.hydrate',
+      KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
       'kilo-api:home-widget.use',
     ]);
     expect(credentialScopeCheck('kilo-api:organizations.read', null)).toEqual({
@@ -341,6 +344,7 @@ describe('the UTS scope registry', () => {
     ['session-ingest:sessions.delete-personal', ['kilo-web', 'kilo-cli'], true, 600, false],
     ['cloud-agent-next:sessions.read', ['kilo-web', 'kilo-cli'], true, 600, false],
 
+    [KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE, ['kilo-mobile'], true, 600, true],
     ['cloud-agent-next:environment-build.read', ['kilo-web'], true, 600, false],
     ['cloud-agent-next:sessions.write', ['kilo-web', 'kilo-cli'], true, 600, false],
     ['cloud-agent-next:sessions.terminal', ['kilo-web'], true, 600, false],
@@ -464,7 +468,9 @@ describe('the UTS scope registry', () => {
       'kilo-api:auto-routing.write',
       KILO_API_BENCHMARK_CATALOG_SCOPE,
       KILO_API_WATCH_CATALOG_SCOPE,
+      KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
       'kilo-api:cloud-agent.repositories.read',
+      'kilo-api:cloud-agent.session-history.hydrate',
       'kilo-api:cloud-agent.sessions.read',
       'kilo-api:cloud-agent.sessions.write',
       'kilo-api:credits.redeem',
@@ -480,6 +486,7 @@ describe('the UTS scope registry', () => {
       'kilo-api:organizations.write',
       'kilo-api:permission-policy.read',
       'kilo-api:profile.read',
+      'kilo-api:runtime-organization-models.read',
       'kilo-api:sessions.write',
       'kilo-api:shell-security.analyze',
     ]);
@@ -684,6 +691,8 @@ describe('Wave 1 resource and grant closure', () => {
       'cloud-agent-next:sessions.read',
       'cloud-agent-next:sessions.terminal',
       'cloud-agent-next:sessions.write',
+      'cloud-agent-next:workspaces.parent.register',
+      'cloud-agent-next:worktrees.chat.create',
       'cloud-agent-next:worktrees.delete-sole-session',
     ],
     'event-service': ['event-service:events.subscribe'],

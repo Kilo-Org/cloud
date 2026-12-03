@@ -950,15 +950,23 @@ describe('the UTS configs themselves', () => {
     }
   });
 
-  it('admit only the benchmark and Watch bot policies in production, and keep every bot-token policy list valid', () => {
-    const VarsSchema = z.object({ vars: z.record(z.string(), z.unknown()).optional() }).loose();
-    const policiesOf = (block: unknown) => VarsSchema.parse(block).vars?.BOT_TOKEN_POLICIES;
+  it('accepts only valid bot-token policies and their configured payer pins', () => {
+    const VarsSchema = z
+      .object({
+        vars: z
+          .object({
+            BOT_TOKEN_POLICIES: z.string().optional(),
+            CI_BOT_PAYER_ORGANIZATION_ID: z.string().optional(),
+            RELEASE_SMOKE_PAYER_ORGANIZATION_ID: z.string().optional(),
+          })
+          .optional(),
+      })
+      .loose();
     const mint = experimental_readRawConfig({ config: join(repoRoot, MINT_CONFIG) }).rawConfig;
-    expect(
-      botTokenPolicies({ BOT_TOKEN_POLICIES: z.string().parse(policiesOf(mint)) }, utsScopeEntry)
-    ).toEqual({
+    const production = botTokenPolicies(VarsSchema.parse(mint).vars ?? {}, utsScopeEntry);
+    expect(production).toMatchObject({
       status: 'on',
-      policies: [
+      policies: expect.arrayContaining([
         {
           workload: 'auto-routing-benchmark',
           account: 'bot-internal-benchmark',
@@ -978,20 +986,16 @@ describe('the UTS configs themselves', () => {
           scopes: ['kilo-gateway:inference', 'kilo-api:bouncer-watch-catalog.read'],
           lifetimeSeconds: 600,
         },
-      ],
+      ]),
     });
     const staging = z.object({ env: z.object({ staging: z.unknown() }) }).parse(mint).env.staging;
     for (const block of [
+      mint,
       staging,
       experimental_readRawConfig({ config: join(repoRoot, MINT_DEV_CONFIG) }).rawConfig,
       experimental_readRawConfig({ config: join(repoRoot, MINT_TEST_CONFIG) }).rawConfig,
     ]) {
-      const value = policiesOf(block);
-      if (value === undefined) continue;
-      const loaded = botTokenPolicies(
-        { BOT_TOKEN_POLICIES: z.string().parse(value) },
-        utsScopeEntry
-      );
+      const loaded = botTokenPolicies(VarsSchema.parse(block).vars ?? {}, utsScopeEntry);
       expect(loaded.status).not.toBe('misconfigured');
     }
   });

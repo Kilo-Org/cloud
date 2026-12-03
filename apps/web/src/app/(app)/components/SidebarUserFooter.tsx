@@ -10,13 +10,14 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Avatar, AvatarImage, AvatarFallback } from '@radix-ui/react-avatar';
-import { ChevronsUpDown, FileDown, LogOut, Trash2, UserCog } from 'lucide-react';
+import { ChevronsUpDown, Factory, FileDown, LogOut, Trash2, UserCog } from 'lucide-react';
 import { useBrowserSignOut } from '@/lib/auth/browser-sign-out';
 import { useRouter } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
-import { useTRPC } from '@/lib/trpc/utils';
+import { useRawTRPCClient, useTRPC } from '@/lib/trpc/utils';
 
 type User = {
+  id: string;
   google_user_name: string;
   google_user_email: string;
   google_user_image_url: string;
@@ -38,6 +39,7 @@ function getUserInitials(name: string) {
 
 export default function SidebarUserFooter({ user, isLoading }: SidebarUserFooterProps) {
   const trpc = useTRPC();
+  const trpcClient = useRawTRPCClient();
   const { data: exportUIAccess, isSuccess } = useQuery(
     trpc.userExports.uiAccess.queryOptions(undefined, {
       enabled: !isLoading && !!user,
@@ -51,8 +53,30 @@ export default function SidebarUserFooter({ user, isLoading }: SidebarUserFooter
     exportUIAccess?.enabled === true &&
     exportUIAccess.email === user?.google_user_email;
 
+  const factoryAccess = useQuery({
+    queryKey: ['factory', 'uiAccess', user?.id],
+    queryFn: ({ signal }) =>
+      trpcClient.factory.uiAccess.query(undefined, { signal, context: { skipBatch: true } }),
+    enabled: !isLoading && !!user,
+    staleTime: 0,
+    gcTime: 0,
+    refetchOnMount: 'always',
+    retry: false,
+  });
+  const showFactory =
+    !isLoading &&
+    factoryAccess.isSuccess &&
+    !factoryAccess.isPlaceholderData &&
+    factoryAccess.data.enabled &&
+    factoryAccess.data.email === user?.google_user_email;
+
   return (
-    <SidebarUserFooterView user={user} isLoading={isLoading} dataExportEnabled={showDataExport} />
+    <SidebarUserFooterView
+      user={user}
+      isLoading={isLoading}
+      dataExportEnabled={showDataExport}
+      factoryEnabled={showFactory}
+    />
   );
 }
 
@@ -60,7 +84,8 @@ export function SidebarUserFooterView({
   user,
   isLoading,
   dataExportEnabled = false,
-}: SidebarUserFooterProps & { dataExportEnabled?: boolean }) {
+  factoryEnabled = false,
+}: SidebarUserFooterProps & { dataExportEnabled?: boolean; factoryEnabled?: boolean }) {
   const router = useRouter();
   const signOutBrowser = useBrowserSignOut();
 
@@ -108,6 +133,12 @@ export function SidebarUserFooterView({
               <UserCog className="h-4 w-4" />
               Connected Accounts
             </DropdownMenuItem>
+            {factoryEnabled && (
+              <DropdownMenuItem onClick={() => router.push('/factory')}>
+                <Factory className="h-4 w-4" />
+                Factory
+              </DropdownMenuItem>
+            )}
             <DropdownMenuItem onClick={() => router.push('/data-exports')}>
               {dataExportEnabled === true ? (
                 <>

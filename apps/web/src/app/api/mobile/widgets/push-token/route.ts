@@ -100,6 +100,8 @@ export async function POST(request: NextRequest) {
               organization_id: principal.organizationId,
               kind: 'ios_widget',
               platform: 'ios',
+              // A WidgetKit row is never stamped with a delivery grant.
+              uts_sid: null,
             })
             .onConflictDoUpdate({
               target: [user_activity_tokens.token, user_activity_tokens.session_id],
@@ -108,6 +110,7 @@ export async function POST(request: NextRequest) {
                 organization_id: principal.organizationId,
                 updated_at: sql`now()`,
                 superseded_at: null,
+                uts_sid: null,
               },
               setWhere: and(
                 eq(user_activity_tokens.kind, 'ios_widget'),
@@ -155,6 +158,7 @@ export async function POST(request: NextRequest) {
           grant_expires_at: grantExpiresAt,
           operation_sequence: sequence,
           retired_at: sql`now()`,
+          uts_sid: null,
         })
         .onConflictDoUpdate({
           target: [user_activity_tokens.token, user_activity_tokens.session_id],
@@ -166,6 +170,7 @@ export async function POST(request: NextRequest) {
             grant_expires_at: grantExpiresAt,
             retired_at: sql`now()`,
             operation_sequence: sequence,
+            uts_sid: null,
           },
           setWhere: and(eq(user_activity_tokens.kind, 'ios_widget'), canRetire),
         });
@@ -227,6 +232,8 @@ export async function POST(request: NextRequest) {
             organization_id: principal.organizationId,
             kind: 'ios_widget',
             platform: 'ios',
+            // A WidgetKit row is never stamped with a delivery grant.
+            uts_sid: null,
             grant_id: grantId,
             grant_revision: grantRevision,
             grant_expires_at: grantExpiresAt,
@@ -245,6 +252,7 @@ export async function POST(request: NextRequest) {
               retired_at: null,
               updated_at: sql`now()`,
               superseded_at: null,
+              uts_sid: null,
             },
             // Reload hints carry no data. Live Activity rows are never changed here, and a
             // legacy write never takes over a grant-bound row.

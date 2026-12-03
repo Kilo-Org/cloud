@@ -4,14 +4,20 @@ import { createTestHarness } from 'wrangler';
 import { expect, it, vi } from 'vitest';
 import { enkryptMessage, enkryptRecord } from './enkrypt-usage.test-fixture';
 import { MAX_ENKRYPT_USAGE_BYTES } from './publish-enkrypt-usage';
-import { stsStandIn } from './sts-stand-in.test-fixture';
+import { stsStandIn, stsStandInToken } from './sts-stand-in.test-fixture';
 import { usage } from './usage.test-fixture';
 
 const publishSecret = 'local-enkrypt-publisher';
 const writerSecret = 'local-enkrypt-writer';
 
 it('carries an Enkrypt record from /enkrypt-usage through the queue and consumer to the Enkrypt writer and ACKs', async () => {
-  const calls: { path: string | undefined; body: unknown; source: unknown }[] = [];
+  const calls: {
+    path: string | undefined;
+    body: unknown;
+    source: unknown;
+    authorization: string | undefined;
+    legacy: unknown;
+  }[] = [];
   const writer = createServer(async (request, response) => {
     let body = '';
     for await (const chunk of request) body += chunk;
@@ -19,6 +25,8 @@ it('carries an Enkrypt record from /enkrypt-usage through the queue and consumer
       path: request.url,
       body: JSON.parse(body),
       source: request.headers['x-usage-write-source'],
+      authorization: request.headers.authorization,
+      legacy: request.headers['x-internal-api-key'],
     });
     response.setHeader('content-type', 'application/json');
     response.end(JSON.stringify({ status: 'recorded', usageId: enkryptRecord.id }));
@@ -90,7 +98,13 @@ it('carries an Enkrypt record from /enkrypt-usage through the queue and consumer
     });
     await setTimeout(250);
     expect(calls).toEqual([
-      { path: '/api/internal/enkrypt-usage/record', body: enkryptRecord, source: 'queue' },
+      {
+        path: '/api/internal/enkrypt-usage/record',
+        body: enkryptRecord,
+        source: 'queue',
+        authorization: `Bearer ${stsStandInToken('web', 'web:usage.record')}`,
+        legacy: undefined,
+      },
     ]);
     expect(outcomes()).toHaveLength(1);
 

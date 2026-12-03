@@ -313,11 +313,10 @@ async function processOwnerMessage(params: {
   // The claim above marked every row `pending`; `claimRowsForOwner` only reads `queued`, so a
   // rejected read here would strand the rows until the 15 minute reconciliation. Release them for
   // this message's retry before rethrowing.
-  let servingSecrets: [string, string, string];
+  let servingSecrets: [string, string];
   try {
     servingSecrets = await Promise.all([
       readSecurityAutoAnalysisSecret(params.env, 'NEXTAUTH_SECRET', params.ctx),
-      readSecurityAutoAnalysisSecret(params.env, 'INTERNAL_API_SECRET', params.ctx),
       readSecurityAutoAnalysisSecret(params.env, 'CALLBACK_TOKEN_SECRET', params.ctx),
     ]);
   } catch (error) {
@@ -330,7 +329,7 @@ async function processOwnerMessage(params: {
     throw error;
   }
 
-  const [nextAuthSecret, internalApiSecret, callbackTokenSecret] = servingSecrets;
+  const [nextAuthSecret, callbackTokenSecret] = servingSecrets;
 
   ownerLoop: for (const [rowIndex, row] of claim.rows.entries()) {
     counters.processed += 1;
@@ -552,7 +551,6 @@ async function processOwnerMessage(params: {
         analysisModel: models.analysisModel,
         analysisMode: claim.config.analysis_mode,
         nextAuthSecret,
-        internalApiSecret,
         callbackTokenSecret,
         lifecycleClaim: {
           source: 'scheduled',

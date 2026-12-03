@@ -70,6 +70,12 @@ export type GuidedResumePrepareRequest = z.infer<typeof GuidedResumePrepareReque
 
 export const GuidedResumePrepareAnswerSchema = z.strictObject({
   status: z.enum(['prepared', 'denied', 'unavailable']),
+  /**
+   * The `state` of the `kilo-web` authorization this guided continuation will resume, present
+   * only when the move interrupted the Web app's own sign-in. The Web app uses it to carry that
+   * one pending sign-in across the generation its previous-method proof published.
+   */
+  web_authorization_state: CredentialSchema.optional(),
 });
 
 export const GuidedLaunchFormSchema = z.strictObject({

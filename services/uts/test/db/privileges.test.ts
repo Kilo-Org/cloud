@@ -99,6 +99,10 @@ const FUNCTION_ONLY_TABLES = [
   'retired_sandbox_sessions',
   // Only the runtime Session Ingest functions reach it.
   'session_ingest_runtime_parents',
+  // Only the worktree runtime and workspace sidebar grant functions reach these.
+  'worktree_runtime_grants',
+  'worktree_runtime_grant_revocations',
+  'workspace_sidebar_grants',
 ];
 
 /** A column each table has, for the refused UPDATE; `status` unless named here. */
@@ -745,6 +749,7 @@ describe('functions', () => {
       { routine: 'end_long_transactions', grantee: 'uts_app' },
       { routine: 'end_sandbox_grant', grantee: 'uts_app' },
       { routine: 'end_web_session', grantee: 'uts_app' },
+      { routine: 'ensure_ci_bot_account', grantee: 'uts_app' },
       { routine: 'exchange_authorization_code', grantee: 'uts_app' },
       { routine: 'exchange_ci_token', grantee: 'uts_app' },
       { routine: 'exchange_delegated_token', grantee: 'uts_app' },
@@ -813,7 +818,9 @@ describe('functions', () => {
       { routine: 'read_bot_runtime_delegation', grantee: 'uts_app' },
       { routine: 'read_browser_session', grantee: 'uts_app' },
       { routine: 'read_device_code', grantee: 'uts_app' },
+      { routine: 'read_guided_signin_return', grantee: 'uts_app' },
       { routine: 'read_passkey_assertion', grantee: 'uts_app' },
+      { routine: 'read_selected_org_browser_session', grantee: 'uts_app' },
       { routine: 'read_web_session', grantee: 'uts_app' },
       { routine: 'record_passkey_failure', grantee: 'uts_app' },
       { routine: 'redeem_ticket', grantee: 'uts_app' },
@@ -834,6 +841,7 @@ describe('functions', () => {
       { routine: 'revoke_work_source', grantee: 'uts_app' },
       { routine: 'save_guided_signin_continuation', grantee: 'uts_app' },
       { routine: 'save_third_party_client', grantee: 'uts_app' },
+      { routine: 'selected_org_mobile_grant_is_current', grantee: 'uts_app' },
       { routine: 'settle_code_attestation', grantee: 'uts_app' },
       { routine: 'settle_guided_provider_callback', grantee: 'uts_app' },
       { routine: 'sso_app_organization', grantee: 'uts_app' },
@@ -850,6 +858,8 @@ describe('functions', () => {
       { routine: 'verify_preview_session', grantee: 'uts_app' },
       { routine: 'verify_runtime_handle', grantee: 'uts_app' },
       { routine: 'withdraw_third_party_consent', grantee: 'uts_app' },
+      { routine: 'workspace_sidebar_grant', grantee: 'uts_app' },
+      { routine: 'worktree_runtime_grant', grantee: 'uts_app' },
     ]);
   });
 });

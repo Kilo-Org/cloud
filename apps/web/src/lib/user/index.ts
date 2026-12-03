@@ -40,6 +40,7 @@ import {
   user_affiliate_events,
   user_admin_notes,
   user_auth_provider,
+  platform_bot_grants,
   kilo_pass_store_events,
   kilo_pass_store_purchases,
   kilo_pass_subscriptions,
@@ -280,7 +281,7 @@ export type CreateOrUpdateUserArgs = {
   display_name?: string | null;
 };
 
-/** Options for callers that are not interactive signups. */
+/** Optional controls at the account settlement boundary. */
 export type CreateOrUpdateUserOptions = {
   /**
    * Skips Bouncer signup admission. Only for machine-initiated provisioning
@@ -308,6 +309,7 @@ export type CreateOrUpdateUserOptions = {
    * proof that costs a provider request is not spent on ordinary sign-ins.
    */
   resolveEmailProof?: () => Promise<boolean>;
+  attachNewAccount?: (user: User, tx: DrizzleTransaction) => Promise<void>;
 };
 
 /**
@@ -576,7 +578,13 @@ export async function createOrUpdateUser(
   verifyNewAccountAdmission?: () => Promise<boolean>,
   options: CreateOrUpdateUserOptions = {}
 ): Promise<CreateOrUpdateUserResult> {
-  const existingUser = await findAndSyncExistingUser(args);
+  if (
+    options.attachNewAccount &&
+    (await findUserIdByAuthProvider(args.provider, args.provider_account_id)) !== null
+  ) {
+    return failureResult('EMAIL-ALREADY-USED');
+  }
+  const existingUser = options.attachNewAccount ? null : await findAndSyncExistingUser(args);
   if (existingUser) {
     if (deferSignInAnalytics) {
       return successResult({
@@ -612,6 +620,7 @@ export async function createOrUpdateUser(
   // check to see if we have a user with the same email
   const userByEmail = await findUserByEmail(args.google_user_email);
   if (userByEmail) {
+    if (options.attachNewAccount) return failureResult('EMAIL-ALREADY-USED');
     const existingProviders = await getUserAuthProviders(userByEmail.id);
     const hasThisProvider = existingProviders.some(p => p.provider === args.provider);
     const onlyHasFakeLogin =
@@ -980,6 +989,8 @@ export async function createOrUpdateUser(
         display_name: args.display_name ?? null,
         hosted_domain: args.hosted_domain,
       });
+
+      await options.attachNewAccount?.(inserted, tx);
 
       return successResult({ user: inserted });
     });
@@ -1494,6 +1505,14 @@ export async function anonymizeCloudUserData(
     .delete(user_auth_provider)
     .where(eq(user_auth_provider.kilo_user_id, userId))
     .returning({ email: user_auth_provider.email });
+  await tx
+    .update(platform_bot_grants)
+    .set({
+      kilo_user_id: null,
+      provider_account_id: null,
+      revoked_at: sql`coalesce(${platform_bot_grants.revoked_at}, now())`,
+    })
+    .where(eq(platform_bot_grants.kilo_user_id, userId));
   await tx.delete(pending_auth_links).where(eq(pending_auth_links.kilo_user_id, userId));
   await tx.delete(uts_auth_import_handoffs).where(eq(uts_auth_import_handoffs.user_id, userId));
   await tx
@@ -2826,6 +2845,12 @@ export async function unlinkAuthProviderFromUser(
       .filter(event => event !== undefined);
 
   async function remove(executor: typeof db | DrizzleTransaction, capture = true) {
+    if (provider === 'discord') {
+      await executor
+        .update(kilocode_users)
+        .set({ discord_server_membership_verified_at: null })
+        .where(eq(kilocode_users.id, kiloUserId));
+    }
     const removed = await executor
       .delete(user_auth_provider)
       .where(
@@ -2841,9 +2866,17 @@ export async function unlinkAuthProviderFromUser(
 
     if (provider === 'discord') {
       await executor
-        .update(kilocode_users)
-        .set({ discord_server_membership_verified_at: null })
-        .where(eq(kilocode_users.id, kiloUserId));
+        .update(platform_bot_grants)
+        .set({
+          provider_account_id: null,
+          revoked_at: sql`coalesce(${platform_bot_grants.revoked_at}, now())`,
+        })
+        .where(
+          and(
+            eq(platform_bot_grants.kilo_user_id, kiloUserId),
+            eq(platform_bot_grants.platform, 'discord')
+          )
+        );
     }
     if (capture && 'rollback' in executor) {
       await enqueueUserAuthority(executor, kiloUserId, ...removalEffects(removed));
@@ -2881,7 +2914,7 @@ export async function unlinkAuthProviderFromUser(
           return { value: rows, effects: removalEffects(rows) };
         },
       })) ?? [])
-    : webAuthorityEnabled()
+    : webAuthorityEnabled() || provider === 'discord'
       ? await db.transaction(remove)
       : await remove(db);
 

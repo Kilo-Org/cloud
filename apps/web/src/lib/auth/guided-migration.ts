@@ -50,6 +50,7 @@ import { authenticationResponseSchema } from './passkey-response';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import type { PublicKeyCredentialRequestOptionsJSON } from '@simplewebauthn/server';
 import { guidedMigrationEnvironment } from './guided-migration-config';
+import { readGuidedPreviousProof } from './guided-previous-proof';
 import {
   readGuidedWebDestination,
   safeGuidedWebDestination,
@@ -138,6 +139,9 @@ type Context = {
   provider: string;
   expiresAt: number;
   methodKey?: string;
+  passkeyId?: string;
+  /** The binding and generation a passkey previous-method proof was made on. */
+  proofAuthority?: { binding: string; generation: string };
   sessionPepper: string | null;
   workos?: GuidedWorkosBinding;
   authenticatedAt: number;
@@ -147,7 +151,8 @@ type Context = {
 
 async function readContext(flowId?: string): Promise<Context | null> {
   if (guidedMigrationEnvironment() === null) return null;
-  const legacy = await readLegacyMigrationSession();
+  const previousProof = await readGuidedPreviousProof(flowId);
+  const legacy = previousProof ?? (await readLegacyMigrationSession());
   const auth = legacy?.auth;
   if (
     !auth?.user ||
@@ -168,6 +173,8 @@ async function readContext(flowId?: string): Promise<Context | null> {
     sessionPepper: auth.webSessionPepper ?? null,
     provider: legacy.provider,
     methodKey: legacy.methodKey,
+    passkeyId: previousProof?.passkeyId,
+    proofAuthority: previousProof?.authority,
     workos: legacy.workos,
     expiresAt,
     authenticatedAt: auth.authenticatedAt * 1000,
@@ -202,12 +209,14 @@ function canProveGuidedPasskey(context: Context, current: GuidedSnapshotAuthorit
 function strongest(context: Context, current: GuidedSnapshotAuthority, flow?: Flow): boolean {
   const now = Date.now();
   if (context.authenticatedAt > now || context.expiresAt <= now) return false;
-  if (current.hasPasskeys)
+  if (current.hasPasskeys) {
+    const proved = context.passkeyId ?? flow?.provedPasskeyId;
     return (
       canProveGuidedPasskey(context, current) &&
-      flow?.provedPasskeyId !== undefined &&
-      current.passkeyIds.includes(flow.provedPasskeyId)
+      proved !== undefined &&
+      current.passkeyIds.includes(proved)
     );
+  }
   if (current.company && context.provider !== 'workos') return false;
   return context.methodKey !== undefined && current.methodKeys.includes(context.methodKey);
 }
@@ -442,7 +451,16 @@ export type GuidedResult =
         | 'settling';
     }
   | { kind: 'launch'; url: string; token: string }
-  | { kind: 'resume'; intentId: string; token: string }
+  | {
+      kind: 'resume';
+      intentId: string;
+      token: string;
+      /** The Web app's own interrupted authorization, carried to the proved account's session. */
+      webSignIn?: {
+        state: string;
+        owner: { userId: string; proof?: { binding: string; generation: string } };
+      };
+    }
   | {
       kind: 'passkey-options';
       challengeId: string;
@@ -528,7 +546,21 @@ export async function handleGuidedMigrationAction(
       resume_token: resumeToken,
       kind: flow.claimedAttemptId ? 'provider' : 'mailbox',
     });
-    if (prepared?.status === 'prepared') return { kind: 'resume', intentId, token: resumeToken };
+    if (prepared?.status === 'prepared') {
+      return {
+        kind: 'resume',
+        intentId,
+        token: resumeToken,
+        ...(prepared.web_authorization_state === undefined
+          ? {}
+          : {
+              webSignIn: {
+                state: prepared.web_authorization_state,
+                owner: { userId: context.userId, proof: context.proofAuthority },
+              },
+            }),
+      };
+    }
     return { kind: prepared?.status === 'denied' ? 'failed' : 'settling' };
   }
   if (action.action === 'resume') return { kind: 'failed' };

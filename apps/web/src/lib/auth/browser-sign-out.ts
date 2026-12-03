@@ -18,6 +18,12 @@ export function useBrowserSessionMode(): BrowserSessionMode {
   return useContext(BrowserSessionModeContext);
 }
 
+/**
+ * Whether `UTS_BROWSER_SESSIONS` selects the UTS browser sign-in here, as the root layout decides
+ * it: a sign-in form starts the UTS authorization; otherwise it signs in with NextAuth as before.
+ */
+export const UtsSignInContext = createContext(false);
+
 /** This browser's sign-out is not confirmed: every cookie stays, so repeating it reaches UTS. */
 export class SignOutUnfinishedError extends Error {
   constructor(

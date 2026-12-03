@@ -135,6 +135,46 @@ describe('kiloApiUtsProcedurePolicy', () => {
   });
 });
 
+describe('managed personal Agent history over UTS', () => {
+  const personalHistoryReads = [
+    'activeSessions.list',
+    'activeSessions.listInstances',
+    'cliSessionsV2.list',
+    'cliSessionsV2.search',
+    'cliSessionsV2.get',
+    'cliSessionsV2.getWithRuntimeState',
+    'cliSessionsV2.getSessionMessagesPage',
+    'cloudAgentNext.getSession',
+  ] as const;
+  const hydrateRead = 'cloudAgentNext.getSessionMessagesPage';
+
+  test('every personal history read takes the Cloud Agent read scope', () => {
+    for (const path of personalHistoryReads) {
+      expect(kiloApiUtsProcedurePolicy(calls('query', path))).toEqual({
+        scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+        allowedClients: ['kilo-extension', 'kilo-mobile'],
+      });
+    }
+    expect(KILO_API_UTS_PROCEDURE_SCOPES[hydrateRead]).toBe(
+      'kilo-api:cloud-agent.session-history.hydrate'
+    );
+    expect(kiloApiUtsProcedurePolicy(calls('query', hydrateRead))).toEqual({
+      scope: KILO_API_UTS_SCOPES.cloudAgentSessionHistoryHydrate,
+      allowedClients: ['kilo-mobile'],
+    });
+    // The passive read scope never admits the effectful hydrator.
+    expect(KILO_API_UTS_PROCEDURE_SCOPES[hydrateRead]).not.toBe(
+      KILO_API_UTS_SCOPES.cloudAgentSessionsRead
+    );
+  });
+
+  test('the organization transcript read stays unlisted', () => {
+    expect(
+      KILO_API_UTS_PROCEDURE_SCOPES['organizations.cloudAgentNext.getSessionMessagesPage']
+    ).toBeUndefined();
+  });
+});
+
 describe('hosted CLI GitHub inventory authorization', () => {
   test.each([
     'cloudAgentNext.listGitHubRepositories',

@@ -35,6 +35,28 @@ jest.mock('@/lib/account-linking-session', () => ({
   createAccountLinkingSession: jest.fn(),
 }));
 
+// Stand in for browser admission; each fixture sign-in gets a fresh session id.
+let mockCredentialSession: { user: User; claims: Partial<JWT> } | null = null;
+jest.mock('@kilocode/web-shared/lib/user/server', () => {
+  const actual = jest.requireActual<Record<string, unknown>>(
+    '@kilocode/web-shared/lib/user/server'
+  );
+  return {
+    ...actual,
+    getUserFromSessionForCredentialIssuance: jest.fn(async () =>
+      mockCredentialSession === null
+        ? { user: null }
+        : {
+            user: mockCredentialSession.user,
+            credential: 'session',
+            browserSessionFamily: 'nextauth',
+            webSessionId: mockCredentialSession.claims.webSessionId,
+            webSessionPepper: mockCredentialSession.claims.webSessionPepper,
+          }
+    ),
+  };
+});
+
 jest.mock('@kilocode/web-shared/lib/email', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/email'),
   sendNewSignInMethodEmail: jest.fn(async () => ({ sent: true })),
@@ -105,18 +127,20 @@ type SessionCaller = Awaited<ReturnType<typeof createSessionCallerForUser>>;
 
 /** Puts a real NextAuth session cookie for `user` on the request. */
 async function setSessionCookie(user: User, claims: Partial<JWT> = {}) {
+  const token = {
+    kiloUserId: user.id,
+    sub: randomUUID(),
+    webSessionPepper: user.web_session_pepper,
+    webSessionId: `web-session-${randomUUID()}`,
+    authenticatedAt: Math.floor(Date.now() / 1000),
+    ...claims,
+  };
+  mockCredentialSession = { user, claims: token };
   cookieStore.set('next-auth.session-token', {
     name: 'next-auth.session-token',
     value: await encode({
       secret: getEnvVariable('NEXTAUTH_SECRET'),
-      token: {
-        kiloUserId: user.id,
-        sub: randomUUID(),
-        webSessionPepper: user.web_session_pepper,
-        webSessionId: `web-session-${randomUUID()}`,
-        authenticatedAt: Math.floor(Date.now() / 1000),
-        ...claims,
-      },
+      token,
     }),
   });
 }
@@ -213,6 +237,7 @@ async function passTime(user: User, seconds: number) {
 
 beforeEach(() => {
   cookieStore.clear();
+  mockCredentialSession = null;
   mockCreateLinkingSession.mockReset();
   mockSendCode.mockReset();
   mockSendCode.mockResolvedValue({ sent: true });
@@ -526,6 +551,7 @@ describe('user.linkAuthProvider', () => {
         targetProvider: id,
         organizationId: undefined,
         chatGptScope: undefined,
+        ...(id === 'openai' ? { openAiIntent: 'link' } : {}),
       });
     }
 
@@ -545,9 +571,8 @@ describe('user.linkAuthProvider', () => {
       const prior = process.env;
       process.env = {
         ...prior,
-        UTS_BROWSER_SESSIONS: flag,
         VERCEL_ENV: 'development',
-        VERCEL_TARGET_ENV: 'development',
+        VERCEL_TARGET_ENV: flag === 'on' ? 'development' : 'preview',
       };
       delete process.env.VERCEL;
       try {
@@ -645,6 +670,7 @@ describe('user.linkAuthProvider', () => {
             challengeId,
             organizationId: organization.id,
             chatGptScope,
+            openAiIntent: 'connect',
           })
         ).rejects.toMatchObject({
           code: 'UNAUTHORIZED',
@@ -676,6 +702,7 @@ describe('user.linkAuthProvider', () => {
         challengeId,
         organizationId: organization.id,
         chatGptScope: 'shared_services',
+        openAiIntent: 'connect',
       })
     ).resolves.toEqual({ success: true });
     expect(mockCreateLinkingSession).toHaveBeenCalledWith({
@@ -684,6 +711,7 @@ describe('user.linkAuthProvider', () => {
       targetProvider: 'openai',
       organizationId: organization.id,
       chatGptScope: 'shared_services',
+      openAiIntent: 'connect',
     });
   });
 });

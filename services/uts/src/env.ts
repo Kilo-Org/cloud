@@ -132,7 +132,11 @@ export type UtsConfig = {
   extensionReleaseClient: boolean;
   /** Admits the extension's selected-organization Cloud Agent grant; absent is personal only. */
   extensionSelectedOrg?: true;
-  /** When enabled, unknown subjects cannot attach or create. A missing Web origin fails closed. */
+  /**
+   * The Web browser sign-in cutover (`UTS_BROWSER_SESSIONS=on`, the switch Web reads under the same
+   * name): the `kilo-web` authorization is served, and an unknown subject cannot attach or create.
+   * A missing Web origin fails closed.
+   */
   guidedMigration?: { webOrigin: string | null };
   /** Development only: the stand-in manager's origin (src/manager/config.ts). */
   managerBaseUrl: string | null;
@@ -150,6 +154,8 @@ export type UtsConfig = {
 
 export type Env = {
   UTS_ENVIRONMENT: string;
+  /** `true` lets UTS mint the personal Cloud Agent history hydrate scope; absent is off. */
+  UTS_HISTORY_HYDRATE_ISSUANCE?: string;
   DO_JURISDICTION: string;
   /** Exact browser-owned callbacks from the installed local proof extensions. */
   UTS_EXTENSION_REDIRECT_URIS?: string;
@@ -215,7 +221,11 @@ export type Env = {
    * This is the same `UTS_ACCOUNT_IMPORT_CANARY_ID` Web uses.
    */
   UTS_ACCOUNT_IMPORT_CANARY_ID?: string;
-  UTS_GUIDED_ACCOUNT_MIGRATION?: string;
+  /**
+   * `on` serves the `kilo-web` browser sign-in with guided account migration (`guidedMigration`);
+   * anything else leaves the `kilo-web` authorization unavailable. Web reads the same name.
+   */
+  UTS_BROWSER_SESSIONS?: string;
   UTS_GUIDED_WEB_ORIGIN?: string;
   /** Development only: origin of a stand-in Cloudflare API for the local end-to-end run. */
   CLOUDFLARE_API_BASE_URL?: string;
@@ -305,7 +315,7 @@ export function readConfig(env: Env): UtsConfig {
   return {
     environment: vars.UTS_ENVIRONMENT,
     endpoints: UTS_ENDPOINTS[vars.UTS_ENVIRONMENT],
-    ...(env.UTS_GUIDED_ACCOUNT_MIGRATION === 'on'
+    ...(env.UTS_BROWSER_SESSIONS === 'on'
       ? {
           guidedMigration: {
             webOrigin: guidedWebOrigin(env.UTS_GUIDED_WEB_ORIGIN, vars.UTS_ENVIRONMENT),

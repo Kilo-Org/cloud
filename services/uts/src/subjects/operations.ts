@@ -82,6 +82,18 @@ export async function runSubjectOperation(
   if (!reasonAllowed(operation, request.reason)) {
     return { outcome: 'refused', error: 'reason_not_allowed' };
   }
+  // The Web workload ends browser sessions for a user's own sign out everywhere (`sign_out`, asked
+  // as that same user) and for its authority outbox's two reasons. `actor` narrows the shape only:
+  // the trust boundary is the Web workload itself, not a proof from the end user.
+  if (
+    workload === 'web' &&
+    operation === 'end-browser-sessions' &&
+    !(request.reason === 'sign_out'
+      ? request.actor === `user:${request.subject}`
+      : request.reason === 'apple_consent_revoked' || request.reason === 'workos_relink')
+  ) {
+    return { outcome: 'refused', error: 'reason_not_allowed' };
+  }
   let row;
   try {
     row = await deps.subjects(store =>

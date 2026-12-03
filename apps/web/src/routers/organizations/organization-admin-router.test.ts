@@ -14,6 +14,7 @@ import {
   kilo_pass_org_issuance_snapshots,
   kilo_pass_org_term_versions,
   cli_sessions_v2,
+  uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import { eq, and, inArray, lt, sql } from 'drizzle-orm';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -1598,6 +1599,45 @@ describe('organization admin router', () => {
         await db
           .delete(organizations)
           .where(inArray(organizations.id, [childOrganization.id, parentOrganization.id]));
+      }
+    });
+
+    it('refuses to attach a child to an enrolled root owning an SSO domain', async () => {
+      const parent = await createTestOrganization('Enrolled SSO root', adminUser.id, 0);
+      const child = await createTestOrganization('Standalone organization', adminUser.id, 0);
+      const previous = process.env;
+      try {
+        await db
+          .update(organizations)
+          .set({ sso_domain: `${parent.id}.example.test` })
+          .where(eq(organizations.id, parent.id));
+        await db.insert(uts_web_authority_versions).values({
+          stream: 'organization',
+          subject: parent.id,
+          hold_required: true,
+          source_version: 1,
+        });
+        process.env = {
+          ...previous,
+          UTS_WEB_AUTHORITY_SCRUB: 'on',
+          UTS_WEB_AUTHORITY_OUTBOX: 'on',
+        };
+        const caller = await createSessionCallerForUser(adminUser.id);
+        await expect(
+          caller.organizations.admin.setParent({
+            organizationId: child.id,
+            parentOrganizationId: parent.id,
+          })
+        ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+        const [row] = await db.select().from(organizations).where(eq(organizations.id, child.id));
+        expect(row.parent_organization_id).toBeNull();
+      } finally {
+        process.env = previous;
+        await db
+          .delete(uts_web_authority_versions)
+          .where(eq(uts_web_authority_versions.subject, parent.id));
+        await db.delete(organizations).where(eq(organizations.id, child.id));
+        await db.delete(organizations).where(eq(organizations.id, parent.id));
       }
     });
 

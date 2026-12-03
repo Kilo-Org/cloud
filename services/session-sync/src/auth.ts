@@ -1,6 +1,7 @@
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import { device_sessions, kilocode_users } from '@kilocode/db/schema';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import { developmentScopeEntry } from '@kilocode/uts-contracts';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import {
@@ -26,6 +27,7 @@ import {
   type UserBearerEnv,
   type UtsFeedBinding,
   type UtsUserGate,
+  type UtsUserGateConfig,
 } from '@kilocode/worker-uts-auth';
 
 import {
@@ -36,20 +38,15 @@ import {
 } from './protocol';
 import { rateLimit } from './rate-limit';
 import { jsonResponse, requestMetrics, timed } from './metrics';
-import {
-  compareAdmittedSecret,
-  readSessionSyncSecret,
-  type SessionSyncSecretsEnv,
-} from './secrets';
+import { readSessionSyncSecret, type SessionSyncSecretsEnv } from './secrets';
 import { exchangeCloudAgentUpload, type CloudAgentUploadEnv } from './cloud-agent-upload';
 import type { UtsTicketRedeemer } from './live/uts-ticket';
 
 export type { Principal };
 
 /**
- * The runtime secrets are read only through `src/secrets.ts`, which selects the source with
- * `SECRETS_SOURCE`; `SessionSyncSecretsEnv` types them all as optional so a direct read fails
- * type-checking instead of silently skipping the flag.
+ * The runtime secrets are read only through `src/secrets.ts` as the STS bundle;
+ * `SessionSyncSecretsEnv` types the binding as optional so a direct read fails type-checking.
  */
 export type AuthEnv = CloudAgentUploadEnv &
   SessionSyncSecretsEnv & {
@@ -72,7 +69,7 @@ export type AuthEnv = CloudAgentUploadEnv &
  * not be bound to an organization. With one the token must be bound to exactly that organization
  * (design 5.8, Q17), and the membership check still runs as for a legacy credential.
  */
-export const sessionSyncUserGate = createUtsUserGate({
+const userGateConfig: UtsUserGateConfig<SessionSyncUserRoute> = {
   audience: 'session-sync',
   routes: {
     exchange: { scope: 'session-sync:grants.exchange', requiresSession: true, org: 'forbidden' },
@@ -82,6 +79,11 @@ export const sessionSyncUserGate = createUtsUserGate({
       org: 'required',
     },
   },
+};
+export const sessionSyncUserGate = createUtsUserGate(userGateConfig);
+const developmentUserGate = createUtsUserGate({
+  ...userGateConfig,
+  scopeRegistry: developmentScopeEntry,
 });
 export type SessionSyncUserRoute = 'exchange' | 'organizationExchange';
 
@@ -170,7 +172,7 @@ function requireSecret(value: string, minBytes: number): string {
 
 /** Shared signing key; ticket audiences remain distinct from sync grants. */
 export async function syncSigningKey(
-  env: Pick<AuthEnv, 'SESSION_SYNC_SECRET' | 'SECRETS_SOURCE' | 'STS'>,
+  env: SessionSyncSecretsEnv,
   ctx?: SecretsExecutionContext
 ): Promise<Uint8Array> {
   return new TextEncoder().encode(
@@ -396,7 +398,9 @@ export async function exchange(
   request: Request,
   env: AuthEnv,
   ctx?: SecretsExecutionContext,
-  gate: UtsUserGate<SessionSyncUserRoute> = sessionSyncUserGate
+  gate: UtsUserGate<SessionSyncUserRoute> = env.ENVIRONMENT === 'development'
+    ? developmentUserGate
+    : sessionSyncUserGate
 ): Promise<Response> {
   if (request.method !== 'POST') {
     return failure(405, 'method_not_allowed', 'Use POST for credential exchange');
@@ -496,7 +500,6 @@ export async function exchange(
       .setIssuedAt(now)
       .setExpirationTime(exp)
       .sign(new TextEncoder().encode(grantSecret));
-    compareAdmittedSecret(env, ctx, 'SESSION_SYNC_SECRET', grantSecret, MIN_GRANT_SECRET_BYTES);
 
     return jsonResponse(
       {

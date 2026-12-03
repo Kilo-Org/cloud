@@ -1,3 +1,4 @@
+import { testSts } from './sts-test-fixture';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   platform_integrations,
@@ -302,7 +303,7 @@ describe('GitLabOAuthCredentialRefresher', () => {
         {
           HYPERDRIVE: { connectionString: 'postgres://test' } as Hyperdrive,
           GITLAB_CLIENT_ID: 'client-id',
-          GITLAB_CLIENT_SECRET: 'client-secret',
+          STS: testSts({ GITLAB_CLIENT_SECRET: 'client-secret' }),
         },
         {
           crypto,
@@ -455,7 +456,7 @@ describe('GitLabOAuthCredentialRefresher', () => {
         {
           HYPERDRIVE: { connectionString: 'postgres://test' } as Hyperdrive,
           GITLAB_CLIENT_ID: 'client-id',
-          GITLAB_CLIENT_SECRET: 'client-secret',
+          STS: testSts({ GITLAB_CLIENT_SECRET: 'client-secret' }),
         },
         {
           crypto,
@@ -497,7 +498,7 @@ describe('GitLabOAuthCredentialRefresher', () => {
         {
           HYPERDRIVE: { connectionString: 'postgres://test' } as Hyperdrive,
           GITLAB_CLIENT_ID: 'client-id',
-          GITLAB_CLIENT_SECRET: 'client-secret',
+          STS: testSts({ GITLAB_CLIENT_SECRET: 'client-secret' }),
         },
         {
           crypto,
@@ -535,7 +536,7 @@ describe('GitLabOAuthCredentialRefresher', () => {
         {
           HYPERDRIVE: { connectionString: 'postgres://test' } as Hyperdrive,
           GITLAB_CLIENT_ID: 'client-id',
-          GITLAB_CLIENT_SECRET: 'client-secret',
+          STS: testSts({ GITLAB_CLIENT_SECRET: 'client-secret' }),
         },
         {
           crypto,
@@ -574,7 +575,7 @@ describe('GitLabOAuthCredentialRefresher', () => {
         {
           HYPERDRIVE: { connectionString: 'postgres://test' } as Hyperdrive,
           GITLAB_CLIENT_ID: 'client-id',
-          GITLAB_CLIENT_SECRET: 'client-secret',
+          STS: testSts({ GITLAB_CLIENT_SECRET: 'client-secret' }),
         },
         {
           crypto,
@@ -600,7 +601,7 @@ describe('GitLabOAuthCredentialRefresher', () => {
         {
           HYPERDRIVE: { connectionString: 'postgres://test' } as Hyperdrive,
           GITLAB_CLIENT_ID: 'client-id',
-          GITLAB_CLIENT_SECRET: 'client-secret',
+          STS: testSts({ GITLAB_CLIENT_SECRET: 'client-secret' }),
         },
         {
           crypto,
@@ -643,7 +644,7 @@ describe('GitLabOAuthCredentialRefresher', () => {
       {
         HYPERDRIVE: { connectionString: 'postgres://test' } as Hyperdrive,
         GITLAB_CLIENT_ID: 'client-id',
-        GITLAB_CLIENT_SECRET: 'client-secret',
+        STS: testSts({ GITLAB_CLIENT_SECRET: 'client-secret' }),
       },
       {
         crypto,
@@ -682,7 +683,7 @@ describe('GitLabOAuthCredentialRefresher', () => {
         {
           HYPERDRIVE: { connectionString: 'postgres://test' } as Hyperdrive,
           GITLAB_CLIENT_ID: 'client-id',
-          GITLAB_CLIENT_SECRET: 'client-secret',
+          STS: testSts({ GITLAB_CLIENT_SECRET: 'client-secret' }),
         },
         {
           crypto,

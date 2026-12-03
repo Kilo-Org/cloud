@@ -18,6 +18,7 @@ import { LIVE_LIMITS, type LiveEnvelope } from '../../src/live/protocol';
 import { mintTicket } from '../../src/live/ticket';
 import type { Principal } from '../../src/protocol';
 import { client, grant, member, newSessionID, personal, testEnv } from '../helpers';
+import { sessionSyncTestSecrets } from '../sts-secrets';
 
 type Connection = {
   ws: WebSocket;
@@ -546,8 +547,7 @@ describe('live presence', () => {
     const runner = await connect(principal, 'runner');
     await runner.next('hello');
     const renewed = await ticket(principal, 'runner');
-    const secret = testEnv.SESSION_SYNC_SECRET;
-    if (typeof secret !== 'string') throw new Error('Expected the local test signing secret');
+    const secret = sessionSyncTestSecrets.SESSION_SYNC_SECRET;
     const entered = Promise.withResolvers<void>();
     const release = Promise.withResolvers<string>();
     await reconstruct(
@@ -579,6 +579,7 @@ describe('live presence', () => {
       },
       {
         ...testEnv,
+        SESSION_SYNC_LOCAL_SECRET_BINDINGS: 'true',
         SESSION_SYNC_SECRET: {
           get() {
             entered.resolve();

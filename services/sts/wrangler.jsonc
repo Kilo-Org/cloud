@@ -46,6 +46,7 @@
     "STS_ENVIRONMENT": "production",
     "STS_ISSUER": "https://sts.kiloapps.io",
     "JWKS_SNAPSHOT_KEY_VERSION": "d133-20261201-v1",
+    "JWKS_SNAPSHOT_PUBLIC_KEY": "m20vha3SLAx_AW3SjzwVCKhX3oVX8a0SnVllDnibn4M",
     "MANAGER_BASE_URL": "https://eu.infisical.com",
     // Merge gate and post-merge steps: README.md#merge-gate-the-merge-to-main-is-the-first-production-deploy.
     "MANAGER_PROJECT_ID": "8cf601df-1c5a-4c8f-9e21-7e9af6728b06",
@@ -132,8 +133,7 @@
         ],
       },
     },
-    // Local development only; it runs the staging environment and no deploy workflow targets this
-    // name.
+    // Local development only. Production and staging must not target this name.
     "local": {
       "name": "sts-local",
       "logpush": true,
@@ -144,11 +144,11 @@
         "STS_ENVIRONMENT": "staging",
         // Its own loopback issuer: the local run signs with its own keys, never the hosted ones.
         "STS_ISSUER": "http://localhost:8825",
-        "MANAGER_BASE_URL": "https://eu.infisical.com",
-        "MANAGER_PROJECT_ID": "8cf601df-1c5a-4c8f-9e21-7e9af6728b06",
+        "MANAGER_BASE_URL": "http://localhost:8826",
+        "MANAGER_PROJECT_ID": "kilo-local",
         "MANAGER_PROJECT_SLUG": "",
-        "MANAGER_ENVIRONMENT_SLUG": "staging",
-        "MANAGER_IDENTITY_ID": "5bb6ddef-1c61-4bb2-ba3f-8af511fed4f4",
+        "MANAGER_ENVIRONMENT_SLUG": "local",
+        "MANAGER_IDENTITY_ID": "sts-local",
         // workerd enforces no data residency, so local development keeps objects unscoped.
         "DO_JURISDICTION": "none",
         "TOKEN_SIGNING_KIDS_REVOKED": "",

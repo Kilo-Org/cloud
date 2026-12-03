@@ -73,7 +73,6 @@ import {
   responseUsageContext,
   rewriteBilledUsageEndpointBody,
 } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.usageEndpoints';
-import { getCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
 import { signedInBouncerRequest } from '@kilocode/web-shared/lib/bouncer/request';
 import {
   bareIpLiteral,
@@ -185,7 +184,7 @@ export async function handleSystemOneRequest(request: NextRequest) {
   }
   // The free class belongs to the model that is served and billed, which a `~` alias names by its target.
   const resolvedModel = await resolveOpenRouterModelAlias(requestedModel);
-  const isFree = isFreeModel(resolvedModel);
+  const isFree = await isFreeModel(resolvedModel);
   const feature = validateFeatureHeader(request.headers.get(FEATURE_HEADER) || '');
   if (isFree) {
     const rateLimited = await freeModelRateLimitRejection({
@@ -247,13 +246,10 @@ export async function handleSystemOneRequest(request: NextRequest) {
   // Admit the request when the balance covers the cost bound: the schema bounds the bytes it can
   // carry, and the bound prices those bytes plus the answer generation at the model's current
   // rates.
-  const [catalog, customPricingConfig] = await Promise.all([
-    getOpenRouterModelsMetadataFromDatabase(),
-    getCustomPricingConfig(),
-  ]);
+  const catalog = await getOpenRouterModelsMetadataFromDatabase();
   const metadata = catalog[resolvedModel] ?? catalog[requestedModel];
   const estimatedMaxCostMicrodollars = metadata
-    ? systemOneRequestCostBound(metadata, parsed.data, customPricingConfig)
+    ? systemOneRequestCostBound(metadata, parsed.data)
     : null;
   if (estimatedMaxCostMicrodollars === null) {
     errorExceptInTest(
@@ -459,7 +455,7 @@ export async function handleSystemOneRequest(request: NextRequest) {
       };
       // Same pricing the answered path applies: the provider cost stays on the row as
       // `market_cost`, custom pricing bills the generation's tokens, and a free model charges nothing.
-      applyUsagePricing(reconciledStats, context, customPricingConfig);
+      applyUsagePricing(reconciledStats, context);
       await logMicrodollarUsageAndReportToBouncer(reconciledStats, context);
     });
   };
@@ -628,11 +624,11 @@ export async function handleSystemOneRequest(request: NextRequest) {
   }
   stats.market_cost = stats.cost_mUsd;
   // Keeps the provider cost as `market_cost`, then applies custom pricing and zeroes a free model.
-  applyUsagePricing(stats, context, customPricingConfig);
+  applyUsagePricing(stats, context);
   after(async () => {
     await logMicrodollarUsageAndReportToBouncer(stats, context);
   });
   // The caller gets the model id it asked for and the cost the ledger row bills, as on chat.
-  rewriteBilledUsageEndpointBody(answer, stats, responseUsageContext(context, customPricingConfig));
+  rewriteBilledUsageEndpointBody(answer, stats, responseUsageContext(context));
   return NextResponse.json(answer);
 }

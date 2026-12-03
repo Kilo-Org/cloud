@@ -4,7 +4,6 @@ import { and, eq, or } from 'drizzle-orm';
 import { z } from 'zod';
 
 import { cli_sessions_v2, kilocode_users } from '@kilocode/db/schema';
-import { signKiloToken } from '@kilocode/worker-utils';
 
 import type { SeedResult } from '../index';
 import { assertLocalSeedDatabase, getSeedDb } from '../lib/db';
@@ -16,7 +15,7 @@ import {
   parseSessionIngestServiceStatus,
   type SessionIngestItem,
 } from '../lib/mobile-sheet-fixtures';
-import { seedTokenSigningParams } from '../lib/token-signing';
+import { localUtsAccessToken } from '../lib/local-user-token';
 import { isValidEmail } from '../lib/users';
 
 export const usage = '<email>';
@@ -140,11 +139,6 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
   }
   const { email } = parseArgs(args);
 
-  const secret = process.env.NEXTAUTH_SECRET;
-  if (!secret) {
-    throw new Error('NEXTAUTH_SECRET is not set for this worktree.');
-  }
-
   const normalizedEmail = normalizeSeedEmail(email);
   assertLocalSeedDatabase('app:stopped-response-fixture');
   const db = getSeedDb();
@@ -152,7 +146,6 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
     .select({
       userId: kilocode_users.id,
       email: kilocode_users.google_user_email,
-      apiTokenPepper: kilocode_users.api_token_pepper,
     })
     .from(kilocode_users)
     .where(
@@ -196,11 +189,13 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
     created_on_platform: 'cli',
   });
 
-  const { token } = await signKiloToken({
-    userId: user.userId,
-    pepper: user.apiTokenPepper,
-    secret,
-    ...seedTokenSigningParams(TOKEN_EXPIRES_SECONDS),
+  const { token } = await localUtsAccessToken({
+    account: { userId: user.userId, email: user.email },
+    scope: 'session-ingest:sessions.write',
+  });
+  const { token: readToken } = await localUtsAccessToken({
+    account: { userId: user.userId, email: user.email },
+    scope: 'session-ingest:sessions.read',
   });
 
   const startedAt = Date.now();
@@ -263,7 +258,7 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
     throw new Error(`ingest failed (${ingest.status}): ${await ingest.text()}`);
   }
 
-  const messageCount = await pollForMessages(baseUrl, SESSION_ID, token);
+  const messageCount = await pollForMessages(baseUrl, SESSION_ID, readToken);
 
   console.log(
     'This fixture represents: one agent session whose stopped assistant turn carries MessageAbortedError and a neutral text response.'

@@ -4,15 +4,21 @@ import {
 } from '@kilocode/auto-routing-contracts';
 import {
   KILO_API_AUDIENCE,
+  KILO_API_AUTO_ROUTING_READ_SCOPE,
   KILO_API_BENCHMARK_CATALOG_SCOPE,
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
+  KILO_GATEWAY_INFERENCE_SCOPE,
   UTS_BOT_TOKEN_MINT_SCOPE,
 } from '@kilocode/uts-contracts';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  DEBUG_CLI_API_DESTINATION,
+  DEBUG_CLI_GATEWAY_DESTINATION,
+  fetchBenchmarkDestinationToken,
   fetchBenchmarkUserToken,
   UNSPLIT_CLI_TOKEN,
+  UnsplitCliTokenRetired,
   type BenchmarkBotTokenEnv,
 } from './benchmark-token';
 import { fetchExecutableBenchmarkModelCatalog } from './executable-models';
@@ -189,6 +195,73 @@ describe('direct benchmark catalog bot mint', () => {
       redirect: 'manual',
       headers: { authorization: `Bearer ${minted.access_token}`, 'X-KiloCode-OrganizationId': org },
     });
+    expect(legacy).not.toHaveBeenCalled();
+  });
+
+  it('retires the unsplit mint before reading a credential or calling a host', async () => {
+    const { env, legacy, mintTokens } = fixture('uts');
+    const wire = vi.fn<typeof fetch>();
+    await expect(
+      fetchBenchmarkUserToken(
+        { ...env, BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER: 'uts' },
+        account,
+        org,
+        UNSPLIT_CLI_TOKEN,
+        wire
+      )
+    ).rejects.toBeInstanceOf(UnsplitCliTokenRetired);
+    expect(wire).not.toHaveBeenCalled();
+    expect(legacy).not.toHaveBeenCalled();
+    expect(mintTokens).not.toHaveBeenCalled();
+  });
+
+  it('mints one credential per debug destination with exactly its audience and scope', async () => {
+    const { env, legacy, mintTokens } = fixture('uts');
+    const gateway = answer(KILO_GATEWAY_AUDIENCE, KILO_GATEWAY_INFERENCE_SCOPE);
+    const api = answer(KILO_API_AUDIENCE, KILO_API_AUTO_ROUTING_READ_SCOPE);
+    const wire = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json(gateway))
+      .mockResolvedValueOnce(Response.json(api));
+    expect(
+      await fetchBenchmarkDestinationToken(env, account, org, DEBUG_CLI_GATEWAY_DESTINATION, wire)
+    ).toBe(gateway.access_token);
+    expect(
+      await fetchBenchmarkDestinationToken(env, account, org, DEBUG_CLI_API_DESTINATION, wire)
+    ).toBe(api.access_token);
+    expect(wire.mock.calls.map(([, options]) => JSON.parse(options?.body as string))).toEqual([
+      { account, audience: KILO_GATEWAY_AUDIENCE, scope: KILO_GATEWAY_INFERENCE_SCOPE },
+      { account, audience: KILO_API_AUDIENCE, scope: KILO_API_AUTO_ROUTING_READ_SCOPE },
+    ]);
+    for (const [, options] of wire.mock.calls) {
+      expect(options?.headers).toMatchObject({ authorization: 'Bearer sts-fixture' });
+    }
+    expect(legacy).not.toHaveBeenCalled();
+    expect(wire).toHaveBeenCalledTimes(2);
+    expect(mintTokens.mock.calls.length).toBeLessThanOrEqual(1);
+  });
+
+  it('refuses a split destination off the UTS source before any host call', async () => {
+    const { env, legacy, mintTokens } = fixture('legacy');
+    const wire = vi.fn<typeof fetch>();
+    await expect(
+      fetchBenchmarkDestinationToken(env, account, org, DEBUG_CLI_GATEWAY_DESTINATION, wire)
+    ).rejects.toThrow('BENCHMARK_BOT_TOKEN_SOURCE=uts');
+    expect(wire).not.toHaveBeenCalled();
+    expect(legacy).not.toHaveBeenCalled();
+    expect(mintTokens).not.toHaveBeenCalled();
+  });
+
+  it('surfaces a destination policy refusal without a two-audience retry', async () => {
+    const { env, legacy } = fixture('uts');
+    const wire = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response('denied', { status: 403 }));
+    await expect(
+      fetchBenchmarkDestinationToken(env, account, org, DEBUG_CLI_API_DESTINATION, wire)
+    ).rejects.toThrow('Benchmark UTS mint failed: HTTP 403');
+    expect(wire).toHaveBeenCalledTimes(1);
+    expect(wire.mock.calls[0][0]).toEqual(new URL('/internal/bot-tokens', issuer));
     expect(legacy).not.toHaveBeenCalled();
   });
 });

@@ -397,7 +397,8 @@ GRANT EXECUTE ON FUNCTION uts.exchange_delegated_token(
 ) TO uts_app;
 
 CREATE OR REPLACE FUNCTION uts.delegated_scopes(p_scope text) RETURNS text[]
-LANGUAGE sql IMMUTABLE PARALLEL SAFE SET search_path = pg_catalog, pg_temp
+LANGUAGE sql IMMUTABLE PARALLEL SAFE
+SET search_path = pg_catalog, pg_temp
 AS $$
   SELECT CASE $1
     WHEN 'kilo-mcp:catalog.read' THEN ARRAY['kilo-api:mcp.read']
@@ -410,7 +411,9 @@ AS $$
 $$;
 
 CREATE OR REPLACE FUNCTION uts.token_lifetimes(p_scopes text[]) RETURNS jsonb
-LANGUAGE sql IMMUTABLE PARALLEL SAFE SET search_path = pg_catalog, pg_temp
+LANGUAGE sql
+IMMUTABLE PARALLEL SAFE
+SET search_path = pg_catalog, pg_temp
 AS $$
   SELECT to_jsonb(ARRAY(
     SELECT CASE

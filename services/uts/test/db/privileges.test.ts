@@ -740,6 +740,7 @@ describe('functions', () => {
       { routine: 'import_account_guarded', grantee: 'uts_app' },
       { routine: 'import_bound_guided_account', grantee: 'uts_app' },
       { routine: 'import_bulk_account', grantee: 'uts_app' },
+      { routine: 'import_portable_account_attested', grantee: 'uts_app' },
       { routine: 'introspect_refresh_token', grantee: 'uts_app' },
       { routine: 'is_audit_event', grantee: 'uts_app' },
       { routine: 'is_scope', grantee: 'uts_app' },

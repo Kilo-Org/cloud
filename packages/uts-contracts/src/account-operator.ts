@@ -14,6 +14,8 @@ import {
   UTS_ACCOUNT_IMPORT_SCOPE,
   UTS_EXACT_IMPORT_REPLAY,
   UTS_EXACT_PORTABLE_REPLAY,
+  GuidedImportStatusAnswerSchema,
+  UTS_GUIDED_IMPORT_STATUS_PATH,
   UTS_IMPORT_REPLAY_HEADER,
   UTS_INTERNAL_AUDIENCE,
   type AccountImportRequest,
@@ -173,6 +175,14 @@ export function createUtsAccountOperator({
       }: { exactReplay?: ImportReplayMode; guidedImport?: GuidedImportEvidence | undefined } = {}
     ) {
       return (await deliverImport(snapshot, undefined, exactReplay, guidedImport)).result;
+    },
+    async readGuidedImportStatus(appUserId: string) {
+      const response = await send(UTS_GUIDED_IMPORT_STATUS_PATH, UTS_ACCOUNT_IMPORT_SCOPE, {
+        app_user_id: appUserId,
+      });
+      return response?.status === 200
+        ? (GuidedImportStatusAnswerSchema.safeParse(response.body).data ?? null)
+        : null;
     },
     async checkAccount(appUserId: string) {
       const response = await send(UTS_ACCOUNT_CHECK_PATH, UTS_ACCOUNT_CHECK_SCOPE, {

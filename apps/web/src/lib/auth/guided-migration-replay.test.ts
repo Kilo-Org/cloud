@@ -364,10 +364,14 @@ it('offers the original destination only for an eligible unimported Web account'
     expect(await shouldGuideLegacySignIn(snapshot.app_user_id, '/profile')).toBe(false);
     expect(check).not.toHaveBeenCalled();
     mockReview.mockReturnValue(review);
-    check.mockResolvedValueOnce(Response.json({ exists: true }));
+    check.mockResolvedValueOnce(Response.json({ imported: true }));
     expect(await shouldGuideLegacySignIn(snapshot.app_user_id, '/profile')).toBe(false);
     expect(mockStoreDestination).not.toHaveBeenCalled();
-    check.mockResolvedValueOnce(Response.json({ exists: false }));
+    check.mockResolvedValueOnce(
+      Response.json({ error: 'temporarily_unavailable' }, { status: 503 })
+    );
+    expect(await shouldGuideLegacySignIn(snapshot.app_user_id, '/profile')).toBe(false);
+    check.mockResolvedValueOnce(Response.json({ imported: false }));
     expect(await shouldGuideLegacySignIn(snapshot.app_user_id, '/profile')).toBe(true);
     expect(mockStoreDestination).toHaveBeenCalledWith(snapshot.app_user_id, '/profile');
     mockReadDestination.mockResolvedValue('/profile');

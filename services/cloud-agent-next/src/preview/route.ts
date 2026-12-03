@@ -1,4 +1,5 @@
 import { TRPCError } from '@trpc/server';
+import { PreviewTicketTargetSchema, UTS_PREVIEW_SESSION_PREFIX } from '@kilocode/uts-contracts';
 import {
   PREVIEW_SESSION_LIFETIME_SECONDS,
   mintPreviewSessionToken,
@@ -46,8 +47,12 @@ import { isPreviewReservedPath, previewReturnPath } from './return-path.js';
 import { previewUpstreamHost, previewUpstreamUrl } from './upstream.js';
 import { fetchPreviewUpstream } from './upstreams.js';
 import { resolveWorkspacePreviewTarget } from './workspace-target.js';
+import { localCredentialIssuer } from '../uts-local-credentials.js';
+import { issueUtsPreviewSession, redeemUtsPreviewEntry, verifyUtsPreviewSession } from './uts-session.js';
 
 export const PREVIEW_ENTER_PATH = '/.kilo-preview/enter';
+const UTS_ENTRY_MARKER = 'uts';
+const OPAQUE_ENTRY_TICKET = /^[A-Za-z0-9_-]{43}$/;
 /** Worker-host path the web app links to; it redirects to the preview host. */
 export const PREVIEW_OPEN_PATH = '/preview/open';
 
@@ -231,7 +236,7 @@ async function resolveStoredTarget(
 }
 
 function claimsMatchTarget(
-  claims: PreviewClaims,
+  claims: Pick<PreviewClaims, 'logicalSandboxId' | 'allocationRef'> & { provider: string },
   coordinates: PreviewProviderCoordinates
 ): boolean {
   return (
@@ -262,14 +267,28 @@ export async function handlePreviewOpen(
   }
   const url = new URL(request.url);
   const ticket = url.searchParams.get('ticket');
-  const validated = validatePreviewEntryTicket(
-    ticket,
-    await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null)
-  );
+  const selected = url.searchParams.has('target') || url.searchParams.has('port');
+  const issuer = localCredentialIssuer(env.PREVIEW_SESSION_ISSUER);
   let label: string | null = null;
-  if (validated.success) {
-    const targetId = previewTargetId(validated.claims);
-    if (targetId !== null) label = previewLabel(targetId, validated.claims.port);
+  if (issuer === null) return entryResponse(503, PREVIEW_UNAVAILABLE_TEXT, true);
+  if (selected) {
+    if (issuer !== 'uts') return entryResponse(503, PREVIEW_UNAVAILABLE_TEXT, true);
+    const target = PreviewTicketTargetSchema.safeParse({
+      targetId: url.searchParams.get('target'),
+      port: Number(url.searchParams.get('port')),
+    });
+    if (target.success && ticket && OPAQUE_ENTRY_TICKET.test(ticket)) {
+      label = previewLabel(target.data.targetId, target.data.port);
+    }
+  } else {
+    const validated = validatePreviewEntryTicket(
+      ticket,
+      await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null)
+    );
+    if (validated.success) {
+      const targetId = previewTargetId(validated.claims);
+      if (targetId !== null) label = previewLabel(targetId, validated.claims.port);
+    }
   }
   if (ticket === null || label === null) {
     return entryResponse(401, 'Preview ticket is missing or invalid');
@@ -277,6 +296,7 @@ export async function handlePreviewOpen(
   const entry = new URL(PREVIEW_ENTER_PATH, url);
   entry.hostname = `${label}.${suffix}`;
   const params = new URLSearchParams({ ticket });
+  if (selected) params.set('issuer', UTS_ENTRY_MARKER);
   const path = url.searchParams.get('path');
   if (path !== null) params.set('path', path);
   entry.search = params.toString();
@@ -302,12 +322,32 @@ async function handleEntry(
     return entryResponse(405, 'Method not allowed');
   }
   const url = new URL(request.url);
-  const secret = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null);
-  const ticket = validatePreviewEntryTicket(url.searchParams.get('ticket'), secret);
-  if (!ticket.success || secret === null || !claimsMatchHost(ticket.claims, match)) {
-    return entryResponse(401, 'Preview ticket is missing or invalid');
+  const issuer = localCredentialIssuer(env.PREVIEW_SESSION_ISSUER);
+  const selected = url.searchParams.get('issuer');
+  if (issuer === null || (selected === UTS_ENTRY_MARKER && issuer !== 'uts')) {
+    return entryResponse(503, PREVIEW_UNAVAILABLE_TEXT, true);
   }
-  const claims = ticket.claims;
+  const rawTicket = url.searchParams.get('ticket');
+  let claims: PreviewEntryClaims;
+  let legacy: { secret: string; nonce: string; expiresAtMs: number } | null = null;
+  if (selected === UTS_ENTRY_MARKER) {
+    if (!rawTicket || !OPAQUE_ENTRY_TICKET.test(rawTicket)) {
+      return entryResponse(401, 'Preview ticket is missing or invalid');
+    }
+    const result = await redeemUtsPreviewEntry(env, match, rawTicket);
+    if (result.status === 'unavailable') return entryResponse(503, PREVIEW_UNAVAILABLE_TEXT, true);
+    if (result.status !== 'ok') return entryResponse(401, 'Preview ticket is missing or invalid');
+    claims = result.value;
+  } else {
+    if (selected !== null) return entryResponse(401, 'Preview ticket is missing or invalid');
+    const secret = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null);
+    const ticket = validatePreviewEntryTicket(rawTicket, secret);
+    if (!ticket.success || secret === null || !claimsMatchHost(ticket.claims, match)) {
+      return entryResponse(401, 'Preview ticket is missing or invalid');
+    }
+    claims = ticket.claims;
+    legacy = { secret, nonce: ticket.nonce, expiresAtMs: ticket.expiresAtMs };
+  }
   try {
     await validateClaimsAccess(claims, env, deps);
   } catch (error) {
@@ -329,31 +369,40 @@ async function handleEntry(
   if (target.status !== 'ok') return entryUnavailableTargetResponse(target);
   const coordinates = target.coordinates;
 
-  // Single use: a ticket copied from a URL or a log cannot open a second session.
-  let firstUse: boolean;
-  try {
-    firstUse = await deps.consumeTicketNonce(env, ticket.nonce, ticket.expiresAtMs);
-  } catch (error) {
-    logger.withFields({ error: errorMessage(error) }).warn('Preview ticket nonce consume failed');
-    return entryResponse(503, PREVIEW_UNAVAILABLE_TEXT, true);
+  let sessionToken: string;
+  let maxAge: number;
+  if (legacy !== null) {
+    // The UTS entry was already consumed by its own redeemer. The legacy entry uses its DO nonce.
+    try {
+      if (!(await deps.consumeTicketNonce(env, legacy.nonce, legacy.expiresAtMs))) {
+        return entryResponse(401, PREVIEW_TICKET_USED_TEXT);
+      }
+    } catch (error) {
+      logger.withFields({ error: errorMessage(error) }).warn('Preview ticket nonce consume failed');
+      return entryResponse(503, PREVIEW_UNAVAILABLE_TEXT, true);
+    }
+    sessionToken = mintPreviewSessionToken({
+      ...claims,
+      provider: coordinates.provider,
+      logicalSandboxId: coordinates.logicalSandboxId,
+      allocationRef: coordinates.allocationRef,
+    }, legacy.secret);
+    maxAge = PREVIEW_SESSION_LIFETIME_SECONDS;
+  } else {
+    if (rawTicket === null) return entryResponse(401, 'Preview ticket is missing or invalid');
+    const result = await issueUtsPreviewSession(env, rawTicket, url.host, claims, coordinates, ctx);
+    if (result.status === 'unavailable') return entryResponse(503, PREVIEW_UNAVAILABLE_TEXT, true);
+    if (result.status !== 'ok') return entryResponse(401, 'Preview ticket is missing or invalid');
+    maxAge = Math.floor((result.value.expiresAt * 1000 - Date.now()) / 1000);
+    if (maxAge <= 0) return entryResponse(401, 'Preview ticket is missing or invalid');
+    sessionToken = result.value.credential;
   }
-  if (!firstUse) {
-    return entryResponse(401, PREVIEW_TICKET_USED_TEXT);
-  }
-
-  const sessionClaims: PreviewClaims = {
-    ...claims,
-    provider: coordinates.provider,
-    logicalSandboxId: coordinates.logicalSandboxId,
-    allocationRef: coordinates.allocationRef,
-  };
-  const sessionToken = mintPreviewSessionToken(sessionClaims, secret);
   const cookie = [
     `${previewCookieName(url.protocol === 'https:')}=${sessionToken}`,
     'HttpOnly',
     'Path=/',
     'SameSite=Lax',
-    `Max-Age=${PREVIEW_SESSION_LIFETIME_SECONDS}`,
+    `Max-Age=${maxAge}`,
   ];
   if (url.protocol === 'https:') cookie.push('Secure');
   return new Response(null, {
@@ -484,15 +533,24 @@ async function handleProxy(
   }
 
   const secure = url.protocol === 'https:';
-  const secret = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null);
-  const session = validatePreviewSessionToken(
-    readPreviewCookie(request.headers.get('Cookie'), secure),
-    secret
-  );
-  if (!session.success || !claimsMatchHost(session.claims, match)) {
-    return fixed(401, PREVIEW_SESSION_MISSING_TEXT);
+  const credential = readPreviewCookie(request.headers.get('Cookie'), secure);
+  const issuer = localCredentialIssuer(env.PREVIEW_SESSION_ISSUER);
+  let claims;
+  if (issuer === null) return fixed(503, PREVIEW_UNAVAILABLE_TEXT, true);
+  if (credential?.startsWith(UTS_PREVIEW_SESSION_PREFIX)) {
+    if (issuer !== 'uts') return fixed(401, PREVIEW_SESSION_MISSING_TEXT);
+    const result = await verifyUtsPreviewSession(env, credential, url.host, match, ctx);
+    if (result.status === 'unavailable') return fixed(503, PREVIEW_UNAVAILABLE_TEXT, true);
+    if (result.status !== 'ok') return fixed(401, PREVIEW_SESSION_MISSING_TEXT);
+    claims = result.value;
+  } else {
+    const secret = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null);
+    const session = validatePreviewSessionToken(credential, secret);
+    if (!session.success || !claimsMatchHost(session.claims, match)) {
+      return fixed(401, PREVIEW_SESSION_MISSING_TEXT);
+    }
+    claims = session.claims;
   }
-  const claims = session.claims;
 
   try {
     await validateClaimsAccess(claims, env, deps);

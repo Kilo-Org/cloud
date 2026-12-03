@@ -10,6 +10,8 @@ import {
   UTS_GUIDED_RESUME_SCOPE,
   UTS_GUIDED_START_SCOPE,
   UTS_INTERNAL_WORKLOADS,
+  UTS_PREVIEW_SESSION_ISSUE_SCOPE,
+  UTS_PREVIEW_SESSION_VERIFY_SCOPE,
   UTS_RUNTIME_HANDLE_ISSUE_SCOPE,
   UTS_RUNTIME_HANDLE_VERIFY_SCOPE,
   UTS_SANDBOX_GRANT_ISSUE_SCOPE,
@@ -83,6 +85,9 @@ function internalAdmission(
   webAuthorityEnabled: boolean,
   sandboxGrantsEnabled: boolean
 ): boolean {
+  if (routeScope === UTS_PREVIEW_SESSION_ISSUE_SCOPE || routeScope === UTS_PREVIEW_SESSION_VERIFY_SCOPE) {
+    return workload === UTS_SANDBOX_WORKLOAD && tokenScope === routeScope;
+  }
   if (SANDBOX_SCOPES.has(routeScope)) {
     return sandboxGrantsEnabled && workload === UTS_SANDBOX_WORKLOAD && tokenScope === routeScope;
   }
@@ -125,6 +130,8 @@ const UTS_STS_SCOPES = [
     UTS_SANDBOX_TOKEN_MINT_SCOPE,
     UTS_RUNTIME_HANDLE_ISSUE_SCOPE,
     UTS_RUNTIME_HANDLE_VERIFY_SCOPE,
+    UTS_PREVIEW_SESSION_ISSUE_SCOPE,
+    UTS_PREVIEW_SESSION_VERIFY_SCOPE,
   ]),
 ];
 

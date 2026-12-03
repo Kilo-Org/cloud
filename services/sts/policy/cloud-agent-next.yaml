@@ -37,3 +37,5 @@ scopes:
   - security-auto-analysis:remediation.callback
   - uts:runtime-handle.issue
   - uts:runtime-handle.verify
+  - uts:preview-session.issue
+  - uts:preview-session.verify

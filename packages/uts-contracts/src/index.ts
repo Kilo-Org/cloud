@@ -14,6 +14,7 @@ export * from './jwks';
 export * from './metadata';
 export * from './oauth';
 export * from './organization-authority-holds';
+export * from './preview-session';
 export * from './revocation';
 export * from './runtime-handle';
 export * from './sandbox';

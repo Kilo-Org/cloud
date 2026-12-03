@@ -8,11 +8,13 @@ import {
   UTS_BROWSER_SESSION_TICKET_PATH,
   UTS_BROWSER_SESSION_TOKEN_PATH,
   UTS_DEVICE_REVOKE_PATH,
+  UTS_PREVIEW_TICKET_SCOPE,
   UTS_RESOURCE_ORIGINS,
   UTS_TICKET_LIFETIME_SECONDS,
   UtsScopeSchema,
   UtsTicketPurposeSchema,
   UtsTicketResourceSchema,
+  parsePreviewTicketResource,
   resourceOriginOf,
   ticketMappingOfScope,
 } from '@kilocode/uts-contracts';
@@ -191,13 +193,12 @@ async function mintSessionTicket(
     return oauthError('invalid_request', 400, 'scope, resource and purpose are required once');
   }
   const scope = UtsScopeSchema.safeParse(scopeParam.value);
-  const client = WEB_MINT_CLIENT;
-  const entry = scope.success ? deps.scopes(scope.data) : null;
-  if (
-    !scope.success ||
-    entry === null ||
-    clientScopeRefusal([scope.data], client, deps.scopes) !== null
-  ) {
+  if (!scope.success) return oauthError('invalid_scope', 400, 'the scope is not registered for this client');
+  const preview = scope.data === UTS_PREVIEW_TICKET_SCOPE;
+  // The preview-ticket scope is admitted only here, never by the access-token mint.
+  const authorityScope = preview ? 'cloud-agent-next:sessions.preview' : scope.data;
+  const entry = deps.scopes(authorityScope);
+  if (entry === null || clientScopeRefusal([authorityScope], WEB_MINT_CLIENT, deps.scopes) !== null) {
     return oauthError('invalid_scope', 400, 'the scope is not registered for this client');
   }
   const mapping = ticketMappingOfScope(scope.data);
@@ -229,6 +230,9 @@ async function mintSessionTicket(
   if (resource !== null && !resource.success) {
     return oauthError('invalid_request', 400, 'resource_id is malformed');
   }
+  if (preview && (!resource?.success || parsePreviewTicketResource(resource.data) === null)) {
+    return oauthError('invalid_request', 400, 'the preview target and port are required');
+  }
   const ticket = randomCredential();
   const ticketHash = await sha256(ticket);
   const result = await deps.sessions(sessions =>
@@ -238,7 +242,7 @@ async function mintSessionTicket(
       purpose: mapping.purpose,
       audience: mapping.audience,
       resource: resource?.data ?? null,
-      scope: scope.data,
+      scope: authorityScope,
       orgId: org.orgId,
     })
   );

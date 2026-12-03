@@ -121,8 +121,8 @@ async function createCloudAgentControlToken(
     })
   ).token;
 }
-import { signPreviewTicket, signStreamTicket } from '@/lib/cloud-agent/stream-ticket';
-import { buildPreviewOpenUrl } from '@/lib/cloud-agent/preview-open-url';
+import { signStreamTicket } from '@/lib/cloud-agent/stream-ticket';
+import { issuePreviewOpen } from '@/lib/cloud-agent/preview-open-url';
 import { verifyOrgOwnsPreviewWorktree } from '@/lib/cloud-agent-next/preview-worktree-access';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { verifyOrgOwnsSessionV2ByCloudAgentId } from '@/lib/cloud-agent/session-ownership';
@@ -1082,13 +1082,12 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         });
       }
 
-      const { ticket, expiresAt } = await signPreviewTicket({
+      return issuePreviewOpen({
         userId: ctx.user.id,
         port: input.port,
         organizationId: input.organizationId,
         ...target,
-      });
-      return { url: buildPreviewOpenUrl(ticket, input.path), expiresAt };
+      }, input.path);
     }),
 
   listPreviewServices: organizationMemberProcedure

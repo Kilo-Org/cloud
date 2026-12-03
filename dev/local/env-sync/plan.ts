@@ -554,9 +554,10 @@ function computePlan(
 
   const lanIp = detectLanIp();
   const envLocal = parseEnvFile(fs.readFileSync(envLocalPath, 'utf-8'));
-  const allWorkerDirs = findDevVarsExamples(repoRoot).filter(
-    dir => !Object.hasOwn(localWorkers, path.basename(dir))
-  );
+  const allWorkerDirs = findDevVarsExamples(repoRoot).filter(dir => {
+    const local = localWorkers[path.basename(dir)];
+    return local === undefined || local.useDevVars === true;
+  });
 
   // Build dir→useLanIp lookup
   const dirUsesLanIp = new Map<string, boolean>();

@@ -1148,14 +1148,15 @@ describe('organizationCloudAgentNextRouter worktree changes access', () => {
         });
         try {
           const headersList = new Headers({ authorization: 'Bearer synthetic' });
+          const ctx = { user: owner, headersList };
+          const caller = createCaller(ctx);
           const input = {
             organizationId: organization.id,
             cloudAgentSessionId: orgSessionId,
             expectedWorktreeId: worktreeId,
             messageId: reviewMessageId,
-          };
-          const ctx = { user: owner, headersList };
-          await expect(createCaller(ctx).getMessageResult(input)).rejects.toMatchObject({
+          } satisfies Parameters<typeof caller.getMessageResult>[0];
+          await expect(caller.getMessageResult(input)).rejects.toMatchObject({
             code: 'UNAUTHORIZED',
           });
           expect(mockGetMessageResult).not.toHaveBeenCalled();

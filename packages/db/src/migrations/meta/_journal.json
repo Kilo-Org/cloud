@@ -2885,6 +2885,20 @@
       "when": 1796248163313,
       "tag": "0411_cli_session_ingest_publications",
       "breakpoints": true
+    },
+    {
+      "idx": 412,
+      "version": "7",
+      "when": 1796250727954,
+      "tag": "0412_gitlab_publisher_instance",
+      "breakpoints": true
+    },
+    {
+      "idx": 413,
+      "version": "7",
+      "when": 1796250740231,
+      "tag": "0413_drop_superseded_review_indexes",
+      "breakpoints": true
     }
   ]
 }

@@ -29,6 +29,9 @@ type BrowserReadProcedures = {
   'cloud-agent-next:pending-interactions.read': 'getPendingInteractions';
   'cloud-agent-next:org-message-result.read': 'getMessageResult';
   'cloud-agent-next:allocation-offers.read': 'getSandboxSelectionOptions';
+  'cloud-agent-next:environment-build.read':
+    | 'getEnvironmentBuildStatus'
+    | 'getEnvironmentBuildLogs';
 };
 
 type OrgReadScope =
@@ -177,7 +180,13 @@ async function createScopedBrowserQuery<Target extends ReadTarget>(
       if (error instanceof TRPCClientError) {
         if (error.data?.code === 'UNAUTHORIZED') throw staleSession();
         if (error.data?.code === 'FORBIDDEN') {
-          throw new TRPCError({ code: 'FORBIDDEN', message: 'Cloud Agent session access denied' });
+          throw new TRPCError({
+            code: 'FORBIDDEN',
+            message:
+              scope === 'cloud-agent-next:environment-build.read'
+                ? 'Cloud Agent environment access denied'
+                : 'Cloud Agent session access denied',
+          });
         }
       }
       throw error;
@@ -222,4 +231,18 @@ export function createScopedOrganizationQuery<Target extends Extract<ReadTarget,
   unavailable: () => TRPCError
 ) {
   return createScopedBrowserQuery(ctx, target, unavailable);
+}
+
+export async function queryScopedEnvironmentBuild(
+  ctx: BrowserReadContext,
+  procedure: BrowserReadProcedures['cloud-agent-next:environment-build.read'],
+  input: object,
+  unavailable: () => TRPCError
+) {
+  const query = await createScopedBrowserQuery(
+    ctx,
+    { scope: 'cloud-agent-next:environment-build.read' },
+    unavailable
+  );
+  return query(procedure, input);
 }

@@ -8,7 +8,7 @@ import {
 } from '@kilocode/db/schema';
 import { eq, sql } from 'drizzle-orm';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { logWebhookEvent, updateWebhookEvent } from './webhook-events';
+import { logWebhookEvent, releaseWebhookEvent, updateWebhookEvent } from './webhook-events';
 import {
   provisionWebhookEventPartitions,
   webhookEventPartitionName,
@@ -178,6 +178,16 @@ describe('logWebhookEvent deduplication', () => {
       .from(webhook_events_v2)
       .where(eq(webhook_events_v2.event_signature, eventSignature));
     expect(stored).toHaveLength(1);
+  });
+
+  test('allows the same delivery again after a retryable attempt releases its claim', async () => {
+    const signature = `delivery-${crypto.randomUUID()}`;
+    const first = await logWebhookEvent(eventInput(user.id, signature));
+    if (!first.event) throw new Error('Expected the first delivery to be recorded');
+    await releaseWebhookEvent(first.event, signature);
+    const retried = await logWebhookEvent(eventInput(user.id, signature));
+    expect(retried.isDuplicate).toBe(false);
+    expect((await findEventBySignature(signature)).id).toBe(retried.event?.id);
   });
 
   test('stores one event when the same delivery arrives concurrently', async () => {

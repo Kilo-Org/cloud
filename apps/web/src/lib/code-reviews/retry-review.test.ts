@@ -257,6 +257,20 @@ describe('retryFailedCodeReview', () => {
     expect(mockedDispatch).not.toHaveBeenCalled();
   });
 
+  it.each([null, 'https://old.gitlab.example.com'])(
+    'refuses a GitLab provider retry with unavailable instance %s',
+    async gitlab_instance_url => {
+      const result = await retryFailedCodeReview({
+        review: makeReview({ platform: 'gitlab', platform_project_id: 42, gitlab_instance_url }),
+        owner: OWNER,
+        retryReason: 'manual_retrigger',
+      });
+      expect(result).toEqual({ outcome: 'refused', reason: 'gitlab_instance_unavailable' });
+      expect(mockedReset).not.toHaveBeenCalled();
+      expect(mockedSetCommitStatus).not.toHaveBeenCalled();
+    }
+  );
+
   it('answers refused/superseded when a newer push superseded the review before the reset', async () => {
     mockedReset.mockResolvedValue(0);
     mockedGetReview.mockResolvedValue(
@@ -368,11 +382,20 @@ describe('retryFailedCodeReview', () => {
 
   it('closes the commit status of a GitLab review that did not start', async () => {
     mockedGetReview.mockResolvedValue(
-      makeReview({ status: 'failed', platform: 'gitlab', platform_project_id: 42 })
+      makeReview({
+        status: 'failed',
+        platform: 'gitlab',
+        platform_project_id: 42,
+        gitlab_instance_url: 'https://gitlab.com',
+      })
     );
 
     const result = await retryFailedCodeReview({
-      review: makeReview({ platform: 'gitlab', platform_project_id: 42 }),
+      review: makeReview({
+        platform: 'gitlab',
+        platform_project_id: 42,
+        gitlab_instance_url: 'https://gitlab.com',
+      }),
       owner: OWNER,
       retryReason: 'automatic_recovery',
     });

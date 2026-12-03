@@ -15,9 +15,16 @@ import {
   COUNCIL_RESULT_MARKER_TAG,
   COUNCIL_VERDICT_BLOCK_START,
 } from '@kilocode/worker-utils/code-review-council';
-import { sql } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { analytics_event_outbox, operation_ledgers } from '@kilocode/db/schema';
+import {
+  analytics_event_outbox,
+  cloud_agent_code_reviews,
+  kilocode_users,
+  operation_ledgers,
+  platform_integrations,
+} from '@kilocode/db/schema';
+import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { admitOperation } from '@kilocode/db/operation-ledger';
 import { MODEL_NOT_FOUND_SUMMARY_BODY } from '@/lib/code-reviews/terminal-reason-copy';
 
@@ -327,6 +334,8 @@ function makeReview(overrides: Partial<CloudAgentCodeReview> = {}): CloudAgentCo
     head_sha: 'abc123',
     platform: 'github',
     platform_project_id: null,
+    provider_repository_id: null,
+    gitlab_instance_url: overrides.platform === 'gitlab' ? 'https://gitlab.com' : null,
     session_id: null,
     cli_session_id: null,
     status: 'running',
@@ -578,6 +587,63 @@ describe('isWorkspaceCapacityFailure', () => {
 });
 
 describe('POST /api/internal/code-review-status/[reviewId]', () => {
+  it.each(['callback', 'billing'] as const)(
+    'recovers a late GitLab row before %s gate finalization',
+    async mode => {
+      const user = await insertTestUser();
+      const [integration] = await db
+        .insert(platform_integrations)
+        .values({
+          owned_by_user_id: user.id,
+          platform: 'gitlab',
+          integration_type: 'pat',
+          metadata: { gitlab_instance_url: 'https://gitlab.example.com/work' },
+        })
+        .returning();
+      try {
+        const [review] = await db
+          .insert(cloud_agent_code_reviews)
+          .values(
+            makeReview({
+              owned_by_user_id: user.id,
+              platform_integration_id: integration.id,
+              platform: 'gitlab',
+              platform_project_id: 42,
+              gitlab_instance_url: null,
+              pr_url: 'https://gitlab.example.com/work/owner/repo/-/merge_requests/1',
+            })
+          )
+          .returning();
+        mockGetIntegrationById.mockResolvedValue(integration);
+        mockGetCodeReviewById.mockResolvedValue(review);
+        if (mode === 'callback') {
+          const response = await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+          expect(response.status).toBe(200);
+        } else {
+          const { finalizeCodeReviewBillingFailure } = await import('@/lib/code-reviews/billing');
+          await finalizeCodeReviewBillingFailure(review);
+        }
+        expect(mockSetCommitStatus).toHaveBeenCalledWith(
+          'mock-token',
+          42,
+          'abc123',
+          mode === 'callback' ? 'success' : 'failed',
+          expect.anything(),
+          'https://gitlab.example.com/work'
+        );
+        const [stored] = await db
+          .select({ instance: cloud_agent_code_reviews.gitlab_instance_url })
+          .from(cloud_agent_code_reviews)
+          .where(eq(cloud_agent_code_reviews.id, review.id));
+        expect(stored?.instance).toBe('https://gitlab.example.com/work');
+      } finally {
+        await db.delete(cloud_agent_code_reviews).where(eq(cloud_agent_code_reviews.id, REVIEW_ID));
+        await db.delete(platform_integrations).where(eq(platform_integrations.id, integration.id));
+        await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+      }
+    }
+  );
+
   describe('authentication', () => {
     it('returns 401 without callback token', async () => {
       const response = await POST(

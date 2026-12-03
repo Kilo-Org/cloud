@@ -738,6 +738,41 @@ describe('UTS browser session routes', () => {
     expect((await begin()).status).toBe(303);
   });
 
+  test('a cohort launch refused for an orphan authority cookie expires it, so the next launch can bind', async () => {
+    const user = await insertTestUser();
+    const { authority: orphan } = await signIn(user.id);
+    const legacy = await unscopedBrowserCookie(user.id);
+    process.env.UTS_BROWSER_COHORT_KEY = 'synthetic-cohort-signing-fixture';
+    process.env.UTS_BROWSER_SESSION_COHORT = 'all';
+    browserSends(legacy);
+    const selected = await cohortStart(
+      navigation(`${APP}/api/auth/uts/cohort-start?callbackPath=/profile`, { cookie: legacy })
+    );
+    expect(selected.status).toBe(303);
+    const launchUrl = selected.headers.get('location') ?? '';
+    const launchCookie = [legacy, ...selected.headers.getSetCookie().map(firstPair)].join('; ');
+
+    // The browser still holds an authority cookie whose binding cookie is gone.
+    const withOrphan = `${launchCookie}; ${orphan}`;
+    expect(await readBrowserAuthority(withOrphan, false)).toEqual({ kind: 'unbound' });
+    browserSends(withOrphan);
+    const refused = await start(navigation(launchUrl, { cookie: withOrphan }));
+    expect(refused.status).toBe(403);
+    expect(refused.headers.getSetCookie()).toEqual([
+      `${pairName(orphan)}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax`,
+    ]);
+
+    // Once that expiry applies, the same launch mints a binding and the next request is not stuck.
+    browserSends(launchCookie);
+    const bound = await start(navigation(launchUrl, { cookie: launchCookie }));
+    expect(bound.status).toBe(303);
+    expect(bound.headers.get('location')).toBe(launchUrl);
+    const binding = bound.headers.getSetCookie().map(firstPair);
+    expect(binding).toHaveLength(1);
+    const next = await readBrowserAuthority(`${launchCookie}; ${binding.join('; ')}`, false);
+    expect(next.kind).toBe('initial');
+  });
+
   test.each(['direct', 'retry', 'expiry'] as const)(
     'replacement survives publication failure and reconciles retirement (%s)',
     async settlement => {

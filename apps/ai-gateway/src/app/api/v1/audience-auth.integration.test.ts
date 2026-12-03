@@ -528,7 +528,7 @@ describe('gateway models audience authentication', () => {
       };
       await jest.isolateModulesAsync(async () => {
         const fresh = await import('@kilocode/web-shared/lib/ai-gateway/handlers/gateway-bearer');
-        const bearer = await fresh.resolveGatewayBearer(headers);
+        const bearer = await fresh.resolveGatewayBearer(headers, 'ci-chat');
         decision.kind = bearer.kind;
         if (bearer.kind === 'refused') {
           decision.status = bearer.auth.authFailedResponse.status;
@@ -600,7 +600,11 @@ describe('gateway models audience authentication', () => {
       await jest.isolateModulesAsync(async () => {
         const fresh =
           await import('@kilocode/web-shared/lib/ai-gateway/handlers/gateway-uts-verifier');
-        const result = await fresh.verifyGatewayUtsBearer(`Bearer ${pat}`, clientAddress);
+        const result = await fresh.verifyGatewayUtsBearer(`Bearer ${pat}`, {
+          bearer: `Bearer ${pat}`,
+          proof: null,
+          clientAddress,
+        });
         answer.kind = result.kind;
         if (result.kind !== 'refused') return;
         answer.status = result.status;
@@ -619,7 +623,8 @@ describe('gateway models audience authentication', () => {
       await jest.isolateModulesAsync(async () => {
         const fresh = await import('@kilocode/web-shared/lib/ai-gateway/handlers/gateway-bearer');
         answered = await fresh.resolveGatewayBearer(
-          new Headers({ authorization: `Bearer ${pat}`, ...headers })
+          new Headers({ authorization: `Bearer ${pat}`, ...headers }),
+          'ci-chat'
         );
       });
       if (answered === undefined) throw new Error('the fresh bearer module answered nothing');

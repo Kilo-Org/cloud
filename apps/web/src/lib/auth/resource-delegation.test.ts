@@ -918,7 +918,8 @@ describe('UTS Cloud Agent control tokens', () => {
       expect.anything(),
       `Bearer ${token}`,
       { scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead, requiresSession: true },
-      expect.any(Function)
+      expect.any(Function),
+      null
     );
   });
 

@@ -535,6 +535,8 @@ export const SandboxGrantRowSchema = z.strictObject({
   expires_at: timestamp,
   status: z.enum(enums.SANDBOX_GRANT_STATUSES),
   ended_at: timestamp.nullable(),
+  authorization_id: z.string(),
+  allocation_id: z.string(),
 });
 
 export const SessionIngestRuntimeParentRowSchema = z.strictObject({
@@ -769,6 +771,12 @@ export const IDENTITY_STORE_TABLES = {
   org_bot_keys: OrgBotKeyRowSchema,
   ci_trust_policies: CiTrustPolicyRowSchema,
   sandbox_grants: SandboxGrantRowSchema,
+  retired_sandbox_sessions: z.strictObject({
+    sandbox_session_id: z.string(),
+    authorization_id: z.string(),
+    allocation_id: z.string(),
+    retired_at: timestamp,
+  }),
   session_ingest_runtime_parents: SessionIngestRuntimeParentRowSchema,
   workflow_grants: WorkflowGrantRowSchema,
   revocations: RevocationRowSchema,

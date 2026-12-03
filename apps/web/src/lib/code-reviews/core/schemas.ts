@@ -116,6 +116,7 @@ export const CreateReviewParamsSchema = z.object({
   headSha: z.string().min(1),
   platform: CodeReviewPlatformSchema.default('github'),
   platformProjectId: z.number().int().positive().optional(),
+  gitLabInstanceUrl: z.string().url().optional(),
   /**
    * Immutable provider repository identity captured from the trusted ingress
    * response: GitHub's numeric repository ID, GitLab's numeric target project

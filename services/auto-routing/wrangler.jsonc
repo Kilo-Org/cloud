@@ -51,6 +51,7 @@
     // the legacy `INTERNAL_API_SECRET` bearer for that edge (rollback).
     "BENCHMARK_ROUTING_TABLES_SENDER_AUTH": "sts",
     "BENCHMARK_CLIENT_EVAL_SENDER_AUTH": "sts",
+    "AUTO_ROUTING_DENIED_MODELS_SENDER_AUTH": "sts",
     "KILO_AI_GATEWAY_BASE_URL": "https://ai-gateway.kilo.ai",
     // Where every runtime secret read goes: `secrets-store` (the Secrets Store bindings below) or
     // `sts` (the bundle over the `STS` binding). Production reads `sts`; an absent value means

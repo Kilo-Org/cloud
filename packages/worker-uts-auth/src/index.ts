@@ -122,13 +122,13 @@ type UtsConfig = { environment: UtsEnvironment; resourceOrigin: string; feed: Ut
 /**
  * One user route's UTS contract, fixed in route code. `requiresSession` is explicit on the route,
  * whatever the registry says. `org` decides the organization claim: `forbidden` for a route that
- * acts for the user alone, `required` for a route that acts in the token's organization (and, when
- * the request names one, only in that organization).
+ * acts for the user alone, `required` for a route that only acts in an organization, or
+ * `optional` when the route supports both. A supplied request organization must match either way.
  */
 export type UtsUserRoute = {
   scope: string;
   requiresSession: true;
-  org: 'forbidden' | 'required';
+  org: 'forbidden' | 'required' | 'optional';
   /**
    * The STS workloads whose durable workflow grants (`POST /internal/workflow-tokens`) may mint a
    * token for this route, from a fixed per-service list. A delegated token is accepted only when
@@ -170,8 +170,7 @@ export type UtsUserGate<Route extends string> = {
   /**
    * Decides how a request's bearer is checked. `token` is the bearer the Worker's own extractor
    * read (null when the request has none). `waitUntil` is the request's own. `requestOrg` is the
-   * organization the request names, for a route with `org: 'required'` that reads one; the
-   * token's organization must then equal it.
+   * organization the request names, if the route allows one; the token's organization must equal it.
    */
   decide(
     token: string | null,

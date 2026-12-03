@@ -15,10 +15,35 @@ export const gitLabProjectWebhookQuery = z.object({
 
 type ProjectWebhookSigningKey = { key: string; version: string };
 
-export async function readGitLabProjectWebhookSigningKey() {
-  const key = await readServerSecret('GITLAB_PROJECT_WEBHOOK_SIGNING_KEY');
+function parseSigningKey(key: string): ProjectWebhookSigningKey {
   if (!/^[0-9a-f]{64}$/.test(key)) throw new Error('Invalid GitLab project webhook signing key');
   return { key, version: createHash('sha256').update(key).digest('hex').slice(0, 24) };
+}
+
+export async function readGitLabProjectWebhookSigningKey() {
+  return parseSigningKey(await readServerSecret('GITLAB_PROJECT_WEBHOOK_SIGNING_KEY'));
+}
+
+export async function selectGitLabProjectWebhookSigningKey(token: string) {
+  const version = /^([0-9a-f]{24})\.[0-9a-f]{64}$/.exec(token)?.[1];
+  if (!version) return null;
+  const current = await readGitLabProjectWebhookSigningKey();
+  if (current.version === version) return current;
+  const previous = await readServerSecret('GITLAB_PROJECT_WEBHOOK_PREVIOUS_SIGNING_KEY').catch(
+    (error: unknown) => {
+      if (
+        error instanceof Error &&
+        error.name === 'SecretUnavailableError' &&
+        'reason' in error &&
+        error.reason === 'missing'
+      )
+        return '';
+      throw error;
+    }
+  );
+  if (!previous) return null;
+  const key = parseSigningKey(previous);
+  return key.version === version ? key : null;
 }
 
 export function deriveGitLabProjectWebhookToken(

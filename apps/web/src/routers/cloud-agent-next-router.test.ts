@@ -652,7 +652,8 @@ describe('cloudAgentNextRouter session read failures', () => {
     });
   });
 
-  it('preserves the safe session-summary failure and its 503 status', async () => {
+  it('relays the safe session-summary failure as an HTTP 503', async () => {
+    const { cloudAgentNextRouter } = await import('./cloud-agent-next-router');
     const message = 'Session summary is temporarily unavailable';
     mockGetSession.mockRejectedValueOnce(
       new TRPCClientError(message, {
@@ -661,10 +662,18 @@ describe('cloudAgentNextRouter session read failures', () => {
         },
       })
     );
-    await expect(createCaller({ user }).getSession({ cloudAgentSessionId })).rejects.toMatchObject({
-      code: 'SERVICE_UNAVAILABLE',
-      message,
+    const url = new URL('http://localhost/api/trpc/getSession');
+    url.searchParams.set('input', JSON.stringify({ cloudAgentSessionId }));
+    const response = await fetchRequestHandler({
+      endpoint: '/api/trpc',
+      req: new Request(url),
+      router: cloudAgentNextRouter,
+      createContext: async () => ({ user }),
     });
+    const body = (await response.json()) as { error: { message: string; data: { code: string } } };
+    expect(response.status).toBe(503);
+    expect(body.error.message).toBe(message);
+    expect(body.error.data.code).toBe('SERVICE_UNAVAILABLE');
   });
 
   it('keeps an unclassified Worker failure an internal error', async () => {

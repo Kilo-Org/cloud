@@ -849,6 +849,49 @@ describe('getSession safe auxiliary metadata', () => {
 });
 
 describe('getSession read concurrency', () => {
+  it('recovers the session summary on a fresh stub for the same object', async () => {
+    const { caller, session, stub } = setup();
+    const stale = {
+      ...stub,
+      getSessionMetadataSummary: vi
+        .fn()
+        .mockRejectedValue(new Error('internal error; reference = example')),
+    };
+    session.get.mockReturnValueOnce(stale);
+    await expect(caller.getSession({ cloudAgentSessionId: sessionId })).resolves.toMatchObject({
+      sessionId,
+      title: 'Native title',
+      updateCursor: 9,
+    });
+    expect(stale.getSessionMetadataSummary).toHaveBeenCalledOnce();
+    expect(stub.getSessionMetadataSummary).toHaveBeenCalledOnce();
+    expect(session.idFromName.mock.calls).toEqual(Array(2).fill([`${userId}:${sessionId}`]));
+  });
+
+  it('recovers the required health snapshot on a fresh stub for the same object', async () => {
+    const { caller, session, stub } = setup();
+    const stale = {
+      ...stub,
+      getSession: vi
+        .fn()
+        .mockRejectedValue(new Error('Durable Object reset because its code was updated.')),
+    };
+    stub.getSession.mockResolvedValue({
+      type: 'found',
+      messages: [{ messageId: 'message-1', state: 'accepted' }],
+    });
+    session.get.mockReturnValueOnce(stub).mockReturnValueOnce(stale);
+    await expect(
+      caller.getSessionHealth({ cloudAgentSessionId: sessionId })
+    ).resolves.toMatchObject({
+      executionHealth: 'healthy',
+      activeExecutionStatus: 'running',
+    });
+    expect(stale.getSession).toHaveBeenCalledOnce();
+    expect(stub.getSession).toHaveBeenCalledOnce();
+    expect(session.idFromName.mock.calls).toEqual(Array(4).fill([`${userId}:${sessionId}`]));
+  });
+
   it('keeps optional sandbox health unknown after its read fails', async () => {
     const { caller, session, stub } = setup();
     const stale = {

@@ -2239,10 +2239,12 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         const authoritativeRetired =
           localAttempt !== undefined &&
           (status.view.state === 'unknown' || status.view.attemptId !== localAttempt);
+        // The route the status names survived the Stop: it keeps its attempt and grant.
         await this.settleWorkspaceStop(
           status.workspaceStopEpoch,
           status.workspaceStopAt,
-          authoritativeRetired ? localAttempt : undefined
+          authoritativeRetired ? localAttempt : undefined,
+          status.view.state === 'unknown' ? undefined : status.view.attemptId
         );
         const newerWork =
           this.route.state === 'preparing' ||
@@ -2315,7 +2317,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   private async settleWorkspaceStop(
     stopEpoch: number,
     stopAt: number,
-    retiredAttemptId?: string
+    retiredAttemptId?: string,
+    survivingAttemptId?: string
   ): Promise<boolean> {
     if (stopEpoch <= this.workspaceStop.epoch) {
       // A replay, or a later notice naming the attempt, finishes whatever is still open. Only a
@@ -2330,7 +2333,12 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     }
     // The stop's C5 transition: its attempt (or, unnamed, the current one) closes, and that
     // attempt's grant becomes an owed end.
-    const sandbox = await sandboxStateAfterStop(this.ctx.storage, retiredAttemptId, Date.now());
+    const sandbox = await sandboxStateAfterStop(
+      this.ctx.storage,
+      retiredAttemptId,
+      Date.now(),
+      survivingAttemptId
+    );
     const newerIntent = openMessages(this.messages).some(message => message.createdAt > stopAt);
     this.workspaceStop = {
       epoch: stopEpoch,
@@ -4628,10 +4636,12 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         const authoritativeRetired =
           localAttempt !== undefined &&
           (status.view.state === 'unknown' || status.view.attemptId !== localAttempt);
+        // The route the status names survived the Stop: it keeps its attempt and grant.
         await this.settleWorkspaceStop(
           status.workspaceStopEpoch,
           status.workspaceStopAt,
-          authoritativeRetired ? localAttempt : undefined
+          authoritativeRetired ? localAttempt : undefined,
+          status.view.state === 'unknown' ? undefined : status.view.attemptId
         );
         return this.messages.some(message => message.state === 'queued')
           ? { state: 'unknown' }

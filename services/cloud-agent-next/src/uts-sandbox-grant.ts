@@ -335,14 +335,33 @@ export async function currentSandboxAttempt(storage: Storage): Promise<string | 
  * current and moves the grant reserved for it into the ends still owed; any other attempt and its
  * grant, such as a newer one on the same allocation, stay live. A Stop that names none fails
  * closed: it closes the current attempt and ends every stored grant, whatever its attempt.
+ * A Stop the session learns of late, from a Sandbox status that names `survivingAttemptId` as its
+ * current route, did not stop that attempt: it stays current with its grant, and only the other
+ * attempts close and end.
  */
 export async function sandboxStateAfterStop(
   storage: Storage,
   namedAttemptId: string | undefined,
-  now: number
+  now: number,
+  survivingAttemptId?: string
 ): Promise<{ key: string; value: State } | null> {
   if ((await storage.get<unknown>(UTS_SANDBOX_GRANT_KEY)) === undefined) return null;
   const state = await readState(storage);
+  if (survivingAttemptId !== undefined) {
+    const closes = state.attempt !== null && state.attempt !== survivingAttemptId;
+    const retires = state.current !== null && state.current.attemptId !== survivingAttemptId;
+    if (!closes && !retires) return null;
+    return {
+      key: UTS_SANDBOX_GRANT_KEY,
+      value: {
+        ...state,
+        attempt: closes ? null : state.attempt,
+        current: retires ? null : state.current,
+        retiring: retires && state.current !== null ? [...state.retiring, state.current] : state.retiring,
+        retryAt: retires ? now : state.retryAt,
+      },
+    };
+  }
   if (namedAttemptId === undefined) {
     // Unnamed: fail closed. The current attempt closes and every stored grant becomes an owed end.
     if (state.attempt === null && state.current === null) return null;

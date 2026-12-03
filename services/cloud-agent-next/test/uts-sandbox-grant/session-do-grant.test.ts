@@ -1147,4 +1147,35 @@ describe('C5 sandbox grant through the Session DO', () => {
     expect((await state())?.retiring).toEqual([]);
     expect(await utsMints(grantA)).toBe(403);
   });
+
+  it('keeps the grant of the route a late-learned stop left current', async () => {
+    const { stub, peer, state } = await launch();
+    // B is admitted after a workspace Stop the session has not observed yet.
+    peer.stopEpoch = 1;
+    peer.attemptId = ATTEMPT.attemptId;
+    const handle = await stub.issueRuntimeCredentialProxyGrant(fence('alloc_1'), ATTEMPT);
+    if (typeof handle !== 'string') throw new Error('expected a handle');
+    const grant = (await state())?.current?.grantId;
+    if (!grant) throw new Error('expected a grant');
+
+    // The status read reports that Stop and B as the ready route.
+    peer.statusViews = [{ state: 'ready', attemptId: ATTEMPT.attemptId }];
+    await runInDurableObject(stub, instance =>
+      Reflect.apply(Reflect.get(instance, 'readSandboxView'), instance, [
+        Reflect.apply(Reflect.get(instance, 'transportPass'), instance, [false]),
+      ])
+    );
+    const after = await runInDurableObject(stub, (_instance, storage) =>
+      storage.storage.get<{ attempt: string | null } & GrantState>(UTS_SANDBOX_GRANT_KEY)
+    );
+    expect(after?.attempt).toBe(ATTEMPT.attemptId);
+    expect(after?.current?.grantId).toBe(grant);
+    expect(after?.retiring).toEqual([]);
+
+    peer.runtimeCredentialProxyFence = fence('alloc_1');
+    const served = await stub.resolveRuntimeCredentialProxyGrant(handle, undefined, 'kilo-gateway');
+    if (!served || !('token' in served)) throw new Error('expected the gateway token');
+    expect(decodeJwt(served.token)).toMatchObject({ sid: grant, aud: 'kilo-gateway' });
+    expect(await utsMints(grant)).toBe(200);
+  });
 });

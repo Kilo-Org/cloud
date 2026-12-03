@@ -428,7 +428,7 @@ describe('project-bound GitLab webhook reviews', () => {
   it('retires the exact older legacy publisher without creating a review for a verified excluded branch', async () => {
     mockGetAgentConfigForOwner.mockResolvedValue({
       is_enabled: true,
-      config: { selected_repository_ids: [123], excluded_base_branches: ['main'] },
+      config: { selected_repository_ids: [123], excluded_base_branches: ['feature/widgets'] },
     });
     mockFetchGitLabMergeRequest.mockResolvedValueOnce(provider);
     mockCancelSupersededReviewsForPR.mockImplementation(async (scope, excludeSha) =>
@@ -907,7 +907,7 @@ describe('handleMergeRequestCodeReview', () => {
     );
   });
 
-  it('skips an excluded target branch after cancelling a superseded review', async () => {
+  it('skips an excluded source branch after cancelling a superseded review', async () => {
     const integrationId = 'integration-1';
     mockGetIntegrationById.mockResolvedValue({
       id: integrationId,
@@ -919,7 +919,7 @@ describe('handleMergeRequestCodeReview', () => {
       config: {
         repository_selection_mode: 'selected',
         selected_repository_ids: [123],
-        excluded_base_branches: ['main'],
+        excluded_base_branches: ['feature/widgets'],
       },
     });
     mockCancelSupersededReviewsForPR.mockResolvedValue([
@@ -974,7 +974,7 @@ describe('handleMergeRequestCodeReview', () => {
     expect(mockCreateCodeReview).not.toHaveBeenCalled();
   });
 
-  it('bypasses the merge-commit migration for an excluded target branch', async () => {
+  it('bypasses the merge-commit migration for an excluded source branch', async () => {
     mockGetBotUserId.mockResolvedValue('bot-user-1');
     mockGetAgentConfigForOwner.mockResolvedValue({
       is_enabled: true,
@@ -982,7 +982,7 @@ describe('handleMergeRequestCodeReview', () => {
         repository_selection_mode: 'selected',
         selected_repository_ids: [123],
         repository_excluded_base_branches: [
-          { repository_id: 123, repo_full_name: 'acme/widgets', branches: ['main'] },
+          { repository_id: 123, repo_full_name: 'o/widgets', branches: ['feature/widgets'] },
         ],
       },
     });
@@ -1003,14 +1003,14 @@ describe('handleMergeRequestCodeReview', () => {
     expect(mockCreateCodeReview).not.toHaveBeenCalled();
   });
 
-  it('creates a review for an unmatched target branch', async () => {
+  it('creates a review when only the target branch is listed', async () => {
     mockGetBotUserId.mockResolvedValue('bot-user-1');
     mockGetAgentConfigForOwner.mockResolvedValue({
       is_enabled: true,
       config: {
         repository_selection_mode: 'selected',
         selected_repository_ids: [123],
-        excluded_base_branches: ['release'],
+        excluded_base_branches: ['main'],
       },
     });
 

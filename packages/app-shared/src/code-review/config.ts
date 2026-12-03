@@ -33,7 +33,7 @@ export type ManuallyAddedRepositoryInput = {
   private: boolean;
 };
 
-// Wire shape of a per-repository target-branch exclusion. Mirrors the tRPC
+// Wire shape of a per-repository source-branch exclusion. Mirrors the tRPC
 // input/output contract (camelCase); the persisted snake_case shape lives in
 // RepositoryExcludedBaseBranchesSchema in @kilocode/db/schema-types.
 export type RepositoryExcludedBaseBranchesInput = {
@@ -80,9 +80,9 @@ export type CodeReviewConfigPatch = Partial<{
   repositorySelectionMode: 'all' | 'selected';
   selectedRepositoryIds: (number | string)[];
   repositoryModelOverrides: RepositoryModelOverrideInput[];
-  /** Target branches excluded from automatic reviews, owner-wide on this platform. */
+  /** Source branches excluded from automatic reviews, owner-wide on this platform. The key is legacy. */
   excludedBaseBranches: string[];
-  /** Target branches excluded from automatic reviews, per repository on this platform. */
+  /** Source branches excluded from automatic reviews, per repository. The key is legacy. */
   repositoryExcludedBaseBranches: RepositoryExcludedBaseBranchesInput[];
   disableReviewMd: boolean;
   reviewGuidelineSourceRepositories: string[];

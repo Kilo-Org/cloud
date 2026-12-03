@@ -9,60 +9,55 @@ describe('automatedReviewBranchExclusion', () => {
     ],
   };
 
-  it('matches the owner-wide list for any repository', () => {
-    expect(
-      automatedReviewBranchExclusion(config, { repositoryId: 999, baseBranch: 'release' })
-    ).toBe('global');
+  it('matches an excluded source branch even when the target branch is allowed', () => {
+    const target = { repositoryId: 999, headBranch: 'release' };
+
+    expect(automatedReviewBranchExclusion(config, target)).toBe('global');
   });
 
-  it('matches a repository entry by exact typed ID', () => {
-    expect(automatedReviewBranchExclusion(config, { repositoryId: 101, baseBranch: 'main' })).toBe(
+  it('matches an excluded source branch by exact typed repository ID', () => {
+    expect(automatedReviewBranchExclusion(config, { repositoryId: 101, headBranch: 'main' })).toBe(
       'repository'
     );
   });
 
   it('reports the repository scope when both lists match', () => {
-    const bothMatch = {
-      excluded_base_branches: ['main'],
-      repository_excluded_base_branches: [
-        { repository_id: 101, repo_full_name: 'acme/api', branches: ['main'] },
-      ],
-    };
+    const bothMatch = { ...config, excluded_base_branches: ['main'] };
     expect(
-      automatedReviewBranchExclusion(bothMatch, { repositoryId: 101, baseBranch: 'main' })
+      automatedReviewBranchExclusion(bothMatch, { repositoryId: 101, headBranch: 'main' })
     ).toBe('repository');
   });
 
   it('does not match another repository entry', () => {
     expect(
-      automatedReviewBranchExclusion(config, { repositoryId: 303, baseBranch: 'main' })
+      automatedReviewBranchExclusion(config, { repositoryId: 303, headBranch: 'main' })
     ).toBeNull();
   });
 
-  it('returns null for an unlisted target branch', () => {
+  it('returns null for an unlisted source branch', () => {
     expect(
-      automatedReviewBranchExclusion(config, { repositoryId: 101, baseBranch: 'feature/x' })
+      automatedReviewBranchExclusion(config, { repositoryId: 101, headBranch: 'feature/x' })
     ).toBeNull();
     expect(
-      automatedReviewBranchExclusion({}, { repositoryId: 101, baseBranch: 'main' })
+      automatedReviewBranchExclusion({}, { repositoryId: 101, headBranch: 'main' })
     ).toBeNull();
   });
 
   it('matches branch names case-sensitively', () => {
     expect(
-      automatedReviewBranchExclusion(config, { repositoryId: 101, baseBranch: 'Main' })
+      automatedReviewBranchExclusion(config, { repositoryId: 101, headBranch: 'Main' })
     ).toBeNull();
   });
 
   it('matches repository IDs by exact type and never by display name', () => {
     expect(
-      automatedReviewBranchExclusion(config, { repositoryId: '101', baseBranch: 'main' })
+      automatedReviewBranchExclusion(config, { repositoryId: '101', headBranch: 'main' })
     ).toBeNull();
     expect(
-      automatedReviewBranchExclusion(config, { repositoryId: 'uuid-202', baseBranch: 'develop' })
+      automatedReviewBranchExclusion(config, { repositoryId: 'uuid-202', headBranch: 'develop' })
     ).toBe('repository');
     expect(
-      automatedReviewBranchExclusion(config, { repositoryId: 999, baseBranch: 'acme/api' })
+      automatedReviewBranchExclusion(config, { repositoryId: 999, headBranch: 'acme/api' })
     ).toBeNull();
   });
 });

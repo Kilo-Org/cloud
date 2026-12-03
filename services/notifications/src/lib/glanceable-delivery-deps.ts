@@ -41,13 +41,14 @@ export function glanceableDeliveryDeps(
     `${token}\u0000${sessionId ?? ''}`;
   const remember = (
     userId: string,
-    rows: readonly { token: string; utsSid: string | null; sessionId?: string | null }[],
+    rows: readonly { token: string; utsSid?: string | null; sessionId?: string | null }[],
     keyed: 'token' | 'session'
   ) => {
     for (const row of rows) {
       grants.set(grantKey(row.token, keyed === 'session' ? (row.sessionId ?? null) : null), {
         userId,
-        utsSid: row.utsSid,
+        // A read that returned no `uts_sid` column names no grant.
+        utsSid: row.utsSid ?? null,
       });
     }
   };
@@ -177,8 +178,8 @@ export function glanceableDeliveryDeps(
           kind: user_activity_tokens.kind,
           id: user_activity_tokens.id,
           updated_at: user_activity_tokens.updated_at,
-          utsSid: user_activity_tokens.uts_sid,
           expired,
+          utsSid: user_activity_tokens.uts_sid,
         })
         .from(user_activity_tokens)
         .where(

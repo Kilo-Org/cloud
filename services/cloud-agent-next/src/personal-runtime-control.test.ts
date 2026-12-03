@@ -228,9 +228,37 @@ it('uses only scoped continuation admission and leaves the pending interaction w
     expect(fetchBalance).toHaveBeenCalledOnce();
     const [url, init] = fetchBalance.mock.calls[0];
     expect(url).toEqual(new URL('http://127.0.0.1:3000/api/cloud-agent-next/balance'));
-    expect(init).toMatchObject({ method: 'POST', redirect: 'error' });
+    expect(init).toMatchObject({ method: 'POST', redirect: 'manual' });
     expect(new Headers(init?.headers).get('authorization') === `Bearer ${token}`).toBe(true);
     expect(init?.body).toBe(JSON.stringify({ operation, sessionId }));
+    expect(admitAnswerContinuation).not.toHaveBeenCalled();
+  } finally {
+    fetchBalance.mockRestore();
+  }
+});
+
+it('refuses a redirected balance read instead of following it', async () => {
+  const { call, answer, admitAnswerContinuation } = fixture();
+  const operation = 'answerQuestion';
+  const token = await mint({ scope: PERSONAL_RUNTIME_CONTROL_SCOPES[operation] });
+  answer.mockResolvedValueOnce({
+    result: 'continuation',
+    intent: { turn: { type: 'prompt', prompt: 'yes' } },
+  });
+  const fetchBalance = vi
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(
+      new Response(null, { status: 302, headers: { Location: 'https://elsewhere.test/' } })
+    );
+  try {
+    const response = await call(token, {
+      path: `/trpc/${operation}`,
+      body: { sessionId, questionId: 'question', answers: [['yes']] },
+    });
+    expect(response.status).toBe(503);
+    expect(fetchBalance).toHaveBeenCalledOnce();
+    const [, init] = fetchBalance.mock.calls[0];
+    expect(init).toMatchObject({ method: 'POST', redirect: 'manual' });
     expect(admitAnswerContinuation).not.toHaveBeenCalled();
   } finally {
     fetchBalance.mockRestore();

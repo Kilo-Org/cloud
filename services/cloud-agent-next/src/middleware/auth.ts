@@ -464,7 +464,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
           sessionReaderEnv(c.env),
           requestOrg === undefined ? 'personal' : 'organization',
           promise => executionCtx?.waitUntil(promise),
-          requestOrg
+          requestOrg ?? undefined
         );
         if (decision.kind === 'refused') {
           logger.withFields({ reason: decision.reason }).warn('Worktree chat admission refused');

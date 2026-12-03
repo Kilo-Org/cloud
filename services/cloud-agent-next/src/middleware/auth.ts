@@ -11,7 +11,6 @@ import {
   userBearerFamily,
   type UserBearerEnv,
   type UtsUserRoute,
-  userBearerFamily,
 } from '@kilocode/worker-uts-auth';
 import type { HonoContext } from '../hono-context.js';
 import { readCloudAgentNextSecret } from '../secrets.js';

@@ -16,7 +16,7 @@ import {
   UTS_SUBJECT_OPERATIONS,
   type SubjectOperation,
 } from '@kilocode/uts-contracts';
-import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address';
 import { z } from 'zod';
 
@@ -89,6 +89,35 @@ export async function acquireWebAuthoritySenderFence(tx: DrizzleTransaction): Pr
   await tx.execute(
     sql`SELECT pg_advisory_xact_lock_shared(hashtextextended(${senderFenceKey}, 0))`
   );
+  // A renewal publishes its acceptance window as a durable row before the
+  // request can leave this process, so a writer still honors the window when the
+  // renewing process died mid-request. The wait is bounded by the window itself.
+  await tx.execute(sql`
+    SELECT pg_sleep(greatest(0, least(16, extract(epoch FROM max(held_until) - clock_timestamp()))))
+    FROM web_uts_authority.uts_web_authority_sender_fences
+    WHERE held_until > clock_timestamp()
+  `);
+}
+
+/** Publishes one renewal's acceptance window before its heartbeat can leave. */
+export async function armWebAuthoritySenderFence(renewalId: string, untilMs: number): Promise<void> {
+  await db.execute(sql`
+    INSERT INTO web_uts_authority.uts_web_authority_sender_fences (renewal_id, held_until)
+    VALUES (${renewalId}::uuid, to_timestamp(${untilMs} / 1000.0))
+    ON CONFLICT (renewal_id) DO UPDATE
+    SET held_until = greatest(uts_web_authority_sender_fences.held_until, EXCLUDED.held_until)
+  `);
+}
+
+/** Owner-only close: the renewal removes only its own row, inside its transaction. */
+export async function clearWebAuthoritySenderFence(
+  tx: DrizzleTransaction,
+  renewalId: string
+): Promise<void> {
+  await tx.execute(sql`
+    DELETE FROM web_uts_authority.uts_web_authority_sender_fences
+    WHERE renewal_id = ${renewalId}::uuid
+  `);
 }
 
 export async function lockWebAuthoritySenderFence(tx: DrizzleTransaction): Promise<void> {

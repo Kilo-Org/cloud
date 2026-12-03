@@ -331,6 +331,45 @@ it('only admits bulk with live scoped authority and rejects unqualified snapshot
   expect((await owner.query('SELECT id FROM uts.accounts ORDER BY id')).rows).toEqual(
     [ordinary.app_user_id, workos.app_user_id].sort().map(id => ({ id }))
   );
+
+  // The typed heartbeat is the only readiness writer: it echoes the exact
+  // committed generation and cutoff, judged on the receiver's clock.
+  const accepted = heartbeat();
+  const echoed = await post(BULK_HEARTBEAT_PATH, accepted, syncScope);
+  expect(echoed.status).toBe(200);
+  expect(await echoed.json()).toEqual({ ready: true, ...accepted });
+  const newer = heartbeat();
+  expect((await post(BULK_HEARTBEAT_PATH, newer, syncScope)).status).toBe(200);
+  expect(
+    (await post(BULK_HEARTBEAT_PATH, { ...newer, generation: newer.generation - 1 }, syncScope))
+      .status
+  ).toBe(409);
+  expect(
+    (await post(BULK_HEARTBEAT_PATH, { ...heartbeat(), accept_by: Date.now() - 1 }, syncScope))
+      .status
+  ).toBe(409);
+  expect((await post(BULK_HEARTBEAT_PATH, heartbeat(), syncScope, { workload: 'o11y' })).status).toBe(
+    403
+  );
+  const committedBefore = (
+    await owner.query("SELECT fresh_until FROM uts.web_authority_readiness WHERE environment = 'production'")
+  ).rows[0]?.fresh_until;
+  // A check never renews, and a body it does not accept changes nothing.
+  expect((await post(BULK_READINESS_PATH, { accept_by: 1, generation: 1 }, syncScope)).status).toBe(
+    400
+  );
+  expect(
+    (
+      await owner.query(
+        "SELECT fresh_until FROM uts.web_authority_readiness WHERE environment = 'production'"
+      )
+    ).rows[0]?.fresh_until
+  ).toEqual(committedBefore);
+  // With the dormant selector off the receiver answers before it reaches the fence.
+  expect(
+    (await post(BULK_HEARTBEAT_PATH, heartbeat(), syncScope, { configured: null, bulkRequested: false }))
+      .status
+  ).toBe(503);
 });
 
 it('reads one request-scoped registration for the admitted bulk receiver', async () => {

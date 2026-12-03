@@ -16,7 +16,10 @@ import {
   runHeldWebAuthorityMutation,
   type WebAuthorityHoldTransport,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
-import { acquireWebAuthoritySenderFence } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import {
+  acquireWebAuthoritySenderFence,
+  armWebAuthoritySenderFence,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { renewWebAuthorityReadiness } from '@kilocode/web-shared/lib/uts-bff/web-authority-readiness';
 import { blockUser } from './block';
 
@@ -554,4 +557,33 @@ describe('durable Web authority hold', () => {
       await Promise.allSettled([renewal, writer]);
     }
   }, 25_000);
+
+  it('keeps the renewal window durable when the renewing process is gone', async () => {
+    const renewalId = randomUUID();
+    const until = Date.now() + 1500;
+    await armWebAuthoritySenderFence(renewalId, until);
+    try {
+      const started = Date.now();
+      await db.transaction(tx => acquireWebAuthoritySenderFence(tx));
+      expect(Date.now() - started).toBeGreaterThanOrEqual(1000);
+      expect(Date.now()).toBeGreaterThanOrEqual(until - 5);
+    } finally {
+      await db.execute(
+        sql`DELETE FROM web_uts_authority.uts_web_authority_sender_fences WHERE renewal_id = ${renewalId}::uuid`
+      );
+    }
+  }, 15_000);
+
+  it('closes its own durable window before the renewal transaction commits', async () => {
+    const heartbeat = jest.fn(async () => 'accepted' as const);
+    await expect(
+      renewWebAuthorityReadiness(AbortSignal.timeout(5000), async () => undefined, heartbeat)
+    ).resolves.toBe(true);
+    const { rows } = await db.execute<{ count: number }>(sql`
+      SELECT count(*)::int AS count
+      FROM web_uts_authority.uts_web_authority_sender_fences
+      WHERE held_until > clock_timestamp()
+    `);
+    expect(rows[0]?.count).toBe(0);
+  });
 });

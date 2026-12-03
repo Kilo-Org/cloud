@@ -14,6 +14,15 @@ import {
   type BenchmarkRun,
   type RoutingTable,
 } from '@kilocode/auto-routing-contracts';
+import {
+  KILO_API_AUDIENCE,
+  KILO_API_AUTO_ROUTING_READ_SCOPE,
+  KILO_API_BENCHMARK_CATALOG_SCOPE,
+  KILO_GATEWAY_AUDIENCE,
+  KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
+  KILO_GATEWAY_INFERENCE_SCOPE,
+  UTS_BOT_TOKEN_MINT_SCOPE,
+} from '@kilocode/uts-contracts';
 import { app } from './index';
 import { STS_ENV, stsBearer, stsOnlyFetch, warmStsVerifier } from './test-support/sts-request-auth';
 import type * as DbModule from './db';
@@ -1963,6 +1972,132 @@ describe('POST /admin/debug-cli', () => {
       expect(runBody.kiloToken).toBe('unsplit-token');
     } finally {
       delete runnerEnv.BENCH_RUNNER;
+    }
+  });
+
+  it('refuses split debug activation until the benchmark bot source is UTS', async () => {
+    vi.mocked(getConfigRows).mockResolvedValue(TEST_CONFIG_ROWS);
+    const runnerEnv = env as unknown as Record<string, unknown>;
+    runnerEnv.BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER = 'uts';
+    try {
+      const response = await authedPost('/admin/debug-cli', { model: 'a/b', prompt: 'hello' });
+      expect(response.status).toBe(503);
+      await expect(response.json()).resolves.toEqual({
+        error: 'Split debug CLI requires BENCHMARK_BOT_TOKEN_SOURCE=uts',
+      });
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      delete runnerEnv.BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER;
+    }
+  });
+
+  it('mints separate inference, router list, gateway catalog and organization catalog grants', async () => {
+    vi.mocked(getConfigRows).mockResolvedValue(TEST_CONFIG_ROWS);
+    const runnerFetch = vi.fn(async (_request: Request) =>
+      Response.json({ exitCode: 0, durationMs: 1, stdoutLines: [], stderrTail: '' })
+    );
+    const runnerEnv = env as unknown as Record<string, unknown>;
+    runnerEnv.BENCH_RUNNER = {
+      idFromName: (name: string) => name,
+      get: () => ({ fetch: runnerFetch }),
+    };
+    runnerEnv.BENCHMARK_BOT_TOKEN_SOURCE = 'uts';
+    runnerEnv.BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER = 'uts';
+    runnerEnv.KILO_CLI_API_URL = 'http://localhost:3000';
+    const expiresAt = Math.floor(Date.now() / 1000) + 300;
+    runnerEnv.STS = {
+      mintTokens: vi.fn(async () => ({
+        status: 'ok',
+        tokens: [
+          {
+            audience: 'uts',
+            scope: UTS_BOT_TOKEN_MINT_SCOPE,
+            status: 'issued',
+            jti: 'fixture',
+            token: 'sts-fixture',
+            expiresAt,
+          },
+        ],
+      })),
+    };
+    const answer = (audience: string, scope: string) => {
+      const payload = Buffer.from(
+        JSON.stringify({
+          iss: 'http://localhost:8800',
+          aud: audience,
+          scope,
+          sub: DEFAULT_BENCHMARK_USER_ID,
+          org: DEFAULT_BENCHMARK_ORG_ID,
+          client_id: 'auto-routing-benchmark',
+          req: 'auto-routing-benchmark',
+          bot_user: true,
+        })
+      ).toString('base64url');
+      return {
+        access_token: `fixture.${payload}.fixture`,
+        token_type: 'Bearer',
+        expires_in: 600,
+        audience,
+        scope,
+      };
+    };
+    const gateway = answer(KILO_GATEWAY_AUDIENCE, KILO_GATEWAY_INFERENCE_SCOPE);
+    const api = answer(KILO_API_AUDIENCE, KILO_API_AUTO_ROUTING_READ_SCOPE);
+    const catalog = answer(KILO_GATEWAY_AUDIENCE, KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE);
+    const organizationCatalog = answer(KILO_API_AUDIENCE, KILO_API_BENCHMARK_CATALOG_SCOPE);
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(Response.json(gateway))
+        .mockResolvedValueOnce(Response.json(api))
+        .mockResolvedValueOnce(Response.json(catalog))
+        .mockResolvedValueOnce(Response.json(organizationCatalog))
+    );
+    try {
+      const res = await authedPost('/admin/debug-cli', { model: 'a/b', prompt: 'hello' });
+
+      expect(res.status).toBe(200);
+      expect(
+        vi.mocked(fetch).mock.calls.map(([, init]) => JSON.parse(init?.body as string))
+      ).toEqual([
+        {
+          account: DEFAULT_BENCHMARK_USER_ID,
+          audience: KILO_GATEWAY_AUDIENCE,
+          scope: KILO_GATEWAY_INFERENCE_SCOPE,
+        },
+        {
+          account: DEFAULT_BENCHMARK_USER_ID,
+          audience: KILO_API_AUDIENCE,
+          scope: KILO_API_AUTO_ROUTING_READ_SCOPE,
+        },
+        {
+          account: DEFAULT_BENCHMARK_USER_ID,
+          audience: KILO_GATEWAY_AUDIENCE,
+          scope: KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
+        },
+        {
+          account: DEFAULT_BENCHMARK_USER_ID,
+          audience: KILO_API_AUDIENCE,
+          scope: KILO_API_BENCHMARK_CATALOG_SCOPE,
+        },
+      ]);
+      const runBody = JSON.parse(await runnerFetch.mock.calls[0]![0].text()) as {
+        kiloToken: string;
+        kiloApiToken?: string;
+        debugCatalogToken?: string;
+        debugOrganizationCatalogToken?: string;
+      };
+      expect(runBody.kiloToken).toBe(gateway.access_token);
+      expect(runBody.kiloApiToken).toBe(api.access_token);
+      expect(runBody.debugCatalogToken).toBe(catalog.access_token);
+      expect(runBody.debugOrganizationCatalogToken).toBe(organizationCatalog.access_token);
+    } finally {
+      delete runnerEnv.BENCH_RUNNER;
+      delete runnerEnv.BENCHMARK_BOT_TOKEN_SOURCE;
+      delete runnerEnv.BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER;
+      delete runnerEnv.KILO_CLI_API_URL;
+      delete runnerEnv.STS;
     }
   });
 });

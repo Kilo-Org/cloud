@@ -790,6 +790,11 @@ snapshot (`src/environment-build/`); see `.specs/cloud-agent-session.md` "Enviro
   reflogs, and writes the workspace stamp. Start commands never run in a build. The coordinator records the capture as issued before it
   calls the platform, captures, publishes when the build revision is still current, and stops the
   builder. Heartbeats from reports renew the build lease; a builder silent for 90 s is lost.
+- **AWS builder SCM.** Display progress does not grant or revoke repository access. After setup descendants stop,
+  the builder calls `POST /environment-build/:envId/:buildId/retire-scm` with its runner credential.
+  The coordinator persists retirement before acknowledgement. The builder then cleans the workspace.
+  The EC2 adapter captures the data volume after a clean stop. Publication requires acknowledged retirement.
+  Cancellation and terminal states deny SCM access even when the builder never sends retirement.
 - **Command policy.** The leading `environmentSetupCommandCount` setup commands are the
   environment's build commands. They run only in the environment build, so the wrapper skips them on
   every session start. The remaining setup commands (request-supplied and profile) run as
@@ -855,7 +860,7 @@ snapshot (`src/environment-build/`); see `.specs/cloud-agent-session.md` "Enviro
 
 ### Workspace tail snapshots
 
-Workspace snapshots are private full-disk checkpoints for trusted registered `worktree_*`
+Workspace snapshots are private filesystem checkpoints for trusted registered `worktree_*`
 workspaces. `workspace_*` identifies a Cloud Agent session, not the workspace.
 `WORKSPACE_SNAPSHOT_IDS` is a comma-separated allowlist of user or organization IDs;
 matching either enrolls the owner. `*` enrolls everyone; empty or unset enrolls no owners.
@@ -869,9 +874,8 @@ workspace directory. The source allocation only records capture provenance.
 Legacy `session_disk_snapshot:v1` and `session_disk_allocation:v1` records are discarded lazily,
 without converting ownership or stopping the live allocation.
 
-Only isolated native Cloudflare Containers qualify. A sandbox serves one workspace only. A
-workspace can contain several sibling sessions with one shared runtime and HOME. Other providers
-keep environment snapshots and existing history/worktree recovery.
+Isolated Cloudflare Containers and AWS EC2 sandboxes qualify. A sandbox serves one workspace only.
+A workspace can contain several sibling sessions with one shared runtime and HOME.
 
 - **Capture.** Aggregate wrapper compute activity includes preparation, native child executions and pending
   turns. The separate negotiated `heartbeat.workspaceBusy` signal excludes active terminals
@@ -889,9 +893,10 @@ keep environment snapshots and existing history/worktree recovery.
   after restore.
 - **Cold startup.** When a descriptor exists, the workspace tail is the only startup source.
   Selection validates ownership, enrollment, provider, startup mode, image class and the 30-day
-  lifetime. A later base image does not block a tail: the restore uses the captured disk, and the
-  provider receives the current image identity, which is looked up with retries within the
-  deadline. A descriptor that cannot start (malformed, ownership or runtime mismatch, expired,
+  lifetime. Cloudflare requests a restore with the captured handle and current image identity.
+  The published Cloudflare snapshot contract binds a snapshot to its image.
+  EC2 validates the connection and storage layout. The host mounts the restored EBS volume before the wrapper starts.
+  A descriptor that cannot start (malformed, ownership or runtime mismatch, expired,
   provider unsupported, a permanent or repeated provider failure, or a wrapper failure in the
   restore step) fails the route as `workspace_snapshot_start_failed` with a specific detail that
   names the capture time; a possibly transient failure (image lookup, repeated provider error) also
@@ -899,6 +904,9 @@ keep environment snapshots and existing history/worktree recovery.
   provider restore adds `spec.workspaceSnapshot: { workspaceId, directory, sourceAllocationId }` to
   authorized route frames. Every later sibling receives the same provenance. Registration rejects
   supplied provenance. A wrapper without the `workspaceSnapshots` capability fails the restore.
+  One failure keeps its own cause: a wrapper HEAD-read timeout inside the restore step reports
+  `commit_read_timeout` (when the launch opted in) instead of `workspace_snapshot_start_failed`.
+  The recovery record, the "Start fresh" offer and the no-relaunch behavior are unchanged.
 - **Start fresh.** `getWorkspaceSnapshotRecovery` returns the descriptor's capture time only when
   the session's route failed a tail start on the current allocation. `removeWorkspaceSnapshot`
   deletes the caller's own workspace descriptor only while that recovery state exists, fences
@@ -1381,6 +1389,17 @@ the legacy profile restrictions.
   releases dispatch through an uncertain abort. Only known cleanup interruption signals are suppressed.
   Successful cleanup releases the barrier and re-arms confirmation from the original eligible close
   when no newer intake exists.
+- A GitLab code review carries a trusted publication target, derived at launch from the credential
+  repository's merge request IID and the issued grant's project path. Its summary is posted directly
+  with `glab`, so the wrapper's recovery signal is a completed `bash` (v1) or `shell` (v2) tool whose
+  own command is one canonical `glab api --method POST` to the target merge request's notes, or a
+  `--method PUT` on one of its notes, exiting 0. Quoted paths and backslash-newline continuations are
+  accepted, and the JSON body may come from `--input <path>` or a `--input -` here-doc whose body is
+  never read; a compound shell line, trailing command, read-only call, discussion, redirect or
+  another project or merge request keeps no signal. A missing signal buys the same single 15-second recovery prompt as
+  GitHub, with GitLab wording and no GitHub tool name. A rejected or timed-out submission and an
+  unverified summary warn with stable, countable text and continue ordinary finalization; the command
+  text is never logged or persisted. GitHub behavior and its MCP-based verification are unchanged.
 - Native deadline and quiet-drain failures are reported immediately. The wrapper parks later prompts
   while interruption is pending, even without auto-commit, and suppresses cancellation errors from
   that runtime until a new root turn opens. With auto-commit enabled, the wrapper commits and pushes
@@ -1834,6 +1853,13 @@ remain decisive. No inspected validator enforces task-branch names or parses rec
 | Optional egress restriction | Native Containers checks its trusted allowlist before credential handling. Unrestricted native requests without managed carriers retain their original headers and redirect policy. Containment does not require restricted general egress. |
 | Retry and bounds | Only eligible GitHub upload-pack reads retry 429 responses: three retries, 30 seconds per scheduled wait, and 60 seconds of total scheduled waits. An excessive next wait returns the current response. POST replay includes exactly 1 MiB; over-cap or unavailable bodies forward once. This is not a total request deadline. Diagnostics read at most 2 KiB within 100 milliseconds. |
 
+### AWS egress admission
+
+The EC2 host redirects workload HTTP and TLS traffic to its proxy. The proxy requests policy with
+proof tied to the current AWS instance and allocation. The Worker rechecks the owner connection
+and durable allocation before returning policy or allowing managed SCM. The Worker route owns
+credential redemption and request forwarding. See [AWS network access](aws-network-access.md).
+
 **Intentionally denied**
 
 | Case | Existing decision |
@@ -2083,6 +2109,26 @@ allocation/provider instance and wrapper identity; the attestation `resourceId` 
 served it. A socket reconnect on the same wrapper keeps the handle valid; allocation or wrapper
 replacement and authorization revocation invalidate it. Renewal checks current principal and
 organization membership bindings and never extends the delegation lifetime.
+
+A contained handle can also be bound to the sandbox egress that sends it. The platform adds
+`x-kilo-runtime-proxy-origin`, an HMAC of the sandbox egress ID, outside the sandbox. The
+Containers outbound handler sets it on facade API requests and Session Sync `/v1/` requests,
+and replaces any value from the sandbox. On Vercel, each runtime-proxy injection rule injects
+it with the handle, including Session Sync. Session Sync forwards the proof through its
+authorization binding to the same Sandbox DO check. The Sandbox
+DO denies a handle without its own proof, so a copied handle fails from another host or through
+another sandbox. The check applies only to providers whose platform egress adds the proof.
+AWS BYOC retains its existing authorization checks until its egress adds the proof.
+`RUNTIME_PROXY_ORIGIN_ENFORCE_IDS` lists the sandbox owner's user ID or the paying organization ID
+(the Containers billing payer or the Vercel BYOC organization). `*` covers every owner on
+Cloudflare Containers and Vercel. Empty or unset enforces nothing. The Sandbox DO reads
+the list on each request, so removing an ID stops enforcement at once, also for running
+allocations. Allocations that started before this check are exempt until they stop. A local
+HTTP development facade (`http://host.docker.internal:<port>`) is also exempt: local workerd
+intercepts container egress only on ports 80 and 443, so local facade requests never get a proof.
+HTTPS local facades still require a proof. The facade removes the header before the upstream call.
+Deploy Session Sync proof forwarding before the Cloud Agent origin gate. Requests without a
+proof omit the new binding field, so older Cloud Agent bindings still accept their request shape.
 
 Because the handle is scope-wide, revoking one member's handle no longer stops another member's
 in-flight model calls while a surviving member can still serve; that member's **new** sends are still
@@ -2405,7 +2451,8 @@ per-port hostname. It handles ordinary HTTP and WebSocket upgrades.
   at the top of its default `fetch`, so no route can forward one into a sandbox DO.
   The `transport` in the coordinates selects the upstream (`src/preview/upstreams.ts`):
   `durable-object` for `cloudflare-containers`, and `wrapper-tunnel` for every other provider that
-  supports preview (Vercel). See [Preview tunnel](#preview-tunnel-wrapper-tunnel).
+  supports preview (Vercel and AWS EC2).
+  See [Preview tunnel](#preview-tunnel-wrapper-tunnel).
 - **No start, no wake.** Preview never starts, resumes or wakes an allocation. A request for a
   session whose sandbox is stopped or asleep fails without creating a generation; the user starts
   the session again.
@@ -2491,16 +2538,16 @@ Request and response bodies stream; there is no body-size cap.
   set the Worker `PREVIEW_HOST_SUFFIX` to `<zone>`; redeploy the Worker. The web app needs no
   change: it shows the preview button once the Worker reports preview as enabled. The `kilo serve`
   password is in the wrapper, so ship a sandbox image with it before you enable preview; an older
-  image leaves `kilo serve` open to a preview of its port.
+  image leaves `kilo serve` open to a preview of its port. An AWS EC2 stack pins a host AMI. The workload starts the downloaded runtime on that host.
 
 #### Preview tunnel (`wrapper-tunnel`)
 
-A provider without a private network path to its sandbox (today Vercel) reaches the dev server
-through the wrapper. `resolvePreviewTarget` gives such a provider `wrapper-tunnel` coordinates with
-the allocation id as `allocationRef`. The allocation id fences the preview cookie: a cookie for a
-replaced allocation gets 401. All the checks above (host, cookie, access, `Origin`, header caps)
-run first, and the route's response sanitizer runs on every tunnel response, as on the Containers
-path.
+A provider without a private network path to its sandbox (today Vercel and AWS EC2)
+reaches the dev server through the wrapper. `resolvePreviewTarget` gives such a provider
+`wrapper-tunnel` coordinates with the allocation id as `allocationRef`. The allocation id fences
+the preview cookie: a cookie for a replaced allocation gets 401. All the checks above (host,
+cookie, access, `Origin`, header caps) run first, and the route's response sanitizer runs on every
+tunnel response, as on the Containers path.
 
 - **Path.** Browser → Worker preview route → `PreviewTunnel` DO named `<sandboxId>:<allocationId>`
   → one binary WebSocket that the wrapper opened → wrapper → `127.0.0.1:<port>`. The wrapper
@@ -2949,8 +2996,11 @@ before merging the enforcement release. A PR merge alone is not the deployment g
    Allocations do not require proof yet. Session Sync still omits the proof when
    it calls the authorization binding, so its deployment order does not matter.
 2. **Enforcement:** Deploy Session Sync proof forwarding before Cloud Agent.
-   Cloud Agent then marks new allocations and requires their platform proof.
-   Existing allocations remain exempt until they stop.
+   Cloud Agent then marks new allocations and requires their platform proof
+   for owners in `RUNTIME_PROXY_ORIGIN_ENFORCE_IDS` on providers whose egress adds it.
+   Existing allocations remain exempt until they stop. Production `wrangler.jsonc`
+   does not set the list, so the release enforces nothing until an operator sets it.
+   Enroll a test user or organization first, then set `*`.
 
 Before the enforcement release, verify that every active Cloud Agent version has
 the compatibility readers and outbound proof injection. Search Worker logs for
@@ -2961,6 +3011,12 @@ Readers treat a value that is not exactly one proof, such as a joined duplicate,
 as absent. Keep the releases separate;
 deploying both PRs together removes the compatibility boundary. For a rollback after
 enforcement, use the compatibility release as the Cloud Agent rollback target.
+
+Automatic deployments run Session Sync before Cloud Agent when both services change.
+Cloud Agent also waits for Session Ingest when that dependency is selected.
+A failed prerequisite blocks Cloud Agent. For single-Worker manual deployments,
+deploy Session Sync first.
+Keep Session Sync proof forwarding active until Cloud Agent has rolled back.
 
 ### Containers allowlist and runtime facade
 

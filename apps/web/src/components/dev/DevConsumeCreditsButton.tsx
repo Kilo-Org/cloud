@@ -78,7 +78,7 @@ export function DevConsumeCreditsButton() {
           disabled={isLoading || !amount}
         >
           <DollarSign className="mr-2 h-4 w-4" />
-          {isLoading ? 'Consuming... (very slow, be patient)' : 'Consume'}
+          {isLoading ? 'Consuming...' : 'Consume'}
         </Button>
       </div>
       {amountError && (

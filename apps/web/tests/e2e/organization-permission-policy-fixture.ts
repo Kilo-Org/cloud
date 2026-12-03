@@ -2,6 +2,8 @@ import { test } from '@chromatic-com/playwright';
 import { createDrizzleClient, type DrizzleClient } from '@kilocode/db/client';
 import {
   ai_gateway_config,
+  auth_audit_logs,
+  device_auth_requests,
   kilocode_users,
   modelsByProvider,
   organization_audit_logs,
@@ -16,7 +18,7 @@ import {
 } from '@kilocode/db/schema';
 import { hosted_domain_specials } from '@kilocode/web-shared/lib/auth/constants';
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 
 function loopbackUrl(value: string | undefined, protocols: readonly string[]) {
   const url = URL.parse(value ?? '');
@@ -45,10 +47,21 @@ function permissionPolicyFixture(db: DrizzleClient['db']) {
   const disabledGroup = { id: randomUUID(), name: 'Control Engineering' };
   const organizationIds = [managed.id, disabled.id];
   const users = [owner, admin, billingManager, member, ungroupedMember];
+  const userIds = users.map(user => user.id);
   const features = sql`coalesce(${ai_gateway_config.config}->'organization_features', '{}'::jsonb)`;
   const allowlist = sql`coalesce(${features}->'org_permission_policy', '[]'::jsonb)`;
   const model = { slug: 'trial/model', name: 'Trial model' };
   let catalogId: number | undefined;
+
+  function allowPermissionPolicyFor(client: Pick<DrizzleClient['db'], 'update'>, id: string) {
+    return client
+      .update(ai_gateway_config)
+      .set({
+        config: sql`jsonb_set(${ai_gateway_config.config}, '{organization_features}',
+          jsonb_set(${features}, '{org_permission_policy}', ${allowlist} || jsonb_build_array(${id}::text)))`,
+      })
+      .where(eq(ai_gateway_config.id, 1));
+  }
 
   return {
     owner,
@@ -142,14 +155,52 @@ function permissionPolicyFixture(db: DrizzleClient['db']) {
           }))
         );
         await tx.insert(ai_gateway_config).values({}).onConflictDoNothing();
-        await tx
-          .update(ai_gateway_config)
-          .set({
-            config: sql`jsonb_set(${ai_gateway_config.config}, '{organization_features}',
-              jsonb_set(${features}, '{org_permission_policy}', ${allowlist} || jsonb_build_array(${managed.id}::text)))`,
-          })
-          .where(eq(ai_gateway_config.id, 1));
+        await allowPermissionPolicyFor(tx, managed.id);
       });
+    },
+    async seedApprovedMemberDeviceCode() {
+      const deviceCode = randomBytes(32).toString('base64url');
+      const now = Date.now();
+      await db.insert(device_auth_requests).values({
+        code: sql`pg_catalog.gen_random_uuid()::text`,
+        device_code_hash: createHash('sha256').update(deviceCode).digest('hex'),
+        kilo_user_id: member.id,
+        status: 'approved',
+        approved_at: new Date(now).toISOString(),
+        expires_at: new Date(now + 300_000).toISOString(),
+      });
+      return deviceCode;
+    },
+    async allowPermissionPolicyForDisabledOrganization() {
+      await allowPermissionPolicyFor(db, disabled.id);
+    },
+    async attachOrganizationLock(organizationId: (typeof organizationIds)[number]) {
+      if (!organizationIds.includes(organizationId)) {
+        throw new Error('Can only attach a lock to a fixture organization');
+      }
+      const policyId = randomUUID();
+      const kind = 'client_configuration';
+      await db.transaction(async tx => {
+        await tx.insert(organization_named_policies).values({
+          id: policyId,
+          organization_id: organizationId,
+          kind,
+          name: 'Exclusive organization access',
+          schema_version: 1,
+          document: {},
+          restrict_to_organization: true,
+        });
+        await tx.insert(organization_default_policy_links).values({
+          organization_id: organizationId,
+          kind,
+          policy_id: policyId,
+        });
+      });
+      return async () => {
+        await db
+          .delete(organization_default_policy_links)
+          .where(eq(organization_default_policy_links.policy_id, policyId));
+      };
     },
     async readNamedPolicies() {
       const [policies, defaultLinks, groupLinks] = await Promise.all([
@@ -213,7 +264,7 @@ function permissionPolicyFixture(db: DrizzleClient['db']) {
           .update(ai_gateway_config)
           .set({
             config: sql`jsonb_set(${ai_gateway_config.config}, '{organization_features,org_permission_policy}',
-              ${allowlist} - ${managed.id}::text, false)`,
+              ${allowlist} - ${managed.id}::text - ${disabled.id}::text, false)`,
           })
           .where(eq(ai_gateway_config.id, 1));
         await tx
@@ -232,12 +283,8 @@ function permissionPolicyFixture(db: DrizzleClient['db']) {
           .delete(organization_memberships)
           .where(inArray(organization_memberships.organization_id, organizationIds));
         await tx.delete(organizations).where(inArray(organizations.id, organizationIds));
-        await tx.delete(kilocode_users).where(
-          inArray(
-            kilocode_users.id,
-            users.map(user => user.id)
-          )
-        );
+        await tx.delete(auth_audit_logs).where(inArray(auth_audit_logs.user_id, userIds));
+        await tx.delete(kilocode_users).where(inArray(kilocode_users.id, userIds));
       });
     },
   };

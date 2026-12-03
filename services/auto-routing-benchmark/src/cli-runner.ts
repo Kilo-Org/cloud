@@ -48,6 +48,7 @@ export const BENCHMARK_CASE_STOP_REASONS = [
   // re-admitted normally. `costUsd` stays truthful so a caller can tell whether this attempt
   // already billed.
   'infra_unavailable',
+  'server_misconfigured',
   // The exact model is permanently failed. Terminal for the pair without a new attempt or
   // another permanent-failure vote.
   'model_permanently_failed',
@@ -537,6 +538,10 @@ export async function debugRunCli(
     model: string;
     prompt: string;
     kiloToken: string;
+    /** Scoped credentials for the list and catalog routes of a split debug run. */
+    kiloApiToken?: string;
+    debugCatalogToken?: string;
+    debugOrganizationCatalogToken?: string;
     kiloApiUrl: string;
     orgId?: string | null;
   }
@@ -556,6 +561,13 @@ export async function debugRunCli(
         model: params.model,
         prompt: params.prompt,
         kiloToken: params.kiloToken,
+        ...(params.kiloApiToken === undefined ? {} : { kiloApiToken: params.kiloApiToken }),
+        ...(params.debugCatalogToken === undefined
+          ? {}
+          : { debugCatalogToken: params.debugCatalogToken }),
+        ...(params.debugOrganizationCatalogToken === undefined
+          ? {}
+          : { debugOrganizationCatalogToken: params.debugOrganizationCatalogToken }),
         kiloApiUrl: params.kiloApiUrl,
         orgId: params.orgId ?? null,
         timeoutMs: DECIDER_CLI_TIMEOUT_MS,

@@ -8,7 +8,10 @@ import type {
   PrivilegedCredentialKind,
 } from '@kilocode/web-shared/lib/admin/privileged-access';
 import type { SupportDecision } from '@kilocode/web-shared/lib/admin/support-access';
-import { deriveCredentialKind } from '@kilocode/web-shared/lib/admin/privileged-access';
+import {
+  deriveCredentialKind,
+  isBrowserSessionCredential,
+} from '@kilocode/web-shared/lib/admin/privileged-access';
 import { firstForwardedHop } from '@kilocode/web-shared/lib/http/forwarded-hop';
 
 /**
@@ -309,7 +312,7 @@ export function emitAdminAccessEvent(params: AdminAccessEventInput): void {
     credential,
     membershipRole: params.membershipRole ?? null,
     wouldPassWithoutAdmin: params.wouldPassWithoutAdmin ?? null,
-    wouldBlock: params.wouldBlock ?? credential !== 'session',
+    wouldBlock: params.wouldBlock ?? !isBrowserSessionCredential(credential),
     userAgentProduct: params.userAgentProduct ?? null,
     route: params.route,
     method: params.method,
@@ -402,7 +405,7 @@ export function emitPrivilegedAccessEvent(params: PrivilegedAccessEventInput): v
   emitAdminAccessEvent({
     ...params,
     kind: 'privileged_access',
-    authViaToken: params.credential !== 'session' && params.credential !== 'uts_session',
+    authViaToken: !isBrowserSessionCredential(params.credential),
   });
 }
 
@@ -587,7 +590,7 @@ function emitElevation(
  * Surface-agnostic on purpose. Several elevation sites live in helpers that are
  * shared between tRPC procedures and REST route handlers — `ensureOrganizationAccess`
  * is called both from `organizationMemberProcedure` and from route handlers such
- * as `/api/cloud-agent/sessions/stream-ticket`, which hand-roll a `{ user }`
+ * as `/api/claw/openclaw-export`, which hand-roll a `{ user }`
  * context. A context carrying `trpcPath` is attributed from the context; anything
  * else is attributed from the request headers, so a REST caller is not mislabeled
  * as a tRPC session request. That distinction matters most for `authVia`: guessing

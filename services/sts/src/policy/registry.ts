@@ -19,6 +19,7 @@ export const POLICY_FILES = [
   'ci-deploy-cloud-runtime.yaml',
   'ci-deploy-cloud-mcp-catalog.yaml',
   'ci-deploy-kilocode-landing.yaml',
+  'ci-deploy-pages-dev.yaml',
   'ci-cloud-catalog-merge.yaml',
   'ci-kilo-desktop-build.yaml',
   'ci-kilo-desktop-release-preview.yaml',
@@ -26,12 +27,16 @@ export const POLICY_FILES = [
   'ci-kilo-desktop-sentry-preview.yaml',
   'ci-kilo-desktop-sentry-production.yaml',
   'ci-kilocode-release.yaml',
+  'ci-kilocode-release-smoke.yaml',
   'ci-kilocode-release-jetbrains.yaml',
   'ci-kilocode-app-key.yaml',
   'ci-kilocode-app-key-v2.yaml',
   'ci-kilocode-landing-review.yaml',
   'ci-kilocode-scan-notify.yaml',
   'ci-kilocode-community.yaml',
+  'ci-kilocode-docs-sync.yaml',
+  'ci-kilocode-v2-port-tracker.yaml',
+  'ci-kilocode-landing-review-bot.yaml',
   'ci-kilocode-notify.yaml',
   'ai-gateway.yaml',
   'ai-gateway-secure-proxy.yaml',
@@ -80,7 +85,7 @@ export const POLICY_FILES = [
   'ci-kilo-app-release-preflight.yaml',
   'ci-kilo-app-release-notes.yaml',
   'ci-kilo-app-changelog-history.yaml',
-  'ci-auto-docs.yaml',
+  'ci-uts-migrate.yaml',
 ] as const;
 
 export type PolicyFile = (typeof POLICY_FILES)[number];

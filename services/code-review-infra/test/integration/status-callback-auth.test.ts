@@ -66,7 +66,7 @@ describe('CODE_REVIEW_STATUS_CALLBACK_AUTH', () => {
     }
   );
 
-  it('sts sends only a web:code-review.status-callback token, never the derived token', async () => {
+  it('sends the scoped bearer and a distinct proof for the review attempt', async () => {
     const sts = binding(issued);
     const credential = await statusCallbackCredential(
       { CALLBACK_TOKEN_SECRET: SECRET, CODE_REVIEW_STATUS_CALLBACK_AUTH: 'sts', STS: sts },
@@ -75,8 +75,14 @@ describe('CODE_REVIEW_STATUS_CALLBACK_AUTH', () => {
       ATTEMPT_ID
     );
     expect(credential).toEqual({
-      headers: { Authorization: `Bearer ${TOKEN}` },
-      redirect: 'error',
+      headers: {
+        Authorization: `Bearer ${TOKEN}`,
+        'X-Code-Review-Attempt-Proof': await deriveCallbackToken({
+          secret: SECRET,
+          scope: 'code-review-attempt-proof',
+          resourceParts: [REVIEW_ID, ATTEMPT_ID],
+        }),
+      },
     });
     expect(sts.mintTokens).toHaveBeenCalledWith({ tokens: [STATUS_CALLBACK_SCOPE] });
     expect(STATUS_CALLBACK_SCOPE).toEqual({

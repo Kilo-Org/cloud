@@ -6,6 +6,7 @@ import {
   platform_access_token_credentials,
   platform_integrations,
 } from '@kilocode/db/schema';
+import { fenceInstallationWorkGrants } from '@kilocode/db/unattended-work-grants';
 import { decryptKeyedEnvelope, parseKeyedEnvelope } from '@kilocode/encryption';
 import {
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_ENVELOPE_SCHEME,
@@ -85,10 +86,9 @@ export type BitbucketWorkspaceAccessTokenAuthorizationResult =
   | { status: 'temporarily_unavailable' };
 
 type Secret = SecretsStoreSecret | string | undefined;
-type AuthorizationEnv = Pick<CloudflareEnv, 'HYPERDRIVE'> & {
+type AuthorizationEnv = Pick<CloudflareEnv, 'HYPERDRIVE' | 'STS'> & {
   BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID?: Secret;
   BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY?: Secret;
-  BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY?: Secret;
 };
 type AuthorizationDependencies = {
   store?: BitbucketWorkspaceAccessTokenAuthorizationStore;
@@ -372,6 +372,10 @@ class DrizzleBitbucketWorkspaceAccessTokenAuthorizationStore implements Bitbucke
           fence,
           reason,
           at
+        );
+        await fenceInstallationWorkGrants(
+          tx,
+          updated.map(row => row.id)
         );
         return updated.length === 1;
       }

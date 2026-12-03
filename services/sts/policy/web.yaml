@@ -36,7 +36,7 @@ scopes:
 # so its scopes are a production grant: the shared Bouncer client sends one token per call
 # (bouncer:decide for decide, charge-decide and release; bouncer:usage.write for usage and credit
 # events; bouncer:signup.decide for signup), beside the legacy key while Bouncer runs
-# STS_AUTH=dual. The web app makes no signup-history call, so it holds no bouncer:signup.history.
+# STS_AUTH=dual.
 # The web app's calls to the Code Review Worker (code-review: dispatch, status read, cancel, fresh
 # retry), its session access invalidation at Session Ingest (session-ingest), its manual sync and
 # finding dismissal enqueues at Security Sync (security-sync), its calls to the web-called
@@ -46,13 +46,20 @@ scopes:
 # (auto-routing-benchmark), its posts into a user's bot conversation at Kilo Chat
 # (kilo-chat:messages.post-as-user), and its Cloud Agent Next calls (cloud-agent-next) are
 # production grants. Only the Code Review Worker holds the session.update scope.
-# D151: production grants the uts audience exactly two scopes, the one explicitly approved admin
-# account import (uts:accounts.import, POST /internal/accounts/import) and its existence read
-# (uts:accounts.read, POST /internal/accounts/check). They are a production grant only: preview and
-# the staging custom environment read staging, which lists no uts audience or scope. STS keeps the
-# protocol's one token one audience and one scope, and refuses a second entry for an audience
-# (MintRequestSchema); both scopes share the uts audience, so the web app asks for each in its own
-# mint request and STS has no per-policy exact-request restriction to add.
+# D151: production grants the uts audience the explicitly approved admin account import
+# (uts:accounts.import, POST /internal/accounts/import), its existence read (uts:accounts.read,
+# POST /internal/accounts/check), the end of a user's own browser sessions when they sign out
+# everywhere (uts:browser-sessions.end, POST /internal/subjects/end-browser-sessions, reason
+# sign_out), and the three guided account migration calls of the Web sign-in
+# (uts:accounts.guided.start, .claim and .resume, POST /internal/accounts/guided/*). UTS serves the
+# guided routes only with its UTS_BROWSER_SESSIONS=on, and admits the subject end from Web only
+# with UTS_WEB_AUTHORITY_CALLERS=on. They are a production grant only: preview and the staging
+# custom environment read staging, which lists no uts audience or scope, so there these calls fail
+# closed. STS keeps the protocol's one token one audience and one scope, and refuses a second entry
+# for an audience (MintRequestSchema); the scopes share the uts audience, so the web app asks for
+# each in its own mint request and STS has no per-policy exact-request restriction to add.
+# Production also grants uts:grants.live.read (POST /internal/grants/live): the exact (user,
+# sid) liveness read a mobile delivery registration makes before it replaces another account's row.
 # The AI attribution debug page (`apps/web/src/lib/ai-attribution-service.ts`) reads one
 # attribution and deletes one at the AI Attribution Worker, which admits only the `web` workload on
 # those two scopes (`services/ai-attribution/src/util/admin-credential.ts`). Its credential selector
@@ -92,6 +99,8 @@ environmentGrants:
       - POSTGRES_REPLICA_EU_URL_2
       - UTS_KILO_WEB_CLIENT_KEY
       - UTS_BROWSER_COHORT_KEY
+      - GITLAB_PROJECT_WEBHOOK_SIGNING_KEY
+      - GITLAB_PROJECT_WEBHOOK_PREVIOUS_SIGNING_KEY
   production:
     audiences:
       - byok-kms
@@ -125,6 +134,9 @@ environmentGrants:
       - user-data-export:internal.dispatch
       - user-data-export:internal.download
       - session-ingest:session-access.invalidate
+      - session-ingest:account-erasure.delete-leaf
+      - session-ingest:active-sessions.read
+      - session-ingest:session-rename.notify
       - security-sync:manual-sync.enqueue
       - security-sync:dismiss-finding.enqueue
       - security-auto-analysis:internal.call
@@ -151,6 +163,21 @@ environmentGrants:
       - cloud-agent-next:widget-approval-key.read
       - uts:accounts.import
       - uts:accounts.read
+      - uts:ci-bot-account.provision
+      - uts:work-grant.revoke
+      - uts:grants.live.read
+      - uts:browser-sessions.end
+      # The D206 Web authority lifecycle writer and its readiness check: one
+      # authority sync token for the outbox and holds, plus the subject-operation
+      # scopes the healthy-writer emptiness check exercises. Dormant while every
+      # Web lifecycle selector is off.
+      - uts:authority.sync
+      - uts:subjects.revoke
+      - uts:device-sessions.end
+      - uts:api-credentials.revoke
+      - uts:accounts.guided.start
+      - uts:accounts.guided.claim
+      - uts:accounts.guided.resume
       - ai-attribution:admin.read
       - ai-attribution:admin.write
       - uts-feed:revocation.read
@@ -194,6 +221,7 @@ environmentGrants:
       - DOLTHUB_APP_CLIENT_SECRET
       - ENKRYPT_API_KEY
       - EXA_API_KEY
+      - FACTORY_DATABASE_URL
       - GITHUB_ADMIN_STATS_TOKEN
       - GITHUB_APP_CLIENT_SECRET
       - GITHUB_APP_PRIVATE_KEY
@@ -203,6 +231,8 @@ environmentGrants:
       - GITHUB_LITE_APP_PRIVATE_KEY
       - GITHUB_LITE_APP_WEBHOOK_SECRET
       - GITLAB_CLIENT_SECRET
+      - GITLAB_PROJECT_WEBHOOK_SIGNING_KEY
+      - GITLAB_PROJECT_WEBHOOK_PREVIOUS_SIGNING_KEY
       - GOOGLE_CLIENT_SECRET
       - GOOGLE_WEB_RISK_API_KEY
       - GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET

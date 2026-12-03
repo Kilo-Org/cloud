@@ -2864,6 +2864,139 @@
       "when": 1796227378019,
       "tag": "0408_secret_midnight",
       "breakpoints": true
+    },
+    {
+      "idx": 409,
+      "version": "7",
+      "when": 1796239498271,
+      "tag": "0409_organization_policy_lock",
+      "breakpoints": true
+    },
+    {
+      "idx": 410,
+      "version": "7",
+      "when": 1796246572170,
+      "tag": "0410_uts_web_authority_intents",
+      "breakpoints": true
+    },
+    {
+      "idx": 411,
+      "version": "7",
+      "when": 1796248163313,
+      "tag": "0411_cli_session_ingest_publications",
+      "breakpoints": true
+    },
+    {
+      "idx": 412,
+      "version": "7",
+      "when": 1796250727954,
+      "tag": "0412_gitlab_publisher_instance",
+      "breakpoints": true
+    },
+    {
+      "idx": 413,
+      "version": "7",
+      "when": 1796250740231,
+      "tag": "0413_drop_superseded_review_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 414,
+      "version": "7",
+      "when": 1796262177915,
+      "tag": "0414_session_retirements",
+      "breakpoints": true
+    },
+    {
+      "idx": 415,
+      "version": "7",
+      "when": 1796267455230,
+      "tag": "0415_legacy_device_auth_issuance",
+      "breakpoints": true
+    },
+    {
+      "idx": 416,
+      "version": "7",
+      "when": 1796273474961,
+      "tag": "0416_security_finding_provider_repository_id",
+      "breakpoints": true
+    },
+    {
+      "idx": 417,
+      "version": "7",
+      "when": 1796280394575,
+      "tag": "0417_uts_guided_subject_reservations",
+      "breakpoints": true
+    },
+    {
+      "idx": 418,
+      "version": "7",
+      "when": 1796280406966,
+      "tag": "0418_uts_guided_subject_write_fence",
+      "breakpoints": true
+    },
+    {
+      "idx": 419,
+      "version": "7",
+      "when": 1796282778934,
+      "tag": "0419_live_roster_fence",
+      "breakpoints": true
+    },
+    {
+      "idx": 420,
+      "version": "7",
+      "when": 1796282778935,
+      "tag": "0420_delivery_grant_sid",
+      "breakpoints": true
+    },
+    {
+      "idx": 421,
+      "version": "7",
+      "when": 1796289268050,
+      "tag": "0421_substack_credential_saved_at",
+      "breakpoints": true
+    },
+    {
+      "idx": 422,
+      "version": "7",
+      "when": 1796294825319,
+      "tag": "0422_widget_grant_provenance",
+      "breakpoints": true
+    },
+    {
+      "idx": 423,
+      "version": "7",
+      "when": 1796295589561,
+      "tag": "0423_work_grant_root_retirements",
+      "breakpoints": true
+    },
+    {
+      "idx": 424,
+      "version": "7",
+      "when": 1796298565793,
+      "tag": "0424_platform_bot_grants",
+      "breakpoints": true
+    },
+    {
+      "idx": 425,
+      "version": "7",
+      "when": 1796305719022,
+      "tag": "0425_uts_web_authority_sender_fences",
+      "breakpoints": true
+    },
+    {
+      "idx": 426,
+      "version": "7",
+      "when": 1796316907652,
+      "tag": "0426_drop_obsolete_usage_metadata_columns",
+      "breakpoints": true
+    },
+    {
+      "idx": 427,
+      "version": "7",
+      "when": 1796320751512,
+      "tag": "0427_work_grant_retirement_delivery",
+      "breakpoints": true
     }
   ]
 }

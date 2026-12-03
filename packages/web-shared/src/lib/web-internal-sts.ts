@@ -28,12 +28,6 @@ export const STS_WEB_USAGE_RECORD_REGION_HANDOFF = {
   scope: 'web:usage.region-handoff.record',
 } as const satisfies ServiceTokenRequest;
 
-/** The US-region read of a Claude payer state from the Frankfurt app's primary. */
-export const STS_WEB_CLAUDE_BILLING_PAYER_STATE_READ = {
-  audience: 'web',
-  scope: 'web:claude-billing.payer-state.read',
-} as const satisfies ServiceTokenRequest;
-
 /**
  * The longest a region handoff waits for a cold mint. The handoffs count it inside their own
  * request budget and write locally without a token, so a slow STS cannot push the `after()` work
@@ -57,8 +51,6 @@ export type WebInternalSenderFailure =
   | 'no_sts_environment'
   /** STS or the Vercel identity gave no token, or none within the caller's `tokenWait`. */
   | 'token_unavailable'
-  /** `tokenWait: 'held'` found no held token; the mint it started serves a later request. */
-  | 'token_not_held'
   /** `legacy` mode with an empty internal secret. */
   | 'secret_missing';
 
@@ -72,11 +64,10 @@ export type WebInternalSenderOptions = {
   /** The switch value; `WEB_INTERNAL_SENDER_AUTH` by default. */
   auth?: string;
   /**
-   * How long a read without a held token may wait under `sts`. `'held'` never waits: it answers
-   * at once and the mint it starts runs on under `waitUntil` for a later request. A number waits
-   * at most that many milliseconds for one mint; the caller counts it inside its own deadline.
+   * How long a request without a held token may wait under `sts` for one mint, in milliseconds;
+   * the caller counts it inside its own deadline.
    */
-  tokenWait: 'held' | number;
+  tokenWait: number;
 };
 
 /**
@@ -96,6 +87,13 @@ export async function webInternalSenderCredential(
       ? { kind: 'ready', header: 'x-internal-api-key', value: secret }
       : unavailable(target, 'secret_missing');
   }
+  return webInternalStsCredential(target, options.tokenWait);
+}
+
+async function webInternalStsCredential(
+  target: ServiceTokenRequest,
+  tokenWait: WebInternalSenderOptions['tokenWait']
+): Promise<WebInternalSenderCredential> {
   if (process.env.KILO_STS_WORKLOAD !== 'ai-gateway') return unavailable(target, 'not_ai_gateway');
   // Loaded only under `sts`, so a `legacy` deployment never evaluates the token client, the
   // secrets transport or the Vercel OIDC exchange.
@@ -107,18 +105,8 @@ export async function webInternalSenderCredential(
   } catch {
     return unavailable(target, 'no_sts_environment');
   }
-  const { stsServiceToken, stsServiceTokenIfHeld, stsTokenFailure } =
+  const { stsServiceToken, stsTokenFailure } =
     await import('@kilocode/web-shared/lib/sts-service-tokens');
-  const { tokenWait } = options;
-  if (tokenWait === 'held') {
-    const read = await stsServiceTokenIfHeld(environment, target);
-    if (read.kind === 'token') {
-      return { kind: 'ready', header: 'authorization', value: `Bearer ${read.token}` };
-    }
-    return read.kind === 'not_held'
-      ? unavailable(target, 'token_not_held')
-      : unavailable(target, 'token_unavailable', { failure: stsTokenFailure(read.error) });
-  }
   const expired = Promise.withResolvers<null>();
   const timer = setTimeout(() => expired.resolve(null), tokenWait);
   try {

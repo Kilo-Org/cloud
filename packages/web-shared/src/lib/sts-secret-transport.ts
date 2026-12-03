@@ -5,12 +5,13 @@ import { LOCAL_STS_ISSUER, STS_ISSUERS, type StsEnvironment } from '@kilocode/st
 import { STS_URL } from '@kilocode/web-shared/lib/config.server';
 import { StsSecretReadConfigError } from '@kilocode/web-shared/lib/sts-secret-read-failure';
 import { getCache, waitUntil } from '@vercel/functions';
+import { localStsIdentity } from './sts-local-identity';
 
 /**
  * The STS transport of the internal API secret read of `apps/web` and `apps/ai-gateway`.
- * `sts-secret-reader.ts` imports this module only on the first read under `SECRETS_SOURCE=sts`, so
- * a deployment on `env` never loads the secrets client, the Vercel OIDC exchange or the Runtime
- * Cache.
+ * `sts-secret-reader.ts` imports this module only on the first read, so a server that never
+ * reads an enrolled name never loads the secrets client, the Vercel OIDC exchange or the
+ * Runtime Cache.
  */
 
 /** Reads one secret from the deployment's STS bundle and returns it as stored. */
@@ -102,11 +103,13 @@ export function createVercelStsSecretReader(requiredNames?: ReadonlySet<string>)
       createHttpSecrets({
         stsUrl: stsIssuer,
         requiredNames,
-        getIdentityToken: vercelIdentity({
-          stsAudience: stsIssuer,
-          // The keys are SHA-256 already; the default 32-bit key hash could let two share an entry.
-          cache: getCache({ namespace: 'sts-exchange', keyHashFunction: key => key }),
-        }),
+        getIdentityToken:
+          localStsIdentity(stsIssuer) ??
+          vercelIdentity({
+            stsAudience: stsIssuer,
+            // The keys are SHA-256 already; the default 32-bit key hash could let two share an entry.
+            cache: getCache({ namespace: 'sts-exchange', keyHashFunction: key => key }),
+          }),
       }),
     waitUntil,
   });

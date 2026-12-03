@@ -1,5 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import jwt from 'jsonwebtoken';
+import type { RuntimeDelegationCustody } from './uts/runtime-delegation.js';
+import {
+  RuntimeHandleBindingSchema,
+  RuntimeHandleIssueSchema,
+  UTS_RUNTIME_HANDLE_AUDIENCE,
+} from '@kilocode/uts-contracts';
+import * as localCredentials from './uts-local-credentials.js';
 import type { RuntimeAuthorization } from '@kilocode/worker-utils/runtime-authorization-contract';
 import {
   RuntimeAuthorizationExpiredError,
@@ -110,6 +117,94 @@ function storage() {
   };
 }
 
+async function utsRuntimeFixture() {
+  const sandboxId = 'sbx-proxy-fixture';
+  const currentMetadata: SessionMetadata = { ...metadata(), workspace: { sandboxId } };
+  const custody: RuntimeDelegationCustody = {
+    ...currentMetadata.identity,
+    sandboxId,
+    kiloSessionId: 'kilo_1',
+    delegation_id: '00000000-0000-4000-8000-000000000002',
+    proxyAuthorizationId: authorizationId,
+    deadlineSeconds: Math.floor(Date.now() / 1000) + 60,
+  };
+  const store = storage();
+  const currentFence = controlFence('connection_1');
+  const fixtureEnv = { ENVIRONMENT: 'development', NEXTAUTH_SECRET: secret };
+  const handle = await issuePersistedRuntimeProxyGrant({
+    env: fixtureEnv,
+    storage: store,
+    fence: currentFence,
+    metadata: currentMetadata,
+    authorization: null,
+    token: null,
+    mode: 'contained',
+    delegation: custody,
+  });
+  if (typeof handle !== 'string') throw new Error('Expected a proxy handle');
+  return {
+    custody,
+    currentMetadata,
+    currentFence,
+    resolution: {
+      env: fixtureEnv,
+      storage: store,
+      handle,
+      allowUtsInference: true,
+      metadata: async () => currentMetadata,
+      delegation: async () => custody,
+      authorization: async () => null,
+      fence: async () => currentFence,
+      inferenceToken: vi.fn(async () => 'issued.inference.token'),
+      token: vi.fn(async () => {
+        throw new Error('Cannot read a legacy runtime token');
+      }),
+    },
+  };
+}
+
+describe('UTS runtime custody', () => {
+  it('does not renew outside inference or for a mismatched session binding', async () => {
+    const { resolution, currentMetadata, custody } = await utsRuntimeFixture();
+    await expect(
+      resolvePersistedRuntimeProxyCredential({ ...resolution, allowUtsInference: false })
+    ).resolves.toBeNull();
+    for (const mismatched of [
+      { ...custody, userId: 'different-user' },
+      { ...custody, sessionId: 'different-session' },
+      { ...custody, orgId: undefined },
+      { ...custody, sandboxId: 'sbx-other' },
+      { ...custody, kiloSessionId: 'different-kilo-session' },
+      { ...custody, revoked: true },
+    ]) {
+      await expect(
+        resolvePersistedRuntimeProxyCredential({
+          ...resolution,
+          metadata: async () => currentMetadata,
+          delegation: async () => mismatched,
+        })
+      ).resolves.toBeNull();
+    }
+    expect(resolution.inferenceToken).not.toHaveBeenCalled();
+  });
+
+  it('discards a renewed bearer when the binding changes during the issuer call', async () => {
+    const { resolution, currentFence } = await utsRuntimeFixture();
+    let liveFence = currentFence;
+    resolution.inferenceToken.mockImplementationOnce(async () => {
+      liveFence = { ...currentFence, connectionId: 'connection_2' };
+      return 'issued.inference.token';
+    });
+    await expect(
+      resolvePersistedRuntimeProxyCredential({
+        ...resolution,
+        fence: async () => liveFence,
+      })
+    ).resolves.toBeNull();
+    expect(resolution.inferenceToken).toHaveBeenCalledOnce();
+  });
+});
+
 async function issue(input: {
   store: ReturnType<typeof storage>;
   currentMetadata?: SessionMetadata | null;
@@ -117,7 +212,7 @@ async function issue(input: {
   currentFence?: Fence | null;
   token?: string | null;
 }) {
-  return issuePersistedRuntimeProxyGrant({
+  const result = await issuePersistedRuntimeProxyGrant({
     env,
     storage: input.store,
     metadata: input.currentMetadata === undefined ? metadata() : input.currentMetadata,
@@ -127,7 +222,68 @@ async function issue(input: {
     token: input.token === undefined ? signedToken(Date.now() + 2 * 60 * 60_000) : input.token,
     mode: 'contained',
   });
+  if (result !== null && typeof result !== 'string') throw new Error('Unexpected legacy denial');
+  return result;
 }
+
+it('recovers a lost first issue on the next connection at the original deadline', async () => {
+  const store = storage();
+  const auth = authorization();
+  const session = metadata();
+  delete session.identity.orgId;
+  const issueAt = Date.now();
+  let committed: unknown;
+  const issuer = vi
+    .spyOn(localCredentials, 'requestUtsLocalCredential')
+    .mockImplementation(async (_env, _path, _scope, body) => {
+      const { binding, previous } = RuntimeHandleIssueSchema.parse(body);
+      if (committed === undefined) {
+        committed = binding;
+        return { status: 'unavailable' };
+      }
+      const first = RuntimeHandleBindingSchema.parse(committed);
+      expect(binding).toEqual({
+        ...first,
+        fence: { ...first.fence, connectionId: 'connection_2', connectionOrdinal: 2 },
+      });
+      expect(previous).toBeUndefined();
+      const claims = {
+        ...binding,
+        aud: UTS_RUNTIME_HANDLE_AUDIENCE,
+        userId: session.identity.userId,
+      };
+      const credential = `eyJhbGciOiJub25lIn0.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.fixture`;
+      return { status: 'ok', body: { credential } };
+    });
+  try {
+    const options = {
+      env: { RUNTIME_HANDLE_ISSUER: 'uts' },
+      storage: store,
+      metadata: session,
+      authorization: auth,
+      fence: controlFence('connection_1', { connectionOrdinal: 1 }),
+      token: signedToken(issueAt + 60_000),
+      mode: 'contained' as const,
+      sandboxSessionKey: `${session.identity.sessionId}:3`,
+    };
+    expect(await issuePersistedRuntimeProxyGrant({ ...options, now: issueAt })).toBeNull();
+    const recovered = await issuePersistedRuntimeProxyGrant({
+      ...options,
+      fence: controlFence('connection_2', { connectionOrdinal: 2 }),
+      now: issueAt + 5_000,
+    });
+    const first = RuntimeHandleBindingSchema.parse(committed);
+    expect(first.sandboxSessionKey).toBe(`${session.identity.sessionId}:3`);
+    expect(typeof recovered === 'string' ? jwt.decode(recovered) : null).toMatchObject({
+      grantId: first.grantId,
+      sessionId: session.identity.sessionId,
+      sandboxSessionKey: first.sandboxSessionKey,
+      exp: first.exp,
+    });
+  } finally {
+    issuer.mockRestore();
+  }
+});
 
 async function denialFixture() {
   const store = storage();

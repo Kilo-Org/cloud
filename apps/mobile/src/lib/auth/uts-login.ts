@@ -1,8 +1,10 @@
 import {
+  KILO_API_HOME_WIDGET_SCOPE,
   KILO_MOBILE_CLIENT_ID,
   type TokenResponse,
   UTS_AUTHORIZE_PATH,
   UTS_GRANT_TYPES,
+  type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import { Platform } from 'react-native';
 
@@ -13,6 +15,7 @@ import { MOBILE_UTS_REDIRECT, mobileUtsConfig } from './uts-config';
 import { createDpopKey, dpopThumbprint, randomOAuthValue, sha256Base64url } from './uts-dpop';
 import { MobileUtsError } from './uts-error';
 import {
+  nativeWidgetKeySchema,
   readScopedTokens,
   refreshGrantSchema,
   requestUtsTokens,
@@ -20,26 +23,102 @@ import {
   tokenSelection,
 } from './uts-protocol';
 import { type MobileUtsSession } from './uts-session';
+import { createUtsWidgetKey, deleteUtsWidgetKey, widgetUtsSupported } from './uts-widget-key';
 
 function isSignInActive(signal: AbortSignal): boolean {
   return !signal.aborted;
 }
 
+/**
+ * The widget's signer, or null when this platform cannot create its
+ * device-bound key. A probe or key-creation failure must never fail the
+ * sign-in, so it falls back to the app-only signer and no widget scope.
+ */
+async function createWidgetSigner(
+  environment: UtsEnvironment
+): Promise<{ key: string; thumbprint: string } | null> {
+  try {
+    return (await widgetUtsSupported(environment)) ? await createUtsWidgetKey(environment) : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function authorizeMobile(signal: AbortSignal): Promise<MobileUtsSession | null> {
-  const { issuer, scopes, unattestedLoopback } = mobileUtsConfig();
+  const { environment, issuer, scopes, unattestedLoopback } = mobileUtsConfig();
   if (!unattestedLoopback && !hasAttestationCapability()) {
     throw new MobileUtsError('attestation_unavailable');
   }
-  const [key, verifier, state] = await Promise.all([
-    createDpopKey(),
-    randomOAuthValue(),
-    randomOAuthValue(),
-  ]);
-  const [challenge, jkt] = await Promise.all([sha256Base64url(verifier), dpopThumbprint(key)]);
+  // The widget is optional for sign-in: a platform that cannot create its
+  // device-bound key signs in with the app-only signer and no widget scope.
+  const signer = await createWidgetSigner(environment);
+  let session: MobileUtsSession | null = null;
+  try {
+    const [key, verifier, state] = await Promise.all([
+      signer?.key ?? createDpopKey(),
+      randomOAuthValue(),
+      randomOAuthValue(),
+    ]);
+    const [challenge, jkt] = await Promise.all([
+      sha256Base64url(verifier),
+      signer?.thumbprint ?? dpopThumbprint(key),
+    ]);
+    session = await authorizeWithKey(signal, {
+      issuer,
+      scopes,
+      key,
+      jkt,
+      widget: signer !== null,
+      verifier,
+      state,
+      challenge,
+    });
+    return session;
+  } finally {
+    if (session === null && signer !== null) {
+      await deleteUtsWidgetKey(signer.key)?.catch(() => undefined);
+    }
+  }
+}
+
+/**
+ * Drops a session the caller never persisted: the grant is revoked and the
+ * widget signing key it owns is deleted, so an aborted sign-in leaves nothing.
+ */
+export async function discardMobileSession(session: MobileUtsSession): Promise<void> {
+  if (nativeWidgetKeySchema.safeParse(session.key).success) {
+    await deleteUtsWidgetKey(session.key)?.catch(() => undefined);
+  }
+  await revokeMobileGrant(session.refreshToken).catch(() => undefined);
+}
+
+async function authorizeWithKey(
+  signal: AbortSignal,
+  {
+    issuer,
+    scopes,
+    key,
+    jkt,
+    widget,
+    verifier,
+    state,
+    challenge,
+  }: {
+    issuer: string;
+    scopes: readonly string[];
+    key: string;
+    jkt: string;
+    widget: boolean;
+    verifier: string;
+    state: string;
+    challenge: string;
+  }
+): Promise<MobileUtsSession | null> {
   if (!isSignInActive(signal)) {
     return null;
   }
-  const auth = tokenSelection(scopes);
+  // Consent includes exchange authority; the app only requests access tokens for its own scopes.
+  const auth = tokenSelection(widget ? [...scopes, KILO_API_HOME_WIDGET_SCOPE] : scopes);
   auth.set('client_id', KILO_MOBILE_CLIENT_ID);
   auth.set('redirect_uri', MOBILE_UTS_REDIRECT);
   auth.set('response_type', 'code');

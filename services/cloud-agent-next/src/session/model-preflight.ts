@@ -46,6 +46,9 @@ async function assertModelFromStoredContext(
   metadata: CloudAgentSessionState,
   submittedModel: string | undefined
 ): Promise<void> {
+  // The stored UTS delegation permits inference only. Its gateway checks model policy on every
+  // inference; it must never be presented to the model-catalog authorization path.
+  if (metadata.auth.runtimeCredentialKind === 'uts-inference') return;
   let token = metadata.auth.kilocodeToken;
   if (hasModernRuntimeAuthorization(metadata)) {
     // The owning DO renews short-lived backing tokens within the existing delegation.

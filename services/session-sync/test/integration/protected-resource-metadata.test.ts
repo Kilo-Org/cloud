@@ -8,6 +8,8 @@ import { testEnv } from '../helpers';
 const METADATA_URL = 'https://session-sync.test/.well-known/oauth-protected-resource';
 const INTERNAL_METADATA_URL = `${METADATA_URL}/internal`;
 
+import { sessionSyncTestSecrets } from '../sts-secrets';
+
 describe('protected-resource metadata', () => {
   it('is 404 in the default legacy-only mode', async () => {
     const { feed } = await createUtsFixture();
@@ -48,7 +50,6 @@ describe('protected-resource metadata', () => {
       ENVIRONMENT: 'development',
       USER_BEARER_ACCEPT: 'legacy-and-uts',
       UTS_FEED: feed,
-      INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
       STS_ENVIRONMENT: 'staging',
       STS_RESOURCE_ORIGIN: 'http://localhost:8817',
     };
@@ -72,30 +73,24 @@ describe('protected-resource metadata', () => {
     });
   });
 
-  it('serves each document only while its own switch admits its tokens', async () => {
+  it('advertises internal STS without enabling the UTS user resource', async () => {
     const { feed } = await createUtsFixture();
     const stsOnly = {
       ...testEnv,
       ENVIRONMENT: 'development',
       USER_BEARER_ACCEPT: undefined,
       UTS_FEED: feed,
-      INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
       STS_ENVIRONMENT: 'staging',
       STS_RESOURCE_ORIGIN: 'http://localhost:8817',
     };
     expect((await app.request(METADATA_URL, {}, stsOnly)).status).toBe(404);
     expect((await app.request(INTERNAL_METADATA_URL, {}, stsOnly)).status).toBe(200);
 
-    const defaults = { ...stsOnly, INTERNAL_CREDENTIAL_ACCEPT: undefined };
-    expect((await app.request(INTERNAL_METADATA_URL, {}, defaults)).status).toBe(404);
+    const missingOrigin = { ...stsOnly, STS_RESOURCE_ORIGIN: undefined };
+    expect((await app.request(INTERNAL_METADATA_URL, {}, missingOrigin)).status).toBe(404);
   });
 
   it('publishes only the static internal document under the production switches', async () => {
-    const legacy = testEnv.INTERNAL_API_SECRET_PROD;
-    if (legacy === undefined) {
-      throw new Error('INTERNAL_API_SECRET_PROD is not configured for tests');
-    }
-    const secret = typeof legacy === 'string' ? legacy : await legacy.get();
     const response = await app.request(
       'https://session-sync.kiloapps.io/.well-known/oauth-protected-resource/internal',
       {},
@@ -103,7 +98,6 @@ describe('protected-resource metadata', () => {
         ...testEnv,
         ENVIRONMENT: 'development',
         USER_BEARER_ACCEPT: undefined,
-        INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
         STS_ENVIRONMENT: 'production',
         STS_RESOURCE_ORIGIN: 'https://session-sync.kiloapps.io',
       }
@@ -116,6 +110,6 @@ describe('protected-resource metadata', () => {
       'resource',
       'scopes_supported',
     ]);
-    expect(text).not.toContain(secret);
+    expect(text).not.toContain(sessionSyncTestSecrets.INTERNAL_API_SECRET);
   });
 });

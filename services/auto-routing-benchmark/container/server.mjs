@@ -3,17 +3,16 @@
 // output, and returns raw stdout lines. All event parsing happens in the
 // worker (src/kilo-events.ts), not here.
 //
-// The Kilo user token is passed in the request body and injected only as a
-// child-process env var (KILO_AUTH_CONTENT). It is never written to disk and
-// never logged. Every captured child stream this server returns or delivers
-// keeps whole lines only: a cap drops the line it cut, and every remaining value
-// is returned with the placeholder.
+// The legacy debug CLI uses KILO_AUTH_CONTENT. Proxied runs give the CLI a placeholder;
+// their credentials stay in the proxy. Captured child streams keep only whole lines.
 
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { addAbortSignal, Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 
 const PORT = 3000;
 const DEFAULT_TIMEOUT_MS = 180_000;
@@ -53,6 +52,7 @@ const CASE_STOP_REASONS = new Set([
   // infra_unavailable: Worker could not verify billing/gateway before any provider call.
   // model_permanently_failed: the pair is terminally failed. Both are the shared names.
   'infra_unavailable',
+  'server_misconfigured',
   'model_permanently_failed',
 ]);
 const PROXY_DROPPED_HEADERS = new Set([
@@ -72,6 +72,10 @@ const PROXY_DROPPED_HEADERS = new Set([
   'x-kilo-benchmark-admission',
 ]);
 const PROXY_BODY_CAP_BYTES = 8 * 1024 * 1024;
+const DEBUG_ROUTER_LIST_PATH = '/api/auto-routing/custom-routers';
+// Matches DEFAULT_BENCHMARK_ORG_ID in @kilocode/auto-routing-contracts.
+const DEBUG_BENCHMARK_ORG = '9d278969-5453-4ae3-a51f-a8d2274a7b56';
+const DEBUG_ORG_CATALOG_PATH = `/api/gateway/v1/organizations/${DEBUG_BENCHMARK_ORG}/models`;
 const PROXY_HEADER_NAME = /^[a-z0-9!#$%&'*+.^_`|~-]+$/;
 const PROXY_FORWARDED_RESPONSE_HEADERS = new Set([
   'content-type',
@@ -239,6 +243,90 @@ async function proxyRequest(req, res, proxy) {
 
 function proxyOrigin() {
   return `http://127.0.0.1:${proxyPort}`;
+}
+
+async function proxyDebugRequest(req, res, debug, runSignal) {
+  // Match the raw origin-form path before URL parsing can normalize it. Only the
+  // pinned CLI's inference, catalog and router-list routes receive a credential.
+  const requestTarget = req.url ?? '';
+  const queryStart = requestTarget.indexOf('?');
+  const pathname = queryStart === -1 ? requestTarget : requestTarget.slice(0, queryStart);
+  const routerList = req.method === 'GET' && pathname === DEBUG_ROUTER_LIST_PATH;
+  let token = null;
+  if (req.method === 'POST' && INFERENCE_GATEWAY_API.has(pathname)) token = debug.gatewayToken;
+  if (req.method === 'GET') {
+    if (pathname === DEBUG_ORG_CATALOG_PATH) token = debug.organizationCatalogToken;
+    else if (CATALOG_READ_PATHS.has(pathname)) token = debug.catalogToken;
+    else if (routerList) token = debug.apiToken;
+  }
+  if (token === null || requestTarget.includes('#')) {
+    sendJson(res, 404, { error: 'benchmark debug route not allowed' });
+    return;
+  }
+
+  const disconnected = new AbortController();
+  const abort = () => disconnected.abort();
+  const signal = AbortSignal.any([runSignal, disconnected.signal]);
+  res.once('close', abort);
+  try {
+    let body;
+    if (req.method === 'POST') {
+      const chunks = [];
+      let received = 0;
+      addAbortSignal(signal, req);
+      for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+        received += chunk.length;
+        if (received > PROXY_BODY_CAP_BYTES) {
+          sendJson(res, 413, { error: 'request body too large' });
+          req.resume();
+          return;
+        }
+        chunks.push(chunk);
+      }
+      body = Buffer.concat(chunks, received);
+    }
+    signal.throwIfAborted();
+    const target = new URL(debug.origin);
+    target.pathname = pathname;
+    if (queryStart !== -1) target.search = requestTarget.slice(queryStart);
+    if (routerList) target.searchParams.set('organizationId', DEBUG_BENCHMARK_ORG);
+    const response = await fetch(target, {
+      method: req.method,
+      headers: proxyHeaders(req, { authorization: `Bearer ${token}` }),
+      body,
+      redirect: 'manual',
+      signal,
+    });
+    res.writeHead(response.status, forwardResponseHeaders(response));
+    if (response.body === null) res.end();
+    else await pipeline(Readable.fromWeb(response.body), res, { signal });
+  } catch {
+    if (signal.aborted || res.headersSent) res.destroy();
+    else sendJson(res, 502, { error: 'benchmark debug proxy failed' });
+  } finally {
+    res.off('close', abort);
+  }
+}
+
+async function startDebugProxy(debug) {
+  const controller = new AbortController();
+  const server = createServer((req, res) => {
+    void proxyDebugRequest(req, res, debug, controller.signal);
+  });
+  const ready = Promise.withResolvers();
+  server.once('error', ready.reject);
+  server.listen(0, '127.0.0.1', ready.resolve);
+  await ready.promise;
+  return {
+    origin: `http://127.0.0.1:${server.address().port}`,
+    close() {
+      controller.abort();
+      const done = Promise.withResolvers();
+      server.close(done.resolve);
+      server.closeAllConnections();
+      return done.promise;
+    },
+  };
 }
 
 // The signed invocation carries the start of the paid generation; the capability window is
@@ -411,10 +499,18 @@ function cancelCase(execution) {
 // A case accepted before SIGTERM or a cancel, but not yet spawned, never reaches a provider.
 // The case's proxy grant is installed only once this case owns the CLI lane, so a queued
 // case can never swap the capability out from under the running one.
-function runCaseSerialized(params, job, proxy) {
+function runCaseSerialized(params, job, proxy, debug = null) {
   return serializeCli(async () => {
     if (stopRequested) throw new NotStartedError('container is stopping', 'shutdown');
     if (job?.cancelled) throw new NotStartedError('case cancelled', 'cancelled');
+    if (debug !== null) {
+      const listener = await startDebugProxy(debug);
+      try {
+        return await runCase({ ...params, debugProxyOrigin: listener.origin }, job);
+      } finally {
+        await listener.close();
+      }
+    }
     if (proxy === null) return runCase(params, job);
     await ensureProxy();
     caseProxy = proxy;
@@ -564,6 +660,32 @@ function parseCaseProxy(value) {
   };
 }
 
+// `kiloApiToken` selects the split debug CLI. The upstream must be a plain http(s) origin the
+// Worker chose, never a URL with credentials or a path the CLI could steer.
+function parseDebugSplit({
+  gatewayToken,
+  upstream,
+  apiToken,
+  catalogToken,
+  organizationCatalogToken,
+  organizationId,
+}) {
+  if (typeof apiToken !== 'string' || apiToken.length === 0) return null;
+  if (typeof catalogToken !== 'string' || catalogToken.length === 0) return null;
+  if (typeof organizationCatalogToken !== 'string' || organizationCatalogToken.length === 0) {
+    return null;
+  }
+  if (gatewayToken.length === 0 || organizationId !== DEBUG_BENCHMARK_ORG) return null;
+  let url;
+  try {
+    url = new URL(upstream);
+  } catch {
+    return null;
+  }
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return null;
+  return { origin: url.origin, gatewayToken, apiToken, catalogToken, organizationCatalogToken };
+}
+
 function executionContext(callback, model, variant) {
   const execution = callback?.execution;
   return {
@@ -632,27 +754,40 @@ async function withWorkspace(run) {
 // tool results stay identical to the results already measured.
 //
 function runCase(
-  { model, prompt, isolated, kiloToken, kiloApiUrl, orgId, timeoutMs, variant, context },
+  {
+    model,
+    prompt,
+    isolated,
+    kiloToken,
+    kiloApiUrl,
+    orgId,
+    timeoutMs,
+    variant,
+    context,
+    debugProxyOrigin,
+  },
   job
 ) {
   const resolvedOrgId = typeof orgId === 'string' && orgId.length > 0 ? orgId : null;
   const args = ['run', '--format', 'json', '--auto', '-m', `kilo/${model}`];
   if (typeof variant === 'string' && variant.length > 0) args.push('--variant', variant);
-  // With a case proxy the CLI's API origin is the local reverse proxy, so the CLI env
-  // carries no payer token at all; its auth header is a value the proxy strips before it
-  // forwards, and the real case capability is added there. Without a proxy (local offline
-  // runs, admin debug) the previous direct behaviour is unchanged.
-  const proxy = caseProxy;
+  const proxyUrl = caseProxy ? proxyOrigin() : debugProxyOrigin;
   const runEnv = {
     ...process.env,
     KILO_AUTH_CONTENT: JSON.stringify({
       kilo: {
         type: 'api',
-        key: proxy ? 'benchmark-proxy' : kiloToken,
+        key: proxyUrl ? 'benchmark-proxy' : kiloToken,
         ...(resolvedOrgId ? { organizationId: resolvedOrgId } : {}),
       },
     }),
-    KILO_API_URL: proxy ? proxyOrigin() : kiloApiUrl,
+    KILO_API_URL: proxyUrl ?? kiloApiUrl,
+    // The CLI has independent gateway and decision transports. Keep both on the
+    // run listener; the decision route is deliberately not allowed there.
+    ...(debugProxyOrigin && {
+      KILO_AI_GATEWAY_URL: `${debugProxyOrigin}/api/gateway/v1`,
+      KILO_AUTO_ROUTING_URL: debugProxyOrigin,
+    }),
     KILO_DISABLE_SESSION_INGEST: '1',
     ...(resolvedOrgId ? { KILO_ORG_ID: resolvedOrgId } : {}),
     NO_COLOR: '1',
@@ -895,6 +1030,9 @@ const server = createServer(
           resultCallback,
           isolated,
           inferenceProxy,
+          kiloApiToken,
+          debugCatalogToken,
+          debugOrganizationCatalogToken,
         } = parsed ?? {};
         const timeoutMs =
           typeof parsed?.timeoutMs === 'number' && parsed.timeoutMs > 0
@@ -940,6 +1078,29 @@ const server = createServer(
             return;
           }
         }
+        let debug = null;
+        if (
+          kiloApiToken !== undefined ||
+          debugCatalogToken !== undefined ||
+          debugOrganizationCatalogToken !== undefined
+        ) {
+          debug = parseDebugSplit({
+            gatewayToken: kiloToken,
+            upstream: kiloApiUrl,
+            apiToken: kiloApiToken,
+            catalogToken: debugCatalogToken,
+            organizationCatalogToken: debugOrganizationCatalogToken,
+            organizationId: orgId,
+          });
+          if (debug === null) {
+            sendResponse(400, { error: 'split debug credentials are malformed' });
+            return;
+          }
+          if (proxy !== null) {
+            sendResponse(400, { error: 'kiloApiToken cannot be combined with inferenceProxy' });
+            return;
+          }
+        }
         const job = createCaseRunJob(callback?.execution);
         logCaseEvent('benchmark_container_case_accepted', context, {
           outcome: 'pending',
@@ -967,8 +1128,12 @@ const server = createServer(
                 context,
               },
               job,
-              proxy
+              proxy,
+              debug
             );
+            // A trusted stop belongs to the result on both the live and callback deliveries.
+            stop = proxy?.stop ?? null;
+            const caseResponse = stop === null ? response : { ...response, stop };
             if (response.cancelled) {
               cancelled = true;
               category = 'cancelled';
@@ -979,18 +1144,12 @@ const server = createServer(
               outcome = {
                 kind: 'cancelled',
                 spawned: true,
-                ...(hasEmittedEvent(response.stdoutLines) ? { response } : {}),
+                ...(stop !== null || hasEmittedEvent(response.stdoutLines)
+                  ? { response: caseResponse }
+                  : {}),
               };
             } else {
-              // The Worker stopped this case (pause, no payer, infrastructure, permanently
-              // failed). It is a trusted refusal marker, so it rides with the result
-              // independent of cost or stderr text.
-              if (proxy?.stop) stop = proxy.stop;
-              outcome = {
-                kind: 'completed',
-                response,
-                ...(stop === null ? {} : { stop }),
-              };
+              outcome = { kind: 'completed', response: caseResponse };
               category = response.timedOut
                 ? 'timeout'
                 : response.exitCode === 0
@@ -1037,11 +1196,7 @@ const server = createServer(
                 stopHeaders
               );
             } else if (outcome.kind === 'completed') {
-              sendResponse(
-                200,
-                stop === null ? outcome.response : { ...outcome.response, stop },
-                stopHeaders
-              );
+              sendResponse(200, outcome.response, stopHeaders);
             } else if (failure) sendResponse(500, { error: failure });
             else sendResponse(503, { error: 'container is stopping' });
             if (callback && !responseSettled) {

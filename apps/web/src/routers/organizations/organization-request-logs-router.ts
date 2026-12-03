@@ -14,12 +14,34 @@ import {
   microdollar_usage,
   microdollar_usage_metadata,
   mode,
+  reasoning_setting,
+  routing_model,
+  routing_table_version,
+  routing_variant,
 } from '@kilocode/db/schema';
 import type {
   EnkryptDetectorId,
   EnkryptGuardrailDecision,
   EnkryptGuardrailDirection,
 } from '@kilocode/db/schema-types';
+import {
+  ClassifierSubtaskTypeSchema,
+  ClassifierTaskTypeSchema,
+} from '@kilocode/auto-routing-contracts';
+import {
+  CLASSIFICATION_SOURCE_CODES,
+  CONTEXT_COMPLEXITY_CODES,
+  EXECUTION_MODE_CODES,
+  REASONING_COMPLEXITY_CODES,
+  RISK_LEVEL_CODES,
+  ROUTING_MODE_CODES,
+  ROUTING_MODE_OVERRIDE_CODES,
+  ROUTING_MODE_SOURCE_CODES,
+  ROUTING_OUTCOME_CODES,
+  SUBTASK_TYPE_CODES,
+  SWITCH_REASON_CODES,
+  TASK_TYPE_CODES,
+} from '@kilocode/usage-contracts';
 import { CLAUDE_BILLING_PROVIDER_ID } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/provider-id';
 import { OPENAI_CHATGPT_PROVIDER_ID } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/provider-id';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
@@ -31,14 +53,17 @@ import {
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { TRPCError } from '@trpc/server';
 import { and, asc, desc, eq, gt, lte, sql, type SQL } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import * as z from 'zod';
 import {
   ENKRYPT_USAGE_OUTCOMES,
   ENKRYPT_USAGE_WINDOW_HOURS,
   REQUEST_LOGS_LIMIT,
   REQUEST_LOGS_MODEL_PREFIX_MAX_LENGTH,
+  REQUEST_LOGS_PROJECT_ID_MAX_LENGTH,
   REQUEST_LOGS_START_TIME_MAX_AGE_DAYS,
   REQUEST_LOGS_WINDOW_HOURS,
+  RequestLogAutoModelSchema,
   isRequestLogStartTimeInBounds,
   type EnkryptUsageOutcome,
 } from '@/lib/request-logs/filters';
@@ -53,6 +78,9 @@ import { getUserAgentName } from '@/lib/user-agent';
 
 const LOG_SOURCE = 'request-logs';
 
+const freshPickModel = alias(routing_model, 'fresh_pick_model');
+const freshPickVariant = alias(routing_variant, 'fresh_pick_variant');
+
 const StartTimeSchema = z.iso
   .datetime({ offset: true })
   .refine(value => isRequestLogStartTimeInBounds(Date.parse(value), Date.now()), {
@@ -63,6 +91,15 @@ const RequestLogsListInputSchema = OrganizationIdInputSchema.extend({
   startTime: StartTimeSchema.optional(),
   userId: z.string().min(1).max(256).optional(),
   modelPrefix: z.string().trim().max(REQUEST_LOGS_MODEL_PREFIX_MAX_LENGTH).optional(),
+  projectId: z
+    .string()
+    .min(1)
+    .max(REQUEST_LOGS_PROJECT_ID_MAX_LENGTH)
+    .refine(value => value.isWellFormed() && !value.includes('\0'))
+    .optional(),
+  autoModel: RequestLogAutoModelSchema.optional(),
+  taskType: ClassifierTaskTypeSchema.optional(),
+  subtask: ClassifierSubtaskTypeSchema.optional(),
 });
 
 const EnkryptUsageListInputSchema = OrganizationIdInputSchema.extend({
@@ -189,6 +226,20 @@ function toIsoTimestamp(value: string): string {
   return new Date(value).toISOString();
 }
 
+function routingLabel<Label extends string>(
+  codes: Readonly<Record<Label, number>>,
+  code: number | null
+): Label | null {
+  for (const label in codes) {
+    if (codes[label] === code) return label;
+  }
+  return null;
+}
+
+function nullIfBlank(value: string | null): string | null {
+  return value?.trim() ? value : null;
+}
+
 async function readRequestLogMetadata(usageId: string): Promise<RequestLogMetadata> {
   try {
     const object = await readAiProviderMetadata(usageId, LOG_SOURCE);
@@ -215,6 +266,7 @@ export const organizationRequestLogsRouter = createTRPCRouter({
         queryLabel: 'org_latest_requests',
         scope: 'org',
         period: `${REQUEST_LOGS_WINDOW_HOURS}h`,
+        omitErrorMessage: true,
       },
       tx =>
         tx
@@ -258,7 +310,25 @@ export const organizationRequestLogsRouter = createTRPCRouter({
               input.userId === undefined
                 ? undefined
                 : eq(microdollar_usage.kilo_user_id, input.userId),
-              input.modelPrefix ? microdollarUsageModelStartsWith(input.modelPrefix) : undefined
+              input.modelPrefix ? microdollarUsageModelStartsWith(input.modelPrefix) : undefined,
+              input.projectId === undefined
+                ? undefined
+                : eq(microdollar_usage.project_id, input.projectId),
+              input.autoModel === undefined
+                ? undefined
+                : eq(
+                    microdollar_usage_metadata.auto_model_id,
+                    tx
+                      .select({ id: auto_model.auto_model_id })
+                      .from(auto_model)
+                      .where(eq(auto_model.auto_model, input.autoModel))
+                  ),
+              input.taskType === undefined
+                ? undefined
+                : eq(microdollar_usage_metadata.task_type, TASK_TYPE_CODES[input.taskType]),
+              input.subtask === undefined
+                ? undefined
+                : eq(microdollar_usage_metadata.subtask_type, SUBTASK_TYPE_CODES[input.subtask])
             )
           )
           .orderBy(desc(microdollar_usage.created_at))
@@ -380,6 +450,30 @@ export const organizationRequestLogsRouter = createTRPCRouter({
           editor_name: editor_name.editor_name,
           mode: mode.mode,
           inference_region: inference_region.inference_region,
+          reasoning_setting: reasoning_setting.reasoning_setting,
+          parent_session_id: microdollar_usage_metadata.parent_session_id,
+          auto_routing: {
+            task_type: microdollar_usage_metadata.task_type,
+            subtask_type: microdollar_usage_metadata.subtask_type,
+            context_complexity: microdollar_usage_metadata.context_complexity,
+            reasoning_complexity: microdollar_usage_metadata.reasoning_complexity,
+            risk_level: microdollar_usage_metadata.risk_level,
+            execution_mode: microdollar_usage_metadata.execution_mode,
+            requires_tools: microdollar_usage_metadata.requires_tools,
+            routing_outcome: microdollar_usage_metadata.routing_outcome,
+            classification_source: microdollar_usage_metadata.classification_source,
+            model_switched: microdollar_usage_metadata.model_switched,
+            switch_reason: microdollar_usage_metadata.switch_reason,
+            picked_model: routing_model.routing_model,
+            picked_variant: routing_variant.routing_variant,
+            routing_table_version: routing_table_version.routing_table_version,
+            fresh_pick_mode: microdollar_usage_metadata.fresh_pick_mode,
+            routing_mode_setting: microdollar_usage_metadata.routing_mode_setting,
+            routing_mode_source: microdollar_usage_metadata.routing_mode_source,
+            routing_mode_override: microdollar_usage_metadata.routing_mode_override,
+            fresh_pick_model: freshPickModel.routing_model,
+            fresh_pick_variant: freshPickVariant.routing_variant,
+          },
         })
         .from(microdollar_usage)
         .leftJoin(
@@ -404,6 +498,36 @@ export const organizationRequestLogsRouter = createTRPCRouter({
           auto_model,
           eq(auto_model.auto_model_id, microdollar_usage_metadata.auto_model_id)
         )
+        .leftJoin(
+          reasoning_setting,
+          eq(
+            reasoning_setting.reasoning_setting_id,
+            microdollar_usage_metadata.reasoning_setting_id
+          )
+        )
+        .leftJoin(
+          routing_model,
+          eq(routing_model.routing_model_id, microdollar_usage_metadata.picked_model_id)
+        )
+        .leftJoin(
+          routing_variant,
+          eq(routing_variant.routing_variant_id, microdollar_usage_metadata.picked_variant_id)
+        )
+        .leftJoin(
+          routing_table_version,
+          eq(
+            routing_table_version.routing_table_version_id,
+            microdollar_usage_metadata.routing_table_version_id
+          )
+        )
+        .leftJoin(
+          freshPickModel,
+          eq(freshPickModel.routing_model_id, microdollar_usage_metadata.fresh_pick_model_id)
+        )
+        .leftJoin(
+          freshPickVariant,
+          eq(freshPickVariant.routing_variant_id, microdollar_usage_metadata.fresh_pick_variant_id)
+        )
         .where(
           and(
             eq(microdollar_usage.id, input.usageId),
@@ -415,8 +539,47 @@ export const organizationRequestLogsRouter = createTRPCRouter({
         throw new TRPCError({ code: 'NOT_FOUND', message: 'Request not found.' });
       }
 
+      const routing = request.auto_routing;
+      const autoRouting = {
+        ...routing,
+        task_type: routingLabel(TASK_TYPE_CODES, routing.task_type),
+        subtask_type: routingLabel(SUBTASK_TYPE_CODES, routing.subtask_type),
+        context_complexity: routingLabel(CONTEXT_COMPLEXITY_CODES, routing.context_complexity),
+        reasoning_complexity: routingLabel(
+          REASONING_COMPLEXITY_CODES,
+          routing.reasoning_complexity
+        ),
+        risk_level: routingLabel(RISK_LEVEL_CODES, routing.risk_level),
+        execution_mode: routingLabel(EXECUTION_MODE_CODES, routing.execution_mode),
+        routing_outcome: routingLabel(ROUTING_OUTCOME_CODES, routing.routing_outcome),
+        classification_source: routingLabel(
+          CLASSIFICATION_SOURCE_CODES,
+          routing.classification_source
+        ),
+        switch_reason: routingLabel(SWITCH_REASON_CODES, routing.switch_reason),
+        fresh_pick_mode: routingLabel(ROUTING_MODE_CODES, routing.fresh_pick_mode),
+        routing_mode_setting: routingLabel(ROUTING_MODE_CODES, routing.routing_mode_setting),
+        routing_mode_source: routingLabel(ROUTING_MODE_SOURCE_CODES, routing.routing_mode_source),
+        routing_mode_override: routingLabel(
+          ROUTING_MODE_OVERRIDE_CODES,
+          routing.routing_mode_override
+        ),
+        picked_model: nullIfBlank(routing.picked_model),
+        picked_variant: nullIfBlank(routing.picked_variant),
+        routing_table_version: nullIfBlank(routing.routing_table_version),
+        fresh_pick_model: nullIfBlank(routing.fresh_pick_model),
+        fresh_pick_variant: nullIfBlank(routing.fresh_pick_variant),
+      };
+
       return {
-        request,
+        request: {
+          ...request,
+          reasoning_setting: nullIfBlank(request.reasoning_setting),
+          parent_session_id: nullIfBlank(request.parent_session_id),
+          auto_routing: Object.values(autoRouting).some(value => value !== null)
+            ? autoRouting
+            : null,
+        },
         metadata: await readRequestLogMetadata(input.usageId),
       };
     }),

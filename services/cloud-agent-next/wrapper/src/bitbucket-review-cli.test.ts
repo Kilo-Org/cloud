@@ -1362,6 +1362,39 @@ describe('bb', () => {
     expect(requests.some(request => request.init.method === 'POST')).toBe(false);
   });
 
+  it('accepts a short provider source hash that prefixes the launch head', async () => {
+    const requests: RecordedRequest[] = [];
+    const result = await execute(
+      ['comments', 'create', '42', '--input', '-'],
+      providerFetch({
+        requests,
+        pullRequests: [pullRequestResponse({ headSha: firstHeadSha.slice(0, 12) })],
+        createResponse: commentResponse(21, 'Potential issue'),
+      }),
+      { body: 'Potential issue' }
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(requests.at(-1)?.init.method).toBe('POST');
+  });
+
+  it('rejects a short provider source hash that does not prefix the launch head', async () => {
+    const requests: RecordedRequest[] = [];
+    const result = await execute(
+      ['comments', 'create', '42', '--input', '-'],
+      providerFetch({
+        requests,
+        pullRequests: [pullRequestResponse({ headSha: changedHeadSha.slice(0, 12) })],
+        createResponse: commentResponse(21, 'Potential issue'),
+      }),
+      { body: 'Potential issue' }
+    );
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toBe('bb: review_head_changed\n');
+    expect(requests.some(request => request.init.method === 'POST')).toBe(false);
+  });
+
   it('stops a batch before the next write when its head changes', async () => {
     const requests: RecordedRequest[] = [];
     const result = await execute(

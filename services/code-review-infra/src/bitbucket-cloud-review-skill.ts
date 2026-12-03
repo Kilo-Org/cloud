@@ -34,7 +34,7 @@ Do not add workspace, repository, host, authorization, URL, raw-path, or target 
 
 ## Read Completely
 
-1. Run bb pr view <PR> and require its source SHA to equal the trusted expected head SHA. Stop on the first head mismatch.
+1. Run bb pr view <PR> and require its source SHA to match the trusted expected head SHA. The provider may return a short SHA, so compare it as a prefix of the expected head. Stop on the first head mismatch.
 2. Run bb pr diff <PR> --name-only, bb pr diff <PR>, and bb comments list <PR> before analysis.
 3. Read the complete changed-file list, complete diff, and complete comment set. The wrapper follows bounded pagination itself. The diff reports a binary change as a \`diff --git\` section with a \`Binary files ... differ\` marker and no hunks; do not review its contents or target it inline. A changed path with no diff section is unexplained: stop before publication. A section with no hunks and no binary marker is a non-text change, such as a mode change, rename, empty file, or submodule update; do not target it inline.
 4. Stop without writing on any cap overflow, incomplete read, pagination failure, or second read failure. Do not retry deterministic failures, including any \`diffstat_*\` pagination error, \`pagination_limit_exceeded\`, or \`invalid_pagination\`. Retry a failed read at most once, and only for \`provider_unavailable\` or \`rate_limited\`.
@@ -62,7 +62,7 @@ Do not add workspace, repository, host, authorization, URL, raw-path, or target 
 
 ## Publish Safely
 
-1. Before writing scratch JSON or running any write command, confirm that you read the complete changed-file list, diff, and comment set. If any result is incomplete or uncertain, stop. Immediately before publication, re-run bb pr view <PR> and compare its source SHA to the trusted expected head SHA. Stop all subsequent writes on the first mismatch.
+1. Before writing scratch JSON or running any write command, confirm that you read the complete changed-file list, diff, and comment set. If any result is incomplete or uncertain, stop. Immediately before publication, re-run bb pr view <PR> and compare its source SHA to the trusted expected head SHA, treating a short provider SHA as a prefix. Stop all subsequent writes on the first mismatch.
 2. Publish current new-side inline comments first with one batch command when any inline findings exist.
 3. Publish or update exactly one top-level summary last. If a summary whose \`user.kind\` is \`workspace_access_token\` exists, update the newest such candidate identified during reconciliation; otherwise create it. The wrapper accepts an update only for a non-deleted, non-inline top-level comment authored by that same account whose body carries the Code Review Summary heading or the legacy marker, and it requires the updated body to carry the Code Review Summary heading; any other target fails with \`comment_not_owned\`. On \`comment_not_owned\`, do not retry that same target: re-run comments list <PR>, and update your own newest summary when the snapshot shows one; create the summary only when no \`workspace_access_token\` candidate exists.
 4. The wrapper rechecks that it can read the full changed-file list before each publication command. Before every individual comment write it also requires an OPEN, non-draft pull request with the trusted identity and head SHA. These checks do not establish that you read the complete inputs. Stop all subsequent writes on a wrapper input or revision failure.

@@ -691,7 +691,10 @@ async function assertWritablePullRequest(
   );
   if (state !== 'OPEN' || draft) throw new CliError('pull_request_not_writable');
   const sourceCommit = requiredRecord(requiredRecord(value, 'source'), 'commit');
-  if (requiredString(sourceCommit, 'hash') !== target.expectedHeadSha) {
+  // Bitbucket returns a short source hash here; match it as a prefix of the
+  // full launch SHA rather than requiring an exact 40-character value.
+  const sourceHash = requiredString(sourceCommit, 'hash');
+  if (!/^[0-9a-f]{7,40}$/.test(sourceHash) || !target.expectedHeadSha.startsWith(sourceHash)) {
     throw new CliError('review_head_changed');
   }
 }

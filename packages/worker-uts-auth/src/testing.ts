@@ -72,6 +72,8 @@ export type FixtureClaims = {
   sid?: string | undefined;
   org?: string | undefined;
   act?: { sub: string; client_id?: string } | undefined;
+  /** A workload request or delegation target; no user route accepts one. */
+  req?: string | undefined;
   iat?: number;
   exp?: number;
   iss?: string;

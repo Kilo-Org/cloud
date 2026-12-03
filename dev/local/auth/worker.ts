@@ -88,12 +88,13 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
   'security-auto-analysis': {
     caller: 'security-auto-analysis',
     profile: 'dev',
-    vars: { WEB_INTERNAL_AUTH: 'sts', INTERNAL_CREDENTIAL_ACCEPT: 'sts-only' },
+    vars: { WEB_INTERNAL_AUTH: 'sts' },
   },
+  'model-eval-ingest': { profile: 'dev' },
   'security-sync': {
     caller: 'cloudflare-security-sync',
     profile: 'dev',
-    vars: { WEB_INTERNAL_AUTH: 'sts', INTERNAL_CREDENTIAL_ACCEPT: 'sts-only' },
+    vars: { WEB_INTERNAL_AUTH: 'sts' },
   },
   'session-ingest': {
     caller: 'session-ingest',

@@ -22,6 +22,9 @@ export const KILO_API_DEV_FIXTURES_WRITE_SCOPE = 'kilo-api:dev-fixtures.write';
 /** The marker in `allowedClients` for clients that register by a Client ID Metadata Document. */
 export const THIRD_PARTY_CLIENTS = 'third_party';
 
+/** The scoped browser permission to delete the caller's own personal session tree. */
+export const SESSION_INGEST_DELETE_SCOPE = 'session-ingest:sessions.delete-personal';
+
 /** The roles of an organization membership (`uts.org_role`). */
 export const UTS_ORG_ROLES = ['owner', 'admin', 'member', 'billing_manager'] as const;
 export type UtsOrgRole = (typeof UTS_ORG_ROLES)[number];
@@ -407,6 +410,9 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     delegatesTo: [],
     consentText: null,
   },
+  [SESSION_INGEST_DELETE_SCOPE]: firstPartyScope('session-ingest', [BFF], {
+    requiresSession: true,
+  }),
   'cloud-agent-next:sessions.read': firstPartyScope('cloud-agent-next', [BFF], {
     requiresSession: true,
   }),

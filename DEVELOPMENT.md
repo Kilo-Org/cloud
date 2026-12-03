@@ -154,7 +154,7 @@ STS-backed secrets live in Infisical Cloud EU, project `kilo`: add or rotate the
 read it; a GitHub Actions workload uses `/ci/<workload>`. Granting the name is not enough on its
 own: add it to the target environment's `secrets:` in `services/sts/policy/<workload>.yaml`, enroll
 it in the workload's runtime (for Web, `apps/web/src/runtime-secrets.ts` installs the list
-in `apps/web/src/production-secret-names.ts`, read only under `SECRETS_SOURCE=sts`), and use
+in `apps/web/src/production-secret-names.ts`), and use
 an STS-backed read path. A credential that has not been migrated
 stays where its reader reads it; non-secret configuration may still be set on the Vercel project.
 Never commit a secret value to a dotenv file. See

@@ -1,3 +1,4 @@
+import { cli_session_retirements } from '@kilocode/db/schema';
 import { testSts } from '../sts-test-fixture';
 import { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
@@ -137,6 +138,7 @@ function ingestRequest(body: string, contentLength = new TextEncoder().encode(bo
 function r2StagingStub(env: Parameters<typeof getSessionIngestDO>[0]) {
   return {
     isDeleted: async () => false,
+    isRetired: async () => false,
     stageR2Object: async (
       params: { key: string },
       body: ReadableStream<Uint8Array> | Uint8Array
@@ -223,14 +225,21 @@ function makeDbFakes() {
 
   // Drizzle select chain: db.select({}).from(table).where().limit()
   const selectResult = vi.fn<() => Promise<unknown[]>>(async () => []);
+  const retirementResult = vi.fn<() => Promise<unknown[]>>(async () => []);
+  let selectedTable: unknown;
   const select = {
-    from: vi.fn(() => select),
+    from: vi.fn((table: unknown) => {
+      selectedTable = table;
+      return select;
+    }),
     leftJoin: vi.fn(() => select),
     where: vi.fn((_condition: unknown) => select),
     orderBy: vi.fn(() => select),
     limit: vi.fn(() => select),
     for: vi.fn(() => select),
-    then: vi.fn((resolve: (v: unknown) => unknown) => resolve(selectResult())),
+    then: vi.fn((resolve: (v: unknown) => unknown) =>
+      resolve(selectedTable === cli_session_retirements ? retirementResult() : selectResult())
+    ),
   };
 
   // Drizzle update chain: db.update(table).set({}).where().returning()
@@ -291,6 +300,7 @@ function makeDbFakes() {
       delete: deleteFn,
       deleteWhere: del.where,
       selectResult,
+      retirementResult,
       updateResult,
       deleteResult,
       executeResult,
@@ -375,11 +385,14 @@ describe('api routes', () => {
     expect(unshareRes.status).toBe(400);
   });
 
-  it('POST /session answers a conflict for an id the ingest plane rejects', async () => {
+  it('POST /session refuses an ID with a committed retirement', async () => {
     const { db, fns } = makeDbFakes();
     vi.mocked(getWorkerDb).mockReturnValue(db);
-    const isDeleted = vi.fn(async () => true);
-    vi.mocked(getSessionIngestDO).mockReturnValue({ isDeleted } as never);
+    fns.retirementResult.mockResolvedValueOnce([{ session_id: 'ses_12345678901234567890123456' }]);
+    const probe = vi.fn(async () => {
+      throw new Error('probe unavailable');
+    });
+    vi.mocked(getSessionIngestDO).mockReturnValue({ isDeleted: probe, isRetired: probe } as never);
 
     const app = makeApiApp();
     const res = await app.fetch(
@@ -393,86 +406,8 @@ describe('api routes', () => {
 
     expect(res.status).toBe(409);
     await expect(res.json()).resolves.toEqual({ success: false, error: 'session_retired' });
-    expect(isDeleted).toHaveBeenCalledOnce();
     expect(fns.insert).not.toHaveBeenCalled();
     expect(notifyUserSessionEvent).not.toHaveBeenCalled();
-  });
-
-  it('POST /session probes ingest availability before the insert transaction', async () => {
-    const { db, fns } = makeDbFakes();
-    vi.mocked(getWorkerDb).mockReturnValue(db);
-    const probeOrder: string[] = [];
-    fns.selectResult.mockResolvedValueOnce([{ blocked_at: null, blocked_reason: null }]);
-    fns.insertResult.mockResolvedValueOnce([]);
-    fns.transaction.mockImplementation(async (fn: (tx: unknown) => Promise<unknown>) => {
-      probeOrder.push('insert-transaction');
-      return fn(db);
-    });
-    vi.mocked(getSessionIngestDO).mockImplementation(
-      () =>
-        ({
-          isDeleted: vi.fn(async () => {
-            probeOrder.push('availability-probe');
-            return false;
-          }),
-        }) as never
-    );
-
-    const app = makeApiApp();
-    const res = await app.fetch(
-      new Request('http://local/session', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ sessionId: 'ses_12345678901234567890123456' }),
-      }),
-      makeTestEnv()
-    );
-
-    expect(res.status).toBe(200);
-    expect(probeOrder).toEqual(['availability-probe', 'insert-transaction', 'availability-probe']);
-  });
-
-  it('POST /session recovers when the initial ingest probe fails but the final check succeeds', async () => {
-    const { db, fns } = makeDbFakes();
-    vi.mocked(getWorkerDb).mockReturnValue(db);
-    fns.selectResult.mockResolvedValueOnce([{ blocked_at: null, blocked_reason: null }]);
-    fns.insertResult.mockResolvedValueOnce([
-      {
-        session_id: 'ses_12345678901234567890123456',
-        created_at: '2026-01-01T00:00:00.000Z',
-        updated_at: '2026-01-01T00:00:00.000Z',
-        title: null,
-        created_on_platform: null,
-        organization_id: null,
-        git_url: null,
-        git_branch: null,
-        parent_session_id: null,
-        status: null,
-        status_updated_at: null,
-      },
-    ]);
-    vi.mocked(getSessionIngestDO).mockImplementationOnce(() => {
-      throw new Error('probe unavailable');
-    });
-    const warn = vi.spyOn(console, 'error').mockImplementation(() => {});
-
-    const app = makeApiApp();
-    const res = await app.fetch(
-      new Request('http://local/session', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ sessionId: 'ses_12345678901234567890123456' }),
-      }),
-      makeTestEnv()
-    );
-
-    warn.mockRestore();
-    expect(res.status).toBe(200);
-    expect(notifyUserSessionEvent).toHaveBeenCalledWith(
-      expect.anything(),
-      'usr_test',
-      expect.objectContaining({ type: 'session.created' })
-    );
   });
 
   it('POST /session emits created only for newly inserted rows', async () => {
@@ -557,7 +492,7 @@ describe('api routes', () => {
     expect(env.NOTIFICATIONS.sendSessionReadyNotification).not.toHaveBeenCalled();
   });
 
-  it('POST /session rejects a tombstoned session and removes the resurrected row', async () => {
+  it('POST /session rolls back when a tombstone appears after preflight', async () => {
     const { db, fns } = makeDbFakes();
     vi.mocked(getWorkerDb).mockReturnValue(db);
     fns.selectResult.mockResolvedValueOnce([{ blocked_at: null, blocked_reason: null }]);
@@ -576,8 +511,10 @@ describe('api routes', () => {
         status_updated_at: null,
       },
     ]);
+    const tombstone = vi.fn(async () => true).mockResolvedValueOnce(false);
     vi.mocked(getSessionIngestDO).mockReturnValue({
-      isDeleted: vi.fn(async () => true).mockResolvedValueOnce(false),
+      isDeleted: tombstone,
+      isRetired: tombstone,
     } as never);
     const sessionCache = { putValidated: vi.fn(async () => undefined) };
     vi.mocked(getSessionAccessCacheDO).mockReturnValue(sessionCache as never);
@@ -593,21 +530,22 @@ describe('api routes', () => {
 
     expect(res.status).toBe(409);
     expect(await res.json()).toEqual({ success: false, error: 'session_deleted' });
-    expect(fns.delete).toHaveBeenCalledTimes(1);
+    expect(fns.delete).not.toHaveBeenCalled();
     expect(notifyUserSessionEvent).not.toHaveBeenCalled();
     expect(sessionCache.putValidated).not.toHaveBeenCalled();
   });
 
-  it('POST /session rejects an existing tombstoned parent without deleting its row', async () => {
+  it('POST /session rejects a pre-existing DO-only tombstone before attempting insertion', async () => {
     const { db, fns } = makeDbFakes();
     vi.mocked(getWorkerDb).mockReturnValue(db);
     fns.selectResult.mockResolvedValueOnce([{ blocked_at: null, blocked_reason: null }]);
-    fns.insertResult.mockResolvedValueOnce([]);
-    fns.delete.mockImplementation(() => {
-      throw new Error('parent row is still referenced by descendants');
+    fns.insert.mockImplementation(() => {
+      throw new Error('inserting a tombstoned ID must not be attempted');
     });
+    const tombstone = vi.fn(async () => true);
     vi.mocked(getSessionIngestDO).mockReturnValue({
-      isDeleted: vi.fn(async () => true).mockResolvedValueOnce(false),
+      isDeleted: tombstone,
+      isRetired: tombstone,
     } as never);
 
     const res = await makeApiApp().fetch(
@@ -625,7 +563,56 @@ describe('api routes', () => {
     expect(notifyUserSessionEvent).not.toHaveBeenCalled();
   });
 
-  it('POST /session keeps a newly created row when the ingest tombstone is absent', async () => {
+  it.each([false, true])(
+    'POST /session keeps a new row after an inconclusive preflight: %s',
+    async inconclusive => {
+      const { db, fns } = makeDbFakes();
+      vi.mocked(getWorkerDb).mockReturnValue(db);
+      fns.selectResult.mockResolvedValueOnce([{ blocked_at: null, blocked_reason: null }]);
+      fns.insertResult.mockResolvedValueOnce([
+        {
+          session_id: 'ses_12345678901234567890123456',
+          created_at: '2026-01-01T00:00:00.000Z',
+          updated_at: '2026-01-01T00:00:00.000Z',
+          title: null,
+          created_on_platform: null,
+          organization_id: null,
+          git_url: null,
+          git_branch: null,
+          parent_session_id: null,
+          status: null,
+          status_updated_at: null,
+        },
+      ]);
+      const isDeleted = vi.fn(async () => false);
+      if (inconclusive) isDeleted.mockRejectedValueOnce(new Error('transient DO outage'));
+      vi.mocked(getSessionIngestDO).mockReturnValue({ isDeleted, isRetired: isDeleted } as never);
+      vi.mocked(getSessionAccessCacheDO).mockReturnValue({
+        putValidated: vi.fn(async () => undefined),
+      } as never);
+
+      const res = await makeApiApp().fetch(
+        new Request('http://local/session', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ sessionId: 'ses_12345678901234567890123456' }),
+        }),
+        makeTestEnv()
+      );
+
+      expect(res.status).toBe(200);
+      expect(isDeleted).toHaveBeenCalledTimes(2);
+      expect(fns.insert).toHaveBeenCalledTimes(1);
+      expect(fns.delete).not.toHaveBeenCalled();
+      expect(notifyUserSessionEvent).toHaveBeenCalledWith(
+        expect.anything(),
+        'usr_test',
+        expect.objectContaining({ type: 'session.created' })
+      );
+    }
+  );
+
+  it('POST /session does not compensate with a separate delete when the final probe fails', async () => {
     const { db, fns } = makeDbFakes();
     vi.mocked(getWorkerDb).mockReturnValue(db);
     fns.selectResult.mockResolvedValueOnce([{ blocked_at: null, blocked_reason: null }]);
@@ -644,54 +631,14 @@ describe('api routes', () => {
         status_updated_at: null,
       },
     ]);
-    const isDeleted = vi.fn(async () => false);
-    vi.mocked(getSessionIngestDO).mockReturnValue({ isDeleted } as never);
-    vi.mocked(getSessionAccessCacheDO).mockReturnValue({
-      putValidated: vi.fn(async () => undefined),
-    } as never);
-
-    const res = await makeApiApp().fetch(
-      new Request('http://local/session', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ sessionId: 'ses_12345678901234567890123456' }),
-      }),
-      makeTestEnv()
-    );
-
-    expect(res.status).toBe(200);
-    expect(isDeleted).toHaveBeenCalledTimes(2);
-    expect(fns.delete).not.toHaveBeenCalled();
-    expect(notifyUserSessionEvent).toHaveBeenCalledWith(
-      expect.anything(),
-      'usr_test',
-      expect.objectContaining({ type: 'session.created' })
-    );
-  });
-
-  it('POST /session removes a newly created row when the tombstone check fails', async () => {
-    const { db, fns } = makeDbFakes();
-    vi.mocked(getWorkerDb).mockReturnValue(db);
-    fns.selectResult.mockResolvedValueOnce([{ blocked_at: null, blocked_reason: null }]);
-    fns.insertResult.mockResolvedValueOnce([
-      {
-        session_id: 'ses_12345678901234567890123456',
-        created_at: '2026-01-01T00:00:00.000Z',
-        updated_at: '2026-01-01T00:00:00.000Z',
-        title: null,
-        created_on_platform: null,
-        organization_id: null,
-        git_url: null,
-        git_branch: null,
-        parent_session_id: null,
-        status: null,
-        status_updated_at: null,
-      },
-    ]);
-    vi.mocked(getSessionIngestDO).mockReturnValue({
-      isDeleted: vi.fn(async () => {
+    const tombstone = vi
+      .fn<() => Promise<boolean>>(async () => {
         throw new Error('DO unavailable');
-      }),
+      })
+      .mockResolvedValueOnce(false);
+    vi.mocked(getSessionIngestDO).mockReturnValue({
+      isDeleted: tombstone,
+      isRetired: tombstone,
     } as never);
     const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
@@ -711,7 +658,7 @@ describe('api routes', () => {
       consoleError.mockRestore();
     }
 
-    expect(fns.delete).toHaveBeenCalledTimes(1);
+    expect(fns.delete).not.toHaveBeenCalled();
     expect(notifyUserSessionEvent).not.toHaveBeenCalled();
   });
 
@@ -3136,7 +3083,6 @@ describe('api routes', () => {
     expect(res.status).toBe(404);
     expect(await res.json()).toEqual({ success: false, error: 'session_not_found' });
     expect(fns.delete).not.toHaveBeenCalled();
-    expect(fns.transaction).not.toHaveBeenCalled();
   });
 
   it('DELETE /session/:sessionId clears DO/cache when the owned row is already gone', async () => {
@@ -3218,7 +3164,6 @@ describe('api routes', () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ success: true });
     expect(resolveAccessibleKiloSession).not.toHaveBeenCalled();
-    expect(fns.executeResult).not.toHaveBeenCalled();
     expect(fns.deleteWhere).toHaveBeenCalledTimes(1);
     const dialect = new PgDialect();
     const deletePredicate = fns.deleteWhere.mock.calls[0]?.[0];
@@ -3307,7 +3252,6 @@ describe('api routes', () => {
     );
 
     expect(res.status).toBe(200);
-    expect(fns.executeResult).not.toHaveBeenCalled();
     expect(fns.deleteWhere).toHaveBeenCalledTimes(1);
     const dialect = new PgDialect();
     const deletePredicate = fns.deleteWhere.mock.calls[0]?.[0];

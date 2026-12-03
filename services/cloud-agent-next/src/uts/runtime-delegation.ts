@@ -76,7 +76,7 @@ export function runtimeDelegationDeadlineSeconds(
 /** The caller STSs for this Worker, one cached set per binding object. */
 const serviceTokens = new WeakMap<MintBinding, ServiceTokens>();
 
-export function workerDelegationCallerToken(
+function workerCallerToken(
   binding: MintBinding | undefined,
   scope: typeof UTS_TOKEN_EXCHANGE_STS_SCOPE | typeof UTS_RUNTIME_DELEGATION_STS_SCOPE,
   waitUntil?: (promise: Promise<unknown>) => void
@@ -107,6 +107,22 @@ export function workerDelegationCallerToken(
   };
 }
 
+/** The STS caller token the broker exchange admits (`uts:token-exchange`). */
+export function exchangeCallerToken(
+  binding: MintBinding | undefined,
+  waitUntil?: (promise: Promise<unknown>) => void
+): DelegationCallerToken {
+  return workerCallerToken(binding, UTS_TOKEN_EXCHANGE_STS_SCOPE, waitUntil);
+}
+
+/** The STS caller token both delegation routes admit (`uts:delegation-renew`). */
+export function delegationCallerToken(
+  binding: MintBinding | undefined,
+  waitUntil?: (promise: Promise<unknown>) => void
+): DelegationCallerToken {
+  return workerCallerToken(binding, UTS_RUNTIME_DELEGATION_STS_SCOPE, waitUntil);
+}
+
 function parseJson(text: string): unknown {
   try {
     return JSON.parse(text);
@@ -131,7 +147,10 @@ async function boundedText(response: Response): Promise<string | null> {
       const read = await reader.read();
       if (read.done) return text + decoder.decode();
       const chunk: unknown = read.value;
-      if (!(chunk instanceof Uint8Array) || (bytes += chunk.byteLength) > DELEGATION_RESPONSE_MAX_BYTES) {
+      if (
+        !(chunk instanceof Uint8Array) ||
+        (bytes += chunk.byteLength) > DELEGATION_RESPONSE_MAX_BYTES
+      ) {
         await reader.cancel();
         return null;
       }
@@ -166,11 +185,14 @@ function refusalFor(status: number, body: unknown): RuntimeDelegationResult {
   return { status: 'refused', reason: 'invalid_response' };
 }
 
-function refusedExchange(caller: DelegationCallerTokenAnswer): RuntimeDelegationResult | null {
-  if (caller.status === 'ok') return null;
+function refusalForFailedCaller(caller: DelegationCallerTokenAnswer): RuntimeDelegationResult {
   return caller.status === 'denied'
     ? { status: 'refused', reason: 'caller_denied' }
-    : { status: 'refused', reason: 'caller_unavailable', retryAfterSeconds: caller.retryAfterSeconds };
+    : {
+        status: 'refused',
+        reason: 'caller_unavailable',
+        retryAfterSeconds: caller.status === 'unavailable' ? caller.retryAfterSeconds : 5,
+      };
 }
 
 /**
@@ -184,8 +206,7 @@ export async function createRuntimeDelegation(
   const resource = resourceOriginOf(call.environment, 'kilo-gateway');
   if (resource === null) return { status: 'refused', reason: 'invalid_response' };
   const caller = await call.callerToken(input.signal);
-  const refused = refusedExchange(caller);
-  if (refused !== null) return refused;
+  if (caller.status !== 'ok') return refusalForFailedCaller(caller);
 
   const form = new URLSearchParams([
     ['grant_type', UTS_GRANT_TYPES.tokenExchange],
@@ -247,8 +268,7 @@ export async function renewRuntimeDelegation(
   input: { delegationId: string; signal: AbortSignal }
 ): Promise<RuntimeDelegationResult> {
   const caller = await call.callerToken(input.signal);
-  const refused = refusedExchange(caller);
-  if (refused !== null) return refused;
+  if (caller.status !== 'ok') return refusalForFailedCaller(caller);
 
   const response = await (call.fetch ?? fetch)(
     `${UTS_ENDPOINTS[call.environment].issuer}${UTS_RUNTIME_DELEGATION_PATHS.renew}`,
@@ -259,7 +279,9 @@ export async function renewRuntimeDelegation(
         'Content-Type': 'application/json',
         Accept: 'application/json',
       },
-      body: JSON.stringify(RuntimeDelegationRequestSchema.parse({ delegation_id: input.delegationId })),
+      body: JSON.stringify(
+        RuntimeDelegationRequestSchema.parse({ delegation_id: input.delegationId })
+      ),
       redirect: 'manual',
       signal: input.signal,
     }
@@ -303,7 +325,9 @@ export async function revokeRuntimeDelegation(
     {
       method: 'POST',
       headers: { Authorization: `Bearer ${caller.token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify(RuntimeDelegationRequestSchema.parse({ delegation_id: input.delegationId })),
+      body: JSON.stringify(
+        RuntimeDelegationRequestSchema.parse({ delegation_id: input.delegationId })
+      ),
       redirect: 'manual',
       signal: input.signal,
     }
@@ -313,6 +337,9 @@ export async function revokeRuntimeDelegation(
     return { status: 'refused' };
   }
   return response?.status === 429
-    ? { status: 'refused', retryAfterSeconds: retryAfterSeconds(response.headers.get('retry-after')) }
+    ? {
+        status: 'refused',
+        retryAfterSeconds: retryAfterSeconds(response.headers.get('retry-after')),
+      }
     : { status: 'refused' };
 }

@@ -1,10 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
+import { UTS_ENDPOINTS, resourceOriginOf } from '@kilocode/uts-contracts';
 import {
   createRuntimeDelegation,
   renewRuntimeDelegation,
   revokeRuntimeDelegation,
   runtimeDelegationDeadlineSeconds,
-  workerDelegationCallerToken,
+  delegationCallerToken,
   type DelegationCallerToken,
   type RuntimeDelegationCall,
 } from './runtime-delegation.js';
@@ -24,6 +25,7 @@ function jsonResponse(body: unknown, status = 200, headers: Record<string, strin
 
 const issued = {
   access_token: 'inference-token',
+  issued_token_type: 'urn:ietf:params:oauth:token-type:access_token',
   token_type: 'Bearer',
   expires_in: 300,
   scope: 'kilo-gateway:inference',
@@ -69,21 +71,24 @@ describe('createRuntimeDelegation', () => {
       expiresInSeconds: 300,
       delegationId: '11111111-1111-4111-8111-111111111111',
     });
-    const [url, init] = fetchImpl.mock.calls[0] ?? [];
-    expect(String(url)).toBe('https://uts.kilo.ai/token');
-    const form = new URLSearchParams(String((init as RequestInit).body));
-    expect(Object.fromEntries(form)).toMatchObject({
+    const [target, init] = fetchImpl.mock.calls[0] ?? [];
+    expect(target).toBe(`${UTS_ENDPOINTS.production.issuer}/token`);
+    const body: unknown = init?.body;
+    const text = typeof body === 'string' ? body : '';
+    expect(Object.fromEntries(new URLSearchParams(text))).toMatchObject({
       grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange',
       subject_token: 'kilo-api-grant',
-      resource: 'urn:kilo:service:kilo-gateway',
+      resource: resourceOriginOf('production', 'kilo-gateway') ?? '',
       scope: 'kilo-gateway:inference',
       session_deadline: '1800000000',
     });
-    expect((init as RequestInit).redirect).toBe('manual');
+    expect(init?.redirect).toBe('manual');
   });
 
   it('refuses an answer without a delegation handle', async () => {
-    const fetchImpl = vi.fn<typeof fetch>(async () => jsonResponse({ ...issued, delegation_id: undefined }));
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      jsonResponse({ ...issued, delegation_id: undefined })
+    );
     await expect(
       createRuntimeDelegation(call(fetchImpl), {
         subjectToken: 'grant',
@@ -109,7 +114,11 @@ describe('createRuntimeDelegation', () => {
   it('maps the contract refusals and the limiter retry', async () => {
     const grant = await createRuntimeDelegation(
       call(vi.fn<typeof fetch>(async () => jsonResponse({ error: 'invalid_grant' }, 400))),
-      { subjectToken: 'grant', deadlineSeconds: 1_800_000_000, signal: new AbortController().signal }
+      {
+        subjectToken: 'grant',
+        deadlineSeconds: 1_800_000_000,
+        signal: new AbortController().signal,
+      }
     );
     expect(grant).toEqual({ status: 'refused', reason: 'invalid_grant' });
 
@@ -119,13 +128,21 @@ describe('createRuntimeDelegation', () => {
           jsonResponse({ error: 'slow_down', limit: 'caller' }, 429, { 'retry-after': '7' })
         )
       ),
-      { subjectToken: 'grant', deadlineSeconds: 1_800_000_000, signal: new AbortController().signal }
+      {
+        subjectToken: 'grant',
+        deadlineSeconds: 1_800_000_000,
+        signal: new AbortController().signal,
+      }
     );
     expect(limited).toEqual({ status: 'refused', reason: 'slow_down', retryAfterSeconds: 7 });
 
     const down = await createRuntimeDelegation(
       call(vi.fn<typeof fetch>(async () => new Response('', { status: 503 }))),
-      { subjectToken: 'grant', deadlineSeconds: 1_800_000_000, signal: new AbortController().signal }
+      {
+        subjectToken: 'grant',
+        deadlineSeconds: 1_800_000_000,
+        signal: new AbortController().signal,
+      }
     );
     expect(down).toEqual({ status: 'refused', reason: 'unavailable' });
   });
@@ -133,8 +150,16 @@ describe('createRuntimeDelegation', () => {
   it('never calls the issuer without a Worker caller token', async () => {
     const fetchImpl = vi.fn<typeof fetch>(async () => jsonResponse(issued));
     const result = await createRuntimeDelegation(
-      { environment: 'production', callerToken: async () => ({ status: 'denied' }), fetch: fetchImpl },
-      { subjectToken: 'grant', deadlineSeconds: 1_800_000_000, signal: new AbortController().signal }
+      {
+        environment: 'production',
+        callerToken: async () => ({ status: 'denied' }),
+        fetch: fetchImpl,
+      },
+      {
+        subjectToken: 'grant',
+        deadlineSeconds: 1_800_000_000,
+        signal: new AbortController().signal,
+      }
     );
     expect(result).toEqual({ status: 'refused', reason: 'caller_denied' });
     expect(fetchImpl).not.toHaveBeenCalled();
@@ -151,10 +176,15 @@ describe('renewRuntimeDelegation', () => {
       signal: new AbortController().signal,
     });
 
-    expect(result).toEqual({ status: 'issued', accessToken: 'inference-token', expiresInSeconds: 300 });
-    const [url, init] = fetchImpl.mock.calls[0] ?? [];
-    expect(String(url)).toBe('https://uts.kilo.ai/internal/delegations/renew');
-    expect(JSON.parse(String((init as RequestInit).body))).toEqual({
+    expect(result).toEqual({
+      status: 'issued',
+      accessToken: 'inference-token',
+      expiresInSeconds: 300,
+    });
+    const [target, init] = fetchImpl.mock.calls[0] ?? [];
+    expect(target).toBe(`${UTS_ENDPOINTS.production.issuer}/internal/delegations/renew`);
+    const body: unknown = init?.body;
+    expect(JSON.parse(typeof body === 'string' ? body : '')).toEqual({
       delegation_id: '11111111-1111-4111-8111-111111111111',
     });
   });
@@ -201,10 +231,10 @@ describe('revokeRuntimeDelegation', () => {
   });
 });
 
-describe('workerDelegationCallerToken', () => {
+describe('delegationCallerToken', () => {
   it('denies without a binding and never reaches the network', async () => {
-    await expect(workerDelegationCallerToken(undefined, 'uts:token-exchange')(
-      new AbortController().signal
-    )).resolves.toEqual({ status: 'denied' });
+    await expect(delegationCallerToken(undefined)(new AbortController().signal)).resolves.toEqual({
+      status: 'denied',
+    });
   });
 });

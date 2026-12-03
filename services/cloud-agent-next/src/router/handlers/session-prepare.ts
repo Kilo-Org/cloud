@@ -307,6 +307,14 @@ const prepareSessionHandler = internalApiProtectedProcedure
   .output(PrepareSessionOutput)
   .mutation(async ({ input, ctx }) => {
     return withLogTags({ source: 'prepareSession' }, async () => {
+      // The verified UTS grant is never stored as a Kilo credential; the session's renewable
+      // custody is not wired yet, so preparation refuses rather than creating a dead session.
+      if (ctx.utsPrepareBearer !== undefined) {
+        throw new TRPCError({
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'UTS runtime custody is not enabled',
+        });
+      }
       const callbackTarget = await validateCallbackTarget(ctx, input.callbackTarget);
       const request = prepareInputToSessionCreateRequest({ ...input, callbackTarget });
       if (ctx.cloudAgentAuthority) {
@@ -338,7 +346,7 @@ const prepareSessionHandler = internalApiProtectedProcedure
         env: ctx.env,
         executionCtx: ctx.executionCtx,
         userId: ctx.userId,
-        authToken: ctx.utsPrepareBearer ?? ctx.authToken,
+        authToken: ctx.authToken,
         botId: ctx.botId,
         cloudAgentAuthority: ctx.cloudAgentAuthority,
       };

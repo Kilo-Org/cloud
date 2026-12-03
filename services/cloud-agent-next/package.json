@@ -63,8 +63,6 @@
     "@kilocode/verify": "workspace:*",
     "@kilocode/worker-utils": "workspace:*",
     "@kilocode/worker-uts-auth": "workspace:*",
-    "@sentry/cloudflare": "10.69.0",
-    "@sentry/core": "10.69.0",
     "@trpc/server": "catalog:",
     "drizzle-orm": "catalog:",
     "hono": "catalog:",
@@ -73,7 +71,9 @@
     "jsonwebtoken": "catalog:",
     "ulid": "catalog:",
     "workers-tagged-logger": "catalog:",
-    "zod": "catalog:"
+    "zod": "catalog:",
+    "@sentry/cloudflare": "10.69.0",
+    "@sentry/core": "10.69.0"
   },
   "devDependencies": {
     "@cloudflare/containers": "0.3.7",

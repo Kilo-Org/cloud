@@ -129,6 +129,8 @@ export const GithubIdentitySchema = z.strictObject({
   environment: GithubEnvironmentSchema.optional(),
   refs: z.array(RefSchema).min(1).max(32).default([GITHUB_PRODUCTION_REF]),
   jobWorkflowRefs: z.array(JobWorkflowRefSchema).min(1).max(32),
+  /** Exact top-level workflows permitted to run the job, directly or as a reusable workflow. */
+  callerWorkflowRefs: z.array(JobWorkflowRefSchema).min(1).max(32).optional(),
   events: GithubEventListSchema,
   /** Require the listed workflow to run directly, not as or through a reusable workflow. */
   directWorkflow: z.literal(true).optional(),
@@ -507,12 +509,16 @@ export type CloudflareDeployGrant = z.infer<typeof CloudflareDeployGrantSchema>;
  */
 const MigrationRunGrantSchema = z.strictObject({ grant: z.literal(MIGRATION_RUN_GRANT) });
 
+export const KILO_BENCH_READ_GRANT = 'kilo-bench-read';
+const KiloBenchReadGrantSchema = z.strictObject({ grant: z.literal(KILO_BENCH_READ_GRANT) });
+
 export type MigrationRunGrant = z.infer<typeof MigrationRunGrantSchema>;
 
 const DynamicGrantSchema = z.discriminatedUnion('grant', [
   LeaseDynamicGrantSchema,
   CloudflareDeployGrantSchema,
   MigrationRunGrantSchema,
+  KiloBenchReadGrantSchema,
 ]);
 
 export type DynamicGrant = z.infer<typeof DynamicGrantSchema>;
@@ -682,6 +688,17 @@ function dynamicProblems(policy: Policy, pins: CloudflareDeployPins): string[] {
     }
     if (entry.grant === MIGRATION_RUN_GRANT) {
       problems.push(...migrationRunProblems(policy));
+      continue;
+    }
+    if (entry.grant === KILO_BENCH_READ_GRANT) {
+      if (
+        policy.workload !== 'ci-kilocode-release-smoke' ||
+        policy.identity.kind !== 'github-oidc' ||
+        policy.identity.environment !== 'release' ||
+        !sameList(policy.environments, ['production'])
+      ) {
+        problems.push(`${KILO_BENCH_READ_GRANT} is only for the production release smoke policy`);
+      }
       continue;
     }
     const ceiling = LEASE_GRANT_MAX_TTL_SECONDS[entry.grant];
@@ -983,6 +1000,24 @@ function githubProblems(policy: Policy, identity: GithubIdentity): string[] {
     problems.push('a github-oidc policy that accepts workflow_run cannot grant production');
   }
   const workflowPrefix = `${identity.repository}/.github/workflows/`;
+  if (identity.callerWorkflowRefs !== undefined) {
+    if (identity.directWorkflow === true || identity.repoContextRef !== undefined) {
+      problems.push(
+        'identity.callerWorkflowRefs cannot be combined with directWorkflow or repoContextRef'
+      );
+    }
+    if (hasDuplicates(identity.callerWorkflowRefs)) {
+      problems.push('identity.callerWorkflowRefs contains a duplicate');
+    }
+    for (const entry of identity.callerWorkflowRefs) {
+      const ref = entry.slice(entry.indexOf('@') + 1);
+      if (!entry.startsWith(workflowPrefix) || !identity.refs.includes(ref)) {
+        problems.push(
+          'identity.callerWorkflowRefs must name workflows of the repository on listed refs'
+        );
+      }
+    }
+  }
   if (identity.repoContextRef !== undefined) {
     if (identity.directWorkflow === true) {
       problems.push('identity.repoContextRef cannot be combined with directWorkflow');

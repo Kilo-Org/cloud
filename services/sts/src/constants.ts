@@ -247,8 +247,8 @@ export const LEASE_REPLICA_SWEEP_STEP_TIMEOUT_MS = 5_000;
 export const LEASE_REPLICA_SWEEP_FAILURES_BEFORE_ERROR = 15;
 
 /**
- * The manager folder that holds the token-minting credentials (design 4.4). Only the deploy-token
- * object reads it, with a read of its own; the refresher drops it from its `/ci` copy, and no
+ * The manager folder that holds token-minting credentials. Only the mint paths read it
+ * directly; the refresher drops it from its `/ci` copy, and no
  * policy may name a secret in `MINTING_SECRET_NAMES`, so no bundle can carry one.
  */
 export const MINTING_FOLDER = '/ci/minting';
@@ -260,7 +260,11 @@ export const MINTING_FOLDER = '/ci/minting';
  */
 export const CLOUDFLARE_MINTING_TOKEN_SECRET = 'CLOUDFLARE_MINTING_TOKEN';
 
-export const MINTING_SECRET_NAMES: readonly string[] = [CLOUDFLARE_MINTING_TOKEN_SECRET];
+export const KILO_BENCH_APP_SECRET = 'KILO_BENCH_APP_MINTING_CREDENTIAL';
+export const MINTING_SECRET_NAMES: readonly string[] = [
+  CLOUDFLARE_MINTING_TOKEN_SECRET,
+  KILO_BENCH_APP_SECRET,
+];
 
 /**
  * Staging and production STS mint in one Cloudflare account (the single `account_id` in

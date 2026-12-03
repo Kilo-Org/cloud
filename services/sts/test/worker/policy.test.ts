@@ -1780,6 +1780,7 @@ describe('Bouncer Watch credentials', () => {
             ? [
                 'ci-kilocode-docs-sync',
                 'ci-kilocode-landing-review-bot',
+                'ci-kilocode-release-smoke',
                 'ci-kilocode-v2-port-tracker',
               ]
             : [];

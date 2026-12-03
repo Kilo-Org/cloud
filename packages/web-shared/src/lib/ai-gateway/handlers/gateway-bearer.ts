@@ -17,6 +17,7 @@ import {
   type KiloApiBearerAcceptance,
 } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import type { GatewayCiContext } from './gateway-uts-access';
 
 const LEGACY_AUTH = { adminOnly: false, expectedAudience: KILO_GATEWAY_AUDIENCE };
 
@@ -82,7 +83,7 @@ function invalidToken(reason: string): GatewayBearer {
 /** The signature/feed decision is request-scoped and can also key the inference account cap. */
 export function resolveGatewayBearer(
   headers: Headers,
-  route?: 'ci-chat'
+  route?: GatewayCiContext['route']
 ): GatewayBearer | Promise<GatewayBearer> {
   const acceptance = kiloApiBearerAcceptance(process.env.KILO_GATEWAY_BEARER_ACCEPT ?? '');
   if (acceptance?.legacy && !acceptance.uts) return LEGACY;
@@ -106,9 +107,9 @@ export function resolveGatewayBearer(
     authorization,
     token,
     acceptance,
-    route === 'ci-chat'
-      ? { requestedOrganizationId: headers.get(ORGANIZATION_ID_HEADER) }
-      : undefined
+    route === undefined
+      ? undefined
+      : { route, requestedOrganizationId: headers.get(ORGANIZATION_ID_HEADER) }
   );
 }
 
@@ -116,7 +117,7 @@ async function resolveDualBearer(
   authorization: string,
   token: string,
   acceptance: KiloApiBearerAcceptance,
-  ci?: { requestedOrganizationId: string | null }
+  ci?: GatewayCiContext
 ): Promise<GatewayBearer> {
   // Keep the verifier and STS/feed transport unloaded until an enabled route has a bearer.
   if (kiloApiBearerFamily(token) === 'legacy') {

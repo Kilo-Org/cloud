@@ -157,6 +157,14 @@ export async function handleLlmProxyRequest(
   const url = new URL(request.url);
   const path = llmProxyPath(url);
   if (!path) return invalidPathResponse();
+  const ciRoute =
+    request.method !== 'POST'
+      ? undefined
+      : path === '/chat/completions'
+        ? 'ci-chat'
+        : path === '/messages'
+          ? 'ci-messages'
+          : undefined;
 
   const rawIpAddress = rawClientIp(request);
   const countryCode = requestCountryCode(request.headers);
@@ -166,10 +174,7 @@ export async function handleLlmProxyRequest(
   // bearer is not a user token and an IP-keyed allowance would count every case as one account.
   const gatewayBearer = benchmark
     ? undefined
-    : await resolveGatewayBearer(
-        request.headers,
-        path === '/chat/completions' && request.method === 'POST' ? 'ci-chat' : undefined
-      );
+    : await resolveGatewayBearer(request.headers, ciRoute);
   if (!benchmark) {
     // Cap the account before this function starts any database work. Every WAF
     // rule in front of this route counts per IP, so an actor rotating addresses

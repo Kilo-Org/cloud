@@ -3,6 +3,8 @@ import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { timestampToIso } from '@kilocode/app-shared/utils';
 import { SESSION_INGEST_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
+import { ACTIVE_SESSIONS_REFUSAL_ID_HEADER } from '@kilocode/session-ingest-contracts';
+import { ActiveSessionsReadError } from '@/lib/active-sessions-read-error';
 import {
   ServiceFetchTimeoutError,
   fetchWithinBudget,
@@ -379,6 +381,7 @@ const ACTIVE_SESSIONS_LIST_BUDGET_MS = 7_000;
  * makes a partial answer possible.
  */
 const SESSION_INGEST_READ_BUDGET_MS = 4_500;
+const REFUSAL_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 /** Raised when a merge phase runs out of the answer's budget. */
 class ActiveSessionsBudgetError extends Error {
@@ -500,6 +503,8 @@ export async function listActiveSessions({
     // and the fetch it precedes share `SESSION_INGEST_READ_BUDGET_MS` instead
     // of adding up, and the merge keeps its share of the answer's budget.
     const readDeadlineAt = Date.now() + SESSION_INGEST_READ_BUDGET_MS;
+    let stage: 'operation' | 'fetch_headers' | 'response_body' = 'operation';
+    let upstreamStatus: number | undefined;
     try {
       // Both phases are bounded and both failures land in the same handler: a
       // refused sender or a mint that does not settle is this read's failure,
@@ -531,6 +536,7 @@ export async function listActiveSessions({
       // its own share of the answer's budget, and the body is read inside what
       // the headers left of it: a worker that sends headers and then stalls the
       // body must not hold the answer open either.
+      stage = 'fetch_headers';
       const response = await fetchWithinBudget(
         url,
         {
@@ -540,12 +546,18 @@ export async function listActiveSessions({
         { budgetMs: remainingBudgetMs }
       );
 
+      upstreamStatus = response.status;
       if (!response.ok) {
         await response.body?.cancel().catch(() => undefined);
         if (requireCompleteSnapshot) {
-          throw new TRPCError({
-            code: 'INTERNAL_SERVER_ERROR',
-            message: 'Failed to fetch active sessions',
+          const refusalId = response.redirected
+            ? null
+            : response.headers.get(ACTIVE_SESSIONS_REFUSAL_ID_HEADER);
+          throw new ActiveSessionsReadError({
+            reason: 'upstream_non_ok',
+            stage,
+            upstreamStatus,
+            refusalId: refusalId && REFUSAL_ID_PATTERN.test(refusalId) ? refusalId : undefined,
           });
         }
         console.warn(`[active-sessions] fetch failed: ${response.status} ${response.statusText}`);
@@ -554,26 +566,49 @@ export async function listActiveSessions({
         // runs", with or without the cloud merge.
         upstreamReadFailed = true;
       } else {
+        stage = 'response_body';
         const raw = await readJsonWithinBudget(
           response,
           readDeadlineAt - Date.now(),
           SESSION_INGEST_READ_BUDGET_MS
         );
-        parsed = activeSessionsResponseSchema.parse(raw);
+        const validated = activeSessionsResponseSchema.safeParse(raw);
+        if (!validated.success) {
+          if (requireCompleteSnapshot) {
+            throw new ActiveSessionsReadError({ reason: 'invalid_schema', stage, upstreamStatus });
+          }
+          throw validated.error;
+        }
+        parsed = validated.data;
       }
     } catch (error) {
+      if (requireCompleteSnapshot) {
+        if (error instanceof ActiveSessionsReadError) throw error;
+        if (error instanceof ServiceFetchTimeoutError) {
+          throw new ActiveSessionsReadError({
+            reason: 'read_deadline',
+            stage: error.stage,
+            upstreamStatus,
+          });
+        }
+        if (
+          stage === 'response_body' &&
+          upstreamStatus !== undefined &&
+          error instanceof SyntaxError
+        ) {
+          throw new ActiveSessionsReadError({ reason: 'invalid_json', stage, upstreamStatus });
+        }
+        throw new ActiveSessionsReadError(
+          stage === 'operation'
+            ? { reason: 'credential_failure', stage }
+            : { reason: 'transport_failure', stage, upstreamStatus }
+        );
+      }
       if (error instanceof ServiceFetchTimeoutError) {
         console.warn({
           event: 'active_sessions_list_timeout',
           stage: error.stage,
           budget: 'session_ingest_active_sessions_read',
-        });
-      }
-      if (requireCompleteSnapshot) {
-        throw new TRPCError({
-          code: 'INTERNAL_SERVER_ERROR',
-          message: 'Failed to fetch active sessions',
-          cause: error,
         });
       }
       if (!(error instanceof ServiceFetchTimeoutError)) {

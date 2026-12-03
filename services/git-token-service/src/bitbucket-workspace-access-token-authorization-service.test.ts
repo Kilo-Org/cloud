@@ -1,3 +1,4 @@
+import { testSts } from './sts-test-fixture';
 import { generateKeyPairSync } from 'node:crypto';
 import { getWorkerDb } from '@kilocode/db/client';
 import { encryptKeyedEnvelope } from '@kilocode/encryption';
@@ -149,7 +150,9 @@ function service(
     },
     BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID: 'active',
     BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY: Buffer.from(publicKeyPem).toString('base64'),
-    BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY: Buffer.from(privateKeyPem).toString('base64'),
+    STS: testSts({
+      BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY: Buffer.from(privateKeyPem).toString('base64'),
+    }),
     ...envOverrides,
   };
   return new BitbucketWorkspaceAccessTokenAuthorizationService(env, { store, now: () => now });
@@ -316,7 +319,7 @@ describe('BitbucketWorkspaceAccessTokenAuthorizationService', () => {
     const missingKeyStore = new StatefulAuthorizationStore(storedCandidate);
     await expect(
       service(missingKeyStore, {
-        BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY: undefined,
+        STS: testSts({}),
       }).getAuthorization({ userId: 'member-1', orgId: organizationId })
     ).resolves.toEqual({ status: 'temporarily_unavailable' });
 
@@ -330,10 +333,8 @@ describe('BitbucketWorkspaceAccessTokenAuthorizationService', () => {
     const failedKeyStore = new StatefulAuthorizationStore(storedCandidate);
     await expect(
       service(failedKeyStore, {
-        BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY: {
-          get: async () => {
-            throw new Error('secret store unavailable');
-          },
+        STS: {
+          getBundle: async () => ({ status: 'denied', reason: 'identity_rejected' }),
         },
       }).getAuthorization({ userId: 'member-1', orgId: organizationId })
     ).resolves.toEqual({ status: 'temporarily_unavailable' });

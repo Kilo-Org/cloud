@@ -25,9 +25,10 @@ The wire schema comes from `@kilocode/usage-contracts` through its package expor
 That package depends only on Zod at runtime; the Worker does not depend on
 web-shared or database modules in its bundle.
 
-Send `Authorization: Bearer <USAGE_INGEST_PUBLISH_SECRET>`, or, once
-`USAGE_INGEST_PUBLISH_AUTH` allows it, an STS service token
-([STS service tokens for publish and write](#sts-service-tokens-for-publish-and-write)).
+Send an STS service token
+([STS service tokens for publish and write](#sts-service-tokens-for-publish-and-write));
+production accepts only that token. Elsewhere `USAGE_INGEST_PUBLISH_AUTH` selects the
+credential, and absent or `legacy` keeps the shared Bearer secret.
 Authentication runs before body reads; under the default a missing/empty configured
 secret returns 503, and missing/wrong
 auth returns 401. Invalid JSON/schema returns 400, requests or serialized events
@@ -40,9 +41,8 @@ parses under `EnkryptUsageWriteSchema` and sends exactly one
 [Dedicated tagged queue](#dedicated-tagged-queue-enkrypt-and-exa-fallback)).
 The path names the kind, so this ingress is the only place that builds the
 envelope; an envelope-shaped body, an LLM usage body, or any other unknown key
-returns 400, and an Enkrypt record on `/usage` returns 400. It uses the same
-`USAGE_INGEST_PUBLISH_SECRET`, checked before the body is read, because the
-gateway is the only Enkrypt producer and already holds it. Bodies over 8,192
+returns 400, and an Enkrypt record on `/usage` returns 400. Production requires a scoped
+STS service token from the Gateway before reading the body. Bodies over 8,192
 bytes return 413; other statuses and the `usage_ingest_rejected`,
 `usage_ingest_enqueue_start` and `usage_ingest_enqueue` events match `/usage`,
 with an added `usage_kind: "enkrypt_usage"`. Body read and send failures also
@@ -54,11 +54,9 @@ Authenticated `POST /exa-usage` works the same way for Exa: it accepts one bare 
 parses under `ExaUsageRecordSchema` and sends exactly one `{kind: 'exa_usage', v: 1, record}`
 message to the same dedicated `USAGE_INGEST_ENKRYPT_QUEUE` `/enkrypt-usage` uses. An envelope-shaped body, an LLM usage body, an Enkrypt record or
 any other unknown key returns 400, and an Exa record on `/usage` or `/enkrypt-usage` returns 400.
-The organization id stays a strict UUID, as the Exa contract defines. It uses the same
-`USAGE_INGEST_PUBLISH_SECRET`, checked before the body is read. The web app, the only Exa
-producer, already holds `INTERNAL_API_SECRET`, which writes usage directly to the writer
-routes, so also holding the publish secret adds little. The 8,192-byte cap, statuses and logs
-match `/enkrypt-usage`, with `usage_kind: "exa_usage"`. Schema rejections name top-level
+The organization id stays a strict UUID, as the Exa contract defines. Production requires
+a scoped STS service token from the Web app before reading the body. The 8,192-byte cap,
+statuses and logs match `/enkrypt-usage`, with `usage_kind: "exa_usage"`. Schema rejections name top-level
 fields, but Exa log values never include the user, organization, path, cost, feature, type or
 `occurredAt`. See [Exa usage rollout](#exa-usage-rollout).
 
@@ -982,7 +980,7 @@ holds or encrypted shared entries (design 4.4) come first.
 ## STS service tokens for publish and write
 
 Design section 6.5 replaces `USAGE_INGEST_PUBLISH_SECRET` and `USAGE_WRITER_SECRET` with STS
-service tokens. The production publish receiver accepts both credentials in `dual`; the production
+service tokens. The production publish receiver accepts only the STS token; the production
 queue writer defaults to `legacy`. The named staging writer already selects `sts`. The scopes
 come from `@kilocode/sts-contracts`; the canary scopes are not reused.
 
@@ -1007,6 +1005,10 @@ any other workload gets 403 `{"error":"insufficient_scope"}` before the body is 
   credential gets the secret's answers: 503 without a configured secret, else 401.
 - `sts`: only an STS token. The secret gets the verifier's 401.
 - Any other value: 503 for every publish, logged as `usage_ingest_publish_auth_misconfigured`.
+
+The production block selects `sts`; the named staging block leaves the setting absent and keeps
+`legacy`. Each setting is a deployment-time choice, and only `dual` or `sts` serves the protected
+resource metadata below.
 
 Under `dual` and `sts` the `usage_ingest_enqueue_start` line adds `auth` (`legacy` or `sts`) and,
 for STS, `auth_caller` (the workload). That counts the publishes the secret still
@@ -1060,12 +1062,18 @@ writer's admission and route provenance stay the same.
    `USAGE_WRITER_AUTH=sts` separately on the Worker after the Web receiver is dual. Verify the
    serving version and compare 15 minutes of publish and record failures and STS refusals against
    the baseline after each sender change. Use organic traffic; do not send test usage to production.
-4. Keep both receivers dual and retain the legacy credentials. To roll back a sender, restore
-   that sender's legacy setting or known-good version while its receiver remains dual. Do not
-   roll a receiver back to legacy until all of its senders are back on compatible versions.
-   Returning the Web publisher to legacy restores its existing behavior, including direct Exa
-   recording when there is no publish secret. The Web record receiver also handles writers outside
-   this rollout; do not switch it to STS-only until those callers are accounted for.
+4. Retain the legacy credentials until the rollback window ends. Before rolling back a publish
+   sender, restore `USAGE_INGEST_PUBLISH_AUTH=dual` through the normal Usage Ingest deployment
+   and verify it is serving. Only then restore the sender's legacy setting or known-good version.
+   Returning the Web publisher to legacy restores direct Exa recording when no publish secret is
+   configured. For a writer rollback, first verify the Web record receiver is dual. Do not move
+   either receiver to legacy while it still has STS senders, or move the Web record receiver to
+   STS-only until its other writers are accounted for.
+
+Production has completed the publish leg: the Gateway publishers send STS tokens and the
+production block admits only those, so the shared publish secret is refused there. The Web app's
+Exa publisher is unconfigured until its deployment selects `sts`; enabling it sends only STS
+tokens.
 
 ## Deploy
 

@@ -37,6 +37,8 @@ export type SessionRepositoryRequest =
   | {
       type: 'gitlab';
       url: string;
+      /** GitLab merge request IID a code review must publish its summary to. */
+      mergeRequestIid?: number;
       branch?: string;
       baseBranch?: string;
       baseSha?: string;

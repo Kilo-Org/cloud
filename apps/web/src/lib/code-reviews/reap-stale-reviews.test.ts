@@ -77,7 +77,8 @@ jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => ({
 
 jest.mock('@/lib/code-reviews/platform/gitlab-access', () => ({
   resolveGitLabAccessToken: (...args: unknown[]) => mockResolveGitLabAccessToken(...args),
-  getGitLabInstanceUrl: () => 'https://gitlab.com',
+  ensureGitLabReviewInstance: async (_integration: unknown, review: CloudAgentCodeReview) =>
+    review.gitlab_instance_url === 'https://gitlab.com' ? review.gitlab_instance_url : null,
 }));
 
 jest.mock('@/lib/code-reviews/code-review-ledger', () => ({
@@ -217,7 +218,12 @@ describe('reapStaleCodeReviews', () => {
 
   it('cancels the commit status for a GitLab review', async () => {
     mockSelectStale.mockResolvedValue([
-      makeReview({ platform: 'gitlab', platform_project_id: 42, check_run_id: null }),
+      makeReview({
+        platform: 'gitlab',
+        platform_project_id: 42,
+        check_run_id: null,
+        gitlab_instance_url: 'https://gitlab.com',
+      }),
     ]);
 
     const summary = await reapStaleCodeReviews();
@@ -232,6 +238,19 @@ describe('reapStaleCodeReviews', () => {
     );
     expect(summary).toMatchObject({ checksClosed: 1 });
   });
+
+  it.each([null, 'https://old.gitlab.example.com'])(
+    'closes a stranded GitLab review locally without writing to a different instance (%s)',
+    async gitlab_instance_url => {
+      mockSelectStale.mockResolvedValue([
+        makeReview({ platform: 'gitlab', platform_project_id: 42, gitlab_instance_url }),
+      ]);
+      const summary = await reapStaleCodeReviews();
+      expect(summary).toMatchObject({ selected: 1, terminalized: 1, checksClosed: 0 });
+      expect(mockResolveGitLabAccessToken).not.toHaveBeenCalled();
+      expect(mockSetCommitStatus).not.toHaveBeenCalled();
+    }
+  );
 
   // A terminal callback arriving mid-batch wins: the guarded UPDATE claims
   // nothing and the reaper must not then touch the provider.

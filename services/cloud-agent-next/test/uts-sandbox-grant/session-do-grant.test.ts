@@ -280,7 +280,11 @@ async function launchBot(flag = true) {
               orgId: GRANT_ORG,
               createdOnPlatform: 'slack',
             },
-            auth: { kiloSessionId, kilocodeToken: kiloToken, ...(flag ? { botRuntime: true } : {}) },
+            auth: {
+              kiloSessionId,
+              kilocodeToken: kiloToken,
+              ...(flag ? { botRuntime: true } : {}),
+            },
             agent: { mode: 'code', model: 'test/model' },
             repository: { type: 'github', repo: 'acme/widgets', upstreamBranch: 'main' },
             workspace: {
@@ -1309,33 +1313,35 @@ describe('C5 sandbox grant through the Session DO', () => {
     it.each([true, false])(
       'serves a reserved bot runtime its lease-backed handle through verified use (flag %s)',
       async flag => {
-      const { stub, peer, kiloToken } = await launchBot(flag);
-      const handle = await stub.issueRuntimeCredentialProxyGrant(fence('alloc_bot'), ATTEMPT);
-      if (typeof handle !== 'string') throw new Error('expected the bot handle');
-      expect(isUtsRuntimeHandle(handle)).toBe(false);
-      // The bot reserves no sandbox grant.
-      const grant = await runInDurableObject(stub, (_instance, state) =>
-        state.storage.get(UTS_SANDBOX_GRANT_KEY)
-      );
-      expect((grant as GrantState | undefined)?.current ?? null).toBeNull();
+        const { stub, peer, kiloToken } = await launchBot(flag);
+        const handle = await stub.issueRuntimeCredentialProxyGrant(fence('alloc_bot'), ATTEMPT);
+        if (typeof handle !== 'string') throw new Error('expected the bot handle');
+        expect(isUtsRuntimeHandle(handle)).toBe(false);
+        // The bot reserves no sandbox grant.
+        const grant = await runInDurableObject(stub, (_instance, state) =>
+          state.storage.get(UTS_SANDBOX_GRANT_KEY)
+        );
+        expect((grant as GrantState | undefined)?.current ?? null).toBeNull();
 
-      // Ingress verifies it, reads its expiry, and the session serves its gateway from the lease.
-      const verifierEnv = await runInDurableObject(stub, instance => instance.env);
-      expect(await verifyRuntimeCredentialProxyHandle(verifierEnv, handle)).toMatchObject({
-        userId: GRANT_OWNER,
-      });
-      expect(
-        await verifyRuntimeCredentialProxyHandleExpiresAt(verifierEnv, handle)
-      ).toBeGreaterThan(Date.now());
-      peer.runtimeCredentialProxyFence = fence('alloc_bot');
-      const served = await stub.resolveRuntimeCredentialProxyGrant(
-        handle,
-        undefined,
-        'kilo-gateway'
-      );
-      expect(served && 'token' in served ? served.token : null).toBe(kiloToken);
-      // A replay at the same fence reuses the handle.
-      expect(await stub.issueRuntimeCredentialProxyGrant(fence('alloc_bot'), ATTEMPT)).toBe(handle);
+        // Ingress verifies it, reads its expiry, and the session serves its gateway from the lease.
+        const verifierEnv = await runInDurableObject(stub, instance => instance.env);
+        expect(await verifyRuntimeCredentialProxyHandle(verifierEnv, handle)).toMatchObject({
+          userId: GRANT_OWNER,
+        });
+        expect(
+          await verifyRuntimeCredentialProxyHandleExpiresAt(verifierEnv, handle)
+        ).toBeGreaterThan(Date.now());
+        peer.runtimeCredentialProxyFence = fence('alloc_bot');
+        const served = await stub.resolveRuntimeCredentialProxyGrant(
+          handle,
+          undefined,
+          'kilo-gateway'
+        );
+        expect(served && 'token' in served ? served.token : null).toBe(kiloToken);
+        // A replay at the same fence reuses the handle.
+        expect(await stub.issueRuntimeCredentialProxyGrant(fence('alloc_bot'), ATTEMPT)).toBe(
+          handle
+        );
       }
     );
 

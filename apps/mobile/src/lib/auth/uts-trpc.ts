@@ -88,7 +88,7 @@ function proceduresByGrantScope(): ReadonlyMap<string, ReadonlySet<string>> {
 export function createMobileUtsTrpcLink(): TRPCLink<MobileRouter> {
   let rest: TRPCLink<MobileRouter> = unavailableUtsLink;
   // Innermost first, so the first table group ends up the outermost split link.
-  for (const [scope, paths] of [...proceduresByGrantScope()].reverse()) {
+  for (const [scope, paths] of [...proceduresByGrantScope()].toReversed()) {
     rest = splitLink({
       condition: op => paths.has(op.path),
       true: scopedBatch(scope),

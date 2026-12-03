@@ -163,6 +163,7 @@ app.on(
   selectUtsUserRoute('share')
 );
 app.on('DELETE', '/api/session/:sessionId', selectUtsUserRoute('delete'));
+app.on('POST', '/api/session/:sessionId/title', selectUtsUserRoute('title'));
 // The account-wide relay ticket mint: a UTS `live.connect` grant, personal by construction.
 app.on('POST', '/api/user/web-ticket', selectUtsUserRoute('connect'));
 app.on('GET', '/api/sessions/active', requireWebRouteCredential('active', 'GET'));

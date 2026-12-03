@@ -311,7 +311,7 @@ describe('the UTS scope registry', () => {
     ['session-ingest:sessions.read', ['kilo-cli', 'kilo-web'], true, 600, false],
     ['session-ingest:sessions.write', ['kilo-cli', 'kilo-web'], true, 600, false],
     ['session-ingest:live.connect', ['kilo-cli', 'kilo-web'], true, 600, false],
-    ['session-ingest:sessions.share', ['kilo-web'], true, 600, false],
+    ['session-ingest:sessions.share', ['kilo-web', 'kilo-cli'], true, 600, false],
     ['session-ingest:sessions.delete-personal', ['kilo-web'], true, 600, false],
     ['cloud-agent-next:sessions.read', ['kilo-web'], true, 600, false],
     ['cloud-agent-next:environment-build.read', ['kilo-web'], true, 600, false],

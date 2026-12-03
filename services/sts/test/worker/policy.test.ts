@@ -1604,6 +1604,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'auto-routing-benchmark:case-inference': ['ai-gateway'],
     'auto-routing-benchmark:client-eval.execute': ['auto-routing'],
     'ai-gateway:auto-routing.denied-models.read': ['auto-routing'],
+    'ai-gateway:benchmark-case.inference': ['auto-routing-benchmark'],
     'web:bot-token.watch.mint': ['bouncer-watch'],
     'byok-kms:envelope.create': ['ai-gateway', 'web'],
     'byok-kms:envelope.decrypt': ['ai-gateway', 'web'],
@@ -1651,7 +1652,6 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'bouncer:decide': 'phase 4',
     'bouncer:usage.write': 'phase 4',
     'bouncer:signup.decide': 'phase 4',
-    'bouncer:signup.history': 'phase 4',
     'web:mcp-catalog-token.mint': 'CI',
     'community-contributions-dashboard:opencode.sync': 'CI',
     'github-relay:migration-proxy.read': 'staging-only relay',
@@ -1741,6 +1741,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
         .filter(([, senders]) => senders.includes(workload))
         .map(([scope]) => scope);
       if (WORKFLOW_EXCHANGE_WORKERS.includes(workload)) own.push('uts:token-exchange');
+      if (workload === 'auto-routing-benchmark') own.unshift('uts:bot-token.mint');
       expect(policyFor('production', workload)?.scopes).toEqual(own);
     }
   });
@@ -1779,13 +1780,17 @@ describe('Bouncer Watch credentials', () => {
       dynamic: [],
     });
     expect(policyFor('staging', 'bouncer-watch')).toBeNull();
+    const productionHolders: Readonly<Record<string, readonly string[]>> = {
+      'uts:bot-token.mint': ['auto-routing-benchmark', 'bouncer-watch'],
+      'web:bot-token.watch.mint': ['bouncer-watch'],
+    };
     for (const environment of STS_ENVIRONMENTS) {
       for (const scope of mintScopes) {
         const holders = policyIndex
           .forEnvironment(environment)
           .filter(policy => policy.scopes.includes(scope))
           .map(policy => policy.workload);
-        expect(holders).toEqual(environment === 'production' ? ['bouncer-watch'] : []);
+        expect(holders).toEqual(environment === 'production' ? productionHolders[scope] : []);
       }
     }
   });

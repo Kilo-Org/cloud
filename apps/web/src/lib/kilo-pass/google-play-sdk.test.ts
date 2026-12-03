@@ -252,4 +252,26 @@ describe('google-play-sdk', () => {
     await expect(createGooglePlayAndroidPublisherClient()).rejects.toThrow('sts unavailable');
     expect(mockGoogleAuth).not.toHaveBeenCalled();
   });
+
+  it('fails closed in exact Production without the STS reader instead of either raw env value', async () => {
+    const credentials = JSON.stringify({
+      client_email: 'publisher@example.com',
+      private_key: 'private-key',
+    });
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      VERCEL_ENV: 'production',
+      VERCEL_TARGET_ENV: 'production',
+      GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON: credentials,
+      WEB_GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON: credentials,
+    });
+
+    const { createGooglePlayAndroidPublisherClient } = loadGooglePlaySdk();
+
+    // Both raw spellings are set; a production deployment must send neither.
+    await expect(createGooglePlayAndroidPublisherClient()).rejects.toThrow(
+      'Missing required environment variable GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON'
+    );
+    expect(mockGoogleAuth).not.toHaveBeenCalled();
+  });
 });

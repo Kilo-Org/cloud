@@ -27,12 +27,12 @@ web-shared or database modules in its bundle.
 
 Send an STS service token
 ([STS service tokens for publish and write](#sts-service-tokens-for-publish-and-write));
-production accepts only that token. Elsewhere `USAGE_INGEST_PUBLISH_AUTH` selects the
-credential, and absent or `legacy` keeps the shared Bearer secret.
-Authentication runs before body reads; under the default a missing/empty configured
-secret returns 503, and missing/wrong
-auth returns 401. Invalid JSON/schema returns 400, requests or serialized events
-over 120,000 bytes return 413, and enqueue failure returns a generic 503.
+production accepts only that token. In staging, `USAGE_INGEST_PUBLISH_AUTH` selects
+the credential, and absent or `legacy` keeps the shared Bearer secret.
+Authentication runs before body reads. Missing or invalid production tokens receive a 401
+with an STS challenge. Staging legacy mode returns 503 for a missing configured secret
+or 401 for a missing or wrong presented secret. Invalid JSON/schema returns 400, requests
+or serialized events over 120,000 bytes return 413, and enqueue failure returns a generic 503.
 Unrelated paths return 404; other methods on `/usage` return 405.
 
 Authenticated `POST /enkrypt-usage` accepts one bare Enkrypt usage record that
@@ -988,7 +988,7 @@ caller gets a denial and the receiver refuses every token for the scope. The pub
 also pin the workload per path (`PUBLISH_WORKLOADS` in `src/publish-auth.ts`): a valid token of
 any other workload gets 403 `{"error":"insufficient_scope"}` before the body is read.
 
-### `USAGE_INGEST_PUBLISH_AUTH` (receiver)
+### Staging `USAGE_INGEST_PUBLISH_AUTH` (receiver)
 
 - Absent or `legacy`: only the publish secret. STS is never called, and the
   `usage_ingest_enqueue_start` line keeps its shape.
@@ -999,9 +999,9 @@ any other workload gets 403 `{"error":"insufficient_scope"}` before the body is 
 - `sts`: only an STS token. The secret gets the verifier's 401.
 - Any other value: 503 for every publish, logged as `usage_ingest_publish_auth_misconfigured`.
 
-The production block selects `sts`; the named staging block leaves the setting absent and keeps
-`legacy`. Each setting is a deployment-time choice, and only `dual` or `sts` serves the protected
-resource metadata below.
+The selector is only read in staging. Production always requires STS and serves
+protected-resource metadata when the issuer configuration is valid. The named staging
+configuration leaves the selector absent and keeps `legacy`.
 
 Under `dual` and `sts` the `usage_ingest_enqueue_start` line adds `auth` (`legacy` or `sts`) and,
 for STS, `auth_caller` (the workload). That counts the publishes the secret still
@@ -1044,29 +1044,11 @@ writer's admission and route provenance stay the same.
 
 ### Rollout and rollback
 
-1. Verify the production broker serves the existing publish and record grants. Take a 15-minute
-   baseline and pin the current serving versions and legacy settings before each change.
-2. Deploy the Worker with `USAGE_INGEST_PUBLISH_AUTH=dual` and its writer on `legacy`, and the Web
-   app with `USAGE_RECORD_AUTH=dual`. The Web receiver must be dual on all serving production
-   versions before the writer changes. Both expose their protected-resource metadata in dual mode;
-   the setting readback distinguishes dual from STS-only.
-3. Set `USAGE_PUBLISHER_AUTH=sts` separately on the Gateway for LLM and Enkrypt and on Web for Exa.
-   The destination must match the production Usage Ingest endpoint exactly. This revision's deploy
-   selects `USAGE_WRITER_AUTH=sts` after the Web receiver is dual. Verify the serving version and
-   compare 15 minutes of publish and record failures and STS refusals against the baseline after
-   each sender change. Use organic traffic; do not send test usage to production.
-4. Retain the legacy credentials until the rollback window ends. Before rolling back a publish
-   sender, restore `USAGE_INGEST_PUBLISH_AUTH=dual` through the normal Usage Ingest deployment
-   and verify it is serving. Only then restore the sender's legacy setting or known-good version.
-   Returning the Web publisher to legacy restores direct Exa recording when no publish secret is
-   configured. For a writer rollback, first verify the Web record receiver is dual. Do not move
-   either receiver to legacy while it still has STS senders, or move the Web record receiver to
-   STS-only until its other writers are accounted for.
-
-Production has completed the publish leg: the Gateway publishers send STS tokens and the
-production block admits only those, so the shared publish secret is refused there. The Web app's
-Exa publisher is unconfigured until its deployment selects `sts`; enabling it sends only STS
-tokens.
+In production the AI Gateway sends STS for LLM and Enkrypt usage, and Web sends STS
+for Exa fallback usage. If a rollback requires restoring legacy publishers, restore
+and verify a receiver deployment that admits both credentials before changing either
+sender. For a writer rollback, first verify the Web record receiver is dual.
+Use organic traffic for production checks rather than publishing test usage.
 
 ## Deploy
 

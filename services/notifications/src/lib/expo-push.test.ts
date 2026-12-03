@@ -163,6 +163,41 @@ describe('sendPushNotifications', () => {
     });
   });
 
+  it('readmits a ticket retry and matches its tickets to the messages it actually sent', async () => {
+    const revoked: ExpoPushMessage = { to: 'ExponentPushToken[revoked]', title: 'T', body: 'B' };
+    const kept: ExpoPushMessage = { to: 'ExponentPushToken[kept]', title: 'T', body: 'B' };
+    const rateLimited = {
+      status: 'error' as const,
+      message: 'Rate exceeded',
+      details: { error: 'MessageRateExceeded' },
+    };
+    sendPushNotificationsAsync
+      .mockResolvedValueOnce([rateLimited, rateLimited])
+      .mockResolvedValueOnce([{ status: 'error', message: 'Gone', details: { error: 'DeviceNotRegistered' } }]);
+    const readmit = vi.fn(async (retried: ExpoPushMessage[]) =>
+      retried.filter(candidate => candidate.to !== revoked.to)
+    );
+
+    const result = await sendPushNotifications([revoked, kept], 'access-token', undefined, readmit);
+
+    expect(readmit).toHaveBeenCalledOnce();
+    expect(sendPushNotificationsAsync).toHaveBeenNthCalledWith(1, [revoked, kept]);
+    expect(sendPushNotificationsAsync).toHaveBeenNthCalledWith(2, [kept]);
+    // The retry's one ticket belongs to the message it sent, not to the first of the earlier chunk.
+    expect(result.staleTokens).toEqual(['ExponentPushToken[kept]']);
+  });
+
+  it('readmits a transport retry and sends nothing once nothing is admitted', async () => {
+    sendPushNotificationsAsync.mockRejectedValueOnce(new Error('network'));
+    const readmit = vi.fn(async () => []);
+
+    const result = await sendPushNotifications([message], 'access-token', undefined, readmit);
+
+    expect(sendPushNotificationsAsync).toHaveBeenCalledOnce();
+    expect(readmit).toHaveBeenCalledOnce();
+    expect(result).toEqual({ ticketTokenPairs: [], staleTokens: [], ticketErrors: [] });
+  });
+
   it('surfaces retryable ticket errors after the bounded retry budget', async () => {
     sendPushNotificationsAsync.mockResolvedValue([
       {

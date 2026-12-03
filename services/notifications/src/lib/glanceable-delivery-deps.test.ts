@@ -150,7 +150,12 @@ describe('glanceableDeliveryDeps staging push gate', () => {
     };
     expect(iosSession).toBe(true);
     expect(expoGet).toHaveBeenCalledOnce();
-    expect(sendPushNotifications).toHaveBeenCalledWith([EXPO_MESSAGE], EXPO_TOKEN, undefined);
+    expect(sendPushNotifications).toHaveBeenCalledWith(
+      [EXPO_MESSAGE],
+      EXPO_TOKEN,
+      undefined,
+      expect.any(Function)
+    );
     expect(apnsGet).toHaveBeenCalledTimes(3);
     expect(sendLiveActivityApns).toHaveBeenCalledTimes(2);
     for (const [params] of vi.mocked(sendLiveActivityApns).mock.calls) {

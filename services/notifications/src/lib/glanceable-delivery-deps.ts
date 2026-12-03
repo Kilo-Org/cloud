@@ -12,7 +12,7 @@ import { sendLiveActivityApns, type ApnsCredentials } from './apns-live-activity
 import { sendWidgetApns } from './apns-widget';
 import { glanceableSnapshotAuth } from './glanceable-snapshot-auth';
 import { deliverableRows, utsGrantLiveness, type DeliveryGrantRow } from './delivery-grants';
-import { sendPushNotifications } from './expo-push';
+import { sendPushNotifications, type ExpoPushMessage } from './expo-push';
 import type { GlanceableDeliveryDeps, IosActivityToken } from './glanceable-delivery';
 import { skipProviderPush } from './push-gate';
 import { sessionCardSourceSchema, sessionLiveUpdateExpoMessage } from './session-card-delivery';
@@ -41,13 +41,14 @@ export function glanceableDeliveryDeps(
     `${token}\u0000${sessionId ?? ''}`;
   const remember = (
     userId: string,
-    rows: readonly { token: string; utsSid: string | null; sessionId?: string | null }[],
+    rows: readonly { token: string; utsSid?: string | null; sessionId?: string | null }[],
     keyed: 'token' | 'session'
   ) => {
     for (const row of rows) {
       grants.set(grantKey(row.token, keyed === 'session' ? (row.sessionId ?? null) : null), {
         userId,
-        utsSid: row.utsSid,
+        // A read that returned no `uts_sid` column names no grant.
+        utsSid: row.utsSid ?? null,
       });
     }
   };
@@ -177,8 +178,8 @@ export function glanceableDeliveryDeps(
           kind: user_activity_tokens.kind,
           id: user_activity_tokens.id,
           updated_at: user_activity_tokens.updated_at,
-          utsSid: user_activity_tokens.uts_sid,
           expired,
+          utsSid: user_activity_tokens.uts_sid,
         })
         .from(user_activity_tokens)
         .where(
@@ -283,7 +284,8 @@ export function glanceableDeliveryDeps(
       const result = await sendPushNotifications(
         [sessionLiveUpdateExpoMessage(send)],
         accessToken,
-        isCurrent
+        isCurrent,
+        retried => sendable(retried, () => grantKey(send.token, send.sessionId))
       );
       const accepted = result.ticketTokenPairs.length > 0;
       // An accepted end and an unregistered device both leave nothing to
@@ -479,9 +481,12 @@ export function glanceableDeliveryDeps(
         ctx
       );
       if (isCurrent && !(await isCurrent())) return;
-      const allowed = await sendable(messages, message => grantKey(String(message.to)));
+      const keyOf = (message: ExpoPushMessage) => grantKey(String(message.to));
+      const allowed = await sendable(messages, keyOf);
       if (allowed.length === 0) return;
-      await sendPushNotifications(allowed, accessToken, isCurrent);
+      await sendPushNotifications(allowed, accessToken, isCurrent, retried =>
+        sendable(retried, keyOf)
+      );
     },
   };
 }

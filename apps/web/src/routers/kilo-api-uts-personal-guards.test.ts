@@ -192,22 +192,8 @@ describe('native UTS runtime reads at the procedure boundary', () => {
     const runtime = baseGetSessionNextOutputSchema.parse({
       sessionId: 'workspace_00000000-0000-4000-8000-000000000001',
       userId: user.id,
-      title: null,
-      associatedPr: null,
-      totalCostMicrodollars: null,
-      createdOnPlatform: null,
-      profileId: null,
-      latestEventId: 7,
-      execution: {
-        id: 'exec_native_uts_01',
-        status: 'completed',
-        startedAt: 0,
-        lastHeartbeat: 0,
-        processId: 'proc_native_uts_01',
-        error: '',
-        health: 'healthy',
-      },
-      timestamp: 0,
+      execution: null,
+      timestamp: 1,
       version: 1,
     });
     createCloudAgentNextClient.mockReset();

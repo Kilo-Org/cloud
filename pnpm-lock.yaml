@@ -4308,6 +4308,9 @@ importers:
       cbor2:
         specifier: 2.3.0
         version: 2.3.0
+      drizzle-orm:
+        specifier: 0.45.4
+        version: 0.45.4(@cloudflare/workers-types@4.20260605.1)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.38.0)(bun-types@1.4.4)(expo-sqlite@58.0.17(expo@58.0.25)(react-native@0.88.1(patch_hash=6510d015ca8c2abfbbc4ef9f15bda605976d233ac9efc885950116f08632cc6b)(@types/react@19.2.14)(bufferutil@4.2.0)(react@19.2.6)(utf-8-validate@6.0.6))(react@19.2.6))(kysely@0.29.2)(pg@8.23.1)
       jose:
         specifier: 'catalog:'
         version: 6.2.17
@@ -4333,6 +4336,9 @@ importers:
       '@typescript/native-preview':
         specifier: 'catalog:'
         version: 7.0.0-dev.20260707.2
+      drizzle-kit:
+        specifier: 'catalog:'
+        version: 0.31.11
       playwright:
         specifier: 1.65.0
         version: 1.65.0

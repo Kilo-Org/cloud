@@ -27,9 +27,8 @@ import {
   PERSONAL_ENVIRONMENT_BUILD_READ_SCOPE,
 } from '../environment-build/personal-read.js';
 import { kiloApiWriteSessionKey } from '../uts-write-procedures.js';
-import { signModernKiloToken } from '@kilocode/worker-utils/kilo-token-policy';
-import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { WORKTREE_CHAT_SCOPE } from '@kilocode/worker-utils/worktree-runtime-grant';
+import { createWorktreeChatAdmission } from '../worktree-chat-admission.js';
 import {
   admitPersonalRuntimeControl,
   personalRuntimeControlRoutes,
@@ -487,57 +486,14 @@ export const authMiddleware = createMiddleware<HonoContext>(
             procedureName ?? undefined
           );
         }
-        const secret = await readCloudAgentNextSecret(c.env, 'NEXTAUTH_SECRET', executionCtx);
-        if (!secret) {
-          return buildTrpcErrorResponse(
-            503,
-            'Authentication is temporarily unavailable',
-            procedureName ?? undefined
-          );
-        }
-        const expiresInSeconds = decision.claims.exp - Math.floor(Date.now() / 1000);
-        if (expiresInSeconds <= 0) {
-          return buildTrpcErrorResponse(
-            401,
-            'Invalid or expired token',
-            procedureName ?? undefined
-          );
-        }
-        // The compatibility credential stays inside the Worker: it names the verified account and
-        // carries the runtime admission the destination authority is sealed from. It is never the
-        // UTS bearer, and the browser never sees it.
-        let control: { token: string };
-        try {
-          control = await signModernKiloToken({
-            userId,
-            pepper: account.pepper,
-            secret,
-            env: c.env.ENVIRONMENT,
-            audience: CLOUD_AGENT_NEXT_AUDIENCE,
-            tokenPurpose: 'human-api',
-            credentialExchange: false,
-            expiresInSeconds,
-            extra: {
-              organizationId: org ?? undefined,
-              tokenSource: 'cloud-agent',
-              runtimeAdmission: {
-                source: 'user',
-                authorizationUserId: userId,
-                authorizationPepper: account.pepper,
-              },
-            },
-          });
-        } catch {
-          return buildTrpcErrorResponse(
-            503,
-            'Authentication is temporarily unavailable',
-            procedureName ?? undefined
-          );
-        }
+        // The verified account, its pepper and the proved organization travel only as this
+        // in-process admission. No bearer exists for another procedure to accept, and the handler
+        // seals the destination runtime authority from the admission directly.
         c.set('userId', userId);
-        c.set('authToken', control.token);
-        c.set('utsWorktreeChatUserId', userId);
-        c.set('utsWorktreeChatOrganizationId', org);
+        c.set(
+          'worktreeChatAdmission',
+          createWorktreeChatAdmission({ userId, pepper: account.pepper, organizationId: org })
+        );
         return next();
       }
       const readRoute = readRouteOf(pathname, c.env, requestOrg ?? undefined);

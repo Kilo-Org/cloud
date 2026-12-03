@@ -1,4 +1,5 @@
 import type { PersonalRuntimeControlAuthority } from './personal-runtime-control.js';
+import type { WorktreeChatAdmission } from './worktree-chat-admission.js';
 import type { SessionId } from './types/ids.js';
 import type { EnvironmentBuild } from './environment-build/environment-build-do.js';
 import type { AwsStackProxy } from './aws-stack-proxy/aws-stack-proxy-do.js';
@@ -780,10 +781,8 @@ export type TRPCContext = {
   /** The organization that scope names; `null` never reaches this procedure. */
   utsAllocationOffersOrganizationId?: string;
   utsSoleWorktreeDeleteUserId?: string;
-  /** Set only for a Worktree chat create admitted from the exact browser scope. */
-  utsWorktreeChatUserId?: string;
-  /** The verified organization of that admission; `null` for a personal create. */
-  utsWorktreeChatOrganizationId?: string | null;
+  /** The in-process browser admission of one worktree chat create; it carries no credential. */
+  worktreeChatAdmission?: WorktreeChatAdmission;
   personalRuntimeControl?: PersonalRuntimeControlAuthority;
   utsSessionDeleteUserId?: string;
   utsHostedWorkspaceDeleteUserId?: string;

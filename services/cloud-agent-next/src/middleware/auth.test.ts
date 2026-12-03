@@ -1639,14 +1639,17 @@ describe('UTS worktree-chat browser admission', () => {
   ) {
     const app = new Hono<HonoContext>();
     app.use('/trpc/*', authMiddleware);
-    app.all('/trpc/*', c =>
-      c.json({
+    app.all('/trpc/*', c => {
+      const admission = c.get('worktreeChatAdmission');
+      return c.json({
         userId: c.get('userId'),
         token: c.get('authToken'),
-        worktreeUserId: c.get('utsWorktreeChatUserId'),
-        worktreeOrganizationId: c.get('utsWorktreeChatOrganizationId'),
-      })
-    );
+        admission:
+          admission === undefined
+            ? undefined
+            : { userId: admission.userId, organizationId: admission.organizationId },
+      });
+    });
     const pending: Promise<unknown>[] = [];
     const env = {
       NEXTAUTH_SECRET: 'synthetic-legacy-secret',
@@ -1671,46 +1674,26 @@ describe('UTS worktree-chat browser admission', () => {
     return { response, body: (await response.json()) as Record<string, unknown> };
   }
 
-  it('seals the personal destination from the verified browser account, never the UTS bearer', async () => {
+  it('passes the personal identity through without minting any bearer', async () => {
     const token = await mint();
     const { response, body } = await request(token);
     expect(response.status).toBe(200);
     expect(body.userId).toBe(claims.sub);
-    expect(body.worktreeUserId).toBe(claims.sub);
-    expect(body.worktreeOrganizationId).toBeNull();
-    expect(body.token).not.toBe(token);
-    const verified = await verifyKiloTokenForPolicy(z.string().min(1).parse(body.token), 'synthetic-legacy-secret', {
-      audience: 'cloud-agent-next',
-      mode: 'required',
-    });
-    expect(verified.claims).toMatchObject({
-      kiloUserId: claims.sub,
-      credentialExchange: false,
-      runtimeAdmission: {
-        source: 'user',
-        authorizationUserId: claims.sub,
-        authorizationPepper: 'worktree-pepper',
-      },
-    });
-    expect(verified.claims.organizationId).toBeUndefined();
+    expect(body.admission).toEqual({ userId: claims.sub, organizationId: null });
+    // The reported defect: a captured Worker-internal bearer would have authorized other
+    // procedures. The admission is not a credential and no such bearer exists.
+    expect(body.token).toBeUndefined();
     expect(validateKiloToken).not.toHaveBeenCalled();
   });
 
-  it('binds the named organization on the admission and the sealed authority', async () => {
+  it('binds the named organization on the admission', async () => {
     const token = await mint({ org: organization });
     const { response, body } = await request(token, {
       headers: { 'x-kilocode-organizationid': organization },
     });
     expect(response.status).toBe(200);
-    expect(body.worktreeOrganizationId).toBe(organization);
-    const verified = await verifyKiloTokenForPolicy(z.string().min(1).parse(body.token), 'synthetic-legacy-secret', {
-      audience: 'cloud-agent-next',
-      mode: 'required',
-    });
-    expect(verified.claims).toMatchObject({
-      kiloUserId: claims.sub,
-      organizationId: organization,
-    });
+    expect(body.admission).toEqual({ userId: claims.sub, organizationId: organization });
+    expect(body.token).toBeUndefined();
   });
 
   it('refuses wrong, missing and extra organizations and a different scope', async () => {
@@ -1731,7 +1714,7 @@ describe('UTS worktree-chat browser admission', () => {
     ] as const) {
       const { response, body } = await request(token, { headers });
       expect(response.status).toBe(status);
-      expect(body.worktreeUserId).toBeUndefined();
+      expect(body.admission).toBeUndefined();
       expect(findKiloUserPepper).not.toHaveBeenCalled();
     }
     expect(validateKiloToken).not.toHaveBeenCalled();
@@ -1746,7 +1729,7 @@ describe('UTS worktree-chat browser admission', () => {
     ] as const) {
       const { response, body } = await request(token, { path, method });
       expect(response.status, `${method} ${path}`).toBe(401);
-      expect(body.worktreeUserId).toBeUndefined();
+      expect(body.admission).toBeUndefined();
     }
     // A UTS credential is never retried through the legacy verifier once this deployment
     // accepts UTS; it is refused as an unadmitted route.
@@ -1759,7 +1742,7 @@ describe('UTS worktree-chat browser admission', () => {
       overrides: { UTS_WORKTREE_CHAT_ACCEPT: undefined },
     });
     expect(response.status).toBe(401);
-    expect(body.worktreeUserId).toBeUndefined();
+    expect(body.admission).toBeUndefined();
     expect(findKiloUserPepper).not.toHaveBeenCalled();
     expect(validateKiloToken).not.toHaveBeenCalled();
   });

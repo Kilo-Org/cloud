@@ -139,6 +139,13 @@ function managedProcedure(
         rawInput: await getRawInput(),
       });
     } else if (
+      // The browser worktree-chat admission is this call's only credential: it was verified for
+      // exactly `createWorktreeChat`, so no reusable bearer is required beside it.
+      !(
+        path === 'createWorktreeChat' &&
+        ctx.worktreeChatAdmission !== undefined &&
+        ctx.worktreeChatAdmission.userId === ctx.userId
+      ) &&
       !(utsIdentityFor(path, utsPath) && ctx.utsSessionReaderUserId) &&
       (!ctx.userId || !ctx.authToken)
     ) {

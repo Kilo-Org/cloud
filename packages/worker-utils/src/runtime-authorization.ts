@@ -21,6 +21,7 @@ import {
   RuntimeResourceKindSchema,
   RuntimeTokenAudienceModeSchema,
   RuntimeTokenDestinationSchema,
+  type RuntimeAdmissionSource,
 } from './runtime-authorization-contract.js';
 export { RuntimeAuthorizationSchema };
 export type { RuntimeAuthorization };
@@ -373,6 +374,110 @@ export async function createRuntimeAuthorization(
     const active = await readDeviceSessionActive(input, claims.deviceSessionId, user.id);
     if (!active) rejectBinding(input, 'device_session_inactive');
   }
+  return await sealRuntimeAuthorization({
+    ...input,
+    user,
+    authorizationUser,
+    admissionSource: admission.source,
+    deviceSessionId: claims.deviceSessionId,
+    tokenSource: claims.tokenSource,
+    botId: claims.botId,
+    createdOnPlatform: claims.createdOnPlatform,
+    resourceKind,
+    resourceId,
+    environment,
+    lifetimeMs,
+    now: currentDate(input.now),
+  });
+}
+
+/** The caller-verified browser session a runtime authorization is sealed from: no bearer. */
+export type VerifiedRuntimeAdmission = {
+  userId: string;
+  /** The account's current API-token pepper, read by the caller that verified the session. */
+  pepper: string | null;
+  organizationId?: string;
+  tokenSource?: string;
+  createdOnPlatform?: string;
+};
+
+/**
+ * Seal a destination runtime authorization from a caller-verified admission instead of a bearer.
+ * The principal is re-read so a block or pepper change between verification and sealing refuses,
+ * and the named organization must be the one the admission proved. Nothing here is a credential:
+ * a captured admission string cannot be replayed against any other procedure.
+ */
+export async function createRuntimeAuthorizationForAdmission(
+  input: CommonInput &
+    BindingDiagnostics & {
+      admission: VerifiedRuntimeAdmission;
+      resourceKind: RuntimeAuthorization['resourceKind'];
+      resourceId: string;
+      environment: RuntimeEnvironment;
+      organizationId?: string;
+      /** A shorter delegation than the resource maximum; local expiry tests only. */
+      lifetimeMs?: number;
+      now?: Date;
+    }
+): Promise<{ authorization: RuntimeAuthorization } & RuntimeTokenSet> {
+  const resourceKind = RuntimeResourceKindSchema.parse(input.resourceKind);
+  const resourceId = z.string().min(1).parse(input.resourceId);
+  const environment = RuntimeEnvironmentSchema.parse(input.environment);
+  const lifetimeMs = z
+    .number()
+    .int()
+    .positive()
+    .max(runtimeAuthorizationMaximumLifetimeMs(resourceKind))
+    .default(runtimeAuthorizationMaximumLifetimeMs(resourceKind))
+    .parse(input.lifetimeMs);
+  if ((input.organizationId ?? undefined) !== (input.admission.organizationId ?? undefined)) {
+    throw new Error('Invalid runtime admission');
+  }
+  const user = await getPrincipal(input, input.admission.userId);
+  if (
+    user === null ||
+    isBlocked(user) ||
+    input.admission.pepper === null ||
+    user.apiTokenPepper !== input.admission.pepper
+  ) {
+    throw new Error('Invalid runtime admission');
+  }
+  return await sealRuntimeAuthorization({
+    ...input,
+    user,
+    authorizationUser: user,
+    admissionSource: 'user',
+    tokenSource: input.admission.tokenSource,
+    resourceKind,
+    resourceId,
+    environment,
+    lifetimeMs,
+    now: currentDate(input.now),
+  });
+}
+
+type SealRuntimeAuthorizationInput = CommonInput &
+  BindingDiagnostics & {
+    user: RuntimeAuthorizationPrincipal;
+    authorizationUser: RuntimeAuthorizationPrincipal;
+    admissionSource: RuntimeAdmissionSource;
+    organizationId?: string;
+    deviceSessionId?: string;
+    tokenSource?: string;
+    botId?: string;
+    createdOnPlatform?: string;
+    resourceKind: RuntimeAuthorization['resourceKind'];
+    resourceId: string;
+    environment: RuntimeEnvironment;
+    lifetimeMs: number;
+    now: Date;
+  };
+
+/** The builder both admissions share: membership rows, the sealed digests, the destination tokens. */
+async function sealRuntimeAuthorization(
+  input: SealRuntimeAuthorizationInput
+): Promise<{ authorization: RuntimeAuthorization } & RuntimeTokenSet> {
+  const { user, authorizationUser } = input;
   let userMembershipId: string | undefined;
   let authorizationUserMembershipId: string | undefined;
   if (input.organizationId) {
@@ -394,38 +499,37 @@ export async function createRuntimeAuthorization(
     userMembershipId = userMembership.id;
     authorizationUserMembershipId = authorizationMembership.id;
   }
-  const now = currentDate(input.now);
   const authorization = RuntimeAuthorizationSchema.parse({
     version: 1,
     id: crypto.randomUUID(),
-    resourceKind,
-    resourceId,
+    resourceKind: input.resourceKind,
+    resourceId: input.resourceId,
     userId: user.id,
     authorizationUserId: authorizationUser.id,
     organizationId: input.organizationId,
-    issuedAt: now.toISOString(),
-    delegationExpiresAt: new Date(now.getTime() + lifetimeMs).toISOString(),
+    issuedAt: input.now.toISOString(),
+    delegationExpiresAt: new Date(input.now.getTime() + input.lifetimeMs).toISOString(),
     state: 'active',
     bindings: {
       userPepperDigest: await digest(user.apiTokenPepper),
       authorizationPepperDigest: await digest(authorizationUser.apiTokenPepper),
       userMembershipId,
       authorizationUserMembershipId,
-      ...(claims.deviceSessionId === undefined ? {} : { deviceSessionId: claims.deviceSessionId }),
+      ...(input.deviceSessionId === undefined ? {} : { deviceSessionId: input.deviceSessionId }),
     },
     source: {
-      tokenSource: claims.tokenSource,
-      botId: claims.botId,
-      createdOnPlatform: claims.createdOnPlatform,
-      admissionSource: admission.source,
+      tokenSource: input.tokenSource,
+      botId: input.botId,
+      createdOnPlatform: input.createdOnPlatform,
+      admissionSource: input.admissionSource,
     },
-    env: environment,
+    env: input.environment,
   });
   const signed = await issueRuntimeTokens(
     authorization,
     user.apiTokenPepper,
     input.secret,
-    now,
+    input.now,
     input.audienceMode
   );
   return { authorization, ...signed };

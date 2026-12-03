@@ -645,6 +645,8 @@ type WorktreeRuntimeAuthorization = (DelegatedRuntimeTokens & { seal: string }) 
  * bindings.
  */
 async function requiresRuntimeAuthorization(ctx: TRPCContext): Promise<boolean> {
+  // A browser worktree-chat admission already proved the account; only its handler sees it.
+  if (ctx.worktreeChatAdmission !== undefined) return true;
   const secret = await readCloudAgentNextSecret(ctx.env, 'NEXTAUTH_SECRET', ctx.executionCtx).catch(
     () => null
   );
@@ -674,6 +676,32 @@ async function createDestinationRuntimeAuthorization(
   progress: OperationProgress,
   organizationId: string | undefined
 ): Promise<WorktreeRuntimeAuthorization> {
+  const admission = ctx.worktreeChatAdmission;
+  if (admission !== undefined) {
+    const secret = await readCloudAgentNextSecret(ctx.env, 'NEXTAUTH_SECRET', ctx.executionCtx).catch(
+      () => null
+    );
+    if (!secret) {
+      throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Authentication unavailable' });
+    }
+    try {
+      const created = await admission.sealRuntimeAuthorization({
+        secret,
+        connectionString: ctx.env.HYPERDRIVE.connectionString,
+        resourceId: progress.cloudAgentSessionId,
+        ...(organizationId ? { organizationId } : {}),
+        environment: resolveRuntimeEnvironment(ctx.env.ENVIRONMENT),
+        ...runtimeAuthorizationLifetime(ctx.env),
+        audienceMode: runtimeTokenAudienceMode(ctx.env),
+      });
+      return {
+        ...issuedRuntimeTokens(created.tokens),
+        seal: await sealRuntimeAuthorization(created.authorization, secret),
+      };
+    } catch {
+      throw new TRPCError({ code: 'FORBIDDEN', message: 'Runtime authorization denied' });
+    }
+  }
   if (!(await requiresRuntimeAuthorization(ctx))) return undefined;
 
   const secret = await readCloudAgentNextSecret(ctx.env, 'NEXTAUTH_SECRET', ctx.executionCtx).catch(
@@ -1802,10 +1830,11 @@ const createWorktreeChatHandler = cloudAgentManagedProcedure
   .input(CreateWorktreeChatInput)
   .output(CreateWorktreeChatOutput)
   .mutation(async ({ input, ctx }) => {
+    const admission = ctx.worktreeChatAdmission;
     if (
-      ctx.utsWorktreeChatUserId !== undefined &&
-      (ctx.utsWorktreeChatUserId !== ctx.userId ||
-        (ctx.utsWorktreeChatOrganizationId ?? null) !== (input.kilocodeOrganizationId ?? null))
+      admission !== undefined &&
+      (admission.userId !== ctx.userId ||
+        (admission.organizationId ?? null) !== (input.kilocodeOrganizationId ?? null))
     ) {
       throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
     }

@@ -280,7 +280,8 @@ describe('app-shell hand-off with scoped sign-in', () => {
       .update(kilocode_users)
       .set({ web_session_pepper: 'new-pepper' })
       .where(eq(kilocode_users.id, user.id));
-    expect(location(await mint(browserRequest(START_PATH, browser)))).toBe(EXPIRED_PATH);
+    // The rotated pepper ended this browser's session, so the start asks it to sign in again.
+    expect(location(await mint(browserRequest(START_PATH, browser)))).toBe(SIGN_IN_PATH);
     expect(location(await redeem(browserRequest(pending, browser)))).toBe(EXPIRED_PATH);
     await expect(readShell(browser, `${APP_SHELL_SESSION_COOKIE}=${cookie}`)).resolves.toBeNull();
   });

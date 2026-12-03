@@ -17,7 +17,7 @@ import type {
   ControlPlaneSessionRegistration,
   SandboxSessionV2,
 } from '../../src/control-plane/session/session-do.js';
-import { events } from '../../src/control-plane/session/sqlite-schema.js';
+import { controlPlaneMessages, events } from '../../src/control-plane/session/sqlite-schema.js';
 import type {
   ProviderAdapter,
   ProviderCreateIntent,
@@ -384,7 +384,7 @@ afterEach(async () => {
 });
 
 describe('SandboxSessionV2 worker RPC surface', () => {
-  it.each(['before commit', 'after commit'])(
+  it.each(['before commit', 'after message persistence', 'after commit'])(
     'replays grouped initial admission after an RPC fault %s',
     async faultPhase => {
       const { stub, peer, sessionId, sessionMetadata, sandboxSelection } =
@@ -405,6 +405,27 @@ describe('SandboxSessionV2 worker RPC surface', () => {
             .all()
         );
       const resetError = new Error('Durable Object reset because its code was updated.');
+      const storedMessageIds = (storage: DurableObjectStorage) =>
+        drizzle(storage)
+          .select({ id: controlPlaneMessages.message_id })
+          .from(controlPlaneMessages)
+          .all()
+          .map(row => row.id);
+      const readStoredMessageIds = () =>
+        runInDurableObject(stub, (_instance, state) => storedMessageIds(state.storage));
+      let interruptedMessageIds: string[] | undefined;
+      if (faultPhase === 'after message persistence') {
+        await runInDurableObject(stub, (instance, state) => {
+          const queries = instance['eventQueries'];
+          const upsert = queries.upsert;
+          const intercept = vi.spyOn(queries, 'upsert').mockImplementation(event => {
+            if (event.streamEventType !== 'cloud.message.queued') return upsert(event);
+            intercept.mockRestore();
+            interruptedMessageIds = storedMessageIds(state.storage);
+            throw new Error('Interrupted before queue event write');
+          });
+        });
+      }
       let committedEvents: Awaited<ReturnType<typeof queuedEvents>> | undefined;
       const getStub = vi
         .fn<Parameters<typeof createWithInitialAdmissionReplay>[0]>(() =>
@@ -414,6 +435,19 @@ describe('SandboxSessionV2 worker RPC surface', () => {
           const firstStub = sessions.getByName(sessionId);
           return {
             createSessionWithInitialAdmission: async firstInput => {
+              if (faultPhase === 'after message persistence') {
+                const failure = await runInDurableObject(firstStub, async instance => {
+                  try {
+                    await instance.createSessionWithInitialAdmission(firstInput);
+                  } catch (error) {
+                    return error instanceof Error ? error.message : undefined;
+                  }
+                });
+                expect(failure).toBe('Interrupted before queue event write');
+                expect(interruptedMessageIds).toEqual([firstMessageId]);
+                expect(await readStoredMessageIds()).toEqual([]);
+                expect(await queuedEvents()).toEqual([]);
+              }
               if (faultPhase === 'after commit') {
                 const result = await firstStub.createSessionWithInitialAdmission(firstInput);
                 expect(result).toMatchObject({
@@ -435,6 +469,7 @@ describe('SandboxSessionV2 worker RPC surface', () => {
         compatibilityDelivery: 'sent',
       });
       expect(getStub).toHaveBeenCalledTimes(2);
+      expect(await readStoredMessageIds()).toEqual([firstMessageId]);
       await expect(stub.getSession()).resolves.toMatchObject({
         type: 'found',
         messages: [{ messageId: firstMessageId, state: 'accepted' }],

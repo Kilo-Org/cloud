@@ -1,4 +1,5 @@
 import { TRPCError } from '@trpc/server';
+import { UNCONFIRMED_INITIAL_ADMISSION_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import type { SandboxSessionV2 } from '../control-plane/session/session-do.js';
 import { logger } from '../logger.js';
 import { confirmedTransientCloudflareErrorKind } from '../shared/sentry.js';
@@ -11,7 +12,7 @@ type AdmissionInput = Parameters<AdmissionStub['createSessionWithInitialAdmissio
 function unconfirmedAdmission(cause: unknown): TRPCError {
   return new TRPCError({
     code: 'SERVICE_UNAVAILABLE',
-    message: 'Initial session admission could not be confirmed',
+    message: UNCONFIRMED_INITIAL_ADMISSION_MESSAGE,
     cause: { error: 'SERVICE_UNAVAILABLE', retryable: false, cause },
   });
 }

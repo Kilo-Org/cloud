@@ -9,6 +9,7 @@ import {
   parseCustomerBillingFailure,
 } from '@kilocode/cloud-agent-sdk';
 import { StepUpRequiredError } from '@kilocode/web-shared/lib/admin/privileged-access';
+import { isUnconfirmedInitialAdmission } from '@kilocode/app-shared/cloud-agent-error';
 import * as z from 'zod';
 
 type JsonSchema = Record<string, unknown>;
@@ -216,6 +217,12 @@ export const trpcErrorFormatter = (({ shape, error }) => {
           : undefined,
       ...(billingFailure ? { billingFailure } : {}),
       ...(supportAccessReason ? { supportAccessReason } : {}),
+      ...(isUnconfirmedInitialAdmission(error.code, error.message)
+        ? {
+            retryable: false,
+            clientError: { code: error.code, message: error.message, retryable: false },
+          }
+        : {}),
     },
   };
 }) satisfies TRPCErrorFormatter<unknown, KiloTrpcErrorShape>;

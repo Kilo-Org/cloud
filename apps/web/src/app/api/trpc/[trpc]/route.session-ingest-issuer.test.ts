@@ -89,12 +89,9 @@ const issuer = 'http://localhost:8800';
 const ingest = 'http://localhost:8821';
 const readFlag = 'SESSION_INGEST_READ_TOKEN_ISSUER';
 const shareFlag = 'SESSION_INGEST_SHARE_TOKEN_ISSUER';
-<<<<<<< HEAD
 const renameFlag = 'SESSION_INGEST_RENAME_NOTIFY_TOKEN_ISSUER';
-||||||| b9727f7414
-=======
 const deleteFlag = 'SESSION_INGEST_DELETE_TOKEN_ISSUER';
->>>>>>> origin/main
+
 const handle = 'A'.repeat(43);
 const sid = randomUUID();
 const headers = { cookie: 'fixture=browser-authority' };
@@ -103,12 +100,8 @@ const organization = 'ses_00000000000000000000000002';
 const foreign = 'ses_00000000000000000000000003';
 const originalRead = process.env[readFlag];
 const originalShare = process.env[shareFlag];
-<<<<<<< HEAD
 const originalRename = process.env[renameFlag];
-||||||| b9727f7414
-=======
 const originalDelete = process.env[deleteFlag];
->>>>>>> origin/main
 
 type CurrentAuthority = Extract<
   Awaited<ReturnType<typeof readBrowserAuthority>>,
@@ -153,14 +146,11 @@ function send(
 beforeEach(async () => {
   delete process.env[readFlag];
   delete process.env[shareFlag];
-<<<<<<< HEAD
   delete process.env[renameFlag];
   mockAfterCallbacks.length = 0;
   mockScopedRequests.length = 0;
-||||||| b9727f7414
-=======
   delete process.env[deleteFlag];
->>>>>>> origin/main
+
   issuerScopes.length = 0;
   workerCalls.length = 0;
   claimsOverrides = {};
@@ -324,14 +314,10 @@ afterEach(() => {
   else process.env[readFlag] = originalRead;
   if (originalShare === undefined) delete process.env[shareFlag];
   else process.env[shareFlag] = originalShare;
-<<<<<<< HEAD
   if (originalRename === undefined) delete process.env[renameFlag];
   else process.env[renameFlag] = originalRename;
-||||||| b9727f7414
-=======
   if (originalDelete === undefined) delete process.env[deleteFlag];
   else process.env[deleteFlag] = originalDelete;
->>>>>>> origin/main
 });
 
 it.each([
@@ -541,7 +527,6 @@ it.each(['share', 'unshare'])(
     expect(workerCalls.map(call => call.scope)).toEqual(['session-ingest:sessions.share']);
   }
 );
-<<<<<<< HEAD
 
 function sendRename(title: string, sessionId = personal) {
   return POST(
@@ -610,8 +595,6 @@ it('keeps an organization rename on the legacy workload sender', async () => {
   expect(issuerScopes).toEqual([]);
   expect(workerCalls.map(call => call.scope)).toEqual([undefined]);
 });
-||||||| b9727f7414
-=======
 
 it('opts personal delete in independently without changing the cleanup response', async () => {
   process.env[readFlag] = 'uts';
@@ -697,4 +680,3 @@ it('keeps a managed delete and a fixed-cookie session on the legacy sender', asy
   expect(issuerScopes).toEqual([]);
   expect(workerCalls.map(call => call.scope)).toEqual([undefined, undefined]);
 });
->>>>>>> origin/main

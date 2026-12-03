@@ -30,6 +30,7 @@ AS $$
         'user-data-export:exports.dispatch',
         'user-data-export:exports.download',
         'git-token-service:github-user-authorizations.disconnect',
+        'git-token-service:github-user-authorizations.read',
         'git-token-service:bitbucket.code-review.pull-request',
         'git-token-service:bitbucket.code-review.webhooks.delete',
         'git-token-service:bitbucket.code-review.webhooks.ensure',
@@ -50,7 +51,9 @@ AS $$
         'cloud-agent-next:github-bot.session.continue',
         'cloud-agent-next:discord.session.launch',
         'cloud-agent-next:discord.session.continue',
-        'kilo-gateway:kiloclaw.runtime.inference'
+        'kilo-gateway:kiloclaw.runtime.inference',
+        'cloud-agent-next:worktrees.chat.create',
+        'cloud-agent-next:workspaces.parent.register'
       ) THEN '300'
       ELSE '600'
     END

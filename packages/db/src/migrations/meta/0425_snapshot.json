@@ -1,6 +1,6 @@
 {
-  "id": "743c11ad-de75-4613-a6a7-be3e6520b10c",
-  "prevId": "5945ea32-542d-46ad-b166-8b3cfe032e9f",
+  "id": "f1bca690-63a0-405a-81e1-39ee4e26376e",
+  "prevId": "ad2bdb83-d524-4ba7-a545-f45fc5fdab20",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -44591,6 +44591,12 @@
           "notNull": true,
           "default": 1
         },
+        "connection_generation": {
+          "name": "connection_generation",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
         "revoked_at": {
           "name": "revoked_at",
           "type": "timestamp with time zone",
@@ -44702,49 +44708,90 @@
       "name": "user_github_forge_grants",
       "schema": "",
       "columns": {
-        "authorization_id": {
-          "name": "authorization_id",
+        "grant_id": {
+          "name": "grant_id",
           "type": "uuid",
           "primaryKey": true,
           "notNull": true
         },
-        "grant_id": {
-          "name": "grant_id",
+        "authorization_id": {
+          "name": "authorization_id",
           "type": "uuid",
           "primaryKey": false,
           "notNull": true
         },
-        "created_at": {
-          "name": "created_at",
+        "connection_generation": {
+          "name": "connection_generation",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "environment": {
+          "name": "environment",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "next_retire_attempt_at": {
+          "name": "next_retire_attempt_at",
           "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": true,
           "default": "now()"
         }
       },
-      "indexes": {},
-      "foreignKeys": {
-        "user_github_forge_grants_authorization_id_user_github_app_tokens_id_fk": {
-          "name": "user_github_forge_grants_authorization_id_user_github_app_tokens_id_fk",
-          "tableFrom": "user_github_forge_grants",
-          "tableTo": "user_github_app_tokens",
-          "columnsFrom": [
-            "authorization_id"
+      "indexes": {
+        "idx_user_github_forge_grants_retirement": {
+          "name": "idx_user_github_forge_grants_retirement",
+          "columns": [
+            {
+              "expression": "environment",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "next_retire_attempt_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "grant_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
           ],
-          "columnsTo": [
-            "id"
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_user_github_forge_grants_authorization": {
+          "name": "idx_user_github_forge_grants_authorization",
+          "columns": [
+            {
+              "expression": "authorization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
           ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
         }
       },
+      "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
-        "UQ_user_github_forge_grants_grant_id": {
-          "name": "UQ_user_github_forge_grants_grant_id",
+        "UQ_user_github_forge_grants_generation": {
+          "name": "UQ_user_github_forge_grants_generation",
           "nullsNotDistinct": false,
           "columns": [
-            "grant_id"
+            "connection_generation"
           ]
         }
       },

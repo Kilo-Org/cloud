@@ -199,6 +199,15 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
    * the same statement as the authorization, so a reconnect or disconnect between them cannot
    * pair one connection's grant with another's credential.
    */
+  getUserAccessToken(
+    kiloUserId: string,
+    op: GitHubUserAccessTokenOp
+  ): Promise<GitHubUserAccessTokenResult>;
+  getUserAccessToken(
+    kiloUserId: string,
+    op: GitHubUserAccessTokenOp,
+    binding: { grantId: string | null }
+  ): Promise<GitHubUserAccessTokenResult | 'grant_not_bound'>;
   async getUserAccessToken(
     kiloUserId: string,
     op: GitHubUserAccessTokenOp,
@@ -207,31 +216,36 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
     const grantId = binding?.grantId;
     if (grantId === null) return 'grant_not_bound';
     const db = this.getDatabase();
+    const connection = and(
+      eq(user_github_app_tokens.kilo_user_id, kiloUserId),
+      eq(user_github_app_tokens.github_app_type, 'standard'),
+      grantId === undefined
+        ? undefined
+        : exists(
+            db
+              .select({ id: user_github_forge_grants.authorization_id })
+              .from(user_github_forge_grants)
+              .where(
+                and(
+                  eq(user_github_forge_grants.authorization_id, user_github_app_tokens.id),
+                  eq(
+                    user_github_forge_grants.connection_generation,
+                    user_github_app_tokens.connection_generation
+                  ),
+                  eq(user_github_forge_grants.grant_id, grantId)
+                )
+              )
+          )
+    );
     const [authorization] = await db
       .select()
       .from(user_github_app_tokens)
-      .where(
-        and(
-          eq(user_github_app_tokens.kilo_user_id, kiloUserId),
-          eq(user_github_app_tokens.github_app_type, 'standard'),
-          grantId === undefined
-            ? undefined
-            : exists(
-                db
-                  .select({ id: user_github_forge_grants.authorization_id })
-                  .from(user_github_forge_grants)
-                  .where(
-                    and(
-                      eq(user_github_forge_grants.authorization_id, user_github_app_tokens.id),
-                      eq(user_github_forge_grants.grant_id, grantId)
-                    )
-                  )
-              )
-        )
-      )
+      .where(connection)
       .limit(1);
     if (!authorization) {
-      return grantId === undefined ? { connected: false, reason: 'not_connected' } : 'grant_not_bound';
+      return grantId === undefined
+        ? { connected: false, reason: 'not_connected' }
+        : 'grant_not_bound';
     }
     if (
       authorization.revoked_at ||
@@ -285,8 +299,14 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
       const [reloaded] = await db
         .select()
         .from(user_github_app_tokens)
-        .where(eq(user_github_app_tokens.id, authorization.id))
+        .where(
+          and(
+            eq(user_github_app_tokens.id, authorization.id),
+            grantId === undefined ? undefined : connection
+          )
+        )
         .limit(1);
+      if (!reloaded && grantId !== undefined) return 'grant_not_bound';
       if (!reloaded || reloaded.revoked_at) {
         return { connected: false, reason: 'not_connected' };
       }

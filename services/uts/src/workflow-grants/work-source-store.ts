@@ -144,3 +144,22 @@ export function workSources(connectionString: string, context: WaitUntil): WorkS
     },
   };
 }
+
+export async function revokeGitHubForgeGrant(
+  connectionString: string,
+  context: WaitUntil,
+  environment: UtsEnvironment,
+  grantId: string
+) {
+  return withIdentityStore(connectionString, context, async store => {
+    const result = await store.maybeOne(
+      {
+        text: 'SELECT * FROM uts.revoke_github_user_forge_grant($1, $2)',
+        values: [environment, grantId],
+      },
+      Revoked
+    );
+    if (result === null) throw new Error('GitHub forge retirement returned no row');
+    return result;
+  });
+}

@@ -40,10 +40,13 @@ const base64Url = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64url'
 async function ed25519() {
   const pair = await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']);
   if (!('privateKey' in pair)) throw new Error('no key pair');
+  const exported = await crypto.subtle.exportKey('jwk', pair.privateKey);
+  if (!('x' in exported) || !('d' in exported)) throw new Error('no JWK');
+  const { x, d } = exported;
   return {
     pair,
-    publicJwk: await crypto.subtle.exportKey('jwk', pair.publicKey),
-    privateJwk: await crypto.subtle.exportKey('jwk', pair.privateKey),
+    publicJwk: { kty: 'OKP', crv: 'Ed25519', x },
+    privateJwk: { kty: 'OKP', crv: 'Ed25519', x, d },
   };
 }
 
@@ -73,6 +76,7 @@ describe.skipIf(!databaseUrl)('GitHub credential release to a git-forge workflow
   let webKey: Awaited<ReturnType<typeof ed25519>>;
   let env: Record<string, unknown>;
   const authorizations = new Map<string, string>();
+  let oauthResponse: (() => Promise<Response>) | undefined;
 
   async function stsToken() {
     const now = Math.floor(Date.now() / 1000);
@@ -140,6 +144,7 @@ describe.skipIf(!databaseUrl)('GitHub credential release to a git-forge workflow
         kilo_user_id: userId,
         github_app_type: 'standard',
         credential_source: 'provided_token',
+        connection_generation: randomUUID(),
         github_user_id: githubUserId,
         github_login: `login-${githubUserId}`,
         access_token_encrypted: encryptKeyedEnvelope(
@@ -158,12 +163,17 @@ describe.skipIf(!databaseUrl)('GitHub credential release to a git-forge workflow
   async function bind(userId: string, grantId: string) {
     const authorizationId = authorizations.get(userId);
     if (!authorizationId) throw new Error('not connected');
+    const generation = randomUUID();
     await database.db
-      .delete(user_github_forge_grants)
-      .where(eq(user_github_forge_grants.authorization_id, authorizationId));
-    await database.db
-      .insert(user_github_forge_grants)
-      .values({ authorization_id: authorizationId, grant_id: grantId });
+      .update(user_github_app_tokens)
+      .set({ connection_generation: generation })
+      .where(eq(user_github_app_tokens.id, authorizationId));
+    await database.db.insert(user_github_forge_grants).values({
+      authorization_id: authorizationId,
+      grant_id: grantId,
+      connection_generation: generation,
+      environment: 'development',
+    });
   }
 
   beforeAll(async () => {
@@ -185,6 +195,12 @@ describe.skipIf(!databaseUrl)('GitHub credential release to a git-forge workflow
   });
 
   beforeEach(async () => {
+    oauthResponse = undefined;
+    if (authorizations.size > 0) {
+      await database.db
+        .delete(user_github_forge_grants)
+        .where(inArray(user_github_forge_grants.authorization_id, [...authorizations.values()]));
+    }
     await database.db
       .delete(user_github_app_tokens)
       .where(inArray(user_github_app_tokens.kilo_user_id, [owner, other]));
@@ -202,7 +218,10 @@ describe.skipIf(!databaseUrl)('GitHub credential release to a git-forge workflow
         keys: [{ ...webKey.publicJwk, kid: 'fixture-web-key' }],
       }),
       GITHUB_USER_TOKEN_BEARER_ACCEPT: 'legacy-and-uts',
+      GITHUB_APP_CLIENT_ID: 'fixture-client',
+      GITHUB_OAUTH_BASE_URL: 'http://127.0.0.1:8890',
       STS: testSts({
+        GITHUB_APP_CLIENT_SECRET: 'fixture-app-client-secret',
         USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY: Buffer.from(rsa.privateKey).toString('base64'),
       }),
       USER_GITHUB_APP_TOKEN_ACTIVE_KEY_ID: 'test',
@@ -214,6 +233,8 @@ describe.skipIf(!databaseUrl)('GitHub credential release to a git-forge workflow
       vi.fn(async (input: RequestInfo | URL) => {
         const url = String(input instanceof Request ? input.url : input);
         if (url === `${STS_ISSUERS.staging}/.well-known/jwks.json`) return Response.json(jwks);
+        if (url === 'http://127.0.0.1:8890/login/oauth/access_token' && oauthResponse)
+          return oauthResponse();
         throw new Error('Unexpected network destination');
       })
     );
@@ -222,6 +243,10 @@ describe.skipIf(!databaseUrl)('GitHub credential release to a git-forge workflow
   afterAll(async () => {
     vi.unstubAllGlobals();
     if (!database) return;
+    if (authorizations.size > 0)
+      await database.db
+        .delete(user_github_forge_grants)
+        .where(inArray(user_github_forge_grants.authorization_id, [...authorizations.values()]));
     await database.db.delete(kilocode_users).where(inArray(kilocode_users.id, [owner, other]));
     await database.pool.end();
   });
@@ -263,9 +288,69 @@ describe.skipIf(!databaseUrl)('GitHub credential release to a git-forge workflow
       .select()
       .from(user_github_forge_grants)
       .where(eq(user_github_forge_grants.grant_id, second));
-    expect(bindings).toEqual([]);
+    expect(bindings).toHaveLength(1);
     expect((await release(await workflowToken(owner, second))).status).toBe(403);
   });
+
+  it.each(['refresh', 'concurrent reconnect'] as const)(
+    'keeps the original connection fence after %s',
+    async scenario => {
+      const grant = randomUUID();
+      await bind(owner, grant);
+      const authorizationId = authorizations.get(owner);
+      if (!authorizationId) throw new Error('test connection absent');
+      const encrypted = encryptKeyedEnvelope(
+        'synthetic-refresh-material',
+        'github-user-token-rsa-aes-256-gcm',
+        { keyId: 'test', publicKeyPem: rsa.publicKey },
+        `github-user-authorization:v1:${owner}:standard:7001:refresh`
+      );
+      await database.db
+        .update(user_github_app_tokens)
+        .set({
+          credential_source: 'github_app',
+          refresh_token_encrypted: encrypted,
+          refresh_token_expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+          access_token_expires_at: new Date(Date.now() - 60_000).toISOString(),
+        })
+        .where(eq(user_github_app_tokens.id, authorizationId));
+      const refreshed = {
+        access_token: 'synthetic-fresh-access-material',
+        refresh_token: 'synthetic-fresh-refresh-material',
+        expires_in: 3600,
+        refresh_token_expires_in: 86400,
+      };
+      oauthResponse = async () => {
+        if (scenario === 'concurrent reconnect') {
+          // A replacement commits while the first operation waits on the upstream response.
+          // No binding writes: this is a reconnect with enrollment off.
+          await database.db
+            .update(user_github_app_tokens)
+            .set({
+              connection_generation: randomUUID(),
+              credential_version: 2,
+              credential_source: 'provided_token',
+              access_token_expires_at: null,
+              refresh_token_expires_at: null,
+              refresh_token_encrypted: null,
+            })
+            .where(eq(user_github_app_tokens.id, authorizationId));
+        }
+        return Response.json(refreshed);
+      };
+      const token = await workflowToken(owner, grant);
+      const result = await release(token);
+      if (scenario === 'refresh') {
+        expect(result).toMatchObject({
+          status: 200,
+          body: { connected: true, credentialVersion: 2, token: refreshed.access_token },
+        });
+      } else {
+        expect(result).toEqual({ status: 403, body: { error: 'grant_not_bound' } });
+        expect((await release(token)).status).toBe(403);
+      }
+    }
+  );
 
   it('refuses a revoked grant, a wrong token shape and a disabled row before any release', async () => {
     await bind(owner, FIXTURE_REVOKED_SESSION);
@@ -275,14 +360,29 @@ describe.skipIf(!databaseUrl)('GitHub credential release to a git-forge workflow
     await bind(owner, grant);
     // Another workload's delegation, a browser-session token, an organization and another scope.
     expect(
-      (await release(await workflowToken(owner, grant, { act: { sub: 'security-auto-analysis' }, req: 'security-auto-analysis' }))).status
+      (
+        await release(
+          await workflowToken(owner, grant, {
+            act: { sub: 'security-auto-analysis' },
+            req: 'security-auto-analysis',
+          })
+        )
+      ).status
     ).toBe(403);
     expect(
-      (await release(await workflowToken(owner, grant, { act: undefined, req: undefined, workflow_grant: undefined }))).status
+      (
+        await release(
+          await workflowToken(owner, grant, {
+            act: undefined,
+            req: undefined,
+            workflow_grant: undefined,
+          })
+        )
+      ).status
     ).toBe(401);
-    expect(
-      (await release(await workflowToken(owner, grant, { org: randomUUID() }))).status
-    ).toBe(403);
+    expect((await release(await workflowToken(owner, grant, { org: randomUUID() }))).status).toBe(
+      403
+    );
     expect(
       (
         await release(
@@ -327,12 +427,12 @@ describe.skipIf(!databaseUrl)('GitHub credential release to a git-forge workflow
     const key = await readGitAssertionSigningKey(
       JSON.stringify({ ...webKey.privateJwk, kid: 'fixture-web-key' })
     );
-    const body = JSON.stringify({ op: 'fetch' });
+    const bytes = new Uint8Array(encoder.encode(JSON.stringify({ op: 'fetch' })));
     const assertion = await signGitUserAssertion(
       key,
       { kiloUserId: owner },
       { route: TOKEN_PATH, environment: 'staging' },
-      encoder.encode(body)
+      bytes
     );
     // With the binding table gone, only a path that never reads it can still answer.
     await database.db.execute(
@@ -357,7 +457,7 @@ describe.skipIf(!databaseUrl)('GitHub credential release to a git-forge workflow
       key,
       { kiloUserId: owner },
       { route: TOKEN_PATH, environment: 'staging' },
-      encoder.encode(body)
+      bytes
     );
     expect((await release(again)).status).toBe(401);
   });

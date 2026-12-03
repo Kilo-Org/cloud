@@ -1,8 +1,12 @@
 CREATE TABLE "user_github_forge_grants" (
-	"authorization_id" uuid PRIMARY KEY NOT NULL,
-	"grant_id" uuid NOT NULL,
-	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
-	CONSTRAINT "UQ_user_github_forge_grants_grant_id" UNIQUE("grant_id")
+	"grant_id" uuid PRIMARY KEY NOT NULL,
+	"authorization_id" uuid NOT NULL,
+	"connection_generation" uuid NOT NULL,
+	"environment" text NOT NULL,
+	"next_retire_attempt_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "UQ_user_github_forge_grants_generation" UNIQUE("connection_generation")
 );
 --> statement-breakpoint
-ALTER TABLE "user_github_forge_grants" ADD CONSTRAINT "user_github_forge_grants_authorization_id_user_github_app_tokens_id_fk" FOREIGN KEY ("authorization_id") REFERENCES "public"."user_github_app_tokens"("id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "user_github_app_tokens" ADD COLUMN "connection_generation" uuid;--> statement-breakpoint
+CREATE INDEX "idx_user_github_forge_grants_retirement" ON "user_github_forge_grants" USING btree ("environment","next_retire_attempt_at","grant_id");--> statement-breakpoint
+CREATE INDEX "idx_user_github_forge_grants_authorization" ON "user_github_forge_grants" USING btree ("authorization_id");

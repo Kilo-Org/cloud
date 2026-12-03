@@ -5,8 +5,8 @@ import { captureException } from '@sentry/nextjs';
 import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { kilocode_users, user_github_app_tokens, user_github_forge_grants } from '@kilocode/db/schema';
-import { githubUserTokenIssuer } from './forge-grant';
+import { kilocode_users, user_github_app_tokens } from '@kilocode/db/schema';
+import { retireGitHubForgeGrants, type GitHubForgeGrantConsent } from './forge-grant';
 import { getGitHubAppCredentials, type GitHubAppType } from './app-selector';
 import {
   disconnectStoredGitHubUserAuthorization,
@@ -136,7 +136,7 @@ export async function exchangeAndStoreGitHubUserAuthorization(input: {
   code: string;
   codeVerifier: string;
   expected: GitHubIdentityPrecondition;
-  forgeGrantConsent?: () => Promise<string | null>;
+  forgeGrantConsent?: GitHubForgeGrantConsent;
 }) {
   const { tokens, user } = await exchangeGitHubUserAuthorizationCode(
     input.code,
@@ -249,6 +249,7 @@ export async function disconnectGitHubUserAuthorization(
     // partway, so the local cache entry is never trusted afterwards.
     evictGitHubUserAccessTokenCache(kiloUserId);
   }
+  if (expected.authorizationId !== null) await retireGitHubForgeGrants(expected.authorizationId);
 }
 
 export async function revokeStoredGitHubUserAuthorization(
@@ -269,12 +270,7 @@ export async function revokeStoredGitHubUserAuthorization(
     )
     .returning({ id: user_github_app_tokens.id, kiloUserId: user_github_app_tokens.kilo_user_id });
   if (!authorization) return null;
-  // The revoked connection keeps no grant: only a new connect (a new consent) binds one again.
-  if (githubUserTokenIssuer() !== 'legacy') {
-    await db
-      .delete(user_github_forge_grants)
-      .where(eq(user_github_forge_grants.authorization_id, authorization.id));
-  }
   evictGitHubUserAccessTokenCache(authorization.kiloUserId);
+  await retireGitHubForgeGrants(authorization.id);
   return { kiloUserId: authorization.kiloUserId };
 }

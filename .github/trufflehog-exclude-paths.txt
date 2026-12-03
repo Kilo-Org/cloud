@@ -124,3 +124,11 @@ scripts/secrets-migration/batch-copy/vercel-export-build\.test\.mjs
 # UTS migration-gate fixtures use only disposable Postgres containers with synthetic logins.
 # The credential-shaped fixture URLs remain in branch history.
 ^services/uts/test/migration-gate\.sh$
+
+# GitLab review fixtures. The GitLab detector reads any 20-22 character word near
+# "gitlab" as a token, so it reports the identifier platformIntegrationId in
+# code-reviews.test.ts and the synthetic webhook secret "fixture-webhook-secret"
+# in validate-link/route.test.ts. Earlier commits on the branch carry both
+# fixtures, so exclude the fixture paths so those commits do not fail the scan.
+apps/web/src/lib/code-reviews/db/code-reviews\.test\.ts
+apps/web/src/app/api/internal/work-grants/validate-link/route\.test\.ts

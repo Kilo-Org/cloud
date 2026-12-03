@@ -10,7 +10,7 @@ import {
 import { TestDatabase, sqlStateOf } from './harness';
 
 /**
- * The runtime Session Ingest parents (migration 0055): a parent kind registers and ends its lease
+ * The runtime Session Ingest parents (migration 0046): a parent kind registers and ends its lease
  * as the owner, and the app login mints only through `uts.mint_session_ingest_runtime_token`.
  */
 

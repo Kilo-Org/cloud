@@ -4,7 +4,7 @@ import { type IdentityStore, type WaitUntil, withIdentityStore } from '../db/cli
 
 /**
  * The runtime Session Ingest mint's one statement, `uts.mint_session_ingest_runtime_token`
- * (migration `0055_session_ingest_runtime_parents.sql`): the parent lease is live and bound to the
+ * (migration `0046_session_ingest_runtime_parents.sql`): the parent lease is live and bound to the
  * workload, environment, root session and organization of the request, and its account is still
  * eligible.
  */

@@ -5,7 +5,7 @@ import { addPushToStartTokenListener } from 'expo-widgets';
 
 import { getActiveAgentsLiveActivity } from '@/glanceable-ios/active-agents-live-activity';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
-import { currentDeliveryOwner, type DeliveryOwner } from '@/lib/auth/delivery-versions';
+import { backgroundDeliveryOwner, type DeliveryOwner } from '@/lib/auth/delivery-versions';
 import { unregisterActivityTokensAndTombstone } from '@/lib/auth/logout-cleanup';
 import {
   attemptLogoutReconciliation,
@@ -228,12 +228,13 @@ const delivery: GlanceableDelivery = {
 
   async unregisterTokens(lifetime, activityToken, reconnect) {
     const authEpoch = currentAuthEpoch();
-    // The account this teardown retires for, before any token or identity read.
-    const owner = currentDeliveryOwner();
     if (lifetime === 'session') {
       // A session card end retires its own token only; the aggregate card keeps its registration.
       return unregisterSessionActivityToken(activityToken);
     }
+    // The account this teardown retires for, captured before any token or
+    // identity read: the signed-in account, or a cold process's stored grant.
+    const ownerRead = backgroundDeliveryOwner();
     const includeScope = lifetime !== 'activity';
     let instance = observation.binding?.instance ?? null;
     if (Platform.OS === 'ios' && instance === null && activityToken === undefined) {
@@ -271,6 +272,7 @@ const delivery: GlanceableDelivery = {
       if (!isCurrentAuthEpoch(authEpoch)) {
         return { ok: true, tokens: [] };
       }
+      const owner = await ownerRead;
       const capturedToken = await nativeToken;
       if (capturedToken) {
         activityTokens.add(capturedToken);

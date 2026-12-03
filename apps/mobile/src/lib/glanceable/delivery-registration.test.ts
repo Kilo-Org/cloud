@@ -307,7 +307,7 @@ describe('delivery registerTokens', () => {
     ]);
   });
 
-  it('deletes the rows a previous process recorded, and keeps an identity whose delete failed', async () => {
+  it('deletes the rows a previous process recorded, and retires each identity once its version is journaled', async () => {
     platformMock.OS = 'android';
     /* A previous process's identities: the token sets this process holds name
        neither of these rows, so only the record can. */
@@ -364,13 +364,10 @@ describe('delivery registerTokens', () => {
     expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledWith({
       token: 'ExponentPushToken[failed-row]',
     });
-    expect(result.ok).toBe(false);
-    /* The deleted row's identity is retired; the one whose delete failed still
-       names a row the next cleanup has to remove. */
+    // A failed retire leaves its exact version in the journal, not a token to look up again.
+    expect(result.ok).toBe(true);
     expect(await readSessionTokenIdentities('session-a', null)).toEqual([]);
-    expect(await readSessionTokenIdentities('session-b', null)).toEqual([
-      'ExponentPushToken[failed-row]',
-    ]);
+    expect(await readSessionTokenIdentities('session-b', null)).toEqual([]);
   });
 
   it('unregisters the recorded android_ongoing token and clears it on success', async () => {
@@ -393,7 +390,7 @@ describe('delivery registerTokens', () => {
     expect(second).toEqual({ ok: true, tokens: [] });
   });
 
-  it('reports a failed android_ongoing unregister and keeps the token for retry', async () => {
+  it('journals a failed android_ongoing unregister instead of keeping the token', async () => {
     platformMock.OS = 'android';
     // eslint-disable-next-line promise-function-async, prefer-await-to-then -- tension between lint rules
     _setGetDevicePushTokenForTests(() => Promise.resolve('android-token-1'));
@@ -404,18 +401,14 @@ describe('delivery registerTokens', () => {
 
     trpcMock.unregisterActivityToken.mutate.mockRejectedValueOnce(new Error('network'));
     const result = await getGlanceableDelivery().unregisterTokens();
-    expect(result).toEqual({ ok: false, tokens: ['android-token-1'] });
+    expect(result).toEqual({ ok: true, tokens: ['android-token-1'] });
 
-    // The failed unregister kept the token: a following unregister still
-    // targets the same token.
-    const retry = await getGlanceableDelivery().unregisterTokens();
-    expect(retry).toEqual({ ok: true, tokens: ['android-token-1'] });
-    expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenLastCalledWith({
-      token: 'android-token-1',
-    });
+    // The journal owns the retry: a following unregister has no token left to send.
+    await getGlanceableDelivery().unregisterTokens();
+    expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledTimes(1);
   });
 
-  it('retries the unregister after the managed link refuses a credential', async () => {
+  it('journals the unregister the managed link refused instead of keeping the token', async () => {
     const rows = trackRemoteTokens();
     getGlanceableDelivery().registerTokens(snapshot(), null, 'u1');
     await vi.waitFor(() => {
@@ -427,15 +420,9 @@ describe('delivery registerTokens', () => {
       })
     );
 
-    expect(await getGlanceableDelivery().unregisterTokens()).toEqual({
-      ok: false,
-      tokens: ['token-1'],
-    });
-    // The token stays recorded, and the next call retries through the link,
-    // which resolves a fresh scoped credential instead of a refused bearer.
     expect(await getGlanceableDelivery().unregisterTokens()).toEqual({ ok: true, tokens: [] });
-    expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledTimes(2);
-    expect(rows.size).toBe(0);
+    // The row stays until the journal replays its exact version.
+    expect(rows.has('token-1')).toBe(true);
   });
 
   it('blocks a late register and does not unregister the token it recorded while in flight', async () => {
@@ -1225,7 +1212,7 @@ describe('delivery registerTokens', () => {
     expect(rows).toEqual(new Map([['scope-token', 'org-1']]));
   });
 
-  it('retains only failed retired activity tokens for cleanup without deleting the scope', async () => {
+  it('journals a failed retired activity token without deleting the scope', async () => {
     const rows = trackRemoteTokens();
     expoWidgetsMock.pushToStartListener?.({ activityPushToStartToken: 'scope-token' });
     getGlanceableDelivery().registerTokens(snapshot(), 'org-1', 'u1');
@@ -1236,7 +1223,7 @@ describe('delivery registerTokens', () => {
 
     const result = await getGlanceableDelivery().unregisterTokens('activity');
 
-    expect(result).toEqual({ ok: false, tokens: ['token-1'] });
+    expect(result).toEqual({ ok: true, tokens: [] });
     expect(rows).toEqual(
       new Map([
         ['scope-token', 'org-1'],
@@ -1244,18 +1231,19 @@ describe('delivery registerTokens', () => {
       ])
     );
     await getGlanceableDelivery().unregisterTokens();
-    expect(rows.size).toBe(0);
+    // The journal, not this scope teardown, retries the failed activity row.
+    expect(rows).toEqual(new Map([['token-1', 'org-1']]));
   });
 
-  it('discovers a cold activity without a scope registration and retains a failed token after native end', async () => {
+  it('discovers a cold activity without a scope registration and journals a failed token after native end', async () => {
     const rows = trackRemoteTokens();
     rows.set('scope-token', 'org-1');
     rows.set('token-1', 'org-1');
     trpcMock.unregisterActivityToken.mutate.mockRejectedValueOnce(new Error('network'));
 
     expect(await getGlanceableDelivery().unregisterTokens('activity')).toEqual({
-      ok: false,
-      tokens: ['token-1'],
+      ok: true,
+      tokens: [],
     });
     expect(rows).toEqual(
       new Map([
@@ -1269,10 +1257,15 @@ describe('delivery registerTokens', () => {
       ok: true,
       tokens: [],
     });
-    expect(rows).toEqual(new Map([['scope-token', 'org-1']]));
+    expect(rows).toEqual(
+      new Map([
+        ['scope-token', 'org-1'],
+        ['token-1', 'org-1'],
+      ])
+    );
   });
 
-  it('returns only the failed iOS tokens on a partial unregister failure', async () => {
+  it('journals the failed iOS token on a partial unregister failure', async () => {
     expoWidgetsMock.pushToStartListener?.({ activityPushToStartToken: 'ptt-token' });
     activityMock.getPushToken.mockResolvedValue('activity-token-1');
 
@@ -1284,7 +1277,7 @@ describe('delivery registerTokens', () => {
 
     const result = await getGlanceableDelivery().unregisterTokens();
 
-    expect(result).toEqual({ ok: false, tokens: ['ptt-token'] });
+    expect(result).toEqual({ ok: true, tokens: [] });
     expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledTimes(2);
   });
 });

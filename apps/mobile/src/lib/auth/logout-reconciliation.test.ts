@@ -98,8 +98,8 @@ describe('attemptLogoutReconciliation', () => {
     cleanupMock.readState.corrupt = false;
     cleanupMock.readLogoutCleanupStore.mockImplementation(cleanupMock.defaultStoreRead);
     cleanupMock.writeLogoutCleanupRecords.mockResolvedValue(undefined);
-    // No journal can hold a version here, so nothing is sent and the record stays owed.
-    journalMock.journalDeliveryVersions.mockRejectedValue(new Error('journal unavailable'));
+    // The journal holds every observed version before its retire is sent.
+    journalMock.journalDeliveryVersions.mockResolvedValue(undefined);
     journalMock.settleDeliveryVersions.mockResolvedValue(undefined);
     setManagedAuthOwner({ kind: 'account', userId: 'u1', epoch: currentAuthEpoch() });
     // Each token names one owned row, observed at version 1.
@@ -269,7 +269,7 @@ describe('attemptLogoutReconciliation', () => {
     ]);
   });
 
-  it('keeps the token that rejects and drops the token that unregistered', async () => {
+  it('journals the version whose retire rejects instead of keeping its token', async () => {
     cleanupMock.readState.records = [
       makeRecord({ pushTokens: ['push-ok', 'push-failed'], pushLookupPending: false }),
     ];
@@ -285,10 +285,14 @@ describe('attemptLogoutReconciliation', () => {
 
     const outcome = await attemptLogoutReconciliation('u1');
 
-    expect(outcome).toEqual({ kind: 'attempted', tombstoneDeleted: false });
-    expect(cleanupMock.writeLogoutCleanupRecords).toHaveBeenCalledWith([
-      makeRecord({ pushTokens: ['push-failed'], pushLookupPending: false }),
-    ]);
+    expect(outcome).toEqual({ kind: 'attempted', tombstoneDeleted: true });
+    expect(journalMock.journalDeliveryVersions).toHaveBeenCalledWith('u1', {
+      expo: [{ id: 'id:push-failed', updatedAt: '1' }],
+    });
+    expect(journalMock.settleDeliveryVersions).not.toHaveBeenCalledWith('u1', {
+      expo: [{ id: 'id:push-failed', updatedAt: '1' }],
+    });
+    expect(cleanupMock.writeLogoutCleanupRecords).toHaveBeenCalledWith([]);
   });
 
   it('unregisters each recorded activity token and clears the record when all succeed', async () => {
@@ -319,7 +323,7 @@ describe('attemptLogoutReconciliation', () => {
     expect(cleanupMock.writeLogoutCleanupRecords).toHaveBeenCalledWith([]);
   });
 
-  it('keeps the record when the recorded activity retire rejects', async () => {
+  it('leaves the versions of a rejected activity retire in the journal, not the record', async () => {
     cleanupMock.readState.records = [
       makeRecord({
         pushLookupPending: false,
@@ -331,18 +335,13 @@ describe('attemptLogoutReconciliation', () => {
 
     const outcome = await attemptLogoutReconciliation('u1');
 
-    expect(outcome).toEqual({ kind: 'attempted', tombstoneDeleted: false });
+    expect(outcome).toEqual({ kind: 'attempted', tombstoneDeleted: true });
     expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledTimes(1);
-    expect(cleanupMock.writeLogoutCleanupRecords).toHaveBeenCalledWith([
-      makeRecord({
-        pushLookupPending: false,
-        needsActivityUnregister: true,
-        activityTokens: ['activity-1', 'activity-2'],
-      }),
-    ]);
+    expect(journalMock.settleDeliveryVersions).toHaveBeenCalledWith('u1', { activity: [] });
+    expect(cleanupMock.writeLogoutCleanupRecords).toHaveBeenCalledWith([]);
   });
 
-  it('clears the activity part after success while the push part stays outstanding', async () => {
+  it('clears both parts once the rejected push version is journaled', async () => {
     const failedAt = Date.now();
     cleanupMock.readState.records = [
       makeRecord({
@@ -358,21 +357,12 @@ describe('attemptLogoutReconciliation', () => {
 
     const outcome = await attemptLogoutReconciliation('u1');
 
-    expect(outcome).toEqual({ kind: 'attempted', tombstoneDeleted: false });
+    expect(outcome).toEqual({ kind: 'attempted', tombstoneDeleted: true });
     expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledWith(
       { registrations: [{ id: 'id:activity-1', updatedAt: '1' }] },
       { signal: undefined }
     );
-    expect(cleanupMock.writeLogoutCleanupRecords).toHaveBeenCalledWith([
-      {
-        userId: 'u1',
-        pushTokens: ['push-stored'],
-        pushLookupPending: false,
-        needsActivityUnregister: false,
-        activityTokens: [],
-        failedAt,
-      },
-    ]);
+    expect(cleanupMock.writeLogoutCleanupRecords).toHaveBeenCalledWith([]);
   });
 
   it('reconciles the record of an unknown identity under the signed-in account', async () => {

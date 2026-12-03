@@ -70,7 +70,9 @@ async function flush(): Promise<void> {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  const stored = new Map([[WIDGET_STORE_CLASS_MARKER.key, WIDGET_STORE_CLASS_MARKER.value]]);
+  const stored = new Map<string, string>([
+    [WIDGET_STORE_CLASS_MARKER.key, WIDGET_STORE_CLASS_MARKER.value],
+  ]);
   _setSessionTokenIdentityStoreForTests({
     getItemAsync: (key: string) => Promise.resolve(stored.get(key) ?? null),
     setItemAsync: (key: string, value: string) => {

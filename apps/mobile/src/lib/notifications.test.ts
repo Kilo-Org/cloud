@@ -215,7 +215,11 @@ vi.mock('@/lib/trpc', async () => {
   };
 });
 vi.mock('@/lib/auth/uts-stored-grant-owner', () => ({
-  loadStoredGrantOwner: () => Promise.resolve(null),
+  // A cold process owns the stored grant's account.
+  loadStoredGrantOwner: async () => {
+    const { currentAuthEpoch } = await import('@/lib/auth/auth-epoch');
+    return { userId: 'u1', epoch: currentAuthEpoch() };
+  },
 }));
 vi.mock('@/lib/auth/delivery-journal', () => ({
   journalDeliveryVersions: () => Promise.resolve(),
@@ -2425,7 +2429,7 @@ describe('a headless session_live_update push', () => {
 
     await deliver('session-9');
 
-    expect(sessionPush.releaseAndroidSessionToken).toHaveBeenCalledExactlyOnceWith('session-9', null);
+    expect(sessionPush.releaseAndroidSessionToken).toHaveBeenCalledExactlyOnceWith('session-9', expect.anything());
   });
 
   it('awaits the end release without starting a second release that supersedes it', async () => {

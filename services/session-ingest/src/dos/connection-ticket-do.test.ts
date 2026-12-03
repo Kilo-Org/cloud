@@ -75,6 +75,55 @@ describe('ConnectionTicketDO', () => {
     expect(getAlarm()).toBe(expiresAt);
   });
 
+  it('logs each completed phase even when the next storage operation is still pending', async () => {
+    const { storage, store, getAlarm } = makeStorage();
+    const instance = new ConnectionTicketDO({ storage } as never, {} as never);
+    const put = storage.put;
+    const setAlarm = storage.setAlarm;
+    vi.spyOn(storage, 'put').mockImplementation(async (key, value) => {
+      await new Promise(resolve => setTimeout(resolve, 2_500));
+      await put(key, value);
+    });
+    vi.spyOn(storage, 'setAlarm').mockImplementation(async at => {
+      await new Promise(resolve => setTimeout(resolve, 600));
+      await setAlarm(at);
+    });
+    const info = vi.spyOn(console, 'info').mockImplementation(() => undefined);
+    vi.useFakeTimers();
+    try {
+      const start = Date.now();
+      const expiresAt = start + 60_000;
+      const ticket = { tenant: 'account' as const, userId: 'user-1', expiresAt, secret: SECRET };
+      const correlation = { mintId: 'mint-1', attempt: 2 };
+      const checkpoint = { event: 'web_ticket_do_mint_phase', ...correlation };
+      const pending = instance.mint(ticket, correlation);
+      expect(info.mock.calls).toEqual([[{ ...checkpoint, phase: 'entered', atMs: start }]]);
+
+      await vi.advanceTimersByTimeAsync(2_500);
+      expect(store.get('ticket')).toEqual(ticket);
+      expect(getAlarm()).toBeNull();
+      expect(info).toHaveBeenCalledTimes(2);
+      expect(info).toHaveBeenNthCalledWith(2, {
+        ...checkpoint,
+        phase: 'put_complete',
+        atMs: start + 2_500,
+      });
+
+      await vi.advanceTimersByTimeAsync(600);
+      await pending;
+      expect(getAlarm()).toBe(expiresAt);
+      expect(info).toHaveBeenCalledTimes(3);
+      expect(info).toHaveBeenNthCalledWith(3, {
+        ...checkpoint,
+        phase: 'alarm_complete',
+        atMs: start + 3_100,
+      });
+    } finally {
+      vi.useRealTimers();
+      info.mockRestore();
+    }
+  });
+
   it('consumes a fresh ticket once and returns the userId', async () => {
     const { instance } = makeDO();
     await instance.mint({

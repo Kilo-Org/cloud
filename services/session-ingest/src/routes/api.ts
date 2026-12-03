@@ -1986,31 +1986,54 @@ async function mintWebTicket(c: Context<ApiContext>, subscriptionOnly: boolean) 
     c.env.CONNECTION_TICKET_DO,
     subscriptionOnly
   );
+  const mintId = crypto.randomUUID();
+  let attempt = 0;
+  let dispatchedAtMs: number | null = null;
+  let settledAtMs: number | null = null;
+  const timing = (observedAtMs = Date.now()) => ({
+    mintId,
+    attempt,
+    dispatchedAtMs,
+    settledAtMs,
+    observedAtMs,
+  });
+  const startedAtMs = Date.now();
 
   try {
     await withDORetry(
       getStub,
-      stub =>
-        stub.mint({
-          tenant: 'account',
-          userId: kiloUserId,
-          expiresAt,
-          secret,
-          ...(utsSession
-            ? {
-                session: {
-                  sub: kiloUserId,
-                  sid: utsSession.sid,
-                  issuedAt: utsSession.issuedAt,
-                  expiresAt: utsSession.expiresAt,
-                },
-              }
-            : {}),
-        }),
+      async stub => {
+        const correlation = { mintId, attempt: ++attempt };
+        dispatchedAtMs = Date.now();
+        settledAtMs = null;
+        try {
+          await stub.mint(
+            {
+              tenant: 'account',
+              userId: kiloUserId,
+              expiresAt,
+              secret,
+              ...(utsSession
+                ? {
+                    session: {
+                      sub: kiloUserId,
+                      sid: utsSession.sid,
+                      issuedAt: utsSession.issuedAt,
+                      expiresAt: utsSession.expiresAt,
+                    },
+                  }
+                : {}),
+            },
+            correlation
+          );
+        } finally {
+          settledAtMs = Date.now();
+        }
+      },
       'ConnectionTicketDO.mint',
       {
         ...DEFAULT_DO_RETRY_CONFIG,
-        scope: { deadlineAt: Date.now() + WEB_TICKET_MINT_BUDGET_MS },
+        scope: { deadlineAt: startedAtMs + WEB_TICKET_MINT_BUDGET_MS },
       }
     );
   } catch (error) {
@@ -2028,9 +2051,15 @@ async function mintWebTicket(c: Context<ApiContext>, subscriptionOnly: boolean) 
       stage: 'web_ticket_do_mint',
       budget: 'session_ingest_web_ticket_mint',
       outcome: deadlineExceeded ? 'timeout' : retryable ? 'transient_failure' : 'rejected',
+      ...timing(),
     });
     if (!retryable) throw error;
     return c.json({ success: false, error: 'ticket_mint_unavailable' }, 503);
+  }
+
+  const observedAtMs = Date.now();
+  if (observedAtMs - startedAtMs >= WEB_TICKET_MINT_BUDGET_MS / 2) {
+    console.info({ event: 'web_ticket_mint_slow', ...timing(observedAtMs) });
   }
 
   return c.json(

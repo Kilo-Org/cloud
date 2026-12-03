@@ -30,6 +30,7 @@ const ticketStateSchema = z.object({
 
 type TicketState = z.infer<typeof ticketStateSchema>;
 export type TicketMintRequest = TicketState;
+export type TicketMintCorrelation = { mintId: string; attempt: number };
 export type ConnectionTicketConsumeResponse = {
   userId: string;
   tenant: TicketState['tenant'];
@@ -57,9 +58,23 @@ export class ConnectionTicketDO extends DurableObject<Env> {
     });
   }
 
-  async mint(input: TicketMintRequest): Promise<void> {
+  async mint(input: TicketMintRequest, correlation?: TicketMintCorrelation): Promise<void> {
+    const logPhase = (phase: 'entered' | 'put_complete' | 'alarm_complete') => {
+      if (!correlation) return;
+      console.info({
+        event: 'web_ticket_do_mint_phase',
+        mintId: correlation.mintId,
+        attempt: correlation.attempt,
+        phase,
+        atMs: Date.now(),
+      });
+    };
+
+    logPhase('entered');
     await this.ctx.storage.put<TicketState>('ticket', input);
+    logPhase('put_complete');
     await this.ctx.storage.setAlarm(input.expiresAt);
+    logPhase('alarm_complete');
   }
 
   async consume(secret: string): Promise<ConnectionTicketConsumeResponse | null> {

@@ -1620,22 +1620,21 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       await this.ctx.storage.get<unknown>(RUNTIME_AUTHORIZATION_KEY)
     );
     // C5: the allocation admits its sandbox grant before the handle exists; a failed write fails it.
-    if (
-      sandboxGrantSelected(this.env) &&
-      (!authorization.success ||
-        metadata === null ||
-        !(await admitSandboxGrant({
-          env: this.env,
-          ctx: this.ctx,
-          storage: this.ctx.storage,
-          sessionId: metadata.identity.sessionId,
-          authorization: authorization.data,
-          allocationId: fence.allocationId,
-        })))
-    )
-      return null;
-    // A superseded allocation's grant ends now, or from the alarm.
-    await this.retireSandboxGrantsNow(false);
+    if (sandboxGrantSelected(this.env)) {
+      if (!authorization.success || metadata === null) return null;
+      const admission = await admitSandboxGrant({
+        env: this.env,
+        ctx: this.ctx,
+        storage: this.ctx.storage,
+        sessionId: metadata.identity.sessionId,
+        authorization: authorization.data,
+        allocationId: fence.allocationId,
+      });
+      // A superseded allocation's grant ends now, or from the alarm, whatever this admission found.
+      await this.retireSandboxGrantsNow(false);
+      if (admission === 'refused') return { type: 'denied', reason: 'issuer_refused' };
+      if (admission === 'unavailable') return null;
+    }
     return issuePersistedRuntimeProxyGrant({
       env: this.env,
       ctx: this.ctx,

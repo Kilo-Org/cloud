@@ -106,7 +106,7 @@ describe('admitSandboxGrant', () => {
         'alloc-1',
         authorization({ organizationId: '44444444-4444-4444-8444-444444444444' })
       )
-    ).toBe(true);
+    ).toBe('admitted');
     expect(request).toHaveBeenCalledWith(
       env,
       '/internal/sandbox-grants',
@@ -128,7 +128,7 @@ describe('admitSandboxGrant', () => {
     const storage = memory();
     request.mockResolvedValueOnce({ status: 'ok', body: { grant_id: GRANT } });
     await admit(storage, 'alloc-1');
-    expect(await admit(storage, 'alloc-1')).toBe(true);
+    expect(await admit(storage, 'alloc-1')).toBe('admitted');
     expect(request).toHaveBeenCalledTimes(1);
   });
 
@@ -137,7 +137,7 @@ describe('admitSandboxGrant', () => {
     request.mockResolvedValueOnce({ status: 'ok', body: { grant_id: GRANT } });
     await admit(storage, 'alloc-1');
     request.mockResolvedValueOnce({ status: 'ok', body: { grant_id: NEXT } });
-    expect(await admit(storage, 'alloc-2')).toBe(true);
+    expect(await admit(storage, 'alloc-2')).toBe('admitted');
     expect(request.mock.calls[1][3]).toMatchObject({
       session_id: 'session-1:1',
       allocation_id: 'alloc-2',
@@ -169,16 +169,16 @@ describe('admitSandboxGrant', () => {
       authorization({ delegationExpiresAt: new Date(NOW + 30_000).toISOString() }),
     ],
   ])('materializes nothing for %s', async (_, auth) => {
-    expect(await admit(memory(), 'alloc-1', auth)).toBe(false);
+    expect(await admit(memory(), 'alloc-1', auth)).toBe('refused');
     expect(request).not.toHaveBeenCalled();
   });
 
   it('fails the launch on refusal and moves past the refused key', async () => {
     const storage = memory();
     request.mockResolvedValueOnce({ status: 'denied' });
-    expect(await admit(storage, 'alloc-1')).toBe(false);
+    expect(await admit(storage, 'alloc-1')).toBe('refused');
     request.mockResolvedValueOnce({ status: 'unavailable' });
-    expect(await admit(storage, 'alloc-1')).toBe(false);
+    expect(await admit(storage, 'alloc-1')).toBe('unavailable');
     expect(request.mock.calls[1][3]).toMatchObject({ session_id: 'session-1:1' });
   });
 });

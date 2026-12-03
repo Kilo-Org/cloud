@@ -251,9 +251,12 @@ describe('C5 sandbox grant through the Session DO', () => {
     ).resolves.toBeNull();
   });
 
-  it('gives a blocked owner no handle', async () => {
+  it('gives a blocked owner a terminal refusal and no handle', async () => {
     const { stub, state } = await launch(BLOCKED_OWNER);
-    await expect(stub.issueRuntimeCredentialProxyGrant(fence('alloc_1'))).resolves.toBeNull();
+    await expect(stub.issueRuntimeCredentialProxyGrant(fence('alloc_1'))).resolves.toEqual({
+      type: 'denied',
+      reason: 'issuer_refused',
+    });
     expect((await state())?.current ?? null).toBeNull();
   });
 

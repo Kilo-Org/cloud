@@ -83,7 +83,8 @@ export function sandboxGrantScope(
 /**
  * Records the grant for one allocation before its handle is issued. A replay for the same
  * authorization and allocation keeps the recorded grant and its original expiry; a new
- * allocation or authorization supersedes it. `false` fails the handle issuance.
+ * allocation or authorization supersedes it. `refused` is terminal for this allocation (UTS or the
+ * stored authorization refuses the grant); `unavailable` is retryable. Either fails the handle.
  */
 export async function admitSandboxGrant(input: {
   env: SandboxGrantEnv;
@@ -93,7 +94,7 @@ export async function admitSandboxGrant(input: {
   authorization: RuntimeAuthorization;
   allocationId: string;
   now?: number;
-}): Promise<boolean> {
+}): Promise<'admitted' | 'refused' | 'unavailable'> {
   const now = input.now ?? Date.now();
   const { authorization } = input;
   // The grant acts for the owner alone; a delegated actor has no sandbox grant.
@@ -101,12 +102,12 @@ export async function admitSandboxGrant(input: {
     authorization.state !== 'active' ||
     authorization.userId !== authorization.authorizationUserId
   )
-    return false;
+    return 'refused';
   const ttl = Math.min(
     UTS_SANDBOX_GRANT_MAX_TTL_SECONDS,
     Math.floor((Date.parse(authorization.delegationExpiresAt) - now) / 1000)
   );
-  if (!(ttl >= UTS_SANDBOX_GRANT_MIN_TTL_SECONDS)) return false;
+  if (!(ttl >= UTS_SANDBOX_GRANT_MIN_TTL_SECONDS)) return 'refused';
 
   let state = await readState(input.storage);
   const held = state.current;
@@ -116,7 +117,7 @@ export async function admitSandboxGrant(input: {
     held.allocationId === input.allocationId &&
     held.expiresAt > now
   )
-    return true;
+    return 'admitted';
   if (held !== null) {
     state = {
       generation: state.generation + 1,
@@ -149,11 +150,11 @@ export async function admitSandboxGrant(input: {
       ...state,
       generation: state.generation + 1,
     });
-    return false;
+    return 'refused';
   }
-  if (answer.status !== 'ok') return false;
+  if (answer.status !== 'ok') return 'unavailable';
   const issued = SandboxGrantResponseSchema.safeParse(answer.body);
-  if (!issued.success) return false;
+  if (!issued.success) return 'unavailable';
   await input.storage.put(UTS_SANDBOX_GRANT_KEY, {
     ...state,
     current: {
@@ -164,7 +165,7 @@ export async function admitSandboxGrant(input: {
       expiresAt: now + ttl * 1000,
     },
   });
-  return true;
+  return 'admitted';
 }
 
 /**

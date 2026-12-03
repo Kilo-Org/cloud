@@ -140,6 +140,12 @@ export const KILO_MCP_CATALOG_READ_SCOPE = 'kilo-mcp:catalog.read';
  * or billing data. Minted only by the broker exchange, with `act` naming Kilo MCP.
  */
 export const KILO_API_MCP_READ_SCOPE = 'kilo-api:mcp.read';
+export const KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE =
+  'kilo-api:cloud-agent.pending-interactions.read';
+export const KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE =
+  'kilo-mcp:cloud-agent.pending-interactions.read';
+export const KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE =
+  'kilo-api:mcp.cloud-agent.pending-interactions.read';
 /**
  * The web app's Kilo Chat credential: the browser session mints it for the Kilo Chat service
  * origin, and that service takes it on every chat read and write.
@@ -320,6 +326,10 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   // The extension's Cloud Agent session actions: prepare, send, answer, interrupt, reject.
   'kilo-api:cloud-agent.sessions.write': firstPartyScope(KILO_API_AUDIENCE, [EXTENSION], {
     requiresSession: true,
+  }),
+  [KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE]: firstPartyScope(KILO_API_AUDIENCE, [MOBILE], {
+    requiresSession: true,
+    orgRoles: 'any',
   }),
   'kilo-api:auto-routing.read': firstPartyScope(KILO_API_AUDIENCE, [CLI], {
     requiresSession: false,
@@ -510,6 +520,25 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     issuance: 'token_exchange',
     delegatesTo: [],
     consentText: null,
+  },
+  [KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE]: {
+    ...firstPartyScope(KILO_MCP_AUDIENCE, [THIRD_PARTY_CLIENTS], {
+      requiresSession: false,
+      orgRoles: 'any',
+    }),
+    thirdPartySafe: true,
+    delegatesTo: [KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE],
+    consentText: 'Read pending Cloud Agent interactions in the selected organization',
+  },
+  [KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE]: {
+    ...firstPartyScope(KILO_API_AUDIENCE, [THIRD_PARTY_CLIENTS], {
+      requiresSession: false,
+      lifetimeSeconds: SHORT_LIFETIME_SECONDS,
+      orgRoles: 'any',
+    }),
+    thirdPartySafe: true,
+    delegable: true,
+    issuance: 'token_exchange',
   },
 };
 

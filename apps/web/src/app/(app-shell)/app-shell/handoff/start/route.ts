@@ -30,33 +30,53 @@ function isDocumentNavigation(request: NextRequest): boolean {
 }
 
 /**
+ * Whether the request is the user's own tap on a page of this origin: the only
+ * request that may mint. A direct navigation, a fetch, a frame, a prefetch or a
+ * navigation from another site does not qualify.
+ */
+function isUserNavigationFromThisOrigin(request: NextRequest): boolean {
+  return (
+    request.headers.get('sec-fetch-site') === 'same-origin' &&
+    isDocumentNavigation(request) &&
+    request.headers.get('sec-fetch-user') === '?1' &&
+    isSameOriginNavigation(request)
+  );
+}
+
+/** The validated target, or null when a field is missing, invalid or repeated. */
+function parseTarget(params: URLSearchParams) {
+  const keys = [...params.keys()];
+  if (new Set(keys).size !== keys.length) return null;
+  const target = appShellTargetSchema.safeParse(Object.fromEntries(params));
+  return target.success ? target.data : null;
+}
+
+/**
  * The native app opens this URL in the system browser. The browser's own UTS
- * session mints the hand-off, so the URL carries no credential. Only a
- * same-origin or direct navigation mints. A navigation from outside this
- * origin, such as the app's own Custom Tab open, never mints: a signed-out
- * browser goes to sign in and a browser with a UTS session goes to a page whose
- * button starts the same-origin navigation; both come back here. Any other
+ * session mints the hand-off, so the URL carries no credential. Only the user's
+ * tap on a page of this origin mints. Any other navigation never mints: a
+ * signed-out browser goes to sign in and a browser with a UTS session goes to
+ * the Continue page, whose button is that tap; both come back here. Any other
  * refusal lands on the terminal shell page.
  */
 export async function GET(request: NextRequest) {
   let destination = APP_SHELL_EXPIRED_PATH;
-  const target = appShellTargetSchema.safeParse(Object.fromEntries(request.nextUrl.searchParams));
-  const sameOrigin = isSameOriginNavigation(request);
+  const target = parseTarget(request.nextUrl.searchParams);
   if (
-    target.success &&
+    target &&
     !request.headers.has('authorization') &&
-    (sameOrigin || isDocumentNavigation(request))
+    (isSameOriginNavigation(request) || isDocumentNavigation(request))
   ) {
-    const browser = sameOrigin
+    const browser = isUserNavigationFromThisOrigin(request)
       ? await readScopedUtsBrowserSession(request.headers.get('cookie'))
       : null;
     if (browser?.status === 'active') {
       try {
-        const organizationId = organizationIdOfTarget(target.data);
+        const organizationId = organizationIdOfTarget(target);
         if (organizationId) await ensureMemberOrganizationAccess(browser.user, organizationId);
         const token = await createAppShellHandoff({
           userId: browser.user.id,
-          targetPath: buildAppShellTargetPath(target.data),
+          targetPath: buildAppShellTargetPath(target),
           utsSessionId: browser.sessionId,
         });
         destination = `${APP_SHELL_HANDOFF_PATH}?${new URLSearchParams({ token })}`;
@@ -66,11 +86,11 @@ export async function GET(request: NextRequest) {
       }
     } else if (browser === null) {
       const state = await getBrowserSessionState();
-      const query = request.nextUrl.search;
+      const query = `?${new URLSearchParams(Object.entries(target).filter((entry): entry is [string, string] => entry[1] !== undefined))}`;
       if (state.status === 'signed_out' || state.status === 'ended') {
         const callbackPath = `${request.nextUrl.pathname}${query}`;
         destination = `/users/sign_in?${new URLSearchParams({ callbackPath })}`;
-      } else if (!sameOrigin && state.status === 'signed_in' && state.family === 'uts') {
+      } else if (state.status === 'signed_in' && state.family === 'uts') {
         destination = `${APP_SHELL_CONTINUE_PATH}${query}`;
       }
     }

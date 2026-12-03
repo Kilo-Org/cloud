@@ -24,11 +24,8 @@ type PageProps = {
  */
 export default async function AppShellContinuePage({ searchParams }: PageProps) {
   const search = await searchParams;
-  const target = appShellTargetSchema.safeParse(
-    Object.fromEntries(
-      Object.entries(search).map(([key, value]) => [key, Array.isArray(value) ? value[0] : value])
-    )
-  );
+  if (Object.values(search).some(value => Array.isArray(value))) redirect(APP_SHELL_EXPIRED_PATH);
+  const target = appShellTargetSchema.safeParse(search);
   if (!target.success) redirect(APP_SHELL_EXPIRED_PATH);
 
   return (

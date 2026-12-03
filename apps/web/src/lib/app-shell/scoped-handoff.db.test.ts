@@ -48,10 +48,20 @@ const APP_ORIGIN = 'http://localhost:3000';
 const START_PATH = '/app-shell/handoff/start?page=connected-accounts';
 const EXPIRED_PATH = '/app-shell/expired';
 
-/** A request the route reads both directly and through `next/headers`. */
+/**
+ * A request the route reads both directly and through `next/headers`. By default
+ * it is the user's tap on a page of this origin, the only request that mints.
+ */
 function browserRequest(path: string, cookie = '', extra: Record<string, string> = {}) {
   const request = new NextRequest(new URL(path, APP_ORIGIN), {
-    headers: { cookie, 'sec-fetch-site': 'none', ...extra },
+    headers: {
+      cookie,
+      'sec-fetch-site': 'same-origin',
+      'sec-fetch-mode': 'navigate',
+      'sec-fetch-dest': 'document',
+      'sec-fetch-user': '?1',
+      ...extra,
+    },
   });
   jest.mocked(headers).mockResolvedValue(request.headers);
   return request;
@@ -327,16 +337,37 @@ describe('app-shell start from the system browser', () => {
     const embedded = { ...CUSTOM_TAB_OPEN, 'sec-fetch-dest': 'iframe' };
     expect(location(await mint(browserRequest(START_PATH, browser, embedded)))).toBe(EXPIRED_PATH);
 
-    const tap = {
-      'sec-fetch-site': 'same-origin',
-      'sec-fetch-mode': 'navigate',
-      'sec-fetch-dest': 'document',
-      'sec-fetch-user': '?1',
-    };
-    const handoff = location(await mint(browserRequest(START_PATH, browser, tap)));
+    const handoff = location(await mint(browserRequest(START_PATH, browser)));
     expect(new URL(handoff, APP_ORIGIN).pathname).toBe('/app-shell/handoff');
     expect(location(await redeem(browserRequest(handoff, browser)))).toBe(
       '/app-shell/connected-accounts'
     );
+  });
+
+  test('only the user tap on a page of this origin mints', async () => {
+    const uts = await installIssuer();
+    delete process.env.APP_SHELL_HANDOFF_ISSUER;
+    const user = await insertTestUser();
+    const browser = await signIn(uts, user.id);
+    const continuePath = '/app-shell/handoff/continue?page=connected-accounts';
+    const notTaps: Record<string, string>[] = [
+      { 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty', 'sec-fetch-user': '' },
+      { 'sec-fetch-dest': 'iframe' },
+      { 'sec-fetch-site': 'none' },
+      { 'sec-fetch-user': '' },
+    ];
+    for (const headers of notTaps) {
+      expect(location(await mint(browserRequest(START_PATH, browser, headers)))).toBe(continuePath);
+    }
+  });
+
+  test('a repeated target field is refused', async () => {
+    const uts = await installIssuer();
+    delete process.env.APP_SHELL_HANDOFF_ISSUER;
+    const user = await insertTestUser();
+    const browser = await signIn(uts, user.id);
+    const repeated = `${START_PATH}&page=github-app`;
+    expect(location(await mint(browserRequest(repeated, browser)))).toBe(EXPIRED_PATH);
+    expect(location(await mint(browserRequest(repeated, '', CUSTOM_TAB_OPEN)))).toBe(EXPIRED_PATH);
   });
 });

@@ -153,6 +153,7 @@ const serviceMeta: Record<string, ServiceMeta> = {
   'cloud-agent-next': {
     group: 'cloud-agent',
     dependsOn: [
+      'sts',
       'postgres',
       'nextjs',
       'cloudflare-session-ingest',

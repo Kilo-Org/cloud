@@ -16,6 +16,8 @@ import type { CallbackJob, CallbackTarget } from './types.js';
  */
 export type CallbackSenderAuthEnv = {
   STS?: MintBinding;
+  ENVIRONMENT?: string;
+  KILOCODE_BACKEND_BASE_URL?: string;
   CALLBACK_SENDER_AUTH_WEB?: string;
   CALLBACK_SENDER_AUTH_CODE_REVIEW?: string;
   CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST?: string;
@@ -110,8 +112,8 @@ export const CALLBACK_ROUTES: readonly CallbackRoute[] = [
   },
 ];
 
-/** The route `url` names exactly: https, no userinfo, a listed origin and path. */
-export function callbackRouteOf(url: string): CallbackRoute | null {
+/** Exact path and origin, without userinfo. Only development can supply a local review origin. */
+export function callbackRouteOf(url: string, developmentWebOrigin?: string): CallbackRoute | null {
   let parsed: URL;
   try {
     parsed = new URL(url);
@@ -121,7 +123,11 @@ export function callbackRouteOf(url: string): CallbackRoute | null {
   if (parsed.username !== '' || parsed.password !== '') return null;
   return (
     CALLBACK_ROUTES.find(
-      route => route.origin === parsed.origin && route.path.test(parsed.pathname)
+      route =>
+        route.path.test(parsed.pathname) &&
+        (route.origin === parsed.origin ||
+          (route.switch === 'CALLBACK_SENDER_AUTH_CODE_REVIEW' &&
+            developmentWebOrigin === parsed.origin))
     ) ?? null
   );
 }
@@ -179,7 +185,10 @@ export async function callbackAuth(
   pinnedWebhookAuth?: CallbackJob['webhookAuth']
 ): Promise<CallbackAuth> {
   const stored: Record<string, string> = { 'Content-Type': 'application/json', ...target.headers };
-  const route = callbackRouteOf(target.url);
+  const route = callbackRouteOf(
+    target.url,
+    env.ENVIRONMENT === 'development' ? env.KILOCODE_BACKEND_BASE_URL : undefined
+  );
   if (route === null) return { kind: 'headers', headers: stored };
   const configured = env[route.switch];
   const isWebhook = route.switch === 'CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST';

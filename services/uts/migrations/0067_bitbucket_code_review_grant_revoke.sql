@@ -5,16 +5,15 @@ LANGUAGE sql
 STABLE PARALLEL SAFE
 SET search_path = pg_catalog, pg_temp
 AS $$
-  SELECT CASE
-    WHEN p_scope IN (
-      'ai-attribution:identity.read', 'ai-attribution:attributions.write',
-      'kilo-api:benchmark-catalog.read', 'kilo-gateway:benchmark-catalog.read'
-    ) THEN ARRAY['owner', 'member']::uts.org_role[]
-    WHEN p_scope IN (
-      'git-token-service:bitbucket.code-review.pull-request',
-      'git-token-service:bitbucket.code-review.webhooks.delete',
-      'git-token-service:bitbucket.code-review.webhooks.ensure'
-    ) THEN ARRAY['owner', 'admin', 'billing_manager']::uts.org_role[]
+  SELECT CASE $1
+    WHEN 'ai-attribution:identity.read' THEN ARRAY['owner', 'member']::uts.org_role[]
+    WHEN 'ai-attribution:attributions.write' THEN ARRAY['owner', 'member']::uts.org_role[]
+    WHEN 'kilo-api:benchmark-catalog.read' THEN ARRAY['owner', 'member']::uts.org_role[]
+    WHEN 'kilo-api:bouncer-watch-catalog.read' THEN ARRAY['owner', 'member']::uts.org_role[]
+    WHEN 'kilo-gateway:benchmark-catalog.read' THEN ARRAY['owner', 'member']::uts.org_role[]
+    WHEN 'git-token-service:bitbucket.code-review.pull-request' THEN ARRAY['owner', 'admin', 'billing_manager']::uts.org_role[]
+    WHEN 'git-token-service:bitbucket.code-review.webhooks.delete' THEN ARRAY['owner', 'admin', 'billing_manager']::uts.org_role[]
+    WHEN 'git-token-service:bitbucket.code-review.webhooks.ensure' THEN ARRAY['owner', 'admin', 'billing_manager']::uts.org_role[]
   END
 $$;
 

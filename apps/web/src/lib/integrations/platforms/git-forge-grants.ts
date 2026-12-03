@@ -127,7 +127,7 @@ export async function endBitbucketCodeReviewWorkflowGrant(
   grantId: string,
   organizationId: string
 ): Promise<void> {
-  const connection = await workflowMintConnection();
+  const connection = await gitForgeUtsConnection();
   if (connection === null) throw new Error('Bitbucket Code Reviewer authorization unavailable');
   const sts = await stsServiceTokenFrom(connection.sts, {
     audience: 'uts',

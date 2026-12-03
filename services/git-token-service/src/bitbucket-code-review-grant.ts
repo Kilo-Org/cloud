@@ -28,25 +28,35 @@ export function buildBitbucketCodeReviewGrantQuery(
   binding: BitbucketCodeReviewGrantBinding
 ) {
   const { repository } = binding;
-  const selected = repository && db
-    .select({ id: agent_configs.id })
-    .from(agent_configs)
-    .where(and(
-      eq(agent_configs.owned_by_organization_id, binding.organizationId),
-      eq(agent_configs.agent_type, 'code_review'),
-      eq(agent_configs.platform, 'bitbucket'),
-      eq(agent_configs.is_enabled, true),
-      sql`${agent_configs.config}->'selected_repository_ids' @> jsonb_build_array(${repository.repositoryUuid}::text)`
-    ));
+  const selected =
+    repository &&
+    db
+      .select({ id: agent_configs.id })
+      .from(agent_configs)
+      .where(
+        and(
+          eq(agent_configs.owned_by_organization_id, binding.organizationId),
+          eq(agent_configs.agent_type, 'code_review'),
+          eq(agent_configs.platform, 'bitbucket'),
+          eq(agent_configs.is_enabled, true),
+          sql`${agent_configs.config}->'selected_repository_ids' @> jsonb_build_array(${repository.repositoryUuid}::text)`
+        )
+      );
   return db
     .select({ id: bitbucket_code_review_grants.id })
     .from(bitbucket_code_review_grants)
-    .innerJoin(platform_integrations, eq(platform_integrations.id, bitbucket_code_review_grants.platform_integration_id))
+    .innerJoin(
+      platform_integrations,
+      eq(platform_integrations.id, bitbucket_code_review_grants.platform_integration_id)
+    )
     .innerJoin(kilocode_users, eq(kilocode_users.id, binding.kiloUserId))
-    .innerJoin(organization_memberships, and(
-      eq(organization_memberships.organization_id, binding.organizationId),
-      eq(organization_memberships.kilo_user_id, kilocode_users.id)
-    ))
+    .innerJoin(
+      organization_memberships,
+      and(
+        eq(organization_memberships.organization_id, binding.organizationId),
+        eq(organization_memberships.kilo_user_id, kilocode_users.id)
+      )
+    )
     .where(
       and(
         eq(bitbucket_code_review_grants.grant_id, binding.grantId),
@@ -62,7 +72,8 @@ export function buildBitbucketCodeReviewGrantQuery(
         eq(kilocode_users.is_bot, true),
         isNull(kilocode_users.blocked_at),
         isNull(kilocode_users.blocked_reason),
-        repository && sql`${platform_integrations.repositories} @> jsonb_build_array(jsonb_build_object('id', ${repository.repositoryUuid}::text, 'full_name', ${repository.repositoryFullName}::text))`,
+        repository &&
+          sql`${platform_integrations.repositories} @> jsonb_build_array(jsonb_build_object('id', ${repository.repositoryUuid}::text, 'full_name', ${repository.repositoryFullName}::text))`,
         selected && exists(selected)
       )
     )

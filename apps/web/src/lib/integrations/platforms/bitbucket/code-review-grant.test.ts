@@ -1,5 +1,10 @@
 import { computeDatabaseUrl } from '@kilocode/db';
-import { agent_configs, bitbucket_code_review_grants, organization_memberships, platform_integrations } from '@kilocode/db/schema';
+import {
+  agent_configs,
+  bitbucket_code_review_grants,
+  organization_memberships,
+  platform_integrations,
+} from '@kilocode/db/schema';
 import { bitbucketCodeReviewerSubject } from '@kilocode/uts-contracts';
 import type * as ServerConfig from '@kilocode/web-shared/lib/config.server';
 import { createCallerForUser } from '@/routers/test-utils';
@@ -44,7 +49,10 @@ async function setup() {
   const manager = await insertTestUser();
   const other = await insertTestUser();
   const organization = await createTestOrganization('Code Reviewer grants', manager.id, 0);
-  const bot = await insertTestUser({ id: bitbucketCodeReviewerSubject(organization.id), is_bot: true });
+  const bot = await insertTestUser({
+    id: bitbucketCodeReviewerSubject(organization.id),
+    is_bot: true,
+  });
   await db.insert(organization_memberships).values({
     organization_id: organization.id,
     kilo_user_id: bot.id,
@@ -181,56 +189,63 @@ it('replaces the grant on enable, keeps it on a settings save, and ends it on di
   ).resolves.toBeNull();
 });
 
-it.each(['disable', 'disconnect'] as const)('retires UTS authority through the %s mutation', async action => {
-  const { bot, manager, organization, workspace } = await setup();
-  const grantId = crypto.randomUUID();
-  mockCreateGrant.mockResolvedValueOnce({ kind: 'created', grantId });
-  await enrollBitbucketCodeReviewGrant({
-    headers,
-    userId: manager.id,
-    organizationId: organization.id,
-    workspace,
-    keepLive: false,
-  });
-  await db.insert(agent_configs).values({
-    owned_by_organization_id: organization.id,
-    agent_type: 'code_review',
-    platform: 'bitbucket',
-    created_by: manager.id,
-    is_enabled: true,
-  });
-  const caller = await createCallerForUser(manager.id);
-  mockMint.mockResolvedValue({ kind: 'refused' });
-  if (action === 'disable') {
-    await caller.organizations.reviewAgent.toggleReviewAgent({
-      organizationId: organization.id,
-      platform: 'bitbucket',
-      isEnabled: false,
-    });
-  } else {
-    await caller.organizations.bitbucket.disconnect({
-      organizationId: organization.id,
-      integrationId: workspace.integrationId,
-    });
-  }
-  expect(mockEndGrant).toHaveBeenCalledWith(grantId, organization.id);
-  const [stored] = await db.select().from(bitbucket_code_review_grants)
-    .where(eq(bitbucket_code_review_grants.grant_id, grantId));
-  if (action === 'disable') expect(stored?.revoked_at).toEqual(expect.any(String));
-  else expect(stored).toBeUndefined();
-
-  mockMint.mockClear();
-  const fetchSpy = jest.spyOn(globalThis, 'fetch');
-  try {
-    await expect(deleteBitbucketWorkspaceWebhooksFromTokenService({
-      managerUserId: bot.id,
+it.each(['disable', 'disconnect'] as const)(
+  'retires UTS authority through the %s mutation',
+  async action => {
+    const { bot, manager, organization, workspace } = await setup();
+    const grantId = crypto.randomUUID();
+    mockCreateGrant.mockResolvedValueOnce({ kind: 'created', grantId });
+    await enrollBitbucketCodeReviewGrant({
+      headers,
+      userId: manager.id,
       organizationId: organization.id,
       workspace,
-      callbackUrl: `http://127.0.0.1:19999/api/webhooks/bitbucket/${workspace.integrationId}`,
-    })).resolves.toEqual({ success: false, reason: 'authorization_required' });
-    expect(mockMint).not.toHaveBeenCalled();
-    expect(fetchSpy).not.toHaveBeenCalled();
-  } finally {
-    fetchSpy.mockRestore();
+      keepLive: false,
+    });
+    await db.insert(agent_configs).values({
+      owned_by_organization_id: organization.id,
+      agent_type: 'code_review',
+      platform: 'bitbucket',
+      created_by: manager.id,
+      is_enabled: true,
+    });
+    const caller = await createCallerForUser(manager.id);
+    mockMint.mockResolvedValue({ kind: 'refused' });
+    if (action === 'disable') {
+      await caller.organizations.reviewAgent.toggleReviewAgent({
+        organizationId: organization.id,
+        platform: 'bitbucket',
+        isEnabled: false,
+      });
+    } else {
+      await caller.organizations.bitbucket.disconnect({
+        organizationId: organization.id,
+        integrationId: workspace.integrationId,
+      });
+    }
+    expect(mockEndGrant).toHaveBeenCalledWith(grantId, organization.id);
+    const [stored] = await db
+      .select()
+      .from(bitbucket_code_review_grants)
+      .where(eq(bitbucket_code_review_grants.grant_id, grantId));
+    if (action === 'disable') expect(stored?.revoked_at).toEqual(expect.any(String));
+    else expect(stored).toBeUndefined();
+
+    mockMint.mockClear();
+    const fetchSpy = jest.spyOn(globalThis, 'fetch');
+    try {
+      await expect(
+        deleteBitbucketWorkspaceWebhooksFromTokenService({
+          managerUserId: bot.id,
+          organizationId: organization.id,
+          workspace,
+          callbackUrl: `http://127.0.0.1:19999/api/webhooks/bitbucket/${workspace.integrationId}`,
+        })
+      ).resolves.toEqual({ success: false, reason: 'authorization_required' });
+      expect(mockMint).not.toHaveBeenCalled();
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
   }
-});
+);

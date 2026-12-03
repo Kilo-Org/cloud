@@ -153,15 +153,30 @@ it('retires only the named Bitbucket grant, refuses the next mint and republishe
     purposes: ['git-forge'],
     lifetimeSeconds: 300,
   };
-  await expect(grants.revokeBitbucketCodeReview({ ...revoke, organizationId: randomUUID() })).resolves.toEqual([]);
-  await expect(grants.revokeBitbucketCodeReview({ ...revoke, grantId: unrelated.grantId })).resolves.toEqual([]);
+  await expect(
+    grants.revokeBitbucketCodeReview({ ...revoke, organizationId: randomUUID() })
+  ).resolves.toEqual([]);
+  await expect(
+    grants.revokeBitbucketCodeReview({ ...revoke, grantId: unrelated.grantId })
+  ).resolves.toEqual([]);
   await expect(grants.mint(mint)).resolves.toMatchObject({ outcome: 'issued', subjectId: manager });
+  await owner.query(
+    "UPDATE uts.org_memberships SET role = 'member' WHERE account_id = $1 AND org_id = $2",
+    [manager, ORG]
+  );
+  await expect(grants.mint(mint)).resolves.toEqual({ outcome: 'membership_denied' });
+  await owner.query(
+    "UPDATE uts.org_memberships SET role = 'owner' WHERE account_id = $1 AND org_id = $2",
+    [manager, ORG]
+  );
+  await expect(grants.mint(mint)).resolves.toMatchObject({ outcome: 'issued' });
   const entries = await grants.revokeBitbucketCodeReview(revoke);
   expect(entries).toMatchObject([{ kind: 'workflow_grant', id: grantId }]);
   await expect(grants.mint(mint)).resolves.toEqual({ outcome: 'grant_inactive' });
   await expect(grants.revokeBitbucketCodeReview(revoke)).resolves.toEqual(entries);
-  await expect(grants.mint({ ...mint, grantId: unrelated.grantId,
-    scope: SCOPE, purposes: ['code-review'] })).resolves.toMatchObject({ outcome: 'issued' });
+  await expect(
+    grants.mint({ ...mint, grantId: unrelated.grantId, scope: SCOPE, purposes: ['code-review'] })
+  ).resolves.toMatchObject({ outcome: 'issued' });
 });
 
 describe('uts.create_workflow_grant', () => {

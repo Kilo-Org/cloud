@@ -4,7 +4,12 @@ import { BITBUCKET_CODE_REVIEW_SCOPES } from '@kilocode/uts-contracts';
 import { bitbucket_code_review_grants } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
-import { createGitForgeGrant, endBitbucketCodeReviewWorkflowGrant, gitForgeIssuer, type GitForgeIssuer } from '../git-forge-grants';
+import {
+  createGitForgeGrant,
+  endBitbucketCodeReviewWorkflowGrant,
+  gitForgeIssuer,
+  type GitForgeIssuer,
+} from '../git-forge-grants';
 import type { BitbucketCodeReviewWorkspaceIdentity } from './token-service-client';
 
 /**
@@ -81,19 +86,28 @@ export async function revokeBitbucketCodeReviewGrants(
   const grants = await db
     .select({ id: bitbucket_code_review_grants.grant_id })
     .from(bitbucket_code_review_grants)
-    .where(and(
-      eq(bitbucket_code_review_grants.organization_id, organizationId),
-      integrationId === undefined
-        ? undefined
-        : eq(bitbucket_code_review_grants.platform_integration_id, integrationId),
-      isNull(bitbucket_code_review_grants.revoked_at)
-    ));
+    .where(
+      and(
+        eq(bitbucket_code_review_grants.organization_id, organizationId),
+        integrationId === undefined
+          ? undefined
+          : eq(bitbucket_code_review_grants.platform_integration_id, integrationId),
+        isNull(bitbucket_code_review_grants.revoked_at)
+      )
+    );
   if (grants.length === 0) return;
 
   // Keep the binding retryable until UTS confirms retirement and can no longer mint it.
-  await Promise.all(grants.map(({ id }) => endBitbucketCodeReviewWorkflowGrant(id, organizationId)));
+  await Promise.all(
+    grants.map(({ id }) => endBitbucketCodeReviewWorkflowGrant(id, organizationId))
+  );
   await db
     .update(bitbucket_code_review_grants)
     .set({ revoked_at: sql`now()` })
-    .where(inArray(bitbucket_code_review_grants.grant_id, grants.map(({ id }) => id)));
+    .where(
+      inArray(
+        bitbucket_code_review_grants.grant_id,
+        grants.map(({ id }) => id)
+      )
+    );
 }

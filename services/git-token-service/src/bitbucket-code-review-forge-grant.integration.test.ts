@@ -317,7 +317,12 @@ describe.skipIf(!databaseUrl)('Bitbucket Code Reviewer operations under a git-fo
         platform_account_login: WORKSPACE_SLUG,
         repositories: [
           { id: REPOSITORY_UUID, name: 'Repository', full_name: REPOSITORY, private: true },
-          { id: '70ea1711-a6a7-4111-883e-17b320d80750', name: 'Other', full_name: `${WORKSPACE_SLUG}/other`, private: true },
+          {
+            id: '70ea1711-a6a7-4111-883e-17b320d80750',
+            name: 'Other',
+            full_name: `${WORKSPACE_SLUG}/other`,
+            private: true,
+          },
         ],
         integration_status: 'active',
       })
@@ -385,7 +390,9 @@ describe.skipIf(!databaseUrl)('Bitbucket Code Reviewer operations under a git-fo
     await database.db
       .delete(organizations)
       .where(inArray(organizations.id, [organizationId, otherOrganizationId]));
-    await database.db.delete(kilocode_users).where(inArray(kilocode_users.id, [manager, member, bot]));
+    await database.db
+      .delete(kilocode_users)
+      .where(inArray(kilocode_users.id, [manager, member, bot]));
     await database.pool.end();
   });
 
@@ -430,10 +437,13 @@ describe.skipIf(!databaseUrl)('Bitbucket Code Reviewer operations under a git-fo
       send(DELETE, await workflowToken(ENSURE, grant)),
       send(ENSURE, await workflowToken(PULL_REQUEST, grant)),
       send(PULL_REQUEST, await workflowToken(DELETE, grant)),
-      send(DELETE, await workflowToken(DELETE, grant, {
-        org: otherOrganizationId,
-        sub: bitbucketCodeReviewerSubject(otherOrganizationId),
-      })),
+      send(
+        DELETE,
+        await workflowToken(DELETE, grant, {
+          org: otherOrganizationId,
+          sub: bitbucketCodeReviewerSubject(otherOrganizationId),
+        })
+      ),
       send(DELETE, await workflowToken(DELETE, grant, { sub: manager })),
       send(DELETE, await workflowToken(DELETE, grant, { sub: member })),
       send(DELETE, await workflowToken(DELETE, randomUUID())),
@@ -475,7 +485,10 @@ describe.skipIf(!databaseUrl)('Bitbucket Code Reviewer operations under a git-fo
     await bind(grant);
     const token = await workflowToken(PULL_REQUEST, grant);
     for (const change of [
-      { repositoryUuid: '70ea1711-a6a7-4111-883e-17b320d80750', repositoryFullName: `${WORKSPACE_SLUG}/other` },
+      {
+        repositoryUuid: '70ea1711-a6a7-4111-883e-17b320d80750',
+        repositoryFullName: `${WORKSPACE_SLUG}/other`,
+      },
       { repositoryFullName: `${WORKSPACE_SLUG}/other` },
       { integrationId: randomUUID() },
     ]) {
@@ -510,9 +523,9 @@ describe.skipIf(!databaseUrl)('Bitbucket Code Reviewer operations under a git-fo
 
     // A grant UTS revoked is refused by the gate itself.
     await bind(FIXTURE_REVOKED_SESSION);
-    expect(
-      (await send(DELETE, await workflowToken(DELETE, FIXTURE_REVOKED_SESSION))).status
-    ).toBe(401);
+    expect((await send(DELETE, await workflowToken(DELETE, FIXTURE_REVOKED_SESSION))).status).toBe(
+      401
+    );
 
     // Deleting the integration deletes its grants.
     const third = randomUUID();

@@ -952,8 +952,10 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
   'uts-feed': { scopes: ['uts-feed:revocation.read'] },
   uts: {
     scopes: [
+      'uts:authority.sync',
       'uts:subjects.revoke',
       'uts:browser-sessions.end',
+      'uts:device-sessions.end',
       'uts:api-credentials.revoke',
       'uts:token-exchange',
       'uts:delegation-renew',

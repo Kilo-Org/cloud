@@ -166,6 +166,14 @@ environmentGrants:
       - uts:work-grant.revoke
       - uts:grants.live.read
       - uts:browser-sessions.end
+      # The D206 Web authority lifecycle writer and its readiness check: one
+      # authority sync token for the outbox and holds, plus the subject-operation
+      # scopes the healthy-writer emptiness check exercises. Dormant while every
+      # Web lifecycle selector is off.
+      - uts:authority.sync
+      - uts:subjects.revoke
+      - uts:device-sessions.end
+      - uts:api-credentials.revoke
       - uts:accounts.guided.start
       - uts:accounts.guided.claim
       - uts:accounts.guided.resume

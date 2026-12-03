@@ -238,6 +238,10 @@ const WEB_PRODUCTION_SCOPES = [
   'uts:work-grant.revoke',
   'uts:grants.live.read',
   'uts:browser-sessions.end',
+  'uts:authority.sync',
+  'uts:subjects.revoke',
+  'uts:device-sessions.end',
+  'uts:api-credentials.revoke',
   'uts:accounts.guided.start',
   'uts:accounts.guided.claim',
   'uts:accounts.guided.resume',
@@ -1654,7 +1658,9 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'usage-ingest:sts.canary': 'canary',
     'uts-feed:revocation.read': 'UTS',
     'uts:subjects.revoke': 'UTS',
+    'uts:authority.sync': 'UTS',
     'uts:browser-sessions.end': 'UTS',
+    'uts:device-sessions.end': 'UTS',
     'uts:api-credentials.revoke': 'UTS',
     'uts:token-exchange': 'UTS',
     'uts:delegation-renew': 'UTS Cloud Agent runtime renewal and revoke',
@@ -1923,7 +1929,15 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
    * Every uts scope web holds besides the grant liveness read: the account pair, its own sign out
    * everywhere, and the guided account migration calls of the Web sign-in.
    */
-  const WEB_UTS_SCOPES = [...ACCOUNT_SCOPES, 'uts:browser-sessions.end', ...GUIDED_SCOPES];
+  const WEB_UTS_SCOPES = [
+    ...ACCOUNT_SCOPES,
+    'uts:browser-sessions.end',
+    'uts:authority.sync',
+    'uts:subjects.revoke',
+    'uts:device-sessions.end',
+    'uts:api-credentials.revoke',
+    ...GUIDED_SCOPES,
+  ];
   const WEB_PREVIEW = { customEnvironmentId: 'env_AWLwIFdyYSjUqXEoh7aH9E8Kg39b' } as const;
 
   it('registers both scopes under the uts audience', () => {
@@ -1940,6 +1954,10 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
       'uts:work-grant.revoke',
       STS_UTS_GRANTS_LIVE_READ.scope,
       'uts:browser-sessions.end',
+      'uts:authority.sync',
+      'uts:subjects.revoke',
+      'uts:device-sessions.end',
+      'uts:api-credentials.revoke',
       ...GUIDED_SCOPES,
     ]);
   });

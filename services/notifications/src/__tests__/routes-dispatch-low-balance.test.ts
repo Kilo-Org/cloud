@@ -446,7 +446,7 @@ describe('POST /internal/v1/dispatch with the gateway switch dual', () => {
     expect(dispatchCore).not.toHaveBeenCalled();
   });
 
-  it('keeps the legacy shared secret for both callers', async () => {
+  it('refuses the legacy shared secret to the web caller in production', async () => {
     vi.spyOn(env.INTERNAL_API_SECRET, 'get').mockResolvedValue(LEGACY_SECRET);
     const web = dual();
 
@@ -455,14 +455,27 @@ describe('POST /internal/v1/dispatch with the gateway switch dual', () => {
         body: LOW_BALANCE_BODY,
         credentials: { 'X-Internal-Secret': LEGACY_SECRET },
       })
-    ).toMatchObject({ status: 200 });
+    ).toMatchObject({ status: 401 });
     expect(
       await send(web, {
         body: OTHER_KIND_BODY,
         credentials: { 'X-Internal-Secret': LEGACY_SECRET },
       })
+    ).toMatchObject({ status: 401 });
+    expect(dispatchCore).not.toHaveBeenCalled();
+  });
+
+  it('keeps the legacy shared secret on the staging profile', async () => {
+    vi.spyOn(env.INTERNAL_API_SECRET, 'get').mockResolvedValue(LEGACY_SECRET);
+    const web = { ...dual(), STS_ENVIRONMENT: 'staging' };
+
+    expect(
+      await send(web, {
+        body: LOW_BALANCE_BODY,
+        credentials: { 'X-Internal-Secret': LEGACY_SECRET },
+      })
     ).toMatchObject({ status: 200 });
-    expect(dispatchCore).toHaveBeenCalledTimes(2);
+    expect(dispatchCore).toHaveBeenCalledTimes(1);
   });
 
   it('advertises both dispatch scopes in the resource metadata', async () => {

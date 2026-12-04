@@ -19,17 +19,22 @@ async function capture(arm: 'old' | 'new') {
     );
     await owner.query(
       `INSERT INTO uts.unconfirmed_mailbox_receipts (operation_id, subject, effect_digest, outcome, expires_at)
-       VALUES ($1, 'fixture', sha256(convert_to($1::text, 'UTF8')), 'applied', now() - interval '1 day'),
-              ($2, 'fixture', sha256(convert_to($2::text, 'UTF8')), 'applied', now() + interval '1 day')`,
+       VALUES ($1, 'fixture', sha256(convert_to($1::uuid::text, 'UTF8')), 'applied', now() - interval '1 day'),
+              ($2, 'fixture', sha256(convert_to($2::uuid::text, 'UTF8')), 'applied', now() + interval '1 day')`,
       [expired, live]
     );
-    const deleted = arm === 'old'
-      ? (await login.query('SELECT * FROM uts.maintain_subject_operation_rows()')).rows
-      : await maintainRows(new IdentityStore(login), 'subject_operation_rows');
+    const deleted =
+      arm === 'old'
+        ? (await login.query('SELECT * FROM uts.maintain_subject_operation_rows()')).rows
+        : await maintainRows(new IdentityStore(login), 'subject_operation_rows');
     const blockedOperations = await login.query('DELETE FROM uts.subject_operations');
     const blockedMailboxes = await login.query('DELETE FROM uts.unconfirmed_mailbox_receipts');
-    const operations = await owner.query('SELECT operation_id, source_version FROM uts.subject_operations');
-    const mailboxes = await owner.query('SELECT operation_id, outcome FROM uts.unconfirmed_mailbox_receipts');
+    const operations = await owner.query(
+      'SELECT operation_id, source_version FROM uts.subject_operations'
+    );
+    const mailboxes = await owner.query(
+      'SELECT operation_id, outcome FROM uts.unconfirmed_mailbox_receipts'
+    );
     return {
       deleted,
       blockedDeletes: [blockedOperations.rowCount, blockedMailboxes.rowCount],

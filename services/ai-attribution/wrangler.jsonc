@@ -41,6 +41,13 @@
   },
   "vars": {
     "ENVIRONMENT": "production",
+    // Slice 1D receiver-dual: the `/admin/*` routes accept the production STS `web` bearer
+    // alongside `X-Admin-Secret` (src/util/admin-credential.ts). The STS modes read the
+    // environment they verify and this Worker's own registered origin, which the route below
+    // serves. Wrangler inherits no vars into env.dev, so these are production only.
+    "AI_ATTRIBUTION_ADMIN_CREDENTIAL_ACCEPT": "legacy-and-sts",
+    "STS_ENVIRONMENT": "production",
+    "STS_RESOURCE_ORIGIN": "https://ai-attribution.kiloapps.io",
   },
   "services": [
     // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is

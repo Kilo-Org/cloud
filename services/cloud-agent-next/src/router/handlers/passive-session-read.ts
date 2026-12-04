@@ -26,7 +26,6 @@ function failureClass(error: ControlPlaneRequestError) {
       return error.message === WRAPPER_REQUEST_TIMED_OUT ? 'wrapper_timeout' : 'not_ready';
     case 'busy':
     case 'native_failed':
-    case 'not_found':
     case 'timeout':
     case 'too_large':
     case 'unsupported':
@@ -89,6 +88,14 @@ export async function readPassiveSession<T>(
     }
     if (result.error.code === 'runtime_offline') {
       logRetry('offline');
+      return null;
+    }
+    // The caller is already authorized, so `not_found` means this Session DO
+    // has no registration (deleted or never registered): there is no runtime
+    // to read. Answer an empty read like an offline runtime instead of an
+    // error the user cannot act on.
+    if (result.error.code === 'not_found') {
+      logger.withFields({ procedure, code: 'not_found' }).info('passive_read_session_absent');
       return null;
     }
     if (procedure === 'getAgentBoard' && result.error.code === 'unsupported') {

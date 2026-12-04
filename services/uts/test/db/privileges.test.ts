@@ -132,7 +132,7 @@ const UPDATE_COLUMN: Partial<Record<string, string>> = {
 };
 
 const SSO_COLUMN_GRANTS = {
-  accounts: { UPDATE: ['id'] },
+  accounts: { INSERT: ['id', 'primary_email'], UPDATE: ['id'] },
   sso_connections: {
     INSERT: ['org_id', 'workos_connection_id', 'workos_organization_id'],
     UPDATE: ['org_id', 'workos_organization_id', 'status', 'updated_at'],
@@ -142,7 +142,7 @@ const SSO_COLUMN_GRANTS = {
     INSERT: ['org_id', 'enforcement', 'event_version', 'updated_at'],
     UPDATE: ['enforcement', 'event_version', 'updated_at'],
   },
-  org_memberships: { UPDATE: ['account_id'] },
+  org_memberships: { INSERT: ['org_id', 'account_id', 'role', 'event_version'], UPDATE: ['account_id'] },
   web_organization_authority_holds: { UPDATE: ['state', 'effect'] },
 };
 
@@ -905,7 +905,6 @@ describe('functions', () => {
       { routine: 'verify_runtime_handle', grantee: 'uts_app' },
       { routine: 'web_authority_readiness_state', grantee: 'uts_app' },
       { routine: 'withdraw_third_party_consent', grantee: 'uts_app' },
-      { routine: 'workflow_organization_available', grantee: 'uts_app' },
       { routine: 'workspace_sidebar_grant', grantee: 'uts_app' },
       { routine: 'worktree_runtime_grant', grantee: 'uts_app' },
     ]);

@@ -6,6 +6,7 @@ import { writeAuditEvent } from '../audit/write';
 import { type UtsDb, type WaitUntil, withIdentityStore } from '../db/client';
 import { accounts, orgMemberships, orgSsoPolicies, revocations, ssoConnections, workflowGrants, workSources as sources } from '../db/schema';
 import { type FeedEntry, StatementFeedEntriesSchema } from '../revocation/entries';
+import { organizationAuthorityUnheld } from '../subjects/selected-sso';
 import { createWorkflowGrant, lockWorkflowAuthorizer, readWorkflowAuthorizer, type CreateWorkflowGrantResult, type WorkflowGrantInput } from './store';
 
 type Source = Pick<WorkGrantExchangeRule, 'subjectAudience' | 'principal'> & {
@@ -65,13 +66,7 @@ async function liveSource(tx: UtsDb, input: RootLookup, exchange?: ExchangeInput
   const grant = grantRow;
   const identity = and(eq(grant.id, grantId), eq(grant.requestingWorkload, actor), eq(grant.status, 'active'));
   const [candidate] = await tx.select({ orgId: grant.orgId }).from(grant).where(identity);
-  if (candidate === undefined) return null;
-  if (candidate.orgId !== null) {
-    const { rows: [authority] } = await tx.execute<{ available: boolean }>(
-      sql`select uts.workflow_organization_available(${candidate.orgId}::uuid) as available`
-    );
-    if (!authority?.available) return null;
-  }
+  if (candidate === undefined || !(await organizationAuthorityUnheld(tx, candidate.orgId))) return null;
 
   const member = orgMemberships;
   const requirement = utsScopeEntry(rule.targetScope)?.subjects;
@@ -144,12 +139,7 @@ export function workSources(connectionString: string, context: WaitUntil): WorkS
         if (live === undefined) return { outcome: 'invalid_session' };
         await lockWorkflowAuthorizer(tx, live.accountId);
         const { orgId, principal, source } = input;
-        if (orgId !== null) {
-          const { rows: [authority] } = await tx.execute<{ available: boolean }>(
-            sql`select uts.workflow_organization_available(${orgId}::uuid) as available`
-          );
-          if (!authority.available) return { outcome: 'org_denied' };
-        }
+        if (!(await organizationAuthorityUnheld(tx, orgId))) return { outcome: 'org_denied' };
         if (input.purpose === 'webhook-trigger') {
           const prefix = orgId === null ? `user/${live.accountId}/` : `org/${orgId.toLowerCase()}/`;
           if (!input.target.startsWith(prefix) || !/^[a-zA-Z0-9_-]+$/.test(input.target.slice(prefix.length))) {

@@ -23,7 +23,16 @@ beforeAll(async () => {
 afterAll(() => db.drop());
 
 const environment = 'development';
-const review = {
+const review: {
+  actor: string;
+  kind: 'installation' | 'run' | 'sandbox' | 'root';
+  audience: string;
+  purpose: string;
+  scope: string;
+  target: string;
+  principal: 'session' | 'security_actor' | 'webhook_bot';
+  org: string | null;
+} = {
   actor: 'kilo-code-review-worker',
   kind: 'installation',
   audience: 'code-review',
@@ -31,7 +40,7 @@ const review = {
   scope: 'cloud-agent-next:review-session.start',
   target: 'installation/example',
   principal: 'session',
-  org: null as string | null,
+  org: null,
 };
 
 async function browserAuthority(account: string) {
@@ -55,32 +64,18 @@ async function membership(account: string, org: string, role: string) {
 }
 
 async function enroll(hash: Buffer, source = review, jti = randomUUID(), jkt = randomBytes(32)) {
-  const { rows } = await app.query<{ outcome: string; grant_id: string | null }>(
-    `SELECT * FROM uts.create_work_source($1, $2, $3, $4, now() + interval '5 minutes',
-      $5, $6, $7, $8, $9, $10, $11, $12)`,
-    [
-      environment,
-      hash,
-      jkt,
-      jti,
-      source.purpose,
-      source.actor,
-      [source.scope],
-      source.org,
-      source.kind,
-      source.audience,
-      source.target,
-      source.principal,
-    ]
-  );
-  return rows[0];
+  return workSources(db.url('uts_app_a'), { waitUntil: () => undefined }).create({
+    environment, handleHash: hash, assertion: { jti, jkt, expiresAt: new Date(Date.now() + 300_000) },
+    purpose: source.purpose, requestingWorkload: source.actor, scopes: [source.scope], orgId: source.org,
+    source: source.kind, subjectAudience: source.audience, target: source.target, principal: source.principal,
+  });
 }
 
 async function enrolled(hash: Buffer, source = review) {
   const row = await enroll(hash, source);
-  expect(row?.outcome).toBe('created');
-  if (!row?.grant_id) throw new Error('Missing enrolled grant ID');
-  return row.grant_id;
+  expect(row.outcome).toBe('created');
+  if (row.outcome !== 'created') throw new Error('Missing enrolled grant ID');
+  return row.grantId;
 }
 
 async function exchange(
@@ -113,14 +108,13 @@ it('enrolls only with live browser authority and single-use client assertion', a
   const { hash, session } = await browserAuthority(account);
   const jti = randomUUID();
   const jkt = randomBytes(32);
-  expect(await enroll(randomBytes(32))).toEqual({ outcome: 'invalid_session', grant_id: null });
+  expect(await enroll(randomBytes(32))).toEqual({ outcome: 'invalid_session' });
   expect(await enroll(hash, review, jti, jkt)).toMatchObject({ outcome: 'created' });
   expect(await enroll(hash, review, jti, jkt)).toEqual({
     outcome: 'assertion_replay',
-    grant_id: null,
   });
   await owner.query('DELETE FROM uts.browser_sessions WHERE id = $1', [session]);
-  expect(await enroll(hash)).toEqual({ outcome: 'invalid_session', grant_id: null });
+  expect(await enroll(hash)).toEqual({ outcome: 'invalid_session' });
 });
 
 it('refuses exchange of parentless review sources and disallows direct table writes', async () => {
@@ -135,7 +129,7 @@ it('refuses exchange of parentless review sources and disallows direct table wri
     { scope: 'cloud-agent-next:review-session.resume' },
     { target: 'installation/other' },
     { principal: 'security_actor' },
-  ]) {
+  ] satisfies Partial<typeof review>[]) {
     expect(await exchange(grant, { ...review, ...mismatch })).toMatchObject({
       outcome: 'invalid_grant',
       token_id: null,
@@ -161,7 +155,7 @@ it('derives the Webhook bot at the issuer from the enrolled organization', async
   const org = randomUUID();
   const otherOrg = randomUUID();
   const bot = `bot-webhook-${org}`;
-  const source = {
+  const source: typeof review = {
     ...review,
     actor: 'cloudflare-webhook-agent-ingest',
     audience: 'webhook-agent-ingest',
@@ -204,7 +198,7 @@ it('requires Web resolution of a Security organization principal and rechecks me
   const authorizer = await insertAccount(owner);
   const { hash } = await browserAuthority(authorizer);
   const org = randomUUID();
-  const source = {
+  const source: typeof review = {
     ...review,
     actor: 'security-auto-analysis',
     kind: 'run',
@@ -295,7 +289,7 @@ it('allows only the enrolled producer and target to revoke, replaying the same f
 
 it('derives an exact idempotent child from an active root, never from another child', async () => {
   const { hash } = await browserAuthority(await insertAccount(owner));
-  const installation = {
+  const installation: typeof review = {
     ...review,
     kind: 'root',
     target: `review-installation:${randomUUID()}`,
@@ -424,7 +418,7 @@ it('binds bot exchange and revocation to each consenting member and the exact in
   const organizationId = randomUUID();
   await membership(ownerId, organizationId, 'owner');
   await membership(memberId, organizationId, 'member');
-  const installation = {
+  const installation: typeof review = {
     actor: 'web',
     kind: 'installation',
     audience: 'kilo-api',

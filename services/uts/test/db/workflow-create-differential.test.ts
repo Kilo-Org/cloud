@@ -173,3 +173,31 @@ it('matches unbound issuance, denial precedence and audit payload across readers
   expect(legacyAudit).toHaveLength(5);
   expect(await audit(fresh.grantId)).toEqual(legacyAudit);
 });
+
+it('only admits provisioning inserts for the fixed bot and matching member identity', async () => {
+  const owner = await db.connectAsOwner();
+  const app = await db.connect('uts_app_a');
+  const org = randomUUID();
+  const bot = `bot-ci-${org}`;
+  const ensure = (id: string, email: string) => app.query(
+    'insert into uts.accounts (id, primary_email) values ($1,$2)', [id, email]
+  );
+  await expect(ensure('ordinary-account', 'ordinary@example.test')).rejects.toMatchObject({ code: '42501' });
+  await expect(ensure(bot, 'wrong@example.test')).rejects.toMatchObject({ code: '42501' });
+  expect(await ensureCiBotAccount(db.url('uts_app_b'), ctx, org)).toBe(true);
+  await expect(app.query(`insert into uts.org_memberships (org_id,account_id,role,event_version)
+    values ($1,$2,'member',0)`, [randomUUID(), bot])).rejects.toMatchObject({ code: '42501' });
+  await expect(app.query(`insert into uts.org_memberships (org_id,account_id,role,event_version)
+    values ($1,$2,'owner',0)`, [org, bot])).rejects.toMatchObject({ code: '42501' });
+  const account = await insertAccount(owner);
+  await app.query('begin');
+  try {
+    await app.query('set constraints uts.workflow_grant_source_binding immediate');
+    await expect(app.query(`insert into uts.workflow_grants
+      (id,account_id,purpose,requesting_workload,client_id,allowed_scopes,source_bound)
+      values ($1,$2,$3,'web','kilo-web',$4,true)`, [randomUUID(), account, purpose, [scope]]))
+      .rejects.toMatchObject({ code: '23514', constraint: 'workflow_grant_source_binding' });
+  } finally {
+    await app.query('rollback');
+  }
+});

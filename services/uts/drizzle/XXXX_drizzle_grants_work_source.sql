@@ -1,13 +1,5 @@
 SET LOCAL ROLE uts_owner;
 
--- The organization authority lock and hold are shared with legacy grant writers.
-CREATE FUNCTION uts.workflow_organization_available(p_org uuid) RETURNS boolean
-LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-  SELECT uts.organization_authority_unheld(p_org)
-$$;
-
-REVOKE ALL ON FUNCTION uts.workflow_organization_available(uuid) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION uts.workflow_organization_available(uuid) TO uts_app;
 GRANT SELECT ON uts.work_sources TO uts_app;
 
 -- Make the feed entry unavoidable for every revocation; old writers' inserts are idempotent.

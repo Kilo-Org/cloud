@@ -12,6 +12,7 @@ import type { ServiceTokenVerifier } from '../subjects/service-tokens';
 import { writeAuditEvent } from '../audit/write';
 import { type UtsDb, type WaitUntil, withIdentityStore } from '../db/client';
 import { accounts, orgMemberships, revocations } from '../db/schema';
+import { lockAccount, lockMembership } from '../subjects/authority-locks';
 
 async function admitWebBotProvision(request: Request, verify: ServiceTokenVerifier) {
   if (request.method !== 'POST') {
@@ -135,23 +136,29 @@ async function provisionBot(tx: UtsDb, orgId: string, accountId: string, primary
     ) as revoked
   `);
   if (state.revoked) return { ensured: false, accountCreated: false, membershipCreated: false };
-  const [created] = await tx.insert(accounts).values({ id: accountId, primaryEmail })
-    .onConflictDoNothing({ target: accounts.id }).returning({ id: accounts.id });
+  const { rows: [created] } = await tx.execute(sql`
+    insert into ${accounts} (id, primary_email) values (${accountId}, ${primaryEmail})
+    on conflict (id) do nothing returning id
+  `);
   const accountCreated = created !== undefined;
+  await lockAccount(tx, accountId, 'update');
   const [account] = await tx.select({ status: accounts.status, email: accounts.primaryEmail })
-    .from(accounts).where(eq(accounts.id, accountId)).for('update');
+    .from(accounts).where(eq(accounts.id, accountId));
   if (account?.status !== 'active' || account.email !== primaryEmail) {
     return { ensured: false, accountCreated, membershipCreated: false };
   }
+  await lockMembership(tx, orgId, accountId, 'update');
   const [membership] = await tx.select({ status: orgMemberships.status, role: orgMemberships.role })
-    .from(orgMemberships).where(and(eq(orgMemberships.orgId, orgId), eq(orgMemberships.accountId, accountId)))
-    .for('update');
+    .from(orgMemberships).where(and(eq(orgMemberships.orgId, orgId), eq(orgMemberships.accountId, accountId)));
   if (membership !== undefined) {
     return {
       ensured: membership.status === 'active' && membership.role === 'member',
       accountCreated, membershipCreated: false,
     };
   }
-  await tx.insert(orgMemberships).values({ orgId, accountId, role: 'member', eventVersion: '0' });
+  await tx.execute(sql`
+    insert into ${orgMemberships} (org_id, account_id, role, event_version)
+    values (${orgId}, ${accountId}, 'member', 0)
+  `);
   return { ensured: true, accountCreated, membershipCreated: true };
 }

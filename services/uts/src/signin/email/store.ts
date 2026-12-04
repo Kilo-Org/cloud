@@ -183,7 +183,7 @@ export async function verifyEmailCode(
       : { outcome: 'invalid_code', entriesLeft, returnTo: proof.returnTo };
   }
   await tx.update(c).set({ status: 'consumed', consumedAt: now }).where(eq(c.id, row.id));
-  return finishEmailSignIn(tx, input, proof, 'email_code');
+  return finishEmailSignIn(tx, input, proof, 'email_code', row.id);
 }
 
 function emailLinkFilter(hash: Uint8Array) {
@@ -228,14 +228,15 @@ export async function completeEmailLink(
     .update(emailCodes)
     .set({ status: 'consumed', consumedAt: now })
     .where(eq(emailCodes.id, row.id));
-  return finishEmailSignIn(tx, input, proof, 'email_link');
+  return finishEmailSignIn(tx, input, proof, 'email_link', row.id);
 }
 
 async function finishEmailSignIn(
   tx: UtsDb,
   input: VerifyCodeInput | EmailLinkInput,
   proof: z.infer<typeof EmailProofSchema>,
-  method: 'email_code' | 'email_link'
+  method: 'email_code' | 'email_link',
+  emailCodeId: string
 ) {
   const result = await signInWithMethod(
     tx,
@@ -246,6 +247,7 @@ async function finishEmailSignIn(
       email: proof.email,
       emailProven: true,
       connectionId: null,
+      proof: { emailCodeId },
     },
     method,
     input.newAccountId

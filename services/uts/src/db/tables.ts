@@ -369,6 +369,8 @@ export const signInMethods = uts.table(
       .notNull()
       .generatedAlwaysAs(sql`'method_add'::uts.gated_action`),
     legacyCredentialRef: sha256('legacy_credential_ref'),
+    providerFlowHash: sha256('provider_flow_hash'),
+    emailCodeId: uuid('email_code_id'),
   },
   table => [
     index('sign_in_methods_account_idx').using('btree', table.accountId),
@@ -389,6 +391,8 @@ export const signInMethods = uts.table(
     }),
     unique('sign_in_methods_provider_subject_key').on(table.provider, table.providerSubject),
     unique('sign_in_methods_gate_pass_key').on(table.gatePassId),
+    unique('sign_in_methods_provider_flow_key').on(table.providerFlowHash),
+    unique('sign_in_methods_email_code_key').on(table.emailCodeId),
     check(
       'sign_in_methods_provider_subject_check',
       sql`((length(provider_subject) >= 1) AND (length(provider_subject) <= 512))`
@@ -1691,6 +1695,7 @@ export const signInFlows = uts.table(
       .default(sql`'issued'::uts.code_status`),
     consumedAt: timestamp('consumed_at', { withTimezone: true, mode: 'string' }),
     selectedSsoActivation: uuid('selected_sso_activation'),
+    methodProofHash: sha256('method_proof_hash'),
   },
   table => [
     index('sign_in_flows_expires_idx').using('btree', table.expiresAt),

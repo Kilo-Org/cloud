@@ -1257,11 +1257,9 @@ so a callback's code never reaches the invocation logs, and the callback page se
 - A known method signs in to its account. A blocked account, or an account whose address is in a
   verified domain of an org that requires SSO (for any method but SSO, passkeys included: 0009
   redefines `uts.complete_passkey_sign_in()`), is refused.
-- A new method links to an existing account only when the provider proves the address and exactly
-  one account holds it as its primary email, or inside a browser session of the account with an
-  open tier A `method_add` pass of that session, which the link consumes and the method's row
-  keeps. Any other new method on an existing address is refused (`link_required`): the user signs
-  in with a method the account has and links the new one.
+- An email sign-in code or link can sign in to the one account that holds the address as its
+  primary email. A provider's profile email never links a new method to an existing account.
+  To add a provider, sign in with an existing method and then link it from account settings.
 - SSO accepts a profile only of the flow's connection and in a domain that connection's org
   verified, and outside a domain whose org requires SSO it never links by email. Inside such a
   domain every other method is refused, so SSO settles onto the one account that holds the

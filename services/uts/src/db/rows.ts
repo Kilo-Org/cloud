@@ -108,6 +108,8 @@ export const SignInMethodRowSchema = z.strictObject({
   gate_pass_id: uuid.nullable(),
   gate_pass_action: z.enum(enums.GATED_ACTIONS),
   legacy_credential_ref: sha256.nullable(),
+  provider_flow_hash: sha256.nullable(),
+  email_code_id: uuid.nullable(),
 });
 
 export const PasskeyCredentialRowSchema = z.strictObject({
@@ -420,6 +422,7 @@ export const SignInFlowRowSchema = z.strictObject({
   status: z.enum(enums.CODE_STATUSES),
   consumed_at: timestamp.nullable(),
   selected_sso_activation: uuid.nullable(),
+  method_proof_hash: sha256.nullable(),
 });
 
 const GuidedProviderAttemptRowSchema = z.strictObject({

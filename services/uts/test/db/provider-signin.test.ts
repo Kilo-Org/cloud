@@ -267,30 +267,41 @@ describe('provider sign-in', () => {
     });
   });
 
-  it('links a proven address to the one account that holds it and notifies the account', async () => {
+  it('does not link a method to an existing account by provider profile email', async () => {
     const email = address();
     const accountId = await accountWithEmail(email);
-    const result = await signIn('discord', { email, emailProven: true });
-    expect(result).toMatchObject({
-      outcome: 'signed_in',
-      signedIn: { accountId, accountCreated: false, methodLinked: true },
+    const subject = `subject-${randomUUID()}`;
+    expect(await signIn('discord', { subject, email, emailProven: true })).toMatchObject({
+      outcome: 'link_required',
     });
-    const rows = await auditRows(accountId);
-    expect(rows.map(row => row.type)).toEqual([
-      'ai.kilo.uts.sign_in_method.linked',
-      'ai.kilo.uts.session.created',
+    expect(await auditTypes(accountId)).toEqual(['ai.kilo.uts.sign_in.denied']);
+
+    const { flow } = await startFlow('discord');
+    const stateHash = sha256(flow.state);
+    await app.query('BEGIN');
+    try {
+      await app.query(
+        `UPDATE uts.sign_in_flows SET status = 'consumed', consumed_at = now(),
+           method_proof_hash = sha256(convert_to(jsonb_build_array($2::text, $3::text)::text, 'UTF8'))
+         WHERE state_hash = $1`,
+        [stateHash, subject, email]
+      );
+      await app.query(
+        `INSERT INTO uts.sign_in_methods (account_id, provider, provider_subject, verified_email, provider_flow_hash)
+         VALUES ($1, 'discord', $2, $3, $4)`,
+        [accountId, subject, email, stateHash]
+      );
+      await expect(app.query('COMMIT')).rejects.toMatchObject({
+        code: '23514',
+        constraint: 'sign_in_method_proof',
+      });
+    } finally {
+      await app.query('ROLLBACK');
+    }
+    const methods = await owner.query('SELECT id FROM uts.sign_in_methods WHERE account_id = $1', [
+      accountId,
     ]);
-    expect(rows[0].event.data.attributes).toMatchObject({
-      provider: 'discord',
-      linkedBy: 'verified_email',
-    });
-    const notices = await owner.query(
-      'SELECT kind, details FROM uts.notices WHERE account_id = $1',
-      [accountId]
-    );
-    expect(notices.rows).toEqual([
-      { kind: 'sign_in_method_changed', details: { change: 'added', provider: 'discord' } },
-    ]);
+    expect(methods.rows).toEqual([]);
   });
 
   it('refuses to link an address the provider did not prove, with one denied row a minute', async () => {
@@ -332,7 +343,13 @@ describe('provider sign-in', () => {
   it('refuses a blocked account', async () => {
     const email = address();
     const accountId = await accountWithEmail(email, 'blocked');
-    expect(await signIn('google', { email, emailProven: true })).toMatchObject({
+    const subject = randomUUID();
+    await owner.query(
+      `INSERT INTO uts.sign_in_methods (account_id, provider, provider_subject, verified_email)
+       VALUES ($1, 'google', $2, $3)`,
+      [accountId, subject, email]
+    );
+    expect(await signIn('google', { subject, email, emailProven: true })).toMatchObject({
       outcome: 'account_blocked',
     });
     expect(await auditTypes(accountId)).toEqual(['ai.kilo.uts.sign_in.denied']);
@@ -786,15 +803,28 @@ describe('WorkOS SSO', () => {
     // The account existed before the org required SSO; every other method of it is now refused,
     // so its member is not locked out.
     const email = `member-${randomBytes(3).toString('hex')}@${domain}`;
+    const subject = `workos-${randomUUID()}`;
     const accountId = await accountWithEmail(email);
     expect(await signIn('google', { email, emailProven: true })).toMatchObject({
       outcome: 'sso_required',
     });
     expect(
-      (await complete(await ssoFlow(), { email, workosConnectionId: connection })).result
+      (await complete(await ssoFlow(), { subject, email, workosConnectionId: connection })).result
     ).toMatchObject({
       outcome: 'signed_in',
       signedIn: { accountId, accountCreated: false, methodLinked: true },
+    });
+    expect(
+      (
+        await complete(await ssoFlow(), {
+          subject,
+          email: email.replace(domain, domain.toUpperCase()),
+          workosConnectionId: connection,
+        })
+      ).result
+    ).toMatchObject({
+      outcome: 'signed_in',
+      signedIn: { accountId, accountCreated: false, methodLinked: false },
     });
     const rows = await auditRows(accountId);
     expect(
@@ -1277,7 +1307,7 @@ describe('email sign-in', () => {
 });
 
 describe('concurrent sign-ins', () => {
-  it('settle two first sign-ins of one address one after the other, so one account results', async () => {
+  it('creates one account for concurrent first sign-ins without linking the other provider', async () => {
     const email = address();
     const firstClient = await db.connect('uts_app_a');
     const secondClient = await db.connect('uts_app_b');
@@ -1333,14 +1363,15 @@ describe('concurrent sign-ins', () => {
     }
     const first = await firstPending;
     if (first.outcome !== 'signed_in') throw new Error(first.outcome);
-    expect(await second).toMatchObject({
-      outcome: 'signed_in',
-      signedIn: { accountId: first.signedIn.accountId, accountCreated: false, methodLinked: true },
-    });
+    expect(await second).toMatchObject({ outcome: 'link_required' });
     const accounts = await owner.query('SELECT id FROM uts.accounts WHERE primary_email = $1', [
       email,
     ]);
-    expect(accounts.rowCount).toBe(1);
+    expect(accounts.rows).toEqual([{ id: first.signedIn.accountId }]);
+    const methods = await owner.query('SELECT provider FROM uts.sign_in_methods WHERE account_id = $1', [
+      first.signedIn.accountId,
+    ]);
+    expect(methods.rows).toEqual([{ provider: 'google' }]);
   });
 });
 

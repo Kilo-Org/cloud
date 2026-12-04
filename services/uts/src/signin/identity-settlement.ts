@@ -20,12 +20,14 @@ const now = sql<string>`now()`;
 
 type Method = typeof signInMethods.$inferInsert;
 type Provider = Method['provider'];
+type MethodProof = { flowHash: Uint8Array } | { emailCodeId: string };
 type Identity = {
   provider: Provider;
   subject: string;
   email: string | null;
   emailProven: boolean;
   connectionId: string | null;
+  proof: MethodProof;
 };
 type SessionInput = {
   environment: UtsEnvironment;
@@ -55,7 +57,9 @@ export const bytes = (value: Uint8Array) =>
 export const col = ({ name }: { name: string }) => sql.identifier(name);
 
 export function ssoDomain(email: string | null) {
-  return sql<string>`split_part(${email}::text, '@', 2)`;
+  if (email === null) return '';
+  const at = email.lastIndexOf('@');
+  return at === -1 ? '' : email.slice(at + 1).toLowerCase();
 }
 
 export async function ssoRequired(tx: UtsDb, email: string | null) {
@@ -156,14 +160,17 @@ export async function openBrowserSession(
   return { id: rows[0].id, authTime: new Date(rows[0].auth_time) };
 }
 
-async function insertMethod(tx: UtsDb, input: Omit<Method, 'lastUsedAt'>) {
+async function insertMethod(tx: UtsDb, input: Omit<Method, 'lastUsedAt'>, proof: MethodProof) {
   const m = signInMethods;
   const gate = input.gatePassId ?? null;
   const { rows } = await tx.execute<{ id: string }>(sql`
     insert into ${m} (${col(m.accountId)}, ${col(m.provider)}, ${col(m.providerSubject)},
-      ${col(m.verifiedEmail)}, ${col(m.ssoConnectionId)}, ${col(m.gatePassId)}, ${col(m.lastUsedAt)})
+      ${col(m.verifiedEmail)}, ${col(m.ssoConnectionId)}, ${col(m.gatePassId)}, ${col(m.lastUsedAt)},
+      ${col(m.providerFlowHash)}, ${col(m.emailCodeId)})
     values (${input.accountId}, ${input.provider}, ${input.providerSubject}, ${input.verifiedEmail ?? null},
-      ${input.ssoConnectionId ?? null}, ${gate}, case when ${gate}::uuid is null then now() end)
+      ${input.ssoConnectionId ?? null}, ${gate}, case when ${gate}::uuid is null then now() end,
+      ${'flowHash' in proof ? bytes(proof.flowHash) : null},
+      ${'emailCodeId' in proof ? proof.emailCodeId : null})
     returning ${m.id}
   `);
   return rows[0].id;
@@ -173,9 +180,10 @@ export async function addSignInMethod(
   tx: UtsDb,
   environment: UtsEnvironment,
   input: Omit<Method, 'lastUsedAt'>,
-  linkedBy: string
+  linkedBy: 'gate_pass' | 'sso_required_domain' | 'verified_email',
+  proof: MethodProof
 ) {
-  const methodId = await insertMethod(tx, input);
+  const methodId = await insertMethod(tx, input, proof);
   const auditId = await writeSignInAudit(
     tx,
     environment,
@@ -202,7 +210,7 @@ async function settleNewMethod(
   identity: Identity,
   newAccountId: string
 ): Promise<Settlement> {
-  const { email, provider, subject, emailProven, connectionId } = identity;
+  const { email, provider, subject, emailProven, connectionId, proof } = identity;
   if (email !== null) {
     await lockMailbox(tx, email);
     const pending = await tx
@@ -250,7 +258,7 @@ async function settleNewMethod(
   }
   if (holders.length !== 0) {
     if (!holder) return { outcome: 'link_required' };
-    if (provider === 'workos' ? !required : !emailProven) {
+    if (provider === 'workos' ? !required : provider !== 'email' || !emailProven) {
       await accountSignInDenied(tx, environment, holder.id, 'link_required', attributes);
       return { outcome: 'link_required' };
     }
@@ -268,7 +276,8 @@ async function settleNewMethod(
         verifiedEmail: email,
         ssoConnectionId: connectionId,
       },
-      provider === 'workos' ? 'sso_required_domain' : 'verified_email'
+      provider === 'workos' ? 'sso_required_domain' : 'verified_email',
+      proof
     );
     return { outcome: 'ok', accountId: holder.id, methodLinked: true, accountCreated: false };
   }
@@ -288,13 +297,17 @@ async function settleNewMethod(
     newAccountId,
     attributes
   );
-  await insertMethod(tx, {
-    accountId: newAccountId,
-    provider,
-    providerSubject: subject,
-    verifiedEmail: email,
-    ssoConnectionId: connectionId,
-  });
+  await insertMethod(
+    tx,
+    {
+      accountId: newAccountId,
+      provider,
+      providerSubject: subject,
+      verifiedEmail: email,
+      ssoConnectionId: connectionId,
+    },
+    proof
+  );
   return { outcome: 'ok', accountId: newAccountId, accountCreated: true, methodLinked: false };
 }
 

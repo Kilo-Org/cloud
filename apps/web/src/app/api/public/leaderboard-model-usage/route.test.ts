@@ -84,7 +84,13 @@ describe('GET /api/public/leaderboard-model-usage', () => {
     await insertUsageDaily({ day, ...model, userNumericId: 2, feature: 'b', inputTokens: 4 });
     await insertUsageDaily({ day, ...model, organizationNumericId: 9, inputTokens: 5 });
     await insertLeaderboardUsage([
-      { usage_date: day, model: 'acme/other', requested_model: 'acme/other', input_tokens: 100, output_tokens: 0 },
+      {
+        usage_date: day,
+        model: 'acme/other',
+        requested_model: 'acme/other',
+        input_tokens: 100,
+        output_tokens: 0,
+      },
     ]);
 
     const response = await GET();

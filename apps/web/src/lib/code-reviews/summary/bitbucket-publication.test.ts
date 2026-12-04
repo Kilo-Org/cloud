@@ -58,6 +58,7 @@ const review = {
   owned_by_organization_id: organizationId,
   repo_full_name: 'acme/widgets',
   pr_number: 42,
+  provider_repository_id: repositoryUuid,
 };
 
 beforeEach(() => {
@@ -167,6 +168,46 @@ describe('verifyBitbucketReviewSummaryForCompletion', () => {
         attemptStartedAt: null,
       })
     ).resolves.toEqual({ kind: 'unknown', reason: 'attempt_time_unavailable' });
+    expect(mockLogExceptInTest).toHaveBeenCalledWith(
+      '[code-review-status] code_review_bitbucket_summary_unverified',
+      expect.objectContaining({ reason: 'attempt_time_unavailable', reviewId })
+    );
+  });
+
+  it('stays unknown when the summary time is unreadable', async () => {
+    mockFetchSummary.mockResolvedValue({
+      success: true,
+      summary: { commentId: 7, updatedAt: 'not-a-date' },
+    });
+
+    await expect(
+      verifyBitbucketReviewSummaryForCompletion({
+        review,
+        integration: integration(),
+        attemptStartedAt,
+      })
+    ).resolves.toEqual({ kind: 'unknown', reason: 'summary_time_unavailable' });
+    expect(mockLogExceptInTest).toHaveBeenCalledWith(
+      '[code-review-status] code_review_bitbucket_summary_unverified',
+      expect.objectContaining({ reason: 'summary_time_unavailable', reviewId })
+    );
+  });
+
+  it('bounds a stalled broker read and records a timeout reason', async () => {
+    mockFetchSummary.mockReturnValue(new Promise(() => {}));
+
+    await expect(
+      verifyBitbucketReviewSummaryForCompletion({
+        review,
+        integration: integration(),
+        attemptStartedAt,
+        timeoutMs: 5,
+      })
+    ).resolves.toEqual({ kind: 'unknown', reason: 'verification_timeout' });
+    expect(mockLogExceptInTest).toHaveBeenCalledWith(
+      '[code-review-status] code_review_bitbucket_summary_unverified',
+      expect.objectContaining({ reason: 'verification_timeout', reviewId })
+    );
   });
 
   it('stays unknown without a Code Reviewer bot and never reads the provider', async () => {
@@ -199,8 +240,17 @@ describe('verifyBitbucketReviewSummaryForCompletion', () => {
       reason: 'workspace_unavailable',
     },
     {
-      name: 'a repository the integration no longer caches',
-      value: integration({ repositories: [] }),
+      name: 'a stored repository that is no longer in the cache',
+      value: integration({
+        repositories: [
+          {
+            id: '99999999-9999-4999-8999-999999999999',
+            name: 'widgets',
+            full_name: 'acme/widgets',
+            private: true,
+          },
+        ],
+      }),
       reason: 'repository_unavailable',
     },
   ])('stays unknown for $name and never reads the provider', async ({ value, reason }) => {

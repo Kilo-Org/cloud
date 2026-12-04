@@ -15,6 +15,13 @@ import {
   type BitbucketReviewSummaryUnknownReason,
 } from './publication-status';
 
+/**
+ * The summary read is a background record after the completion claim. It must
+ * settle well inside the callback sender's timeout so a slow broker cannot hold
+ * the response or the queued-review dispatch.
+ */
+const BITBUCKET_SUMMARY_VERIFICATION_TIMEOUT_MS = 5_000;
+
 /** Why the completion callback could not obtain a complete summary observation. */
 export type BitbucketReviewSummaryUnverifiedReason =
   | 'organization_unavailable'
@@ -23,6 +30,7 @@ export type BitbucketReviewSummaryUnverifiedReason =
   | 'workspace_unavailable'
   | 'repository_unavailable'
   | 'summary_read_failed'
+  | 'verification_timeout'
   | BitbucketReviewSummaryUnknownReason;
 
 /** The Bitbucket publication verdict the completion callback records. */
@@ -84,15 +92,21 @@ function workspaceIdentity(integration: PlatformIntegration): BitbucketWorkspace
  */
 function repositoryIdentity(
   integration: PlatformIntegration,
-  repoFullName: string
+  review: Pick<CloudAgentCodeReview, 'provider_repository_id' | 'repo_full_name'>
 ): { uuid: string; fullName: string } | null {
+  const providerRepositoryId = review.provider_repository_id;
+  if (!providerRepositoryId) return null;
+
   const repositories = z
     .array(CachedRepositorySchema)
     .max(BITBUCKET_MAX_REPOSITORY_ITEMS)
     .safeParse(integration.repositories);
   if (!repositories.success) return null;
 
-  const repository = repositories.data.find(candidate => candidate.full_name === repoFullName);
+  const repository = repositories.data.find(
+    candidate =>
+      candidate.id === providerRepositoryId && candidate.full_name === review.repo_full_name
+  );
   if (!repository) return null;
 
   const [workspaceSlug, repositorySlug, extraSegment] = repository.full_name.split('/');
@@ -106,15 +120,9 @@ function repositoryIdentity(
   return { uuid: repository.id, fullName: repository.full_name };
 }
 
-function unverified(
-  reviewId: string,
+function unknown(
   reason: BitbucketReviewSummaryUnverifiedReason
 ): BitbucketReviewSummaryCompletionVerification {
-  logExceptInTest('[code-review-status] code_review_bitbucket_summary_unverified', {
-    event: 'code_review_bitbucket_summary_unverified',
-    reason,
-    reviewId,
-  });
   return { kind: 'unknown', reason };
 }
 
@@ -124,37 +132,76 @@ function unverified(
  * `unknown`, never a throw: the completion callback must finish its effects and
  * keep the review completed even when the provider read cannot answer.
  *
- * A present comment is attributed to this attempt only when its provider
- * `updatedAt` is at or after the attempt start. The broker has already proven
- * the comment's type, author kind and complete scan.
+ * The whole read is bounded, because the callback hands it to `after()` and
+ * must not hold the response or the queued-review dispatch behind a slow
+ * broker. A present comment is attributed to this attempt only when its
+ * provider `updatedAt` is at or after the attempt start; the broker has
+ * already proven the comment's type, author kind and complete scan.
  */
 export async function verifyBitbucketReviewSummaryForCompletion(params: {
   review: Pick<
     CloudAgentCodeReview,
-    'id' | 'owned_by_organization_id' | 'repo_full_name' | 'pr_number'
+    'id' | 'owned_by_organization_id' | 'repo_full_name' | 'pr_number' | 'provider_repository_id'
+  >;
+  integration: PlatformIntegration;
+  attemptStartedAt: string | null;
+  /** Test override; production uses the bounded default. */
+  timeoutMs?: number;
+}): Promise<BitbucketReviewSummaryCompletionVerification> {
+  const timeoutMs = params.timeoutMs ?? BITBUCKET_SUMMARY_VERIFICATION_TIMEOUT_MS;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let result: BitbucketReviewSummaryCompletionVerification;
+
+  try {
+    result = await Promise.race([
+      verifyBitbucketReviewSummary(params),
+      new Promise<BitbucketReviewSummaryCompletionVerification>(resolve => {
+        timer = setTimeout(() => resolve(unknown('verification_timeout')), timeoutMs);
+      }),
+    ]);
+  } catch {
+    result = unknown('summary_read_failed');
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+
+  if (result.kind === 'unknown') {
+    logExceptInTest('[code-review-status] code_review_bitbucket_summary_unverified', {
+      event: 'code_review_bitbucket_summary_unverified',
+      reason: result.reason,
+      reviewId: params.review.id,
+    });
+  }
+  return result;
+}
+
+async function verifyBitbucketReviewSummary(params: {
+  review: Pick<
+    CloudAgentCodeReview,
+    'id' | 'owned_by_organization_id' | 'repo_full_name' | 'pr_number' | 'provider_repository_id'
   >;
   integration: PlatformIntegration;
   attemptStartedAt: string | null;
 }): Promise<BitbucketReviewSummaryCompletionVerification> {
   const organizationId = params.review.owned_by_organization_id;
-  if (!organizationId) return unverified(params.review.id, 'organization_unavailable');
+  if (!organizationId) return unknown('organization_unavailable');
 
   if (!isBitbucketWorkspaceIntegration(params.integration, organizationId)) {
-    return unverified(params.review.id, 'integration_unavailable');
+    return unknown('integration_unavailable');
   }
   const workspace = workspaceIdentity(params.integration);
-  if (!workspace) return unverified(params.review.id, 'workspace_unavailable');
+  if (!workspace) return unknown('workspace_unavailable');
 
-  const repository = repositoryIdentity(params.integration, params.review.repo_full_name);
-  if (!repository) return unverified(params.review.id, 'repository_unavailable');
+  const repository = repositoryIdentity(params.integration, params.review);
+  if (!repository) return unknown('repository_unavailable');
 
   let botUserId: string;
   try {
     const bot = await getUnblockedBotUserForOrg(organizationId, 'code-review');
-    if (!bot) return unverified(params.review.id, 'bot_unavailable');
+    if (!bot) return unknown('bot_unavailable');
     botUserId = bot.id;
   } catch {
-    return unverified(params.review.id, 'bot_unavailable');
+    return unknown('bot_unavailable');
   }
 
   let result;
@@ -174,9 +221,9 @@ export async function verifyBitbucketReviewSummaryForCompletion(params: {
       pullRequestId: params.review.pr_number,
     });
   } catch {
-    return unverified(params.review.id, 'summary_read_failed');
+    return unknown('summary_read_failed');
   }
-  if (!result.success) return unverified(params.review.id, 'summary_read_failed');
+  if (!result.success) return unknown('summary_read_failed');
 
   return verifyBitbucketReviewSummaryPublication({
     summary: result.summary,

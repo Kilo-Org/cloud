@@ -2275,22 +2275,29 @@ export async function POST(
       } else if (review.platform === PLATFORM.BITBUCKET) {
         // Bitbucket's summary is written by the sandbox CLI. Verify the durable
         // comment through the Code Reviewer bot's broker after the completion
-        // claim; every verification failure records `unknown` and never
-        // changes the completed review.
-        const verification = await verifyBitbucketReviewSummaryForCompletion({
+        // claim, but keep the bounded read off the response and dispatch path:
+        // the callback acknowledges and releases the next review immediately,
+        // and `after()` keeps the invocation alive until the record settles.
+        const verificationTask = verifyBitbucketReviewSummaryForCompletion({
           review,
           integration,
           attemptStartedAt: attempt.started_at ?? attempt.created_at,
-        });
-        await recordPublicationStatus(
-          attempt.id,
-          'bitbucket',
-          verification.kind === 'published'
-            ? CodeReviewPublicationStatus.Published
-            : verification.kind === 'missing'
-              ? CodeReviewPublicationStatus.Missing
-              : CodeReviewPublicationStatus.Unknown
-        );
+        })
+          .then(verification =>
+            recordPublicationStatus(
+              attempt.id,
+              'bitbucket',
+              verification.kind === 'published'
+                ? CodeReviewPublicationStatus.Published
+                : verification.kind === 'missing'
+                  ? CodeReviewPublicationStatus.Missing
+                  : CodeReviewPublicationStatus.Unknown
+            )
+          )
+          .catch(() =>
+            recordPublicationStatus(attempt.id, 'bitbucket', CodeReviewPublicationStatus.Unknown)
+          );
+        after(verificationTask);
       }
     }
 
@@ -2661,6 +2668,7 @@ export async function POST(
             if (
               status === 'completed' &&
               review.platform !== PLATFORM.GITHUB &&
+              review.platform !== PLATFORM.BITBUCKET &&
               !publicationOutcomeRecorded
             ) {
               await recordPublication(attempt.id, review.platform, { kind: 'unknown' });

@@ -1,4 +1,5 @@
 import * as Sentry from '@sentry/nextjs';
+import { isSessionMessagesPageTimeout } from '@kilocode/web-shared/lib/trpc/session-messages-page-timeout';
 import type { CloudSessionMessagesWirePage } from '@kilocode/cloud-agent-sdk/schemas';
 import {
   RETAINED_MESSAGE_WINDOW,
@@ -59,7 +60,9 @@ async function loadRecentUserTurns<
     try {
       older = await load(cursor);
     } catch (error) {
-      Sentry.captureException(error, { tags: { source: 'initial-history-continuation' } });
+      if (!isSessionMessagesPageTimeout(error)) {
+        Sentry.captureException(error, { tags: { source: 'initial-history-continuation' } });
+      }
       break;
     }
     if (!older || (older.nextCursor && cursors.has(older.nextCursor))) break;

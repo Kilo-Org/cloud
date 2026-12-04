@@ -7,7 +7,9 @@ import { SENTRY_DSN } from '@/lib/sentry-dsn';
 import { sentryOptionsForConsent } from '@/lib/sentry-consent';
 import { applySentryContext } from '@/lib/sentry-context';
 import { resolveSentryEnvironment } from '@/lib/sentry-environment';
+import { isActiveSessionsStormEvent } from '@/lib/telemetry/active-sessions-storm';
 import { beforeSendScrubbedEvent } from '@/lib/telemetry/sentry-before-send';
+import { type DedupeIntegrationLike, stormAwareDedupe } from '@/lib/telemetry/sentry-storm-dedupe';
 import { scrubBreadcrumb } from '@/lib/telemetry/sentry-scrub';
 import { scrubTransactionEvent } from '@/lib/telemetry/sentry-scrub-transaction';
 
@@ -126,13 +128,19 @@ export function initSentry(optionalConsented: boolean, extras?: SentryInitExtras
         Sentry.deeplinkIntegration(),
       ];
 
+  // The default Dedupe integration runs before `beforeSend` and drops a
+  // consecutive event with the same message, fingerprint and stack. The storm
+  // diagnostic keeps all three fixed on purpose, so its second report would be
+  // lost. The default instance is wrapped in place below, so its position
+  // before the screenshot processor is kept and a duplicate error still never
+  // takes a screenshot.
+
   Sentry.init({
     dsn: SENTRY_DSN,
 
     enabled: true,
 
     sendDefaultPii: false,
-
     enableTombstone: true,
     // The tombstone integration covers native crashes on Android 12+ and the
     // NDK in-process handler duplicates it there. The handler's unwinder aborts
@@ -168,6 +176,9 @@ export function initSentry(optionalConsented: boolean, extras?: SentryInitExtras
         if (integration.name === 'HermesProfiling' || integration.name === 'TurboModuleContext') {
           return [];
         }
+        if (integration.name === 'Dedupe') {
+          return [stormAwareDedupe(integration as DedupeIntegrationLike) as SentryIntegration];
+        }
         // The same default tracing integration, limited to Kilo request spans.
         return integration.name === 'ReactNativeTracing'
           ? [Sentry.reactNativeTracingIntegration({ shouldCreateSpanForRequest: isKiloRequestUrl })]
@@ -180,6 +191,10 @@ export function initSentry(optionalConsented: boolean, extras?: SentryInitExtras
     beforeSend: beforeSendScrubbedEvent as NonNullable<
       Parameters<typeof Sentry.init>[0]
     >['beforeSend'],
+    // A diagnostic that must stay counts-only never takes the screen with it,
+    // even if a capture path gives it an exception and the screenshot
+    // integration runs before `beforeSend`.
+    beforeScreenshot: event => !isActiveSessionsStormEvent(event),
     // Core sends transactions through this hook, never through `beforeSend`.
     beforeSendTransaction: scrubTransactionEvent,
     beforeBreadcrumb: scrubBreadcrumb as NonNullable<

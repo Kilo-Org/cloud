@@ -1,5 +1,6 @@
 import 'server-only';
 import type { ReactNode } from 'react';
+import { after } from 'next/server';
 import * as Sentry from '@sentry/nextjs';
 import { dehydrate, HydrationBoundary, QueryClient } from '@tanstack/react-query';
 import { TRPCError } from '@trpc/server';
@@ -12,6 +13,7 @@ import {
 } from '@kilocode/cloud-agent-sdk';
 import { cloudSessionMessagesPageSchema } from '@kilocode/cloud-agent-sdk/schemas';
 import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
+import { isSessionMessagesPageTimeout } from '@kilocode/web-shared/lib/trpc/session-messages-page-timeout';
 import { rootRouter } from '@/routers/root-router';
 import { toFetchedSessionData } from '../fetched-session-data';
 import {
@@ -41,16 +43,16 @@ export async function PrefetchedCloudChat({
   children: ReactNode;
 }) {
   const queryClient = new QueryClient();
-  try {
-    await Promise.race([
-      seedCachedTranscript(queryClient, sessionId as KiloSessionId, organizationId),
-      new Promise(resolve => setTimeout(resolve, CHAT_PREFETCH_TIMEOUT_MS)),
-    ]);
-  } catch (error) {
-    // The client opens the chat as usual; a chat the server does not know yet
-    // or refuses is expected, so only unexpected failures go to Sentry.
-    if (!isExpectedSessionReadError(error)) Sentry.captureException(error);
-  }
+  const seed = seedCachedTranscript(queryClient, sessionId as KiloSessionId, organizationId).catch(
+    (error: unknown) => {
+      if (!isExpectedSessionReadError(error)) Sentry.captureException(error);
+    }
+  );
+  const cutoff = Promise.withResolvers<'cutoff'>();
+  const timer = setTimeout(() => cutoff.resolve('cutoff'), CHAT_PREFETCH_TIMEOUT_MS);
+  const outcome = await Promise.race([seed, cutoff.promise]);
+  clearTimeout(timer);
+  if (outcome === 'cutoff') after(() => seed);
   return <HydrationBoundary state={dehydrate(queryClient)}>{children}</HydrationBoundary>;
 }
 
@@ -117,8 +119,11 @@ async function readFirstPage(
     },
     sessionId,
     {}
-  );
-  if (outcome.kind !== 'success') return null;
+  ).catch((error: unknown) => {
+    if (isSessionMessagesPageTimeout(error)) return null;
+    throw error;
+  });
+  if (outcome?.kind !== 'success') return null;
   const { kind: _kind, ...page } = outcome;
   return page;
 }

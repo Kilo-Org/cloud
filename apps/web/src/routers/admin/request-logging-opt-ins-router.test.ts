@@ -242,7 +242,7 @@ describe('admin.requestLoggingOptIns', () => {
       })
     ).rejects.toMatchObject({
       code: 'BAD_REQUEST',
-      message: 'The limit of 10 active request logging opt-ins has been reached.',
+      message: 'The limit of 10 active or scheduled request logging opt-ins has been reached.',
     });
 
     expect(await getRequestLoggingOptIns()).toEqual(existing);

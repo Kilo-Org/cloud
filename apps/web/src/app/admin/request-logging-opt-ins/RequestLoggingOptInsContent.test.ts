@@ -119,14 +119,14 @@ describe('RequestLoggingOptInsContent expiry', () => {
     });
 
     expect(container.querySelector('[role="status"]')?.textContent).toContain(
-      '10 of 10 active opt-ins.'
+      '10 of 10 active or scheduled opt-ins.'
     );
     expect(submit.disabled).toBe(true);
 
     act(() => jest.advanceTimersByTime(10_000));
 
     expect(container.querySelector('[role="status"]')?.textContent).toContain(
-      '9 of 10 active opt-ins.'
+      '9 of 10 active or scheduled opt-ins.'
     );
     expect(submit.disabled).toBe(false);
   });

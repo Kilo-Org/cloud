@@ -65,13 +65,13 @@ export const adminRequestLoggingOptInsRouter = createTRPCRouter({
       if (result === 'duplicate') {
         throw new TRPCError({
           code: 'CONFLICT',
-          message: 'Request logging is already enabled for this ID.',
+          message: 'Request logging is already enabled or scheduled for this ID.',
         });
       }
       if (result === 'full') {
         throw new TRPCError({
           code: 'BAD_REQUEST',
-          message: 'The limit of 10 active request logging opt-ins has been reached.',
+          message: 'The limit of 10 active or scheduled request logging opt-ins has been reached.',
         });
       }
       await recordAdminAction(ctx, {

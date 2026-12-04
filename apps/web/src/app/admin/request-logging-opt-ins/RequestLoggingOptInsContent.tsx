@@ -216,9 +216,11 @@ export default function RequestLoggingOptInsContent() {
             </Button>
           </form>
           <p id="opt-in-limit" className="text-muted-foreground mt-4 text-sm" role="status">
-            {isLoading ? 'Loading active opt-ins…' : `${activeOptInCount} of 10 active opt-ins.`}{' '}
+            {isLoading
+              ? 'Loading opt-ins…'
+              : `${activeOptInCount} of 10 active or scheduled opt-ins.`}{' '}
             {isAtLimit
-              ? 'Delete an active opt-in or wait for one to expire to enable logging.'
+              ? 'Delete an active or scheduled opt-in, or wait for one to expire, to enable logging.'
               : 'Scheduled opt-ins count toward this limit; expired opt-ins do not.'}
           </p>
           {isOverCapacity && (

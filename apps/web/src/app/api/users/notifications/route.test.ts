@@ -119,5 +119,22 @@ it('returns the user notifications when authenticated', async () => {
 
   expect(response.status).toBe(200);
   expect(await response.json()).toEqual({ notifications: [notification] });
-  expect(generate).toHaveBeenCalledWith(user, { isLegacyExtension: false });
+  expect(generate).toHaveBeenCalledWith(user, { isLegacyExtension: false, organizationId: null });
+});
+
+it('passes the organization header through to the notification generators', async () => {
+  const user = defineTestUser();
+  auth.mockResolvedValue({ user, authFailedResponse: null });
+  generate.mockResolvedValue([]);
+
+  await GET(
+    new NextRequest('http://localhost/api/users/notifications', {
+      headers: { 'X-KiloCode-OrganizationId': 'org-1' },
+    })
+  );
+
+  expect(generate).toHaveBeenCalledWith(user, {
+    isLegacyExtension: false,
+    organizationId: 'org-1',
+  });
 });

@@ -30,9 +30,11 @@ const deadline = () => AbortSignal.timeout(10_000);
 const fixtureUsers = new Set<string>();
 const originalScrub = process.env.UTS_ACCOUNT_IMPORT_SCRUB;
 const originalMirror = process.env.UTS_WEB_ACCOUNT_COPY;
+const originalBrowser = process.env.UTS_BROWSER_SESSIONS;
 
 beforeEach(() => {
   process.env.UTS_ACCOUNT_IMPORT_SCRUB = 'on';
+  process.env.UTS_BROWSER_SESSIONS = 'off';
 });
 
 afterEach(() => {
@@ -40,6 +42,8 @@ afterEach(() => {
   else process.env.UTS_ACCOUNT_IMPORT_SCRUB = originalScrub;
   if (originalMirror === undefined) delete process.env.UTS_WEB_ACCOUNT_COPY;
   else process.env.UTS_WEB_ACCOUNT_COPY = originalMirror;
+  if (originalBrowser === undefined) delete process.env.UTS_BROWSER_SESSIONS;
+  else process.env.UTS_BROWSER_SESSIONS = originalBrowser;
 });
 
 it('does not admit an authenticated enqueue before deletion scrubbing is enabled', async () => {

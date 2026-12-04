@@ -580,7 +580,7 @@ export async function handleRequest(
   const importContinuity = importContinuityFor(env, config, secrets);
   const webAccountCopyEnabled = config.webBrowserSignIn === true || env.UTS_WEB_ACCOUNT_COPY === 'on';
   const internal = await handleInternalRequest(request, pathname, {
-    authoritySyncEnabled: webAccountCopyEnabled || env.UTS_AUTHORITY_SYNC_MODE === 'on',
+    authoritySyncEnabled: env.UTS_AUTHORITY_SYNC_MODE === 'on',
     webAccountCopyEnabled,
     credentialRemovalEnabled: webAccountCopyEnabled || env.UTS_CREDENTIAL_REMOVAL_SYNC_MODE === 'on',
     authorityHoldEnabled: env.UTS_AUTHORITY_HOLD_MODE === 'on',

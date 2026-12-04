@@ -21,6 +21,7 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/account-operator', () => ({
 
 const users: string[] = [];
 const initialSwitch = process.env.UTS_WEB_ACCOUNT_COPY;
+const initialBrowser = process.env.UTS_BROWSER_SESSIONS;
 const grant = { workload: 'uts', caller: 'uts', scope: 'web:uts-sign-in.resolve' };
 const call = (body: object) => POST(new Request('http://localhost:3000/api/internal/uts/sign-in/resolve', {
   method: 'POST', body: JSON.stringify(body),
@@ -37,6 +38,8 @@ beforeEach(() => {
 afterEach(async () => {
   if (initialSwitch === undefined) delete process.env.UTS_WEB_ACCOUNT_COPY;
   else process.env.UTS_WEB_ACCOUNT_COPY = initialSwitch;
+  if (initialBrowser === undefined) delete process.env.UTS_BROWSER_SESSIONS;
+  else process.env.UTS_BROWSER_SESSIONS = initialBrowser;
   if (users.length === 0) return;
   await clearUtsCopyFixtures(users);
   await db.delete(user_auth_provider).where(inArray(user_auth_provider.kilo_user_id, users));
@@ -102,16 +105,20 @@ it('does not enroll a Web email method when the issuer refuses the mailbox reser
   expect(methods).toEqual([{ provider: 'linkedin' }]);
 });
 
-it('does not publish an owner to a refused service caller or while disabled', async () => {
+it('requires service authorization and enables exact copy at browser cutover', async () => {
   const fixture = await seed('google');
   jest.mocked(verifyServiceToken).mockResolvedValueOnce({ ok: false, status: 403, error: 'insufficient_scope',
     reason: 'scope', response: new Response(null, { status: 403 }) });
   expect((await call({ provider: 'google', subject: fixture.subject })).status).toBe(403);
   delete process.env.UTS_WEB_ACCOUNT_COPY;
+  process.env.UTS_BROWSER_SESSIONS = 'off';
   expect((await call({ provider: 'google', subject: fixture.subject })).status).toBe(404);
   expect(await (await call({ provider: 'email_collision', subject: fixture.email })).json())
     .toEqual({ outcome: 'email_in_use' });
   expect(await (await call({ provider: 'email_collision', subject: `${randomUUID()}@gmail.com` })).json())
     .toEqual({ outcome: 'missing' });
   expect(mockSend).not.toHaveBeenCalled();
+  process.env.UTS_BROWSER_SESSIONS = 'on';
+  expect(await (await call({ provider: 'google', subject: fixture.subject })).json())
+    .toEqual({ outcome: 'ready', accountId: fixture.id });
 });

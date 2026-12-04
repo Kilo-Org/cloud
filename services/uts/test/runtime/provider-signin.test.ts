@@ -299,7 +299,7 @@ describe('provider routes', () => {
       new Request(`${ISSUER}/signin/oauth/google/callback`, {
         headers: { Cookie: `${flowCookie}=${'B'.repeat(43)}` },
       }),
-      { ...methods, config: { ...methods.config, webBrowserSignIn: false }, checkWebEmailCollision: collision },
+      { ...methods, config: { ...methods.config, webBrowserSignIn: undefined }, checkWebEmailCollision: collision },
       'google',
       state,
       async () => ({ status: 'ok', identity: { subject: 'unknown-google-subject', email,

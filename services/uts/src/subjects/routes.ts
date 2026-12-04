@@ -363,7 +363,7 @@ export async function handleInternalRequest(
   if (
     (route.kind === 'import' || route.kind === 'authority') &&
     !deps.authoritySyncEnabled &&
-    !(route.kind === 'import' && deps.webAccountCopyEnabled)
+    !deps.webAccountCopyEnabled
   ) {
     return unavailable(AUTHORITY_SYNC_PAUSED_RETRY_SECONDS);
   }

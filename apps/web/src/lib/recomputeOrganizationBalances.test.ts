@@ -3,7 +3,7 @@ import {
   organizations,
   microdollar_usage,
   exa_usage_log,
-  enkrypt_usage,
+  enkrypt_usage_v2,
   kilo_pass_org_agreements,
   kilo_pass_org_allocation_plan_rows,
   kilo_pass_org_audit_records,
@@ -425,7 +425,17 @@ describe('recomputeOrganizationBalances after live usage writes', () => {
       .where(inArray(creditTransactionsTable.organization_id, ids));
     await db.delete(microdollar_usage).where(inArray(microdollar_usage.organization_id, ids));
     await db.delete(exa_usage_log).where(inArray(exa_usage_log.organization_id, ids));
-    await db.delete(enkrypt_usage).where(inArray(enkrypt_usage.organization_id, ids));
+    await db
+      .delete(enkrypt_usage_v2)
+      .where(
+        inArray(
+          enkrypt_usage_v2.organization_numeric_id,
+          db
+            .select({ id: organizations.organization_numeric_id })
+            .from(organizations)
+            .where(inArray(organizations.id, ids))
+        )
+      );
     await db.delete(organizations).where(inArray(organizations.id, ids));
   });
 
@@ -482,7 +492,9 @@ describe('recomputeOrganizationBalances after live usage writes', () => {
       organizationId,
       kiloUserId,
       sessionId: null,
-      apiKind: 'messages',
+      microdollarUsageId: randomUUID(),
+      requestedModel: 'anthropic/claude-sonnet-4.5',
+      projectId: null,
       decision: 'allowed',
       creditsCost,
       addedLatencyMs: null,

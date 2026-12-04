@@ -10,9 +10,14 @@ import { beforeEach, describe, expect, test } from '@jest/globals';
 import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import {
-  enkrypt_usage,
   enkrypt_usage_detector,
   enkrypt_usage_guardrail,
+  enkrypt_usage_v2,
+  kilocode_users,
+  organizations,
+  usage_model,
+  usage_project,
+  usage_session,
 } from '@kilocode/db/schema';
 import {
   EnkryptUsageWriteSchema,
@@ -53,28 +58,47 @@ function parseWireCopy(writeInput: EnkryptUsageWriteInput): EnkryptUsageWrite {
 
 async function ledgerRows(organizationId: string) {
   const rows = await db
-    .select({ row: enkrypt_usage, guardrail: enkrypt_usage_guardrail.guardrail })
-    .from(enkrypt_usage)
-    .leftJoin(
-      enkrypt_usage_guardrail,
-      eq(enkrypt_usage_guardrail.guardrail_id, enkrypt_usage.guardrail_id)
+    .select({
+      row: enkrypt_usage_v2,
+      kiloUserId: kilocode_users.id,
+      guardrail: enkrypt_usage_guardrail.guardrail,
+      requestedModel: usage_model.usage_model,
+      projectId: usage_project.usage_project,
+      sessionId: usage_session.session_id,
+    })
+    .from(enkrypt_usage_v2)
+    .innerJoin(
+      organizations,
+      eq(organizations.organization_numeric_id, enkrypt_usage_v2.organization_numeric_id)
     )
-    .where(eq(enkrypt_usage.organization_id, organizationId));
+    .innerJoin(kilocode_users, eq(kilocode_users.user_numeric_id, enkrypt_usage_v2.user_numeric_id))
+    .innerJoin(
+      enkrypt_usage_guardrail,
+      eq(enkrypt_usage_guardrail.guardrail_id, enkrypt_usage_v2.guardrail_id)
+    )
+    .leftJoin(usage_model, eq(usage_model.usage_model_id, enkrypt_usage_v2.requested_model_id))
+    .leftJoin(usage_project, eq(usage_project.usage_project_id, enkrypt_usage_v2.project_id))
+    .leftJoin(
+      usage_session,
+      eq(usage_session.session_numeric_id, enkrypt_usage_v2.session_numeric_id)
+    )
+    .where(eq(organizations.id, organizationId));
   const detectors = await db.select().from(enkrypt_usage_detector);
   const detectorById = new Map(detectors.map(each => [each.detector_id, each.detector]));
-  return rows.map(({ row, guardrail }) => ({
+  return rows.map(({ row, kiloUserId, guardrail, requestedModel, projectId, sessionId }) => ({
     id: row.id,
     occurredAt: new Date(row.created_at).toISOString(),
-    kiloUserId: row.kilo_user_id,
-    sessionId: row.session_id,
+    kiloUserId,
+    sessionId,
     microdollarUsageId: row.microdollar_usage_id,
+    requestedModel,
+    projectId,
     creditsCost: row.enkrypt_credits_cost,
     chargedMicrodollars: row.charged_microdollars,
-    addedLatencyMs: row.added_latency_ms,
+    addedLatencyMs: row.latency_ms,
     guardrail,
-    detectorsFired: row.fired_detector_ids?.map(id => detectorById.get(id)) ?? null,
+    detectorsFired: row.fired_detector_ids.map(id => detectorById.get(id)),
     scannedCharacters: row.scanned_characters,
-    totalCharacters: row.total_characters,
   }));
 }
 
@@ -91,14 +115,15 @@ async function expectWrittenOnceAndReplayedAsDuplicate(usageWrite: EnkryptUsageW
       occurredAt: usageWrite.occurredAt,
       kiloUserId: usageWrite.kiloUserId,
       sessionId: usageWrite.sessionId,
-      microdollarUsageId: usageWrite.microdollarUsageId ?? null,
+      microdollarUsageId: usageWrite.microdollarUsageId,
+      requestedModel: usageWrite.requestedModel ?? null,
+      projectId: usageWrite.projectId ?? null,
       creditsCost: usageWrite.creditsCost,
       chargedMicrodollars: charged,
       addedLatencyMs: usageWrite.addedLatencyMs,
       guardrail: usageWrite.guardrail,
-      detectorsFired: usageWrite.detectorsFired ?? null,
-      scannedCharacters: usageWrite.scannedCharacters ?? null,
-      totalCharacters: usageWrite.totalCharacters ?? null,
+      detectorsFired: usageWrite.detectorsFired ?? [],
+      scannedCharacters: usageWrite.scannedCharacters ?? 0,
     },
   ]);
   expect(await organizationMicrodollarsUsed(usageWrite.organizationId)).toBe(charged);
@@ -172,17 +197,37 @@ describe('Enkrypt usage write across gateway, contract and writer', () => {
     await expectWrittenOnceAndReplayedAsDuplicate(usageWrite);
   });
 
-  test('carries a write without an inference usage id', async () => {
+  test('carries a write without a session or project into a row with no such dimensions', async () => {
     const usageRecord = await enkryptUsageRecordForNewOrganization({
       decision: 'allowed',
-      apiKind: 'responses',
+      sessionId: null,
+      projectId: null,
     });
 
     const writeInput = await writeInputFromGateway(usageRecord);
 
-    expect(writeInput).not.toHaveProperty('microdollarUsageId');
+    expect(writeInput).toStrictEqual({
+      ...usageRecord,
+      id: expect.any(String),
+      occurredAt: expect.any(String),
+    });
     const usageWrite = parseWireCopy(writeInput);
     expect(usageWrite).toStrictEqual({ ...writeInput, guardrail: 'input' });
+
+    await expectWrittenOnceAndReplayedAsDuplicate(usageWrite);
+  });
+
+  test('accepts a write from a gateway deployed before the requested model, with the obsolete fields', async () => {
+    const usageRecord = await enkryptUsageRecordForNewOrganization({ decision: 'allowed' });
+    const { requestedModel: _requestedModel, projectId: _projectId, ...olderRecord } = usageRecord;
+    const usageWrite = EnkryptUsageWriteSchema.parse({
+      ...olderRecord,
+      apiKind: 'responses',
+      totalCharacters: 10_000,
+      guardrail: 'input',
+      id: randomUUID(),
+      occurredAt: new Date().toISOString(),
+    });
 
     await expectWrittenOnceAndReplayedAsDuplicate(usageWrite);
   });

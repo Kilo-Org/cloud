@@ -1,4 +1,4 @@
-import { asc, gt, sql } from 'drizzle-orm';
+import { asc, sql } from 'drizzle-orm';
 import {
   ENKRYPT_USAGE_NO_DIMENSION_ID,
   enkrypt_usage,
@@ -14,8 +14,10 @@ import {
 import type { db as defaultDb, readDb as defaultReadDb } from '@kilocode/web-shared/lib/drizzle';
 
 /**
- * Moves the legacy `enkrypt_usage` ledger into `enkrypt_usage_v2`, one batch at a time, in id
- * order. Each batch commits its `enkrypt_usage_v2` rows and deletes exactly the legacy rows that
+ * Moves the legacy `enkrypt_usage` ledger into `enkrypt_usage_v2`, one batch at a time, in
+ * (organization, time, id) order through the legacy organization index. Time order keeps a
+ * request's calls in one batch and its `microdollar_usage` lookups close together; legacy ids are
+ * partly random UUIDv4s, so id order would scatter both. Each batch commits its `enkrypt_usage_v2` rows and deletes exactly the legacy rows that
  * `enkrypt_usage_v2` then holds, so a row is never lost and a repeated or overlapping run moves
  * nothing twice. A legacy row whose organization or user no longer resolves stays behind and is
  * counted as skipped.
@@ -37,13 +39,20 @@ const NIL_UUID = '00000000-0000-0000-0000-000000000000';
 type MigrationDb = Pick<typeof defaultDb, 'select' | 'transaction'>;
 type MigrationReadDb = Pick<typeof defaultReadDb, 'select'>;
 
+/** A legacy row's position in migration order. */
+export type EnkryptUsageMigrationCursor = {
+  organizationId: string;
+  createdAt: string;
+  id: string;
+};
+
 export type EnkryptUsageMigrationBatch = {
   /** Legacy rows read in this batch. */
   read: number;
   /** Legacy rows moved into `enkrypt_usage_v2` and deleted. */
   moved: number;
-  /** The highest legacy id read, where the next batch continues; null when none was read. */
-  lastId: string | null;
+  /** The last legacy row read, where the next batch continues; null when none was read. */
+  last: EnkryptUsageMigrationCursor | null;
 };
 
 function sortedDistinct(values: Iterable<string | null>): string[] {
@@ -53,22 +62,37 @@ function sortedDistinct(values: Iterable<string | null>): string[] {
 export async function migrateEnkryptUsageBatch(params: {
   db: MigrationDb;
   readDb: MigrationReadDb;
-  afterId: string | null;
+  after: EnkryptUsageMigrationCursor | null;
   batchSize?: number;
 }): Promise<EnkryptUsageMigrationBatch> {
-  const { db, readDb, afterId, batchSize = ENKRYPT_USAGE_MIGRATION_BATCH_SIZE } = params;
+  const { db, readDb, after, batchSize = ENKRYPT_USAGE_MIGRATION_BATCH_SIZE } = params;
+  // The row comparison's (organization_id, created_at) prefix is the index condition; up to a few
+  // hundred calls share one timestamp, which the id filter and an incremental sort handle.
   const candidates = await db
     .select({
       id: enkrypt_usage.id,
+      organizationId: enkrypt_usage.organization_id,
+      createdAt: enkrypt_usage.created_at,
       microdollarUsageId: enkrypt_usage.microdollar_usage_id,
       sessionId: enkrypt_usage.session_id,
     })
     .from(enkrypt_usage)
-    .where(afterId === null ? undefined : gt(enkrypt_usage.id, afterId))
-    .orderBy(asc(enkrypt_usage.id))
+    .where(
+      after === null
+        ? undefined
+        : sql`(${enkrypt_usage.organization_id}, ${enkrypt_usage.created_at}, ${enkrypt_usage.id}) > (${after.organizationId}::uuid, ${after.createdAt}::timestamptz, ${after.id}::uuid)`
+    )
+    .orderBy(
+      asc(enkrypt_usage.organization_id),
+      asc(enkrypt_usage.created_at),
+      asc(enkrypt_usage.id)
+    )
     .limit(batchSize);
-  const lastId = candidates.at(-1)?.id ?? null;
-  if (candidates.length === 0) return { read: 0, moved: 0, lastId };
+  const lastRow = candidates.at(-1);
+  const last = lastRow
+    ? { organizationId: lastRow.organizationId, createdAt: lastRow.createdAt, id: lastRow.id }
+    : null;
+  if (candidates.length === 0) return { read: 0, moved: 0, last };
 
   const requestIds = sortedDistinct(candidates.map(row => row.microdollarUsageId));
   const requests =
@@ -92,6 +116,12 @@ export async function migrateEnkryptUsageBatch(params: {
     candidates.map(row => row.sessionId?.slice(0, USAGE_SESSION_MAX_LENGTH) ?? null)
   );
   const candidateIds = candidates.map(row => row.id);
+  // Bounds the batch in time, so the statements below prune the legacy partitions per batch. The
+  // bounds are computed in SQL because timestamps can carry microseconds.
+  const createdAts = sql.param(candidates.map(row => row.createdAt));
+  const inBatch = sql`u.id = ANY(${sql.param(candidateIds)}::uuid[])
+    AND u.created_at BETWEEN (SELECT min(t) FROM unnest(${createdAts}::timestamptz[]) t)
+      AND (SELECT max(t) FROM unnest(${createdAts}::timestamptz[]) t)`;
 
   const moved = await db.transaction(async tx => {
     // Serializes overlapping runs, so their inserts cannot wait on each other's unique keys.
@@ -160,21 +190,21 @@ export async function migrateEnkryptUsageBatch(params: {
       LEFT JOIN ${usage_model} m ON m.usage_model = r.requested_model
       LEFT JOIN ${usage_project} p ON p.usage_project = r.project_id
       LEFT JOIN ${usage_session} s ON s.session_id = left(u.session_id, ${USAGE_SESSION_MAX_LENGTH})
-      WHERE u.id = ANY(${sql.param(candidateIds)}::uuid[])
+      WHERE ${inBatch}
       ON CONFLICT ("id", "created_at") DO NOTHING
     `);
 
     const deleted = await tx.execute(sql`
       DELETE FROM ${enkrypt_usage} u
       USING ${enkrypt_usage_v2} v
-      WHERE u.id = ANY(${sql.param(candidateIds)}::uuid[])
+      WHERE ${inBatch}
         AND v.id = u.id
         AND v.created_at = u.created_at
     `);
     return deleted.rowCount ?? 0;
   });
 
-  return { read: candidates.length, moved, lastId };
+  return { read: candidates.length, moved, last };
 }
 
 export type EnkryptUsageMigrationRun = {
@@ -188,7 +218,7 @@ export type EnkryptUsageMigrationRun = {
 
 /**
  * Moves batches until the legacy table is read to its end or `deadline` passes. Each run starts
- * again from the lowest legacy id, so rows a failed batch left behind are retried.
+ * again from the first legacy row, so rows a failed batch left behind are retried.
  */
 export async function migrateEnkryptUsage(params: {
   db: MigrationDb;
@@ -198,9 +228,9 @@ export async function migrateEnkryptUsage(params: {
 }): Promise<EnkryptUsageMigrationRun> {
   const batchSize = params.batchSize ?? ENKRYPT_USAGE_MIGRATION_BATCH_SIZE;
   const run: EnkryptUsageMigrationRun = { moved: 0, skipped: 0, batches: 0, remaining: true };
-  let afterId: string | null = null;
+  let after: EnkryptUsageMigrationCursor | null = null;
   while (Date.now() < params.deadline) {
-    const batch = await migrateEnkryptUsageBatch({ ...params, afterId, batchSize });
+    const batch = await migrateEnkryptUsageBatch({ ...params, after, batchSize });
     run.batches += 1;
     run.moved += batch.moved;
     run.skipped += batch.read - batch.moved;
@@ -208,7 +238,7 @@ export async function migrateEnkryptUsage(params: {
       run.remaining = false;
       break;
     }
-    afterId = batch.lastId;
+    after = batch.last;
   }
   return run;
 }

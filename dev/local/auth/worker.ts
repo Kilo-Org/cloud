@@ -260,7 +260,10 @@ export function renderLocalWorker(
     vars.SECRETS_SOURCE = 'sts';
     vars.SECRETS_COMPARE_ENABLED = 'false';
   }
-  if (local.feed) vars.USER_BEARER_ACCEPT = 'uts-only';
+  // The local feed makes UTS available, but Session Ingest also serves the Web app and the
+  // Worker's runtime handles, which are legacy user credentials. Keep its checked-in dual
+  // acceptance so local sessions can export and the Web relay can mint a ticket.
+  if (local.feed && service !== 'session-ingest') vars.USER_BEARER_ACCEPT = 'uts-only';
   if (service === 'kilo-mcp') {
     vars.UTS_TOKEN_ENDPOINT = `${utsOrigin}/token`;
     vars.KILO_MCP_PUBLIC_URL = origin;

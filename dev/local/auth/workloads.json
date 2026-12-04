@@ -52,7 +52,10 @@
     "secrets": [],
     "scopes": ["cloud-agent-next:session.prepare", "cloud-agent-next:balance.bypass"]
   },
-  "session-ingest": { "secrets": ["SESSION_SHARE_JWT_SECRET"], "scopes": [] },
+  "session-ingest": {
+    "secrets": ["NEXTAUTH_SECRET", "INTERNAL_API_SECRET", "SESSION_SHARE_JWT_SECRET"],
+    "scopes": []
+  },
   "session-sync": { "secrets": ["SESSION_SYNC_SECRET"], "scopes": [] },
   "user-data-export": { "secrets": [], "scopes": ["web:user-data-exports.ready"] },
   "cloud-agent-next": {

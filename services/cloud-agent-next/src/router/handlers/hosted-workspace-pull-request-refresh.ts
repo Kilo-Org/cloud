@@ -15,7 +15,11 @@ import {
   type WorkspacePullRequestSummary,
 } from '../../session/workspace-pull-request.js';
 import type { Env } from '../../types.js';
-import { WEB_HOSTED_WORKSPACE_PR_REFRESH, webInternalCredential } from '../../web-internal-auth.js';
+import {
+  WEB_HOSTED_WORKSPACE_PR_REFRESH,
+  webInternalCredential,
+  webSenderAuth,
+} from '../../web-internal-auth.js';
 import { protectedProcedure } from '../auth.js';
 
 const REFRESH_PATH = '/api/internal/cloud-agent-next/hosted-workspace-pull-request/refresh';
@@ -111,7 +115,7 @@ async function requestWorkspacePullRequestRefresh(
     .replace(/\/+$/, '');
   const url = `${backendUrl}${REFRESH_PATH}`;
   const credential = await webInternalCredential({
-    auth: env.PR_REFRESH_SENDER_AUTH,
+    auth: webSenderAuth(env, 'PR_REFRESH_SENDER_AUTH'),
     sts: env.STS,
     url,
     token: WEB_HOSTED_WORKSPACE_PR_REFRESH,

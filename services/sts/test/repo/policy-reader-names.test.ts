@@ -126,6 +126,9 @@ describe('policy secrets match the reader that serves them', () => {
       const names = reader.map(([stsName]) => stsName);
       // The previous Attribution deployment still needs its old bundle name during rollback.
       if (policy.workload === 'kilo-ai-attribution') names.push('ADMIN_SECRET');
+      // The previous Session Sync deployment still reads the shared internal secret for its
+      // erasure route during rollback.
+      if (policy.workload === 'session-sync') names.push('INTERNAL_API_SECRET');
       expect(names.sort()).toEqual([...policy.secrets].sort());
     });
   }

@@ -35,8 +35,8 @@ scopes:
 # Bouncer (repo Kilo-Org/bouncer) runs in production only and accepts only production STS tokens,
 # so its scopes are a production grant: the shared Bouncer client sends one token per call
 # (bouncer:decide for decide, charge-decide and release; bouncer:usage.write for usage and credit
-# events; bouncer:signup.decide for signup), beside the legacy key while Bouncer runs
-# STS_AUTH=dual.
+# events; bouncer:signup.decide for signup). Bouncer verifies STS tokens only: its STS_AUTH
+# selector is gone.
 # The web app's calls to the Code Review Worker (code-review: dispatch, status read, cancel, fresh
 # retry), its session access invalidation at Session Ingest (session-ingest), its manual sync and
 # finding dismissal enqueues at Security Sync (security-sync), its calls to the web-called
@@ -234,7 +234,6 @@ environmentGrants:
       - GITLAB_PROJECT_WEBHOOK_SIGNING_KEY
       - GITLAB_PROJECT_WEBHOOK_PREVIOUS_SIGNING_KEY
       - GOOGLE_CLIENT_SECRET
-      - GOOGLE_WEB_RISK_API_KEY
       - GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET
       - GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY
       - IMPACT_ADVOCATE_AUTH_TOKEN

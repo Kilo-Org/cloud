@@ -48,12 +48,15 @@ const mockedGetProfileOrganizations = jest.mocked(getProfileOrganizations);
 
 const NEXTAUTH_TEST_SECRET = 'synthetic-pages-auth-exchange-secret';
 const NOW = new Date('2026-03-01T12:00:00.000Z');
-const PAGES = 'pages';
+/** The retired production deployment; no longer a client. */
+const PAGES_RETIRED = 'pages';
 const PAGES_DEV = 'pages-dev';
 const PAGES_DEV_SCOPE = 'pages-dev:tools.use';
 const SESSION_ID = '22e88d44-944f-40ff-ad96-1effbeeecd25';
 const mockUtsTransport = jest.mocked(utsEnvironmentTransport);
+/** The retired production secret, kept configured to prove it buys nothing. */
 const SECRET = 'p'.repeat(40);
+/** The configured pages-dev deployment secret. */
 const DEV_SECRET = 'd'.repeat(40);
 const STATE = 'S'.repeat(43);
 const organizations = [{ id: 'org-1', name: 'Kilo', role: 'member' }];
@@ -63,7 +66,7 @@ const providerRows = (...rows: [provider: string, email: string][]) =>
   rows.map(([provider, email]) => ({ provider, email })) as never;
 
 /** `secret` is sent as a bearer credential; `authorization` replaces the whole header. */
-function exchange(body: unknown, secret: string | null = SECRET, authorization?: string) {
+function exchange(body: unknown, secret: string | null = DEV_SECRET, authorization?: string) {
   const credential = authorization ?? (secret === null ? null : `Bearer ${secret}`);
   return POST(
     new NextRequest('http://localhost:3000/api/pages-auth/exchange', {
@@ -76,7 +79,7 @@ function exchange(body: unknown, secret: string | null = SECRET, authorization?:
     })
   );
 }
-const codeFor = async (audience = PAGES, state = STATE) =>
+const codeFor = async (audience = PAGES_DEV, state = STATE) =>
   await createPagesAuthCode({ userId: 'user-1', audience, state });
 
 function tokenFor(
@@ -96,7 +99,7 @@ function tokenFor(
     userId: 'user-1',
     pepper: options.pepper,
     env: options.env ?? process.env.NODE_ENV,
-    audience: options.audience ?? 'pages',
+    audience: options.audience ?? PAGES_DEV,
     issuedAt,
     expiresAt: issuedAt + (options.lifetime ?? 300),
     tokenPurpose: options.purpose ?? 'delegated-workload',
@@ -113,7 +116,6 @@ describe('POST /api/pages-auth/exchange', () => {
     jest.replaceProperty(process, 'env', {
       ...process.env,
       NEXTAUTH_SECRET: NEXTAUTH_TEST_SECRET,
-      PAGES_AUTH_SECRET: SECRET,
       PAGES_DEV_AUTH_SECRET: DEV_SECRET,
       PAGES_DEV_UTS_AUTH: '',
     });
@@ -139,7 +141,7 @@ describe('POST /api/pages-auth/exchange', () => {
   test('answers with who signed in and their verified address, and nothing else', async () => {
     const response = await exchange({
       code: await codeFor(),
-      audience: PAGES,
+      audience: PAGES_DEV,
       state: STATE,
     });
 
@@ -164,7 +166,11 @@ describe('POST /api/pages-auth/exchange', () => {
         process.env.PAGES_MEMBER_SEARCH_ENABLED = value;
         if (value === undefined) delete process.env.PAGES_MEMBER_SEARCH_ENABLED;
 
-        const response = await exchange({ code: await codeFor(), audience: PAGES, state: STATE });
+        const response = await exchange({
+          code: await codeFor(),
+          audience: PAGES_DEV,
+          state: STATE,
+        });
         const body = await response.json();
 
         expect(body.directory).toEqual({ capabilities: [] });
@@ -175,19 +181,20 @@ describe('POST /api/pages-auth/exchange', () => {
     test('advertises member_search with a proof bound to the person and deployment', async () => {
       process.env.PAGES_MEMBER_SEARCH_ENABLED = 'true';
 
-      const response = await exchange(
-        { code: await codeFor(PAGES_DEV), audience: PAGES_DEV, state: STATE },
-        DEV_SECRET
-      );
+      const response = await exchange({
+        code: await codeFor(),
+        audience: PAGES_DEV,
+        state: STATE,
+      });
       const { directory, member_search_proof: proof } = await response.json();
 
       expect(directory).toEqual({ capabilities: ['member_search'] });
       expect(
         await isPagesMemberSearchProofFor(proof, { userId: 'user-1', audience: PAGES_DEV })
       ).toBe(true);
-      expect(await isPagesMemberSearchProofFor(proof, { userId: 'user-1', audience: PAGES })).toBe(
-        false
-      );
+      expect(
+        await isPagesMemberSearchProofFor(proof, { userId: 'user-1', audience: PAGES_RETIRED })
+      ).toBe(false);
       expect(
         await isPagesMemberSearchProofFor(proof, { userId: 'user-2', audience: PAGES_DEV })
       ).toBe(false);
@@ -196,20 +203,23 @@ describe('POST /api/pages-auth/exchange', () => {
     test('mints the proof on the token flow too', async () => {
       process.env.PAGES_MEMBER_SEARCH_ENABLED = 'true';
 
-      const response = await exchange({ token: tokenFor(), audience: PAGES });
+      const response = await exchange({ token: tokenFor(), audience: PAGES_DEV });
       const { directory, member_search_proof: proof } = await response.json();
 
       expect(directory).toEqual({ capabilities: ['member_search'] });
-      expect(await isPagesMemberSearchProofFor(proof, { userId: 'user-1', audience: PAGES })).toBe(
-        true
-      );
+      expect(
+        await isPagesMemberSearchProofFor(proof, { userId: 'user-1', audience: PAGES_DEV })
+      ).toBe(true);
     });
   });
 
   describe('verified_email', () => {
     const exchanges = [
-      ['a code', async () => exchange({ code: await codeFor(), audience: PAGES, state: STATE })],
-      ['a token', () => exchange({ token: tokenFor(), audience: PAGES })],
+      [
+        'a code',
+        async () => exchange({ code: await codeFor(), audience: PAGES_DEV, state: STATE }),
+      ],
+      ['a token', () => exchange({ token: tokenFor(), audience: PAGES_DEV })],
     ] as const;
 
     describe.each(exchanges)('for %s', (_kind, send) => {
@@ -263,10 +273,10 @@ describe('POST /api/pages-auth/exchange', () => {
   test.each([
     ['no credential', null],
     ['a wrong secret', 'q'.repeat(40)],
-    ["another deployment's secret", DEV_SECRET],
+    ['the retired production secret', SECRET],
   ])('refuses a caller with %s before looking anyone up', async (_name, secret) => {
     const response = await exchange(
-      { code: await codeFor(), audience: PAGES, state: STATE },
+      { code: await codeFor(), audience: PAGES_DEV, state: STATE },
       secret
     );
 
@@ -276,26 +286,37 @@ describe('POST /api/pages-auth/exchange', () => {
   });
 
   test.each([
-    ['a lowercase scheme', `bearer ${SECRET}`],
-    ['an uppercase scheme', `BEARER ${SECRET}`],
-    ['space around the credential', `  Bearer   ${SECRET}  `],
+    ['a lowercase scheme', `bearer ${DEV_SECRET}`],
+    ['an uppercase scheme', `BEARER ${DEV_SECRET}`],
+    ['space around the credential', `  Bearer   ${DEV_SECRET}  `],
   ])('reads a bearer credential sent with %s', async (_name, authorization) => {
-    const body = { code: await codeFor(), audience: PAGES, state: STATE };
+    const body = { code: await codeFor(), audience: PAGES_DEV, state: STATE };
     const response = await exchange(body, null, authorization);
 
     expect(response.status).toBe(200);
   });
 
   test.each([
-    ['another scheme', `Basic ${SECRET}`],
-    ['no scheme', SECRET],
+    ['another scheme', `Basic ${DEV_SECRET}`],
+    ['no scheme', DEV_SECRET],
     ['a scheme and nothing else', 'Bearer '],
   ])('refuses a credential sent with %s', async (_name, authorization) => {
-    const body = { code: await codeFor(), audience: PAGES, state: STATE };
+    const body = { code: await codeFor(), audience: PAGES_DEV, state: STATE };
     const response = await exchange(body, null, authorization);
 
     expect(response.status).toBe(401);
     expect(await response.json()).toEqual({ error: 'invalid_client' });
+    expect(mockedFindUserById).not.toHaveBeenCalled();
+  });
+
+  test('refuses the retired production deployment as an audience, whatever it presents', async () => {
+    const response = await exchange({
+      code: await codeFor(PAGES_RETIRED),
+      audience: PAGES_RETIRED,
+      state: STATE,
+    });
+
+    expect(response.status).toBe(401);
     expect(mockedFindUserById).not.toHaveBeenCalled();
   });
 
@@ -313,8 +334,8 @@ describe('POST /api/pages-auth/exchange', () => {
 
   test('refuses a code minted for another deployment', async () => {
     const response = await exchange({
-      code: await codeFor(PAGES_DEV),
-      audience: PAGES,
+      code: await codeFor(PAGES_RETIRED),
+      audience: PAGES_DEV,
       state: STATE,
     });
 
@@ -326,7 +347,7 @@ describe('POST /api/pages-auth/exchange', () => {
   test('refuses a code presented with another state', async () => {
     const response = await exchange({
       code: await codeFor(),
-      audience: PAGES,
+      audience: PAGES_DEV,
       state: 'T'.repeat(43),
     });
 
@@ -339,7 +360,7 @@ describe('POST /api/pages-auth/exchange', () => {
     const code = await codeFor();
     jest.setSystemTime(new Date(NOW.getTime() + 61_000));
 
-    const response = await exchange({ code, audience: PAGES, state: STATE });
+    const response = await exchange({ code, audience: PAGES_DEV, state: STATE });
 
     expect(response.status).toBe(400);
     expect(await response.json()).toEqual({ error: 'invalid_code' });
@@ -352,7 +373,7 @@ describe('POST /api/pages-auth/exchange', () => {
     for (const candidate of [tampered, await createDeviceAuthViewerToken('ABCD-EFGH', 'user-1')]) {
       const response = await exchange({
         code: candidate,
-        audience: PAGES,
+        audience: PAGES_DEV,
         state: STATE,
       });
       expect(response.status).toBe(400);
@@ -365,7 +386,7 @@ describe('POST /api/pages-auth/exchange', () => {
     mockedFindUserById.mockResolvedValueOnce(undefined);
     const gone = await exchange({
       code: await codeFor(),
-      audience: PAGES,
+      audience: PAGES_DEV,
       state: STATE,
     });
 
@@ -376,14 +397,14 @@ describe('POST /api/pages-auth/exchange', () => {
     } as never);
     const blocked = await exchange({
       code: await codeFor(),
-      audience: PAGES,
+      audience: PAGES_DEV,
       state: STATE,
     });
 
     mockedIsUserBlacklistedByDomain.mockResolvedValueOnce(true);
     const blacklisted = await exchange({
       code: await codeFor(),
-      audience: PAGES,
+      audience: PAGES_DEV,
       state: STATE,
     });
     expect(mockedIsUserBlacklistedByDomain).toHaveBeenCalledWith(
@@ -407,7 +428,7 @@ describe('POST /api/pages-auth/exchange', () => {
       blocked_reason: null,
     } as never);
 
-    const response = await exchange({ code: await codeFor(), audience: PAGES, state: STATE });
+    const response = await exchange({ code: await codeFor(), audience: PAGES_DEV, state: STATE });
 
     expect(response.status).toBe(403);
     expect(await response.json()).toEqual({ error: 'account_unavailable' });
@@ -417,10 +438,10 @@ describe('POST /api/pages-auth/exchange', () => {
 
   test.each([
     ['a body that is not JSON', 'not json'],
-    ['no code', { audience: PAGES, state: STATE }],
+    ['no code', { audience: PAGES_DEV, state: STATE }],
     ['no audience', { code: 'a.b', state: STATE }],
-    ['no state', { code: 'a.b', audience: PAGES }],
-    ['a state of the wrong shape', { code: 'a.b', audience: PAGES, state: 'short' }],
+    ['no state', { code: 'a.b', audience: PAGES_DEV }],
+    ['a state of the wrong shape', { code: 'a.b', audience: PAGES_DEV, state: 'short' }],
   ])('refuses %s', async (_name, body) => {
     const response = await exchange(body);
 
@@ -430,10 +451,7 @@ describe('POST /api/pages-auth/exchange', () => {
 
   describe('token flow', () => {
     test('answers with the person a token for the deployment names', async () => {
-      const response = await exchange(
-        { token: tokenFor({ audience: 'pages-dev' }), audience: PAGES_DEV },
-        DEV_SECRET
-      );
+      const response = await exchange({ token: tokenFor(), audience: PAGES_DEV });
 
       expect(response.status).toBe(200);
       expect(response.headers.get('cache-control')).toBe('no-store');
@@ -448,16 +466,11 @@ describe('POST /api/pages-auth/exchange', () => {
       });
     });
 
-    test('accepts a production token at the production deployment', async () => {
-      const response = await exchange({ token: tokenFor(), audience: PAGES });
-      expect(response.status).toBe(200);
-    });
-
     test.each([
-      ['a dev token at production', tokenFor({ audience: 'pages-dev' }), PAGES, SECRET],
-      ['a production token at dev', tokenFor({ audience: 'pages' }), PAGES_DEV, DEV_SECRET],
-    ])('refuses %s', async (_name, token, audience, secret) => {
-      const response = await exchange({ token, audience }, secret);
+      ['a token for the retired production deployment', tokenFor({ audience: PAGES_RETIRED })],
+      ['a token for another audience', tokenFor({ audience: 'kilo-api' })],
+    ])('refuses %s', async (_name, token) => {
+      const response = await exchange({ token, audience: PAGES_DEV });
 
       expect(response.status).toBe(400);
       expect(await response.json()).toEqual({ error: 'invalid_token' });
@@ -467,10 +480,10 @@ describe('POST /api/pages-auth/exchange', () => {
     test.each([
       ['no credential', null],
       ['a wrong secret', 'q'.repeat(40)],
-      ["another deployment's secret", DEV_SECRET],
+      ['the retired production secret', SECRET],
     ])('refuses a caller with %s before verifying the token', async (_name, secret) => {
       // A malformed token would be a 400 if it were looked at.
-      const response = await exchange({ token: 'not-a-jwt', audience: PAGES }, secret);
+      const response = await exchange({ token: 'not-a-jwt', audience: PAGES_DEV }, secret);
 
       expect(response.status).toBe(401);
       expect(await response.json()).toEqual({ error: 'invalid_client' });
@@ -489,7 +502,7 @@ describe('POST /api/pages-auth/exchange', () => {
       const token = tokenFor();
       jest.setSystemTime(new Date(NOW.getTime() + 301_000));
 
-      const response = await exchange({ token, audience: PAGES });
+      const response = await exchange({ token, audience: PAGES_DEV });
 
       expect(response.status).toBe(400);
       expect(await response.json()).toEqual({ error: 'invalid_token' });
@@ -499,7 +512,7 @@ describe('POST /api/pages-auth/exchange', () => {
       const token = tokenFor({
         issuedAt: Math.floor(NOW.getTime() / 1000) + 3600,
       });
-      const response = await exchange({ token, audience: PAGES });
+      const response = await exchange({ token, audience: PAGES_DEV });
       expect(response.status).toBe(400);
     });
 
@@ -508,7 +521,7 @@ describe('POST /api/pages-auth/exchange', () => {
       const tampered = token.slice(0, -1) + (token.at(-1) === 'a' ? 'b' : 'a');
 
       for (const candidate of [tampered, tokenFor({ secret: 'z'.repeat(40) }), 'not-a-jwt']) {
-        const response = await exchange({ token: candidate, audience: PAGES });
+        const response = await exchange({ token: candidate, audience: PAGES_DEV });
         expect(response.status).toBe(400);
         expect(await response.json()).toEqual({ error: 'invalid_token' });
       }
@@ -520,7 +533,7 @@ describe('POST /api/pages-auth/exchange', () => {
       async audience => {
         const response = await exchange({
           token: tokenFor({ audience }),
-          audience: PAGES,
+          audience: PAGES_DEV,
         });
 
         expect(response.status).toBe(400);
@@ -534,7 +547,7 @@ describe('POST /api/pages-auth/exchange', () => {
         await createDeviceAuthViewerToken('ABCD-EFGH', 'user-1'),
         await codeFor(),
       ]) {
-        const response = await exchange({ token: candidate, audience: PAGES });
+        const response = await exchange({ token: candidate, audience: PAGES_DEV });
         expect(response.status).toBe(400);
         expect(await response.json()).toEqual({ error: 'invalid_token' });
       }
@@ -551,7 +564,7 @@ describe('POST /api/pages-auth/exchange', () => {
     ] as const)('refuses a token with %s', async (_name, options) => {
       const response = await exchange({
         token: tokenFor(options),
-        audience: PAGES,
+        audience: PAGES_DEV,
       });
 
       expect(response.status).toBe(400);
@@ -561,19 +574,19 @@ describe('POST /api/pages-auth/exchange', () => {
 
     test('refuses an account that is gone, blocked, or on a blacklisted domain', async () => {
       mockedFindUserById.mockResolvedValueOnce(undefined);
-      const gone = await exchange({ token: tokenFor(), audience: PAGES });
+      const gone = await exchange({ token: tokenFor(), audience: PAGES_DEV });
 
       mockedFindUserById.mockResolvedValueOnce({
         id: 'user-1',
         google_user_name: 'Ada Lovelace',
         blocked_reason: 'abuse',
       } as never);
-      const blocked = await exchange({ token: tokenFor(), audience: PAGES });
+      const blocked = await exchange({ token: tokenFor(), audience: PAGES_DEV });
 
       mockedIsUserBlacklistedByDomain.mockResolvedValueOnce(true);
       const blacklisted = await exchange({
         token: tokenFor(),
-        audience: PAGES,
+        audience: PAGES_DEV,
       });
 
       for (const response of [gone, blocked, blacklisted]) {
@@ -590,17 +603,17 @@ describe('POST /api/pages-auth/exchange', () => {
         async () => ({
           code: await codeFor(),
           token: tokenFor(),
-          audience: PAGES,
+          audience: PAGES_DEV,
           state: STATE,
         }),
       ],
       [
         'a token and a state without a code',
-        () => ({ token: tokenFor(), audience: PAGES, state: STATE }),
+        () => ({ token: tokenFor(), audience: PAGES_DEV, state: STATE }),
       ],
-      ['neither a code nor a token', () => ({ audience: PAGES })],
-      ['an empty token', () => ({ token: '', audience: PAGES })],
-      ['a token that is not a string', () => ({ token: 1, audience: PAGES })],
+      ['neither a code nor a token', () => ({ audience: PAGES_DEV })],
+      ['an empty token', () => ({ token: '', audience: PAGES_DEV })],
+      ['a token that is not a string', () => ({ token: 1, audience: PAGES_DEV })],
     ])('refuses a body with %s', async (_name, body) => {
       const response = await exchange(await body());
 
@@ -686,14 +699,16 @@ describe('POST /api/pages-auth/exchange', () => {
       expect(codeResponse.status).toBe(200);
     });
 
-    test('does not use UTS for the other Pages deployment', async () => {
-      const token = await issuer.token(claims({ aud: PAGES, scope: 'pages:tools.use' }));
-      await expectInvalidToken(await exchange({ token, audience: PAGES }));
+    test('does not treat the retired production deployment as a client', async () => {
+      const token = await issuer.token(claims({ aud: PAGES_RETIRED, scope: 'pages:tools.use' }));
+      const response = await exchange({ token, audience: PAGES_RETIRED });
+      expect(response.status).toBe(401);
+      expect(await response.json()).toEqual({ error: 'invalid_client' });
       expect(mockUtsTransport).not.toHaveBeenCalled();
     });
 
     test.each([
-      ['multiple audiences', { aud: [PAGES_DEV, PAGES] }],
+      ['multiple audiences', { aud: [PAGES_DEV, PAGES_RETIRED] }],
       ['other issuer', { iss: 'https://untrusted.test' }],
       ['other environment', { env: 'production' }],
       ['no session', { sid: undefined }],

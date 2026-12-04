@@ -428,7 +428,7 @@ describe('scheduleSecurityNotice', () => {
   });
 
   it('keeps the claim when the email will not send on a retry either', async () => {
-    mockSendApiKeyReset.mockResolvedValueOnce({ sent: false, reason: 'neverbounce_rejected' });
+    mockSendApiKeyReset.mockResolvedValueOnce({ sent: false, reason: 'provider_not_configured' });
 
     await scheduleSecurityNotice(
       user,
@@ -438,7 +438,7 @@ describe('scheduleSecurityNotice', () => {
 
     expect(mockCaptureException).toHaveBeenCalledWith(new Error('security_notice_email_not_sent'), {
       tags: { security_notice: 'api_key_reset' },
-      extra: { reason: 'neverbounce_rejected' },
+      extra: { reason: 'provider_not_configured' },
     });
     expect(await noticeRows(user.id)).toHaveLength(1);
   });

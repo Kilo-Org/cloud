@@ -51,10 +51,7 @@ it('consumes a copy published to the staging hedge queue once, and its EU duplic
             // The main local send is fast, so a hedge would only add a timing-dependent copy.
             USAGE_INGEST_HEDGE_MODE: 'off',
           },
-          secrets: {
-            USAGE_INGEST_PUBLISH_SECRET: 'local-publisher',
-            USAGE_WRITER_SECRET: 'local-writer',
-          },
+          secrets: { USAGE_INGEST_PUBLISH_SECRET: 'local-publisher' },
         },
         {
           // Publishes through the same ingress straight into the hedge queue, as a hedge send does.

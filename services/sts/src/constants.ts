@@ -260,11 +260,7 @@ export const MINTING_FOLDER = '/ci/minting';
  */
 export const CLOUDFLARE_MINTING_TOKEN_SECRET = 'CLOUDFLARE_MINTING_TOKEN';
 
-export const KILO_BENCH_APP_SECRET = 'KILO_BENCH_APP_MINTING_CREDENTIAL';
-export const MINTING_SECRET_NAMES: readonly string[] = [
-  CLOUDFLARE_MINTING_TOKEN_SECRET,
-  KILO_BENCH_APP_SECRET,
-];
+export const MINTING_SECRET_NAMES: readonly string[] = [CLOUDFLARE_MINTING_TOKEN_SECRET];
 
 /**
  * Staging and production STS mint in one Cloudflare account (the single `account_id` in

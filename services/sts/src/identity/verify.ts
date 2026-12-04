@@ -565,11 +565,9 @@ export class IdentityVerifier {
           if (claim(payload, 'repository_owner_id') !== identity.repositoryOwnerId) continue;
           // The loader admits one policy per repository, GitHub environment and workflow file, so
           // at most one policy gets past these two checks.
-          const callerWorkflowRef = claim(payload, 'workflow_ref');
           const jobWorkflowRef =
-            (identity.directWorkflow === true || identity.callerWorkflowRefs !== undefined) &&
-            payload.job_workflow_ref === undefined
-              ? callerWorkflowRef
+            identity.directWorkflow === true && payload.job_workflow_ref === undefined
+              ? claim(payload, 'workflow_ref')
               : claim(payload, 'job_workflow_ref');
           if (
             claim(payload, 'environment') !== (identity.environment ?? null) ||
@@ -587,19 +585,8 @@ export class IdentityVerifier {
           ) {
             return rejected(policy.workload, 'identity_rejected');
           }
-          if (
-            identity.callerWorkflowRefs !== undefined &&
-            (callerWorkflowRef === null ||
-              !identity.callerWorkflowRefs.includes(callerWorkflowRef) ||
-              !callerWorkflowRef.endsWith(`@${claim(payload, 'ref')}`))
-          ) {
-            return rejected(
-              policy.workload,
-              'identity_rejected',
-              callerWorkflowRef === null ? 'missing' : 'mismatch'
-            );
-          }
           if (identity.repoContextRef !== undefined) {
+            const callerWorkflowRef = claim(payload, 'workflow_ref');
             if (callerWorkflowRef !== identity.repoContextRef.callerWorkflowRef) {
               return rejected(
                 policy.workload,

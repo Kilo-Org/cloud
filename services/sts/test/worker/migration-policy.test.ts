@@ -38,28 +38,10 @@ function expectThrow(sources: Record<string, string>, fragment: string): void {
 }
 
 describe('migration-run policies', () => {
-  it('ships ci-db-migrate, ci-db-migrate-staging and the migration-proxy Worker policy', () => {
-    expect(policyIndex.get('production', 'ci-db-migrate')).toMatchObject({
-      environments: ['production'],
-      secrets: [],
-      dynamic: [{ grant: 'migration-run' }],
-      identity: {
-        environment: 'production',
-        refs: ['refs/heads/main'],
-        jobWorkflowRefs: [PRODUCTION_WORKFLOW],
-        events: ['workflow_run', 'schedule', 'workflow_dispatch'],
-      },
-    });
-    expect(policyIndex.get('staging', 'ci-db-migrate-staging')).toMatchObject({
-      environments: ['staging'],
-      secrets: [],
-      dynamic: [{ grant: 'migration-run' }],
-      identity: {
-        environment: 'staging',
-        jobWorkflowRefs: ['Kilo-Org/cloud/.github/workflows/deploy-staging.yml@refs/heads/main'],
-      },
-    });
+  it('ships the migration-proxy Worker policy and no trigger-only policy', () => {
     for (const environment of ['staging', 'production'] as const) {
+      expect(policyIndex.get(environment, 'ci-db-migrate')).toBeNull();
+      expect(policyIndex.get(environment, 'ci-db-migrate-staging')).toBeNull();
       expect(policyIndex.get(environment, 'migration-proxy')).toMatchObject({
         environments: ['staging', 'production'],
         identity: { kind: 'worker-binding' },

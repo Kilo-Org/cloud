@@ -1,4 +1,5 @@
 import {
+  BITBUCKET_CODE_REVIEW_SCOPES,
   KILO_API_BENCHMARK_CATALOG_SCOPE,
   KILO_API_WATCH_CATALOG_SCOPE,
   KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
@@ -21,7 +22,6 @@ import {
   UTS_FIRST_PARTY_CLIENTS,
   UTS_ORG_ROLES,
   UTS_PATS_MANAGE_SCOPE,
-  UTS_PROBE_READ_SCOPE,
   UTS_SCOPE_REGISTRY,
   UTS_SECURITY_READ_SCOPE,
   type UtsFirstPartyClient,
@@ -30,6 +30,7 @@ import {
   firstPartyClient,
   protectedResourceMetadataFor,
   utsScopeEntry,
+  workflowScopeEligible,
 } from '@kilocode/uts-contracts';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -80,7 +81,7 @@ describe('the UTS scope registry', () => {
     expect(scopeRegistryProblems(UTS_SCOPE_REGISTRY)).toEqual([]);
   });
 
-  it('lists the scopes the account API and the probe route need, as they need them', () => {
+  it('lists the session-bound account API scopes', () => {
     for (const scope of [UTS_PATS_MANAGE_SCOPE, UTS_BOT_KEYS_MANAGE_SCOPE]) {
       expect(utsScopeEntry(scope)).toMatchObject({
         audience: UTS_ACCOUNT_AUDIENCE,
@@ -91,12 +92,14 @@ describe('the UTS scope registry', () => {
         requiresOrgClaim: false,
       });
     }
-    expect(utsScopeEntry(UTS_PROBE_READ_SCOPE)).toMatchObject({
-      audience: UTS_ACCOUNT_AUDIENCE,
-      allowedClients: ['kilo-cli'],
-      patEligible: true,
-      requiresSession: false,
-    });
+  });
+
+  it('allows only inference on a personal access token', () => {
+    expect(
+      Object.entries(UTS_SCOPE_REGISTRY)
+        .filter(([, entry]) => entry.patEligible)
+        .map(([scope]) => scope)
+    ).toEqual([KILO_GATEWAY_INFERENCE_SCOPE]);
   });
 
   it('lets the CLI and the web BFF hold the credential-manage scopes, and no other client', () => {
@@ -114,16 +117,9 @@ describe('the UTS scope registry', () => {
         expect(clientScopeRefusal([scope], client, utsScopeEntry)).toBe(scope);
       }
     }
-    expect(
-      clientScopeRefusal(
-        [UTS_PROBE_READ_SCOPE],
-        { kind: 'confidential_web', clientId: 'kilo-web' },
-        utsScopeEntry
-      )
-    ).toBe(UTS_PROBE_READ_SCOPE);
   });
 
-  it('lists the Kilo API profile scope for CLI, mobile, browser extension and PATs', () => {
+  it('lists the Kilo API profile scope for CLI, mobile and browser extension access tokens only', () => {
     const entry = utsScopeEntry(KILO_API_PROFILE_READ_SCOPE);
     expect(entry).toEqual({
       audience: 'kilo-api',
@@ -132,7 +128,7 @@ describe('the UTS scope registry', () => {
       subjects: { kind: 'any_user' },
       thirdPartySafe: false,
       stepUp: false,
-      patEligible: true,
+      patEligible: false,
       privileged: false,
       requiresSession: false,
       requiresOrgClaim: false,
@@ -142,7 +138,9 @@ describe('the UTS scope registry', () => {
       consentText: null,
     });
     expect(scopeRegistryProblems({ [KILO_API_PROFILE_READ_SCOPE]: entry ?? base })).toEqual([]);
-    expect(credentialScopeCheck(KILO_API_PROFILE_READ_SCOPE, null)).toEqual({ status: 'allowed' });
+    expect(credentialScopeCheck(KILO_API_PROFILE_READ_SCOPE, null)).toEqual({
+      status: 'not_pat_eligible',
+    });
   });
 
   it('admits the browser extension to the profile, organization, gateway, preference, search and Cloud Agent scopes', () => {
@@ -365,6 +363,7 @@ describe('the UTS scope registry', () => {
     ['user-data-export:exports.dispatch', ['kilo-web'], true, 300, false],
     ['user-data-export:exports.download', ['kilo-web'], true, 300, false],
     ['git-token-service:github-user-authorizations.disconnect', ['kilo-web'], true, 300, false],
+    ['git-token-service:github-user-authorizations.read', ['kilo-web'], true, 300, false],
     ['git-token-service:bitbucket.repositories.read', ['kilo-web'], true, 600, true],
   ] as const)(
     'lists %s for %j, session %s, %i seconds, org claim %s, and no PAT carries it',
@@ -380,7 +379,10 @@ describe('the UTS scope registry', () => {
         privileged: false,
         requiresSession,
         requiresOrgClaim: orgClaim,
-        ...(scope === 'session-ingest:live.connect' ? { accountOnly: true } : {}),
+        ...(scope === 'session-ingest:live.connect' ||
+        scope === 'git-token-service:github-user-authorizations.read'
+          ? { accountOnly: true }
+          : {}),
         delegable: false,
         issuance: 'grant',
         delegatesTo:
@@ -388,6 +390,32 @@ describe('the UTS scope registry', () => {
         consentText: null,
       });
       expect(credentialScopeCheck(scope, null)).toEqual({ status: 'not_pat_eligible' });
+    }
+  );
+
+  it.each(Object.values(BITBUCKET_CODE_REVIEW_SCOPES))(
+    'lists %s for the Code Reviewer workflow grant only: org managers, 5 minutes, no session',
+    scope => {
+      const entry = utsScopeEntry(scope);
+      expect(entry).toEqual({
+        audience: 'git-token-service',
+        maxLifetimeSeconds: 300,
+        allowedClients: ['kilo-web'],
+        subjects: { kind: 'org_member', roles: ['owner', 'admin', 'billing_manager'] },
+        thirdPartySafe: false,
+        stepUp: false,
+        patEligible: false,
+        privileged: false,
+        requiresSession: false,
+        requiresOrgClaim: true,
+        delegable: false,
+        issuance: 'grant',
+        delegatesTo: [],
+        consentText: null,
+      });
+      expect(entry !== null && workflowScopeEligible(scope, entry)).toBe(true);
+      expect(credentialScopeCheck(scope, null)).toEqual({ status: 'not_pat_eligible' });
+      expect(orgScopeRefusal([scope], null, null, utsScopeEntry)).toBe(scope);
     }
   );
 

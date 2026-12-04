@@ -311,7 +311,9 @@ describe('provider routes', () => {
       const request = new Request(`${ISSUER}${path}?code=c&state=${state}`, {
         headers: { Cookie: `${flowCookieName(await sha256(state))}=${binder}` },
       });
-      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected fetch'));
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockRejectedValue(new Error('unexpected fetch'));
       const response =
         provider === 'workos'
           ? await handleSsoRequest(request, path, methods)

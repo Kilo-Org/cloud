@@ -246,7 +246,7 @@ export async function completeFlow(
         ssoConnectionId: flow.connectionId,
         gatePassId: pass.id,
       },
-      stateHash
+      input.stateHash
     );
     return { outcome: 'linked', returnTo };
   }

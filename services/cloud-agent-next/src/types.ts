@@ -535,6 +535,7 @@ export type Env = {
   UTS_BOT_WORK_GRANT_ACCEPT?: string;
   UTS_AUTOMATION_WORK_GRANT_ACCEPT?: string;
   WEBHOOK_RUNTIME_ADMISSION?: WebhookRuntimeAdmissionBinding;
+  UTS_DISCORD_RUN_STREAM_ACCEPT?: string;
   /**
    * `on`: a session whose runtime lease recorded a Session Ingest parent
    * (session-ingest-runtime-token.ts) gets its `session-ingest` token from UTS, never from the

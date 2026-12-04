@@ -787,6 +787,18 @@ export const IDENTITY_STORE_TABLES = {
     id: uuid,
     expires_at: timestamp,
   }),
+  discord_run_streams: z.strictObject({
+    run_id: uuid,
+    reference: uuid,
+    kilo_session_id: z.string(),
+    payer_id: z.string(),
+    payer_org: uuid.nullable(),
+  }),
+  discord_run_stream_tickets: z.strictObject({
+    ticket_hash: sha256,
+    run_id: uuid,
+    expires_at: timestamp,
+  }),
   runtime_delegations: z.strictObject({
     id: uuid,
     actor: z.literal('cloud-agent-next'),

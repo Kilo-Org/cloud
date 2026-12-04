@@ -258,6 +258,7 @@ const WEB_PRODUCTION_SCOPES = [
   'uts:accounts.guided.start',
   'uts:accounts.guided.claim',
   'uts:accounts.guided.resume',
+  'uts:discord-stream.issue',
   'ai-attribution:admin.read',
   'ai-attribution:admin.write',
   'uts-feed:revocation.read',
@@ -1722,6 +1723,9 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'uts:work-grant.revoke': 'UTS',
     'uts:work-grant.derive': 'UTS',
     'uts:work-grant.runtime': 'UTS bot runtime delegation',
+    'uts:discord-stream.register': 'UTS Discord stream registration',
+    'uts:discord-stream.issue': 'UTS Discord stream issuance',
+    'uts:discord-stream.redeem': 'UTS Discord stream redemption',
     'web:security-analysis.principal.resolve': 'UTS',
     'web:work-grant-link.validate': 'UTS',
     'web:bot-link.validate': 'UTS bot enrollment verification',
@@ -1846,7 +1850,13 @@ describe('phase 2 C1 grants of the shipped policies', () => {
       own.push(...(UTS_LOCAL_CREDENTIAL_SCOPES[workload] ?? []));
       if (workload === 'cloud-agent-next') {
         own.splice(own.indexOf('web:bot-session.callback') + 1, 0, 'web:bot-link.validate');
-        own.push('uts:token-exchange', 'uts:delegation-renew', 'uts:work-grant.runtime');
+        own.push(
+          'uts:token-exchange',
+          'uts:delegation-renew',
+          'uts:work-grant.runtime',
+          'uts:discord-stream.register',
+          'uts:discord-stream.redeem'
+        );
       }
       expect(policyFor('production', workload)?.scopes).toEqual(own);
     }
@@ -2000,7 +2010,7 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
     expect(STS_SCOPE_REGISTRY.uts.scopes).toEqual(expect.arrayContaining(ACCOUNT_SCOPES));
   });
 
-  it('grants only the account scopes, root revocation, live grant reads, the browser-session end, guided migration and CI bot provisioning to Web under uts', () => {
+  it('grants only the account scopes, root revocation, live grant reads, the browser-session end, guided migration, CI bot provisioning and the Discord stream issue to Web under uts', () => {
     const production = policyFor('production', 'web');
     expect(production?.audiences).toContain('uts');
     expect(production?.scopes.filter(scope => scope.startsWith('uts:'))).toEqual([
@@ -2014,6 +2024,7 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
       'uts:device-sessions.end',
       'uts:api-credentials.revoke',
       ...GUIDED_SCOPES,
+      'uts:discord-stream.issue',
     ]);
   });
 

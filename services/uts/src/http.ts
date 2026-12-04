@@ -1,4 +1,6 @@
+import { handleDiscordStream } from './tickets/discord-stream';
 import {
+  DISCORD_RUN_STREAM_PATHS,
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
@@ -401,6 +403,24 @@ export async function handleRequest(
     }
     return await managerKeySet(env, config);
   }
+  const discordStreamPath = Object.keys(DISCORD_RUN_STREAM_PATHS).find(
+    (path): path is keyof typeof DISCORD_RUN_STREAM_PATHS => path === pathname
+  );
+  if (discordStreamPath) {
+    if (env.UTS_DISCORD_RUN_STREAMS !== 'on') return new Response(null, { status: 404 });
+    const binding = identityStoreBinding(env);
+    if (binding.kind !== 'ready') return temporarilyUnavailable();
+    return handleDiscordStream(
+      request,
+      discordStreamPath,
+      config,
+      binding.connectionString,
+      ctx,
+      mint.serviceTokens,
+      botRuntimeLinkValidator(env.STS, config, ctx)
+    );
+  }
+
   const secrets = requestSecrets(env, config, ctx);
   const mobileOrgPendingEnabled = env.UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE === 'on';
   const mcpOrgPendingEnabled = env.UTS_MCP_ORG_PENDING_INTERACTIONS_MODE === 'on';

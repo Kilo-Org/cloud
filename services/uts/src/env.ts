@@ -208,6 +208,7 @@ export type Env = {
   WEBHOOK_RUNTIME_ADMISSION?: WebhookRuntimeAdmissionBinding;
   UTS_WORKTREE_RUNTIME_GRANTS?: string;
   UTS_WORKSPACE_SIDEBAR_GRANTS?: string;
+  UTS_DISCORD_RUN_STREAMS?: string;
   STS?: SecretsEnv['STS'] & Partial<PrincipalMintBinding>;
   /** `on` serves the sandbox grant issue and broker mint routes; every other value keeps them 404. */
   UTS_SANDBOX_GRANT_ROUTES?: string;

@@ -898,14 +898,7 @@ function stsBindingProblems(
   const served = STS_DEPLOYMENTS.get(binding.service);
   if (policy === undefined) {
     problems.push(`${block.where}: caller ${expectedCaller} has no worker-binding policy`);
-  } else if (
-    // A local block reads the local broker, whose policies come from
-    // dev/local/auth/workloads.json (src/local.ts), not the hosted YAML: it needs no hosted
-    // environment entry for the environment `sts-local` is named after.
-    block.env !== 'local' &&
-    served !== undefined &&
-    !policy.environments.includes(served)
-  ) {
+  } else if (served !== undefined && !policy.environments.includes(served)) {
     problems.push(
       `${block.where}: policy ${expectedCaller} does not list ${served}, which ${binding.service} serves`
     );

@@ -24,7 +24,7 @@ export const SHARED_SECRET_NAMES: readonly string[] = [
   'CALLBACK_TOKEN_SECRET',
   'CODE_REVIEW_CALLBACK_TOKEN_SECRET',
   'CODE_REVIEW_WORKER_AUTH_TOKEN',
-  // Held by several Workloads (auto-routing and kilo-ops, auto-routing and its benchmark Worker).
+  // Held by several Workloads (auto-routing and o11y, auto-routing and its benchmark Worker).
   'O11Y_CF_AE_API_TOKEN',
   'OPENROUTER_API_KEY',
   // Single holder, but the value is already shared outside STS: apps/web's bot-token mint

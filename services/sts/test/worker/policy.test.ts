@@ -1387,7 +1387,10 @@ secrets: [APP_TWO_SECRET]
       'AUDIT_RELAY_AXIOM_TOKEN',
       'O11Y_SLACK_WEBHOOK_PAGE',
     ]);
-    expect(policyFor('staging', 'o11y')).toBeNull();
+    expect(policyFor('staging', 'o11y')?.secrets).toEqual([
+      ...o11ySharedSecrets,
+      'O11Y_CF_AE_API_TOKEN',
+    ]);
     expect(policyFor('staging', 'audit-relay')?.secrets).toEqual([
       'AUDIT_RELAY_AXIOM_TOKEN',
       'AUDIT_RELAY_SLACK_WEBHOOK_PAGE',

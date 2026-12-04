@@ -297,7 +297,7 @@ function registrationIdentity(
     provider,
     subject,
     row,
-    verifiedProviderEmail(row),
+    verifiedProviderEmail({ provider, email: row.email }),
     null,
     linkedAt,
     uts.status === 'attested' ? uts.pair : undefined

@@ -1,13 +1,10 @@
 import type { UtsEnvironment, UtsOAuthProvider } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { type IdentityStore, type WaitUntil, withIdentityStore } from '../../db/client';
+import { completeEmailLink, readEmailLink, startEmail, verifyEmailCode } from '../email/store';
 import type { NetworkContext } from '../store';
 
-/**
- * The provider, SSO and email sign-in statements (migration `0009_provider_sign_in.sql`). Each call
- * is one SQL statement, a SECURITY DEFINER function that writes its rows and audit rows together.
- * Results arrive as one row whose `outcome` column picks the shape.
- */
+/** Persistence for provider callbacks and email sign-in. */
 
 /** A provider in the identity store's terms: an OAuth or OpenID Connect provider, or WorkOS. */
 export type FlowProvider = UtsOAuthProvider | 'workos';
@@ -212,38 +209,6 @@ const CompleteFlowRowSchema = z.discriminatedUnion('outcome', [
   }),
 ]);
 
-const StartEmailRowSchema = z.discriminatedUnion('outcome', [
-  z.object({ outcome: z.literal('stored'), with_code: z.boolean(), email_expires_at: z.date() }),
-  z.object({ outcome: z.enum(['sso_required', 'send_limited']) }),
-]);
-
-const VerifyCodeRowSchema = z.discriminatedUnion('outcome', [
-  z.object({ outcome: z.literal('signed_in'), code_return_to: z.string(), ...SignedInColumns }),
-  z.object({
-    outcome: z.literal('invalid_code'),
-    entries_left: z.number().int().min(0),
-    code_return_to: z.string().nullable(),
-  }),
-  z.object({ outcome: z.literal('codes_stopped') }),
-  z.object({ outcome: z.literal('network_limited') }),
-  z.object({ outcome: z.enum(['code_locked', ...ACCOUNT_REFUSALS]), code_return_to: z.string() }),
-]);
-
-const EmailLinkRowSchema = z.discriminatedUnion('outcome', [
-  z.object({ outcome: z.literal('signed_in'), link_return_to: z.string(), ...SignedInColumns }),
-  z.object({ outcome: z.literal('invalid_link') }),
-  z.object({
-    outcome: z.enum(['confirm_other_browser', ...ACCOUNT_REFUSALS]),
-    link_return_to: z.string(),
-  }),
-]);
-
-const EmailLinkReadRowSchema = z.object({
-  email: z.string(),
-  binder_hash: z.instanceof(Uint8Array),
-  return_to: z.string(),
-});
-
 function signedInOf(
   row: z.output<z.ZodObject<typeof SignedInColumns>>,
   methodLinked = false
@@ -323,86 +288,9 @@ export function identityStoreProviderSignIn(store: IdentityStore): ProviderSignI
       return { outcome: row.outcome, returnTo: row.flow_return_to };
     },
 
-    async startEmail(input) {
-      const row = await one(
-        'SELECT * FROM uts.start_email_sign_in($1, $2, $3, $4, $5, $6)',
-        [
-          input.email,
-          input.emailHash,
-          input.linkHash,
-          input.codeHash,
-          input.binderHash,
-          input.returnTo,
-        ],
-        StartEmailRowSchema
-      );
-      if (row.outcome !== 'stored') return { outcome: row.outcome };
-      return { outcome: 'stored', withCode: row.with_code, expiresAt: row.email_expires_at };
-    },
-
-    async verifyEmailCode(input) {
-      const row = await one(
-        'SELECT * FROM uts.verify_email_code($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)',
-        [
-          input.environment,
-          input.emailHash,
-          input.codeHash,
-          input.sessionTokenHash,
-          ...networkValues(input.network),
-          input.newAccountId,
-        ],
-        VerifyCodeRowSchema
-      );
-      if (row.outcome === 'signed_in') {
-        return { outcome: 'signed_in', returnTo: row.code_return_to, signedIn: signedInOf(row) };
-      }
-      if (row.outcome === 'invalid_code') {
-        return {
-          outcome: 'invalid_code',
-          entriesLeft: row.entries_left,
-          returnTo: row.code_return_to,
-        };
-      }
-      if (row.outcome === 'codes_stopped' || row.outcome === 'network_limited') {
-        return { outcome: row.outcome };
-      }
-      return { outcome: row.outcome, returnTo: row.code_return_to };
-    },
-
-    async completeEmailLink(input) {
-      const row = await one(
-        'SELECT * FROM uts.complete_email_link($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)',
-        [
-          input.environment,
-          input.linkHash,
-          input.binderHash,
-          input.otherBrowser,
-          input.sessionTokenHash,
-          ...networkValues(input.network),
-          input.newAccountId,
-        ],
-        EmailLinkRowSchema
-      );
-      if (row.outcome === 'signed_in') {
-        return { outcome: 'signed_in', returnTo: row.link_return_to, signedIn: signedInOf(row) };
-      }
-      if (row.outcome === 'invalid_link') return { outcome: 'invalid_link' };
-      return { outcome: row.outcome, returnTo: row.link_return_to };
-    },
-
-    async readEmailLink(linkHash) {
-      const row = await store.maybeOne(
-        {
-          text: `SELECT email, binder_hash, return_to FROM uts.email_codes
-                 WHERE link_hash = $1 AND purpose = 'sign_in'
-                   AND status IN ('pending', 'exhausted') AND expires_at > now()`,
-          values: [linkHash],
-        },
-        EmailLinkReadRowSchema
-      );
-      return row === null
-        ? null
-        : { email: row.email, binderHash: row.binder_hash, returnTo: row.return_to };
-    },
+    startEmail: input => store.transaction(tx => startEmail(tx, input)),
+    verifyEmailCode: input => store.transaction(tx => verifyEmailCode(tx, input)),
+    completeEmailLink: input => store.transaction(tx => completeEmailLink(tx, input)),
+    readEmailLink: linkHash => store.drizzle(db => readEmailLink(db, linkHash)),
   };
 }

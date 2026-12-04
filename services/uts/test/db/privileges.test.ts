@@ -693,8 +693,9 @@ describe('table privileges', () => {
         account_user_code_failures: ['failures', 'window_started_at'],
         network_user_code_failures: ['failures', 'window_started_at'],
         network_email_code_failures: ['failures', 'window_started_at'],
-        email_code_limits: ['day_started_at', 'failures_in_day', 'status', 'stopped_until'],
-        email_codes: ['status', 'attempts'],
+        email_code_limits: ['hour_started_at', 'sent_in_hour', 'links_in_hour', 'day_started_at', 'failures_in_day', 'status', 'stopped_until'],
+        email_codes: ['status', 'attempts', 'consumed_at'],
+        sign_in_methods: ['last_used_at'],
       }).flatMap(([table, columns]) =>
         columns.map(column => app(`uts.${table}(${column})`, 'UPDATE'))
       ),
@@ -702,10 +703,17 @@ describe('table privileges', () => {
         account_user_code_failures: ['account_id', 'failures', 'window_started_at'],
         network_user_code_failures: ['client_network', 'failures', 'window_started_at'],
         network_email_code_failures: ['client_network', 'failures', 'window_started_at'],
-        notices: ['account_id', 'kind', 'details'],
+        notices: ['account_id', 'kind', 'details', 'audit_event_id'],
+        email_code_limits: ['purpose', 'email_hash', 'hour_started_at', 'day_started_at'],
+        email_codes: ['purpose', 'email_hash', 'email', 'link_hash', 'code_hash', 'binder_hash', 'return_to', 'expires_at'],
+        accounts: ['id', 'primary_email'],
+        sign_in_methods: ['account_id', 'provider', 'provider_subject', 'verified_email', 'sso_connection_id', 'gate_pass_id', 'last_used_at'],
+        browser_sessions: ['account_id', 'token_hash', 'auth_time', 'amr', 'idle_expires_at', 'expires_at', 'user_agent', 'client_ip', 'asn', 'country', 'city'],
       }).flatMap(([table, columns]) =>
         columns.map(column => app(`uts.${table}(${column})`, 'INSERT'))
       ),
+      ...['subject', 'primary_email'].map(column => app(`uts.pending_mailbox_moves(${column})`, 'SELECT')),
+      ...['subject', 'target_ref', 'effective_ref'].map(column => app(`uts.credential_removal_fences(${column})`, 'SELECT')),
       app('uts.audit_events', 'SELECT'),
       ...['account_id', 'event', 'event_id', 'event_type'].map(column =>
         app(`uts.audit_events(${column})`, 'INSERT')

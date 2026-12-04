@@ -1,4 +1,4 @@
-import { type SQL, and, eq, exists, gte, gt, isNotNull, isNull, lte, not, or, sql } from 'drizzle-orm';
+import { type SQL, type SQLWrapper, and, eq, exists, gte, gt, isNotNull, isNull, lte, not, or, sql } from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
 import {
   accounts,
@@ -8,10 +8,10 @@ import {
   emailCodes,
   networkEmailCodeFailures,
   networkUserCodeFailures,
-  notices,
   refreshGrants,
   thirdPartyGrantFamilies,
 } from '../db/schema';
+import { writeSignInNotice } from './store-effects';
 
 const now = sql<string>`now()`;
 const minuteAgo = sql<string>`now() - interval '1 minute'`;
@@ -59,7 +59,7 @@ export async function claimGrantDeniedAudit(tx: UtsDb, kind: 'first_party' | 'th
   return rows.length !== 0;
 }
 
-function nextWindow(expired: SQL, startedAt: typeof accountUserCodeFailures.windowStartedAt) {
+function nextWindow(expired: SQL, startedAt: SQLWrapper) {
   return sql`case when ${expired} then ${now} else ${startedAt} end`;
 }
 
@@ -147,5 +147,5 @@ export async function countEmailCodeFailure(tx: UtsDb, emailHash: Buffer, email:
   if (stopped.length === 0) return;
   await exhaustSignInCodes(tx, emailHash);
   const holder = await accountOfEmail(tx, email);
-  if (holder) await tx.insert(notices).values({ accountId: holder.id, kind: 'sign_in_code_stopped', details: { reason: 'failed_entries' } });
+  if (holder) await writeSignInNotice(tx, holder.id, 'sign_in_code_stopped', { reason: 'failed_entries' });
 }

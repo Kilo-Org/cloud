@@ -1277,26 +1277,18 @@ describe('concurrent sign-ins', () => {
 });
 
 describe('privileges and maintenance', () => {
-  it('leaves the app login no direct write on methods, emails, limits or flows', async () => {
-    const accountId = await insertAccount(owner);
-    expect(
-      await sqlStateOf(() =>
-        app.query(
-          `INSERT INTO uts.sign_in_methods (account_id, provider, provider_subject) VALUES ($1, 'google', 'x')`,
-          [accountId]
-        )
-      )
-    ).toBe('42501');
+  it('does not let the app login change identity keys, reset limits or delete codes', async () => {
+    expect(await sqlStateOf(() => app.query(
+      'UPDATE uts.sign_in_methods SET provider_subject = provider_subject WHERE false'
+    ))).toBe('42501');
     expect(
       await sqlStateOf(() => app.query(`DELETE FROM uts.email_codes WHERE purpose = 'sign_in'`))
     ).toBe('42501');
     expect(
-      await sqlStateOf(() => app.query('UPDATE uts.email_code_limits SET sent_in_hour = 0'))
+      await sqlStateOf(() => app.query('UPDATE uts.email_code_limits SET purpose = purpose WHERE false'))
     ).toBe('42501');
     expect(await sqlStateOf(() => app.query('SELECT 1 FROM uts.sign_in_flows'))).toBe('42501');
-    expect(await sqlStateOf(() => app.query('SELECT 1 FROM uts.network_email_code_failures'))).toBe(
-      '42501'
-    );
+    expect(await sqlStateOf(() => app.query('DELETE FROM uts.network_email_code_failures WHERE false'))).toBe('42501');
   });
 
   it('refuses a return path to another origin in the stored flow', async () => {

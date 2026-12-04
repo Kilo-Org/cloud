@@ -74,14 +74,6 @@ const RemovedWorkGrantRevokeSchema = z.strictObject({
   grant_id: z.uuid(),
   target: z.templateLiteral(['gitlab-credential:', z.uuid()]),
 });
-/**
- * A retirement target this app has removed. Its shape is still a syntactically valid revoke, so it
- * reads as a miss (404) rather than a malformed request; any other unretirable target is invalid.
- */
-const RemovedWorkGrantRevokeSchema = z.strictObject({
-  grant_id: z.uuid(),
-  target: z.templateLiteral(['gitlab-credential:', z.uuid()]),
-});
 
 function reviewIntegrationId(root: string) {
   return root.slice('review-installation:'.length);

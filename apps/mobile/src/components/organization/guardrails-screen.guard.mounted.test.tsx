@@ -107,7 +107,6 @@ vi.mock('@/components/organization/guardrails-input-section', () => ({
 }));
 vi.mock('@/components/organization/guardrails-output-section', () => ({
   OutputGuardrailsSection: () => null,
-  OutputGuardrailsUnavailableSection: () => null,
 }));
 vi.mock('@/components/ui/accessible-status', () => ({ AccessibleStatus: 'AccessibleStatus' }));
 // The real Button renders the actions the suite presses; its spinner's motion
@@ -161,7 +160,7 @@ function payload(): OrgGuardrails {
         },
       },
     },
-    output_available: false,
+    output_available: true,
     invalid_saved_detectors: false,
     invalid_saved_output_detectors: false,
     groups: [],

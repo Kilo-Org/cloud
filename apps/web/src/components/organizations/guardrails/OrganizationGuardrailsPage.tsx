@@ -124,7 +124,7 @@ function GuardrailsLoader({ organizationId }: { organizationId: string }) {
   const {
     invalid_saved_detectors,
     invalid_saved_output_detectors,
-    output_available,
+    output_available: _outputAvailable,
     groups,
     ...saved
   } = configQuery.data;
@@ -135,7 +135,6 @@ function GuardrailsLoader({ organizationId }: { organizationId: string }) {
       groups={groups}
       invalidSavedDetectors={invalid_saved_detectors}
       invalidSavedOutputDetectors={invalid_saved_output_detectors}
-      outputAvailable={output_available}
     />
   );
 }
@@ -146,14 +145,12 @@ function GuardrailsForm({
   groups,
   invalidSavedDetectors,
   invalidSavedOutputDetectors,
-  outputAvailable,
 }: {
   organizationId: string;
   saved: EnkryptGuardrailsConfig;
   groups: GuardrailGroup[];
   invalidSavedDetectors: boolean;
   invalidSavedOutputDetectors: boolean;
-  outputAvailable: boolean;
 }) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
@@ -163,9 +160,9 @@ function GuardrailsForm({
   const debouncedDraft = useDebouncedValue(draft, AUTOSAVE_DELAY_MS);
   const attemptedKey = useRef<string | null>(null);
   const failedKey = useRef<string | null>(null);
-  const issues = getEnkryptGuardrailsIssues(draft, outputAvailable);
+  const issues = getEnkryptGuardrailsIssues(draft);
   const outputIssues = getEnkryptOutputGuardrailIssues(draft.output);
-  const isDirty = !draftsEqual(draft, savedDraft, outputAvailable);
+  const isDirty = !draftsEqual(draft, savedDraft);
   const firstIssue = issues.values().next().value;
 
   const saveMutation = useMutation(
@@ -209,10 +206,10 @@ function GuardrailsForm({
   }
 
   const save = (toSave: EnkryptGuardrailsDraft) => {
-    const { output, ...config } = fromDraft(toSave);
-    attemptedKey.current = configKey({ ...config, output }, outputAvailable);
+    const config = fromDraft(toSave);
+    attemptedKey.current = configKey(config);
     failedKey.current = null;
-    saveMutation.mutate({ organizationId, ...config, ...(outputAvailable ? { output } : {}) });
+    saveMutation.mutate({ organizationId, ...config });
   };
 
   // Saves run one at a time. Only a settled draft is saved: while `debouncedDraft` lags `draft`,
@@ -222,15 +219,15 @@ function GuardrailsForm({
   const { isPending, mutate } = saveMutation;
   useEffect(() => {
     if (isPending) return;
-    if (!draftsEqual(debouncedDraft, draft, outputAvailable)) return;
-    if (draftsEqual(debouncedDraft, savedDraft, outputAvailable)) return;
-    if (getEnkryptGuardrailsIssues(debouncedDraft, outputAvailable).size > 0) return;
-    const { output, ...config } = fromDraft(debouncedDraft);
-    const key = configKey({ ...config, output }, outputAvailable);
+    if (!draftsEqual(debouncedDraft, draft)) return;
+    if (draftsEqual(debouncedDraft, savedDraft)) return;
+    if (getEnkryptGuardrailsIssues(debouncedDraft).size > 0) return;
+    const config = fromDraft(debouncedDraft);
+    const key = configKey(config);
     if (key === failedKey.current) return;
     attemptedKey.current = key;
-    mutate({ organizationId, ...config, ...(outputAvailable ? { output } : {}) });
-  }, [debouncedDraft, draft, savedDraft, isPending, mutate, organizationId, outputAvailable]);
+    mutate({ organizationId, ...config });
+  }, [debouncedDraft, draft, savedDraft, isPending, mutate, organizationId]);
 
   const updateDetector: UpdateEnkryptDetector = (id, patch) =>
     setDraft(current => ({
@@ -290,22 +287,18 @@ function GuardrailsForm({
               {saved.output.enabled
                 ? 'Responses are withheld until the output detectors are saved again. '
                 : ''}
-              {outputAvailable
-                ? 'Choose output detectors below. Your changes save automatically.'
-                : 'Contact Kilo support to restore access to output detector settings.'}
+              Choose output detectors below. Your changes save automatically.
             </span>
-            {outputAvailable && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="w-fit"
-                disabled={issues.size > 0 || isPending}
-                onClick={() => save(draft)}
-              >
-                Save detector settings
-              </Button>
-            )}
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="w-fit"
+              disabled={issues.size > 0 || isPending}
+              onClick={() => save(draft)}
+            >
+              Save detector settings
+            </Button>
           </AlertDescription>
         </Alert>
       )}
@@ -327,17 +320,13 @@ function GuardrailsForm({
             onChange={setDraft}
             onUpdateDetector={updateDetector}
           />
-          {outputAvailable && (
-            <>
-              <Separator />
-              <OutputGuardrailSection
-                draft={draft}
-                issues={outputIssues}
-                onChange={setDraft}
-                onUpdateDetector={updateOutputDetector}
-              />
-            </>
-          )}
+          <Separator />
+          <OutputGuardrailSection
+            draft={draft}
+            issues={outputIssues}
+            onChange={setDraft}
+            onUpdateDetector={updateOutputDetector}
+          />
         </CardContent>
       </Card>
 

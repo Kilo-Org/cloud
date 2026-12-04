@@ -33,15 +33,21 @@ import { getUsageCoverage, type UsageCoverage } from '@/lib/usage-analytics/cove
 import {
   dimensionConditions,
   groupedUsageSql,
+  liveUsageCoverage,
+  loadDailyDays,
   measureSumsSql,
   metricSql,
+  planRollupSegments,
   resolveHourWindow,
   resolveNumericIds,
   scopeConditions,
   scopeIdsToResolve,
-  whereSql,
+  usageSourceSql,
   type HourWindow,
+  type RollupSegment,
+  type UsageSource,
 } from '@/lib/usage-analytics/query';
+import { isSalesDemoSettings } from '@/lib/organizations/sales-demo-settings';
 import {
   BreakdownInputSchema,
   BreakdownOutputSchema,
@@ -184,6 +190,22 @@ async function scopeExistedBefore(
   return result.rows[0]?.existed === true;
 }
 
+/**
+ * Whether every organization a scope names is a sales demo. The rollups leave
+ * out a sales demo organization's usage, which is synthetic and re-seeded
+ * daily, so such a scope reads its live usage instead. A scope that mixes demo
+ * and other organizations stays on the rollups, without the demo usage, so a
+ * live read never covers another organization.
+ */
+async function isSalesDemoScope(organizationIds: string[]): Promise<boolean> {
+  const result = await readDb.execute<{ sales_demo: boolean | null }>(sql`
+    SELECT bool_and(${isSalesDemoSettings(sql`settings`)}) AND count(*) = ${new Set(organizationIds).size} AS sales_demo
+    FROM organizations
+    WHERE id = ANY(${sql.param(organizationIds)}::uuid[])
+  `);
+  return result.rows[0]?.sales_demo === true;
+}
+
 // A refusal rechecks coverage this fresh, so a caller retrying from the start
 // one instance advertised is not refused by another's older cached window.
 const COVERAGE_MAX_AGE_FOR_REFUSAL_MS = 30_000;
@@ -203,26 +225,41 @@ function partialHistoryMessage(filters: UsageAnalyticsFilters, coverage: UsageCo
 }
 
 /**
- * Authorizes the request, then returns the `usage_hourly` window it reads:
- * widened to the granularity's buckets and clamped to the built coverage.
- * Null means the window holds no built history, so there is nothing to query.
+ * What a request reads: the rollups over a window clamped to built coverage,
+ * or the live usage of sales demo organizations.
+ */
+type UsagePlan =
+  | { mode: 'rollup'; window: HourWindow }
+  | { mode: 'live'; window: HourWindow; organizationIds: string[] };
+
+/**
+ * Authorizes the request, then returns what it reads, over a window widened to
+ * the granularity's buckets and clamped to the built coverage. Null means the
+ * window holds no built history, so there is nothing to query.
  *
  * Unless the caller accepts partial totals, a request whose `startDate` is
  * before built history is refused when the scope existed before then: such
  * totals would look complete while missing usage that is not backfilled yet.
  * Hours not built yet at the recent end only lag, so they never refuse one.
+ *
+ * A sales demo scope reads live usage, which has no build lag or backfill, so
+ * it is clamped to `liveUsageCoverage` and never refused.
  */
-async function authorizeAndResolveWindow(
+async function authorizeAndPlan(
   ctx: TRPCContext,
   filters: UsageAnalyticsFilters,
   route: string
-): Promise<HourWindow | null> {
+): Promise<UsagePlan | null> {
   await ensureScopeAccess(ctx, filters);
+  const organizationIds = scopeOrganizationIds(filters);
+  if (organizationIds && (await isSalesDemoScope(organizationIds))) {
+    const window = resolveHourWindow(filters, liveUsageCoverage(Date.now()));
+    return window && { mode: 'live', window, organizationIds };
+  }
   let coverage = await getUsageCoverage();
   if (!filters.allowPartialHistory && startsBeforeCoverage(filters, coverage)) {
     coverage = await getUsageCoverage({ maxAgeMs: COVERAGE_MAX_AGE_FOR_REFUSAL_MS });
     if (startsBeforeCoverage(filters, coverage)) {
-      const organizationIds = scopeOrganizationIds(filters);
       const existedBefore = await scopeExistedBefore(
         organizationIds ? { organizationIds } : { userId: ctx.user.id },
         coverage?.startDate ?? null
@@ -244,29 +281,48 @@ async function authorizeAndResolveWindow(
       }
     }
   }
-  return resolveHourWindow(filters, coverage);
+  const window = resolveHourWindow(filters, coverage);
+  return window && { mode: 'rollup', window };
 }
 
 /**
- * Runs one read of `usage_hourly` on a replica under the scope's statement
- * timeout. Text ids in the scope and filters are mapped to numeric ids first,
- * in the same transaction, so the main statement filters on indexed integers.
+ * The rollup runs a window reads. Hourly buckets read `usage_hourly` only.
+ * Otherwise the window's whole UTC days that `usage_daily` holds as built are
+ * read from it, about a third of the rows, and the rest of the window, such as
+ * the newest hours whose day is not complete, from `usage_hourly`.
+ */
+async function rollupSegments(
+  tx: typeof readDb,
+  filters: UsageAnalyticsFilters,
+  window: HourWindow
+): Promise<RollupSegment[]> {
+  if (filters.granularity === 'hour') {
+    return [{ table: 'usage_hourly', start: window.start, end: window.end }];
+  }
+  return planRollupSegments(window, await loadDailyDays(tx, window));
+}
+
+/**
+ * Runs one read of a plan's rows on a replica under the scope's statement
+ * timeout. Text ids in the scope and filters are mapped to numeric ids, and the
+ * built `usage_daily` days are found, first, in the same snapshot, so the main
+ * statement filters on indexed integers and reads each day as it was built.
  */
 async function queryUsage(
   {
     ctx,
     filters,
-    window,
+    plan,
     route,
     queryLabel,
   }: {
     ctx: TRPCContext;
     filters: UsageAnalyticsFilters;
-    window: HourWindow;
+    plan: UsagePlan;
     route: string;
     queryLabel: string;
   },
-  statement: (where: SQL) => SQL
+  statement: (source: UsageSource) => SQL
 ): Promise<Record<string, unknown>[]> {
   return timedUsageQuery(
     {
@@ -276,13 +332,20 @@ async function queryUsage(
       scope: isOrgScope(filters) ? 'org' : 'user',
       period: `${filters.startDate}/${filters.endDate}`,
       omitErrorMessage: true,
+      snapshot: true,
     },
     async tx => {
       const ids = await resolveNumericIds(tx, scopeIdsToResolve(filters, ctx.user.id));
       const scope = scopeConditions(filters, ctx.user.id, ids);
       if (!scope) return [];
-      const where = whereSql(window, scope, dimensionConditions(filters));
-      const result = await tx.execute<Record<string, unknown>>(statement(where));
+      const conditions = [...scope, ...dimensionConditions(filters, plan.mode)];
+      const source = usageSourceSql(
+        plan.mode === 'live'
+          ? plan
+          : { mode: 'rollup', segments: await rollupSegments(tx, filters, plan.window) },
+        conditions
+      );
+      const result = await tx.execute<Record<string, unknown>>(statement(source));
       return result.rows;
     }
   );
@@ -489,6 +552,9 @@ export const usageAnalyticsRouter = createTRPCRouter({
         await ensureOrganizationAccess(ctx, input.organizationId);
       }
 
+      if (organizationIds && (await isSalesDemoScope(organizationIds))) {
+        return { ...liveUsageCoverage(Date.now()), historyIncomplete: false };
+      }
       const coverage = await getUsageCoverage();
       return {
         startDate: coverage?.startDate ?? null,
@@ -505,19 +571,18 @@ export const usageAnalyticsRouter = createTRPCRouter({
     .output(SummaryOutputSchema)
     .query(async ({ input, ctx }): Promise<SummaryOutput> => {
       const route = 'usageAnalytics.getSummary';
-      const window = await authorizeAndResolveWindow(ctx, input, route);
-      if (!window) return summaryFromRow(undefined, input);
+      const plan = await authorizeAndPlan(ctx, input, route);
+      if (!plan) return summaryFromRow(undefined, input);
 
       const [row] = await queryUsage(
-        { ctx, filters: input, window, route, queryLabel: 'summary' },
-        where => sql`
+        { ctx, filters: input, plan, route, queryLabel: 'summary' },
+        source => sql`
           SELECT
             ${measureSumsSql(input.costSource)},
             COALESCE(SUM(u.request_count) FILTER (WHERE u.is_free), 0) AS free_request_count,
             COALESCE(SUM(u.request_count) FILTER (WHERE u.is_user_byok), 0) AS byok_request_count,
             COUNT(DISTINCT u.user_numeric_id) AS distinct_users
-          FROM usage_hourly u
-          WHERE ${where}
+          FROM ${source.from}
         `
       );
       return summaryFromRow(row, input);
@@ -528,21 +593,21 @@ export const usageAnalyticsRouter = createTRPCRouter({
     .output(TimeseriesOutputSchema)
     .query(async ({ input, ctx }) => {
       const route = 'usageAnalytics.getTimeseries';
-      const window = await authorizeAndResolveWindow(ctx, input, route);
-      if (!window) return { timeseries: [], effectiveGranularity: input.granularity };
+      const plan = await authorizeAndPlan(ctx, input, route);
+      if (!plan) return { timeseries: [], effectiveGranularity: input.granularity };
 
       const { splitBy } = input;
       const rows = await queryUsage(
         {
           ctx,
           filters: input,
-          window,
+          plan,
           route,
           queryLabel: `timeseries_${input.granularity}${splitBy ? `_split_${splitBy}` : ''}`,
         },
-        where =>
+        source =>
           groupedUsageSql({
-            where,
+            source,
             costSource: input.costSource,
             granularity: input.granularity,
             dimensions: splitBy ? [splitBy] : [],
@@ -569,21 +634,21 @@ export const usageAnalyticsRouter = createTRPCRouter({
     .output(BreakdownOutputSchema)
     .query(async ({ input, ctx }) => {
       const route = 'usageAnalytics.getBreakdown';
-      const window = await authorizeAndResolveWindow(ctx, input, route);
-      if (!window) return { breakdown: [], totalValue: 0, effectiveGranularity: input.granularity };
+      const plan = await authorizeAndPlan(ctx, input, route);
+      if (!plan) return { breakdown: [], totalValue: 0, effectiveGranularity: input.granularity };
 
       const keyColumn = `dim_${input.dimension}`;
       const rows = await queryUsage(
         {
           ctx,
           filters: input,
-          window,
+          plan,
           route,
           queryLabel: `breakdown_by_${input.dimension}`,
         },
-        where =>
+        source =>
           groupedUsageSql({
-            where,
+            source,
             costSource: input.costSource,
             granularity: null,
             dimensions: [input.dimension],
@@ -617,21 +682,21 @@ export const usageAnalyticsRouter = createTRPCRouter({
     .output(TableOutputSchema)
     .query(async ({ input, ctx }) => {
       const route = 'usageAnalytics.getTable';
-      const window = await authorizeAndResolveWindow(ctx, input, route);
-      if (!window) return { rows: [], effectiveGranularity: input.granularity };
+      const plan = await authorizeAndPlan(ctx, input, route);
+      if (!plan) return { rows: [], effectiveGranularity: input.granularity };
 
       const groupBy: Dimension[] = [...new Set(input.groupBy)];
       const rows = await queryUsage(
         {
           ctx,
           filters: input,
-          window,
+          plan,
           route,
           queryLabel: `table_${input.granularity}_groupby_${groupBy.join('+') || 'none'}`,
         },
-        where =>
+        source =>
           groupedUsageSql({
-            where,
+            source,
             costSource: input.costSource,
             granularity: input.granularity,
             dimensions: groupBy,
@@ -700,8 +765,8 @@ export const usageAnalyticsRouter = createTRPCRouter({
         pools: [],
         hasMorePools: false,
       };
-      const window = await authorizeAndResolveWindow(ctx, filters, route);
-      if (!window) return empty;
+      const plan = await authorizeAndPlan(ctx, filters, route);
+      if (!plan) return empty;
 
       // `per_model` groups to one row per (pool, concrete model). `pooled` adds
       // each pool's totals as window sums, so a model row carries the pool total
@@ -711,10 +776,10 @@ export const usageAnalyticsRouter = createTRPCRouter({
       // pool still reports its true total: `otherModels*` is a real remainder,
       // never the result of clamping.
       const rows = await queryUsage(
-        { ctx, filters, window, route, queryLabel: 'benchmark_charges' },
-        where => {
+        { ctx, filters, plan, route, queryLabel: 'benchmark_charges' },
+        source => {
           const perModel = groupedUsageSql({
-            where,
+            source,
             costSource: filters.costSource,
             granularity: null,
             dimensions: ['project', 'model'],

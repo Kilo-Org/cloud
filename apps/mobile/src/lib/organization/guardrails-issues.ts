@@ -103,26 +103,17 @@ function ruleIssues(rules: readonly OrgPolicyRule[], issues: GuardrailsIssue[]):
  * Everything the server refuses, checked here first so Save can stay disabled
  * with the reason beside it instead of failing the round trip.
  */
-export function guardrailsIssues(
-  draft: GuardrailsDraft,
-  outputAvailable: boolean
-): readonly GuardrailsIssue[] {
+export function guardrailsIssues(draft: GuardrailsDraft): readonly GuardrailsIssue[] {
   const issues: GuardrailsIssue[] = [];
   if (draft.inputEnabled && !INPUT_DETECTOR_IDS.some(id => draft.detectors[id].enabled)) {
     issues.push('inputDetectorRequired');
   }
-  if (
-    draft.outputEnabled &&
-    outputAvailable &&
-    !OUTPUT_DETECTOR_IDS.some(id => draft.outputDetectors[id].enabled)
-  ) {
+  if (draft.outputEnabled && !OUTPUT_DETECTOR_IDS.some(id => draft.outputDetectors[id].enabled)) {
     issues.push('outputDetectorRequired');
   }
 
   const config = fromDraft(draft);
   detectorIssues(config.detectors, issues);
-  if (outputAvailable) {
-    detectorIssues(config.output.detectors, issues);
-  }
+  detectorIssues(config.output.detectors, issues);
   return issues;
 }

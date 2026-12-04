@@ -5172,7 +5172,6 @@
     "inputDescription": "Scant elke invoer met Enkrypt AI, inclusief resultaten van hulpmiddelen. Wanneer Enkrypt niet beschikbaar is, worden verzoeken ongescand verzonden in plaats van afgewezen.",
     "outputTitle": "Beveiligingsmaatregelen voor uitvoer",
     "outputDescription": "Scant antwoorden met Enkrypt AI voordat leden ze ontvangen. Staat uit tenzij u het inschakelt.",
-    "outputUnavailable": "Kilo heeft het scannen van uitvoer voor deze organisatie niet ingeschakeld, dus antwoorden worden niet gecontroleerd en er is hier niets in te stellen. Neem contact op met {{supportEmail}} om het aan te vragen.",
     "detectorsHint": "Blokkeren wijst een gemarkeerd verzoek af. Alleen loggen registreert het zonder het verzoek te vertragen.",
     "detectorsHintOutput": "Blokkeren laat een gemarkeerd antwoord mislukken. Alleen loggen registreert het zonder het antwoord te vertragen.",
     "choiceLog": "Alleen loggen",

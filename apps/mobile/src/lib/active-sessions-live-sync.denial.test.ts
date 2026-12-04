@@ -141,4 +141,49 @@ describe('ActiveSessionsLiveSync — a denied scope', () => {
     unsubscribe();
     sync.detach();
   });
+
+  it('drops a write-queue drain after an external denial', async () => {
+    const qc = makeFakeQueryClient();
+    qc.setQueryData(ORG_KEY, { sessions: [enriched] });
+    const { connection, sync } = makeOwner(qc);
+    await acceptScopeOnce(qc, sync);
+
+    // A screen or an invalidation starts the read, not live sync.
+    const external = qc.query({ queryKey: ORG_KEY, queryFn: makeQueryFn() });
+    await flushQueryUpdates();
+    expect(qc.__hasPendingFetch()).toBe(true);
+    qc.__triggerFetchReject(forbidden);
+    await expect(external).rejects.toBe(forbidden);
+
+    // The unobserved denied query was removed; the gate must survive that.
+    expect(qc.getQueryCache().find({ queryKey: ORG_KEY, exact: true })).toBeUndefined();
+    connection.__fireSystem(rosterRow('after-external'));
+    await sync.getWriteQueue();
+    expect(qc.getQueryData(ORG_KEY)).toBeUndefined();
+    sync.detach();
+  });
+
+  it('reopens writes after a successful external retry', async () => {
+    const qc = makeFakeQueryClient();
+    qc.setQueryData(ORG_KEY, { sessions: [enriched] });
+    const { connection, sync } = makeOwner(qc);
+    await acceptScopeOnce(qc, sync);
+
+    await denyWithQueuedWrite(qc, connection, sync);
+    expect(qc.getQueryData(ORG_KEY)).toBeUndefined();
+
+    // An external read, not started by live sync, is accepted; it must clear
+    // the denial and let socket writes apply again.
+    const external = qc.query({ queryKey: ORG_KEY, queryFn: makeQueryFn() });
+    await flushQueryUpdates();
+    qc.__triggerFetchResolve({ sessions: [enriched] });
+    await expect(external).resolves.toEqual({ sessions: [enriched] });
+
+    connection.__fireSystem(rosterRow('after-external-retry'));
+    await sync.getWriteQueue();
+    expect(
+      qc.getQueryData<{ sessions: { id: string }[] }>(ORG_KEY)?.sessions.map(row => row.id)
+    ).toContain('after-external-retry');
+    sync.detach();
+  });
 });

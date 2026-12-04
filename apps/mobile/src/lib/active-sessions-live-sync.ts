@@ -4,6 +4,7 @@
 /** Serialized socket writes and accepted server refreshes for one tray scope. */
 import {
   hashKey,
+  type QueryCacheNotifyEvent,
   type QueryClient,
   type QueryFunction,
   type QueryKey,
@@ -22,7 +23,7 @@ import {
   buildActiveSessionsStormReasons,
   reportActiveSessionsRefreshStorm,
 } from './telemetry/active-sessions-storm';
-import { isTerminalTrpcCode, readTrpcErrorField } from './trpc-error';
+import { isPermissionDeniedError, isTerminalTrpcCode, readTrpcErrorField } from './trpc-error';
 import {
   captureActiveSessionsQueryRefresh,
   fenceActiveSessionsQuery,
@@ -65,6 +66,7 @@ type CreateLiveSyncOptions = {
 
 export class ActiveSessionsLiveSync {
   private readonly now: () => number;
+  private readonly queryHash: string;
   private writeQueue: Promise<void> = Promise.resolve();
   private fetchQueue: Promise<void> = Promise.resolve();
   private fetchStartCount = 0;
@@ -112,6 +114,7 @@ export class ActiveSessionsLiveSync {
   private releaseRetain: (() => void) | null = null;
   private systemListenerUnsubscribe: (() => void) | null = null;
   private connectionListenerUnsubscribe: (() => void) | null = null;
+  private queryCacheUnsubscribe: (() => void) | null = null;
 
   private readonly options: CreateLiveSyncOptions;
 
@@ -119,6 +122,7 @@ export class ActiveSessionsLiveSync {
     // Copy the inputs so a caller cannot retarget this owner by changing them.
     this.options = { ...options };
     this.now = options.now ?? (() => Date.now());
+    this.queryHash = hashKey(options.queryKey);
     this.lastConnectedState = options.connection.isConnected();
   }
 
@@ -144,6 +148,9 @@ export class ActiveSessionsLiveSync {
     this.connectionListenerUnsubscribe = connection.onConnectionChange(connected => {
       this.handleConnectionChange(connected);
     });
+    this.queryCacheUnsubscribe = this.options.queryClient.getQueryCache().subscribe(event => {
+      this.handleQueryCacheOutcome(event);
+    });
     return () => {
       this.detach();
     };
@@ -157,6 +164,8 @@ export class ActiveSessionsLiveSync {
     this.replacementDue = false;
     this.writeCanceledReplacementDue = false;
     this.writeCanceledReplacementInFlight = false;
+    this.queryCacheUnsubscribe?.();
+    this.queryCacheUnsubscribe = null;
     this.systemListenerUnsubscribe?.();
     this.connectionListenerUnsubscribe?.();
     this.releaseRetain?.();
@@ -172,6 +181,34 @@ export class ActiveSessionsLiveSync {
   private isCurrentAttachment(epoch: number): boolean {
     const isAttached = this.releaseRetain !== null && epoch === this.attachmentEpoch;
     return isAttached && isCurrentAuthEpoch(this.authEpoch) && !isSignOutActive();
+  }
+
+  /**
+   * The shared query cache owns this scope's read outcomes, so a denial or an
+   * accepted retry counts even when a screen or an invalidation started the
+   * read. A removal event never reopens writes; only a non-manual success for
+   * this exact key and auth epoch does, which is the same accepted-fetch test
+   * the query client's metadata uses. A manual cache write is not a server
+   * result, and a cancellation is not a permission denial.
+   */
+  private handleQueryCacheOutcome(event: QueryCacheNotifyEvent): void {
+    if (
+      event.type !== 'updated' ||
+      event.query.queryHash !== this.queryHash ||
+      !this.isCurrentAttachment(this.attachmentEpoch)
+    ) {
+      return;
+    }
+    const { action } = event;
+    if (action.type === 'error') {
+      if (isPermissionDeniedError(action.error)) {
+        this.permissionDenied = true;
+      }
+      return;
+    }
+    if (action.type === 'success' && !action.manual) {
+      this.permissionDenied = false;
+    }
   }
 
   scheduleRefresh(reason: RefreshReason): void {
@@ -445,11 +482,7 @@ export class ActiveSessionsLiveSync {
       }
     } catch (error) {
       // Cancellation and network failure keep reasons pending for Retry.
-      const code = readTrpcErrorField(error, 'code');
-      this.terminalFailureSeen = isTerminalTrpcCode(code);
-      if (code === 'FORBIDDEN') {
-        this.permissionDenied = true;
-      }
+      this.terminalFailureSeen = isTerminalTrpcCode(readTrpcErrorField(error, 'code'));
     } finally {
       this.isFetchInFlight = false;
     }
@@ -463,7 +496,6 @@ export class ActiveSessionsLiveSync {
     }
     if (success) {
       this.terminalFailureSeen = false;
-      this.permissionDenied = false;
       for (const reason of inFlightReasons) {
         this.pendingReasons.delete(reason);
       }

@@ -6,7 +6,7 @@ import type { NextRequest } from 'next/server';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import type { CreateOrUpdateUserArgs, CreateOrUpdateUserTrackingContext } from '@/lib/user';
-import { createOrUpdateUser, findAndSyncExistingUser } from '@/lib/user';
+import { createOrUpdateUser, findExistingUserByAuthProvider } from '@/lib/user';
 import { getTrustedSignupClientIp } from '@/lib/auth/trusted-signup-ip';
 import { scheduleNewSignInCheck } from '@/lib/auth/new-sign-in-check';
 import {
@@ -1811,7 +1811,9 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
         if (existingProviderOwnerId && existingProviderOwnerId !== linkingSession?.existingUserId) {
           return redirectUrlForCode('ACCOUNT-ALREADY-LINKED');
         }
-        const existingUser = connectingOpenAi ? null : await findAndSyncExistingUser(accountInfo);
+        const existingUser = connectingOpenAi
+          ? null
+          : await findExistingUserByAuthProvider(accountInfo);
         if (!isAccountLinking) {
           auditUserId = existingUser?.id ?? null;
           auditSignInEmail = existingUser?.google_user_email ?? null;
@@ -1881,7 +1883,7 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
         // account-status gate refuses a blocked account for every provider: a
         // deletion in progress writes its `blocked_reason` through
         // `disableUserAccessForDeletion`, and the `isBlockedAccount` check right
-        // after `findAndSyncExistingUser` then answers the BLOCKED redirect. No
+        // after `findExistingUserByAuthProvider` then answers the BLOCKED redirect. No
         // `user_auth_provider` row is written for a passkey: the jwt callback
         // resolves it by user id.
         if (accountInfo.provider === 'passkey') {
@@ -2202,7 +2204,7 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
         }
 
         accountInfo = createAccountInfo(account, user, profile);
-        const existingUser = await findAndSyncExistingUser(accountInfo);
+        const existingUser = await findExistingUserByAuthProvider(accountInfo);
 
         assert(existingUser, `TRAP: No existing user found for ${accountInfo.google_user_email}`);
         signedInUser = existingUser;

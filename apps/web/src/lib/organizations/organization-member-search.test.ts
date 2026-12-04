@@ -104,7 +104,7 @@ describe('findOrganizationMembers', () => {
       ).toEqual(['Ana Jessup', 'Jessica Alvarez']);
     });
 
-    it('returns only id, name and image, with a missing image as null', async () => {
+    it('returns only id, name and image, with a missing or invalid image as null', async () => {
       const { organization, owner } = await organizationWithOwner();
       const withImage = await memberOf(organization, {
         google_user_name: 'Pat Picture',
@@ -114,10 +114,20 @@ describe('findOrganizationMembers', () => {
         google_user_name: 'Pat Plain',
         google_user_image_url: '',
       });
+      const withInvalidImage = await memberOf(organization, {
+        google_user_name: 'Pat Private',
+        google_user_image_url: 'https://127.0.0.1/avatar.png',
+      });
+      const withHttpImage = await memberOf(organization, {
+        google_user_name: 'Pat Insecure',
+        google_user_image_url: 'http://example.com/pat.png',
+      });
 
       expect(await findOrganizationMembers(owner.id, organization.id, { query: 'pat' })).toEqual([
+        { id: withHttpImage.id, name: 'Pat Insecure', image_url: null },
         { id: withImage.id, name: 'Pat Picture', image_url: 'https://example.com/pat.png' },
         { id: withoutImage.id, name: 'Pat Plain', image_url: null },
+        { id: withInvalidImage.id, name: 'Pat Private', image_url: null },
       ]);
     });
 

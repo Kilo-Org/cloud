@@ -4,6 +4,7 @@ import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 import { getProfileOrganizations } from '@kilocode/web-shared/lib/organizations/organizations';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
+import { validHttpsImageUrl } from '@/lib/user/profile-image-url';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
@@ -104,8 +105,11 @@ async function userIdFromPagesToken(token: string, audience: string): Promise<st
  *
  * The answer is identity only, and no Kilo token is issued:
  *
- *     { "user": { "id", "name", "verified_email"? }, "organizations": [...],
+ *     { "user": { "id", "name", "verified_email"?, "image_url" }, "organizations": [...],
  *       "directory": { "capabilities": [...] }, "member_search_proof"? }
+ *
+ * `image_url` is a validated HTTPS profile picture URL (credential-free, public
+ * host), or `null` when the account has none or the stored value is invalid.
  *
  * `directory.capabilities` names what Pages may ask Kilo about people
  * (`pagesDirectoryCapabilities`). `member_search_proof` is present only when
@@ -192,6 +196,7 @@ export const POST = withRestTiming('/api/pages-auth/exchange', async (request: R
     getUserAuthProviders(user.id),
   ]);
   const verified = hasPagesVerifiedPrimaryAddress(user.google_user_email, providers);
+  const imageUrl = validHttpsImageUrl(user.google_user_image_url);
   const capabilities = pagesDirectoryCapabilities();
   const memberSearchProof = capabilities.includes('member_search')
     ? await createPagesMemberSearchProof({ userId: user.id, audience })
@@ -203,6 +208,7 @@ export const POST = withRestTiming('/api/pages-auth/exchange', async (request: R
         id: user.id,
         name: user.google_user_name,
         ...(verified ? { verified_email: user.google_user_email } : {}),
+        image_url: imageUrl,
       },
       organizations,
       directory: { capabilities },

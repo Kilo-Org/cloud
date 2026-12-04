@@ -185,10 +185,13 @@ import {
   assertUserCanBeSoftDeleted,
   SoftDeletePreconditionError,
   findUsersByIds,
+  findExistingUserByAuthProvider,
+  findAndSyncExistingUser,
   createOrUpdateUser,
   getAllUserProviders,
   getCrossAccountEmailConflicts,
   getUserAuthProviders,
+  linkAccountToExistingUser,
   linkAuthProviderToUser,
   unlinkAuthProviderFromUser,
 } from '@/lib/user';
@@ -988,6 +991,180 @@ describe('User', () => {
           workosHostedDomain: undefined,
         },
       });
+    });
+  });
+
+  describe('findAndSyncExistingUser', () => {
+    it('updates google_user_image_url and provider avatar_url when incoming image is non-empty', async () => {
+      const existingUser = await insertTestUserAndGoogleAuth({
+        google_user_email: 'sync-photo-update@example.com',
+        google_user_image_url: 'https://lh3.googleusercontent.com/a/old-photo',
+        hosted_domain: 'example.com',
+      });
+
+      const synced = await findAndSyncExistingUser({
+        google_user_email: existingUser.google_user_email,
+        google_user_name: existingUser.google_user_name,
+        google_user_image_url: 'https://lh3.googleusercontent.com/a/fresh-photo',
+        hosted_domain: 'example.com',
+        provider: 'google',
+        provider_account_id: `google-${existingUser.id}`,
+        display_name: 'Ada Lovelace',
+      });
+
+      expect(synced?.google_user_image_url).toBe('https://lh3.googleusercontent.com/a/fresh-photo');
+      const persistedUser = await db.query.kilocode_users.findFirst({
+        where: eq(kilocode_users.id, existingUser.id),
+      });
+      expect(persistedUser?.google_user_image_url).toBe(
+        'https://lh3.googleusercontent.com/a/fresh-photo'
+      );
+      const providerRow = await db.query.user_auth_provider.findFirst({
+        where: and(
+          eq(user_auth_provider.kilo_user_id, existingUser.id),
+          eq(user_auth_provider.provider, 'google')
+        ),
+      });
+      expect(providerRow?.avatar_url).toBe('https://lh3.googleusercontent.com/a/fresh-photo');
+      expect(providerRow?.display_name).toBe('Ada Lovelace');
+    });
+
+    it('preserves existing google_user_image_url and provider avatar_url when incoming image is empty', async () => {
+      const existingUser = await insertTestUserAndGoogleAuth({
+        google_user_email: 'sync-photo-preserve@example.com',
+        google_user_image_url: 'https://lh3.googleusercontent.com/a/keep-me',
+        hosted_domain: 'example.com',
+      });
+
+      const synced = await findAndSyncExistingUser({
+        google_user_email: existingUser.google_user_email,
+        google_user_name: existingUser.google_user_name,
+        google_user_image_url: '',
+        hosted_domain: 'example.com',
+        provider: 'google',
+        provider_account_id: `google-${existingUser.id}`,
+        display_name: 'Updated Name',
+      });
+
+      expect(synced?.google_user_image_url).toBe('https://lh3.googleusercontent.com/a/keep-me');
+      const persistedUser = await db.query.kilocode_users.findFirst({
+        where: eq(kilocode_users.id, existingUser.id),
+      });
+      expect(persistedUser?.google_user_image_url).toBe(
+        'https://lh3.googleusercontent.com/a/keep-me'
+      );
+      const providerRow = await db.query.user_auth_provider.findFirst({
+        where: and(
+          eq(user_auth_provider.kilo_user_id, existingUser.id),
+          eq(user_auth_provider.provider, 'google')
+        ),
+      });
+      expect(providerRow?.avatar_url).toBe('https://lh3.googleusercontent.com/a/keep-me');
+      expect(providerRow?.display_name).toBe('Updated Name');
+    });
+
+    it('updates avatar_url without overwriting display_name when display_name is omitted', async () => {
+      const existingUser = await insertTestUserAndGoogleAuth({
+        google_user_email: 'sync-avatar-only@example.com',
+        google_user_image_url: 'https://lh3.googleusercontent.com/a/initial',
+        hosted_domain: 'example.com',
+      });
+      await db
+        .update(user_auth_provider)
+        .set({ display_name: 'Existing Display' })
+        .where(
+          and(
+            eq(user_auth_provider.kilo_user_id, existingUser.id),
+            eq(user_auth_provider.provider, 'google')
+          )
+        );
+
+      const synced = await findAndSyncExistingUser({
+        google_user_email: existingUser.google_user_email,
+        google_user_name: existingUser.google_user_name,
+        google_user_image_url: 'https://lh3.googleusercontent.com/a/updated',
+        hosted_domain: 'example.com',
+        provider: 'google',
+        provider_account_id: `google-${existingUser.id}`,
+      });
+
+      expect(synced?.google_user_image_url).toBe('https://lh3.googleusercontent.com/a/updated');
+      const providerRow = await db.query.user_auth_provider.findFirst({
+        where: and(
+          eq(user_auth_provider.kilo_user_id, existingUser.id),
+          eq(user_auth_provider.provider, 'google')
+        ),
+      });
+      expect(providerRow?.avatar_url).toBe('https://lh3.googleusercontent.com/a/updated');
+      expect(providerRow?.display_name).toBe('Existing Display');
+    });
+
+    it('rejects email local-part fallbacks and placeholder names when backfilling display name', async () => {
+      const existingUser = await insertTestUserAndGoogleAuth({
+        google_user_email: 'localpart.test@example.com',
+        google_user_name: '',
+        google_user_image_url: '',
+      });
+
+      const localPartSync = await findAndSyncExistingUser({
+        google_user_email: existingUser.google_user_email,
+        google_user_name: 'localpart.test',
+        google_user_image_url: '',
+        hosted_domain: existingUser.hosted_domain,
+        provider: 'google',
+        provider_account_id: `google-${existingUser.id}`,
+      });
+      expect(localPartSync?.google_user_name).toBe('');
+
+      const placeholderSync = await findAndSyncExistingUser({
+        google_user_email: existingUser.google_user_email,
+        google_user_name: 'undefined undefined',
+        google_user_image_url: '',
+        hosted_domain: existingUser.hosted_domain,
+        provider: 'google',
+        provider_account_id: `google-${existingUser.id}`,
+      });
+      expect(placeholderSync?.google_user_name).toBe('');
+
+      // Distinct linked-identity email whose local-part equals the incoming name
+      // must also be rejected (exercises the second backfillSearchableDisplayName check).
+      const linkedLocalPartSync = await findAndSyncExistingUser({
+        google_user_email: 'linked.alias@other.example',
+        google_user_name: 'linked.alias',
+        google_user_image_url: '',
+        hosted_domain: existingUser.hosted_domain,
+        provider: 'google',
+        provider_account_id: `google-${existingUser.id}`,
+      });
+      expect(linkedLocalPartSync?.google_user_name).toBe('');
+
+      const persistedUser = await db.query.kilocode_users.findFirst({
+        where: eq(kilocode_users.id, existingUser.id),
+      });
+      expect(persistedUser?.google_user_name).toBe('');
+    });
+
+    it('findExistingUserByAuthProvider reads the user without mutating profile fields', async () => {
+      const existingUser = await insertTestUserAndGoogleAuth({
+        google_user_email: 'readonly-lookup@example.com',
+        google_user_name: '',
+        google_user_image_url: 'https://lh3.googleusercontent.com/a/original',
+        hosted_domain: 'example.com',
+      });
+
+      const found = await findExistingUserByAuthProvider({
+        provider: 'google',
+        provider_account_id: `google-${existingUser.id}`,
+      });
+
+      expect(found?.id).toBe(existingUser.id);
+      const persistedUser = await db.query.kilocode_users.findFirst({
+        where: eq(kilocode_users.id, existingUser.id),
+      });
+      expect(persistedUser?.google_user_name).toBe('');
+      expect(persistedUser?.google_user_image_url).toBe(
+        'https://lh3.googleusercontent.com/a/original'
+      );
     });
   });
 
@@ -2193,6 +2370,240 @@ describe('User', () => {
         where: eq(user_auth_provider.kilo_user_id, existingUser.id),
       });
       expect(providers.map(row => row.provider)).toEqual(['workos']);
+    });
+
+    it('preserves existing google_user_image_url on WorkOS relink when incoming image is empty', async () => {
+      const existingUser = await insertTestUserAndGoogleAuth({
+        google_user_email: 'workos-keep-photo@example.com',
+        google_user_image_url: 'https://lh3.googleusercontent.com/a/existing-photo',
+      });
+
+      const result = await createOrUpdateUser(
+        {
+          google_user_email: existingUser.google_user_email,
+          google_user_name: 'WorkOS No Photo',
+          google_user_image_url: '',
+          hosted_domain: 'example.com',
+          provider: 'workos',
+          provider_account_id: 'workos-no-photo-id',
+        },
+        undefined,
+        true
+      );
+
+      expect(result.success).toBe(true);
+      if (!result.success) return;
+      expect(result.user.google_user_image_url).toBe(
+        'https://lh3.googleusercontent.com/a/existing-photo'
+      );
+      const updatedUser = await db.query.kilocode_users.findFirst({
+        where: eq(kilocode_users.id, existingUser.id),
+      });
+      expect(updatedUser?.google_user_image_url).toBe(
+        'https://lh3.googleusercontent.com/a/existing-photo'
+      );
+    });
+
+    it('updates google_user_image_url on WorkOS relink when incoming image is non-empty', async () => {
+      const existingUser = await insertTestUserAndGoogleAuth({
+        google_user_email: 'workos-update-photo@example.com',
+        google_user_image_url: 'https://lh3.googleusercontent.com/a/old-photo',
+      });
+
+      const result = await createOrUpdateUser(
+        {
+          google_user_email: existingUser.google_user_email,
+          google_user_name: 'WorkOS New Photo',
+          google_user_image_url: 'https://idp.example.com/avatars/new-photo.png',
+          hosted_domain: 'example.com',
+          provider: 'workos',
+          provider_account_id: 'workos-new-photo-id',
+        },
+        undefined,
+        true
+      );
+
+      expect(result.success).toBe(true);
+      if (!result.success) return;
+      expect(result.user.google_user_image_url).toBe(
+        'https://idp.example.com/avatars/new-photo.png'
+      );
+      const updatedUser = await db.query.kilocode_users.findFirst({
+        where: eq(kilocode_users.id, existingUser.id),
+      });
+      expect(updatedUser?.google_user_image_url).toBe(
+        'https://idp.example.com/avatars/new-photo.png'
+      );
+      expect(updatedUser?.hosted_domain).toBe('example.com');
+    });
+
+    it('refuses a blocked user before WorkOS relink without mutating provider rows, pepper, or profile', async () => {
+      const existingUser = await insertTestUserAndGoogleAuth({
+        google_user_email: 'workos-blocked-relink@example.com',
+        google_user_name: '',
+        google_user_image_url: 'https://lh3.googleusercontent.com/a/original',
+        hosted_domain: null,
+        blocked_reason: 'abuse',
+      });
+
+      const result = await createOrUpdateUser(
+        {
+          google_user_email: existingUser.google_user_email,
+          google_user_name: 'Blocked Person',
+          google_user_image_url: 'https://idp.example.com/avatars/new.png',
+          hosted_domain: 'example.com',
+          provider: 'workos',
+          provider_account_id: 'workos-blocked-stale-id',
+        },
+        undefined,
+        true
+      );
+
+      expect(result).toEqual({ success: false, error: 'BLOCKED' });
+      const persistedUser = await db.query.kilocode_users.findFirst({
+        where: eq(kilocode_users.id, existingUser.id),
+      });
+      expect(persistedUser?.google_user_name).toBe('');
+      expect(persistedUser?.google_user_image_url).toBe(
+        'https://lh3.googleusercontent.com/a/original'
+      );
+      expect(persistedUser?.hosted_domain).toBeNull();
+      expect(persistedUser?.web_session_pepper).toBe(existingUser.web_session_pepper);
+      const providers = await getUserAuthProviders(existingUser.id);
+      expect(providers.map(row => row.provider)).toEqual(['google']);
+    });
+
+    it('syncs hosted_domain on first email-settled link through linkAccountToExistingUser', async () => {
+      const existingUser = await insertTestUserAndGoogleAuth({
+        google_user_email: 'legacy-hosted-domain@example.com',
+        hosted_domain: null,
+      });
+
+      const result = await linkAccountToExistingUser(existingUser.id, {
+        google_user_email: existingUser.google_user_email,
+        google_user_name: existingUser.google_user_name,
+        google_user_image_url: '',
+        hosted_domain: 'example.com',
+        provider: 'github',
+        provider_account_id: `github-legacy-${existingUser.id}`,
+      });
+
+      expect(result.success).toBe(true);
+      if (!result.success) return;
+      expect(result.user.hosted_domain).toBe('example.com');
+      const persistedUser = await db.query.kilocode_users.findFirst({
+        where: eq(kilocode_users.id, existingUser.id),
+      });
+      expect(persistedUser?.hosted_domain).toBe('example.com');
+    });
+
+    it('ignores non-HTTPS incoming image URLs and backfills blank or email-shaped names on WorkOS relink', async () => {
+      const existingUser = await insertTestUserAndGoogleAuth({
+        google_user_email: 'workos-backfill@example.com',
+        google_user_name: 'workos-backfill@example.com',
+        google_user_image_url: 'https://lh3.googleusercontent.com/a/good-photo',
+      });
+
+      const result = await createOrUpdateUser(
+        {
+          google_user_email: existingUser.google_user_email,
+          google_user_name: '  Greg Jennings  ',
+          google_user_image_url: 'http://insecure.example.com/pixel.png',
+          hosted_domain: 'example.com',
+          provider: 'workos',
+          provider_account_id: 'workos-backfill-id',
+        },
+        undefined,
+        true
+      );
+
+      expect(result.success).toBe(true);
+      if (!result.success) return;
+      expect(result.user.google_user_name).toBe('Greg Jennings');
+      expect(result.user.google_user_image_url).toBe(
+        'https://lh3.googleusercontent.com/a/good-photo'
+      );
+
+      // A subsequent sign-in on an account that already has a searchable name preserves it
+      // and ignores invalid image URLs.
+      const second = await findAndSyncExistingUser({
+        google_user_email: existingUser.google_user_email,
+        google_user_name: 'Different Name',
+        google_user_image_url: 'javascript:alert(1)',
+        hosted_domain: 'example.com',
+        provider: 'workos',
+        provider_account_id: 'workos-backfill-id',
+      });
+      expect(second?.google_user_name).toBe('Greg Jennings');
+      expect(second?.google_user_image_url).toBe('https://lh3.googleusercontent.com/a/good-photo');
+    });
+
+    it('backfills blank google_user_name on existing-user sign-in without clobbering real names', async () => {
+      const existingUser = await insertTestUserAndGoogleAuth({
+        google_user_email: 'blank-name-sync@example.com',
+        google_user_name: '   ',
+        google_user_image_url: '',
+      });
+
+      const synced = await findAndSyncExistingUser({
+        google_user_email: existingUser.google_user_email,
+        google_user_name: 'Martin Chilvers',
+        google_user_image_url: 'https://lh3.googleusercontent.com/a/martin',
+        hosted_domain: existingUser.hosted_domain,
+        provider: 'google',
+        provider_account_id: `google-${existingUser.id}`,
+      });
+
+      expect(synced?.google_user_name).toBe('Martin Chilvers');
+      expect(synced?.google_user_image_url).toBe('https://lh3.googleusercontent.com/a/martin');
+      const fromDb = await db.query.kilocode_users.findFirst({
+        where: eq(kilocode_users.id, existingUser.id),
+      });
+      expect(fromDb?.google_user_name).toBe('Martin Chilvers');
+      expect(fromDb?.google_user_image_url).toBe('https://lh3.googleusercontent.com/a/martin');
+    });
+
+    it('sanitizes non-HTTPS and local image URLs on new-user insert and provider link', async () => {
+      const email = `sanitize-new-user-${randomUUID()}@example.com`;
+      const created = await createOrUpdateUser(
+        {
+          google_user_email: email,
+          google_user_name: 'Sanitized User',
+          google_user_image_url: 'http://insecure.example.com/avatar.png',
+          hosted_domain: null,
+          provider: 'google',
+          provider_account_id: `google-sanitize-${randomUUID()}`,
+        },
+        undefined,
+        false,
+        new Headers({ 'x-forwarded-for': '203.0.113.99' })
+      );
+      expect(created.success).toBe(true);
+      if (!created.success) return;
+      expect(created.user.google_user_image_url).toBe('');
+
+      const initialProvider = await db.query.user_auth_provider.findFirst({
+        where: eq(user_auth_provider.kilo_user_id, created.user.id),
+      });
+      expect(initialProvider?.avatar_url).toBe('');
+
+      const linkResult = await linkAuthProviderToUser({
+        kilo_user_id: created.user.id,
+        provider: 'github',
+        provider_account_id: `github-sanitize-${randomUUID()}`,
+        email,
+        avatar_url: 'https://127.0.0.1/internal.png',
+        display_name: 'Sanitized User',
+        hosted_domain: null,
+      });
+      expect(linkResult.success).toBe(true);
+      const githubProvider = await db.query.user_auth_provider.findFirst({
+        where: and(
+          eq(user_auth_provider.kilo_user_id, created.user.id),
+          eq(user_auth_provider.provider, 'github')
+        ),
+      });
+      expect(githubProvider?.avatar_url).toBe('');
     });
 
     it('returns deferredSignInEvent when deferSignInAnalytics is true and user is existing', async () => {

@@ -145,6 +145,8 @@ const BULK_BASE_PROVIDERS: Readonly<Record<string, true>> = {
   email: true,
 };
 
+const MIRROR_READINESS_EXPIRED = Symbol('Web authority readiness expired during copy');
+
 /** Every subject statement over one identity-store connection. */
 export function identityStoreSubjects(
   store: IdentityStore,
@@ -161,7 +163,20 @@ export function identityStoreSubjects(
         if (admission === 'refused')
           return { outcome: 'refused', error: 'provider_continuity_mismatch' };
       }
-      return store.transaction(tx => reconcileWebAccount(tx, request, environment, rpId));
+      const bulk = additionalBulkProviders !== undefined;
+      try {
+        return await store.transaction(async tx => {
+          if (bulk && (await freshReadiness(tx, environment)).length === 0)
+            return { outcome: 'not_ready' };
+          const result = await reconcileWebAccount(tx, request, environment, rpId);
+          if (bulk && result.outcome === 'imported' && (await freshReadiness(tx, environment)).length === 0)
+            throw MIRROR_READINESS_EXPIRED;
+          return result;
+        });
+      } catch (error) {
+        if (error === MIRROR_READINESS_EXPIRED) return { outcome: 'not_ready' };
+        throw error;
+      }
     },
 
     async importAccount({

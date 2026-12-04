@@ -149,7 +149,7 @@ export async function runWebMirrorImport(
       store.reconcileWebAccount(request, deps.environment, deps.rpId)
     );
     if (row.outcome === 'unavailable') return unavailable;
-    if (row.outcome === 'refused' || row.outcome === 'retry_later') return row;
+    if (row.outcome === 'refused' || row.outcome === 'retry_later' || row.outcome === 'not_ready') return row;
     if ((await deps.publish(row.feedEntries)) === 'unpublished') return unavailable;
     return { outcome: row.outcome, account_id: request.app_user_id, source_version: request.source_version };
   } catch (error) {

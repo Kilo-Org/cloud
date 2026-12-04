@@ -155,3 +155,10 @@ it('reconciles an attached method where ordinary import only acknowledges the ex
   expect((await owner.query(exact, [initial.app_user_id])).rows)
     .toEqual([{ provider_subject: next.verified_identities[2].provider_subject }]);
 });
+
+it('does not bypass an existing bulk readiness fence in mirror mode', async () => {
+  const bulk = identityStoreSubjects(new IdentityStore(await db.connect('uts_app_a')), undefined, []);
+  const snapshot = account();
+  expect(await bulk.reconcileWebAccount(snapshot, 'development', rpId)).toEqual({ outcome: 'not_ready' });
+  expect((await owner.query('select id from uts.accounts where id=$1', [snapshot.app_user_id])).rowCount).toBe(0);
+});

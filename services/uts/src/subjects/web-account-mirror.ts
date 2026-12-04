@@ -18,7 +18,8 @@ import { applySubjectOperation, revokeEverything } from './revoke-store';
 export type MirrorImportRow =
   | { outcome: 'imported' | 'already_imported'; feedEntries: FeedEntry[] }
   | Extract<AccountImportAnswer, { outcome: 'refused' | 'retry_later' }>
-  | { outcome: 'unavailable' };
+  | { outcome: 'unavailable' }
+  | { outcome: 'not_ready' };
 
 type LiveSnapshot = Exclude<WebMirrorImportRequest, { status: 'deleted' }>;
 const a = accounts;
@@ -81,10 +82,8 @@ export async function reconcileWebAccount(
   const [previous] = await tx.select().from(w).where(eq(w.subject, subject));
   if (previous && BigInt(previous.sourceVersion) > BigInt(version)) return stale;
   const hash = snapshotHash(request);
-  if (previous?.sourceVersion === version)
-    return previous.snapshotHash.equals(hash)
-      ? { outcome: 'already_imported', feedEntries: previous.feedEntries }
-      : conflict;
+  const replay = previous?.sourceVersion === version ? previous : undefined;
+  if (replay && !replay.snapshotHash.equals(hash)) return conflict;
   if (previous?.deleted && request.status !== 'deleted') return deleted;
 
   const tombstones = await tx.select().from(t).where(eq(t.subject, subject))
@@ -106,6 +105,7 @@ export async function reconcileWebAccount(
     return { outcome: 'imported', feedEntries };
   };
   if (request.status === 'deleted') {
+    if (replay && !account) return { outcome: 'already_imported', feedEntries: replay.feedEntries };
     const result = await applySubjectOperation(tx, { ...operation, operation: 'revoke', reason: 'account_deleted' });
     if (result.outcome === 'retry_later') return { outcome: 'unavailable' };
     if (result.outcome === 'refused') return conflict;
@@ -147,6 +147,7 @@ export async function reconcileWebAccount(
     const [membership] = await tx.select().from(o).where(and(eq(o.orgId, connection.org), eq(o.accountId, subject)));
     if (membership && (BigInt(membership.eventVersion) > BigInt(version) ||
       (membership.eventVersion === version && (membership.status !== 'active' || membership.role !== sso.role)))) return stale;
+    if (replay && (!membership || membership.status !== 'active' || membership.role !== sso.role)) return conflict;
     connectionId = connection.id;
   }
   if (identities.some(identity => identity.provider === 'email' &&
@@ -189,6 +190,8 @@ export async function reconcileWebAccount(
   for (const row of methods) {
     const desired = wantedMethods.get(methodKey(row.provider, row.providerSubject));
     if (row.legacyCredentialRef === null || (desired && !row.legacyCredentialRef.equals(desired.legacyCredentialRef))) return conflict;
+    if (replay && (!desired || row.verifiedEmail !== desired.verifiedEmail ||
+      row.ssoConnectionId !== desired.ssoConnectionId)) return conflict;
     if (!desired) removeMethods.push(row.id);
   }
   for (const row of keys) {
@@ -196,6 +199,12 @@ export async function reconcileWebAccount(
     if (row.importedAt === null || row.rpId !== rpId ||
       (desired && (!row.publicKey.equals(desired.publicKey) || !row.userHandle.equals(desired.userHandle)))) return conflict;
     if (!desired) removeKeys.push(row.id);
+  }
+  if (replay) {
+    if (!account || account.status !== request.status || account.primaryEmail !== email ||
+      methods.length !== wantedMethods.size || keys.length !== wantedKeys.size ||
+      removeMethods.length !== 0 || removeKeys.length !== 0) return conflict;
+    return { outcome: 'already_imported', feedEntries: replay.feedEntries };
   }
 
   const lastStatus = tombstones.find(row => row.operation === 'unblock' || row.reason === 'access_block');

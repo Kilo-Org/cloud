@@ -21,7 +21,10 @@ import {
   WebAuthorityHoldUnavailable,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
-import { isUtsAccountImportScrubEnabled } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
+import {
+  isUtsAccountImportScrubEnabled,
+  webAccountCopyEnabled,
+} from '@kilocode/web-shared/lib/uts-bff/account-import-config';
 import { scrubUtsAccountImport } from '@kilocode/web-shared/lib/uts-bff/account-import-outbox';
 import { removeUserClaudeBillingGrants } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
 import { clearOpenAiChatGptConnection } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
@@ -968,7 +971,7 @@ export async function createOrUpdateUser(
   let txResult: TxResult;
   let caughtError: unknown;
   try {
-    txResult = await db.transaction(async tx => {
+    const writeSignup = async (tx: DrizzleTransaction): Promise<TxResult> => {
       const dedupResult = await checkNormalizedEmailUnique(
         args.google_user_email,
         newUser.normalized_email,
@@ -999,9 +1002,15 @@ export async function createOrUpdateUser(
       });
 
       await options.attachNewAccount?.(inserted, tx);
+      if (webAccountCopyEnabled() && args.provider !== 'fake-login') {
+        await advanceUserAuthorityVersion(tx, inserted.id);
+      }
 
       return successResult({ user: inserted });
-    });
+    };
+    txResult = webAccountCopyEnabled()
+      ? await withWebAuthorityWriter(writeSignup)
+      : await db.transaction(writeSignup);
   } catch (error) {
     caughtError = error;
     txResult = failureResult('SYSTEM_ERROR');

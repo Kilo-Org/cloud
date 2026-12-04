@@ -663,6 +663,7 @@ export const uts_web_authority_versions = web_uts_authority_schema.table(
     stream: text().notNull(),
     subject: text().notNull(),
     source_version: bigint({ mode: 'number' }).notNull(),
+    last_invalidating_version: bigint({ mode: 'number' }),
     workos_organization_id: text(),
     deleted: boolean().notNull().default(false),
     hold_required: boolean().notNull().default(false),
@@ -13860,6 +13861,7 @@ export const uts_account_import_outbox = web_uts_import_schema.table(
   {
     subject_key: text().primaryKey(),
     user_id: text().unique(),
+    source_version: bigint({ mode: 'number' }),
     status: text({ enum: ['pending', 'completed', 'deleted', 'refused', 'conflict'] })
       .notNull()
       .default('pending'),
@@ -13899,6 +13901,7 @@ export const uts_account_import_checkpoint = web_uts_import_schema.table(
     mode: text({ enum: ['dry-run', 'canary', 'all'] }).notNull(),
     scan: text().notNull(),
     cursor: integer(),
+    high_water: integer(),
     finished: boolean().notNull().default(false),
     candidate_count: bigint({ mode: 'number' }).notNull().default(0),
     eligible_count: bigint({ mode: 'number' }).notNull().default(0),

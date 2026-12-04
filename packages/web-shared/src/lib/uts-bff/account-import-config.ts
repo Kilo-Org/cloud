@@ -6,10 +6,16 @@ export type UtsImportConfig = { scan: UtsImportScan | null; drain: UtsImportScop
 
 const off: UtsImportConfig = { scan: null, drain: null };
 
+export function webAccountCopyEnabled(
+  env: Readonly<Record<string, string | undefined>> = process.env
+): boolean {
+  return env.UTS_WEB_ACCOUNT_COPY === 'on';
+}
+
 export function isUtsAccountImportScrubEnabled(
   env: Readonly<Record<string, string | undefined>> = process.env
 ): boolean {
-  return env.UTS_ACCOUNT_IMPORT_SCRUB === 'on';
+  return webAccountCopyEnabled(env) || env.UTS_ACCOUNT_IMPORT_SCRUB === 'on';
 }
 
 export function utsAccountImportConfig(

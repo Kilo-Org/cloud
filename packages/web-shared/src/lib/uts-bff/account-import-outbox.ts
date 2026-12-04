@@ -5,12 +5,19 @@ import {
   kilocode_users,
   uts_account_import_drain_state as drainState,
   uts_account_import_outbox as outbox,
+  uts_web_authority_intents,
+  uts_web_authority_outbox,
 } from '@kilocode/db/schema';
 import { goneOrDeletingBlockedReasonSql } from '@kilocode/db/user-soft-delete';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import type { AccountImportAnswer } from '@kilocode/uts-contracts';
-import { isUtsAccountImportScrubEnabled, type UtsImportScope } from './account-import-config';
+import {
+  isUtsAccountImportScrubEnabled,
+  webAccountCopyEnabled,
+  type UtsImportScope,
+} from './account-import-config';
 import { keyUtsImportSubjects, type UtsImportSubject } from './account-import-key';
+import { webCopySubject } from './account-import-marker';
 import type { SourceRefusal } from './account-import-source';
 
 const pending = sql`${outbox.status} = 'pending'`;
@@ -18,8 +25,6 @@ const refused = sql`${outbox.status} = 'refused'`;
 const clock = sql`clock_timestamp()`;
 const leaseWindow = sql`interval '75 seconds'`;
 export const UTS_IMPORT_SPACING_MS = 100;
-
-const signals = sql`${refused} OR (${pending} AND ${outbox.claim_id} IS NOT NULL)`;
 
 /** An authenticated source signal. It never replaces or invalidates an active claim. */
 export async function enqueueUtsAccountImport(
@@ -69,6 +74,7 @@ export async function admitUtsImportPage(
   subjects: UtsImportSubject[]
 ): Promise<number> {
   if (subjects.length === 0) return 0;
+  const copy = webAccountCopyEnabled();
   // Account deletion takes the user row first, then scrubs the outbox row. Recheck under the
   // corresponding share lock so a late scan or callback cannot restore an ID erased by deletion.
   const live = await tx
@@ -80,6 +86,7 @@ export async function admitUtsImportPage(
           kilocode_users.id,
           subjects.map(subject => subject.user_id)
         ),
+        copy ? webCopySubject(kilocode_users.id, kilocode_users.is_bot) : undefined,
         sql`NOT COALESCE(${goneOrDeletingBlockedReasonSql(kilocode_users.blocked_reason)}, false)`
       )
     )
@@ -88,18 +95,21 @@ export async function admitUtsImportPage(
   const allowed = new Set(live.map(row => row.id));
   const eligible = subjects.filter(subject => allowed.has(subject.user_id));
   if (eligible.length === 0) return 0;
+  const reopen = copy
+    ? sql`${refused} OR (${outbox.status} = 'completed' AND ${outbox.source_version} IS NULL)`
+    : refused;
   const rows = await tx
     .insert(outbox)
     .values(eligible)
     .onConflictDoUpdate({
       target: outbox.subject_key,
-      setWhere: signals,
+      setWhere: sql`${reopen} OR (${pending} AND ${outbox.claim_id} IS NOT NULL)`,
       set: {
         status: 'pending',
         signaled_during_claim: isNotNull(outbox.claim_id),
-        available_at: sql`CASE WHEN ${refused} THEN ${clock} ELSE ${outbox.available_at} END`,
-        enqueued_at: sql`CASE WHEN ${refused} THEN ${clock} ELSE ${outbox.enqueued_at} END`,
-        attempts: sql`CASE WHEN ${refused} THEN 0 ELSE ${outbox.attempts} END`,
+        available_at: sql`CASE WHEN ${reopen} THEN ${clock} ELSE ${outbox.available_at} END`,
+        enqueued_at: sql`CASE WHEN ${reopen} THEN ${clock} ELSE ${outbox.enqueued_at} END`,
+        attempts: sql`CASE WHEN ${reopen} THEN 0 ELSE ${outbox.attempts} END`,
       },
     })
     .returning({ signaled: outbox.signaled_during_claim });
@@ -149,7 +159,13 @@ export async function releaseUtsImportDrain(leaseId: string): Promise<void> {
     .where(eq(drainState.lease_id, leaseId));
 }
 
-type Claim = { subjectKey: string; userId: string; claimId: string; attempts: number };
+type Claim = {
+  subjectKey: string;
+  userId: string;
+  claimId: string;
+  attempts: number;
+  sourceVersion: number | null;
+};
 
 export async function claimUtsImport(
   leaseId: string,
@@ -175,6 +191,16 @@ export async function claimUtsImport(
               pending,
               scopeFilter(scope),
               sql`${outbox.available_at} <= ${clock}`,
+              webAccountCopyEnabled()
+                ? sql`NOT EXISTS (
+                    SELECT 1 FROM ${uts_web_authority_outbox} effect
+                    WHERE effect.stream = 'user' AND effect.subject = ${outbox.user_id}
+                      AND effect.kind <> 'membership'
+                  ) AND NOT EXISTS (
+                    SELECT 1 FROM ${uts_web_authority_intents} intent
+                    WHERE intent.subject = ${outbox.user_id}
+                  )`
+                : undefined,
               exists(
                 db
                   .select({ singleton: drainState.singleton })
@@ -192,6 +218,7 @@ export async function claimUtsImport(
       subjectKey: outbox.subject_key,
       userId: outbox.user_id,
       attempts: outbox.attempts,
+      sourceVersion: outbox.source_version,
     });
   if (!row) return null;
   if (row.userId === null) throw new Error('Pending UTS import is missing its source account');
@@ -249,18 +276,26 @@ export async function settleUtsImport(
       .where(leaseFence(leaseId));
     if (rowCount !== 1) return null;
 
-    const readmit = settlement.status === 'refused' ? outbox.signaled_during_claim : sql`false`;
+    const newer = sql`${outbox.source_version} IS DISTINCT FROM ${claim.sourceVersion}`;
+    const readmit =
+      settlement.status === 'refused' ? sql`${newer} OR ${outbox.signaled_during_claim}` : newer;
     const [settled] = await tx
       .update(outbox)
       .set({
         status: sql`CASE WHEN ${readmit} THEN 'pending' ELSE ${settlement.status} END`,
-        user_id: settlement.status === 'deleted' ? null : outbox.user_id,
-        available_at: settlement.status === 'pending' ? afterMs(settlement.retryMs) : clock,
+        user_id:
+          settlement.status === 'deleted'
+            ? sql`CASE WHEN ${readmit} THEN ${outbox.user_id} ELSE NULL END`
+            : outbox.user_id,
+        available_at:
+          settlement.status === 'pending'
+            ? sql`CASE WHEN ${readmit} THEN ${clock} ELSE ${afterMs(settlement.retryMs)} END`
+            : clock,
         claim_id: null,
         signaled_during_claim: false,
         attempts: sql`CASE WHEN ${readmit} THEN 0 ELSE ${outbox.attempts} END`,
         enqueued_at: sql`CASE WHEN ${readmit} THEN ${clock} ELSE ${outbox.enqueued_at} END`,
-        last_outcome: settlement.reason,
+        last_outcome: sql`CASE WHEN NOT (${newer}) THEN ${settlement.reason}::text END`,
       })
       .where(claimFence)
       .returning({ status: outbox.status });

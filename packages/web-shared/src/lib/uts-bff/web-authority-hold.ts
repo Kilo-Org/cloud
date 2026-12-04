@@ -30,6 +30,9 @@ import {
 } from '@kilocode/uts-contracts';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
+import { webAccountCopyEnabled } from './account-import-config';
+import { markUtsAccountCopy } from './account-import-marker';
+import { invalidatesWebAccountCopy } from './web-authority-events';
 import { createUtsImportReadiness } from './account-import-readiness';
 import { createWebAuthoritySender, type WebAuthorityScope } from './web-authority-drain';
 import {
@@ -488,13 +491,27 @@ export async function runHeldWebAuthorityMutation<Result>(
     const deleted = actual.effects.some(
       event => event.kind === 'revoke' && event.body.reason === 'account_deleted'
     );
+    const sourceVersion = request.predecessor_version + request.effects.length;
+    const copy = webAccountCopyEnabled();
     await tx
       .update(uts_web_authority_versions)
       .set({
-        source_version: request.predecessor_version + request.effects.length,
+        source_version: sourceVersion,
+        ...(copy && actual.effects.some(invalidatesWebAccountCopy)
+          ? { last_invalidating_version: sourceVersion }
+          : {}),
         deleted,
       })
       .where(subjectVersion(mutation.subject));
+    if (copy) {
+      await markUtsAccountCopy(tx, [
+        {
+          subject: mutation.subject,
+          source_version: sourceVersion,
+          deleted,
+        },
+      ]);
+    }
     await tx
       .update(uts_web_authority_intents)
       .set({ phase: 'committed', due_at: sql`clock_timestamp()`, recovery_required: false })

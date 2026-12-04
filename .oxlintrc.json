@@ -24,6 +24,7 @@
   },
   "ignorePatterns": [
     ".next/**",
+    "e2e/**",
     "**/node_modules/**",
     "**/*.js",
     "**/*.jsx",

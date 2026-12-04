@@ -4,3 +4,6 @@
 /services/migration-proxy/                  @iscekic @eshurakov @intentionally-left-nil @chrarnoldus
 /services/sts/policy/migration-proxy.yaml   @iscekic @eshurakov @intentionally-left-nil @chrarnoldus
 /.github/CODEOWNERS                         @iscekic @eshurakov @intentionally-left-nil @chrarnoldus
+
+# QA reviews every change to the isolated UI test package.
+/e2e/ @yz-anaconda @vvemulapalli11 @RidaZubair @Umanan23 @Maryiam-ai

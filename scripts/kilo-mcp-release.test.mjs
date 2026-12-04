@@ -572,7 +572,7 @@ test('the release, changelog and SBOM behavior stays in the keyless publish job'
 });
 
 test('the changelog PR opens from a job that reads the key and runs no repository code', () => {
-  const { open } = releaseWorkflow().jobs;
+  const open = releaseWorkflow().jobs['open-pr'];
 
   assert.ok(open, 'the open-pr job is missing');
   assert.deepEqual(open.needs, ['prepare', 'tag', 'publish']);

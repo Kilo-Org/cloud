@@ -722,7 +722,11 @@ function validate(workflow) {
   }
   const pr = open.steps.find(item => /\bgh pr create\b/.test(item.run ?? ''));
   assert.ok(pr, 'open-pr must open the version-bump PR');
-  assert.match(pr.run, /\bgh pr edit\b/, 'an already open PR must be refreshed, not duplicated');
+  assert.match(
+    pr.run,
+    /gh pr edit "\$PR" --body-file "\$RUNNER_TEMP\/kilo-app-bump-pr\.md"/,
+    'an already open PR must be refreshed, not duplicated'
+  );
   // The lookup asks for the head repository relationship and keeps only a PR
   // that comes from this repository before it refreshes anything.
   assert.match(
@@ -867,6 +871,17 @@ test('release retries preserve shipped sections on a bump branch without a PR', 
         /\$\{\{\s*steps\.([^.]+)\.outputs\.([a-z_]+)\s*\}\}/g,
         (_, id, key) => outputs[id][key]
       );
+      // The bump commit is created through the GitHub API so GitHub signs it, so
+      // this fixture makes the same branch locally: the test covers the land
+      // retries, and the validator above pins the API commit.
+      if (/createCommitOnBranch/.test(body)) {
+        const branch = outputs.bump.branch;
+        git('checkout', '-b', branch);
+        git('add', '.');
+        git('commit', '-m', `bump ${branch}`);
+        git('push', 'origin', branch);
+        continue;
+      }
       const result = run(
         body,
         item['working-directory'] ? join(repo, item['working-directory']) : repo
@@ -1860,7 +1875,7 @@ const mutations = {
   },
   'the PR is never refreshed when one is open': workflow => {
     const pr = openPrStep(workflow);
-    pr.run = pr.run.replace(/\bgh pr edit\b/, 'true');
+    pr.run = pr.run.replace('gh pr edit "$PR" --body-file', 'true "$PR" --body-file');
   },
   'the PR is opened on the checked-out commit': workflow => {
     const pr = openPrStep(workflow);

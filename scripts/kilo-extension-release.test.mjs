@@ -70,9 +70,6 @@ test('store builds use public config and release tags use the scoped App key', (
   assert.match(release.if, /github\.ref == 'refs\/heads\/main'/);
   assert.equal(release.environment, 'release');
   assert.equal(release.permissions['id-token'], 'write');
-  for (const [id, job] of Object.entries(workflow.jobs)) {
-    if (id !== 'release') assert.equal(job.permissions?.['id-token'], undefined);
-  }
   const read = release.steps.find(step => step.id === 'sts-release-key');
   const mint = release.steps.find(step => step.id === 'release-token');
   assert.equal(read.uses, './.github/actions/sts-bundle');

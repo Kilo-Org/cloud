@@ -38,6 +38,7 @@ import {
 import {
   addAdminAuditMetadata,
   setAdminAuditTarget,
+  setAdminAuditOutcome,
   userActionTarget,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 
@@ -156,7 +157,9 @@ export const adminInternalBotUsersRouter = createTRPCRouter({
           continue;
         }
         try {
-          if (input.overwriteLimits === true) {
+          // Overwrite touches only the caps the operator explicitly sent; every other bot
+          // keeps its established cap and only gains the default when it has none yet.
+          if (input.overwriteLimits === true && requested.has(bot.slug)) {
             await updateOrganizationUserLimit(organizationId, bot.accountId, dailyLimitUsd);
             result.limit = 'applied';
           } else {
@@ -196,6 +199,17 @@ export const adminInternalBotUsersRouter = createTRPCRouter({
           result.error = 'UTS did not confirm CI bot provisioning';
         }
         bots.push(result);
+      }
+      addAdminAuditMetadata({
+        cloudOk: bots.filter(bot => bot.cloud !== 'error').length,
+        cloudFailed: bots.filter(bot => bot.cloud === 'error').length,
+        limitOk: bots.filter(bot => bot.limit === 'applied' || bot.limit === 'kept').length,
+        limitFailed: bots.filter(bot => bot.limit === 'error').length,
+        utsOk: bots.filter(bot => bot.uts === 'ensured').length,
+        utsFailed: bots.filter(bot => bot.uts === 'error').length,
+      });
+      if (bots.some(bot => bot.error !== undefined)) {
+        setAdminAuditOutcome({ outcome: 'failure', errorCode: 'batch_incomplete' });
       }
       return { organizationId, bots };
     }),

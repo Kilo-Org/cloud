@@ -217,7 +217,12 @@ describe('GET /api/organizations/[id]/models', () => {
   });
 
   test('an unverified CI bot credential is refused and never falls through to the legacy catalog', async () => {
-    resolveGatewayBearer.mockResolvedValue({ kind: 'refused' });
+    resolveGatewayBearer.mockResolvedValue({
+      kind: 'refused',
+      auth: {
+        authFailedResponse: NextResponse.json({ error: 'insufficient_scope' }, { status: 403 }),
+      },
+    });
     const response = await handleOrganizationModelsRequest(ciBotRequest(), {
       params: Promise.resolve({ id: KILO_ORG }),
     });
@@ -225,6 +230,26 @@ describe('GET /api/organizations/[id]/models', () => {
     expect(response.headers.get('cache-control')).toBe('private, no-store');
     expect(mockedHandleTRPCRequest).not.toHaveBeenCalled();
     expect(listAvailableModels).not.toHaveBeenCalled();
+  });
+
+  test('a verifier outage stays a 503 with its Retry-After and the per-caller cache policy', async () => {
+    resolveGatewayBearer.mockResolvedValue({
+      kind: 'refused',
+      auth: {
+        authFailedResponse: NextResponse.json(
+          { error: 'temporarily_unavailable' },
+          { status: 503, headers: { 'retry-after': '60' } }
+        ),
+      },
+    });
+    const response = await handleOrganizationModelsRequest(ciBotRequest(), {
+      params: Promise.resolve({ id: KILO_ORG }),
+    });
+    expect(response.status).toBe(503);
+    expect(response.headers.get('retry-after')).toBe('60');
+    expect(response.headers.get('cache-control')).toBe('private, no-store');
+    expect(loadAvailableModelsForOrganization).not.toHaveBeenCalled();
+    expect(mockedHandleTRPCRequest).not.toHaveBeenCalled();
   });
 
   test('a CI bot with the literal member role reads its payer catalog', async () => {

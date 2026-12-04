@@ -866,8 +866,17 @@ It replaces the web app's `/api/internal/bot-token` and its shared
   other workload may claim a registered CI bot account. A Web administrator provisions all ten
   bots, with their per-bot daily spend limits, through `admin.internalBotUsers.provisionCiBots`,
   which creates the Web records and ensures the UTS accounts and memberships through
-  `/internal/internal-bot-account`. A blocked or removed account is not re-created by retrying
-  the request.
+  `/internal/internal-bot-account`. Provisioning has two gates, and both must be on first:
+  `INTERNAL_BOT_ENSURE_MODE=on` on Web (with admin step-up enabled) and
+  `UTS_INTERNAL_BOT_ENSURE_MODE=on` on this Worker. With the Web gate off the mutation refuses
+  before writing anything; with only the UTS gate off, the Web records and spend caps are
+  created but every UTS account and membership is refused (the route answers 404), so the bots
+  exist in Cloud with no UTS identity. After provisioning, verify every bot's UTS result is
+  `ensured` (the mutation reports one outcome per bot, and its audit row records a
+  `batch_incomplete` failure unless all ten succeeded) before opening or merging the follow-up
+  that activates their `BOT_TOKEN_POLICIES`: a policy for an unprovisioned bot mints nothing —
+  every call is refused `account_inactive` or `membership_denied`. A blocked or removed account
+  is not re-created by retrying the request.
 - **Answer.** `200 { access_token, token_type: "Bearer", expires_in, audience, scope }`, no refresh
   token. The token carries `sub` (the bot account), `client_id` and `req` (the workload), `org`
   (the policy's organization), `scope`, `aud`, `env`, `jti` and `bot_user: true`; no `sid`,

@@ -45,6 +45,9 @@ export function InternalBotUsers({ ensureEnabled }: { ensureEnabled: boolean }) 
       CI_BOTS.map(bot => [bot.slug, String(CI_BOT_DEFAULT_DAILY_LIMIT_USD[bot.slug])])
     )
   );
+  // Only caps the operator explicitly edited are sent; defaults shown for untouched rows are
+  // inserted server-side only when that bot has no cap yet, never used to reset existing caps.
+  const [dirtyLimits, setDirtyLimits] = useState<ReadonlySet<string>>(new Set());
   const [overwriteLimits, setOverwriteLimits] = useState(false);
 
   const createMutation = useMutation(
@@ -214,9 +217,13 @@ export function InternalBotUsers({ ensureEnabled }: { ensureEnabled: boolean }) 
                           min={0}
                           max={2000}
                           value={ciLimits[bot.slug] ?? ''}
-                          onChange={event =>
-                            setCiLimits(limits => ({ ...limits, [bot.slug]: event.target.value }))
-                          }
+                          onChange={event => {
+                            setCiLimits(limits => ({
+                              ...limits,
+                              [bot.slug]: event.target.value,
+                            }));
+                            setDirtyLimits(dirty => new Set(dirty).add(bot.slug));
+                          }}
                         />
                       </TableCell>
                       {provisionCiBotsMutation.data && (
@@ -245,6 +252,7 @@ export function InternalBotUsers({ ensureEnabled }: { ensureEnabled: boolean }) 
                 onClick={() => {
                   const limits = [];
                   for (const bot of CI_BOTS) {
+                    if (!dirtyLimits.has(bot.slug)) continue;
                     const raw = ciLimits[bot.slug] ?? '';
                     if (raw.trim() === '' || !Number.isFinite(Number(raw))) {
                       toast.error(`Enter a daily limit for ${bot.accountId}`);

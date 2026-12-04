@@ -35,6 +35,7 @@ jest.doMock('@kilocode/web-shared/lib/organizations/organization-usage', () => (
 
 jest.doMock('@kilocode/web-shared/lib/admin/admin-action-audit', () => ({
   addAdminAuditMetadata: jest.fn(),
+  setAdminAuditOutcome: jest.fn(),
   setAdminAuditTarget: jest.fn(),
   userActionTarget: jest.fn((id: string) => ({ kind: 'user', id })),
 }));
@@ -99,6 +100,11 @@ const { isAdminStepUpEnabled: stepUpEnabled } = jest.requireMock<{
 const { stsServiceToken: serviceToken } = jest.requireMock<{ stsServiceToken: jest.Mock }>(
   '@kilocode/web-shared/lib/sts-service-tokens'
 );
+const { addAdminAuditMetadata: auditMetadata, setAdminAuditOutcome: setAuditOutcome } =
+  jest.requireMock<{
+    addAdminAuditMetadata: jest.Mock;
+    setAdminAuditOutcome: jest.Mock;
+  }>('@kilocode/web-shared/lib/admin/admin-action-audit');
 const originalFetch = globalThis.fetch;
 const originalMode = process.env.INTERNAL_BOT_ENSURE_MODE;
 
@@ -197,7 +203,7 @@ describe('admin internal bot users: provisionCiBots', () => {
     expect(init?.body).toBe(JSON.stringify({ bot: 'ci-kilocode-docs-sync' }));
   });
 
-  it('preserves established caps atomically on a re-run unless overwrite is explicit', async () => {
+  it('preserves established caps atomically, and overwrite touches only the edited rows', async () => {
     hasExistingLimit = true;
     insertLimitIfAbsent.mockImplementation(async () => !hasExistingLimit);
     const kept = await provisionCiBots({
@@ -217,12 +223,18 @@ describe('admin internal bot users: provisionCiBots', () => {
         overwriteLimits: true,
       },
     });
-    expect(overwritten.bots.every(bot => bot.limit === 'applied')).toBe(true);
+    // Only the one edited row is overwritten; every untouched bot keeps its established cap.
+    expect(updateLimit).toHaveBeenCalledTimes(1);
     expect(updateLimit).toHaveBeenCalledWith(
       KILO_CI_BOT_PAYER_ORGANIZATION_ID,
       'bot-internal-ci-kilo-bench-smoke',
       55
     );
+    expect(overwritten.bots.find(bot => bot.bot === 'ci-kilo-bench-smoke')?.limit).toBe('applied');
+    expect(
+      overwritten.bots.filter(bot => bot.bot !== 'ci-kilo-bench-smoke' && bot.limit === 'kept')
+    ).toHaveLength(9);
+    expect(insertLimitIfAbsent).toHaveBeenCalledTimes(19);
   });
 
   it('fails closed before any write when the Kilo organization requires seats', async () => {
@@ -262,9 +274,23 @@ describe('admin internal bot users: provisionCiBots', () => {
     const failed = result.bots.find(bot => bot.bot === 'ci-handbook-kilo-review');
     expect(failed).toMatchObject({ cloud: 'error', uts: 'skipped', error: 'Bot user is blocked' });
     expect(result.bots.filter(bot => bot.uts === 'ensured')).toHaveLength(9);
+    expect(setAuditOutcome).toHaveBeenCalledWith({
+      outcome: 'failure',
+      errorCode: 'batch_incomplete',
+    });
+    expect(auditMetadata).toHaveBeenCalledWith(
+      expect.objectContaining({
+        cloudOk: 9,
+        cloudFailed: 1,
+        limitOk: 9,
+        limitFailed: 0,
+        utsOk: 9,
+        utsFailed: 0,
+      })
+    );
   });
 
-  it('reports a UTS conflict per bot', async () => {
+  it('records a failure audit outcome with per-stage counts for a UTS conflict, UI response unchanged', async () => {
     globalThis.fetch = jest.fn(async (_url: unknown, init?: { body?: unknown }) => {
       const body = JSON.parse(String(init?.body)) as { bot: string };
       return body.bot === 'ci-kilo-bench-frontier'
@@ -275,12 +301,42 @@ describe('admin internal bot users: provisionCiBots', () => {
           );
     });
     const result = await provisionCiBots({ input: {} });
+    expect(result.bots).toHaveLength(10);
     expect(result.bots.find(bot => bot.bot === 'ci-kilo-bench-frontier')).toMatchObject({
       cloud: 'created',
       limit: 'applied',
       uts: 'error',
     });
     expect(result.bots.filter(bot => bot.uts === 'ensured')).toHaveLength(9);
+    expect(setAuditOutcome).toHaveBeenCalledWith({
+      outcome: 'failure',
+      errorCode: 'batch_incomplete',
+    });
+    expect(auditMetadata).toHaveBeenCalledWith(
+      expect.objectContaining({
+        cloudOk: 10,
+        cloudFailed: 0,
+        limitOk: 10,
+        limitFailed: 0,
+        utsOk: 9,
+        utsFailed: 1,
+      })
+    );
+  });
+
+  it('records no failure outcome when the whole batch provisions', async () => {
+    await provisionCiBots({ input: {} });
+    expect(setAuditOutcome).not.toHaveBeenCalled();
+    expect(auditMetadata).toHaveBeenCalledWith(
+      expect.objectContaining({
+        cloudOk: 10,
+        cloudFailed: 0,
+        limitOk: 10,
+        limitFailed: 0,
+        utsOk: 10,
+        utsFailed: 0,
+      })
+    );
   });
 
   it('keeps the legacy ensure input to the two fixed bots only', () => {

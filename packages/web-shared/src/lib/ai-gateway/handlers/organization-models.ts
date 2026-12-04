@@ -91,6 +91,12 @@ async function handleCiBotCatalog(
   // routes until a CI bot bearer actually arrives.
   const { resolveGatewayBearer, getGatewayUserFromAuth } = await import('./gateway-bearer');
   const bearer = await resolveGatewayBearer(request.headers, 'ci-chat');
+  if (bearer.kind === 'refused') {
+    // Preserve the verifier's refusal as-is (in particular a 503 with its Retry-After hint),
+    // only pinning the per-caller cache policy for this catalog route.
+    bearer.auth.authFailedResponse.headers.set('Cache-Control', headers['Cache-Control']);
+    return bearer.auth.authFailedResponse;
+  }
   if (
     bearer.kind !== 'uts-ci-bot' ||
     bearer.organizationId !== KILO_CI_BOT_PAYER_ORGANIZATION_ID ||

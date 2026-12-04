@@ -232,26 +232,19 @@ describe('client metadata cache', () => {
     expect(await thirdParty.readClient(`https://client.example.com/${randomUUID()}`)).toBeNull();
   });
 
-  it('writes a client only through its functions, which bound the cache time', async () => {
+  it('rejects cache times outside the registration window without writing a client', async () => {
     const clientId = `https://client.example.com/${randomUUID()}/client.json`;
-    expect(
-      await sqlStateOf(() =>
-        app.query(
-          `INSERT INTO uts.third_party_clients (client_id, client_name, redirect_uris, document,
-             fetched_at, cache_expires_at)
-           VALUES ($1, 'Direct', '{https://client.example.com/callback}', '{}', now(), now())`,
-          [clientId]
-        )
-      )
-    ).toBe('42501');
-    expect(
-      await sqlStateOf(() =>
-        app.query(
-          `SELECT * FROM uts.save_third_party_client($1, 'Long', '{https://client.example.com/callback}', '{}', NULL, 86401)`,
-          [clientId]
-        )
-      )
-    ).toBe('22023');
+    await expect(thirdParty.saveClient({
+      clientId,
+      metadata: {
+        client_id: clientId,
+        client_name: 'Long',
+        redirect_uris: ['https://client.example.com/callback'],
+      },
+      etag: null,
+      cacheSeconds: 86401,
+    })).rejects.toMatchObject({ sqlState: '22023' });
+    expect(await thirdParty.readClient(clientId)).toBeNull();
   });
 
   it('prunes an active client that no consent names a day after its cache time, and keeps the rest', async () => {

@@ -35,6 +35,7 @@ export class O11yRequestError extends Error {
  *   issuer its own `STS_URL` names: staging STS, or the loopback issuer `sts-local` serves.
  * Any other value, `sts` on staging or a preview (o11y has none), or an `O11Y_SERVICE_URL` that is
  * not o11y's origin under `sts` refuses every request with an error the admin page shows.
+ * Vercel production pins the switch to `sts` (`config.server.ts`), whatever the value says.
  */
 const O11yAlertingSenderAuthSchema = z.preprocess(
   value => (value === '' ? undefined : value),

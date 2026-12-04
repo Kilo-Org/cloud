@@ -3,6 +3,7 @@ jest.mock('@kilocode/web-shared/lib/posthog-feature-flags', () => ({
   readFeatureFlagPayload: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/web-browser-authority'),
   readBrowserAuthority: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({

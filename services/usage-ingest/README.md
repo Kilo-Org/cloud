@@ -27,12 +27,12 @@ web-shared or database modules in its bundle.
 
 Send an STS service token
 ([STS service tokens for publish and write](#sts-service-tokens-for-publish-and-write));
-production accepts only that token. Elsewhere `USAGE_INGEST_PUBLISH_AUTH` selects the
-credential, and absent or `legacy` keeps the shared Bearer secret.
-Authentication runs before body reads; under the default a missing/empty configured
-secret returns 503, and missing/wrong
-auth returns 401. Invalid JSON/schema returns 400, requests or serialized events
-over 120,000 bytes return 413, and enqueue failure returns a generic 503.
+production accepts only that token. In staging, `USAGE_INGEST_PUBLISH_AUTH` selects
+the credential, and absent or `legacy` keeps the shared Bearer secret.
+Authentication runs before body reads. Missing or invalid production tokens receive a 401
+with an STS challenge. Staging legacy mode returns 503 for a missing configured secret
+or 401 for a missing or wrong presented secret. Invalid JSON/schema returns 400, requests
+or serialized events over 120,000 bytes return 413, and enqueue failure returns a generic 503.
 Unrelated paths return 404; other methods on `/usage` return 405.
 
 Authenticated `POST /enkrypt-usage` accepts one bare Enkrypt usage record that
@@ -69,10 +69,14 @@ fields, but Exa log values never include the user, organization, path, cost, fea
 | Production Enkrypt and Exa fallback | `usage-ingest` | `usage-ingest-enkrypt-eu` | `usage-ingest-enkrypt-dlq-eu` |
 | Staging Enkrypt and Exa fallback | `usage-ingest-staging` | `usage-ingest-enkrypt-staging-eu` | `usage-ingest-enkrypt-dlq-staging-eu` |
 
-Each environment publishes to its EU pair. Production uses batch6/parallelism2/cap225 (up to 450 writer calls);
-staging keeps its EU consumer capped at200, batch size2. The old global pair of each
-environment is now also the [stall hedge](#stall-hedge-to-the-global-queue) target, with
-its own consumer capped at 25. See [EU preparation and cutover](eu-queues.md).
+Each environment publishes LLM usage to its EU pair and runs three consumers: the main
+EU queue, the global [stall hedge](#stall-hedge-to-the-global-queue) queue (the old
+global pair, cap 25) and the
+[dedicated tagged queue](#dedicated-tagged-queue-enkrypt-and-exa-fallback). The main EU
+consumer allows up to 450 writer calls in production (batch 6, parallelism 2, cap 225)
+and 400 in staging (batch 2, parallelism 2, cap 200). With the hedge and tagged
+consumers the combined ceilings are 525 and 435; see [Queue policy](#queue-policy).
+See [EU preparation and cutover](eu-queues.md).
 
 ## Processing
 
@@ -398,19 +402,18 @@ batch size 1 and can use only one slot:
 |---|---|---|
 | `max_batch_size` | EU: `6` in production, `2` in staging; global hedge and Enkrypt: `1` in both | Maximum messages delivered per invocation. |
 | `max_batch_timeout` | `0` seconds | No intentional wait to fill a batch. |
-| `max_concurrency` | `225` in production, `200` in staging; tagged: `50` in production, `10` in staging | Parallelism 2 allows at most `225 × 2 = 450` concurrent queue writer calls in production and `200 × 2 = 400` in staging. The [stall hedge](#stall-hedge-to-the-global-queue) consumer has cap `25` and adds `25 × 1 = 25`, for bounds of `475` / `425`. The [tagged consumer](#enkrypt-usage-queue) adds `50 × 1 = 50` in production and `10 × 1 = 10` in staging, for combined bounds of `525` / `435`. These are configured ceilings on concurrent writer HTTP calls, not database connections or measured capacity. |
+| `max_concurrency` | `225` in production, `200` in staging; tagged: `50` in production, `10` in staging | Parallelism 2 allows at most `225 × 2 = 450` concurrent queue writer calls in production and `200 × 2 = 400` in staging. The [stall hedge](#stall-hedge-to-the-global-queue) consumer has cap `25` and adds `25 × 1 = 25`, for bounds of `475` / `425`. The [tagged consumer](#enkrypt-usage-queue) adds `50 × 1 = 50` in production and `10 × 1 = 10` in staging, for combined bounds of `525` / `435`. These are configured ceilings on concurrent writer HTTP calls, not observed occupancy, throughput, database connections or database capacity. |
 | `max_retries` | `20` | Initial delivery plus up to twenty retries, shared across failure classes. |
 | `retry_delay` | `60` seconds | Fallback for implicit/unexpected failures; handled failures use per-message jitter below. |
 | `dead_letter_queue` | Environment-specific name above | Retain exhausted failures separately from the source queue. |
 
-The production cap `225` is an intentional single-knob trial from the previous
-`200`. Batch size 6, fill timeout 0, parallelism 2, retries, staging settings and
-the writer pool/admission limits are unchanged. `225 × 2 = 450` is a theoretical
-maximum writer HTTP call ceiling versus `400`; it is not 450 database
-connections, guaranteed active consumers or measured throughput. The trial
-window, measurement and rollback are operator decisions. Merging this source
-enables the existing scheduled production deployment but does not itself start a
-hosted trial or support a latency claim.
+The production main EU cap `225` began as a single-knob trial from the previous
+`200` and is the committed setting. That change kept batch size 6, fill timeout 0,
+parallelism 2, retries, staging settings and the writer pool/admission limits.
+`225 × 2 = 450` is a configured main EU writer HTTP call ceiling versus `400`; it is
+not 450 database connections, guaranteed active consumers, observed occupancy or
+measured throughput. Merging it did not itself start a hosted trial or support a
+latency claim. Changing the cap again is a separate, measured operator decision.
 
 ### Native congestion retries and launch budget
 
@@ -610,21 +613,33 @@ do not establish hosted throughput, spare capacity, or latency improvements.
 
 ### Experiment control and verification
 
-Staging uses the single EU queue `usage-ingest-processing-staging-eu`
-and its EU DLQ `usage-ingest-processing-dlq-staging-eu`. It allows at most 400 concurrent writer calls with batch 2,
-parallelism 2 and invocation cap 200. Production selects processing at cap 225
-with batch 6 and two slots, subject to the [production merge gates](eu-queues.md#production-merge-gate).
+Each environment consumes three queues. Only the main EU queue uses batches above 1:
 
-`USAGE_INGEST_PARALLELISM` is the simple serial/parallel experiment control:
+| Environment | Main EU consumer | Main EU writer calls | Global hedge consumer | Tagged consumer | Combined writer calls |
+|---|---|---:|---|---|---:|
+| Production | `usage-ingest-processing-eu`, batch 6, parallelism 2, cap 225 | 450 | `usage-ingest-processing`, batch 1, cap 25 | `usage-ingest-enkrypt-eu`, batch 1, cap 50 | 525 |
+| Staging | `usage-ingest-processing-staging-eu`, batch 2, parallelism 2, cap 200 | 400 | `usage-ingest-processing-staging`, batch 1, cap 25 | `usage-ingest-enkrypt-staging-eu`, batch 1, cap 10 | 435 |
 
-| Staging setting | Processing per invocation | Maximum writer calls at cap 200 |
-|---|---|---|
-| `2` (committed) | Up to two messages concurrently | `400` |
-| `1` (or absent/unrecognized) | One message at a time | `200` |
+These are configured ceilings on concurrent writer HTTP calls. They are not observed
+occupancy, throughput, database connections or database capacity.
+`src/queue-budget.test.ts` pins them. The
+[production merge gates](eu-queues.md#production-merge-gate) governed the original
+EU cutover. They are history for these active queues, not a step for changing these
+consumer settings. Queue switches and consumer removal keep their own procedures in
+[EU preparation and cutover](eu-queues.md) and [Removal](#removal).
+
+`USAGE_INGEST_PARALLELISM` is the simple serial/parallel experiment control. It is
+set per environment, but only the main EU consumer can use a second slot; the
+batch-1 hedge and tagged consumers already process one message per invocation:
+
+| Staging setting | Main EU processing per invocation | Main EU writer calls at cap 200 | Combined with hedge and tagged |
+|---|---|---:|---:|
+| `2` (committed) | Up to two messages concurrently | `400` | `435` |
+| `1` (or absent/unrecognized) | One message at a time | `200` | `235` |
 
 Set the Worker variable to `1` in staging deployment configuration to compare
-serial processing. This **does not restore batch size 1**: each delivered batch
-can still contain two messages, now processed serially. Batch size and invocation
+serial processing. This **does not restore batch size 1**: each delivered main EU
+batch can still contain two messages, now processed serially. Batch size and invocation
 cap are separate Wrangler deployment settings. Changes to either the Worker
 variable or the batch/cap configuration require a Worker redeploy to apply;
 this is not a live per-request switch. No additional experiment framework or
@@ -633,27 +648,24 @@ request-controlled switch is introduced.
 With timeout zero, actual batches may still contain one message. A full production
 batch shares two writer slots among six messages; later messages can wait inside the
 invocation. Increasing batch size is a scheduling hypothesis; local tests do not establish
-batch fill or delivery-tail improvement. The 400-writer setting is a doubled
-upper bound versus the prior batch-1/cap-200 configuration, not a guarantee of
-throughput. Compare measured batch sizes, handler entry times, full writer-call
-duration, accounting age, backlog/retries/DLQ and writer/DB pressure before
-attributing any hosted latency effect.
+batch fill or delivery-tail improvement. The staging 400-writer main EU setting is
+a doubled upper bound versus the prior batch-1/cap-200 configuration, not a
+guarantee of throughput. Compare measured batch sizes, handler entry times, full
+writer-call duration, accounting age, backlog/retries/DLQ and writer/DB pressure
+before attributing any hosted latency effect.
 
-The first test sequence is diagnostics → EU → batching. Diagnostics and EU are
-already on main; staging-host middleware remains deferred. This refresh preserves
-the sole selected EU source/DLQ, its preparation and routing rollback behavior,
-the parallelism variable, and the writer target. Keep one
-consumer per environment at parallelism 2, with production cap 225 and staging cap
-200; production batch 6 and staging batch 2 give at most 450 and 400 writer calls
-respectively. Do not reconnect a
-legacy consumer or split the cap. The queue-budget and direct runtime tests pin
-the actual EU queue names and policy. Verify the refreshed source and those
-checks before merge. Historical four-PR compatibility results do not validate
-this first-test source, which keeps middleware unchanged.
+Historical: the first test sequence was diagnostics → EU → batching, when each
+environment had one consumer. Its direction to keep one consumer per environment
+predates the global hedge and dedicated tagged consumers and no longer applies; do
+not detach either of them to restore it. For the main EU lane, keep parallelism 2,
+production cap 225 and staging cap 200. Do not reconnect a legacy consumer to the
+main EU queue or split its cap. Staging-host middleware remains deferred.
 
-For a full configuration rollback, restore absent parallelism (or `1`), batch 1,
-timeout 0 and the pre-trial cap 200 for the same single queue. Preserve the current writer
-route, retry delay/budget and per-message dispositions.
+For a full configuration rollback of the main EU lane, restore absent parallelism
+(or `1`), batch 1, timeout 0 and the pre-trial cap 200 on that main EU queue only.
+The hedge and tagged consumers stay attached with their own settings; see
+[Removal](#removal) and [Rollback](#rollback). Preserve the current writer route,
+retry delay/budget and per-message dispositions.
 
 ## Main queue backlog alert
 
@@ -988,7 +1000,7 @@ caller gets a denial and the receiver refuses every token for the scope. The pub
 also pin the workload per path (`PUBLISH_WORKLOADS` in `src/publish-auth.ts`): a valid token of
 any other workload gets 403 `{"error":"insufficient_scope"}` before the body is read.
 
-### `USAGE_INGEST_PUBLISH_AUTH` (receiver)
+### Staging `USAGE_INGEST_PUBLISH_AUTH` (receiver)
 
 - Absent or `legacy`: only the publish secret. STS is never called, and the
   `usage_ingest_enqueue_start` line keeps its shape.
@@ -999,9 +1011,9 @@ any other workload gets 403 `{"error":"insufficient_scope"}` before the body is 
 - `sts`: only an STS token. The secret gets the verifier's 401.
 - Any other value: 503 for every publish, logged as `usage_ingest_publish_auth_misconfigured`.
 
-The production block selects `sts`; the named staging block leaves the setting absent and keeps
-`legacy`. Each setting is a deployment-time choice, and only `dual` or `sts` serves the protected
-resource metadata below.
+The selector is only read in staging. Production always requires STS and serves
+protected-resource metadata when the issuer configuration is valid. The named staging
+configuration leaves the selector absent and keeps `legacy`.
 
 Under `dual` and `sts` the `usage_ingest_enqueue_start` line adds `auth` (`legacy` or `sts`) and,
 for STS, `auth_caller` (the workload). That counts the publishes the secret still
@@ -1044,29 +1056,11 @@ writer's admission and route provenance stay the same.
 
 ### Rollout and rollback
 
-1. Verify the production broker serves the existing publish and record grants. Take a 15-minute
-   baseline and pin the current serving versions and legacy settings before each change.
-2. Deploy the Worker with `USAGE_INGEST_PUBLISH_AUTH=dual` and its writer on `legacy`, and the Web
-   app with `USAGE_RECORD_AUTH=dual`. The Web receiver must be dual on all serving production
-   versions before the writer changes. Both expose their protected-resource metadata in dual mode;
-   the setting readback distinguishes dual from STS-only.
-3. Set `USAGE_PUBLISHER_AUTH=sts` separately on the Gateway for LLM and Enkrypt and on Web for Exa.
-   The destination must match the production Usage Ingest endpoint exactly. This revision's deploy
-   selects `USAGE_WRITER_AUTH=sts` after the Web receiver is dual. Verify the serving version and
-   compare 15 minutes of publish and record failures and STS refusals against the baseline after
-   each sender change. Use organic traffic; do not send test usage to production.
-4. Retain the legacy credentials until the rollback window ends. Before rolling back a publish
-   sender, restore `USAGE_INGEST_PUBLISH_AUTH=dual` through the normal Usage Ingest deployment
-   and verify it is serving. Only then restore the sender's legacy setting or known-good version.
-   Returning the Web publisher to legacy restores direct Exa recording when no publish secret is
-   configured. For a writer rollback, first verify the Web record receiver is dual. Do not move
-   either receiver to legacy while it still has STS senders, or move the Web record receiver to
-   STS-only until its other writers are accounted for.
-
-Production has completed the publish leg: the Gateway publishers send STS tokens and the
-production block admits only those, so the shared publish secret is refused there. The Web app's
-Exa publisher is unconfigured until its deployment selects `sts`; enabling it sends only STS
-tokens.
+In production the AI Gateway sends STS for LLM and Enkrypt usage, and Web sends STS
+for Exa fallback usage. If a rollback requires restoring legacy publishers, restore
+and verify a receiver deployment that admits both credentials before changing either
+sender. For a writer rollback, first verify the Web record receiver is dual.
+Use organic traffic for production checks rather than publishing test usage.
 
 ## Deploy
 
@@ -1524,9 +1518,11 @@ completions rise by roughly the hedged share.
 
 ### Global single-message batch experiment
 
-Only the existing global hedge consumers use `max_batch_size: 1`: production
-`usage-ingest-processing` changes from 6, staging `usage-ingest-processing-staging`
-from 2. EU batches stay 6 in production and 2 in staging. All caps, fill timeouts,
+Historical: this experiment moved the global hedge consumers to
+`max_batch_size: 1`: production `usage-ingest-processing` from 6, staging
+`usage-ingest-processing-staging` from 2. It did not change the main EU batches (6 in
+production, 2 in staging). The dedicated tagged consumers also use batch 1, set
+separately. All caps, fill timeouts,
 retry settings, source parallelism, hedge selection/delay, logs and traces stay fixed.
 
 Cloudflare [checks autoscaling after a whole batch finishes](https://developers.cloudflare.com/queues/configuration/consumer-concurrency/).
@@ -1541,9 +1537,9 @@ It does not force a warm Worker or provide minimum concurrency.
 
 For a separately authorized rollout, first retain a baseline and then verify the
 executing deployment and actual consumer settings in each environment. Compare
-matched traffic, stall windows and mature completion cutoffs before/after: all
-assigned LLM treatment/control completion-age tails (including fast requests that
-never hedge), global handler-entry age, native consumer concurrency, backlog/lag,
+matched traffic, stall windows and mature completion cutoffs before/after: LLM
+completion-age tails (including fast requests that never hedge; at percent 100 there
+is no simultaneous control arm, see [Measuring](#measuring)), global handler-entry age, native consumer concurrency, backlog/lag,
 writer rejections, retries, duplicates and extra invocations/cost. Keep sampling
 and coverage limits explicit; acceptance winners are not persistence winners.
 Treat sustained global hedge queue depth or oldest-message age growth under
@@ -1566,10 +1562,13 @@ automatic or live action.
 
 ### Merge prerequisite
 
-Confirm the old production queue `usage-ingest-processing` is empty before merge. It
-is reported empty and never used; this change does not read it back. Merging attaches a consumer to it through the normal deployment workflow, so merging
-is not infrastructure-inert even with the toggle off. Merging also creates any
-missing global queue and raises the global DLQ's retention.
+Historical: before the hedge change merged, the old production queue
+`usage-ingest-processing` had to be confirmed empty; it was reported empty and
+unused, and that change did not read it back. Merging attached a consumer to it
+through the normal deployment workflow, so the merge was not infrastructure-inert
+even with the toggle off. It also created any missing global queue and raised the
+global DLQ's retention. The queue is now the active hedge target with its own
+consumer, so this is not a gate for later changes.
 
 ### Removal
 
@@ -1594,9 +1593,38 @@ first, then remove forward.
 
 ### Measuring
 
-The Worker's `usage_ingest_hedge` event and `batch.queue` are not in Axiom, but the
-usage ID is. Production now runs at percent 100, so every eligible LLM usage ID is
-hedged and there is no simultaneous non-eligible control arm. The historical
+Workers Logpush carries this Worker's logs to Axiom's `cloudflare-logpush` dataset,
+including the `usage_ingest_hedge` summary and the delivery queue identity:
+`usage_ingest_handler_entry` and `usage_ingest_processing` log `queue` from
+`batch.queue`, which separates main EU, global hedge and tagged deliveries. A
+read-only production query on December 3, 2026 found both there.
+
+The hedge summary describes queue acceptance, not persistence. `winner` is
+`main` or `hedge` for the queue whose `send` was accepted first, after which the
+Worker returns HTTP 202 to the publisher, or `none` when both sends fail and the
+Worker returns 503 (logged at `warn`). It is not the copy that wrote the row.
+Read persistence from `usage_ingest_processing` `outcome` (`recorded` or
+`duplicate`) per `queue` and from `usage_record_completion`; logs are still not a
+ledger. The summary is logged only
+after both sends settle and after the main send's `usage_ingest_enqueue` result,
+which is the canonical accepted line when the main send accepts, so a stall longer
+than the 30-second `waitUntil` allowance or a hard kill can drop it. The
+[queries across versions](diagnostics.md#queries-across-versions), filtered to
+LLM usage (no `usage_kind`), count accepted main sends only; Enkrypt and Exa sends
+also emit accepted `usage_ingest_enqueue` lines with `usage_kind`. Hedge sends have
+no `usage_ingest_enqueue` line: a hedge acceptance after a failed main send has no
+accepted main line, and when both accept
+only the main send is counted there. Summaries with `hedge_outcome: "accepted"`
+give a partial hedge acceptance count, subject to missing or late summaries.
+`hedge_outcome: "unavailable"` is a failed hedge send. A missing summary or main
+acceptance line is inconclusive, not evidence of failure, and a main acceptance can
+be logged after the hedge copy is already recorded. In the December 3 matched read,
+only 6 of 173 global-recorded, EU-duplicate pairs had both a main acceptance and a
+hedge summary in the padded window.
+
+Production now runs at percent 100, so every LLM usage ID ending in a hex digit is
+eligible and there is no simultaneous non-eligible control arm. An eligible event
+sends a hedge only when its main send has not settled within the delay. The historical
 treatment/control split — at percent 50, last hex digits `0`–`7` of `usage_id` were
 the treatment and `8`–`f` the control inside the same stalls — no longer describes an
 active arm; those earlier digit-based comparisons are history after activation. The
@@ -1612,8 +1640,10 @@ does not double all publications, because a fast EU send still never hedges and
 off-mode or non-hex-digit events are unchanged. Duplicate completions can rise by
 roughly the newly eligible share. The hedge consumer cap of 25 is unchanged and does
 not by itself guarantee the extra traffic is harmless to speed or load. In
-Cloudflare Workers Logs, `usage_ingest_hedge` winner counts show whether the second
-queue accepts while the first is blocked. A before/after comparison is only
+Cloudflare Workers Logs or Axiom, `usage_ingest_hedge` winner counts show which
+queue accepted first. `winner: "hedge"` can also follow a main send that had already
+failed, so read `main_outcome` and the send durations before treating it as a hedge
+accepted while the main send was still pending. A before/after comparison is only
 supporting evidence, because stalls vary a lot from day to day. No benefit is
 claimed before that measurement.
 

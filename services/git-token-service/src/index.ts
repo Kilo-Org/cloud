@@ -1789,6 +1789,12 @@ export default {
       if (!authorization.organizationId) {
         return Response.json({ error: 'organization_required' }, { status: 403 });
       }
+      if (admission.kind === 'uts' && admission.expiresAt <= Math.floor(Date.now() / 1000)) {
+        return Response.json(
+          { error: 'unauthorized' },
+          { status: 401, headers: { 'Cache-Control': 'no-store' } }
+        );
+      }
       try {
         const result: BitbucketRepositoryListResult = await listBitbucketRepositories(
           env,

@@ -1589,6 +1589,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'web:cloud-agent-bot.authorize': ['cloud-agent-next'],
     'web:security-analysis.callback': ['cloud-agent-next'],
     'web:code-review.agent-callback': ['cloud-agent-next'],
+    'web:cloud-agent-automation.authorize': ['cloud-agent-next'],
     'webhook-agent-ingest:execution.callback': ['cloud-agent-next'],
     'security-auto-analysis:analysis.callback': ['cloud-agent-next'],
     'security-auto-analysis:remediation.callback': ['cloud-agent-next'],
@@ -1733,6 +1734,8 @@ describe('phase 2 C1 grants of the shipped policies', () => {
       'receiver contract only; the Web grant is separate',
     'git-token-service:bitbucket.webhooks.delete':
       'receiver contract only; the Web grant is separate',
+    'cloud-agent-next:org-pending-interactions.forward': 'dormant organization read receiver',
+    'uts:selected-organization-grants.current': 'dormant organization grant lookup',
   };
 
   it('addresses Security Sync notification dispatch only to Web', () => {
@@ -1865,7 +1868,6 @@ describe('Bouncer Watch credentials', () => {
         'bouncer-watch',
         'ci-kilocode-docs-sync',
         'ci-kilocode-landing-review-bot',
-        'ci-kilocode-release-smoke',
         'ci-kilocode-v2-port-tracker',
       ],
       'web:bot-token.watch.mint': ['bouncer-watch'],

@@ -192,12 +192,17 @@ async function ownersForSession(
   return sessions.flatMap(({ client, session }) => (session ? [{ client, session }] : []));
 }
 
-function cleanupTiming(initialStage: ControlDiagnosticRecord['fields']['stage']) {
+type CleanupStage = Exclude<
+  ControlDiagnosticRecord,
+  { event: 'control.terminal' }
+>['fields']['stage'];
+
+function cleanupTiming(initialStage: CleanupStage) {
   let stage = initialStage;
   let startedAt = Date.now();
   const durations: Record<string, number> = {};
   return {
-    setStage(next: ControlDiagnosticRecord['fields']['stage']) {
+    setStage(next: CleanupStage) {
       const now = Date.now();
       if (stage) {
         const field = `${stage.replace(/_([a-z])/g, (_, letter: string) => letter.toUpperCase())}Ms`;

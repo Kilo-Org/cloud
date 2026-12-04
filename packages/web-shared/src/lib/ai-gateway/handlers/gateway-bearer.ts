@@ -23,7 +23,7 @@ import {
   verifyRuntimeProxyAttestation,
 } from '@kilocode/worker-utils/runtime-proxy-attestation';
 import { validateGatewayBotLink, type GatewayBotLink } from './gateway-bot-link';
-import type { GatewayChatContext } from './gateway-uts-access';
+import type { GatewayUtsBearerContext } from './gateway-uts-verifier';
 
 const LEGACY_AUTH = { adminOnly: false, expectedAudience: KILO_GATEWAY_AUDIENCE };
 
@@ -100,7 +100,7 @@ function invalidToken(reason: string): GatewayBearer {
 /** The signature/feed decision is request-scoped and can also key the inference account cap. */
 export function resolveGatewayBearer(
   headers: Headers,
-  route?: 'ci-chat' | 'bot-chat' | 'messages' | 'responses' | 'other-chat'
+  route?: 'ci-chat' | 'bot-chat' | 'responses' | 'other-chat'
 ): GatewayBearer | Promise<GatewayBearer> {
   const acceptance = kiloApiBearerAcceptance(process.env.KILO_GATEWAY_BEARER_ACCEPT ?? '');
   if (acceptance?.legacy && !acceptance.uts) return LEGACY;
@@ -129,7 +129,8 @@ export function resolveGatewayBearer(
       allowBot: route === 'bot-chat' && process.env.KILO_GATEWAY_BOT_INFERENCE === 'true',
       allowBotRuntime: process.env.KILO_GATEWAY_BOT_INFERENCE === 'true',
       allowCi: route === 'ci-chat' || route === 'bot-chat',
-      allowReleaseSmokeMessages: route === 'messages',
+      proof: headers.get(RUNTIME_PROXY_ATTESTATION_HEADER),
+      bearer: token,
       watch: route === 'ci-chat' || route === 'responses',
     }
   );
@@ -139,7 +140,7 @@ async function resolveDualBearer(
   authorization: string,
   token: string,
   acceptance: KiloApiBearerAcceptance,
-  chat?: GatewayChatContext
+  chat?: GatewayUtsBearerContext
 ): Promise<GatewayBearer> {
   // Keep the verifier and STS/feed transport unloaded until an enabled route has a bearer.
   if (kiloApiBearerFamily(token) === 'legacy') {

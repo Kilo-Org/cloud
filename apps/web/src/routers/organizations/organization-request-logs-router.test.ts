@@ -20,7 +20,25 @@ import {
   microdollar_usage,
   microdollar_usage_metadata,
   organizations,
+  reasoning_setting,
+  routing_model,
+  routing_table_version,
+  routing_variant,
 } from '@kilocode/db/schema';
+import {
+  CLASSIFICATION_SOURCE_CODES,
+  CONTEXT_COMPLEXITY_CODES,
+  EXECUTION_MODE_CODES,
+  REASONING_COMPLEXITY_CODES,
+  RISK_LEVEL_CODES,
+  ROUTING_MODE_CODES,
+  ROUTING_MODE_OVERRIDE_CODES,
+  ROUTING_MODE_SOURCE_CODES,
+  ROUTING_OUTCOME_CODES,
+  SUBTASK_TYPE_CODES,
+  SWITCH_REASON_CODES,
+  TASK_TYPE_CODES,
+} from '@kilocode/usage-contracts';
 import { eq, inArray } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
 import { REQUEST_LOGS_LIMIT } from '@/lib/request-logs/filters';
@@ -30,7 +48,12 @@ type MetadataInsert = typeof microdollar_usage_metadata.$inferInsert;
 type EnkryptUsageInsert = typeof enkrypt_usage.$inferInsert;
 type ApiKind = (typeof api_kind.$inferInsert)['api_kind'];
 type EnkryptDecision = (typeof enkrypt_usage_decision.$inferInsert)['decision'];
-type ListFilters = { startTime?: string; userId?: string; modelPrefix?: string };
+type ListFilters = Omit<
+  Parameters<
+    Awaited<ReturnType<typeof createCallerForUser>>['organizations']['requestLogs']['list']
+  >[0],
+  'organizationId'
+>;
 
 const MINUTE_MS = 60 * 1000;
 const HOUR_MS = 60 * MINUTE_MS;
@@ -355,6 +378,10 @@ describe('organizations.requestLogs trpc router', () => {
         caller.organizations.requestLogs.list({
           organizationId: organization.id,
           userId: member.id,
+          projectId: 'project-a',
+          autoModel: 'kilo-auto/efficient',
+          taskType: 'implementation',
+          subtask: 'feature_development',
         })
       ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
       await expect(
@@ -407,6 +434,126 @@ describe('organizations.requestLogs trpc router', () => {
   });
 
   describe('list', () => {
+    it('matches the stored project ID exactly, including legacy requests with no metadata', async () => {
+      const projectId = 'Team/Repo_%';
+      const exact = usageRow({
+        organization_id: organization.id,
+        project_id: projectId,
+        cost: 5678,
+      });
+      await db
+        .insert(microdollar_usage)
+        .values([
+          exact,
+          usageRow({ organization_id: organization.id, project_id: 'team/Repo_%' }),
+          usageRow({ organization_id: organization.id, project_id: 'Team/Repo_ab' }),
+          usageRow({ organization_id: organization.id, project_id: `${projectId}-suffix` }),
+          usageRow({ organization_id: organization.id, project_id: ` ${projectId}` }),
+          usageRow({ organization_id: organization.id, project_id: null }),
+          usageRow({ organization_id: otherOrganization.id, project_id: projectId }),
+        ]);
+
+      const caller = await createCallerForUser(owner.id);
+      await expect(
+        caller.organizations.requestLogs.list({ organizationId: organization.id, projectId })
+      ).resolves.toMatchObject([{ id: exact.id, project_id: projectId, cost_microdollars: 5678 }]);
+      await expect(listIds({ projectId: 'missing' })).resolves.toEqual([]);
+    });
+
+    it('combines project, user, model prefix, and each routing filter before returning matches', async () => {
+      const projectId = 'project-a';
+      const autoModel = 'kilo-auto/efficient';
+      const taskType = 'implementation';
+      const subtask = 'feature_development';
+      const metadata = {
+        auto_model_id: await autoModelId(autoModel),
+        task_type: TASK_TYPE_CODES[taskType],
+        subtask_type: SUBTASK_TYPE_CODES[subtask],
+      };
+      const usage = {
+        organization_id: organization.id,
+        project_id: projectId,
+        kilo_user_id: member.id,
+      };
+      const match = usageRow({ ...usage, created_at: minutesAgo(10) });
+      const otherProject = usageRow({ ...usage, project_id: 'project-b' });
+      const otherUser = usageRow({ ...usage, kilo_user_id: owner.id });
+      const otherModel = usageRow({ ...usage, requested_model: 'openai/gpt-5' });
+      const otherAuto = usageRow(usage);
+      const otherTask = usageRow(usage);
+      const otherSubtask = usageRow(usage);
+      const legacyAuto = usageRow(usage);
+      const noMetadata = usageRow(usage);
+      const tooOld = usageRow({ ...usage, created_at: minutesAgo(61) });
+      await db
+        .insert(microdollar_usage)
+        .values([
+          match,
+          otherProject,
+          otherUser,
+          otherModel,
+          otherAuto,
+          otherTask,
+          otherSubtask,
+          legacyAuto,
+          noMetadata,
+          tooOld,
+        ]);
+      await db.insert(microdollar_usage_metadata).values([
+        metadataRow(match.id, metadata),
+        metadataRow(otherProject.id, metadata),
+        metadataRow(otherUser.id, metadata),
+        metadataRow(otherModel.id, metadata),
+        metadataRow(otherAuto.id, {
+          ...metadata,
+          auto_model_id: await autoModelId('kilo-auto/frontier'),
+        }),
+        metadataRow(otherTask.id, { ...metadata, task_type: TASK_TYPE_CODES.debugging }),
+        metadataRow(otherSubtask.id, {
+          ...metadata,
+          subtask_type: SUBTASK_TYPE_CODES.test_creation,
+        }),
+        metadataRow(legacyAuto.id, { auto_model_id: metadata.auto_model_id }),
+        metadataRow(tooOld.id, metadata),
+      ]);
+
+      const filters = { projectId, userId: member.id, modelPrefix: 'anthropic/' };
+      expect(new Set(await listIds(filters))).toEqual(
+        new Set([
+          match.id,
+          otherAuto.id,
+          otherTask.id,
+          otherSubtask.id,
+          legacyAuto.id,
+          noMetadata.id,
+        ])
+      );
+      expect(new Set(await listIds({ ...filters, autoModel }))).toEqual(
+        new Set([match.id, otherTask.id, otherSubtask.id, legacyAuto.id])
+      );
+      expect(new Set(await listIds({ ...filters, taskType }))).toEqual(
+        new Set([match.id, otherAuto.id, otherSubtask.id])
+      );
+      expect(new Set(await listIds({ ...filters, subtask }))).toEqual(
+        new Set([match.id, otherAuto.id, otherTask.id])
+      );
+      await expect(listIds({ ...filters, autoModel, taskType, subtask })).resolves.toEqual([
+        match.id,
+      ]);
+    });
+
+    it.each([
+      { projectId: '' },
+      { projectId: 'a'.repeat(257) },
+      { projectId: 'bad\0id' },
+      { autoModel: 'other-provider/model' },
+      { taskType: 'unknown' },
+      { subtask: 'unknown' },
+    ])('rejects invalid filter input %j', async filters => {
+      // Exercise the tRPC boundary with values that a typed client would reject.
+      await expect(listIds(filters as ListFilters)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    });
+
     it("returns the organization's requests from the last hour, newest first", async () => {
       const vscodeFeatureId = await featureId('vscode-extension');
 
@@ -573,18 +720,28 @@ describe('organizations.requestLogs trpc router', () => {
       expect(row.user).toEqual({ id: deletedUserId, name: null, email: null });
     });
 
-    it(`returns at most ${REQUEST_LOGS_LIMIT} requests`, async () => {
+    it(`returns at most ${REQUEST_LOGS_LIMIT} requests after filtering`, async () => {
+      const projectId = 'project-a';
       const rows = Array.from({ length: REQUEST_LOGS_LIMIT + 1 }, (_, index) =>
         usageRow({
           organization_id: organization.id,
+          project_id: projectId,
           created_at: isoAt(Date.now() - (index + 1) * 10_000),
         })
       );
-      await db.insert(microdollar_usage).values(rows);
+      await db.insert(microdollar_usage).values([
+        ...rows,
+        usageRow({
+          organization_id: organization.id,
+          project_id: 'other',
+          created_at: isoAt(Date.now() - 1_000),
+        }),
+      ]);
 
       const caller = await createCallerForUser(owner.id);
       const result = await caller.organizations.requestLogs.list({
         organizationId: organization.id,
+        projectId,
       });
 
       expect(result).toHaveLength(REQUEST_LOGS_LIMIT);
@@ -1268,6 +1425,9 @@ describe('organizations.requestLogs trpc router', () => {
     it('returns NOT_FOUND for a request of another organization', async () => {
       const otherOrgRow = usageRow({ organization_id: otherOrganization.id });
       await db.insert(microdollar_usage).values(otherOrgRow);
+      await db
+        .insert(microdollar_usage_metadata)
+        .values(metadataRow(otherOrgRow.id, { parent_session_id: 'ses_other_org' }));
 
       const caller = await createCallerForUser(owner.id);
       await expect(
@@ -1276,6 +1436,54 @@ describe('organizations.requestLogs trpc router', () => {
           usageId: otherOrgRow.id,
         })
       ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    });
+
+    it('denies a member and a non-member access to recorded request details', async () => {
+      const usage = usageRow({ organization_id: organization.id });
+      await db.insert(microdollar_usage).values(usage);
+      await db.insert(microdollar_usage_metadata).values(
+        metadataRow(usage.id, {
+          task_type: TASK_TYPE_CODES.debugging,
+          parent_session_id: 'ses_restricted',
+        })
+      );
+      const outsider = await insertTestUser();
+
+      for (const user of [member, outsider]) {
+        const caller = await createCallerForUser(user.id);
+        await expect(
+          caller.organizations.requestLogs.getDetails({
+            organizationId: organization.id,
+            usageId: usage.id,
+          })
+        ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+      }
+    });
+
+    it('returns recorded details to a billing manager who inherits access', async () => {
+      const usage = usageRow({ organization_id: otherOrganization.id });
+      await db.insert(microdollar_usage).values(usage);
+      await db
+        .insert(microdollar_usage_metadata)
+        .values(metadataRow(usage.id, { parent_session_id: 'ses_child_org_parent' }));
+      await db
+        .update(organizations)
+        .set({ parent_organization_id: organization.id })
+        .where(eq(organizations.id, otherOrganization.id));
+      try {
+        const caller = await createCallerForUser(billingManager.id);
+        await expect(
+          caller.organizations.requestLogs.getDetails({
+            organizationId: otherOrganization.id,
+            usageId: usage.id,
+          })
+        ).resolves.toMatchObject({ request: { parent_session_id: 'ses_child_org_parent' } });
+      } finally {
+        await db
+          .update(organizations)
+          .set({ parent_organization_id: null })
+          .where(eq(organizations.id, otherOrganization.id));
+      }
     });
 
     it('returns a request older than 24 hours', async () => {
@@ -1297,6 +1505,9 @@ describe('organizations.requestLogs trpc router', () => {
         model: 'openai/gpt-5',
         requested_model: 'openai/gpt-5',
         auto_model: null,
+        reasoning_setting: null,
+        parent_session_id: null,
+        auto_routing: null,
       });
     });
 
@@ -1366,6 +1577,9 @@ describe('organizations.requestLogs trpc router', () => {
           editor_name: null,
           mode: null,
           inference_region: null,
+          reasoning_setting: null,
+          parent_session_id: null,
+          auto_routing: null,
         },
         metadata: { status: 'not-configured' },
       });
@@ -1392,6 +1606,207 @@ describe('organizations.requestLogs trpc router', () => {
         model: 'moonshotai/kimi-k2',
         requested_model: 'kilo-auto/balanced',
         auto_model: 'kilo-auto/balanced',
+        auto_routing: null,
+      });
+    });
+
+    it('returns a parent session on a direct-model request', async () => {
+      const usage = usageRow({ organization_id: organization.id });
+      await db.insert(microdollar_usage).values(usage);
+      await db
+        .insert(microdollar_usage_metadata)
+        .values(metadataRow(usage.id, { parent_session_id: 'ses_manual_parent' }));
+
+      const caller = await createCallerForUser(owner.id);
+      const result = await caller.organizations.requestLogs.getDetails({
+        organizationId: organization.id,
+        usageId: usage.id,
+      });
+      expect(result.request).toMatchObject({
+        auto_model: null,
+        parent_session_id: 'ses_manual_parent',
+        auto_routing: null,
+      });
+    });
+
+    it('returns the recorded Auto decision independently of the served model and reasoning', async () => {
+      const usage = usageRow({
+        organization_id: organization.id,
+        model: 'served/model',
+        requested_model: 'dispatched/model',
+      });
+      await db.insert(microdollar_usage).values(usage);
+
+      const [reasoning] = await db
+        .insert(reasoning_setting)
+        .values({ reasoning_setting: 'effort:high' })
+        .returning();
+      const [pickedModel] = await db
+        .insert(routing_model)
+        .values({ routing_model: 'picked/model' })
+        .returning();
+      const [pickedVariant] = await db
+        .insert(routing_variant)
+        .values({ routing_variant: 'medium' })
+        .returning();
+      const [freshModel] = await db
+        .insert(routing_model)
+        .values({ routing_model: 'fresh/model' })
+        .returning();
+      const [freshVariant] = await db
+        .insert(routing_variant)
+        .values({ routing_variant: 'low' })
+        .returning();
+      const [tableVersion] = await db
+        .insert(routing_table_version)
+        .values({ routing_table_version: 'bench-v9' })
+        .returning();
+      await db.insert(microdollar_usage_metadata).values(
+        metadataRow(usage.id, {
+          auto_model_id: await autoModelId('kilo-auto/efficient'),
+          reasoning_setting_id: reasoning.reasoning_setting_id,
+          parent_session_id: ' ses_parent ',
+          task_type: TASK_TYPE_CODES.debugging,
+          subtask_type: SUBTASK_TYPE_CODES.bug_fixing,
+          context_complexity: CONTEXT_COMPLEXITY_CODES.large,
+          reasoning_complexity: REASONING_COMPLEXITY_CODES.medium,
+          risk_level: RISK_LEVEL_CODES.low,
+          execution_mode: EXECUTION_MODE_CODES.code_change,
+          requires_tools: false,
+          routing_outcome: ROUTING_OUTCOME_CODES.fallback,
+          classification_source: CLASSIFICATION_SOURCE_CODES.fresh,
+          model_switched: true,
+          switch_reason: SWITCH_REASON_CODES.cost,
+          picked_model_id: pickedModel.routing_model_id,
+          picked_variant_id: pickedVariant.routing_variant_id,
+          routing_table_version_id: tableVersion.routing_table_version_id,
+          fresh_pick_mode: ROUTING_MODE_CODES.cheapest,
+          routing_mode_setting: ROUTING_MODE_CODES.best_accuracy,
+          routing_mode_source: ROUTING_MODE_SOURCE_CODES.org,
+          routing_mode_override: ROUTING_MODE_OVERRIDE_CODES.low_confidence,
+          fresh_pick_model_id: freshModel.routing_model_id,
+          fresh_pick_variant_id: freshVariant.routing_variant_id,
+          routing_candidates: [
+            {
+              model: 'fresh/model',
+              variant: 'low',
+              accuracy: 0.9,
+              avgCostUsd: 0.01,
+              estimatedRequestCostUsd: null,
+            },
+          ],
+          routing_candidate_count: 1,
+        })
+      );
+
+      for (const user of [owner, admin, billingManager]) {
+        const caller = await createCallerForUser(user.id);
+        const result = await caller.organizations.requestLogs.getDetails({
+          organizationId: organization.id,
+          usageId: usage.id,
+        });
+        expect(result.request).toMatchObject({
+          model: 'served/model',
+          requested_model: 'dispatched/model',
+          auto_model: 'kilo-auto/efficient',
+          reasoning_setting: 'effort:high',
+          parent_session_id: ' ses_parent ',
+        });
+        expect(result.request.auto_routing).toEqual({
+          task_type: 'debugging',
+          subtask_type: 'bug_fixing',
+          context_complexity: 'large',
+          reasoning_complexity: 'medium',
+          risk_level: 'low',
+          execution_mode: 'code_change',
+          requires_tools: false,
+          routing_outcome: 'fallback',
+          classification_source: 'fresh',
+          model_switched: true,
+          switch_reason: 'cost',
+          picked_model: 'picked/model',
+          picked_variant: 'medium',
+          routing_table_version: 'bench-v9',
+          fresh_pick_mode: 'cheapest',
+          routing_mode_setting: 'best_accuracy',
+          routing_mode_source: 'org',
+          routing_mode_override: 'low_confidence',
+          fresh_pick_model: 'fresh/model',
+          fresh_pick_variant: 'low',
+        });
+        expect(result.metadata).toEqual({ status: 'not-configured' });
+      }
+    });
+
+    it('returns null for a request with only blank optional decision text', async () => {
+      const usage = usageRow({ organization_id: organization.id });
+      await db.insert(microdollar_usage).values(usage);
+      const [reasoning] = await db
+        .insert(reasoning_setting)
+        .values({ reasoning_setting: '' })
+        .returning();
+      const [model] = await db.insert(routing_model).values({ routing_model: '  ' }).returning();
+      await db.insert(microdollar_usage_metadata).values(
+        metadataRow(usage.id, {
+          reasoning_setting_id: reasoning.reasoning_setting_id,
+          parent_session_id: '',
+          picked_model_id: model.routing_model_id,
+        })
+      );
+
+      const caller = await createCallerForUser(owner.id);
+      await expect(
+        caller.organizations.requestLogs.getDetails({
+          organizationId: organization.id,
+          usageId: usage.id,
+        })
+      ).resolves.toMatchObject({
+        request: { reasoning_setting: null, parent_session_id: null, auto_routing: null },
+      });
+    });
+
+    it('preserves the known parts of a sticky decision when optional data is missing or unknown', async () => {
+      const usage = usageRow({ organization_id: organization.id });
+      await db.insert(microdollar_usage).values(usage);
+      await db.insert(microdollar_usage_metadata).values(
+        metadataRow(usage.id, {
+          auto_model_id: await autoModelId('kilo-auto/frontier'),
+          task_type: 0,
+          subtask_type: SUBTASK_TYPE_CODES.bug_fixing,
+          routing_outcome: ROUTING_OUTCOME_CODES.auto,
+          classification_source: CLASSIFICATION_SOURCE_CODES.sticky,
+          model_switched: false,
+          switch_reason: 32000,
+          picked_model_id: -1,
+          reasoning_setting_id: -1,
+          parent_session_id: ' \t',
+        })
+      );
+
+      const caller = await createCallerForUser(owner.id);
+      const result = await caller.organizations.requestLogs.getDetails({
+        organizationId: organization.id,
+        usageId: usage.id,
+      });
+      expect(result.request).toMatchObject({
+        auto_model: 'kilo-auto/frontier',
+        reasoning_setting: null,
+        parent_session_id: null,
+        auto_routing: {
+          task_type: null,
+          subtask_type: 'bug_fixing',
+          context_complexity: null,
+          reasoning_complexity: null,
+          risk_level: null,
+          execution_mode: null,
+          requires_tools: null,
+          routing_outcome: 'auto',
+          classification_source: 'sticky',
+          model_switched: false,
+          switch_reason: null,
+          picked_model: null,
+          picked_variant: null,
+        },
       });
     });
   });

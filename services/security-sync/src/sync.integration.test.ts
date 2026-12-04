@@ -9,6 +9,7 @@ import {
   security_analysis_owner_state,
   security_analysis_queue,
   security_findings,
+  work_grant_root_retirements,
 } from '@kilocode/db/schema';
 import type { PlatformRepository } from '@kilocode/db/schema-types';
 import { and, eq, sql } from 'drizzle-orm';
@@ -219,6 +220,173 @@ describe('security sync owner lease in PostgreSQL', () => {
     await client.db.delete(kilocode_users).where(eq(kilocode_users.id, testUserId));
     await client.pool.end();
   });
+
+  it('does not restore old consent after a provider auth-invalid marker clears', async () => {
+    const repository = `acme/revoke-${randomUUID()}`;
+    const integration = await insertSyncIntegration(repository);
+    const otherIntegration = randomUUID();
+    const root = `security-config:${agentConfigId}`;
+    const otherRoot = `review-installation:${otherIntegration}`;
+    const grant = randomUUID();
+    const otherGrant = randomUUID();
+    const retirement = eq(work_grant_root_retirements.grant_id, grant);
+    const retirementQuery = client.db
+      .select({
+        grant_id: work_grant_root_retirements.grant_id,
+        target: work_grant_root_retirements.target,
+      })
+      .from(work_grant_root_retirements)
+      .where(retirement);
+    try {
+      await resetRuntimeState({
+        uts_work_grants: { [root]: grant, [otherRoot]: otherGrant },
+        uts_work_grant_integrations: { [root]: integration, [otherRoot]: otherIntegration },
+      });
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => new Response(null, { status: 401 }))
+      );
+      const deps = createSyncOwnerDeps();
+      await expect(
+        syncOwner({ ...deps, runId: 'revoke-auth', chunkIndex: 0 })
+      ).resolves.toMatchObject({ authInvalid: 1 });
+      expect((await readRuntimeState()).uts_work_grants).toEqual({ [otherRoot]: otherGrant });
+      expect(await retirementQuery).toEqual([{ grant_id: grant, target: root }]);
+
+      await client.db
+        .update(platform_integrations)
+        .set({ auth_invalid_at: '2000-01-01T00:00:00Z' })
+        .where(eq(platform_integrations.id, integration));
+      stubRelinkFetch([]);
+      await expect(
+        syncOwner({ ...deps, runId: 'recovered-auth', chunkIndex: 0 })
+      ).resolves.toMatchObject({ authInvalid: 0 });
+      const [recovered] = await client.db
+        .select({ at: platform_integrations.auth_invalid_at })
+        .from(platform_integrations)
+        .where(eq(platform_integrations.id, integration));
+      expect(recovered?.at).toBeNull();
+      expect((await readRuntimeState()).uts_work_grants).toEqual({ [otherRoot]: otherGrant });
+      expect(await retirementQuery).toEqual([{ grant_id: grant, target: root }]);
+    } finally {
+      await client.db.delete(work_grant_root_retirements).where(retirement);
+      await cleanupRelink(repository, [integration]);
+    }
+  });
+
+  it.each(['before prune', 'during prune'])(
+    'preserves a newly selected repository when a newer config commits %s',
+    async when => {
+      const repository = `acme/prune-${randomUUID()}`;
+      const integration = await insertSyncIntegration(repository);
+      const scope = eq(agent_configs.id, agentConfigId);
+      const firstConfig = {
+        repository_selection_mode: 'selected',
+        selected_repository_ids: [1, 2, 3],
+        auto_sync_enabled: true,
+        unrelated: 'initial',
+      };
+      const narrowed = {
+        ...firstConfig,
+        selected_repository_ids: [1, 4],
+        unrelated: 'operator save',
+      };
+      const repositories = [
+        { id: 1, name: 'first', full_name: repository, private: true },
+        { id: 2, name: 'second', full_name: `${repository}-two`, private: true },
+      ];
+      const fetching = Promise.withResolvers<void>();
+      const continueSync = Promise.withResolvers<void>();
+      try {
+        await client.db
+          .update(platform_integrations)
+          .set({ repositories })
+          .where(eq(platform_integrations.id, integration));
+        await client.db
+          .update(agent_configs)
+          .set({ config: firstConfig, config_revision: 10, is_enabled: true })
+          .where(scope);
+        vi.stubGlobal('fetch', async () => {
+          fetching.resolve();
+          await continueSync.promise;
+          return Response.json([]);
+        });
+        const sync = syncOwner({
+          ...createSyncOwnerDeps(),
+          runId: 'stale-prune',
+          repoFullName: repository,
+        });
+        try {
+          await Promise.race([
+            fetching.promise,
+            sync.then(() => {
+              throw new Error('Sync did not reach provider');
+            }),
+          ]);
+          await client.db
+            .update(platform_integrations)
+            .set({
+              repositories: [
+                ...repositories,
+                { id: 4, name: 'new', full_name: `${repository}-four`, private: true },
+              ],
+            })
+            .where(eq(platform_integrations.id, integration));
+          if (when === 'before prune') {
+            await client.db
+              .update(agent_configs)
+              .set({ config: narrowed, config_revision: 11 })
+              .where(scope);
+          } else {
+            await client.db.transaction(async tx => {
+              await tx
+                .update(agent_configs)
+                .set({ config: narrowed, config_revision: 11 })
+                .where(scope);
+              const { rows: backend } = await tx.execute<{ pid: number }>(
+                sql`SELECT pg_backend_pid() AS pid`
+              );
+              continueSync.resolve();
+              let blocked = false;
+              for (let i = 0; i < 2000 && !blocked; i++) {
+                const { rows } = await client.db.execute(sql`SELECT 1 FROM pg_stat_activity
+              WHERE datname = current_database() AND ${backend[0].pid} = ANY(pg_blocking_pids(pid))
+              AND query ILIKE 'update "agent_configs" set "config"%'`);
+                blocked = rows.length > 0;
+              }
+              expect(blocked).toBe(true);
+            });
+          }
+        } finally {
+          continueSync.resolve();
+          await sync;
+        }
+        expect(await client.db.query.agent_configs.findFirst({ where: scope })).toMatchObject({
+          config: narrowed,
+          config_revision: 11,
+        });
+        await client.db
+          .update(agent_configs)
+          .set({ config: firstConfig, config_revision: 12 })
+          .where(scope);
+        await syncOwner({
+          ...createSyncOwnerDeps(),
+          runId: 'fresh-prune',
+          repoFullName: repository,
+        });
+        expect(await client.db.query.agent_configs.findFirst({ where: scope })).toMatchObject({
+          config: { ...firstConfig, selected_repository_ids: [1, 2] },
+          config_revision: 13,
+        });
+      } finally {
+        await cleanupRelink(repository, [integration]);
+        await client.db
+          .update(agent_configs)
+          .set({ config: {}, config_revision: 1, is_enabled: false })
+          .where(scope);
+      }
+    }
+  );
 
   it('denies a claim while another run holds the lease', async () => {
     const before = Date.now();

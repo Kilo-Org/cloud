@@ -1,9 +1,11 @@
 import {
+  cloudAgentRunnerAuthorizationSchema,
   cloudAgentSyncAuthorizationSchema,
   cloudAgentSyncUploadSession,
   isCloudAgentSyncHandle,
   RUNTIME_PROXY_ORIGIN_HEADER,
   type CloudAgentSyncAuthorizationBinding,
+  type CloudAgentRunnerAuthorization,
 } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { withTimeout } from '@kilocode/worker-utils';
@@ -132,4 +134,52 @@ export async function authorizeCloudAgentUpload(
     originProof: request.headers.get(RUNTIME_PROXY_ORIGIN_HEADER) ?? undefined,
   });
   return authorization instanceof Response ? authorization : principal(authorization);
+}
+
+export async function authorizeCloudAgentPresenceRunner(
+  request: Request,
+  env: CloudAgentUploadEnv,
+  handle: string,
+  role: 'viewer' | 'runner' | 'controller'
+): Promise<
+  | {
+      principal: Principal;
+      expiresAt: number;
+      instanceID: CloudAgentRunnerAuthorization['instanceID'];
+    }
+  | Response
+> {
+  const reject = (status: number, code: string, reason: string, message: string) => {
+    console.warn({ event: 'cloud_agent_presence_runner_denied', reason, code });
+    return failure(status, code, message);
+  };
+  const invalid = (reason: string) =>
+    reject(401, 'invalid_credential', reason, 'The Cloud Agent credential is invalid or expired');
+  const unavailable = (reason: string) =>
+    reject(503, 'auth_unavailable', reason, 'Cloud Agent runner authorization is unavailable');
+  if (role !== 'runner') {
+    return reject(403, 'runner_only', 'role', 'Cloud Agent credentials permit runner tickets only');
+  }
+  const originProof = request.headers.get(RUNTIME_PROXY_ORIGIN_HEADER);
+  if (!originProof) return invalid('proof_missing');
+  try {
+    const authorization = env.CLOUD_AGENT_SYNC_AUTH?.authorizePresenceRunner?.({
+      handle,
+      originProof,
+    });
+    if (!authorization) return unavailable('binding_missing');
+    const result = await withTimeout(
+      authorization,
+      5_000,
+      'Cloud Agent runner authorization timed out'
+    );
+    if (result === null) return invalid('authorization_denied');
+    const parsed = cloudAgentRunnerAuthorizationSchema.safeParse(result);
+    if (!parsed.success) return unavailable('binding_result_invalid');
+    const expiresAt = Math.floor(parsed.data.expiresAt / 1000);
+    if (expiresAt <= Math.floor(Date.now() / 1000)) return invalid('credential_expired');
+    return { principal: principal(parsed.data), expiresAt, instanceID: parsed.data.instanceID };
+  } catch {
+    return unavailable('binding_failed');
+  }
 }

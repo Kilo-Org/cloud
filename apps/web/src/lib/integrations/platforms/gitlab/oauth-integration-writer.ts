@@ -10,6 +10,10 @@ import {
   platform_integrations,
   platform_oauth_credentials,
 } from '@kilocode/db/schema';
+import {
+  fenceInstallationWorkGrants,
+  removedWorkGrantRepositories,
+} from '@kilocode/db/unattended-work-grants';
 import { and, eq, isNull } from 'drizzle-orm';
 import { encryptGitLabOAuthCredentials } from './credential-encryption';
 import {
@@ -23,7 +27,7 @@ import {
   retireProjectCredentialsForReplacedAccount,
   storedInstanceUrlChanges,
 } from './project-token-handles';
-import { isDefaultGitLabInstanceUrl } from './instance-url';
+import { buildGitLabPlatformRepositoryId, isDefaultGitLabInstanceUrl } from './instance-url';
 import {
   ensureStoredProjectTokensSettledBeforeInstanceChange,
   gitLabCredentialActor,
@@ -154,9 +158,11 @@ export async function storeGitLabOAuthIntegration(
         .select({
           platform_account_id: platform_integrations.platform_account_id,
           platform_installation_id: platform_integrations.platform_installation_id,
+          repositories: platform_integrations.repositories,
         })
         .from(platform_integrations)
         .where(eq(platform_integrations.id, integrationId))
+        .for('update')
         .limit(1);
       previousAccountId =
         currentIntegration?.platform_account_id ??
@@ -232,11 +238,30 @@ export async function storeGitLabOAuthIntegration(
           auth_invalid_reason: null,
           suspended_at: null,
           suspended_by: null,
-          repositories: input.repositories,
+          repositories:
+            input.repositories ??
+            (changedInstance || changedAccount ? null : (currentIntegration?.repositories ?? null)),
           repositories_synced_at: repositoriesSyncedAt,
           updated_at: new Date().toISOString(),
         })
         .where(eq(platform_integrations.id, integrationId));
+      if (changedInstance || changedAccount) {
+        await fenceInstallationWorkGrants(tx, [integrationId]);
+      } else {
+        await fenceInstallationWorkGrants(
+          tx,
+          [integrationId],
+          removedWorkGrantRepositories(
+            currentIntegration?.repositories ?? null,
+            input.repositories
+          ).map(projectId =>
+            buildGitLabPlatformRepositoryId({
+              instanceUrl: input.providerBaseUrl,
+              projectId: Number(projectId),
+            })
+          )
+        );
+      }
 
       if (changedInstance) {
         await tx

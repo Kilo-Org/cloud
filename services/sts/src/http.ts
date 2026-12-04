@@ -28,7 +28,6 @@ import {
   VERIFIER_RETRY_AFTER_SECONDS,
   WEBHOOK_MAX_BODY_BYTES,
 } from './constants';
-import { KILO_BENCH_TOKEN_PATH, serveKiloBenchToken } from './deploy-tokens/kilo-bench';
 import {
   recordDeployTokenDenial,
   serveDeployToken,
@@ -765,44 +764,6 @@ export async function handleRequest(
         respond: deployTokenRevokeResponse,
       }
     );
-  }
-  if (request.method === 'POST' && pathname === KILO_BENCH_TOKEN_PATH) {
-    const { policies } = authority;
-    return await oidcRoute(request, env, ctx, config, policies, {
-      route: 'kilo-bench installation token',
-      maxBodyBytes: 32,
-      emptyBodyIsObject: true,
-      denyIdentity: (subject, reason, waitUntil) => {
-        const hop = recordDenial(env, config, {
-          channel: 'http',
-          kind: 'token',
-          reason,
-          actor: subject.workload,
-          claims: subject.claims,
-        });
-        if (hop !== null) waitUntil(hop);
-      },
-      serve: async (caller, body) => {
-        const result = await serveKiloBenchToken(
-          env,
-          config,
-          policies.get(config.environment, caller.workload),
-          body
-        );
-        if (result.status === 'issued') {
-          console.info('sts: kilo-bench installation token issued', {
-            workload: caller.workload,
-            runId: caller.run?.runId,
-          });
-        }
-        return result;
-      },
-      respond: result =>
-        noStoreJson(
-          result,
-          { issued: 201, invalid_request: 400, denied: 403, unavailable: 503 }[result.status]
-        ),
-    });
   }
   if (request.method === 'POST' && pathname === MANAGER_WEBHOOK_PATH) {
     return await managerWebhook(request, env, config);

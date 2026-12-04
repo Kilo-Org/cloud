@@ -2983,6 +2983,20 @@
       "when": 1796305719022,
       "tag": "0425_uts_web_authority_sender_fences",
       "breakpoints": true
+    },
+    {
+      "idx": 426,
+      "version": "7",
+      "when": 1796316907652,
+      "tag": "0426_drop_obsolete_usage_metadata_columns",
+      "breakpoints": true
+    },
+    {
+      "idx": 427,
+      "version": "7",
+      "when": 1796320751512,
+      "tag": "0427_work_grant_retirement_delivery",
+      "breakpoints": true
     }
   ]
 }

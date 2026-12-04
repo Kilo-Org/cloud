@@ -73,7 +73,8 @@ export function sameTicket(a: LiveTicket, b: LiveTicket): boolean {
     a.sessionID === b.sessionID &&
     a.userID === b.userID &&
     a.role === b.role &&
-    a.sid === b.sid
+    a.sid === b.sid &&
+    a.runnerInstanceID === b.runnerInstanceID
   );
 }
 

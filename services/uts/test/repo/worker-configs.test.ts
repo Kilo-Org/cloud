@@ -957,16 +957,15 @@ describe('the UTS configs themselves', () => {
           .object({
             BOT_TOKEN_POLICIES: z.string().optional(),
             CI_BOT_PAYER_ORGANIZATION_ID: z.string().optional(),
-            RELEASE_SMOKE_PAYER_ORGANIZATION_ID: z.string().optional(),
           })
           .optional(),
       })
       .loose();
     const mint = experimental_readRawConfig({ config: join(repoRoot, MINT_CONFIG) }).rawConfig;
     const production = botTokenPolicies(VarsSchema.parse(mint).vars ?? {}, utsScopeEntry);
-    expect(production).toMatchObject({
+    expect(production).toEqual({
       status: 'on',
-      policies: expect.arrayContaining([
+      policies: [
         {
           workload: 'auto-routing-benchmark',
           account: 'bot-internal-benchmark',

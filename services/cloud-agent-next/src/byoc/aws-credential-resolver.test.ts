@@ -106,10 +106,7 @@ describe('AWS BYOC connection authority', () => {
     connection({
       credentialsEncrypted: envelope(source, {
         ...EC2_TEST_CONFIG,
-        instanceProfileArn: EC2_TEST_CONFIG.instanceProfileArn.replace(
-          /:\d{12}:/,
-          ':999999999999:'
-        ),
+        stackId: EC2_TEST_CONFIG.stackId.replace(/:\d{12}:/, ':999999999999:'),
       }),
     });
     await expect(resolveAwsEc2ByocConfiguration(env, source)).rejects.toThrow('byoc_aws_not_ready');

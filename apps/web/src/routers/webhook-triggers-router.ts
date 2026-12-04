@@ -2,6 +2,8 @@ import { webhookBodySchema } from '@kilocode/worker-utils/webhook-body-validatio
 import {
   existingChatWorkspaceSettingsError,
   hasExistingChatWorkspaceSettings,
+  skipIfRunningUnsupported,
+  supportsSkipIfRunning,
   triggerChatIdRequired,
   triggerChatIdSchema,
   triggerChatRequiresCreator,
@@ -111,6 +113,7 @@ export const WebhookTriggerCreateInput = z
       .max(10000, 'Prompt template must be 10,000 characters or less'),
     autoCommit: z.boolean().optional(),
     condenseOnComplete: z.boolean().optional(),
+    skipIfRunning: z.boolean().optional(),
     webhookAuth: z
       .object({
         header: z.string().trim().min(1, 'Webhook auth header is required'),
@@ -270,6 +273,7 @@ export const WebhookTriggerUpdateInput = z
     bodySchema: webhookBodySchema.nullable().optional(),
     autoCommit: z.boolean().nullable().optional(),
     condenseOnComplete: z.boolean().nullable().optional(),
+    skipIfRunning: z.boolean().optional(),
     isActive: z.boolean().optional(),
     webhookAuth: z
       .object({
@@ -626,6 +630,13 @@ async function assertSandboxAllocationAvailable(
   });
 }
 
+function assertSkipIfRunningTarget(target: string, skipIfRunning: boolean | undefined) {
+  if (skipIfRunning && !supportsSkipIfRunning(target)) {
+    console.warn({ event: 'webhook_trigger_skip_option_rejected' });
+    throw new TRPCError({ code: 'BAD_REQUEST', message: skipIfRunningUnsupported });
+  }
+}
+
 export const webhookTriggersRouter = createTRPCRouter({
   listChatTargets: baseProcedure
     .input(z.object({ organizationId: z.string().uuid().optional() }))
@@ -918,6 +929,7 @@ export const webhookTriggersRouter = createTRPCRouter({
    * Profile is referenced by ID - resolved at runtime in the worker.
    */
   create: baseProcedure.input(WebhookTriggerCreateInput).mutation(async ({ ctx, input }) => {
+    assertSkipIfRunningTarget(input.targetType, input.skipIfRunning);
     const userId = ctx.user.id;
 
     // Verify org membership if organizationId provided
@@ -1069,6 +1081,7 @@ export const webhookTriggersRouter = createTRPCRouter({
           bodySchema: input.bodySchema,
           autoCommit: input.autoCommit,
           condenseOnComplete: input.condenseOnComplete,
+          skipIfRunning: input.skipIfRunning,
           webhookAuth: input.webhookAuth,
           activationMode: input.activationMode,
           cronExpression: input.cronExpression,
@@ -1146,6 +1159,7 @@ export const webhookTriggersRouter = createTRPCRouter({
 
     // Verify ownership via PostgreSQL
     const dbTrigger = await assertTriggerOwnership(userId, input.triggerId, input.organizationId);
+    assertSkipIfRunningTarget(dbTrigger.target_type, input.skipIfRunning);
 
     let executionUserId: string | null = null;
     if (input.organizationId) {
@@ -1171,6 +1185,7 @@ export const webhookTriggersRouter = createTRPCRouter({
       input.bodySchema,
       input.autoCommit,
       input.condenseOnComplete,
+      input.skipIfRunning,
       input.webhookAuth,
       input.cronExpression,
       input.cronTimezone,
@@ -1271,6 +1286,7 @@ export const webhookTriggersRouter = createTRPCRouter({
       bodySchema: input.bodySchema,
       autoCommit: input.autoCommit,
       condenseOnComplete: input.condenseOnComplete,
+      skipIfRunning: input.skipIfRunning,
       webhookAuth: input.webhookAuth,
       cronExpression: isScheduledTrigger ? input.cronExpression : undefined,
       cronTimezone: isScheduledTrigger ? input.cronTimezone : undefined,
@@ -1376,6 +1392,12 @@ export const webhookTriggersRouter = createTRPCRouter({
     }
     if (result.status === 400) {
       throw new TRPCError({ code: 'BAD_REQUEST', message: 'Trigger is not scheduled' });
+    }
+    if (result.runInProgress) {
+      throw new TRPCError({
+        code: 'CONFLICT',
+        message: 'A previous run is still in progress',
+      });
     }
     if (result.status === 409) {
       throw new TRPCError({ code: 'CONFLICT', message: 'Trigger is inactive' });

@@ -12,6 +12,11 @@ import {
 } from '../scm-broker/admission.js';
 import { buildNativeEgressAllowlist } from '../sandbox-control/egress-policy.js';
 import { createAwsScopedEgressAdmission } from './aws-scoped-admission.js';
+import type { AwsEgressProof } from './aws-egress-identity.js';
+import {
+  admitAwsNetworkSecret,
+  type AwsNetworkSecretRequest,
+} from './aws-network-secret-admission.js';
 
 type SandboxContext = Omit<ScmAdmissionContext, 'available' | 'identityBinding'> & {
   byoc?: ByocSource;
@@ -24,8 +29,9 @@ export function createAwsSandboxEgress(deps: {
   readContext(): Promise<SandboxContext>;
   operationStorage: Parameters<typeof readAwsEc2EgressWorkspace>[0];
   readPolicy(): { allowlist?: readonly string[]; audit: boolean };
+  /** Kilo and session-sync origins that a network secret may never target. */
+  networkSecretExcludedUrls(): readonly string[];
   resolveEc2Configuration?: (source: ByocSource) => Promise<AwsEc2ByocConfiguration>;
-  signingSecret?: () => Promise<string | undefined>;
   now?: () => number;
 }) {
   async function readContext() {
@@ -53,7 +59,7 @@ export function createAwsSandboxEgress(deps: {
       allowlist,
     });
   }
-  return createAwsScopedEgressAdmission<
+  const admission = createAwsScopedEgressAdmission<
     SessionCredentialGrant,
     Awaited<ReturnType<typeof readContext>>
   >({
@@ -62,7 +68,19 @@ export function createAwsSandboxEgress(deps: {
     readContext,
     memberIds: sessionScmMemberIds,
     resolveEc2Configuration: deps.resolveEc2Configuration,
-    signingSecret: deps.signingSecret,
     now: deps.now,
   });
+  return {
+    ...admission,
+    resolveNetworkSecret: (proof: AwsEgressProof, request: AwsNetworkSecretRequest) =>
+      admitAwsNetworkSecret(
+        {
+          identity: admission.identity,
+          memberIds: sessionScmMemberIds,
+          excludedUrls: deps.networkSecretExcludedUrls(),
+        },
+        proof,
+        request
+      ),
+  };
 }

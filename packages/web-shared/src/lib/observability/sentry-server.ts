@@ -4,6 +4,8 @@
 // https://docs.sentry.io/platforms/javascript/guides/nextjs/opentelemetry/custom-setup/
 
 import { httpIntegration, init } from '@sentry/nextjs';
+import type { Event } from '@sentry/nextjs';
+import { TRPC_ERROR_CODES_BY_KEY } from '@trpc/server/rpc';
 import { RESTRICTED_DATA_COLLECTION } from '@kilocode/web-shared/lib/observability/sentry-data-collection';
 import {
   dropTraceTransactionName,
@@ -108,6 +110,36 @@ function isTRPC4xxError(error: unknown): boolean {
     typeof error.code === 'string' &&
     TRPC_4XX_CODES.has(error.code)
   );
+}
+
+const CLOUD_AGENT_READ_PROCEDURES = new Set([
+  'cloudAgentNext.getAgentBoard',
+  'cloudAgentNext.getBackgroundActivity',
+  'organizations.cloudAgentNext.getAgentBoard',
+  'organizations.cloudAgentNext.getBackgroundActivity',
+]);
+
+function groupCloudAgentWorkerError(event: Event, error: unknown): void {
+  const path = event.contexts?.trpc?.procedure_path;
+  if (event.fingerprint || typeof path !== 'string' || !CLOUD_AGENT_READ_PROCEDURES.has(path)) {
+    return;
+  }
+
+  const cause = error instanceof Error ? error.cause : undefined;
+  if (!(cause instanceof Error) || cause.name !== 'TRPCClientError' || !('data' in cause)) {
+    return;
+  }
+
+  const data = cause.data;
+  if (
+    typeof data === 'object' &&
+    data !== null &&
+    'code' in data &&
+    typeof data.code === 'string' &&
+    Object.hasOwn(TRPC_ERROR_CODES_BY_KEY, data.code)
+  ) {
+    event.fingerprint = ['cloud-agent-trpc', path, data.code];
+  }
 }
 
 export function initServerSentry(): void {
@@ -217,6 +249,8 @@ export function initServerSentry(): void {
             values: [primaryException],
           };
         }
+      } else {
+        groupCloudAgentWorkerError(event, hint.originalException);
       }
 
       return scrubSentryEvent(event);

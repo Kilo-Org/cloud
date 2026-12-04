@@ -30,6 +30,7 @@ import type {
   deleteScopedHostedWorkspaceSession,
   deleteScopedSession,
 } from '@/lib/cloud-agent-next/scoped-personal-delete';
+import type { triggerBatchReviewDecisionFetchIfNeeded } from '@/lib/integrations/platforms/github/batch-review-decisions';
 
 const UUID = '12345678-1234-4234-9234-123456789abc';
 const ORGANIZATION_ID = '9a283301-b75d-4375-a1ba-e319a02e18b7';
@@ -71,8 +72,7 @@ const mockDeleteSessionIngest =
 const mockFetchSessionSnapshot = jest.fn<() => Promise<null>>();
 const mockCaptureException = jest.fn();
 const afterCallbacks: Array<() => void | Promise<void>> = [];
-const mockBatchReviewDecisionFetch =
-  jest.fn<(pending: boolean, owner: { userId: string; organizationId: string | null }) => void>();
+const mockBatchReviewDecisionFetch = jest.fn<typeof triggerBatchReviewDecisionFetchIfNeeded>();
 const mockGenerateCloudAgentToken = jest.fn((_user: User) => 'cloud-agent-token');
 const mockCreateCloudAgentNextClient = jest.fn((_token: string) => ({
   deleteSession: mockRuntimeDelete,
@@ -1574,18 +1574,33 @@ describe('cliSessionsV2 worktree PR projection', () => {
       ).resolves.toEqual({ worktrees: {} });
       expect(afterCallbacks).toHaveLength(0);
 
+      const batch = Promise.withResolvers<void>();
+      mockBatchReviewDecisionFetch.mockReturnValueOnce(batch.promise);
       const details = await caller.worktreeDetails({ worktreeIds: [WORKTREE_ID], organizationId });
       expect(details.worktrees[WORKTREE_ID].prSession?.associatedPr?.reviewDecisionPending).toBe(
         true
       );
       expect(mockBatchReviewDecisionFetch).not.toHaveBeenCalled();
       expect(afterCallbacks).toHaveLength(1);
-      await Promise.all(afterCallbacks.splice(0).map(callback => callback()));
+      expect(afterCallbacks.shift()?.()).toBe(batch.promise);
       expect(mockBatchReviewDecisionFetch).toHaveBeenCalledTimes(1);
       expect(mockBatchReviewDecisionFetch).toHaveBeenCalledWith(true, {
         userId: USER_ID,
         organizationId,
       });
+      batch.resolve();
+
+      const listBatch = Promise.withResolvers<void>();
+      mockBatchReviewDecisionFetch.mockReturnValueOnce(listBatch.promise);
+      await caller.list({ worktreeId: WORKTREE_ID, organizationId, fetchReviewDecision: true });
+      expect(mockBatchReviewDecisionFetch).toHaveBeenCalledTimes(1);
+      expect(afterCallbacks).toHaveLength(1);
+      expect(afterCallbacks.shift()?.()).toBe(listBatch.promise);
+      expect(mockBatchReviewDecisionFetch).toHaveBeenNthCalledWith(2, true, {
+        userId: USER_ID,
+        organizationId,
+      });
+      listBatch.resolve();
 
       await db
         .update(github_branch_pull_requests)

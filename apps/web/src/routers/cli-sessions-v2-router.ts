@@ -91,10 +91,12 @@ import { encodePercentEncodedSegments } from '@kilocode/app-shared/percent-encod
 import { KNOWN_PLATFORMS } from '@kilocode/app-shared/platforms';
 import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import { activeOrganizationAccessSql } from '@kilocode/worker-utils/organization-membership';
+import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
   fetchPullRequestByNumber,
   toGitHubRateLimitError,
 } from '@/lib/integrations/platforms/github/adapter';
+import { isGitHubIpAllowListDenial } from '@/lib/integrations/platforms/github/ip-allow-list';
 import { getIntegrationForOwner } from '@/lib/integrations/db/platform-integrations';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { normalizeGitUrl } from '@/lib/integrations/platforms/github/normalize-git-url';
@@ -2764,6 +2766,16 @@ export const cliSessionsV2Router = createTRPCRouter({
             code: 'TOO_MANY_REQUESTS',
             message: `GitHub rate limit reached; try again after ${rateLimit.resetAt.toISOString()}`,
             cause: { reason: 'rate_limited', retryAt: rateLimit.resetAt.toISOString() },
+          });
+        }
+        if (isGitHubIpAllowListDenial(error)) {
+          logExceptInTest(
+            JSON.stringify({ event: 'github.pr_refresh_denied', reason: 'github_ip_allow_list' })
+          );
+          throw new TRPCError({
+            code: 'FORBIDDEN',
+            message:
+              'The GitHub organization IP allow list blocks Kilo from refreshing this pull request. Ask a GitHub organization administrator to review the allow list.',
           });
         }
         captureException(error, {

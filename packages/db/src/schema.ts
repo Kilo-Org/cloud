@@ -3131,28 +3131,12 @@ export const microdollar_usage_metadata = pgTable(
     http_ip_id: integer().references(() => http_ip.http_ip_id),
     vercel_ip_city_id: integer().references(() => vercel_ip_city.vercel_ip_city_id),
     vercel_ip_country_id: integer().references(() => vercel_ip_country.vercel_ip_country_id),
-    /** OBSOLETE: nothing reads or writes it. Drop it in a later migration. */
-    vercel_ip_latitude: real(),
-    /** OBSOLETE: nothing reads or writes it. Drop it in a later migration. */
-    vercel_ip_longitude: real(),
     ja4_digest_id: integer().references(() => ja4_digest.ja4_digest_id),
     system_prompt_length: integer(),
     max_tokens: bigint({ mode: 'number' }),
-    /** OBSOLETE: nothing reads or writes it. Drop it in a later migration. */
-    has_middle_out_transform: boolean(),
     status_code: smallint(),
-    /**
-     * OBSOLETE: the serving provider's own request id. Nothing reads or writes it; for Vercel it is
-     * also in the archived AI provider metadata. Drop it in a later migration.
-     */
-    upstream_id: text(),
     finish_reason_id: integer(),
     latency: real(),
-    /**
-     * OBSOLETE: OpenRouter's moderation latency, only ever known from its generation lookup.
-     * Nothing reads or writes it. Drop it in a later migration.
-     */
-    moderation_latency: real(),
     generation_time: real(),
     is_byok: boolean(),
     is_user_byok: boolean(),
@@ -3421,10 +3405,6 @@ export const microdollar_usage_view = pgView('microdollar_usage_view', {
   http_x_forwarded_for: text(),
   http_x_vercel_ip_city: text(),
   http_x_vercel_ip_country: text(),
-  /** OBSOLETE: nothing reads it. Drop it in a later migration. */
-  http_x_vercel_ip_latitude: real(),
-  /** OBSOLETE: nothing reads it. Drop it in a later migration. */
-  http_x_vercel_ip_longitude: real(),
   http_x_vercel_ja4_digest: text(),
   provider: text(),
   model: text(),
@@ -3434,8 +3414,6 @@ export const microdollar_usage_view = pgView('microdollar_usage_view', {
   /** OBSOLETE: nothing reads it. Drop it in a later migration. */
   cache_discount: bigint({ mode: 'number' }),
   max_tokens: bigint({ mode: 'number' }),
-  /** OBSOLETE: nothing reads it. Drop it in a later migration. */
-  has_middle_out_transform: boolean(),
   has_error: boolean().notNull(),
   /** OBSOLETE: nothing reads it. Drop it in a later migration. */
   abuse_classification: smallint().notNull().$type<AbuseClassification>(),
@@ -3443,12 +3421,8 @@ export const microdollar_usage_view = pgView('microdollar_usage_view', {
   inference_provider: text(),
   project_id: text(),
   status_code: smallint(),
-  /** OBSOLETE: nothing reads it. Drop it in a later migration. */
-  upstream_id: text(),
   finish_reason: text(),
   latency: real(),
-  /** OBSOLETE: nothing reads it. Drop it in a later migration. */
-  moderation_latency: real(),
   generation_time: real(),
   is_byok: boolean(),
   is_user_byok: boolean(),
@@ -3481,8 +3455,6 @@ export const microdollar_usage_view = pgView('microdollar_usage_view', {
     ip.http_ip AS http_x_forwarded_for,
     city.vercel_ip_city AS http_x_vercel_ip_city,
     country.vercel_ip_country AS http_x_vercel_ip_country,
-    meta.vercel_ip_latitude AS http_x_vercel_ip_latitude,
-    meta.vercel_ip_longitude AS http_x_vercel_ip_longitude,
     ja4.ja4_digest AS http_x_vercel_ja4_digest,
     mu.provider,
     mu.model,
@@ -3491,17 +3463,14 @@ export const microdollar_usage_view = pgView('microdollar_usage_view', {
     ua.http_user_agent,
     mu.cache_discount,
     meta.max_tokens,
-    meta.has_middle_out_transform,
     mu.has_error,
     mu.abuse_classification,
     mu.organization_id,
     mu.inference_provider,
     mu.project_id,
     meta.status_code,
-    meta.upstream_id,
     frfr.finish_reason,
     meta.latency,
-    meta.moderation_latency,
     meta.generation_time,
     meta.is_byok,
     meta.is_user_byok,
@@ -5755,9 +5724,11 @@ export const work_grant_root_retirements = pgTable(
   {
     grant_id: uuid().primaryKey(),
     target: text().notNull(),
+    authorizer_id: text(),
+    due_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
     created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
   },
-  table => [index('idx_work_grant_root_retirements_created').on(table.created_at, table.grant_id)]
+  table => [index('idx_work_grant_root_retirements_due').on(table.due_at, table.grant_id)]
 );
 
 // Per-organization dismissals of adoption recommendations. The recommendation

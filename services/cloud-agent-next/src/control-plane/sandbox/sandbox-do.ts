@@ -1,5 +1,11 @@
 import jwt from 'jsonwebtoken';
 import type { AwsEgressProof } from '../../egress/aws-egress-identity.js';
+import { awsStackProxyGrantSchema } from '@kilocode/worker-utils/aws-stack-proxy';
+import type {
+  AwsNetworkSecretDecision,
+  AwsNetworkSecretRequest,
+} from '../../egress/aws-network-secret-admission.js';
+import { networkSecretProviderError } from '@kilocode/worker-utils/network-secrets';
 import type { AwsScmAdmission } from '../../egress/aws-scm-admission.js';
 import { createAwsSandboxEgress } from '../../egress/aws-sandbox-context.js';
 import { assertContainerAccountAvailable } from '../../container-account-admission.js';
@@ -31,6 +37,7 @@ import {
 import {
   markRuntimeProxyOriginAllocation,
   runtimeProxyOriginAdmitted,
+  runtimeProxyOriginStatus,
 } from './runtime-proxy-origin-gate.js';
 import { DurableObject } from 'cloudflare:workers';
 import { admitVercelScmForward } from '../../scm-broker/vercel-admission.js';
@@ -51,6 +58,12 @@ import type {
   ControlPlaneScmForwardAdmission,
   ControlPlaneScmForwardAdmissionResult,
 } from '../../shared/control-plane-protocol.js';
+import {
+  WRAPPER_DISCONNECTED,
+  WRAPPER_NOT_CONNECTED,
+  WRAPPER_REQUEST_TIMED_OUT,
+  WRAPPER_WRITE_FAILED,
+} from './wrapper-control-errors.js';
 import {
   CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE_ENV,
   commitReadTimeoutSubtypeEnabled,
@@ -861,6 +874,7 @@ export type RuntimeProxyScopeViewUnavailableReason = 'scope_mismatch' | 'missing
 
 /** The fence plus, for an adopted handle, the current scope view or the reason it is unavailable. */
 export type ControlRuntimeCredentialProxyFenceScope = ControlRuntimeCredentialProxyFence & {
+  verifiedAllocationId?: string;
   scopeView?: ScopeGrantView;
   scopeViewUnavailable?: RuntimeProxyScopeViewUnavailableReason;
 };
@@ -971,9 +985,6 @@ const MAX_PENDING_CONTROL_REQUESTS = 64;
 /** Wrapper scan bound plus headroom, below the generic control request budget. */
 const PREVIEW_SERVICES_CONTROL_TIMEOUT_MS = 6_000;
 
-const WRAPPER_NOT_CONNECTED = 'Wrapper is not connected';
-const WRAPPER_WRITE_FAILED = 'Wrapper socket write failed';
-const WRAPPER_REQUEST_TIMED_OUT = 'Wrapper request timed out';
 const PRE_SEND_NOT_READY_MESSAGES = new Set([WRAPPER_NOT_CONNECTED, WRAPPER_WRITE_FAILED]);
 
 /**
@@ -2774,12 +2785,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
       allowlist: this.providerPin?.egressAllowlist,
       audit: this.providerPin?.egressAudit === true,
     }),
+    networkSecretExcludedUrls: () => [
+      ...(this.env.WORKER_URL ? [this.env.WORKER_URL] : []),
+      CLOUD_AGENT_SESSION_SYNC_ORIGIN,
+    ],
   });
-
-  async getAwsEgressPolicy(proof: AwsEgressProof): Promise<Response> {
-    await this.initialized;
-    return this.awsEgressAdmission.policy(proof);
-  }
 
   async recordAwsEgressAudit(proof: AwsEgressProof, value: unknown): Promise<Response> {
     await this.initialized;
@@ -2792,6 +2802,14 @@ export class SandboxControlV2 extends DurableObject<Env> {
   ): Promise<ControlPlaneScmForwardAdmissionResult> {
     await this.initialized;
     return this.awsEgressAdmission.admitScm(proof, request);
+  }
+
+  async resolveAwsNetworkSecret(
+    proof: AwsEgressProof,
+    request: AwsNetworkSecretRequest
+  ): Promise<AwsNetworkSecretDecision> {
+    await this.initialized;
+    return this.awsEgressAdmission.resolveNetworkSecret(proof, request);
   }
 
   private scmAdmissionDependencies() {
@@ -2836,6 +2854,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     directory: string;
     handle?: string;
     originProof?: string;
+    purpose?: 'presence-runner';
   }): Promise<ControlRuntimeCredentialProxyFenceScope | null> {
     await this.initialized;
     if (
@@ -2848,11 +2867,13 @@ export class SandboxControlV2 extends DurableObject<Env> {
     }
     return this.enqueue(async () => {
       const state = await this.readAllocation();
-      const fence = this.runtimeProxyFenceFor(state);
-      if (fence === null) return null;
-      if (!(await this.runtimeProxyOriginAdmitted(fence.allocationId, input.originProof))) {
+      const currentFence = this.runtimeProxyFenceFor(state);
+      if (currentFence === null) return null;
+      const origin = await this.admitRuntimeProxyOrigin(currentFence.allocationId, input);
+      if (origin === null) {
         return null;
       }
+      const fence = { ...currentFence, ...origin };
       const owner = await this.requireOwner();
       if (owner === null || owner !== input.ownerId) return null;
       const route = await readRoute(this.db, input.sessionId);
@@ -2989,6 +3010,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   async resolveScopeHandle(input: {
     handle: string;
     originProof?: string;
+    purpose?: 'presence-runner';
     /** The service that receives the backing token. Only an earlier Worker version omits it. */
     destination?: RuntimeTokenDestination;
   }): Promise<ScopeHandleResolution> {
@@ -3013,7 +3035,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
     if (owner === null || owner !== claims.userId) return { type: 'denied' };
     const fence = this.runtimeProxyFenceFor(await this.readAllocation());
     if (fence === null || !runtimeProxyClaimsMatchFence(claims, fence)) return { type: 'denied' };
-    if (!(await this.runtimeProxyOriginAdmitted(fence.allocationId, input.originProof))) {
+    const origin = await this.admitRuntimeProxyOrigin(fence.allocationId, input);
+    if (origin === null) {
       return { type: 'denied' };
     }
     const match = await lookupAcceptedHandle(this.ctx.storage, input.handle, fence);
@@ -3084,6 +3107,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         type: 'served',
         scopeView: buildScopeGrantView(latestGrant, latestRoutes),
         ...backing,
+        ...origin,
       };
     }
     if (sawUnavailable) return { type: 'unavailable' };
@@ -3317,10 +3341,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       return;
     }
     // Fail every request bound to this socket at once; do not wait the timeout.
-    this.settlePendingForSocket(
-      ws,
-      controlRequestFailure('not_ready', 'Wrapper disconnected', true)
-    );
+    this.settlePendingForSocket(ws, controlRequestFailure('not_ready', WRAPPER_DISCONNECTED, true));
     await this.enqueue(async () => {
       const attachment = this.readAttachment(ws);
       if (attachment?.allocationId === undefined || attachment.connectionId === undefined) {
@@ -3622,6 +3643,14 @@ export class SandboxControlV2 extends DurableObject<Env> {
           }),
       ...(input.byoc ? { byoc: input.byoc } : {}),
       ...(policy.data.egressAudit === true ? { egressAudit: true } : {}),
+      // Only an EC2 stack proxy needs the list: it terminates TLS for these hosts in open mode too.
+      ...(provider === 'aws-ec2' && networkSecrets.length > 0
+        ? {
+            networkSecretHosts: [
+              ...new Set(networkSecrets.flatMap(secret => secret.allowedHosts)),
+            ].sort(),
+          }
+        : {}),
     };
   }
 
@@ -4113,12 +4142,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
       ...(spec.git ? { git: spec.git } : {}),
     };
     const scopeId = source.scopeId ?? spec.sessionId;
-    if (
-      Object.keys(source.networkSecrets ?? {}).length > 0 &&
-      provider !== 'cloudflare-containers'
-    ) {
-      throw new Error('Network secrets require a Cloudflare sandbox');
-    }
+    const secretError = networkSecretProviderError(provider, source.networkSecrets);
+    if (secretError) throw new Error(secretError);
     const networkSecrets = routeNetworkSecretSnapshot(this.db, {
       env: this.env,
       source,
@@ -6234,15 +6259,14 @@ export class SandboxControlV2 extends DurableObject<Env> {
     };
   }
 
-  /** Whether a runtime proxy request carried this sandbox's platform egress proof. */
-  private async runtimeProxyOriginAdmitted(
+  private async admitRuntimeProxyOrigin(
     allocationId: string,
-    presented: unknown
-  ): Promise<boolean> {
+    { originProof: presented, purpose }: { originProof?: string; purpose?: 'presence-runner' }
+  ): Promise<{ verifiedAllocationId?: string } | null> {
     const proof = typeof presented === 'string' ? presented : undefined;
     const pin = this.providerPin;
     const payer = pin?.billing?.subject;
-    const admitted = await runtimeProxyOriginAdmitted({
+    const input = {
       storage: this.ctx.storage.kv,
       env: this.env,
       ctx: this.ctx,
@@ -6254,13 +6278,22 @@ export class SandboxControlV2 extends DurableObject<Env> {
       allocationId,
       outboundId: this.outboundContainerIdFor(),
       presented: proof,
-    });
+    };
+    if (purpose === 'presence-runner') {
+      const reason = await runtimeProxyOriginStatus(input);
+      if (reason === 'verified') return { verifiedAllocationId: allocationId };
+      logger
+        .withFields({ logTag: 'runtime_proxy_origin_unverified', reason })
+        .warn('Runner origin proof rejected');
+      return null;
+    }
+    const admitted = await runtimeProxyOriginAdmitted(input);
     if (!admitted) {
       logger
         .withFields({ sandboxId: this.sandboxId, allocationId, proofPresent: proof !== undefined })
         .warn('Runtime proxy origin proof rejected');
     }
-    return admitted;
+    return admitted ? {} : null;
   }
 
   /** Fail one preparation attempt, fenced by attempt id (late mint failure). */
@@ -8008,7 +8041,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         // the full request timeout.
         this.settlePendingForSocket(
           ws,
-          controlRequestFailure('not_ready', 'Wrapper disconnected', true)
+          controlRequestFailure('not_ready', WRAPPER_DISCONNECTED, true)
         );
         ws.serializeAttachment({ credential: attachment.credential ?? null });
         try {
@@ -8316,7 +8349,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         await this.applyEvent({ type: 'stop-requested', at: now, reason: 'billing_blocked' });
         this.settlePendingForSocket(
           ws,
-          controlRequestFailure('not_ready', 'Wrapper disconnected', true)
+          controlRequestFailure('not_ready', WRAPPER_DISCONNECTED, true)
         );
         ws.close(4402, 'Container billing blocked');
         return;
@@ -8591,7 +8624,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       // outstanding control requests now (the close handler may not run).
       this.settlePendingForSocket(
         other,
-        controlRequestFailure('not_ready', 'Wrapper disconnected', true)
+        controlRequestFailure('not_ready', WRAPPER_DISCONNECTED, true)
       );
       // The attachment stays: the connectionId fence, not the cleared binding,
       // is what stops a replaced socket's late close from disconnecting.
@@ -8983,6 +9016,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
     if (pin.egressAllowlist !== undefined) {
       pin.egressAllowlist = nativeEgressAllowlistSchema.parse(pin.egressAllowlist);
     }
+    pin.networkSecretHosts = awsStackProxyGrantSchema.shape.networkSecretHosts.parse(
+      pin.networkSecretHosts
+    );
     const request: EgressRequest = {
       egressMode: pin.egressAllowlist === undefined ? undefined : 'allowlist',
       egressAudit: pin.egressAudit,

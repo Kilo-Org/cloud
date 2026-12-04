@@ -3,14 +3,12 @@ import {
   BOUNCER_WATCH_BOT,
   GATEWAY_CI_INFERENCE,
   gatewayCiBotAccountId,
-  gatewayCiBotMaxLifetimeSeconds,
   isGatewayCiBotWorkload,
   isGatewayCiClientId,
   KILO_GATEWAY_INFERENCE_SCOPE,
   KILO_WEB_CLIENT_ID,
   UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
   UTS_RUNTIME_DELEGATION_ACTOR,
-  RELEASE_SMOKE_WORKLOAD,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { isBenchmarkBotGrant } from '../../user/benchmark-bot-grant';
@@ -81,7 +79,6 @@ export type GatewayChatContext = {
   allowBot?: boolean;
   allowBotRuntime?: boolean;
   allowCi?: boolean;
-  allowReleaseSmokeMessages?: boolean;
   watch?: boolean;
 };
 
@@ -89,7 +86,11 @@ export async function verifyGatewayUtsAccess(
   authorization: string,
   verifier: Verifier<false>,
   context: VerifyContext<false>,
-  ci?: GatewayChatContext & { payer: string | undefined }
+  ci?: GatewayChatContext & { payer: string | undefined },
+  automation?: {
+    requestedOrganizationId: string | null;
+    attest: (subject: string, delegationId: string, workspace: string) => Promise<boolean>;
+  }
 ) {
   const inspection = ci?.allowBot ? inspectBearerScope(authorization) : null;
   const hint = inspection?.scopeHint;
@@ -115,11 +116,66 @@ export async function verifyGatewayUtsAccess(
   }
   const { actor, clientId, org, subject } = result.caller;
   const { claims } = result;
+  if (claims.automation_runtime === true) {
+    const workspace = claims.sid === undefined ? undefined : `workspace_${claims.sid}`;
+    if (
+      !automation ||
+      scope !== SCOPE ||
+      actor?.sub !== 'cloud-agent-next' ||
+      actor.act !== undefined ||
+      claims.req !== 'cloud-agent-next' ||
+      clientId !== 'kilo-web' ||
+      claims.workflow_grant !== true ||
+      claims.workflow_root === undefined ||
+      claims.sid === undefined ||
+      workspace === undefined ||
+      claims.target !== workspace ||
+      claims.bot_purpose !== undefined ||
+      claims.bot_provider !== undefined ||
+      claims.exp - claims.iat > 300 ||
+      (claims.bot_user !== undefined &&
+        (claims.bot_user !== true || org === null || subject !== `bot-webhook-${org}`))
+    )
+      return insufficientScope('automation_grant_shape');
+    const requested = automation.requestedOrganizationId;
+    if (
+      (requested === null ? null : canonicalUuid(requested)) !== org ||
+      (requested !== null && org === null)
+    ) {
+      return {
+        kind: 'refused',
+        status: 403,
+        error: 'org_mismatch',
+        reason: 'automation_payer',
+      } as const;
+    }
+    let attested: boolean;
+    try {
+      attested = await automation.attest(subject, claims.sid, workspace);
+    } catch {
+      return {
+        kind: 'refused',
+        status: 503,
+        error: 'temporarily_unavailable',
+        reason: 'automation_attestation_unavailable',
+        retryAfter: '60',
+      } as const;
+    }
+    if (!attested) {
+      return {
+        kind: 'refused',
+        status: 401,
+        error: 'invalid_token',
+        reason: 'automation_attestation',
+      } as const;
+    }
+    return { kind: 'uts', subject, ...(org === null ? {} : { boundOrganizationId: org }) } as const;
+  }
   if ('bot_user' in claims && claims.bot_user === true && isGatewayCiBotWorkload(clientId)) {
     const organizationId = org === null ? null : canonicalUuid(org);
     if (
       !ci ||
-      (!ci.allowCi && !(ci.allowReleaseSmokeMessages && clientId === RELEASE_SMOKE_WORKLOAD)) ||
+      !ci.allowCi ||
       organizationId === null ||
       subject !== gatewayCiBotAccountId(organizationId) ||
       claims.req !== clientId ||
@@ -128,7 +184,7 @@ export async function verifyGatewayUtsAccess(
       claims.sid !== undefined ||
       claims.auth_time !== undefined ||
       claims.amr !== undefined ||
-      claims.exp - claims.iat > gatewayCiBotMaxLifetimeSeconds(clientId)
+      claims.exp - claims.iat > GATEWAY_CI_INFERENCE.lifetimeSeconds
     ) {
       return insufficientScope('ci_bot_grant');
     }

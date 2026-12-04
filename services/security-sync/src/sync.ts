@@ -16,6 +16,7 @@ import {
   type SecurityAgentCommandOwner,
 } from '@kilocode/db';
 import type { WorkerDb } from '@kilocode/db/client';
+import { fenceInstallationWorkGrants } from '@kilocode/db/unattended-work-grants';
 import {
   agent_configs,
   github_app_installations,
@@ -805,6 +806,9 @@ function findingOwnerPartitionColumn(owner: SecurityReviewOwner) {
 
 type EnabledOwnerConfig = {
   owner: SecurityReviewOwner;
+  configId: string;
+  configRevision: number;
+  selectedRepositoryIds: number[] | undefined;
   platformIntegrationId: string;
   installationId: string;
   repositories: string[];
@@ -828,7 +832,7 @@ export async function getOwnerConfig(
     .select({
       id: agent_configs.id,
       config: agent_configs.config,
-      is_enabled: agent_configs.is_enabled,
+      revision: agent_configs.config_revision,
     })
     .from(agent_configs)
     .where(
@@ -941,6 +945,12 @@ export async function getOwnerConfig(
 
   return {
     owner,
+    configId: agentConfig.id,
+    configRevision: agentConfig.revision,
+    selectedRepositoryIds:
+      securityConfig.repository_selection_mode === 'selected'
+        ? securityConfig.selected_repository_ids
+        : undefined,
     platformIntegrationId: integration.id,
     installationId: integration.platform_installation_id,
     repositories: selectedRepos,
@@ -966,19 +976,26 @@ async function markIntegrationAuthInvalid(
 ): Promise<void> {
   try {
     const now = new Date().toISOString();
-    await db
-      .update(platform_integrations)
-      .set({
-        auth_invalid_at: now,
-        auth_invalid_reason: 'github_dependabot_401',
-        updated_at: now,
-      })
-      .where(
-        and(
-          eq(platform_integrations.id, platformIntegrationId),
-          sql`(${platform_integrations.auth_invalid_at} IS NULL OR ${platform_integrations.auth_invalid_at} < now() - ${AUTH_INVALID_WRITE_THROTTLE_MS} * interval '1 millisecond')`
+    await db.transaction(async tx => {
+      const affected = await tx
+        .update(platform_integrations)
+        .set({
+          auth_invalid_at: now,
+          auth_invalid_reason: 'github_dependabot_401',
+          updated_at: now,
+        })
+        .where(
+          and(
+            eq(platform_integrations.id, platformIntegrationId),
+            sql`(${platform_integrations.auth_invalid_at} IS NULL OR ${platform_integrations.auth_invalid_at} < now() - ${AUTH_INVALID_WRITE_THROTTLE_MS} * interval '1 millisecond')`
+          )
         )
+        .returning({ id: platform_integrations.id });
+      await fenceInstallationWorkGrants(
+        tx,
+        affected.map(row => row.id)
       );
+    });
   } catch (error) {
     console.error('Failed to mark GitHub integration auth invalid', {
       error: error instanceof Error ? error.message : String(error),
@@ -2153,113 +2170,41 @@ async function writeAuditLog(
   });
 }
 
-async function pruneStaleReposFromConfig(
+async function pruneSelectedRepos(
   db: WorkerDb,
-  owner: SecurityReviewOwner,
-  staleRepoNames: string[],
-  repoNameToId: Map<string, number>
+  config: EnabledOwnerConfig,
+  staleRepoNames: string[]
 ): Promise<void> {
-  if (staleRepoNames.length === 0) return;
+  const selectedIds = config.selectedRepositoryIds;
+  if (!selectedIds?.length) return;
 
   const staleIds = new Set(
-    staleRepoNames.map(name => repoNameToId.get(name)).filter((id): id is number => id != null)
+    staleRepoNames
+      .map(name => config.repoNameToId.get(name))
+      .filter((id): id is number => id != null)
   );
-  if (staleIds.size === 0) return;
-
-  const rows = await db
-    .select({
-      id: agent_configs.id,
-      config: agent_configs.config,
-      is_enabled: agent_configs.is_enabled,
+  const accessibleIds =
+    config.missingSelectedRepoCount > 0 ? new Set(config.repoNameToId.values()) : null;
+  const prunedIds = selectedIds.filter(
+    id => !staleIds.has(id) && (!accessibleIds || accessibleIds.has(id))
+  );
+  const removedCount = selectedIds.length - prunedIds.length;
+  if (removedCount === 0) return;
+  const { rowCount } = await db
+    .update(agent_configs)
+    .set({
+      config: sql`jsonb_set(${agent_configs.config}, '{selected_repository_ids}', ${JSON.stringify(prunedIds)}::jsonb)`,
+      config_revision: sql`${agent_configs.config_revision} + 1`,
+      updated_at: sql`now()`,
     })
-    .from(agent_configs)
     .where(
       and(
-        eq(agent_configs.agent_type, 'security_scan'),
-        eq(agent_configs.platform, 'github'),
-        ownerFilter(owner)
+        eq(agent_configs.id, config.configId),
+        eq(agent_configs.config_revision, config.configRevision),
+        eq(agent_configs.is_enabled, true)
       )
-    )
-    .limit(1);
-
-  if (rows.length === 0) return;
-
-  const parsed = securityAgentConfigSchema.partial().safeParse(rows[0].config);
-  if (!parsed.success) {
-    console.warn('Invalid security agent config, skipping prune', { error: parsed.error.message });
-    return;
-  }
-  const config = parsed.data;
-  if (
-    config.repository_selection_mode !== 'selected' ||
-    !config.selected_repository_ids ||
-    config.selected_repository_ids.length === 0
-  ) {
-    return;
-  }
-
-  const prunedIds = config.selected_repository_ids.filter(id => !staleIds.has(id));
-  if (prunedIds.length === config.selected_repository_ids.length) return;
-
-  const updatedConfig = { ...config, selected_repository_ids: prunedIds };
-  await db
-    .update(agent_configs)
-    .set({ config: updatedConfig, updated_at: sql`now()` })
-    .where(eq(agent_configs.id, rows[0].id));
-
-  console.warn(
-    `Pruned ${config.selected_repository_ids.length - prunedIds.length} stale repo(s) from config`
-  );
-}
-
-/** Remove selected_repository_ids that are no longer accessible via the GitHub installation.
- *  Unlike pruneStaleReposFromConfig (which prunes by repo name after sync), this handles
- *  repos that silently vanished from the installation and were never synced at all. */
-async function pruneMissingSelectedRepos(
-  db: WorkerDb,
-  owner: SecurityReviewOwner,
-  accessibleRepoIds: Set<number>
-): Promise<void> {
-  const rows = await db
-    .select({
-      id: agent_configs.id,
-      config: agent_configs.config,
-    })
-    .from(agent_configs)
-    .where(
-      and(
-        eq(agent_configs.agent_type, 'security_scan'),
-        eq(agent_configs.platform, 'github'),
-        ownerFilter(owner)
-      )
-    )
-    .limit(1);
-
-  if (rows.length === 0) return;
-
-  const parsed = securityAgentConfigSchema.partial().safeParse(rows[0].config);
-  if (!parsed.success) return;
-  const config = parsed.data;
-
-  if (
-    config.repository_selection_mode !== 'selected' ||
-    !config.selected_repository_ids ||
-    config.selected_repository_ids.length === 0
-  ) {
-    return;
-  }
-
-  const prunedIds = config.selected_repository_ids.filter(id => accessibleRepoIds.has(id));
-  if (prunedIds.length === config.selected_repository_ids.length) return;
-
-  const removedCount = config.selected_repository_ids.length - prunedIds.length;
-  const updatedConfig = { ...config, selected_repository_ids: prunedIds };
-  await db
-    .update(agent_configs)
-    .set({ config: updatedConfig, updated_at: sql`now()` })
-    .where(eq(agent_configs.id, rows[0].id));
-
-  console.warn(`Pruned ${removedCount} inaccessible repo ID(s) from config`);
+    );
+  if (rowCount) console.warn(`Pruned ${removedCount} inaccessible repo ID(s) from config`);
 }
 
 export function selectRepositoriesForSync(
@@ -2687,24 +2632,11 @@ export async function syncOwner(params: {
 
   // Prune stale configured repositories regardless of trigger so manual and scheduled
   // sync do not disagree about owner configuration after GitHub reports permanent loss.
-  if (totalResult.staleRepos.length > 0) {
+  if (totalResult.staleRepos.length > 0 || config.missingSelectedRepoCount > 0) {
     try {
-      await pruneStaleReposFromConfig(database, owner, totalResult.staleRepos, config.repoNameToId);
+      await pruneSelectedRepos(database, config, totalResult.staleRepos);
     } catch (error) {
       console.error('Failed to prune stale repos from config', {
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-  }
-
-  // Prune selected repo IDs that silently vanished from the installation. Owner config
-  // inspection already loaded full accessible repositories for both sync scopes.
-  if (config.missingSelectedRepoCount > 0) {
-    try {
-      const accessibleRepoIds = new Set(config.repoNameToId.values());
-      await pruneMissingSelectedRepos(database, owner, accessibleRepoIds);
-    } catch (error) {
-      console.error('Failed to prune missing selected repos from config', {
         error: error instanceof Error ? error.message : String(error),
       });
     }

@@ -37,13 +37,15 @@ import {
   UpdateSessionOutput,
 } from '../schemas.js';
 import {
+  automationRepositoryIdentity,
   registerNewSession,
   startNewSession,
   createSessionWithLedger,
 } from '../../session/session-registration.js';
 import type { SessionCreateRequest } from '../../session/session-requests.js';
 import { preflightSessionCreation } from './session-creation-preflight.js';
-import { botGrantDenied } from '../../bot-work-grant.js';
+import { authorizeBotSession, botGrantDenied } from '../../bot-work-grant.js';
+import { authorizeBotExecution } from './session-execution.js';
 
 type SessionPrepareHandlers = {
   prepareSession: typeof prepareSessionHandler;
@@ -357,6 +359,19 @@ const prepareSessionHandler = internalApiProtectedProcedure
         callbackTarget,
         createdOnPlatform: ctx.botWorkGrant?.platform ?? input.createdOnPlatform,
       });
+      const grant = ctx.botWorkGrant;
+      if (grant && 'scope' in grant.binding) {
+        if (!grant.launch || request.clone || request.options?.kiloSessionId !== undefined)
+          throw botGrantDenied();
+        await authorizeBotSession({
+          env: ctx.env,
+          ctx: ctx.executionCtx,
+          binding: grant.binding,
+          sessionId: grant.launch.sessionId,
+          phase: 'prepare',
+          repository: automationRepositoryIdentity(request.repository),
+        });
+      }
       if (ctx.cloudAgentAuthority) {
         request.parentCloudAgentSessionId = ctx.cloudAgentAuthority.parentSessionId;
         if (request.options?.operationKey === undefined) {
@@ -465,6 +480,7 @@ const updateSessionHandler = internalApiProtectedProcedure
       });
       logger.info('Updating session');
 
+      await authorizeBotExecution(ctx, input.cloudAgentSessionId, 'continue', undefined, true);
       const stub = getSandboxSessionStub(ctx.env, ctx.userId, input.cloudAgentSessionId);
 
       const result = await stub.tryUpdate({ callbackTarget: input.callbackTarget });

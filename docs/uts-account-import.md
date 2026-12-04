@@ -35,8 +35,9 @@ With scrub enabled, confirmed deletion erases the raw queue ID if a row exists a
 2. Verify rollback, and verify the monitor rules on synthetic enabled backlog, failure and disabled or missing-signal examples. Publish monitor changes only with explicit operator authorization.
 3. Run an authorized dry run. Reconcile considered and eligible accounts with refusal categories; check the refusal and compatibility policy for active and returning users. Dry-run eligibility is a point-in-time estimate, not permission to issue: the sender checks the primary again before every attempt.
 4. Approve and observe the bounded canary and negative controls before widening. Reconcile unique queue admissions and durable completions, expected refusals, and Web-to-UTS authority deltas. No sign-in cutover or method removal follows from an import result alone.
-5. Before enabling guided migration, apply the legacy method write fence on the primary and confirm every Web callback still serving traffic uses the reviewed provider registrations. Drain callbacks from older registrations before changing an approved mapping. Verify the UTS import receiver returns an exact replay attestation for a completed guided move; a generic existing-account response cannot complete that move. A default-off flag does not replace these rollout gates.
-6. Keep confirmed or uncertain reservations in force after the browser flow expires. Reconcile a held or quarantined attempt against both authoritative stores and resolve the verified owner before removing its hold. Only local request validation can release its exact unreplayed, unconfirmed reservation; a remote refusal does not establish who owns that subject.
+5. Before enabling `UTS_LAZY_SIGN_IN_IMPORT`, verify that an exact provider subject keeps the
+   same account and that a reused email cannot link a different subject. Verify that an independent
+   email sign-in can recover an existing mailbox and that a new address reaches Web signup.
 
 ## Monitoring and response
 

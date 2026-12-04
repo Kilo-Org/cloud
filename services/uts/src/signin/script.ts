@@ -39,7 +39,6 @@ const SCRIPT = `'use strict';
   const CREDENTIAL = new RegExp(${JSON.stringify(RANDOM_CREDENTIAL.source)});
   const TRANSPORTS = ['ble', 'hybrid', 'internal', 'nfc', 'usb', 'smart-card', 'cable'];
   const PAGE = document.body.dataset.page;
-  if (PAGE === 'guided-return') document.getElementById('guided-return')?.requestSubmit();
 
   const toBytes = value => {
     const text = atob(value.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((value.length + 3) % 4));

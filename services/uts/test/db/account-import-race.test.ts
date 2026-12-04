@@ -96,7 +96,7 @@ describe('runAccountImport under a concurrent provider link', () => {
   it('refuses with identity_taken and leaves no row when the link commits first', async () => {
     const winnerId = await insertAccount(owner);
     const request = importRequest();
-    const importClient = await db.connect('uts_app_a');
+    const importClient = await db.connect('uts_import');
     const link = await db.connectAsOwner();
     try {
       const importPid = await backendPid(importClient);

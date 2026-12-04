@@ -830,24 +830,8 @@ export const STS_UTS_GRANTS_LIVE_READ = {
   scope: 'uts:grants.live.read',
 } as const;
 
-export const STS_UTS_ACCOUNTS_GUIDED_START = {
-  audience: 'uts',
-  scope: 'uts:accounts.guided.start',
-} as const;
-
-export const STS_UTS_ACCOUNTS_GUIDED_CLAIM = {
-  audience: 'uts',
-  scope: 'uts:accounts.guided.claim',
-} as const;
-
-export const STS_UTS_ACCOUNTS_GUIDED_RESUME = {
-  audience: 'uts',
-  scope: 'uts:accounts.guided.resume',
-} as const;
-
 /** Hash-only PAT lookup on the UTS issuer; workload grants are separate. */
 export const STS_UTS_PAT_LOOKUP = { audience: 'uts', scope: 'uts:pats.lookup' } as const;
-
 export const STS_UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT = {
   audience: 'uts',
   scope: 'uts:selected-organization-grants.current',
@@ -949,6 +933,7 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       'web:work-grant-link.validate',
       'web:cloud-agent-automation.authorize',
       'web:bot-link.validate',
+      'web:uts-sign-in.resolve',
       STS_WEB_CODE_REVIEW_AGENT_CALLBACK.scope,
       STS_WEB_CODE_REVIEW_STATUS_CALLBACK.scope,
       STS_WEB_MCP_CATALOG_TOKEN_MINT.scope,
@@ -981,9 +966,6 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       'uts:discord-stream.redeem',
       STS_UTS_ACCOUNTS_IMPORT.scope,
       STS_UTS_ACCOUNTS_READ.scope,
-      STS_UTS_ACCOUNTS_GUIDED_START.scope,
-      STS_UTS_ACCOUNTS_GUIDED_CLAIM.scope,
-      STS_UTS_ACCOUNTS_GUIDED_RESUME.scope,
       STS_UTS_GRANTS_LIVE_READ.scope,
       STS_UTS_SANDBOX_GRANT_ISSUE.scope,
       STS_UTS_SANDBOX_TOKEN_MINT.scope,

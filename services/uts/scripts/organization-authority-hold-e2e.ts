@@ -8,8 +8,6 @@ import {
   UTS_ACCOUNT_IMPORT_SCOPE,
   UTS_AUTHORITY_HOLD_PATH_PREFIX,
   UTS_AUTHORITY_SCOPE,
-  UTS_GUIDED_START_PATH,
-  UTS_GUIDED_START_SCOPE,
   UTS_ORGANIZATION_AUTHORITY_HOLD_PATH,
 } from '@kilocode/uts-contracts';
 import pg from 'pg';
@@ -102,22 +100,6 @@ function account(domain: string) {
   };
 }
 
-function guided() {
-  return post(
-    UTS_GUIDED_START_PATH,
-    {
-      intent_id: randomUUID(),
-      provider: 'workos',
-      expires_at: new Date(Date.now() + 120_000).toISOString(),
-      sso_authority: {
-        app_organization_id: organization,
-        workos_organization_id: provider.workos_organization_id,
-      },
-    },
-    UTS_GUIDED_START_SCOPE
-  );
-}
-
 await database.connect();
 try {
   await database.query('SET ROLE uts_owner');
@@ -144,8 +126,6 @@ try {
     ).status,
     200
   );
-  const guidedBefore = await guided();
-  assert.equal(guidedBefore.status, 200, JSON.stringify(guidedBefore.body));
   const uncovered = await database.query<{ outcome: string; error: string }>(
     'SELECT outcome, error FROM uts.organization_authority_hold($1, $2, $3)',
     ['development', 'web', { ...prepare, intent_id: randomUUID(), domains: [left] }]
@@ -161,7 +141,6 @@ try {
     [prepare.intent_id]
   );
   assert.notEqual(operation.rows[0]?.operation_id, prepare.intent_id);
-  assert.deepEqual(await guided(), { status: 409, body: { status: 'denied' } });
   const outside = account('outside-reserved-scope.example.test');
   const workosId = provider.workos_connection_ids[0];
   assert(workosId);
@@ -314,8 +293,6 @@ try {
       },
     ]
   );
-  const guidedAfter = await guided();
-  assert.equal(guidedAfter.status, 200, JSON.stringify(guidedAfter.body));
   assert.deepEqual(
     (
       await database.query(

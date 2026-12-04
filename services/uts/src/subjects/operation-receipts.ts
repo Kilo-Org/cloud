@@ -9,18 +9,20 @@ export async function repeatedOperation(
   tx: UtsDb,
   operationId: string,
   operation: Operation,
-  target: string
+  target: string,
+  sourceVersion: number
 ): Promise<FeedEntry[] | null> {
   const [row] = await tx
     .select({
       operation: subjectOperations.operation,
       target: subjectOperations.target,
+      sourceVersion: subjectOperations.sourceVersion,
       entries: subjectOperations.feedEntries,
     })
     .from(subjectOperations)
     .where(eq(subjectOperations.operationId, operationId));
   if (row === undefined) return null;
-  if (row.operation !== operation || row.target !== target) {
+  if (row.operation !== operation || row.target !== target || row.sourceVersion !== String(sourceVersion)) {
     throw new IdentityStoreError('permanent', {
       sqlState: '22023',
       constraint: undefined,

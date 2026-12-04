@@ -30,6 +30,7 @@ import {
   sha256,
   xid8,
 } from './column-types';
+import type { FeedEntry } from '../revocation/entries';
 
 export const uts = pgSchema('uts');
 export const accountStatus = uts.enum('account_status', ['active', 'blocked']);
@@ -249,6 +250,9 @@ export const accounts = uts.table(
   },
   table => [
     index('accounts_primary_email_idx').using('btree', table.primaryEmail),
+    uniqueIndex('accounts_normalized_primary_email_key')
+      .on(sql`lower(btrim(${table.primaryEmail}))`)
+      .where(sql`${table.status} IN ('active', 'blocked')`),
     check('accounts_event_version_check', sql`(event_version >= 0)`),
     check(
       'accounts_status_shape',
@@ -272,6 +276,26 @@ export const accounts = uts.table(
     ),
   ]
 );
+
+export const webAccountMirrors = uts.table('web_account_mirrors', {
+  subject: text().primaryKey(),
+  sourceVersion: bigintString('source_version').notNull(),
+  snapshotHash: bytea('snapshot_hash').notNull(),
+  deleted: boolean().notNull(),
+  feedEntries: jsonb('feed_entries').$type<FeedEntry[]>().notNull().default(sql`'[]'::jsonb`),
+}, table => [
+  check('web_account_mirrors_subject_check', sql`length(${table.subject}) BETWEEN 1 AND 255`),
+  check('web_account_mirrors_version_check', sql`${table.sourceVersion} BETWEEN 0 AND 9007199254740991`),
+  check('web_account_mirrors_hash_check', sql`octet_length(${table.snapshotHash}) = 32`),
+]);
+
+export const webInvalidationFloors = uts.table('web_invalidation_floors', {
+  subject: text().primaryKey(),
+  sourceVersion: bigintString('source_version').notNull(),
+  operationId: uuid('operation_id').notNull(),
+}, table => [
+  check('web_invalidation_floors_version_check', sql`${table.sourceVersion} BETWEEN 0 AND 9007199254740991`),
+]);
 
 export const ssoDomains = uts.table(
   'sso_domains',
@@ -399,6 +423,20 @@ export const signInMethods = uts.table(
     ),
   ]
 );
+
+export const accountImportReceipts = uts.table('account_import_receipts', {
+  accountId: text('account_id').notNull(),
+  provider: signInProvider().notNull(),
+  providerSubject: text('provider_subject').notNull(),
+  xid: xid8().notNull(),
+}, table => [
+  primaryKey({ columns: [table.accountId, table.provider, table.providerSubject] }),
+  foreignKey({
+    columns: [table.provider, table.providerSubject],
+    foreignColumns: [signInMethods.provider, signInMethods.providerSubject],
+    name: 'account_import_receipts_method_fkey',
+  }).onDelete('cascade'),
+]);
 
 export const deviceSessions = uts.table(
   'device_sessions',
@@ -1182,6 +1220,7 @@ export const revocations = uts.table(
     index('revocations_feed_expires_idx').using('btree', table.feedExpiresAt),
     index('revocations_revoked_at_idx').using('btree', table.revokedAt),
     unique('revocations_kind_subject_key').on(table.kind, table.subjectId),
+    check('revocations_not_in_future', sql`${table.revokedAt} <= now()`),
     check(
       'revocations_subject_id_check',
       sql`((length(subject_id) >= 1) AND (length(subject_id) <= 255))`

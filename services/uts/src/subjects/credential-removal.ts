@@ -1,4 +1,5 @@
-import { and, eq, isNotNull, sql } from 'drizzle-orm';
+import { providerSubjectKeys } from '@kilocode/uts-contracts';
+import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import { writeAuditEvent } from '../audit/write';
 import type { UtsDb } from '../db/client';
 import {
@@ -36,7 +37,8 @@ const recoveryError = 'credential_recovery_required';
 
 export async function syncCredentialRemoval(
   tx: UtsDb,
-  input: CredentialRemovalInput
+  input: CredentialRemovalInput,
+  mirroredLegacyRef?: Buffer
 ): Promise<SyncRow> {
   const { request, workload, environment } = input;
   const { subject, actor, credential, source_version: version } = request;
@@ -49,7 +51,7 @@ export async function syncCredentialRemoval(
     if (passkey.length < 16 || passkey.length > 1023) rejectAuthorityEffect('22023');
     ref = passkeyRef(passkey);
   } else {
-    ref = identityRef(credential.provider, credential.provider_subject);
+    ref = mirroredLegacyRef ?? identityRef(credential.provider, credential.provider_subject);
   }
   const method = credential.kind === 'identity' ? credential.provider : 'passkey';
   await lockSubject(tx, subject);
@@ -82,18 +84,16 @@ export async function syncCredentialRemoval(
     .from(a)
     .where(eq(a.id, subject));
   const ops = subjectOperations;
-  const repeated = await repeatedOperation(tx, operationId, operation, subject);
+  const repeated = await repeatedOperation(tx, operationId, operation, subject, version);
   if (repeated !== null) {
     const [receipt] = await tx
       .select({
-        version: ops.sourceVersion,
         ref: ops.credentialTargetRef,
         recovery: ops.credentialRecoveryRequired,
       })
       .from(ops)
       .where(eq(ops.operationId, operationId));
-    if (BigInt(receipt.version) !== BigInt(version) || !receipt.ref?.equals(ref))
-      rejectAuthorityEffect('22023');
+    if (!receipt.ref?.equals(ref)) rejectAuthorityEffect('22023');
     const result = receipt.recovery
       ? ({ outcome: 'refused', error: recoveryError, feedEntries: repeated } as const)
       : ({ outcome: 'already_applied', feedEntries: repeated } as const);
@@ -118,26 +118,28 @@ export async function syncCredentialRemoval(
   let effectiveRef: Buffer | null = null;
   let quarantine = account?.imported != null && account.version === null && !account.recovery;
   let strongestClassLost: 'passkey' | 'sso' | null = null;
-  if (account?.version != null) {
-    if (BigInt(account.version) <= BigInt(version)) {
-      if (passkey !== null) {
+  if (account?.imported != null) {
+    if (account.version === null || BigInt(account.version) <= BigInt(version)) {
+      if (credential.kind === 'passkey' && passkey !== null) {
         const k = passkeyCredentials;
         removed =
           (
             await tx
               .delete(k)
               .where(
-                and(eq(k.accountId, subject), eq(k.credentialId, passkey), isNotNull(k.importedAt))
+                and(eq(k.accountId, subject), eq(k.credentialId, passkey))
               )
           ).rowCount !== 0;
-      } else {
+      } else if (credential.kind === 'identity') {
         const m = signInMethods;
-        const [identity] = await tx
-          .delete(m)
-          .where(and(eq(m.accountId, subject), eq(m.legacyCredentialRef, ref)))
-          .returning({ provider: m.provider, subject: m.providerSubject });
-        if (identity) {
-          effectiveRef = identityRef(identity.provider, identity.subject);
+        const identities = await tx.delete(m).where(and(eq(m.accountId, subject), or(
+          and(isNull(m.legacyCredentialRef), eq(m.provider, credential.provider),
+            inArray(m.providerSubject, providerSubjectKeys(credential.provider, credential.provider_subject))),
+          eq(m.legacyCredentialRef, ref)
+        ))).returning({ provider: m.provider, subject: m.providerSubject });
+        for (const identity of identities) {
+          const removedRef = identityRef(identity.provider, identity.subject);
+          if (effectiveRef === null || !removedRef.equals(ref)) effectiveRef = removedRef;
           removed = true;
         }
       }
@@ -146,7 +148,7 @@ export async function syncCredentialRemoval(
     if (method === 'passkey' && !methods.passkey) strongestClassLost = 'passkey';
     else if (method === 'workos' && (methods.ssoRequired || !methods.passkey) && !methods.sso)
       strongestClassLost = 'sso';
-    quarantine = !account.recovery && (strongestClassLost !== null || !methods.usable);
+    quarantine = !account.recovery && (quarantine || strongestClassLost !== null || !methods.usable);
   }
   if (!deleted) {
     const f = credentialRemovalFences;

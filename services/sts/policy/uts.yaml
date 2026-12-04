@@ -25,6 +25,11 @@ secrets:
   - UTS_TURNSTILE_SECRET_KEY
   - ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY
 environmentGrants:
+  staging:
+    audiences:
+      - web
+    scopes:
+      - web:uts-sign-in.resolve
   production:
     audiences:
       - web
@@ -32,5 +37,6 @@ environmentGrants:
       - web:security-analysis.principal.resolve
       - web:work-grant-link.validate
       - web:bot-link.validate
+      - web:uts-sign-in.resolve
     secrets:
       - UTS_RUNTIME_DELEGATION_PEPPER

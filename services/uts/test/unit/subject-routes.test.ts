@@ -4,6 +4,7 @@ import {
   SubjectOperationAnswerSchema,
   UTS_ACCOUNT_IMPORT_CONTINUITY_PATH,
   UTS_ACCOUNT_IMPORT_SCOPE,
+  UTS_ACCOUNT_IMPORT_PATH,
   UTS_SUBJECT_OPERATIONS,
   UTS_UNCONFIRMED_MAILBOX_PATH,
 } from '@kilocode/uts-contracts';
@@ -53,6 +54,7 @@ type Stub = {
   publish?: 'published' | 'unpublished';
   sso?: SyncRow | Error;
   credentialRemoval?: SyncRow;
+  mirror?: { outcome: 'imported'; feedEntries: FeedEntry[] };
 };
 
 function deps(stub: Stub = {}): InternalDeps & {
@@ -71,8 +73,9 @@ function deps(stub: Stub = {}): InternalDeps & {
     async importAccount() {
       return { outcome: 'imported' };
     },
-    async readGuidedImportStatus() {
-      return false;
+    async reconcileWebAccount() {
+      if (stub.mirror) return stub.mirror;
+      throw new Error('Unexpected Web reconcile');
     },
     async syncPrimaryEmail() {
       return { outcome: 'retry_later', error: 'email_taken' };
@@ -127,6 +130,7 @@ function deps(stub: Stub = {}): InternalDeps & {
     serviceTokens: tokens,
     canary: { environment: 'development', appUserId: null },
     subjects,
+    importSubjects: subjects,
     published,
     ssoSyncs,
     removals,
@@ -563,10 +567,12 @@ describe('import, authority sync and app events', () => {
       ...deps(),
       canary: { environment: 'production', appUserId: canaryId },
     };
+    const importer = canaryDeps.importSubjects;
+    if (!importer) throw new Error('Canary import fixture missing');
     const unopened: InternalDeps = {
       ...canaryDeps,
-      subjects: {
-        ...(canaryDeps.subjects as SubjectDeps),
+      importSubjects: {
+        ...importer,
         subjects: () => {
           throw new Error('the store must not open for a refused import');
         },
@@ -793,4 +799,23 @@ it('requires the unconfirmed mailbox discriminator only on the protected route',
   expect((await call(post(UTS_UNCONFIRMED_MAILBOX_PATH, unconfirmed, token), deps())).status).toBe(
     409
   );
+});
+
+it('only enables mirror writes for a scoped Web caller and acknowledges the exact version', async () => {
+  const body = { mode: 'web_mirror', app_user_id: 'oauth/existing', status: 'deleted', source_version: 40 };
+  const post = (workload: string, deps: InternalDeps, path = UTS_ACCOUNT_IMPORT_PATH) =>
+    handleInternalRequest(new Request(`${ISSUER}${path}`, {
+      method: 'POST', headers: { authorization: `Bearer ${workload} ${UTS_ACCOUNT_IMPORT_SCOPE}` },
+      body: JSON.stringify(body),
+    }), path, deps);
+  expect((await post('web', deps()))?.status).toBe(503);
+  expect((await post('web', { ...deps(), importSubjects: null, webAccountCopyEnabled: true }))?.status).toBe(503);
+  expect((await post('staff', { ...deps(), webAccountCopyEnabled: true }))?.status).toBe(403);
+  const publishing = deps({ publish: 'unpublished', mirror: { outcome: 'imported', feedEntries: [entry] } });
+  expect((await post('web', { ...publishing, webAccountCopyEnabled: true }))?.status).toBe(503);
+  const response = await post('web', {
+    ...deps({ mirror: { outcome: 'imported', feedEntries: [entry] } }), webAccountCopyEnabled: true,
+  });
+  expect(response?.status).toBe(200);
+  expect(await response?.json()).toEqual({ outcome: 'imported', account_id: body.app_user_id, source_version: 40 });
 });

@@ -1138,25 +1138,15 @@ provider, SSO or email sign-in ends in a browser session (`__Host-uts_session`, 
 returns to the page that offered it, so an authorization request then issues its code
 (`src/signin/handoff.ts`).
 
-With `UTS_BROWSER_SESSIONS=on` (the switch Web reads under the same name), the `kilo-web`
-authorization is served, and a verified sign-in with an unknown subject offers **Use previous
-sign-in** at the configured `UTS_GUIDED_WEB_ORIGIN`. It does not create an account or attach a
-method by email. Existing methods and the signed-in confirmation for adding a method keep working.
-Account creation is an explicit choice on Web ("Create an account"). Without the switch the
-`kilo-web` authorization answers `503 temporarily_unavailable`, so Web never signs a browser in
-while this Worker could still create an account Web cannot admit. Leave the switch unset until Web
-is ready to guide returning users and is the only enrollment authority, including for addresses
-already present only in UTS. An absent or invalid Web origin does not restore automatic account
-creation.
+`UTS_BROWSER_SESSIONS=on` serves the `kilo-web` authorization and keeps account creation on Web.
+With `UTS_LAZY_SIGN_IN_IMPORT=on`, an exact provider subject that has not been copied to UTS can
+sign in as its existing Web account. A provider email cannot attach a method. If that email already
+belongs to an account, the issuer directs the user to an existing method or a separate email
+sign-in link. A new identity and email proceed to the ordinary Web signup page.
 
-For reconnects, Web authenticates the account before it requests a guided attempt. Only the Web
-workload can start a reconnect, retrieve the observation, and authorize a return to a pending
-sign-in. The callback sends a receipt only in a POST body; Web may retry that receipt while the
-attempt is active. Each pending sign-in has its own short-lived browser cookie and opaque selector.
-After import, a Web form POST with the exact browser cookie and completion capability returns to
-that sign-in once; a top-level GET cannot spend it. Web never supplies the client's redirect.
-WorkOS reconnects require a single synced active connection for the same organization and a
-verified company domain; Web checks that the account is still a member before import.
+The loopback browser proof is `scripts/lazy-signin-e2e.ts`. Run it in an isolated checkout with
+egress disabled outside loopback, a local migrated Web database (`UTS_E2E_WEB_DB_URL`), and a
+local identity store (`UTS_E2E_ADMIN_URL`, provisioned by `dev/local/auth/identity-db.sh`).
 
 In production the passkey's relying-party id is the app host (`WEBAUTHN_RP_ID`), so on the issuer
 host a passkey ceremony needs the browser's WebAuthn related-origin support (design 5.14). Staging
@@ -1570,9 +1560,7 @@ proof names one). The web app calls `POST <issuer>/internal/...` with an STS tok
 
 Production admits the web app on exactly the two identity-import scopes above
 (`uts:accounts.import`, `uts:accounts.read`). This change opens no additional `/internal/` route.
-The existing gates are unchanged: guided migration for the web app on its own scopes, web
-authority admission, and the bot-token policy allowlist. Its only exchange caller is the broker
-(`kilo-mcp`, scope `uts:token-exchange`), in every environment.
+The other gates govern Web authority writes, bot tokens, and broker exchanges separately.
 
 The deployed token check uses `@kilocode/verify`. A missing identity-store binding or unavailable
 dependency is not a negative account check. The local development entry also accepts a stand-in
@@ -1748,7 +1736,7 @@ provider-side changes that were not recorded as updated evidence.
 **Bulk account receipt.** Leave `UTS_ACCOUNT_IMPORT_BULK_RECEIVER` off until the Web lifecycle
 sender and precommit holds are qualified. A request outside the canary is eligible only when
 authority sync, credential removal, `UTS_AUTHORITY_HOLD_MODE`, `UTS_WEB_AUTHORITY_CALLERS`, and
-the guided sign-in guard with a valid Web origin are all on. The `web` workload must separately
+Web browser sign-in are all on. The `web` workload must separately
 receive the necessary STS grants. A signed, scoped `POST /internal/authority/readiness/heartbeat`
 from the healthy Web hold sender records readiness for 150 seconds. The same scope protects
 `POST /internal/authority/readiness/check`; checks do not renew it. Both paths accept only `{}`.
@@ -1992,6 +1980,7 @@ secrets have no Worker secret (Production sign-in providers).
 |---|---|---|
 | `IDENTITY_STORE` | Hyperdrive binding | The identity store's primary config (design 5.2); unset, no OAuth or sign-in endpoint is served |
 | `IDENTITY_STORE_PAT` | Hyperdrive binding | The PAT lookup config (logins `uts_pat_a`, `uts_pat_b`); unset, no PAT lookup is served |
+| `IDENTITY_STORE_IMPORT` | Hyperdrive binding | Separate primary config using `uts_import`, exclusively for account import; absent, import fails closed. Production prerequisite: provision that login's password and bind its distinct Hyperdrive config before enabling copy. |
 | `IDENTITY_STORE_REPLICA` | Hyperdrive binding | The read-replica config (logins `uts_reader_a`, `uts_reader_b`) for the account views |
 | `WEBAUTHN_RP_ID` | var | The relying-party id: the app host whose passkeys users hold in production (`app.kilo.ai`); the issuer host in staging (`uts-staging.kiloapps.io`), which keeps its own passkeys |
 | `WEBAUTHN_ORIGINS` | var | The issuer origin; in production the app host must list it in `/.well-known/webauthn` (WebAuthn related origins, design 5.14) before its passkeys work here |

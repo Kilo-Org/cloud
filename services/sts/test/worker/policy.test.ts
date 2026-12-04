@@ -34,8 +34,21 @@ const WEB_BASE_SCOPES = [
   'o11y:alerting.write',
 ];
 
-const WEB_STAGING_AUDIENCES = ['usage-ingest', 'o11y', 'uts-feed'];
-const WEB_STAGING_SCOPES = [...WEB_BASE_SCOPES, 'uts-feed:revocation.read'];
+const WEB_STAGING_AUDIENCES = ['usage-ingest', 'o11y', 'uts-feed', 'uts'];
+const WEB_STAGING_UTS_SCOPES = [
+  'uts:accounts.import',
+  'uts:accounts.read',
+  'uts:browser-sessions.end',
+  'uts:authority.sync',
+  'uts:subjects.revoke',
+  'uts:device-sessions.end',
+  'uts:api-credentials.revoke',
+];
+const WEB_STAGING_SCOPES = [
+  ...WEB_BASE_SCOPES,
+  'uts-feed:revocation.read',
+  ...WEB_STAGING_UTS_SCOPES,
+];
 
 /** The shipped ai-gateway policy's grants in every environment. */
 const GATEWAY_BASE_SCOPES = [
@@ -255,9 +268,6 @@ const WEB_PRODUCTION_SCOPES = [
   'uts:subjects.revoke',
   'uts:device-sessions.end',
   'uts:api-credentials.revoke',
-  'uts:accounts.guided.start',
-  'uts:accounts.guided.claim',
-  'uts:accounts.guided.resume',
   'uts:discord-stream.issue',
   'ai-attribution:admin.read',
   'ai-attribution:admin.write',
@@ -1729,14 +1739,12 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'web:security-analysis.principal.resolve': 'UTS',
     'web:work-grant-link.validate': 'UTS',
     'web:bot-link.validate': 'UTS bot enrollment verification',
+    'web:uts-sign-in.resolve': 'UTS exact Web account lookup',
     'uts:bot-token.mint': 'UTS',
     'uts:ci-bot-account.provision': 'UTS',
     'uts:accounts.import': 'UTS',
     'uts:accounts.read': 'UTS',
     'uts:grants.live.read': 'UTS',
-    'uts:accounts.guided.start': 'UTS',
-    'uts:accounts.guided.claim': 'UTS',
-    'uts:accounts.guided.resume': 'UTS',
     'uts:sandbox-grant.issue': 'UTS sandbox grant; no shipped grant',
     'uts:sandbox-token.mint': 'UTS sandbox broker mint; no shipped grant',
     'uts:runtime-handle.issue': 'UTS sandbox-local handle',
@@ -1982,27 +1990,7 @@ describe('the shipped kilo-mcp policy', () => {
 describe('UTS account grants of the shipped web policy (D151)', () => {
   const ACCOUNT_SCOPES = [STS_UTS_ACCOUNTS_IMPORT.scope, STS_UTS_ACCOUNTS_READ.scope];
   const CI_BOT_PROVISION_SCOPE = 'uts:ci-bot-account.provision';
-  const GUIDED_SCOPES = [
-    'uts:accounts.guided.start',
-    'uts:accounts.guided.claim',
-    'uts:accounts.guided.resume',
-  ];
-  /**
-   * Every uts scope web holds besides the grant liveness read: the account pair, CI bot account
-   * provisioning, its own sign out everywhere, and the guided account migration calls of the Web
-   * sign-in.
-   */
-  const WEB_UTS_SCOPES = [
-    ...ACCOUNT_SCOPES,
-    CI_BOT_PROVISION_SCOPE,
-    'uts:browser-sessions.end',
-    'uts:authority.sync',
-    'uts:subjects.revoke',
-    'uts:device-sessions.end',
-    'uts:api-credentials.revoke',
-    ...GUIDED_SCOPES,
-  ];
-  const WEB_PREVIEW = { customEnvironmentId: 'env_AWLwIFdyYSjUqXEoh7aH9E8Kg39b' } as const;
+  const WEB_UTS_SCOPES = [...WEB_STAGING_UTS_SCOPES, CI_BOT_PROVISION_SCOPE];
 
   it('registers both scopes under the uts audience', () => {
     expect(STS_UTS_ACCOUNTS_IMPORT.audience).toBe('uts');
@@ -2010,7 +1998,7 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
     expect(STS_SCOPE_REGISTRY.uts.scopes).toEqual(expect.arrayContaining(ACCOUNT_SCOPES));
   });
 
-  it('grants only the account scopes, root revocation, live grant reads, the browser-session end, guided migration, CI bot provisioning and the Discord stream issue to Web under uts', () => {
+  it('grants only the declared UTS scopes to Web', () => {
     const production = policyFor('production', 'web');
     expect(production?.audiences).toContain('uts');
     expect(production?.scopes.filter(scope => scope.startsWith('uts:'))).toEqual([
@@ -2023,7 +2011,6 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
       'uts:subjects.revoke',
       'uts:device-sessions.end',
       'uts:api-credentials.revoke',
-      ...GUIDED_SCOPES,
       'uts:discord-stream.issue',
     ]);
   });
@@ -2033,25 +2020,8 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
       .forEnvironment(environment)
       .filter(policy => WEB_UTS_SCOPES.some(scope => policy.scopes.includes(scope)))
       .map(policy => policy.workload);
-    expect(holders).toEqual(environment === 'production' ? ['web'] : []);
+    expect(holders).toEqual(['web']);
   });
-
-  it.each(STS_ENVIRONMENTS)(
-    'grants guided migration to web in production only (%s)',
-    environment => {
-      expect(STS_SCOPE_REGISTRY.uts.scopes).toEqual(expect.arrayContaining(GUIDED_SCOPES));
-      const holders = policyIndex
-        .forEnvironment(environment)
-        .filter(policy => policy.scopes.some(scope => GUIDED_SCOPES.includes(scope)))
-        .map(policy => ({
-          workload: policy.workload,
-          scopes: policy.scopes.filter(scope => GUIDED_SCOPES.includes(scope)),
-        }));
-      expect(holders).toEqual(
-        environment === 'production' ? [{ workload: 'web', scopes: GUIDED_SCOPES }] : []
-      );
-    }
-  );
 
   it.each(STS_ENVIRONMENTS)('registers but does not grant sandbox authority in %s', environment => {
     const sandbox = ['uts:sandbox-grant.issue', 'uts:sandbox-token.mint'];
@@ -2078,15 +2048,11 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
     }
   });
 
-  it('keeps preview and the custom staging environment on staging, which grants neither', () => {
-    for (const environment of ['preview', WEB_PREVIEW] as const) {
-      expect(vercelStsEnvironments(environment)).toEqual(['staging']);
-      const staging = policyFor('staging', 'web');
-      expect(staging?.audiences ?? []).not.toContain('uts');
-      expect(staging?.scopes ?? []).not.toEqual(
-        expect.arrayContaining([...ACCOUNT_SCOPES, CI_BOT_PROVISION_SCOPE])
-      );
-    }
+  it('grants the copy and lifecycle scopes, but no other UTS scopes, in custom staging', () => {
+    const staging = policyIndex.get('staging', 'web', 'custom:env_AWLwIFdyYSjUqXEoh7aH9E8Kg39b');
+    expect(staging?.audiences).toContain('uts');
+    expect(staging?.scopes.filter(scope => scope.startsWith('uts:'))).toEqual(WEB_STAGING_UTS_SCOPES);
+    expect(policyIndex.get('staging', 'web', 'preview')).toBeNull();
   });
 });
 

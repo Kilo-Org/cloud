@@ -511,6 +511,7 @@ type ScopedBrowserSession = {
   expires: string | null;
   handle: string | null;
   ended?: 'none' | 'pending' | null;
+  authProvider?: string;
 };
 
 const ScopedLegacyClaims = z.object({
@@ -519,6 +520,7 @@ const ScopedLegacyClaims = z.object({
   webSessionId: z.uuid(),
   authenticatedAt: z.int().nonnegative(),
   isNewUser: z.boolean(),
+  authProvider: z.string(),
   ssoSourceOrganizationId: z.string().optional(),
   iat: z.int(),
   exp: z.int(),
@@ -610,6 +612,7 @@ async function resolveScopedBrowserSession(
     family: 'nextauth',
     expires: new Date(current.expires_at).toISOString(),
     handle: null,
+    authProvider: token.data.authProvider,
   };
 }
 

@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { once } from 'node:events';
+import { parseEnv } from 'node:util';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import pg from 'pg';
 import { chromium, type BrowserContext, type Page } from 'playwright';
@@ -200,7 +201,7 @@ async function existingAccountPrompt(page: Page, identity: Identity) {
   const alert = page.getByRole('alert').filter({ hasText: /You already have a Kilo account with this email/ });
   await alert.waitFor();
   const notice = await alert.textContent();
-  assert(notice?.includes(`${identity.email[0]}•••@example.test`), 'the prompt masks the email');
+  assert(notice?.includes(`${identity.email[0]}…@example.test`), 'the prompt masks the email');
   assert(!notice?.includes(identity.email), 'the prompt does not disclose the address');
 }
 
@@ -225,7 +226,6 @@ try {
       UTS_BROWSER_SESSIONS: 'on',
       UTS_LAZY_SIGN_IN_IMPORT: 'on',
       UTS_WEB_ACCOUNT_COPY: 'on',
-      UTS_LAZY_SIGN_IN_WEB_ORIGIN: web,
       SIGNIN_GOOGLE_CLIENT_ID: clients.google,
       SIGNIN_LINKEDIN_CLIENT_ID: clients.linkedin,
       SIGNIN_DEV_ENDPOINTS: JSON.stringify({ oidc: { google: endpoints, linkedin: endpoints } }),
@@ -253,10 +253,15 @@ try {
 
   const fonts = join(scratch, 'fonts.cjs');
   await writeFile(fonts, "module.exports = new Proxy({}, { get: () => '/* offline fonts */' });\n");
+  const webEnv = parseEnv(await readFile(join(root, '.env.local'), 'utf8'));
   launch('Web', app, process.execPath, [
-    '--env-file=../../.env.local', './node_modules/next/dist/bin/next', 'dev', '--hostname', '127.0.0.1', '--port', '3000',
+    './node_modules/next/dist/bin/next', 'dev', '--hostname', '127.0.0.1', '--port', '3000',
   ], {
+    ...webEnv,
     ...secretEnv,
+    NODE_OPTIONS: '--dns-result-order=ipv4first',
+    APP_URL_OVERRIDE: web,
+    PORT: '3000',
     NEXTAUTH_URL: web,
     POSTGRES_URL: webDatabase.href,
     POSTGRES_SCRIPT_URL: webDatabase.href,

@@ -157,9 +157,20 @@ const UPDATE_COLUMN: Partial<Record<string, string>> = {
 };
 
 const RETENTION_TABLES = ['known_devices', 'known_networks', 'notices', 'revocations', 'sign_ins'];
+const AUTHORITY_CREDENTIAL_DELETES = ['sign_in_methods', 'passkey_credentials'];
 
-const SSO_COLUMN_GRANTS = {
-  accounts: { UPDATE: ['id', 'status', 'blocked_at', 'status_version', 'updated_at', 'revoked_before'] },
+const AUTHORITY_COLUMN_GRANTS = {
+  accounts: {
+    SELECT: ['credential_import_version', 'credential_recovery_required'],
+    INSERT: [
+      'id', 'primary_email', 'status', 'blocked_at', 'status_version', 'email_version', 'imported_at',
+      'revoked_before', 'credential_import_version',
+    ],
+    UPDATE: [
+      'id', 'status', 'blocked_at', 'status_version', 'updated_at', 'revoked_before', 'primary_email',
+      'email_version', 'credential_recovery_required',
+    ],
+  },
   sso_connections: {
     INSERT: ['org_id', 'workos_connection_id', 'workos_organization_id'],
     UPDATE: ['org_id', 'workos_organization_id', 'status', 'updated_at'],
@@ -174,7 +185,10 @@ const SSO_COLUMN_GRANTS = {
     UPDATE: ['account_id', 'role', 'status', 'removed_at', 'event_version', 'updated_at'],
   },
   org_bot_keys: { UPDATE: ['flagged_at'] },
-  subject_tombstones: { INSERT: ['subject', 'operation', 'reason', 'source_version', 'operation_id'] },
+  subject_tombstones: {
+    SELECT: ['id', 'subject', 'operation', 'reason', 'source_version', 'created_at'],
+    INSERT: ['subject', 'operation', 'reason', 'source_version', 'operation_id'],
+  },
   absent_membership_receipts: {
     SELECT: ['operation_id', 'subject', 'effect_digest'],
     INSERT: ['operation_id', 'subject', 'effect_digest'],
@@ -188,6 +202,24 @@ const SSO_COLUMN_GRANTS = {
     SELECT: ['operation_id', 'intent_id', 'position', 'effect_kind', 'effect_digest', 'settled_result'],
     INSERT: ['operation_id', 'intent_id', 'position', 'effect_kind', 'effect_digest'],
     UPDATE: ['settled_result'],
+  },
+  credential_removal_fences: {
+    SELECT: ['subject', 'target_ref', 'effective_ref', 'source_version', 'legacy_class'],
+    INSERT: ['subject', 'target_ref', 'effective_ref', 'source_version', 'legacy_class'],
+    UPDATE: ['effective_ref', 'source_version', 'legacy_class'],
+  },
+  pending_mailbox_moves: {
+    SELECT: ['subject', 'primary_email', 'source_version'],
+    INSERT: ['subject', 'primary_email', 'source_version'],
+    UPDATE: ['primary_email', 'source_version'],
+  },
+  guided_mailbox_import_proofs: {
+    SELECT: ['account_id', 'mailbox_fingerprint', 'email_version'],
+    INSERT: ['account_id', 'mailbox_fingerprint', 'email_version'],
+  },
+  unconfirmed_mailbox_receipts: {
+    SELECT: ['operation_id', 'subject', 'effect_digest', 'outcome', 'mailbox_action', 'expires_at'],
+    INSERT: ['operation_id', 'subject', 'effect_digest', 'outcome', 'mailbox_action', 'expires_at'],
   },
   web_organization_authority_holds: { UPDATE: ['state', 'effect'] },
 };
@@ -515,7 +547,7 @@ describe.each(['uts_app_a', 'uts_app_b'] as const)('app login %s', login => {
     );
   });
 
-  it.each(APP_SELECT_TABLES.filter(table => !(table in OAUTH_COLUMN_GRANTS) && !(table in SSO_COLUMN_GRANTS) && !OAUTH_GUARDED_DELETES.includes(table)))(
+  it.each(APP_SELECT_TABLES.filter(table => !(table in OAUTH_COLUMN_GRANTS) && !(table in AUTHORITY_COLUMN_GRANTS) && !OAUTH_GUARDED_DELETES.includes(table)))(
     'cannot update the protected column or delete uts.%s directly',
     async table => {
       const app = await db.connect(login);
@@ -524,7 +556,13 @@ describe.each(['uts_app_a', 'uts_app_b'] as const)('app login %s', login => {
         await app.query(`SELECT 1 FROM uts.${table} LIMIT 1`);
         const column = UPDATE_COLUMN[table] ?? 'status';
         const statements = [`UPDATE uts.${table} SET ${column} = ${column} WHERE false`];
-        if (!SIGN_IN_RETENTION_TABLES.includes(table) && !RETENTION_TABLES.includes(table) && table !== 'tickets' && table !== 'browser_sessions') {
+        if (
+          !SIGN_IN_RETENTION_TABLES.includes(table) &&
+          !AUTHORITY_CREDENTIAL_DELETES.includes(table) &&
+          !RETENTION_TABLES.includes(table) &&
+          table !== 'tickets' &&
+          table !== 'browser_sessions'
+        ) {
           statements.push(`DELETE FROM uts.${table} WHERE false`);
         }
         for (const statement of statements) {
@@ -743,8 +781,8 @@ describe('schemas', () => {
   });
 });
 
-describe('table privileges', () => {
-  it('match the matrix for every group role, column grants included', async () => {
+describe('relation privileges', () => {
+  it('matches the table, view, column and sequence grants for every group role', async () => {
     const admin = await db.connect();
     const result = await admin.query<{
       grantee: string; relation: string; privilege: string; grantable: boolean;
@@ -755,9 +793,11 @@ describe('table privileges', () => {
                 acl.privilege_type AS privilege, acl.is_grantable AS grantable
          FROM pg_class AS class
          JOIN pg_namespace AS namespace ON namespace.oid = class.relnamespace
-         CROSS JOIN LATERAL aclexplode(coalesce(class.relacl, acldefault('r', class.relowner))) AS acl
+         CROSS JOIN LATERAL aclexplode(coalesce(class.relacl, acldefault(
+           (CASE WHEN class.relkind = 'S' THEN 's' ELSE 'r' END)::"char", class.relowner
+         ))) AS acl
          LEFT JOIN pg_roles AS grantee ON grantee.oid = acl.grantee
-         WHERE namespace.nspname IN ('uts', 'uts_read') AND class.relkind IN ('r', 'p', 'v')
+         WHERE namespace.nspname IN ('uts', 'uts_read') AND class.relkind IN ('r', 'p', 'v', 'S')
            AND acl.grantee <> class.relowner
          UNION ALL
          SELECT coalesce(grantee.rolname::text, 'PUBLIC'),
@@ -781,6 +821,7 @@ describe('table privileges', () => {
     });
     const expected = [
       ...APP_SELECT_TABLES.map(table => app(`uts.${table}`, 'SELECT')),
+      app('uts.refresh_grants_widget_revision_seq', 'USAGE'),
       app('uts.ci_trust_policies', 'DELETE'),
       app('uts.ci_trust_policies', 'SELECT'),
       ...ciPolicyUpdates.map(column => app(`uts.ci_trust_policies(${column})`, 'UPDATE')),
@@ -814,12 +855,18 @@ describe('table privileges', () => {
         network_email_code_failures: ['client_network', 'failures', 'window_started_at'],
         email_code_limits: ['purpose', 'email_hash', 'hour_started_at', 'day_started_at'],
         email_codes: ['purpose', 'email_hash', 'email', 'link_hash', 'code_hash', 'binder_hash', 'return_to', 'expires_at'],
-        accounts: ['id', 'primary_email'],
-        sign_in_methods: ['account_id', 'provider', 'provider_subject', 'verified_email', 'sso_connection_id', 'gate_pass_id', 'last_used_at'],
+        sign_in_methods: [
+          'account_id', 'provider', 'provider_subject', 'verified_email', 'sso_connection_id',
+          'gate_pass_id', 'last_used_at', 'added_at', 'legacy_credential_ref',
+        ],
         webauthn_challenges: ['challenge_hash', 'ceremony', 'rp_id', 'account_id', 'browser_session_id', 'user_handle', 'expires_at'],
         gate_passes: ['account_id', 'browser_session_id', 'device_session_id', 'tier', 'action', 'satisfied_by', 'expires_at', 'status', 'consumed_at'],
         step_ups: ['account_id', 'browser_session_id', 'purpose', 'passkey_credential_id', 'expires_at'],
-        passkey_credentials: ['account_id', 'credential_id', 'public_key', 'sign_count', 'aaguid', 'transports', 'backup_eligible', 'backed_up', 'rp_id', 'name', 'user_handle', 'gate_pass_id'],
+        passkey_credentials: [
+          'account_id', 'credential_id', 'public_key', 'sign_count', 'aaguid', 'transports',
+          'backup_eligible', 'backed_up', 'rp_id', 'name', 'user_handle', 'gate_pass_id', 'added_at',
+          'imported_at',
+        ],
         app_attest_keys: ['key_id', 'public_key', 'sign_count'],
         code_attestations: ['code_hash', 'attestation_type', 'key_id', 'claim_id'],
         sign_in_flows: ['state_hash', 'provider', 'binder_hash', 'intent', 'link_session_id', 'gate_pass_id', 'sso_connection_id', 'return_to', 'expires_at'],
@@ -829,8 +876,9 @@ describe('table privileges', () => {
       ),
       ...['app_attest_keys', 'code_attestations', 'sign_in_flows'].flatMap(table => [app(`uts.${table}`, 'SELECT'), app(`uts.${table}`, 'DELETE')]),
       ...SIGN_IN_RETENTION_TABLES.map(table => app(`uts.${table}`, 'DELETE')),
-      ...['subject', 'primary_email'].map(column => app(`uts.pending_mailbox_moves(${column})`, 'SELECT')),
-      ...['subject', 'target_ref', 'effective_ref'].map(column => app(`uts.credential_removal_fences(${column})`, 'SELECT')),
+      ...AUTHORITY_CREDENTIAL_DELETES.map(table => app(`uts.${table}`, 'DELETE')),
+      app('uts.sign_in_methods(legacy_credential_ref)', 'SELECT'),
+      app('uts.passkey_credentials(imported_at)', 'SELECT'),
       ...Object.entries({
         personal_access_tokens: ['status', 'revoked_at', 'revoke_reason'],
         org_bot_keys: ['status', 'revoked_at', 'revoked_by', 'kept_at', 'kept_by'],
@@ -924,7 +972,7 @@ describe('table privileges', () => {
         'sso_organization_id', 'parent_grant_id', 'derivation_scope'].map(column =>
           app(`uts.work_sources(${column})`, 'INSERT')
       ),
-      ...Object.entries(SSO_COLUMN_GRANTS).flatMap(([table, grants]) =>
+      ...Object.entries(AUTHORITY_COLUMN_GRANTS).flatMap(([table, grants]) =>
         Object.entries(grants).flatMap(([privilege, columns]) =>
           columns.map(column => app(`uts.${table}(${column})`, privilege))
         )
@@ -990,6 +1038,7 @@ describe('table privileges', () => {
       ...['environment', 'flow_id', 'binder_hash', 'expires_at', 'return_to'].map(column =>
         app(`uts.guided_signin_continuations(${column})`, 'INSERT')
       ),
+      app('uts.guided_signin_continuations(expires_at)', 'UPDATE'),
       ...['environment', 'intent_id', 'flow_id', 'account_id', 'resume_hash'].flatMap(column => [
         app(`uts.guided_resume_grants(${column})`, 'SELECT'),
         app(`uts.guided_resume_grants(${column})`, 'INSERT'),
@@ -1001,7 +1050,10 @@ describe('table privileges', () => {
       app('uts.subject_operations', 'DELETE'),
       app('uts.unconfirmed_mailbox_receipts', 'DELETE'),
       app('uts.app_account_events', 'DELETE'),
-      ...['operation_id', 'operation', 'target', 'feed_entries', 'expires_at'].map(column =>
+      ...[
+        'operation_id', 'operation', 'target', 'feed_entries', 'expires_at', 'source_version',
+        'credential_target_ref', 'credential_recovery_required',
+      ].map(column =>
         app(`uts.subject_operations(${column})`, 'SELECT')
       ),
       ...[
@@ -1011,14 +1063,14 @@ describe('table privileges', () => {
         'source_version',
         'feed_entries',
         'expires_at',
+        'credential_target_ref',
+        'credential_recovery_required',
       ].map(column => app(`uts.subject_operations(${column})`, 'INSERT')),
-      ...['operation_id', 'expires_at'].map(column =>
-        app(`uts.unconfirmed_mailbox_receipts(${column})`, 'SELECT')
-      ),
       ...['intent_id', 'subject', 'state', 'batch_digest', 'applied_count'].map(column =>
         app(`uts.authority_holds(${column})`, 'SELECT')
       ),
-      ...['subject', 'reason'].map(column => app(`uts.subject_tombstones(${column})`, 'SELECT')),
+      app('uts.subject_tombstones', 'DELETE'),
+      app('uts.pending_mailbox_moves', 'DELETE'),
       app('uts.accounts', 'DELETE'),
       app('uts.credential_removal_fences', 'DELETE'),
       ...['environment', 'fresh_until', 'generation'].map(column =>

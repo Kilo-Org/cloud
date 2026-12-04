@@ -58,7 +58,6 @@
     "UTS_WEB_AUTHORITY_CALLERS": "on",
     // Web owns browser exposure and starts sending only after these receivers are deployed.
     "UTS_BROWSER_SESSIONS": "on",
-    "UTS_ACCOUNT_IMPORT_BULK_RECEIVER": "on",
     // The bot-token mint (src/bot-token/policy.ts) admits each caller only for its pinned bot
     // account and organization. The benchmark Worker gets the four destination scopes its split
     // debug CLI and catalog reads need. Bouncer Watch gets Gateway inference and its own

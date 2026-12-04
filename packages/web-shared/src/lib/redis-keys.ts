@@ -45,6 +45,9 @@ export const partnerUpstreamErrorRedisKey = (digest: string) =>
 export const enkryptCallsMinuteRedisKey = (minute: number) =>
   redisKey(`enkrypt:calls:v1:${minute}`);
 
+export const autoRoutingPreviewRedisKey = (userId: string, minute: number) =>
+  redisKey(`auto-routing:preview:v1:${userId}:${minute}`);
+
 export const nonTrialEnterpriseRedisKey = (organizationId: string) =>
   redisKey(`organization:non-trial-enterprise:${organizationId}`);
 

@@ -103,7 +103,7 @@ export type GatewayCaller = SignedInGatewayCaller | AnonymousGatewayCaller | Rej
  * `gatewayValidatedBotRateLimitRejection` charges the account afterwards.
  */
 export async function gatewayAccountRateLimitRejection(
-  request: NextRequest,
+  request: Pick<Request, 'headers' | 'url'>,
   ipAddress: string | undefined,
   gatewayBearer?: GatewayBearer
 ): Promise<NextResponse | null> {

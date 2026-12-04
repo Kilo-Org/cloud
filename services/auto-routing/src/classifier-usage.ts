@@ -1,4 +1,4 @@
-import type { MirrorPayload } from '@kilocode/auto-routing-contracts';
+import type { AutoRoutingPreviewRequest, MirrorPayload } from '@kilocode/auto-routing-contracts';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   UsageRecordRequestSchema,
@@ -22,7 +22,7 @@ import { ZodError } from 'zod';
 import type { DecisionScope } from './decision-cache';
 import { readAutoRoutingSecret } from './secrets';
 
-export type ClassifierCallKind = 'sync' | 'background' | 'speculative';
+export type ClassifierCallKind = 'sync' | 'background' | 'speculative' | 'preview';
 
 export type ClassifierUsageIdentity = {
   scope: DecisionScope;
@@ -34,6 +34,7 @@ export type ClassifierUsageIdentity = {
   requestStart: string;
   // The auto model the request named: a platform router or a custom router model ID.
   requestedModel: string;
+  bouncerSpendWatch?: AutoRoutingPreviewRequest['bouncerSpendWatch'];
 };
 
 type ClassifierUsageEnv = Pick<
@@ -70,11 +71,13 @@ export async function buildClassifierUsage(
     ])
   );
   const id = deterministicUuidV7(requestStartMilliseconds(identity.requestStart), hash);
+  const cost = Math.round(costUsd * 1_000_000);
+  const spendWatch = identity.bouncerSpendWatch;
   return UsageRecordRequestSchema.parse({
     core: {
       id,
       kilo_user_id: clean(payload.userId),
-      cost: Math.round(costUsd * 1_000_000),
+      cost,
       input_tokens: 0,
       output_tokens: 0,
       cache_write_tokens: 0,
@@ -118,13 +121,19 @@ export async function buildClassifierUsage(
       auto_model: clean(identity.requestedModel.toLowerCase()),
       reasoning_setting: null,
       inference_region: null,
-      market_cost: Math.round(costUsd * 1_000_000),
+      market_cost: cost,
       non_inference_cost: null,
       is_free: false,
       system_prompt_kind: null,
     },
     prior_microdollar_usage: 0,
     posthog_distinct_id: null,
+    ...(spendWatch && {
+      bouncer_usage_event: {
+        request_id: spendWatch.requestId,
+        payload: { ...spendWatch, costMicrodollars: cost },
+      },
+    }),
   });
 }
 

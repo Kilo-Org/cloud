@@ -14,20 +14,20 @@
  * keep it for inspection.
  */
 
+import { execFileSync } from 'node:child_process';
+import { createHmac } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { createDrizzleClient, kilocode_users, sql } from '@kilocode/db';
-import { SESSION_INGEST_DEV_CONNECTIONS_MANAGE_SCOPE } from '@kilocode/uts-contracts';
 import { eq } from 'drizzle-orm';
 import {
   ensureTestUser,
   loadDevVars,
   loadRepoEnvFiles,
 } from '../../../services/cloud-agent-next/test/e2e/auth.js';
-import { localUtsAccessToken } from '../../seed/lib/local-user-token.js';
 import {
   DEFAULT_CONFIG,
   collectUntilTerminal,
@@ -40,6 +40,7 @@ import {
   type DriverConfig,
 } from '../../../services/cloud-agent-next/test/e2e/client.js';
 import { cleanupRemoteSession } from '../../../services/cloud-agent-next/test/e2e/scenarios-shared.js';
+import { waitForHttp } from './readiness.js';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const serviceDir = path.join(repoRoot, 'services/cloud-agent-next');
@@ -49,15 +50,38 @@ const evidenceDir = path.resolve(
   process.env.CLOUD_AGENT_CHECK_EVIDENCE_DIR ?? '.e2e-evidence/cloud-agent-check'
 );
 const TURN_BUDGET_MS = 240_000;
-// The local UTS fixture mints tokens only for the reserved example domains.
+// A reserved example domain keeps the check account obviously synthetic.
 const CHECK_EMAIL = 'cloud-agent-local-check@example.com';
 
 type ManifestService = { name: string; port: number };
-type Manifest = { services: ManifestService[] };
+type Manifest = { session?: string; services: ManifestService[] };
+
+const START_COMMAND = '`KILO_PORT_OFFSET=auto pnpm dev:start --no-attach cloud-agent`';
 
 function readManifest(): Manifest {
   const manifestPath = path.join(repoRoot, 'dev/logs/manifest.json');
-  return JSON.parse(readFileSync(manifestPath, 'utf8')) as Manifest;
+  try {
+    return JSON.parse(readFileSync(manifestPath, 'utf8')) as Manifest;
+  } catch {
+    throw new Error(
+      `No local stack manifest at ${manifestPath}. Start the stack with ${START_COMMAND}.`
+    );
+  }
+}
+
+/**
+ * `dev:start` keeps its services in a tmux session, so a missing session means
+ * the stack is stopped rather than still starting. Without tmux, the caller
+ * falls back to the bounded readiness wait.
+ */
+function stackSessionState(session: string | undefined): 'running' | 'stopped' | 'unknown' {
+  if (!session) return 'unknown';
+  try {
+    execFileSync('tmux', ['has-session', '-t', session], { stdio: 'ignore' });
+    return 'running';
+  } catch (error) {
+    return (error as { code?: string }).code === 'ENOENT' ? 'unknown' : 'stopped';
+  }
 }
 
 function portOf(manifest: Manifest, name: string): number {
@@ -71,17 +95,11 @@ function portOf(manifest: Manifest, name: string): number {
   return service.port;
 }
 
-async function requireUp(url: string, label: string): Promise<void> {
-  let response: Response;
-  try {
-    response = await fetch(url, { signal: AbortSignal.timeout(5_000) });
-  } catch {
-    throw new Error(
-      `${label} is not reachable at ${url}. Start the local stack with ` +
-        '`KILO_PORT_OFFSET=auto pnpm dev:start --no-attach cloud-agent`.'
-    );
-  }
-  if (!response.ok) throw new Error(`${label} answered ${response.status} at ${url}.`);
+async function requireReady(url: string, label: string, requireOk = true): Promise<void> {
+  await waitForHttp(url, label, {
+    requireOk,
+    onWait: message => console.log(message),
+  });
 }
 
 type CheckPage = {
@@ -195,6 +213,14 @@ async function withDb<T>(fn: (db: ReturnType<typeof createDrizzleClient>['db']) 
   }
 }
 
+async function deleteSessionRow(userId: string, sessionId: string) {
+  await withDb(async db => {
+    await db.execute(
+      sql`delete from cli_sessions_v2 where session_id = ${sessionId} and kilo_user_id = ${userId}`
+    );
+  });
+}
+
 async function setSessionTitle(userId: string, sessionId: string, title: string) {
   await withDb(async db => {
     await db.execute(
@@ -220,11 +246,34 @@ async function openCliSocket(url: string): Promise<CliSocket> {
     } catch (error) {
       socket.close();
       lastError = error instanceof Error ? error : new Error(String(error));
-      // The UTS key set and feed warm up lazily, so the first upgrade can race their bootstrap.
+      // The local STS bundle warms lazily, so the first upgrade can race its first secret read.
       await new Promise(resolve => setTimeout(resolve, 1_000));
     }
   }
   throw lastError ?? new Error('CLI socket failed to open');
+}
+
+/**
+ * A legacy Kilo user token for the local CLI socket. The browser relay uses the
+ * same legacy credential path locally, so the check needs no UTS fixture.
+ */
+function mintCliToken(
+  user: { id: string; api_token_pepper?: string | null },
+  secret: string
+): string {
+  const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
+  const now = Math.floor(Date.now() / 1000);
+  const header = encode({ alg: 'HS256', typ: 'JWT' });
+  const payload = encode({
+    env: 'development',
+    kiloUserId: user.id,
+    apiTokenPepper: user.api_token_pepper ?? null,
+    version: 3,
+    iat: now,
+    exp: now + 600,
+  });
+  const signature = createHmac('sha256', secret).update(`${header}.${payload}`).digest('base64url');
+  return `${header}.${payload}.${signature}`;
 }
 
 function sendHeartbeat(socket: CliSocket, sessionId: string, title: string) {
@@ -283,8 +332,15 @@ async function main(): Promise<void> {
   console.log(`web ${webUrl}`);
   console.log(`session ingest :${sessionIngestPort}`);
 
-  await requireUp(`${workerUrl}/health`, 'cloud-agent-next');
-  await requireUp(`${webUrl}/`, 'the web app');
+  if (stackSessionState(manifest.session) === 'stopped') {
+    throw new Error(
+      `The local stack session "${manifest.session}" is not running. Start it with ${START_COMMAND}.`
+    );
+  }
+  await requireReady(`${workerUrl}/health`, 'cloud-agent-next');
+  // The signed-out root answers 307 to the sign-in page; any answer means Next serves.
+  await requireReady(`${webUrl}/`, 'the web app', false);
+  await requireReady(fakeLlmUrl, 'fake-llm', false);
 
   const devVars = loadDevVars(serviceDir);
   const user = await ensureTestUser(undefined, CHECK_EMAIL, { funded: true });
@@ -309,6 +365,7 @@ async function main(): Promise<void> {
       'cloud-agent-check',
       previous.sessionId
     );
+    await deleteSessionRow(user.id, previous.sessionId);
   }
 
   const coldToken = `cold-${Date.now().toString(36)}`;
@@ -414,10 +471,7 @@ async function main(): Promise<void> {
     console.log('both browsers hold an open relay socket and receive the roster');
 
     const pageBTimeOrigin = await pageB.evaluate(() => performance.timeOrigin);
-    const { token: cliToken } = await localUtsAccessToken({
-      account: { userId: user.id, email: user.email },
-      scope: SESSION_INGEST_DEV_CONNECTIONS_MANAGE_SCOPE,
-    });
+    const cliToken = mintCliToken(user, devVars.NEXTAUTH_SECRET ?? '');
     const cliSocket = await openCliSocket(
       `ws://localhost:${sessionIngestPort}/api/user/cli?token=${encodeURIComponent(cliToken)}`
     );
@@ -528,6 +582,7 @@ async function main(): Promise<void> {
       'cloud-agent-check',
       kiloSessionId
     );
+    await deleteSessionRow(user.id, kiloSessionId);
   }
   console.log(`evidence ${evidenceDir}`);
 }

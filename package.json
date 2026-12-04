@@ -68,7 +68,6 @@
     "@kilocode/db": "workspace:*",
     "@kilocode/app-shared": "workspace:*",
     "@kilocode/session-ingest-contracts": "workspace:*",
-    "@kilocode/uts-contracts": "workspace:*",
     "@kilocode/worker-utils": "workspace:*",
     "@oxlint/plugins": "1.88.0",
     "@types/node": "catalog:",

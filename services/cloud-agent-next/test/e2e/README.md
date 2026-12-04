@@ -58,13 +58,14 @@ pnpm dev:seed cloud-agent:billing-skus   # once per local database
 pnpm dev:check:cloud-agent
 ```
 
-The check starts a fake-model session, completes a cold turn and a warm follow-up on the same
-workspace, loads the transcript at `/cloud/chat?sessionId=…`, and opens the session in two
-browsers. It then renames the session in the first browser and requires the second browser to
-show the new title through the Session Ingest relay without a reload. It writes screenshots and
-`session.json` to `.e2e-evidence/cloud-agent-check/`, deletes the session it created, and exits
-non-zero on the first failed step. Set `CLOUD_AGENT_CHECK_KEEP=1` to keep the session for
-inspection.
+The check waits for the Worker, the Web app, and the fake model to answer, so it can run
+immediately after `dev:start` returns. It then starts a fake-model session, completes a cold turn
+and a warm follow-up on the same workspace, loads the transcript at `/cloud/chat?sessionId=…`, and
+opens the session in two browsers. It renames the session in the first browser and requires the
+second browser to show the new title through the Session Ingest relay without a reload. It writes
+screenshots and `session.json` to `.e2e-evidence/cloud-agent-check/`, deletes the session and its
+local row, and exits non-zero on the first failed step. Set `CLOUD_AGENT_CHECK_KEEP=1` to keep the
+session for inspection.
 
 ## Kilo v2 drain checks
 

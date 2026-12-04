@@ -62,10 +62,11 @@ export type WorkSources = {
 };
 
 const parentSource = alias(sources, 'parent_source');
+const grantRow = alias(workflowGrants, 'grant_row');
 
 async function liveSource(tx: UtsDb, input: RootLookup, exchange?: ExchangeInput): Promise<LiveSource | null> {
   const { environment, grantId, actor, rule } = input;
-  const grant = workflowGrants;
+  const grant = grantRow;
   const identity = and(eq(grant.id, grantId), eq(grant.requestingWorkload, actor), eq(grant.status, 'active'));
   const [candidate] = await tx.select({ orgId: grant.orgId }).from(grant).where(identity);
   if (candidate === undefined) return null;
@@ -181,7 +182,7 @@ export function workSources(connectionString: string, context: WaitUntil): WorkS
     derive(input) {
       const { environment, grantId, actor, rule, target } = input;
       return withIdentityStore(connectionString, context, store => store.transaction(async tx => {
-        const g = workflowGrants;
+        const g = grantRow;
         const [root] = await tx.select({ id: g.id }).from(g)
           .innerJoin(sources, and(eq(sources.grantId, g.id), eq(sources.kind, 'root')))
           .where(and(eq(g.id, grantId), eq(g.requestingWorkload, actor))).for('update', { of: g });
@@ -243,7 +244,7 @@ export function workSources(connectionString: string, context: WaitUntil): WorkS
     },
     revoke({ environment, actor, grantId, target }) {
       return withIdentityStore(connectionString, context, store => store.transaction(async tx => {
-        const g = workflowGrants;
+        const g = grantRow;
         const s = sources;
         const allowed = actor === 'web' ? or(
           and(eq(s.kind, 'root'), or(
@@ -261,7 +262,8 @@ export function workSources(connectionString: string, context: WaitUntil): WorkS
           .for('update', { of: g });
         if (source === undefined) return { outcome: 'not_found', feed_entries: [] };
         if (source.status === 'active') {
-          await tx.update(g).set({ status: 'revoked', revokedAt: sql`now()` }).where(eq(g.id, grantId));
+          await tx.update(workflowGrants).set({ status: 'revoked', revokedAt: sql`now()` })
+            .where(eq(workflowGrants.id, grantId));
           await writeAuditEvent(tx, {
             environment, type: 'ai.kilo.uts.workflow_grant.revoked', classUid: 3002, activityId: 2,
             outcome: 'success', accountId: source.accountId,

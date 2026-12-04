@@ -115,6 +115,9 @@ function localAppSecrets(): Record<string, string | undefined> {
   }
   const openRouterKey = process.env.OPENROUTER_API_KEY ?? vars.OPENROUTER_API_KEY;
   return {
+    // Session Ingest verifies the Web and Worker legacy bearers with this shared secret, so its
+    // STS bundle must serve the same value those callers sign with, not a synthetic one.
+    NEXTAUTH_SECRET: process.env.NEXTAUTH_SECRET ?? vars.NEXTAUTH_SECRET,
     INTERNAL_API_SECRET: process.env.INTERNAL_API_SECRET ?? vars.INTERNAL_API_SECRET,
     BOT_TOKEN_MINT_SECRET: process.env.BOT_TOKEN_MINT_SECRET ?? vars.BOT_TOKEN_MINT_SECRET,
     OPENROUTER_API_KEY:

@@ -1,0 +1,538 @@
+/**
+ * Local Cloud Agent acceptance check.
+ *
+ * Proves the documented local stack can complete a Cloud Agent turn and serve
+ * its transcript in a browser, and that the browser relay delivers a change
+ * from one browser to another. Run it from the repository root after
+ * `pnpm dev:start cloud-agent`:
+ *
+ *   pnpm dev:check:cloud-agent
+ *
+ * Screenshots and the session identity go to the directory named by
+ * `CLOUD_AGENT_CHECK_EVIDENCE_DIR` (default: `.e2e-evidence/cloud-agent-check`).
+ * The check deletes the session it created; set `CLOUD_AGENT_CHECK_KEEP=1` to
+ * keep it for inspection.
+ */
+
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import process from 'node:process';
+import { fileURLToPath } from 'node:url';
+import { createDrizzleClient, kilocode_users, sql } from '@kilocode/db';
+import { SESSION_INGEST_DEV_CONNECTIONS_MANAGE_SCOPE } from '@kilocode/uts-contracts';
+import { eq } from 'drizzle-orm';
+import {
+  ensureTestUser,
+  loadDevVars,
+  loadRepoEnvFiles,
+} from '../../../services/cloud-agent-next/test/e2e/auth.js';
+import { localUtsAccessToken } from '../../seed/lib/local-user-token.js';
+import {
+  DEFAULT_CONFIG,
+  collectUntilTerminal,
+  fakeDirective,
+  hasPreparationForMessage,
+  isMessageCompleted,
+  openConnectedStream,
+  sendMessage,
+  startSession,
+  type DriverConfig,
+} from '../../../services/cloud-agent-next/test/e2e/client.js';
+import { cleanupRemoteSession } from '../../../services/cloud-agent-next/test/e2e/scenarios-shared.js';
+
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+const serviceDir = path.join(repoRoot, 'services/cloud-agent-next');
+const webDir = path.join(repoRoot, 'apps/web');
+const evidenceDir = path.resolve(
+  repoRoot,
+  process.env.CLOUD_AGENT_CHECK_EVIDENCE_DIR ?? '.e2e-evidence/cloud-agent-check'
+);
+const TURN_BUDGET_MS = 240_000;
+// The local UTS fixture mints tokens only for the reserved example domains.
+const CHECK_EMAIL = 'cloud-agent-local-check@example.com';
+
+type ManifestService = { name: string; port: number };
+type Manifest = { services: ManifestService[] };
+
+function readManifest(): Manifest {
+  const manifestPath = path.join(repoRoot, 'dev/logs/manifest.json');
+  return JSON.parse(readFileSync(manifestPath, 'utf8')) as Manifest;
+}
+
+function portOf(manifest: Manifest, name: string): number {
+  const service = manifest.services.find(entry => entry.name === name);
+  if (service === undefined || service.port <= 0) {
+    throw new Error(
+      `The local stack does not report a port for ${name}. Start it with ` +
+        '`KILO_PORT_OFFSET=auto pnpm dev:start --no-attach cloud-agent`.'
+    );
+  }
+  return service.port;
+}
+
+async function requireUp(url: string, label: string): Promise<void> {
+  let response: Response;
+  try {
+    response = await fetch(url, { signal: AbortSignal.timeout(5_000) });
+  } catch {
+    throw new Error(
+      `${label} is not reachable at ${url}. Start the local stack with ` +
+        '`KILO_PORT_OFFSET=auto pnpm dev:start --no-attach cloud-agent`.'
+    );
+  }
+  if (!response.ok) throw new Error(`${label} answered ${response.status} at ${url}.`);
+}
+
+type CheckPage = {
+  goto(url: string, options: { waitUntil: 'domcontentloaded' }): Promise<unknown>;
+  waitForURL(predicate: (url: URL) => boolean, options: { timeout: number }): Promise<unknown>;
+  getByText(
+    text: string,
+    options: { exact: boolean }
+  ): {
+    first(): { waitFor(options: { timeout: number }): Promise<unknown> };
+  };
+  locator(selector: string): { innerText(): Promise<string> };
+  screenshot(options: { path: string; fullPage: boolean }): Promise<unknown>;
+  evaluate<T>(fn: () => T): Promise<T>;
+  evaluate<T, A>(fn: (arg: A) => T, arg: A): Promise<T>;
+};
+type CheckContext = {
+  addInitScript(script: string): Promise<unknown>;
+  newPage(): Promise<CheckPage>;
+};
+type CheckBrowser = {
+  newContext(options: { viewport: { width: number; height: number } }): Promise<CheckContext>;
+  close(): Promise<unknown>;
+};
+type PlaywrightModule = {
+  chromium: { launch(options: { headless: boolean }): Promise<CheckBrowser> };
+};
+
+function requirePlaywright(): PlaywrightModule {
+  try {
+    const webRequire = createRequire(path.join(webDir, 'package.json'));
+    return webRequire('@playwright/test') as PlaywrightModule;
+  } catch {
+    throw new Error(
+      'Playwright is not installed. Run `pnpm --filter web exec playwright install chromium`.'
+    );
+  }
+}
+
+async function markUserVerified(userId: string): Promise<void> {
+  await withDb(async db => {
+    await db
+      .update(kilocode_users)
+      .set({ has_validation_stytch: true, completed_welcome_form: true })
+      .where(eq(kilocode_users.id, userId));
+  });
+}
+
+async function listCheckSessions(
+  userId: string
+): Promise<Array<{ sessionId: string; cloudAgentSessionId: string }>> {
+  return withDb(async db => {
+    const rows = await db.execute(sql`
+      select session_id, cloud_agent_session_id
+      from cli_sessions_v2
+      where kilo_user_id = ${userId}
+        and cloud_agent_session_id is not null
+      order by updated_at desc
+    `);
+    return (rows.rows as Array<{ session_id: string; cloud_agent_session_id: string }>).map(
+      row => ({
+        sessionId: row.session_id,
+        cloudAgentSessionId: row.cloud_agent_session_id,
+      })
+    );
+  });
+}
+
+async function findKiloSessionId(userId: string, cloudAgentSessionId: string): Promise<string> {
+  return withDb(async db => {
+    const rows = await db.execute(sql`
+      select session_id
+      from cli_sessions_v2
+      where kilo_user_id = ${userId}
+        and cloud_agent_session_id = ${cloudAgentSessionId}
+      order by updated_at desc
+      limit 1
+    `);
+    const row = rows.rows[0] as { session_id?: string } | undefined;
+    if (row?.session_id === undefined) {
+      throw new Error(`No cli_sessions_v2 row for ${cloudAgentSessionId}.`);
+    }
+    return row.session_id;
+  });
+}
+
+type RelaySnapshot = { urls: string[]; frames: string[] };
+
+type CliSocket = {
+  send(data: string): void;
+  close(): void;
+  addEventListener(type: 'message', listener: (event: { data: unknown }) => void): void;
+  addEventListener(
+    type: 'open' | 'error',
+    listener: () => void,
+    options?: { once?: boolean }
+  ): void;
+};
+
+type CliSocketConstructor = new (url: string) => CliSocket;
+
+async function withDb<T>(fn: (db: ReturnType<typeof createDrizzleClient>['db']) => Promise<T>) {
+  const client = createDrizzleClient({
+    connectionString: process.env.POSTGRES_URL ?? process.env.DATABASE_URL,
+    poolConfig: { application_name: 'cloud-agent-local-check', max: 1 },
+  });
+  try {
+    return await fn(client.db);
+  } finally {
+    await client.pool.end().catch(() => {});
+  }
+}
+
+async function setSessionTitle(userId: string, sessionId: string, title: string) {
+  await withDb(async db => {
+    await db.execute(
+      sql`update cli_sessions_v2 set title = ${title}, updated_at = now()
+          where session_id = ${sessionId} and kilo_user_id = ${userId}`
+    );
+  });
+}
+
+async function openCliSocket(url: string): Promise<CliSocket> {
+  const Socket = (globalThis as unknown as { WebSocket: CliSocketConstructor }).WebSocket;
+  let lastError: Error | undefined;
+  for (let attempt = 1; attempt <= 5; attempt++) {
+    const socket = new Socket(url);
+    try {
+      await new Promise<void>((resolve, reject) => {
+        socket.addEventListener('open', () => resolve(), { once: true });
+        socket.addEventListener('error', () => reject(new Error('CLI socket failed to open')), {
+          once: true,
+        });
+      });
+      return socket;
+    } catch (error) {
+      socket.close();
+      lastError = error instanceof Error ? error : new Error(String(error));
+      // The UTS key set and feed warm up lazily, so the first upgrade can race their bootstrap.
+      await new Promise(resolve => setTimeout(resolve, 1_000));
+    }
+  }
+  throw lastError ?? new Error('CLI socket failed to open');
+}
+
+function sendHeartbeat(socket: CliSocket, sessionId: string, title: string) {
+  socket.send(
+    JSON.stringify({
+      type: 'heartbeat',
+      protocolVersion: '1',
+      sessions: [{ id: sessionId, status: 'idle', title }],
+    })
+  );
+}
+
+async function relaySnapshot(page: CheckPage): Promise<RelaySnapshot> {
+  return page.evaluate(
+    () =>
+      (globalThis as unknown as { __cloudAgentCheckRelay?: RelaySnapshot })
+        .__cloudAgentCheckRelay ?? { urls: [], frames: [] }
+  );
+}
+
+/** Records every WebSocket the page opens and every frame it receives. */
+const INSTALL_RELAY_RECORDER = `(() => {
+  const original = window.WebSocket;
+  const state = { urls: [], frames: [] };
+  window.__cloudAgentCheckRelay = state;
+  window.WebSocket = class extends original {
+    constructor(url, protocols) {
+      super(url, protocols);
+      state.urls.push(String(url));
+      this.addEventListener('message', event => {
+        state.frames.push(String(event.data));
+      });
+    }
+  };
+})();`;
+
+async function waitFor(predicate: () => Promise<boolean>, label: string, timeoutMs: number) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await predicate()) return;
+    await new Promise(resolve => setTimeout(resolve, 500));
+  }
+  throw new Error(`Timed out after ${timeoutMs}ms waiting for ${label}.`);
+}
+
+async function main(): Promise<void> {
+  loadRepoEnvFiles(serviceDir);
+  const manifest = readManifest();
+  const workerUrl = `http://localhost:${portOf(manifest, 'cloud-agent-next')}`;
+  const fakeLlmUrl = `http://localhost:${portOf(manifest, 'fake-llm')}`;
+  const webUrl = `http://localhost:${portOf(manifest, 'nextjs')}`;
+  const sessionIngestPort = portOf(manifest, 'cloudflare-session-ingest');
+
+  console.log(`worker ${workerUrl}`);
+  console.log(`fake llm ${fakeLlmUrl}`);
+  console.log(`web ${webUrl}`);
+  console.log(`session ingest :${sessionIngestPort}`);
+
+  await requireUp(`${workerUrl}/health`, 'cloud-agent-next');
+  await requireUp(`${webUrl}/`, 'the web app');
+
+  const devVars = loadDevVars(serviceDir);
+  const user = await ensureTestUser(undefined, CHECK_EMAIL, { funded: true });
+  await markUserVerified(user.id);
+  console.log(`check user ${user.email}`);
+
+  const config: DriverConfig = {
+    ...DEFAULT_CONFIG,
+    user,
+    workerUrl,
+    fakeLlmUrl,
+    expectControlPlane: true,
+    nextAuthSecret: devVars.NEXTAUTH_SECRET ?? '',
+    internalApiSecret: devVars.INTERNAL_API_SECRET,
+  };
+
+  for (const previous of await listCheckSessions(user.id)) {
+    console.log(`cleaning previous check session ${previous.cloudAgentSessionId}`);
+    await cleanupRemoteSession(
+      config,
+      previous.cloudAgentSessionId,
+      'cloud-agent-check',
+      previous.sessionId
+    );
+  }
+
+  const coldToken = `cold-${Date.now().toString(36)}`;
+  const warmToken = `warm-${Date.now().toString(36)}`;
+  const session = await startSession(config, { prompt: fakeDirective(`echo:${coldToken}`) });
+  console.log(`cold session ${session.cloudAgentSessionId} / ${session.kiloSessionId}`);
+
+  let coldStream: Awaited<ReturnType<typeof openConnectedStream>> | undefined;
+  try {
+    coldStream = await openConnectedStream(config, session.cloudAgentSessionId);
+    const cold = await collectUntilTerminal(coldStream, session.messageId, TURN_BUDGET_MS);
+    if (!isMessageCompleted(cold.terminal, session.messageId)) {
+      throw new Error(
+        `Cold turn did not complete: ${cold.terminal?.streamEventType ?? 'no terminal event'}.`
+      );
+    }
+    console.log('cold turn completed');
+  } finally {
+    coldStream?.close();
+  }
+
+  const warm = await sendMessage(config, {
+    cloudAgentSessionId: session.cloudAgentSessionId,
+    prompt: fakeDirective(`echo:${warmToken}`),
+  });
+  let warmStream: Awaited<ReturnType<typeof openConnectedStream>> | undefined;
+  try {
+    warmStream = await openConnectedStream(config, session.cloudAgentSessionId);
+    const hot = await collectUntilTerminal(warmStream, warm.messageId, TURN_BUDGET_MS);
+    if (!isMessageCompleted(hot.terminal, warm.messageId)) {
+      throw new Error(
+        `Warm turn did not complete: ${hot.terminal?.streamEventType ?? 'no terminal event'}.`
+      );
+    }
+    if (hasPreparationForMessage(hot.events, warm.messageId)) {
+      throw new Error('Warm turn prepared a new workspace instead of reusing the cold one.');
+    }
+    console.log('warm turn completed on the same workspace');
+  } finally {
+    warmStream?.close();
+  }
+
+  const kiloSessionId = await findKiloSessionId(user.id, session.cloudAgentSessionId);
+  mkdirSync(evidenceDir, { recursive: true });
+  writeFileSync(
+    path.join(evidenceDir, 'session.json'),
+    `${JSON.stringify(
+      { userId: user.id, cloudAgentSessionId: session.cloudAgentSessionId, kiloSessionId },
+      null,
+      2
+    )}\n`
+  );
+
+  // Rename the session the transcript shows, so both browsers render the same directory entry.
+  const relaySessionId = kiloSessionId;
+  const titleBefore = `Relay before ${coldToken}`;
+  const titleAfter = `Relay after ${coldToken}`;
+  await setSessionTitle(user.id, relaySessionId, titleBefore);
+
+  const browser = await requirePlaywright().chromium.launch({ headless: true });
+  try {
+    const contextA = await browser.newContext({ viewport: { width: 1400, height: 900 } });
+    await contextA.addInitScript(INSTALL_RELAY_RECORDER);
+    const pageA = await contextA.newPage();
+    const signIn = (callbackPath: string) =>
+      `${webUrl}/users/sign_in?fakeUser=${encodeURIComponent(user.email)}&callbackPath=${encodeURIComponent(callbackPath)}`;
+    await pageA.goto(signIn(`/cloud/sessions/${kiloSessionId}`), { waitUntil: 'domcontentloaded' });
+    await pageA.waitForURL(url => url.pathname.startsWith('/cloud'), { timeout: 60_000 });
+    await pageA.getByText(coldToken, { exact: false }).first().waitFor({ timeout: 60_000 });
+    await pageA.getByText(warmToken, { exact: false }).first().waitFor({ timeout: 60_000 });
+    await pageA.screenshot({ path: path.join(evidenceDir, 'transcript.png'), fullPage: false });
+    console.log('transcript renders the cold and warm turns');
+
+    const contextB = await browser.newContext({ viewport: { width: 1400, height: 900 } });
+    await contextB.addInitScript(INSTALL_RELAY_RECORDER);
+    const pageB = await contextB.newPage();
+    await pageB.goto(signIn(`/cloud/sessions/${kiloSessionId}`), { waitUntil: 'domcontentloaded' });
+    await pageB.waitForURL(url => url.pathname.startsWith('/cloud'), { timeout: 60_000 });
+
+    const relayUrl = `:${sessionIngestPort}/api/user/web`;
+    await waitFor(
+      async () => (await relaySnapshot(pageA)).urls.some(url => url.includes(relayUrl)),
+      'the first browser relay socket',
+      30_000
+    );
+    await waitFor(
+      async () => (await relaySnapshot(pageB)).urls.some(url => url.includes(relayUrl)),
+      'the second browser relay socket',
+      30_000
+    );
+    await waitFor(
+      async () =>
+        (await relaySnapshot(pageA)).frames.some(frame => frame.includes('sessions.list')),
+      'the first browser relay roster',
+      30_000
+    );
+    await waitFor(
+      async () =>
+        (await relaySnapshot(pageB)).frames.some(frame => frame.includes('sessions.list')),
+      'the second browser relay roster',
+      30_000
+    );
+    console.log('both browsers hold an open relay socket and receive the roster');
+
+    const pageBTimeOrigin = await pageB.evaluate(() => performance.timeOrigin);
+    const { token: cliToken } = await localUtsAccessToken({
+      account: { userId: user.id, email: user.email },
+      scope: SESSION_INGEST_DEV_CONNECTIONS_MANAGE_SCOPE,
+    });
+    const cliSocket = await openCliSocket(
+      `ws://localhost:${sessionIngestPort}/api/user/cli?token=${encodeURIComponent(cliToken)}`
+    );
+    try {
+      const renamed = new Promise<string>((resolve, reject) => {
+        const timer = setTimeout(
+          () => reject(new Error('The relay did not deliver the rename to the CLI socket.')),
+          30_000
+        );
+        cliSocket.addEventListener('message', event => {
+          const parsed = JSON.parse(String(event.data)) as {
+            type?: string;
+            event?: string;
+            data?: { sessionId?: string; title?: string };
+          };
+          if (
+            parsed.type === 'system' &&
+            parsed.event === 'session.renamed' &&
+            parsed.data?.sessionId === relaySessionId
+          ) {
+            clearTimeout(timer);
+            resolve(parsed.data.title ?? '');
+          }
+        });
+      });
+      // A failure before the await must not surface this timeout as an unhandled rejection.
+      void renamed.catch(() => {});
+
+      sendHeartbeat(cliSocket, relaySessionId, titleBefore);
+      const hasTitle = (snapshot: RelaySnapshot, title: string) =>
+        snapshot.frames.some(frame => frame.includes(title));
+      await waitFor(
+        async () => hasTitle(await relaySnapshot(pageA), titleBefore),
+        'the first browser relay heartbeat',
+        30_000
+      );
+      await waitFor(
+        async () => hasTitle(await relaySnapshot(pageB), titleBefore),
+        'the second browser relay heartbeat',
+        30_000
+      );
+
+      const rename = await pageA.evaluate(
+        async ({ sessionId, title }) => {
+          const response = await fetch('/api/trpc/cliSessionsV2.rename', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ session_id: sessionId, title }),
+          });
+          return { status: response.status, body: await response.text() };
+        },
+        { sessionId: relaySessionId, title: titleAfter }
+      );
+      if (rename.status !== 200 || rename.body.includes('"error"')) {
+        throw new Error(`Renaming from the browser failed: ${rename.status} ${rename.body}`);
+      }
+      const relayedTitle = await renamed;
+      if (relayedTitle !== titleAfter) {
+        throw new Error(
+          `The relay delivered ${JSON.stringify(relayedTitle)} instead of the title.`
+        );
+      }
+      sendHeartbeat(cliSocket, relaySessionId, titleAfter);
+      await waitFor(
+        async () => hasTitle(await relaySnapshot(pageA), titleAfter),
+        'the renamed title in the first browser',
+        30_000
+      );
+      await waitFor(
+        async () => hasTitle(await relaySnapshot(pageB), titleAfter),
+        'the renamed title in the second browser',
+        30_000
+      );
+      try {
+        await pageB.getByText(titleAfter, { exact: false }).first().waitFor({ timeout: 30_000 });
+      } catch (error) {
+        const heartbeats = [
+          ...(await relaySnapshot(pageA)).frames,
+          ...(await relaySnapshot(pageB)).frames,
+        ].filter(frame => frame.includes('sessions.heartbeat'));
+        console.error(`page B text:\n${(await pageB.locator('body').innerText()).slice(0, 2000)}`);
+        console.error(`last heartbeat: ${heartbeats.at(-1)?.slice(0, 2000) ?? '(none)'}`);
+        throw error;
+      }
+      const pageBStillLoaded = await pageB.evaluate(
+        origin => performance.timeOrigin === origin,
+        pageBTimeOrigin
+      );
+      if (!pageBStillLoaded) {
+        throw new Error('The second browser reloaded instead of receiving the relay update.');
+      }
+      console.log('a rename in the first browser reached the second browser through the relay');
+    } finally {
+      cliSocket.close();
+    }
+    await pageA.screenshot({ path: path.join(evidenceDir, 'relay-browser-a.png') });
+    await pageB.screenshot({ path: path.join(evidenceDir, 'relay-browser-b.png') });
+  } finally {
+    await browser.close();
+  }
+
+  if (process.env.CLOUD_AGENT_CHECK_KEEP === '1') {
+    console.log(`session ${kiloSessionId} kept in the local database for inspection`);
+  } else {
+    await cleanupRemoteSession(
+      config,
+      session.cloudAgentSessionId,
+      'cloud-agent-check',
+      kiloSessionId
+    );
+  }
+  console.log(`evidence ${evidenceDir}`);
+}
+
+main().catch(error => {
+  console.error(error instanceof Error ? error.message : String(error));
+  process.exitCode = 1;
+});

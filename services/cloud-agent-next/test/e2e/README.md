@@ -47,6 +47,25 @@ cloud-agent-next refactor.
 If a Kilo Cloud sandbox image build fails with a certificate error while
 downloading `glab`, see [Docker build TLS trust](../../../../.kilo/skills/cloud-agent-sandbox/SKILL.md#docker-build-tls-trust).
 
+## Local acceptance check (manual QA)
+
+One command proves the documented local stack can complete a Cloud Agent turn and serve it to a
+browser, using the same rollback-safe credential paths as production:
+
+```bash
+KILO_PORT_OFFSET=auto pnpm dev:start --no-attach cloud-agent
+pnpm dev:seed cloud-agent:billing-skus   # once per local database
+pnpm dev:check:cloud-agent
+```
+
+The check starts a fake-model session, completes a cold turn and a warm follow-up on the same
+workspace, loads the transcript at `/cloud/chat?sessionId=…`, and opens the session in two
+browsers. It then renames the session in the first browser and requires the second browser to
+show the new title through the Session Ingest relay without a reload. It writes screenshots and
+`session.json` to `.e2e-evidence/cloud-agent-check/`, deletes the session it created, and exits
+non-zero on the first failed step. Set `CLOUD_AGENT_CHECK_KEEP=1` to keep the session for
+inspection.
+
 ## Kilo v2 drain checks
 
 Drain completion applies only to Kilo v2 (`0.0.0-v2-85` or newer), not the default v1 runtime.

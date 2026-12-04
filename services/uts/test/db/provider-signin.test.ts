@@ -755,6 +755,13 @@ describe('WorkOS SSO', () => {
     ).toMatchObject({ outcome: 'sso_refused' });
   });
 
+  it('does not link a new WorkOS subject by email even when SSO is required', async () => {
+    const email = `member-${randomUUID()}@${domain}`;
+    const accountId = await accountWithEmail(email);
+    expect((await complete(await ssoFlow(), { email, workosConnectionId: connection })).result)
+      .toMatchObject({ outcome: 'account_missing' });
+    expect(await auditTypes(accountId)).toEqual([]);
+  });
   it('never links SSO to an existing account by email where the domain does not require SSO', async () => {
     const email = `existing-${randomBytes(3).toString('hex')}@${optionalDomain}`;
     const accountId = await accountWithEmail(email);

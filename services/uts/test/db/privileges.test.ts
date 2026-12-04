@@ -1034,7 +1034,7 @@ describe('relation privileges', () => {
           'state',
           'settled_at',
         ],
-        sign_in_flows: ['status', 'consumed_at'],
+        sign_in_flows: ['status', 'consumed_at', 'method_proof_hash'],
         device_codes: [
           'status',
           'account_id',
@@ -1077,6 +1077,8 @@ describe('relation privileges', () => {
           'gate_pass_id',
           'last_used_at',
           'added_at',
+          'provider_flow_hash',
+          'email_code_id',
         ],
         webauthn_challenges: [
           'challenge_hash',

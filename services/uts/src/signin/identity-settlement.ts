@@ -52,7 +52,9 @@ export const bytes = (value: Uint8Array) =>
 export const col = ({ name }: { name: string }) => sql.identifier(name);
 
 export function ssoDomain(email: string | null) {
-  return sql<string>`split_part(${email}::text, '@', 2)`;
+  if (email === null) return '';
+  const at = email.lastIndexOf('@');
+  return at === -1 ? '' : email.slice(at + 1).toLowerCase();
 }
 
 export async function ssoRequired(tx: UtsDb, email: string | null) {
@@ -153,14 +155,16 @@ export async function openBrowserSession(
   return { id: rows[0].id, authTime: new Date(rows[0].auth_time) };
 }
 
-async function insertMethod(tx: UtsDb, input: Omit<Method, 'lastUsedAt'>) {
+async function insertMethod(tx: UtsDb, input: Omit<Method, 'lastUsedAt'>, flowHash: Uint8Array) {
   const m = signInMethods;
   const gate = input.gatePassId ?? null;
   const { rows } = await tx.execute<{ id: string }>(sql`
     insert into ${m} (${col(m.accountId)}, ${col(m.provider)}, ${col(m.providerSubject)},
-      ${col(m.verifiedEmail)}, ${col(m.ssoConnectionId)}, ${col(m.gatePassId)}, ${col(m.lastUsedAt)})
+      ${col(m.verifiedEmail)}, ${col(m.ssoConnectionId)}, ${col(m.gatePassId)}, ${col(m.lastUsedAt)},
+      ${col(m.providerFlowHash)})
     values (${input.accountId}, ${input.provider}, ${input.providerSubject}, ${input.verifiedEmail ?? null},
-      ${input.ssoConnectionId ?? null}, ${gate}, case when ${gate}::uuid is null then now() end)
+      ${input.ssoConnectionId ?? null}, ${gate}, case when ${gate}::uuid is null then now() end,
+      ${bytes(flowHash)})
     returning ${m.id}
   `);
   return rows[0].id;
@@ -170,9 +174,9 @@ export async function addSignInMethod(
   tx: UtsDb,
   environment: UtsEnvironment,
   input: Omit<Method, 'lastUsedAt'>,
-  linkedBy: string
+  flowHash: Uint8Array
 ) {
-  const methodId = await insertMethod(tx, input);
+  const methodId = await insertMethod(tx, input, flowHash);
   const auditId = await writeSignInAudit(
     tx,
     environment,
@@ -182,7 +186,7 @@ export async function addSignInMethod(
     'success',
     null,
     input.accountId,
-    { methodId, provider: input.provider, linkedBy, gatePassId: input.gatePassId ?? null }
+    { methodId, provider: input.provider, linkedBy: 'gate_pass', gatePassId: input.gatePassId }
   );
   await writeSignInNotice(
     tx,
@@ -192,6 +196,7 @@ export async function addSignInMethod(
     auditId
   );
 }
+
 export async function signInWithMethod(
   tx: UtsDb,
   input: SessionInput,

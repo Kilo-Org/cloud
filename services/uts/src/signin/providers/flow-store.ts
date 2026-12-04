@@ -126,11 +126,19 @@ export async function completeFlow(
     identity.emailProven,
     input.sessionTokenHash
   );
+  const stateHash = bytes(input.stateHash);
+  const binderHash = bytes(input.binderHash);
+  const verifiedEmail = identity.emailProven || provider === 'workos' ? identity.email : null;
   const [flow] = await tx
     .update(f)
-    .set({ status: 'consumed', consumedAt: now })
+    .set({
+      status: 'consumed',
+      consumedAt: now,
+      methodProofHash: sql`case when ${f.intent} = 'link' and ${f.provider} = ${provider} and ${f.binderHash} = ${binderHash}
+        then sha256(convert_to(jsonb_build_array(${identity.subject}::text, ${verifiedEmail}::text)::text, 'UTF8')) end`,
+    })
     .where(
-      and(eq(f.stateHash, bytes(input.stateHash)), eq(f.status, 'issued'), gt(f.expiresAt, now))
+      and(eq(f.stateHash, stateHash), eq(f.status, 'issued'), gt(f.expiresAt, now))
     )
     .returning({
       provider: f.provider,
@@ -231,11 +239,11 @@ export async function completeFlow(
         accountId: live.accountId,
         provider,
         providerSubject: identity.subject,
-        verifiedEmail: identity.emailProven ? identity.email : null,
+        verifiedEmail,
         ssoConnectionId: flow.connectionId,
         gatePassId: pass.id,
       },
-      'gate_pass'
+      stateHash
     );
     return { outcome: 'linked', returnTo };
   }

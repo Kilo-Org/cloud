@@ -3,6 +3,7 @@ import { eq } from 'drizzle-orm';
 import {
   organization_audit_logs,
   organization_memberships,
+  organizations,
   support_access_grants,
 } from '@kilocode/db/schema';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
@@ -76,11 +77,15 @@ async function seedOrganizationWithAuditEntries() {
   return organization;
 }
 
-async function addBillingManager(organizationId: string, kiloUserId: string) {
+async function addMembership(
+  organizationId: string,
+  kiloUserId: string,
+  role: 'owner' | 'admin' | 'billing_manager' | 'member'
+) {
   await db.insert(organization_memberships).values({
     organization_id: organizationId,
     kilo_user_id: kiloUserId,
-    role: 'billing_manager',
+    role,
   });
 }
 
@@ -103,14 +108,14 @@ function actorsByMessage(logs: ListedLog[]) {
 describe('organizations.auditLog.list actor details', () => {
   afterEach(cleanupDbForTest);
 
-  it('shows generic actor fields to a billing member', async () => {
+  it('shows generic actor fields to an owner', async () => {
     const organization = await seedOrganizationWithAuditEntries();
-    const billingMember = await insertTestUser({
-      google_user_email: 'billing-manager@kilocode.ai',
+    const owner = await insertTestUser({
+      google_user_email: 'second-owner@kilocode.ai',
     });
-    await addBillingManager(organization.id, billingMember.id);
+    await addMembership(organization.id, owner.id, 'owner');
 
-    const caller = await createSessionCallerForUser(billingMember.id);
+    const caller = await createSessionCallerForUser(owner.id);
     const { logs } = await caller.organizations.auditLogs.list({
       organizationId: organization.id,
     });
@@ -121,13 +126,101 @@ describe('organizations.auditLog.list actor details', () => {
     expect(actors['customer change']).toEqual(CUSTOMER_ACTOR);
   });
 
+  it.each(['admin', 'billing_manager', 'member'] as const)(
+    'refuses every audit log read to a %s',
+    async role => {
+      const organization = await seedOrganizationWithAuditEntries();
+      const user = await insertTestUser();
+      await addMembership(organization.id, user.id, role);
+      const caller = await createSessionCallerForUser(user.id);
+      const refusal = {
+        code: 'UNAUTHORIZED',
+        message: 'You do not have the required organizational role to access this feature',
+      };
+
+      await expect(
+        caller.organizations.auditLogs.list({ organizationId: organization.id })
+      ).rejects.toMatchObject(refusal);
+      await expect(
+        caller.organizations.auditLogs.getSummary({ organizationId: organization.id })
+      ).rejects.toMatchObject(refusal);
+      await expect(
+        caller.organizations.auditLogs.getActionTypes({ organizationId: organization.id })
+      ).rejects.toMatchObject(refusal);
+    }
+  );
+
+  it.each([
+    ['owner', true],
+    ['admin', false],
+    ['billing_manager', false],
+  ] as const)(
+    'treats a parent organization %s as that role on a child organization',
+    async (role, allowed) => {
+      const child = await seedOrganizationWithAuditEntries();
+      const parentFounder = await insertTestUser();
+      const parent = await createTestOrganization(
+        `Audit parent ${crypto.randomUUID()}`,
+        parentFounder.id,
+        0
+      );
+      await db
+        .update(organizations)
+        .set({ parent_organization_id: parent.id })
+        .where(eq(organizations.id, child.id));
+      const user = await insertTestUser();
+      await addMembership(parent.id, user.id, role);
+      const caller = await createSessionCallerForUser(user.id);
+      const input = { organizationId: child.id };
+
+      if (allowed) {
+        await expect(caller.organizations.auditLogs.list(input)).resolves.toMatchObject({
+          logs: expect.any(Array),
+        });
+        await expect(caller.organizations.auditLogs.getSummary(input)).resolves.toBeDefined();
+        await expect(caller.organizations.auditLogs.getActionTypes(input)).resolves.toBeDefined();
+        return;
+      }
+      const refusal = {
+        code: 'UNAUTHORIZED',
+        message: 'You do not have the required organizational role to access this feature',
+      };
+      await expect(caller.organizations.auditLogs.list(input)).rejects.toMatchObject(refusal);
+      await expect(caller.organizations.auditLogs.getSummary(input)).rejects.toMatchObject(refusal);
+      await expect(caller.organizations.auditLogs.getActionTypes(input)).rejects.toMatchObject(
+        refusal
+      );
+    }
+  );
+
+  it('refuses an owner of an organization that is not on the enterprise plan', async () => {
+    const organization = await seedOrganizationWithAuditEntries();
+    await db
+      .update(organizations)
+      .set({ plan: 'teams' })
+      .where(eq(organizations.id, organization.id));
+    const owner = await insertTestUser();
+    await addMembership(organization.id, owner.id, 'owner');
+    const caller = await createSessionCallerForUser(owner.id);
+
+    await expect(
+      caller.organizations.auditLogs.list({ organizationId: organization.id })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Audit logs are available on the Enterprise plan.',
+    });
+    await expect(
+      caller.organizations.auditLogs.getSummary({ organizationId: organization.id })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
   it('shows generic actor fields to a staff bearer member without running the guard', async () => {
     const organization = await seedOrganizationWithAuditEntries();
     const admin = await insertTestUser({
       google_user_email: 'administrator-bearer@example.test',
       is_admin: true,
     });
-    await addBillingManager(organization.id, admin.id);
+    await addMembership(organization.id, admin.id, 'owner');
 
     await withEnforcedAdminNetwork(async () => {
       const caller = await createCallerForUser(admin.id, { headers: OFF_NETWORK_ADDRESS });
@@ -144,7 +237,7 @@ describe('organizations.auditLog.list actor details', () => {
       google_user_email: 'administrator-member@example.test',
       is_admin: true,
     });
-    await addBillingManager(organization.id, admin.id);
+    await addMembership(organization.id, admin.id, 'owner');
 
     await withEnforcedAdminNetwork(() =>
       withAdminStepUpEnabled(async () => {
@@ -169,7 +262,7 @@ describe('organizations.auditLog.list actor details', () => {
       is_admin: true,
       blocked_reason: 'blocked for test',
     });
-    await addBillingManager(organization.id, blockedAdmin.id);
+    await addMembership(organization.id, blockedAdmin.id, 'owner');
 
     const caller = await createCallerForUser(blockedAdmin.id);
     const { logs } = await caller.organizations.auditLogs.list({

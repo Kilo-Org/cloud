@@ -1,14 +1,33 @@
 import * as z from 'zod';
-import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { TRPCError } from '@trpc/server';
+import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import {
   OrganizationIdInputSchema,
-  organizationBillingProcedure,
+  resolveOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
-import { organization_audit_logs } from '@kilocode/db/schema';
+import { organization_audit_logs, organizations } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { and, eq, lt, gt, desc, asc, count, min, max, ilike, gte, lte, inArray } from 'drizzle-orm';
+import {
+  and,
+  eq,
+  lt,
+  gt,
+  desc,
+  asc,
+  count,
+  min,
+  max,
+  ilike,
+  gte,
+  lte,
+  inArray,
+  isNull,
+} from 'drizzle-orm';
 import { AuditLogAction } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
-import type { AuditDetailColumn } from '@kilocode/app-shared/organizations';
+import {
+  ORGANIZATION_BILLING_ROLES,
+  type AuditDetailColumn,
+} from '@kilocode/app-shared/organizations';
 import {
   canCallerReadStaffAuditActors,
   maskKiloAdminActors,
@@ -46,8 +65,42 @@ type AuditLogsResponse = {
   newestTimestamp: string | null;
 };
 
+async function assertEnterprise(organizationId: string): Promise<void> {
+  const rows = await db
+    .select({ plan: organizations.plan })
+    .from(organizations)
+    .where(and(eq(organizations.id, organizationId), isNull(organizations.deleted_at)))
+    .limit(1);
+  if (rows[0]?.plan !== 'enterprise') {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'Audit logs are available on the Enterprise plan.',
+    });
+  }
+}
+
+// The audit log answers an owner of an enterprise organization, which is the
+// gate the web page (AuditLogsPage.tsx) applies. Staff and support-grant access
+// is not a membership role and keeps the admission it already had. The role is
+// checked before the plan, so a refused caller learns nothing about the plan.
+const organizationAuditLogProcedure = baseProcedure
+  .input(OrganizationIdInputSchema)
+  .use(async ({ ctx, next, input }) => {
+    const organizationAccess = await resolveOrganizationAccess(ctx, input.organizationId, {
+      roles: ORGANIZATION_BILLING_ROLES,
+    });
+    if (organizationAccess.kind === 'member' && organizationAccess.role !== 'owner') {
+      throw new TRPCError({
+        code: 'UNAUTHORIZED',
+        message: 'You do not have the required organizational role to access this feature',
+      });
+    }
+    await assertEnterprise(input.organizationId);
+    return next({ ctx: { organizationAccess } });
+  });
+
 export const organizationAuditLogRouter = createTRPCRouter({
-  list: organizationBillingProcedure
+  list: organizationAuditLogProcedure
     .input(ListAuditLogsInputSchema)
     .query(async ({ input, ctx }) => {
       const { organizationId, before, after, action, actorEmail, fuzzySearch, startTime, endTime } =
@@ -136,13 +189,13 @@ export const organizationAuditLogRouter = createTRPCRouter({
     }),
 
   // Get all possible action types from the AuditLogAction enum
-  getActionTypes: organizationBillingProcedure.input(OrganizationIdInputSchema).query(async () => {
+  getActionTypes: organizationAuditLogProcedure.input(OrganizationIdInputSchema).query(async () => {
     // Return all possible action types from the enum
     return AuditLogAction.options;
   }),
 
   // Get audit log summary statistics
-  getSummary: organizationBillingProcedure
+  getSummary: organizationAuditLogProcedure
     .input(OrganizationIdInputSchema)
     .query(async ({ input }) => {
       const { organizationId } = input;

@@ -163,15 +163,15 @@ const TITLE_KEYS = {
 } satisfies Record<OrgSettingsArea, string>;
 
 /**
- * The audit log's gate. The sidebar lists the destination only for a billing
- * role on the enterprise plan, and the procedure behind it answers only a
- * billing role, so both the settings row and the screen's own guard read this.
+ * The audit log's gate. The web page and the procedure behind it answer only an
+ * owner on the enterprise plan, so both the settings row and the screen's own
+ * guard read this.
  */
 export function canViewOrgAuditLog(
   role: OrganizationRole | undefined,
   plan: 'teams' | 'enterprise'
 ): boolean {
-  return canManageOrganizationBilling(role) && plan === 'enterprise';
+  return role === 'owner' && plan === 'enterprise';
 }
 
 type OrgInAppSettingsRowSpec = Readonly<{

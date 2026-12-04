@@ -50,7 +50,10 @@ import { sortSessionMessagesForDisplay } from '@/lib/cloud-agent-next/message-or
 import { isSyncStale, parseIsoTimestamp } from '@/lib/providers/sync-state';
 import { syncAndStoreProviders } from '@/lib/providers/openrouter/sync-providers';
 import { syncAndStoreDirectByokProviders } from '@/lib/providers/direct-byok/sync-direct-byok';
-import { refreshMetadataCache } from '@/lib/providers/metadata-cache/refresh-metadata-cache';
+import {
+  findStaleMetadataCacheSources,
+  refreshMetadataCache,
+} from '@/lib/providers/metadata-cache/refresh-metadata-cache';
 import { adminKiloclawInstancesRouter } from '@/routers/admin-kiloclaw-instances-router';
 import { adminKiloclawVersionsRouter } from '@/routers/admin-kiloclaw-versions-router';
 import { adminKiloclawRegionsRouter } from '@/routers/admin-kiloclaw-regions-router';
@@ -213,6 +216,7 @@ function adminSubscriptionActor(ctxUser: {
   } as const;
 }
 
+const MAX_LISTED_STALE_METADATA_SOURCES = 50;
 const TRANSFERRED_KILOCLAW_SUBSCRIPTION_ERROR =
   'Transferred KiloClaw subscriptions are historical and cannot be modified. Edit the current subscription instead.';
 
@@ -2792,7 +2796,8 @@ export const adminRouter = createTRPCRouter({
         return refreshMetadataCache();
       }),
     getLastSync: adminProcedure.query(async () => {
-      const [[latest], [syncState], [metadataCache]] = await Promise.all([
+      const now = new Date();
+      const [[latest], [syncState], [metadataCache], staleMetadataSources] = await Promise.all([
         db
           .select({ data: modelsByProvider.data })
           .from(modelsByProvider)
@@ -2813,8 +2818,8 @@ export const adminRouter = createTRPCRouter({
             oldestUpdatedAt: min(ai_gateway_metadata_cache.updated_at),
           })
           .from(ai_gateway_metadata_cache),
+        findStaleMetadataCacheSources(now, MAX_LISTED_STALE_METADATA_SOURCES),
       ]);
-      const now = new Date();
       const completedAt = parseIsoTimestamp(syncState?.lastCompletedAt ?? null);
       const directByokCompletedAt = parseIsoTimestamp(syncState?.directByokLastCompletedAt ?? null);
       const metadataCacheNewestUpdatedAt = parseIsoTimestamp(
@@ -2831,6 +2836,13 @@ export const adminRouter = createTRPCRouter({
         metadata_cache_newest_updated_at: metadataCacheNewestUpdatedAt?.toISOString() ?? null,
         metadata_cache_newest_updated_stale: isSyncStale(metadataCacheNewestUpdatedAt, now),
         metadata_cache_oldest_updated_at: metadataCacheOldestUpdatedAt?.toISOString() ?? null,
+        metadata_cache_stale_source_count: staleMetadataSources.count,
+        metadata_cache_stale_oldest_updated_at:
+          staleMetadataSources.oldestUpdatedAt?.toISOString() ?? null,
+        metadata_cache_stale_sources: staleMetadataSources.sources.map(source => ({
+          url: source.url,
+          updated_at: source.updatedAt?.toISOString() ?? null,
+        })),
         total_providers: latest?.data.total_providers ?? null,
         total_models: latest?.data.total_models ?? null,
       };

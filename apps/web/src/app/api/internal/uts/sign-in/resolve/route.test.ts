@@ -22,6 +22,10 @@ jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
   createStripeCustomer: async () => ({ id: 'cus_resolver_fixture' }),
   deleteStripeCustomer: async () => {},
 }));
+jest.mock('@kilocode/web-shared/lib/bouncer/client', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/bouncer/client'),
+  signupDecide: async () => ({ enforced: false, flags: [] }),
+}));
 
 const users: string[] = [];
 const organizationIds: string[] = [];
@@ -105,17 +109,19 @@ it('does not enroll an unconfirmed primary, even when the proof address matches 
 
 it('commits Web proof and a pending copy before calling UTS, and leaves them on transport failure', async () => {
   const fixture = await seed('linkedin');
-  mockSend.mockImplementationOnce(async snapshot => {
+  let observed: { id: string | undefined; markerVersion: number | null | undefined; state: string | undefined } | undefined;
+  mockSend.mockImplementationOnce(async () => {
     const [existing] = await db.select({ id: user_auth_provider.kilo_user_id }).from(user_auth_provider)
       .where(eq(user_auth_provider.provider_account_id, fixture.email));
-    expect(existing?.id).toBe(fixture.id);
     const marker = await db.query.uts_account_import_outbox.findFirst({
       where: eq(uts_account_import_outbox.user_id, fixture.id),
     });
-    expect(marker).toMatchObject({ status: 'pending', source_version: snapshot.source_version });
+    observed = { id: existing?.id, markerVersion: marker?.source_version, state: marker?.status };
     return { status: 503, retryAfterMs: 2000, result: { outcome: 'unavailable' } };
   });
   expect(await (await call({ provider: 'email', subject: fixture.email })).json()).toEqual({ outcome: 'retry' });
+  expect(observed).toEqual({ id: fixture.id, markerVersion: mockSend.mock.calls[0][0].source_version,
+    state: 'pending' });
   expect(await db.query.uts_web_authority_outbox.findFirst({
     where: eq(uts_web_authority_outbox.subject, fixture.id),
   })).toBeUndefined();
@@ -130,6 +136,7 @@ it('provisions an exact first-time WorkOS user and membership before importing, 
   await db.insert(organizations).values({ id, name: 'SSO Fixture', sso_domain: domain, require_seats: false });
   const input = {
     provider: 'workos', subject: randomUUID(), connection: 'conn_test', organization: 'org_test',
+    clientIp: '203.0.113.91',
     domain, email: `member@${domain}`, appOrganizationId: id, clientId: 'client_test',
   };
   const response = await (await call(input)).json();

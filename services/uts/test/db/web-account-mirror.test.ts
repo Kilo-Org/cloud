@@ -156,9 +156,9 @@ it('publishes the new block and unblock feed entries across repeated cycles', as
   }
   await expect(sqlStateOf(() => owner.query(`update uts.revocations set revoked_at = revoked_at - interval '1 second'
     where subject_id = $1 and kind = 'unblocked_account'`, [id]))).resolves.toBe('40001');
-  await expect(sqlStateOf(() => owner.query(`insert into uts.revocations (kind, subject_id, revoked_at, feed_expires_at)
-    values ('blocked_account',$1,now() + interval '1 minute',now() + interval '20 minutes')`,
-  [`future-${id}`]))).resolves.toBe('23514');
+  await expect(sqlStateOf(() => owner.query(`update uts.revocations
+    set revoked_at = now() + interval '1 minute', feed_expires_at = now() + interval '30 minutes'
+    where subject_id = $1 and kind = 'unblocked_account'`, [id]))).resolves.toBe('23514');
 });
 
 it('binds a WorkOS subject to the matching verified domain, connection and membership', async () => {

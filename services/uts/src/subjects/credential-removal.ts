@@ -1,4 +1,4 @@
-import { and, eq, or, sql } from 'drizzle-orm';
+import { and, eq, isNull, or, sql } from 'drizzle-orm';
 import { writeAuditEvent } from '../audit/write';
 import type { UtsDb } from '../db/client';
 import {
@@ -132,7 +132,8 @@ export async function syncCredentialRemoval(
       } else if (credential.kind === 'identity') {
         const m = signInMethods;
         const identities = await tx.delete(m).where(and(eq(m.accountId, subject), or(
-          and(eq(m.provider, credential.provider), eq(m.providerSubject, credential.provider_subject)),
+          and(isNull(m.legacyCredentialRef), eq(m.provider, credential.provider),
+            eq(m.providerSubject, credential.provider_subject)),
           eq(m.legacyCredentialRef, ref)
         ))).returning({ provider: m.provider, subject: m.providerSubject });
         for (const identity of identities) {

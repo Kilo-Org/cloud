@@ -6,7 +6,10 @@ import { IdentityStore } from '../../src/db/client';
 import { TestDatabase, renewWebReadiness } from './harness';
 
 it.each([
-  ['fresh', 'old'], ['fresh', 'new'], ['upgraded', 'old'], ['upgraded', 'new'],
+  ['fresh', 'old'],
+  ['fresh', 'new'],
+  ['upgraded', 'old'],
+  ['upgraded', 'new'],
 ] satisfies ['fresh' | 'upgraded', 'old' | 'new'][])(
   'reaps unlocked stale attempts without waiting for an expired import (%s database, %s writer)',
   async (mode, arm) => {
@@ -87,9 +90,10 @@ it.each([
       const cleaner = await db.connect('uts_app_b');
       await importer.query("SET lock_timeout = '750ms'");
       await cleaner.query("SET lock_timeout = '750ms'");
-      const maintain = async () => arm === 'old'
-        ? (await cleaner.query('SELECT * FROM uts.maintain_guided_attempts()')).rows
-        : await maintainRows(new IdentityStore(cleaner), 'guided_attempts');
+      const maintain = async () =>
+        arm === 'old'
+          ? (await cleaner.query('SELECT * FROM uts.maintain_guided_attempts()')).rows
+          : await maintainRows(new IdentityStore(cleaner), 'guided_attempts');
       const ingest = `SELECT * FROM uts.import_bound_guided_account('development', 'web', $1,
           'cleanup@example.test', 'active', $2, NULL, '[]', 'localhost', 1, true,
           ARRAY['linkedin', 'openai'], 'exact_active_mailbox', $3)`;

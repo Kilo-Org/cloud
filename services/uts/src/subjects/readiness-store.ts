@@ -4,13 +4,18 @@ import type { IdentityStore, UtsDb } from '../db/client';
 import { webAuthorityReadiness } from '../db/schema';
 
 export function freshReadiness(db: UtsDb, environment: string, generation?: number) {
-  return db.select({ environment: webAuthorityReadiness.environment })
+  return db
+    .select({ environment: webAuthorityReadiness.environment })
     .from(webAuthorityReadiness)
-    .where(and(
-      eq(webAuthorityReadiness.environment, environment),
-      gt(webAuthorityReadiness.freshUntil, sql`clock_timestamp()`),
-      generation === undefined ? undefined : eq(webAuthorityReadiness.generation, String(generation)),
-    ));
+    .where(
+      and(
+        eq(webAuthorityReadiness.environment, environment),
+        gt(webAuthorityReadiness.freshUntil, sql`clock_timestamp()`),
+        generation === undefined
+          ? undefined
+          : eq(webAuthorityReadiness.generation, String(generation))
+      )
+    );
 }
 
 export async function renewReadiness(
@@ -26,16 +31,24 @@ export async function renewReadiness(
       INSERT INTO ${webAuthorityReadiness} (environment, fresh_until)
       VALUES (${environment}, '-infinity') ON CONFLICT (environment) DO NOTHING
     `);
-    const [prior] = await tx.select({ generation: webAuthorityReadiness.generation })
-      .from(webAuthorityReadiness).where(target).for('update');
+    const [prior] = await tx
+      .select({ generation: webAuthorityReadiness.generation })
+      .from(webAuthorityReadiness)
+      .where(target)
+      .for('update');
     if (BigInt(generation) < BigInt(prior.generation)) return false;
     const live = sql`${cutoff} > clock_timestamp() AND ${cutoff} <= clock_timestamp() + interval '15250 milliseconds'`;
     if (generation === prior.generation) {
-      const [replay] = await tx.select({ matches: sql<boolean>`${live} AND ${cutoff} = ${webAuthorityReadiness.freshUntil}` })
-        .from(webAuthorityReadiness).where(target);
+      const [replay] = await tx
+        .select({
+          matches: sql<boolean>`${live} AND ${cutoff} = ${webAuthorityReadiness.freshUntil}`,
+        })
+        .from(webAuthorityReadiness)
+        .where(target);
       return replay.matches;
     }
-    const advanced = await tx.update(webAuthorityReadiness)
+    const advanced = await tx
+      .update(webAuthorityReadiness)
       .set({ freshUntil: cutoff, generation })
       .where(and(target, live))
       .returning({ generation: webAuthorityReadiness.generation });

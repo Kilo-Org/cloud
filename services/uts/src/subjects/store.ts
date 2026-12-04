@@ -18,7 +18,15 @@ import {
 import { and, eq, exists, isNotNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { IdentityStoreError, type IdentityStore, type UtsDb } from '../db/client';
-import { accounts, appAccountEvents, authorityHolds, orgSsoPolicies, ssoConnections, ssoDomains, subjectTombstones } from '../db/schema';
+import {
+  accounts,
+  appAccountEvents,
+  authorityHolds,
+  orgSsoPolicies,
+  ssoConnections,
+  ssoDomains,
+  subjectTombstones,
+} from '../db/schema';
 import { type FeedEntry, StatementFeedEntriesSchema } from '../revocation/entries';
 import type { ImportContinuity } from './import-continuity';
 import { freshReadiness } from './readiness-store';
@@ -26,35 +34,62 @@ import { freshReadiness } from './readiness-store';
 const READINESS_EXPIRED = Symbol('authority readiness expired');
 
 async function lockSubject(tx: UtsDb, subject: string) {
-  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended('uts.subject:' || ${subject}::text, 0))`);
+  await tx.execute(
+    sql`SELECT pg_advisory_xact_lock(hashtextextended('uts.subject:' || ${subject}::text, 0))`
+  );
 }
 
 async function lockSsoDomain(tx: UtsDb, mailbox: string) {
   const domain = sql`split_part(${mailbox}::text, '@', 2)`;
-  await tx.execute(sql`SELECT pg_advisory_xact_lock_shared(hashtextextended('uts.sso_domain:' || ${domain}, 0))`);
+  await tx.execute(
+    sql`SELECT pg_advisory_xact_lock_shared(hashtextextended('uts.sso_domain:' || ${domain}, 0))`
+  );
   return domain;
 }
 
-async function guardedImport(tx: UtsDb, { environment, workload, request, rpId }: ImportInput): Promise<ImportRow> {
+async function guardedImport(
+  tx: UtsDb,
+  { environment, workload, request, rpId }: ImportInput
+): Promise<ImportRow> {
   const subject = request.app_user_id;
   const mailbox = request.primary_email;
   const sso = request.sso_authority;
   await lockSubject(tx, subject);
   const living = tx.select({ id: accounts.id }).from(accounts).where(eq(accounts.id, subject));
-  const deleted = tx.select({ subject: subjectTombstones.subject }).from(subjectTombstones)
-    .where(and(eq(subjectTombstones.subject, subject), eq(subjectTombstones.reason, 'account_deleted')));
-  const { rows: [state] } = await tx.execute<{ known: boolean }>(sql`
+  const deleted = tx
+    .select({ subject: subjectTombstones.subject })
+    .from(subjectTombstones)
+    .where(
+      and(eq(subjectTombstones.subject, subject), eq(subjectTombstones.reason, 'account_deleted'))
+    );
+  const {
+    rows: [state],
+  } = await tx.execute<{ known: boolean }>(sql`
     SELECT ${exists(living)} OR ${exists(deleted)} AS known
   `);
   if (!state.known) {
     const domain = await lockSsoDomain(tx, mailbox);
-    const [required] = await tx.select({ org: ssoDomains.orgId }).from(ssoDomains)
+    const [required] = await tx
+      .select({ org: ssoDomains.orgId })
+      .from(ssoDomains)
       .innerJoin(orgSsoPolicies, eq(orgSsoPolicies.orgId, ssoDomains.orgId))
-      .where(and(eq(ssoDomains.domain, domain), eq(ssoDomains.status, 'verified'),
-        eq(orgSsoPolicies.enforcement, 'required')));
-    if (required !== undefined && (sso === null || sso.app_organization_id.toLowerCase() !== required.org ||
-      !request.verified_identities.some(identity => identity.provider === 'workos' &&
-        identity.workos_connection_id === sso.workos_connection_id))) {
+      .where(
+        and(
+          eq(ssoDomains.domain, domain),
+          eq(ssoDomains.status, 'verified'),
+          eq(orgSsoPolicies.enforcement, 'required')
+        )
+      );
+    if (
+      required !== undefined &&
+      (sso === null ||
+        sso.app_organization_id.toLowerCase() !== required.org ||
+        !request.verified_identities.some(
+          identity =>
+            identity.provider === 'workos' &&
+            identity.workos_connection_id === sso.workos_connection_id
+        ))
+    ) {
       return { outcome: 'refused', error: 'sso_authority_mismatch' };
     }
   }
@@ -347,11 +382,19 @@ export function identityStoreSubjects(
 
     async readGuidedImportStatus(appUserId, environment) {
       return await store.drizzle(async db => {
-        const imported = exists(db.select({ id: accounts.id }).from(accounts)
-          .where(and(eq(accounts.id, appUserId), isNotNull(accounts.importedAt))));
-        const expression = additionalBulkProviders === undefined ? imported :
-          sql`CASE WHEN ${exists(freshReadiness(db, environment))} THEN ${imported} END`;
-        const { rows } = await db.execute<{ imported: boolean | null }>(sql`SELECT ${expression} AS imported`);
+        const imported = exists(
+          db
+            .select({ id: accounts.id })
+            .from(accounts)
+            .where(and(eq(accounts.id, appUserId), isNotNull(accounts.importedAt)))
+        );
+        const expression =
+          additionalBulkProviders === undefined
+            ? imported
+            : sql`CASE WHEN ${exists(freshReadiness(db, environment))} THEN ${imported} END`;
+        const { rows } = await db.execute<{ imported: boolean | null }>(
+          sql`SELECT ${expression} AS imported`
+        );
         return rows[0].imported;
       });
     },
@@ -377,7 +420,9 @@ export function identityStoreSubjects(
             !additionalBulkProviders.includes(identity.provider)
         )
       ) {
-        const ready = await store.drizzle(async db => (await freshReadiness(db, environment)).length !== 0);
+        const ready = await store.drizzle(
+          async db => (await freshReadiness(db, environment)).length !== 0
+        );
         return ready
           ? { outcome: 'refused', error: 'unsupported_provider' }
           : { outcome: 'not_ready' };
@@ -403,7 +448,10 @@ export function identityStoreSubjects(
       if (replayMode === undefined && additionalBulkProviders !== undefined) {
         if (workload !== 'web') {
           throw new IdentityStoreError('permanent', {
-            sqlState: '22004', constraint: undefined, table: undefined, systemCode: undefined,
+            sqlState: '22004',
+            constraint: undefined,
+            table: undefined,
+            systemCode: undefined,
           });
         }
         const subject = request.app_user_id;
@@ -412,29 +460,49 @@ export function identityStoreSubjects(
         try {
           return await store.transaction(async tx => {
             await lockSubject(tx, subject);
-            if ((await freshReadiness(tx, environment)).length === 0) return { outcome: 'not_ready' };
-            if (sso !== null && !request.verified_identities.some(identity =>
-              identity.provider === 'workos' && identity.workos_connection_id === sso.workos_connection_id
-            )) return { outcome: 'refused', error: 'sso_authority_mismatch' };
+            if ((await freshReadiness(tx, environment)).length === 0)
+              return { outcome: 'not_ready' };
+            if (
+              sso !== null &&
+              !request.verified_identities.some(
+                identity =>
+                  identity.provider === 'workos' &&
+                  identity.workos_connection_id === sso.workos_connection_id
+              )
+            )
+              return { outcome: 'refused', error: 'sso_authority_mismatch' };
             const domain = await lockSsoDomain(tx, mailbox);
-            await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended('uts.primary_email:' || ${mailbox}::text, 0))`);
-            if (!request.verified_identities.some(identity => identity.verified_email === mailbox)) {
+            await tx.execute(
+              sql`SELECT pg_advisory_xact_lock(hashtextextended('uts.primary_email:' || ${mailbox}::text, 0))`
+            );
+            if (
+              !request.verified_identities.some(identity => identity.verified_email === mailbox)
+            ) {
               if (sso === null) return { outcome: 'refused', error: 'unverified_primary_email' };
-              const [connection] = await tx.select({ id: ssoConnections.id }).from(ssoConnections)
+              const [connection] = await tx
+                .select({ id: ssoConnections.id })
+                .from(ssoConnections)
                 .innerJoin(ssoDomains, eq(ssoDomains.orgId, ssoConnections.orgId))
-                .where(and(
-                  eq(ssoConnections.status, 'active'),
-                  eq(ssoDomains.status, 'verified'),
-                  eq(ssoDomains.domain, domain),
-                  eq(ssoConnections.orgId, sso.app_organization_id),
-                  eq(ssoConnections.workosOrganizationId, sso.workos_organization_id),
-                  eq(ssoConnections.workosConnectionId, sso.workos_connection_id),
-                ));
-              if (connection === undefined) return { outcome: 'refused', error: 'sso_authority_mismatch' };
+                .where(
+                  and(
+                    eq(ssoConnections.status, 'active'),
+                    eq(ssoDomains.status, 'verified'),
+                    eq(ssoDomains.domain, domain),
+                    eq(ssoConnections.orgId, sso.app_organization_id),
+                    eq(ssoConnections.workosOrganizationId, sso.workos_organization_id),
+                    eq(ssoConnections.workosConnectionId, sso.workos_connection_id)
+                  )
+                );
+              if (connection === undefined)
+                return { outcome: 'refused', error: 'sso_authority_mismatch' };
             }
-            if ((await freshReadiness(tx, environment)).length === 0) return { outcome: 'not_ready' };
+            if ((await freshReadiness(tx, environment)).length === 0)
+              return { outcome: 'not_ready' };
             const result = await guardedImport(tx, { environment, workload, request, rpId });
-            if (result.outcome === 'imported' && (await freshReadiness(tx, environment)).length === 0) {
+            if (
+              result.outcome === 'imported' &&
+              (await freshReadiness(tx, environment)).length === 0
+            ) {
               throw READINESS_EXPIRED;
             }
             return result;
@@ -481,7 +549,9 @@ export function identityStoreSubjects(
         );
       }
       if (enforceSsoPolicy) {
-        return await store.transaction(tx => guardedImport(tx, { environment, workload, request, rpId }));
+        return await store.transaction(tx =>
+          guardedImport(tx, { environment, workload, request, rpId })
+        );
       }
       return await one(
         'SELECT result.outcome, result.error FROM uts.import_account($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) AS result',
@@ -592,13 +662,21 @@ export function identityStoreSubjects(
           try {
             return await store.transaction(async tx => {
               await lockSubject(tx, request.subject);
-              const [prior] = await tx.select({ intent: authorityHolds.intentId }).from(authorityHolds)
-                .where(and(
-                  eq(authorityHolds.intentId, request.intent_id),
-                  eq(authorityHolds.subject, request.subject),
-                ));
+              const [prior] = await tx
+                .select({ intent: authorityHolds.intentId })
+                .from(authorityHolds)
+                .where(
+                  and(
+                    eq(authorityHolds.intentId, request.intent_id),
+                    eq(authorityHolds.subject, request.subject)
+                  )
+                );
               if (prior === undefined && (await freshReadiness(tx, environment)).length === 0) {
-                return { outcome: 'refused', error: 'heartbeat_stale', intent_id: request.intent_id };
+                return {
+                  outcome: 'refused',
+                  error: 'heartbeat_stale',
+                  intent_id: request.intent_id,
+                };
               }
               // Masking, intent/effect insertion and audit stay coupled inside the guarded writer.
               const { rows } = await tx.execute(sql`
@@ -609,8 +687,12 @@ export function identityStoreSubjects(
                 ) AS result
               `);
               const result = HoldRowSchema.parse(rows[0]);
-              if (prior === undefined && result.outcome === 'prepared' &&
-                (await freshReadiness(tx, environment)).length === 0) throw READINESS_EXPIRED;
+              if (
+                prior === undefined &&
+                result.outcome === 'prepared' &&
+                (await freshReadiness(tx, environment)).length === 0
+              )
+                throw READINESS_EXPIRED;
               return result;
             });
           } catch (error) {
@@ -637,19 +719,27 @@ export function identityStoreSubjects(
       if (action === 'status') {
         if (workload !== 'web') {
           throw new IdentityStoreError('permanent', {
-            sqlState: '22004', constraint: undefined, table: undefined, systemCode: undefined,
+            sqlState: '22004',
+            constraint: undefined,
+            table: undefined,
+            systemCode: undefined,
           });
         }
         return await store.transaction(async tx => {
           await lockSubject(tx, request.subject);
-          const [held] = await tx.select({
-            outcome: authorityHolds.state,
-            applied_count: authorityHolds.appliedCount,
-          }).from(authorityHolds).where(and(
-            eq(authorityHolds.intentId, request.intent_id),
-            eq(authorityHolds.subject, request.subject),
-            eq(authorityHolds.batchDigest, Buffer.from(request.batch_digest, 'hex')),
-          ));
+          const [held] = await tx
+            .select({
+              outcome: authorityHolds.state,
+              applied_count: authorityHolds.appliedCount,
+            })
+            .from(authorityHolds)
+            .where(
+              and(
+                eq(authorityHolds.intentId, request.intent_id),
+                eq(authorityHolds.subject, request.subject),
+                eq(authorityHolds.batchDigest, Buffer.from(request.batch_digest, 'hex'))
+              )
+            );
           return held === undefined
             ? { outcome: 'refused', error: 'intent_unknown', intent_id: request.intent_id }
             : AuthorityHoldStateSchema.parse({
@@ -667,14 +757,18 @@ export function identityStoreSubjects(
     },
 
     async readAppEvents(limit) {
-      const rows = await store.drizzle(db => db.select({
-        eventId: appAccountEvents.eventId,
-        accountId: appAccountEvents.accountId,
-        primaryEmail: appAccountEvents.primaryEmail,
-        occurredAt: appAccountEvents.occurredAt,
-      }).from(appAccountEvents)
-        .orderBy(appAccountEvents.occurredAt, appAccountEvents.eventId)
-        .limit(Math.min(Math.max(limit, 1), 100)));
+      const rows = await store.drizzle(db =>
+        db
+          .select({
+            eventId: appAccountEvents.eventId,
+            accountId: appAccountEvents.accountId,
+            primaryEmail: appAccountEvents.primaryEmail,
+            occurredAt: appAccountEvents.occurredAt,
+          })
+          .from(appAccountEvents)
+          .orderBy(appAccountEvents.occurredAt, appAccountEvents.eventId)
+          .limit(Math.min(Math.max(limit, 1), 100))
+      );
       return rows.map((row): AppUserCreatedEvent => ({
         event_id: row.eventId,
         type: 'user.created',

@@ -1,7 +1,10 @@
 import { z } from 'zod';
 import type { IdentityStore } from '../db/client';
 import { AuditEventRowSchema } from '../db/rows';
-import { maintainGuidedAttempts, maintainSubjectOperationRows } from '../subjects/maintenance-store';
+import {
+  maintainGuidedAttempts,
+  maintainSubjectOperationRows,
+} from '../subjects/maintenance-store';
 import type { AuditOutbox, OutboxRead, ShardWatermark } from './relay';
 
 /**

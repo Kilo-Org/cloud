@@ -161,9 +161,12 @@ it('keeps the committed cutoff and generation across fresh, exact, stale and lat
           accepted = renewal.rows[0].ready && state.rows[0]?.fresh === true;
         } else {
           const written = await renewReadiness(new IdentityStore(login), 'development', heartbeat);
-          accepted = written && await new IdentityStore(reader).drizzle(async db =>
-            (await freshReadiness(db, 'development', heartbeat.generation)).length === 1
-          );
+          accepted =
+            written &&
+            (await new IdentityStore(reader).drizzle(
+              async db =>
+                (await freshReadiness(db, 'development', heartbeat.generation)).length === 1
+            ));
         }
         const { rows } = await snapshot.query(
           `SELECT environment, generation, fresh_until::text FROM uts.web_authority_readiness WHERE environment = 'development'`
@@ -177,7 +180,15 @@ it('keeps the committed cutoff and generation across fresh, exact, stale and lat
     }
   }
   const base = await capture('old');
-  expect(base.map(caseResult => caseResult.accepted)).toEqual([false, true, true, false, false, false, true]);
+  expect(base.map(caseResult => caseResult.accepted)).toEqual([
+    false,
+    true,
+    true,
+    false,
+    false,
+    false,
+    true,
+  ]);
   expect(await capture('old')).toEqual(base);
   expect(await capture('new')).toEqual(base);
 });

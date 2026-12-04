@@ -72,8 +72,9 @@ export function bulkReadinessDeps(
         // Judge the answer by the committed row on the primary, not by this
         // process's clock: the renewal may have committed after its cutoff.
         const committed = await withIdentityStore(binding.connectionString, context, store =>
-          store.drizzle(async db =>
-            (await freshReadiness(db, config.environment, heartbeat.generation)).length !== 0
+          store.drizzle(
+            async db =>
+              (await freshReadiness(db, config.environment, heartbeat.generation)).length !== 0
           )
         );
         return committed ? 'accepted' : 'refused';

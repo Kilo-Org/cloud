@@ -69,9 +69,16 @@ it('binds launch and callback once and can safely retry the exact receipt', asyn
     verified_email: observation.email,
     observed_at: expect.any(String),
   });
-  expect(await sqlStateOf(() => first.query('SELECT * FROM uts.guided_provider_attempts'))).toBe(
-    '42501'
-  );
+  expect(
+    await sqlStateOf(() =>
+      first.query("UPDATE uts.guided_provider_attempts SET expires_at = now() + interval '1 hour'")
+    )
+  ).toBe('42501');
+  expect(
+    await sqlStateOf(() =>
+      first.query('UPDATE uts.guided_provider_attempts SET callback_started_at = NULL')
+    )
+  ).toBe('23514');
 });
 
 it('refuses expired attempts and purges them without exposing an observation', async () => {
@@ -228,6 +235,7 @@ it('requires a completed imported account and resumes only its exact tab and int
   expect(await app.prepareResume(first, firstResume)).toBe(true);
   expect(await app.prepareResume(first, secondResume)).toBe(false);
   expect(await app.prepareResume(second, secondResume)).toBe(true);
+  expect((await login.query('DELETE FROM uts.guided_signin_continuations')).rowCount).toBe(0);
   expect(
     await app.takeContinuation(first.flow_id, first.intent_id, secondBinder, firstResume)
   ).toBeNull();

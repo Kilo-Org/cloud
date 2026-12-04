@@ -1,0 +1,53 @@
+import { eq, sql } from 'drizzle-orm';
+import { IdentityStoreError, type UtsDb } from '../db/client';
+import { subjectOperations } from '../db/schema';
+import { StatementFeedEntriesSchema, type FeedEntry } from '../revocation/entries';
+
+type Operation = (typeof subjectOperations.$inferSelect)['operation'];
+
+export async function repeatedOperation(
+  tx: UtsDb,
+  operationId: string,
+  operation: Operation,
+  target: string
+): Promise<FeedEntry[] | null> {
+  const [row] = await tx
+    .select({
+      operation: subjectOperations.operation,
+      target: subjectOperations.target,
+      entries: subjectOperations.feedEntries,
+    })
+    .from(subjectOperations)
+    .where(eq(subjectOperations.operationId, operationId));
+  if (row === undefined) return null;
+  if (row.operation !== operation || row.target !== target) {
+    throw new IdentityStoreError('permanent', {
+      sqlState: '22023',
+      constraint: undefined,
+      table: undefined,
+      systemCode: undefined,
+    });
+  }
+  return StatementFeedEntriesSchema.parse(row.entries);
+}
+
+export async function recordOperation(
+  tx: UtsDb,
+  operationId: string,
+  operation: Operation,
+  target: string,
+  sourceVersion: number,
+  feedEntries: readonly FeedEntry[]
+): Promise<void> {
+  const storedEntries = feedEntries.map(entry => ({
+    kind: entry.kind,
+    id: entry.id,
+    revoked_before: entry.revokedBefore,
+    revoked_at: entry.revokedAt,
+    expires_at: entry.expiresAt,
+  }));
+  await tx.execute(sql`
+    INSERT INTO ${subjectOperations} (operation_id, operation, target, source_version, feed_entries, expires_at)
+    VALUES (${operationId}, ${operation}, ${target}, ${sourceVersion}, ${JSON.stringify(storedEntries)}::jsonb, now() + interval '7 days')
+  `);
+}

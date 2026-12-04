@@ -770,6 +770,105 @@ describe('table privileges', () => {
       app('uts.sso_domains', 'DELETE'),
       ...['SELECT', 'INSERT'].map(privilege => app('uts.web_organization_authority_holds', privilege)),
       ...['SELECT', 'INSERT', 'DELETE'].map(privilege => app('uts.web_organization_authority_domains', privilege)),
+      ...[
+        'environment',
+        'intent_id',
+        'provider',
+        'registration',
+        'launch_hash',
+        'workos_connection_id',
+        'workos_organization_id',
+        'app_organization_id',
+        'state_hash',
+        'flow_id',
+        'binder_hash',
+        'expires_at',
+        'callback_started_at',
+        'settled_at',
+        'completion_hash',
+        'subject',
+        'issuer',
+        'verified_email',
+        'sso_verified_domain',
+        'claimed_at',
+        'import_account_id',
+        'import_web_flow_id',
+        'import_legacy_provider_subject',
+      ].map(column => app(`uts.guided_provider_attempts(${column})`, 'SELECT')),
+      ...[
+        'environment',
+        'intent_id',
+        'provider',
+        'registration',
+        'launch_hash',
+        'expires_at',
+        'app_organization_id',
+        'workos_organization_id',
+        'workos_connection_id',
+        'flow_id',
+        'import_account_id',
+        'import_web_flow_id',
+        'import_legacy_provider_subject',
+      ].map(column => app(`uts.guided_provider_attempts(${column})`, 'INSERT')),
+      ...[
+        'state_hash',
+        'binder_hash',
+        'callback_started_at',
+        'settled_at',
+        'completion_hash',
+        'subject',
+        'issuer',
+        'verified_email',
+        'sso_verified_domain',
+        'claimed_at',
+      ].map(column => app(`uts.guided_provider_attempts(${column})`, 'UPDATE')),
+      ...['environment', 'flow_id', 'binder_hash', 'expires_at', 'return_to'].map(column =>
+        app(`uts.guided_signin_continuations(${column})`, 'SELECT')
+      ),
+      ...['environment', 'flow_id', 'binder_hash', 'expires_at', 'return_to'].map(column =>
+        app(`uts.guided_signin_continuations(${column})`, 'INSERT')
+      ),
+      ...['environment', 'intent_id', 'flow_id', 'account_id', 'resume_hash'].flatMap(column => [
+        app(`uts.guided_resume_grants(${column})`, 'SELECT'),
+        app(`uts.guided_resume_grants(${column})`, 'INSERT'),
+      ]),
+      app('uts.guided_resume_grants(resume_hash)', 'UPDATE'),
+      ...['guided_provider_attempts', 'guided_signin_continuations'].map(table =>
+        app(`uts.${table}`, 'DELETE')
+      ),
+      app('uts.subject_operations', 'DELETE'),
+      app('uts.unconfirmed_mailbox_receipts', 'DELETE'),
+      app('uts.app_account_events', 'DELETE'),
+      ...['operation_id', 'operation', 'target', 'feed_entries', 'expires_at'].map(column =>
+        app(`uts.subject_operations(${column})`, 'SELECT')
+      ),
+      ...[
+        'operation_id',
+        'operation',
+        'target',
+        'source_version',
+        'feed_entries',
+        'expires_at',
+      ].map(column => app(`uts.subject_operations(${column})`, 'INSERT')),
+      ...['operation_id', 'expires_at'].map(column =>
+        app(`uts.unconfirmed_mailbox_receipts(${column})`, 'SELECT')
+      ),
+      ...['intent_id', 'subject', 'state', 'batch_digest', 'applied_count'].map(column =>
+        app(`uts.authority_holds(${column})`, 'SELECT')
+      ),
+      ...['subject', 'reason'].map(column => app(`uts.subject_tombstones(${column})`, 'SELECT')),
+      ...['environment', 'fresh_until', 'generation'].map(column =>
+        app(`uts.web_authority_readiness(${column})`, 'SELECT')
+      ),
+      ...['environment', 'fresh_until'].map(column =>
+        app(`uts.web_authority_readiness(${column})`, 'INSERT')
+      ),
+      ...['fresh_until', 'generation'].map(column =>
+        app(`uts.web_authority_readiness(${column})`, 'UPDATE')
+      ),
+      ...['event_id', 'account_id', 'primary_email', 'occurred_at'].map(column =>
+        app(`uts.app_account_events(${column})`, 'SELECT')
+      ),
       ...views.rows.map(view => ({
         grantee: 'uts_reader',
         relation: `uts_read.${view.relname}`,

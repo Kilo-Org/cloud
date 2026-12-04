@@ -2273,7 +2273,7 @@ describe('the user-created event', () => {
     });
     expect(await subjects.ackAppEvents([event?.event_id ?? randomUUID(), randomUUID()])).toBe(1);
     expect((await subjects.readAppEvents(100)).some(item => item.account.id === id)).toBe(false);
-    expect(await sqlStateOf(() => app.query('SELECT 1 FROM uts.app_account_events LIMIT 1'))).toBe(
+    expect(await sqlStateOf(() => app.query('SELECT event_type FROM uts.app_account_events'))).toBe(
       '42501'
     );
   });
@@ -2286,6 +2286,28 @@ describe('the user-created event', () => {
     );
     await operation('revoke', id, 'account_deleted', 0);
     expect((await subjects.readAppEvents(100)).some(item => item.account.id === id)).toBe(false);
+  });
+
+  it('rejects an oversized acknowledgement without losing any queued events', async () => {
+    await owner.query(`INSERT INTO uts.accounts (id, primary_email)
+      SELECT 'uts_' || repeat('c', 22) || chr(97 + n / 26) || chr(97 + n % 26) || 'zz',
+        'event-batch-' || n || '@example.test' FROM generate_series(1, 101) AS n`);
+    const { rows } = await owner.query<{ event_id: string }>(
+      `SELECT event_id FROM uts.app_account_events WHERE primary_email LIKE 'event-batch-%@example.test'`
+    );
+    expect(rows).toHaveLength(101);
+    await expect(subjects.ackAppEvents(rows.map(row => row.event_id))).rejects.toMatchObject({
+      sqlState: '22023',
+    });
+    expect(
+      await sqlStateOf(() =>
+        app.query(
+          `DELETE FROM uts.app_account_events WHERE primary_email LIKE 'event-batch-%@example.test'`
+        )
+      )
+    ).toBe('22023');
+    expect(await subjects.ackAppEvents(rows.slice(0, 100).map(row => row.event_id))).toBe(100);
+    expect(await subjects.ackAppEvents([rows[100].event_id])).toBe(1);
   });
 });
 

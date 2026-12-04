@@ -51,3 +51,29 @@ FOR EACH ROW EXECUTE FUNCTION uts.check_sandbox_retirement_ended();
 
 REVOKE ALL ON FUNCTION uts.record_sandbox_retirement(text, text, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION uts.record_sandbox_retirement(text, text, text) TO uts_app;
+
+-- The transition must write its feed and audit row, including when invoked directly.
+CREATE FUNCTION uts.end_retired_sandbox_grant(p_environment text, p_id uuid, p_ended_at timestamptz)
+RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  grant_row uts.sandbox_grants%ROWTYPE;
+BEGIN
+  UPDATE uts.sandbox_grants AS sandbox
+  SET status = 'ended', ended_at = p_ended_at
+  FROM uts.retired_sandbox_sessions AS retired
+  WHERE sandbox.id = p_id AND sandbox.status = 'active'
+    AND retired.sandbox_session_id = sandbox.sandbox_session_id
+    AND retired.authorization_id = sandbox.authorization_id
+    AND retired.allocation_id = sandbox.allocation_id
+  RETURNING sandbox.* INTO grant_row;
+  IF FOUND THEN
+    PERFORM uts.write_system_audit_event(
+      p_environment, 'ai.kilo.uts.grant.revoked', 3002, 2, grant_row.account_id,
+      jsonb_build_object('grantId', grant_row.id, 'reason', 'sandbox_ended', 'org', grant_row.org_id)
+    );
+  END IF;
+END
+$$;
+
+REVOKE ALL ON FUNCTION uts.end_retired_sandbox_grant(text, uuid, timestamptz) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION uts.end_retired_sandbox_grant(text, uuid, timestamptz) TO uts_app;

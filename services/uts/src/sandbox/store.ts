@@ -3,7 +3,6 @@ import {
   type SandboxTokenDenial,
 } from '@kilocode/uts-contracts';
 import { and, eq, sql } from 'drizzle-orm';
-import { writeAuditEvent } from '../audit/write';
 import { IdentityStoreError, type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
 import { accounts, orgMemberships, retiredSandboxSessions, sandboxGrants } from '../db/schema';
 import { type FeedEntry, StatementFeedEntriesSchema } from '../revocation/entries';
@@ -197,8 +196,6 @@ export function identityStoreSandboxGrants(store: IdentityStore): SandboxGrantSt
 
         const [grant] = await tx.select({
           id: sandboxGrants.id,
-          accountId: sandboxGrants.accountId,
-          orgId: sandboxGrants.orgId,
           authorizationId: sandboxGrants.authorizationId,
           allocationId: sandboxGrants.allocationId,
           status: sandboxGrants.status,
@@ -209,18 +206,7 @@ export function identityStoreSandboxGrants(store: IdentityStore): SandboxGrantSt
         await tx.execute(sql`select uts.record_sandbox_retirement(${input.sessionId}, ${input.authorizationId}, ${input.allocationId})`);
         if (grant === undefined) return [];
         if (grant.status === 'active') {
-          await tx.update(sandboxGrants).set({ status: 'ended', endedAt: clock.started })
-            .where(eq(sandboxGrants.id, grant.id));
-          await writeAuditEvent(tx, {
-            environment: input.environment,
-            type: 'ai.kilo.uts.grant.revoked',
-            classUid: 3002,
-            activityId: 2,
-            outcome: 'success',
-            accountId: grant.accountId,
-            actor: { kind: 'system', id: 'uts' },
-            attributes: { grantId: grant.id, reason: 'sandbox_ended', org: grant.orgId },
-          });
+          await tx.execute(sql`select uts.end_retired_sandbox_grant(${input.environment}, ${grant.id}::uuid, ${clock.started}::timestamptz)`);
         }
         const { rows: [feed] } = await tx.execute<{ entries: unknown }>(
           sql`select uts.live_feed_entries('sandbox_grant'::uts.revocation_kind, ${grant.id}::text) as entries`

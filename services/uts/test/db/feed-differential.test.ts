@@ -260,7 +260,7 @@ it('matches the ordered per-transaction feed and tenant-scoped live credential r
     });
   }));
 
-it('records the same browser and device history with either triggers or explicit sign-in writes', async () => {
+it('matches sign-in history, new-network notices and bounded retention against the legacy DB routines', async () => {
   const capture = (legacy: boolean) => isolated(async db => {
     const owner = await db.connectAsOwner();
     await owner.query(`INSERT INTO uts.accounts (id, primary_email) VALUES ($1, 'feed@example.test')`, [accountId]);
@@ -269,7 +269,8 @@ it('records the same browser and device history with either triggers or explicit
       GRANT INSERT (account_id, client_class, device_label, platform, auth_time, amr, client_ip)
         ON uts.device_sessions TO uts_app;
       GRANT INSERT (account_id, device_session_id, client_id, client_class, token_hash, dpop_jkt,
-        allowed_scopes, idle_expires_at, expires_at) ON uts.refresh_grants TO uts_app`);
+        allowed_scopes, idle_expires_at, expires_at) ON uts.refresh_grants TO uts_app;
+      GRANT USAGE ON SEQUENCE uts.refresh_grants_widget_revision_seq TO uts_app`);
     if (!legacy) {
       await owner.query('DROP TRIGGER browser_sessions_record_sign_in ON uts.browser_sessions');
       await owner.query('DROP TRIGGER refresh_grants_record_sign_in ON uts.refresh_grants');
@@ -329,7 +330,35 @@ it('records the same browser and device history with either triggers or explicit
     expect(devices.rows).toEqual([{ count: 2, first: true }]);
     expect(notices.rows).toHaveLength(1);
     expect(history.rows.map(row => row.notified)).toEqual([false, true]);
-    return { history: history.rows, networks: networks.rows, devices: devices.rows, notices: notices.rows };
+    await owner.query(`UPDATE uts.known_devices SET first_seen_at = now() - interval '91 days',
+        last_seen_at = now() - interval '91 days';
+      UPDATE uts.known_networks SET first_seen_at = now() - interval '91 days',
+        last_seen_at = now() - interval '91 days' WHERE network_key = 'net:2001:db8:1::/48';
+      UPDATE uts.notices SET created_at = now() - interval '401 days', delivery = 'delivered',
+        delivered_at = now(), recipient_email = NULL;
+      INSERT INTO uts.notice_attempts (notice_id, round, position, channel, outcome, attempted_at)
+        SELECT id, 1, 1, 'email', 'sent', now() FROM uts.notices`);
+    const retention = legacy
+      ? (await app.query('SELECT * FROM uts.maintain_notice_rows(1)')).rows
+      : await identityStoreNotices(store).maintainNoticeRows(1);
+    expect(retention).toEqual([
+      { kind: 'known_devices', deleted: 1 },
+      { kind: 'known_networks', deleted: 1 },
+      { kind: 'notices', deleted: 1 },
+    ]);
+    const { rows: remaining } = await owner.query(`SELECT
+      (SELECT count(*)::int FROM uts.known_devices) AS devices,
+      (SELECT array_agg(network_key) FROM uts.known_networks) AS networks,
+      (SELECT count(*)::int FROM uts.notices) AS notices,
+      (SELECT count(*)::int FROM uts.notice_attempts) AS attempts,
+      (SELECT count(*)::int FROM uts.sign_ins WHERE notice_id IS NOT NULL) AS links`);
+    expect(remaining).toEqual([
+      { devices: 1, networks: ['net:198.51.100.0/24'], notices: 0, attempts: 0, links: 0 },
+    ]);
+    return {
+      history: history.rows, networks: networks.rows, devices: devices.rows, notices: notices.rows,
+      retention, remaining,
+    };
   });
   const expected = await capture(true);
   expect(await capture(true)).toEqual(expected);

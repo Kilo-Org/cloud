@@ -352,13 +352,13 @@ describe('sign-in recording and new-device-and-network detection', () => {
     expect(await signIns(accountId)).toHaveLength(50);
   });
 
-  it('lets only the session triggers write sign-in rows, not the app login', async () => {
+  it('does not let the app login backdate a sign-in record', async () => {
     const accountId = await insertAccount(owner);
     expect(
       await sqlStateOf(() =>
         app.query(
-          `INSERT INTO uts.sign_ins (account_id, session_kind, amr, new_device, new_network)
-           VALUES ($1, 'device', '{passkey}', true, true)`,
+          `INSERT INTO uts.sign_ins (account_id, session_kind, amr, new_device, new_network, signed_in_at)
+           VALUES ($1, 'device', '{passkey}', true, true, now() - interval '90 days')`,
           [accountId]
         )
       )
@@ -693,15 +693,11 @@ describe('notice delivery statements', () => {
     // attempts go.
     expect(left.rows).toEqual([{ devices: 0, networks: ['as3320'], notices: [kept] }]);
     expect(await attempts(old)).toEqual([]);
-    expect(await sqlStateOf(() => app.query('SELECT * FROM uts.maintain_notice_rows(5001)'))).toBe(
-      '22023'
-    );
+    await expect(notices.maintainNoticeRows(5001)).rejects.toMatchObject({ sqlState: '22023' });
   });
 
   it('refuses a claim of more than 100 notices', async () => {
-    expect(await sqlStateOf(() => app.query('SELECT * FROM uts.claim_due_notices(101)'))).toBe(
-      '22023'
-    );
+    await expect(notices.claimDueNotices(101)).rejects.toMatchObject({ sqlState: '22023' });
   });
 });
 

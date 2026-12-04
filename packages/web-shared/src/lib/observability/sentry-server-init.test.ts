@@ -2,6 +2,7 @@ import { beforeAll, describe, expect, test } from '@jest/globals';
 import type { ErrorEvent, EventHint } from '@sentry/nextjs';
 import { captureMessage, init } from '@sentry/nextjs';
 import { initServerSentry } from '@kilocode/web-shared/lib/observability/sentry-server';
+import { ANSWER_BUDGET_ERROR_NAME } from '@kilocode/web-shared/lib/observability/answer-budget-error';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import {
   expectScrubbedServerEvent,
@@ -173,6 +174,25 @@ describe('server Sentry beforeSend', () => {
     const error = Object.assign(new Error('not allowed'), { code: 'UNAUTHORIZED' });
 
     expect(beforeSend(leakyServerEvent(), { originalException: error })).toBeNull();
+  });
+
+  test('drops a retryable answer-budget expiry and keeps other service errors', () => {
+    const budget = new Error('live cloud-agent candidates exceeded the active-sessions budget');
+    budget.name = ANSWER_BUDGET_ERROR_NAME;
+    const expired = Object.assign(new Error('Active sessions took too long to resolve'), {
+      code: 'SERVICE_UNAVAILABLE',
+      cause: budget,
+    });
+
+    expect(beforeSend(leakyServerEvent(), { originalException: expired })).toBeNull();
+
+    // Same code, no answer-budget cause: this is an outage the caller cannot
+    // fix by retrying, so it must stay visible.
+    const outage = Object.assign(new Error('Session ingest is unavailable'), {
+      code: 'SERVICE_UNAVAILABLE',
+    });
+
+    expect(beforeSend(leakyServerEvent(), { originalException: outage })).not.toBeNull();
   });
 
   test('still rewrites Drizzle query errors and keeps only the parameterized query', () => {

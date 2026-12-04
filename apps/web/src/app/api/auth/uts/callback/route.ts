@@ -118,11 +118,7 @@ export async function GET(request: NextRequest): Promise<Response> {
       if (expected === null || webSessionId === null) return refuse();
       const auth = await getUserFromSessionForCredentialIssuance();
       if (auth.authFailedResponse?.status === 503) return { kind: 'retry' as const };
-      if (
-        auth.user === null ||
-        auth.user.id !== expected ||
-        auth.webSessionId !== webSessionId
-      ) {
+      if (auth.user === null || auth.user.id !== expected || auth.webSessionId !== webSessionId) {
         return refuse();
       }
       conversionSubject = expected;

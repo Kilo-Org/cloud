@@ -626,6 +626,7 @@ it('mirrors without pre-cutoff rows and never verifies a mailbox after a receipt
   try {
     const mirrored = await loadWebAccountMirror(user.id);
     if (mirrored.outcome !== 'snapshot') throw new Error(`mirror refused: ${mirrored.reason}`);
+    if (mirrored.snapshot.status === 'deleted') throw new Error('mirror deleted the account');
     expect(mirrored.snapshot.verified_identities.map(identity => identity.provider).sort()).toEqual(
       ['anaconda', 'google']
     );

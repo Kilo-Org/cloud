@@ -19,18 +19,18 @@ function fixture(workload = 'web') {
 }
 
 describe('CI bot provisioning', () => {
-  it('ensures either pinned organization after exact Web STS admission', async () => {
+  it('ensures the pinned organization after exact Web STS admission', async () => {
     const { verify, ensure } = fixture();
     const response = await handleCiBotAccount(
-      request({ organizationId: otherOrganizationId }),
-      [organizationId, otherOrganizationId],
+      request({ organizationId }),
+      organizationId,
       verify,
       ensure
     );
     expect(verify).toHaveBeenCalledOnce();
     expect(verify).toHaveBeenCalledWith('Bearer fixture', UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE);
     expect(ensure).toHaveBeenCalledOnce();
-    expect(ensure).toHaveBeenCalledWith(otherOrganizationId);
+    expect(ensure).toHaveBeenCalledWith(organizationId);
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({ outcome: 'ensured' });
   });
@@ -40,13 +40,13 @@ describe('CI bot provisioning', () => {
     const web = fixture();
     const unauthorized = await handleCiBotAccount(
       request({ organizationId }),
-      [organizationId],
+      organizationId,
       ci.verify,
       ci.ensure
     );
     const wrongOrganization = await handleCiBotAccount(
       request({ organizationId: otherOrganizationId }),
-      [organizationId],
+      organizationId,
       web.verify,
       web.ensure
     );
@@ -61,14 +61,14 @@ describe('CI bot provisioning', () => {
     ensure.mockResolvedValueOnce(false);
     const unusable = await handleCiBotAccount(
       request({ organizationId }),
-      [organizationId],
+      organizationId,
       verify,
       ensure
     );
     expect(unusable.status).toBe(409);
     const unavailable = await handleCiBotAccount(
       request({ organizationId }),
-      [organizationId],
+      organizationId,
       verify,
       null
     );

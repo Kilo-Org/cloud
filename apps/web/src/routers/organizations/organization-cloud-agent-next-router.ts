@@ -133,6 +133,7 @@ import { verifyOrgOwnsSessionV2ByCloudAgentId } from '@/lib/cloud-agent/session-
 import { TRPCError } from '@trpc/server';
 import { TRPCClientError } from '@trpc/client';
 import { createScopedOrganizationQuery } from '@/lib/cloud-agent-next/scoped-browser-read';
+import { queryOrgPendingInteractions } from '@/lib/cloud-agent-next/org-pending-interactions';
 import { getBalanceForOrganizationUser } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { APP_CLIENT_HEADER, isMobileClient } from '@kilocode/web-shared/lib/app-headers';
 import {
@@ -654,6 +655,11 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         operationKey: input.operationKey,
         kiloSessionId: input.kiloSessionId,
         organizationId: input.organizationId,
+        browser: {
+          scopedUtsBrowserSession: ctx.scopedUtsBrowserSession,
+          webSessionId: ctx.webSessionId,
+          webSessionPepper: ctx.webSessionPepper,
+        },
       })
     ),
 
@@ -1483,6 +1489,16 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     .input(GetPendingInteractionsInput)
     .output(baseGetPendingInteractionsNextOutputSchema)
     .query(async ({ ctx, input }) => {
+      if (ctx.orgPendingInteractionsGrant !== undefined) {
+        return baseGetPendingInteractionsNextOutputSchema.parse(
+          await queryOrgPendingInteractions(
+            ctx.orgPendingInteractionsGrant,
+            ctx.user.id,
+            ctx.headersList,
+            input
+          )
+        );
+      }
       await assertOrganizationOwnsSession({
         organizationId: input.organizationId,
         userId: ctx.user.id,
@@ -1824,10 +1840,23 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     .input(ListBitbucketRepositoriesInput)
     .output(BitbucketOrganizationRepositoryListResultSchema)
     .query(async ({ ctx, input }) => {
+      // Only a browser request through a UTS session carries the mint context; a bearer or
+      // legacy session call keeps today's bounded-token arm.
+      const mint =
+        ctx.scopedUtsBrowserSession === true && ctx.headersList
+          ? {
+              userId: ctx.user.id,
+              headersList: ctx.headersList,
+              scopedUtsBrowserSession: true,
+              webSessionId: ctx.webSessionId,
+              webSessionPepper: ctx.webSessionPepper,
+            }
+          : undefined;
       const result = await fetchBitbucketRepositoriesForOrganization(
         input.organizationId,
         ctx.user.id,
-        input.forceRefresh
+        input.forceRefresh,
+        ...(mint === undefined ? [] : ([mint] as const))
       );
       if (result.status !== 'available') {
         return result;

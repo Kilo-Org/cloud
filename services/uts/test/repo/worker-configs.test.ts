@@ -957,7 +957,6 @@ describe('the UTS configs themselves', () => {
           .object({
             BOT_TOKEN_POLICIES: z.string().optional(),
             CI_BOT_PAYER_ORGANIZATION_ID: z.string().optional(),
-            RELEASE_SMOKE_PAYER_ORGANIZATION_ID: z.string().optional(),
           })
           .optional(),
       })
@@ -977,6 +976,13 @@ describe('the UTS configs themselves', () => {
             'kilo-api:benchmark-catalog.read',
             'kilo-api:auto-routing.read',
           ],
+          lifetimeSeconds: 600,
+        },
+        {
+          workload: 'bouncer-watch',
+          account: 'bot-internal-bouncer-watch',
+          org: '9d278969-5453-4ae3-a51f-a8d2274a7b56',
+          scopes: ['kilo-gateway:inference', 'kilo-api:bouncer-watch-catalog.read'],
           lifetimeSeconds: 600,
         },
       ]),

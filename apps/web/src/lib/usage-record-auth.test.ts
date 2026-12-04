@@ -55,7 +55,6 @@ jest.mock('@kilocode/web-shared/lib/internal-api-secret', () => {
 
 const KID = 'usage-record-test';
 const ORIGIN = new URL(APP_URL).origin;
-const JWKS_URL = `${STS_ISSUERS.staging}${JWKS_PATH}`;
 const ENV_NAMES = [
   'USAGE_RECORD_AUTH',
   'VERCEL_ENV',
@@ -79,7 +78,8 @@ beforeAll(async () => {
   jwks = { keys: [{ ...(await exportJWK(pair.publicKey)), kid: KID, alg: 'EdDSA' }] };
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = input instanceof Request ? input.url : String(input);
-    if (url !== JWKS_URL) return nativeFetch(input, init);
+    // Every issuer's key set, so a production deployment verifies against the same fixture.
+    if (!url.endsWith(JWKS_PATH)) return nativeFetch(input, init);
     keySetFetches.push(url);
     return keySetUp ? Response.json(jwks) : new Response(null, { status: 503 });
   }) as typeof fetch;
@@ -375,16 +375,96 @@ describe.each(ROUTES)('%s with USAGE_RECORD_AUTH=dual', (path, post) => {
     }
   });
 
-  it('without an STS deployment refuses STS tokens with 503 and drops the challenge', async () => {
-    // Production labels select the production issuer, which is not this process's STS_URL.
+  it('in production ignores the switch: without a production STS deployment nothing is accepted', async () => {
+    // Production labels select the production issuer and app origin; this process's staging
+    // STS_URL and loopback origin are not that deployment, so no credential family is accepted.
     process.env.VERCEL_ENV = 'production';
     process.env.VERCEL_TARGET_ENV = 'production';
-    const result = await send(path, post, { ...(await bearer()), ...queue });
-    expectRefusedEarly(result, 503);
-    expect(await result.response.json()).toEqual({ error: 'Service unavailable' });
-    await expectLegacyRefusal(await send(path, post, { ...queue }));
+    for (const headers of [{ ...(await bearer()), ...queue }, { ...secret, ...queue }, queue]) {
+      const result = await send(path, post, headers);
+      expectRefusedEarly(result, 503);
+      expect(await result.response.json()).toEqual({ error: 'Service unavailable' });
+    }
+    expect(mockSecretChecks).toEqual([]);
+
+    // The switch governs non-production: a staging/dev deployment keeps the dual legacy path.
+    delete process.env.VERCEL_ENV;
+    delete process.env.VERCEL_TARGET_ENV;
     await expectAdmitted(await send(path, post, { ...secret, ...queue }));
+    await expectAdmitted(await send(path, post, { ...(await bearer()), ...queue }));
   });
+});
+
+describe('a production STS deployment', () => {
+  const PRODUCTION_ORIGIN = 'https://app.kilo.ai';
+  const CHALLENGE = `Bearer resource_metadata="${PRODUCTION_ORIGIN}/.well-known/oauth-protected-resource${EXA_USAGE_WRITE_PATH}"`;
+
+  it.each([undefined, 'legacy', 'dual'])(
+    'admits the scoped writer token and refuses the legacy secret with USAGE_RECORD_AUTH=%p',
+    async mode => {
+      process.env.VERCEL_ENV = 'production';
+      process.env.VERCEL_TARGET_ENV = 'production';
+      if (mode === undefined) delete process.env.USAGE_RECORD_AUTH;
+      else process.env.USAGE_RECORD_AUTH = mode;
+
+      let authorize: typeof AuthorizeUsageRecordRequest | undefined;
+      try {
+        await jest.isolateModulesAsync(async () => {
+          // A fresh module instance, so its verifier holds no key set and reads this deployment:
+          // the production issuer and the canonical app origin. A static import cannot reload it.
+          jest.doMock('./internal-api-auth', () => ({
+            ...jest.requireActual<Record<string, unknown>>('./internal-api-auth'),
+            webStsDeployment: async () => ({
+              environment: 'production',
+              issuer: STS_ISSUERS.production,
+              origin: PRODUCTION_ORIGIN,
+            }),
+          }));
+          authorize = (await import('./usage-record-auth')).authorizeUsageRecordRequest;
+        });
+        if (authorize === undefined) throw new Error('module did not load');
+
+        const request = (headers: Record<string, string>) =>
+          new Request(`${PRODUCTION_ORIGIN}${EXA_USAGE_WRITE_PATH}`, { method: 'POST', headers });
+        const productionToken: TokenOptions = {
+          env: 'production',
+          issuer: STS_ISSUERS.production,
+        };
+
+        // The queue writer's own scope on its own source is admitted.
+        expect(
+          await authorize(
+            request({ ...(await bearer(productionToken)), ...queue }),
+            EXA_USAGE_WRITE_PATH
+          )
+        ).toBeNull();
+
+        // A valid production token of another scope is refused.
+        const wrongScope = await authorize(
+          request({
+            ...(await bearer({ ...productionToken, scope: 'web:sts.canary' })),
+            ...queue,
+          }),
+          EXA_USAGE_WRITE_PATH
+        );
+        expect(wrongScope?.status).toBe(403);
+        expect((await wrongScope?.json()) as unknown).toMatchObject({
+          error: 'insufficient_scope',
+        });
+
+        // The legacy secret and a missing credential are refused with the route's challenge.
+        for (const headers of [{ ...secret, ...queue }, queue]) {
+          const refused = await authorize(request(headers), EXA_USAGE_WRITE_PATH);
+          expect(refused?.status).toBe(401);
+          expect(await refused?.json()).toEqual({ error: 'Unauthorized' });
+          expect(refused?.headers.get('www-authenticate')).toBe(CHALLENGE);
+        }
+        expect(mockSecretChecks).toEqual([]);
+      } finally {
+        jest.dontMock('./internal-api-auth');
+      }
+    }
+  );
 });
 
 describe.each(ROUTES)('%s with USAGE_RECORD_AUTH=sts', (path, post) => {

@@ -17,6 +17,7 @@
     "@kilocode/secrets-client": "workspace:*",
     "@kilocode/session-ingest-contracts": "workspace:*",
     "@kilocode/sts-contracts": "workspace:*",
+    "@kilocode/uts-contracts": "workspace:*",
     "@kilocode/worker-utils": "workspace:*",
     "@kilocode/worker-uts-auth": "workspace:*",
     "@octokit/auth-app": "catalog:",

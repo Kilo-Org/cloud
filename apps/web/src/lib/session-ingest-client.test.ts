@@ -2,6 +2,8 @@ import { captureException } from '@sentry/nextjs';
 // The client deadline the upstream budget must stay under. Imported from source
 // rather than restated so the two constants can never drift apart.
 import { CONTROL_PLANE_DEADLINE_MS } from '@kilocode/event-service';
+import { createHash } from 'node:crypto';
+import { SESSION_DELETE_ATTEMPT_ID_HEADER } from '@kilocode/worker-utils/session-delete-attempt';
 import { generateBoundedInternalServiceToken } from '@/lib/auth/kilo-token-signing';
 import {
   CONTROL_PLANE_UPSTREAM_BUDGET_MS,
@@ -263,7 +265,7 @@ describe('deleteSession', () => {
       expect.objectContaining({
         method: 'DELETE',
         redirect: 'error',
-        headers: { Authorization: 'Bearer mock-jwt-token' },
+        headers: expect.objectContaining({ Authorization: 'Bearer mock-jwt-token' }),
       })
     );
   });
@@ -275,7 +277,9 @@ describe('deleteSession', () => {
 
     expect(mockFetch).toHaveBeenCalledWith(
       expect.any(String),
-      expect.objectContaining({ headers: { Authorization: 'Bearer mock-jwt-token' } })
+      expect.objectContaining({
+        headers: expect.objectContaining({ Authorization: 'Bearer mock-jwt-token' }),
+      })
     );
   });
 
@@ -382,7 +386,7 @@ describe('deleteSession', () => {
       'https://ingest.test.example.com/api/session/ses_abc123',
       expect.objectContaining({
         method: 'DELETE',
-        headers: { Authorization: 'Bearer uts-token' },
+        headers: expect.objectContaining({ Authorization: 'Bearer uts-token' }),
         redirect: 'error',
       })
     );
@@ -1353,6 +1357,60 @@ describe('bounded upstream budget', () => {
     expect(error).toBeInstanceOf(ServiceFetchTimeoutError);
     expect((error as ServiceFetchTimeoutError).stage).toBe('response_body');
     expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('logs the same delete attempt digest as the Worker without exposing the header', async () => {
+    const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+    const attempts: { id: string | null; signal: AbortSignal | null | undefined }[] = [];
+    mockFetch.mockImplementation((_url: string, init: RequestInit) => {
+      attempts.push({
+        id: new Headers(init.headers).get(SESSION_DELETE_ATTEMPT_ID_HEADER),
+        signal: init.signal,
+      });
+      return new Promise<Response>(() => {});
+    });
+
+    const outcomes = [
+      deleteSession('ses_abc123', { token: 'uts-token' }),
+      deleteSession('ses_abc123', { token: 'uts-token' }),
+      deleteSession('ses_abc123', 'user_123', {
+        personalCloudSessionId: 'workspace_12345678-1234-4234-9234-123456789abc',
+      }),
+    ].map(promise => promise.catch((error: unknown) => error));
+    await jest.advanceTimersByTimeAsync(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
+
+    expect(await Promise.all(outcomes)).toEqual([
+      expect.any(ServiceFetchTimeoutError),
+      expect.any(ServiceFetchTimeoutError),
+      expect.any(ServiceFetchTimeoutError),
+    ]);
+    expect(attempts).toHaveLength(3);
+    expect(new Set(attempts.map(attempt => attempt.id)).size).toBe(3);
+    const lines = log.mock.calls.map(([line]) => String(line));
+    expect(lines).toHaveLength(3);
+    for (const attempt of attempts) {
+      expect(attempt.id).toMatch(
+        /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/
+      );
+      expect(attempt.signal?.aborted).toBe(true);
+      expect(lines.join('\n')).not.toContain(attempt.id);
+    }
+    expect(lines.map(line => JSON.parse(line))).toEqual(
+      expect.arrayContaining(
+        attempts.map(({ id }, index) => ({
+          type: 'session_ingest_timeout',
+          route:
+            index === 2 ? '/api/session/:sessionId/managed-personal' : '/api/session/:sessionId',
+          stage: 'fetch_headers',
+          budget: 'control_plane_upstream',
+          durationMs: CONTROL_PLANE_UPSTREAM_BUDGET_MS,
+          outcome: 'timeout',
+          deleteAttemptKey: createHash('sha256')
+            .update(`x-kilo-session-delete-attempt-id:${id}`)
+            .digest('hex'),
+        }))
+      )
+    );
   });
 
   it('emits one allow-listed timeout line with no session id, token or query string', async () => {

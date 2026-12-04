@@ -15,7 +15,7 @@ import type { PlatformIntegration } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { and, eq, isNotNull, isNull } from 'drizzle-orm';
+import { and, eq, isNotNull, isNull, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import { decryptKeyedEnvelope } from '@kilocode/encryption';
 import {
@@ -172,6 +172,41 @@ describe('GitLab encrypted credential persistence', () => {
     await db.delete(organization_memberships);
     await db.delete(organizations);
     await db.delete(kilocode_users);
+  });
+
+  it('does not provision or fall back to the integration credential when the workflow read is refused', async () => {
+    const user = await insertTestUser();
+    const connected = await connectWithPAT(
+      { type: 'user', id: user.id },
+      'gitlab-fixture-pat',
+      'https://gitlab.com',
+      user.id
+    );
+    const [integration] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, connected.integration.id));
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      GITLAB_CREDENTIAL_TOKEN_ISSUER: 'uts',
+    });
+    mockFetchGitLabCredential.mockClear();
+    mockFetchGitLabCredential.mockResolvedValueOnce({ status: 'reconnect_required' });
+    try {
+      await expect(
+        getOrCreateProjectAccessToken(integration, 42, { userId: user.id })
+      ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+      expect(mockFetchGitLabCredential.mock.calls).toEqual([
+        [
+          { userId: user.id },
+          { credential: 'project-exact', integrationId: integration.id, projectId: '42' },
+        ],
+      ]);
+      expect(mockCreateProjectAccessToken).not.toHaveBeenCalled();
+      expect(mockRotateProjectAccessToken).not.toHaveBeenCalled();
+    } finally {
+      env.restore();
+    }
   });
 
   it('stores a new personal PAT only in its encrypted row with supplier evidence', async () => {
@@ -3456,7 +3491,7 @@ describe('GitLab encrypted credential persistence', () => {
     expect(credential.authorized_by_user_id).toBe(user.id);
   });
 
-  it('clears the suspension markers when a PAT reconnect reactivates the row', async () => {
+  it('clears the suspension markers and old workflow grant on a PAT reconnect', async () => {
     const user = await insertTestUser();
     const owner = { type: 'user', id: user.id } as const;
     const initial = await connectWithPAT(
@@ -3470,6 +3505,7 @@ describe('GitLab encrypted credential persistence', () => {
       .set({
         suspended_at: new Date().toISOString(),
         suspended_by: 'suspension-writer',
+        metadata: sql`${platform_integrations.metadata} || '{"uts_forge_grant":{"grant_id":"238a9b15-98de-4725-8f31-ce816725e00f"}}'::jsonb`,
       })
       .where(eq(platform_integrations.id, initial.integration.id));
 
@@ -3489,6 +3525,7 @@ describe('GitLab encrypted credential persistence', () => {
     expect(integration.suspended_at).toBeNull();
     expect(integration.suspended_by).toBeNull();
     expect(isPlatformIntegrationSuspended(integration)).toBe(false);
+    expect(integration.metadata).not.toHaveProperty('uts_forge_grant');
   });
 
   it('discards the previous instance cache when the repository list cannot be loaded', async () => {

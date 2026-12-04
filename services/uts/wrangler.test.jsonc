@@ -35,10 +35,8 @@
     { "tag": "v6", "new_sqlite_classes": ["UtsLoginRotationDO"] },
   ],
   "queues": { "producers": [{ "binding": "AUDIT_QUEUE", "queue": "kilo-audit-uts-local" }] },
-  // The OAuth routes and the account API are served once IDENTITY_STORE exists, the PAT probe
-  // route and the PAT lookup once IDENTITY_STORE_PAT does. Nothing listens on either: the runtime
-  // tests pass their own stores (a lookup through the real binding fails as an unreachable
-  // database would), and test/db runs every statement against the local Postgres.
+  // The account API uses IDENTITY_STORE and PAT lookup uses IDENTITY_STORE_PAT. These test ports
+  // have no listener: runtime tests supply their own stores, and test/db runs against Postgres.
   "hyperdrive": [
     {
       "binding": "IDENTITY_STORE",

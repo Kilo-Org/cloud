@@ -56,6 +56,82 @@ it('adds and removes exact keys, without treating an older or changed equal rece
     .toEqual([{ status: 'revoked' }]);
 });
 
+it('reconciles an unchanged mailbox after a committed hold and a changed mailbox after its planned effect settles', async () => {
+  const first = account();
+  const subject = first.app_user_id;
+  const caller = { environment: 'development', workload: 'web' } as const;
+  const authority = identityStoreSubjects(new IdentityStore(await db.connect('uts_app_a')));
+  const prepareMailbox = async (predecessor: number, primaryEmail: string) => {
+    const effect = {
+      ...caller,
+      subject,
+      operationId: randomUUID(),
+      actor: 'system:web',
+      sourceVersion: predecessor + 1,
+      primaryEmail,
+      revokeEmailAccess: true,
+    };
+    const prepared = await authority.authorityHold({
+      ...caller,
+      action: 'prepare',
+      request: {
+        subject,
+        intent_id: randomUUID(),
+        predecessor_version: predecessor,
+        mutation_digest: 'a'.repeat(64),
+        effects: [{
+          kind: 'email',
+          body: {
+            subject,
+            operation_id: effect.operationId,
+            actor: effect.actor,
+            source_version: effect.sourceVersion,
+            primary_email: primaryEmail,
+          },
+        }],
+      },
+    });
+    if (prepared.outcome !== 'prepared') throw new Error(JSON.stringify(prepared));
+    return {
+      deliver: () => authority.syncPrimaryEmail(effect),
+      commit: () => authority.authorityHold({
+        ...caller,
+        action: 'commit',
+        request: { subject, intent_id: prepared.intent_id, batch_digest: prepared.batch_digest },
+      }),
+    };
+  };
+  expect(await write(first)).toMatchObject({ outcome: 'imported' });
+  const firstHold = await prepareMailbox(100, first.primary_email);
+  expect(await firstHold.deliver()).toMatchObject({ outcome: 'already_applied' });
+  expect(await firstHold.commit()).toMatchObject({ outcome: 'committed' });
+  const unchanged = { ...first, source_version: 102 };
+  expect(await write(unchanged)).toMatchObject({ outcome: 'imported' });
+  const primary_email = `moved-${first.primary_email}`;
+  const changed: Snapshot = { ...unchanged, primary_email, source_version: 104, verified_identities: [
+    { ...first.verified_identities[0], verified_email: primary_email },
+    { ...first.verified_identities[1], provider_subject: primary_email, verified_email: primary_email },
+  ] };
+  const reconcile = () => runWebMirrorImport({
+    environment: caller.environment,
+    rpId,
+    subjects: work => work(app),
+    publish: async () => 'published',
+  }, changed);
+  expect(await reconcile()).toMatchObject({ outcome: 'unavailable' });
+  const nextHold = await prepareMailbox(102, primary_email);
+  expect(await reconcile()).toMatchObject({ outcome: 'unavailable' });
+  expect((await owner.query('select primary_email, credential_import_version from uts.accounts where id=$1', [subject])).rows)
+    .toEqual([{ primary_email: first.primary_email, credential_import_version: '102' }]);
+  expect(await nextHold.deliver()).toMatchObject({ outcome: 'applied' });
+  expect(await reconcile()).toMatchObject({ outcome: 'unavailable' });
+  expect(await nextHold.commit()).toMatchObject({ outcome: 'committed' });
+  expect(await write(changed)).toMatchObject({ outcome: 'imported' });
+  expect((await owner.query('select primary_email, credential_import_version from uts.accounts where id=$1', [subject])).rows)
+    .toEqual([{ primary_email, credential_import_version: '104' }]);
+  expect(await write(changed)).toMatchObject({ outcome: 'already_imported' });
+});
+
 it('refuses another owner and keeps a non-Web method intact', async () => {
   const first = account();
   const second = account();

@@ -17,8 +17,6 @@ import {
   AuthorityHoldPrepareSchema,
   UTS_AUTHORITY_HOLD_PATH_PREFIX,
   UTS_AUTHORITY_SCOPE,
-  UTS_ENDPOINTS,
-  UTS_INTERNAL_AUDIENCE,
   type AuthorityHoldAction,
   type AuthorityHoldAnswer,
   type AuthorityHoldCancelAnswer,
@@ -29,7 +27,7 @@ import {
   type AuthorityHoldReference,
 } from '@kilocode/uts-contracts';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
+import { webAuthorityTransportConfig } from './web-authority-transport';
 import { webAccountCopyEnabled } from './account-import-config';
 import { markUtsAccountCopy } from './account-import-marker';
 import { invalidatesWebAccountCopy } from './web-authority-events';
@@ -234,12 +232,10 @@ async function prepareHold(
   return null;
 }
 
-const production = createWebAuthorityHoldTransport({
-  issuer: UTS_ENDPOINTS.production.issuer,
-  mint: scope => stsServiceToken('production', { audience: UTS_INTERNAL_AUDIENCE, scope }),
-});
-const isProduction = () =>
-  process.env.VERCEL_ENV === 'production' && process.env.VERCEL_TARGET_ENV === 'production';
+function configuredTransport() {
+  const config = webAuthorityTransportConfig();
+  return config === null ? null : createWebAuthorityHoldTransport(config);
+}
 
 export class WebAuthorityHoldUnavailable extends Error {
   constructor() {
@@ -275,13 +271,13 @@ function matchesReceipt(
 
 export async function runHeldWebAuthorityMutation<Result>(
   mutation: SourceMutation<Result> | OrganizationAuthorityMutation<Result>,
-  transport = production
+  suppliedTransport?: WebAuthorityHoldTransport
 ): Promise<Result | null> {
   if ('organizationId' in mutation) return runHeldWebOrganizationAuthorityMutation(mutation);
-  if (!webAuthorityHoldEnabled() || (transport === production && !isProduction())) {
-    throw new WebAuthorityHoldUnavailable();
-  }
-  if (transport !== production && !(await transport.ready()))
+  if (!webAuthorityHoldEnabled()) throw new WebAuthorityHoldUnavailable();
+  const transport = suppliedTransport ?? configuredTransport();
+  if (!transport) throw new WebAuthorityHoldUnavailable();
+  if (suppliedTransport && !(await transport.ready()))
     throw new WebAuthorityHoldUnavailable();
   const lease = randomUUID();
   const reservation = await withWebAuthorityWriter(async tx => {
@@ -551,11 +547,12 @@ async function claimIntent() {
 }
 
 export async function drainWebAuthorityHold(
-  transport = production,
+  suppliedTransport?: WebAuthorityHoldTransport,
   reconcileDeletion?: (subject: string) => Promise<void>
 ) {
-  if (!webAuthorityHoldEnabled() || (transport === production && !isProduction()))
-    return 'disabled';
+  if (!webAuthorityHoldEnabled()) return 'disabled';
+  const transport = suppliedTransport ?? configuredTransport();
+  if (!transport) return 'disabled';
   const row = await claimIntent();
   if (!row) {
     const [custody] = await db

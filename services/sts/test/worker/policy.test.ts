@@ -34,8 +34,17 @@ const WEB_BASE_SCOPES = [
 ];
 
 const WEB_STAGING_AUDIENCES = ['usage-ingest', 'o11y', 'uts-feed', 'uts'];
+const WEB_STAGING_UTS_SCOPES = [
+  'uts:accounts.import',
+  'uts:accounts.read',
+  'uts:browser-sessions.end',
+  'uts:authority.sync',
+  'uts:subjects.revoke',
+  'uts:device-sessions.end',
+  'uts:api-credentials.revoke',
+];
 const WEB_STAGING_SCOPES = [
-  ...WEB_BASE_SCOPES, 'uts-feed:revocation.read', 'uts:accounts.import', 'uts:accounts.read',
+  ...WEB_BASE_SCOPES, 'uts-feed:revocation.read', ...WEB_STAGING_UTS_SCOPES,
 ];
 
 /** The shipped ai-gateway policy's grants in every environment. */
@@ -1955,15 +1964,7 @@ describe('the shipped kilo-mcp policy', () => {
 describe('UTS account grants of the shipped web policy (D151)', () => {
   const ACCOUNT_SCOPES = [STS_UTS_ACCOUNTS_IMPORT.scope, STS_UTS_ACCOUNTS_READ.scope];
   const CI_BOT_PROVISION_SCOPE = 'uts:ci-bot-account.provision';
-  const WEB_UTS_SCOPES = [
-    ...ACCOUNT_SCOPES,
-    CI_BOT_PROVISION_SCOPE,
-    'uts:browser-sessions.end',
-    'uts:authority.sync',
-    'uts:subjects.revoke',
-    'uts:device-sessions.end',
-    'uts:api-credentials.revoke',
-  ];
+  const WEB_UTS_SCOPES = [...WEB_STAGING_UTS_SCOPES, CI_BOT_PROVISION_SCOPE];
   const WEB_PREVIEW = { customEnvironmentId: 'env_AWLwIFdyYSjUqXEoh7aH9E8Kg39b' } as const;
 
   it('registers both scopes under the uts audience', () => {
@@ -2022,12 +2023,12 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
     }
   });
 
-  it('grants only the copy account scopes in the custom staging environment', () => {
+  it('grants the copy and lifecycle scopes, but no other UTS scopes, in custom staging', () => {
     for (const environment of ['preview', WEB_PREVIEW] as const) {
       expect(vercelStsEnvironments(environment)).toEqual(['staging']);
       const staging = policyFor('staging', 'web');
       expect(staging?.audiences).toContain('uts');
-      expect(staging?.scopes.filter(scope => scope.startsWith('uts:'))).toEqual(ACCOUNT_SCOPES);
+      expect(staging?.scopes.filter(scope => scope.startsWith('uts:'))).toEqual(WEB_STAGING_UTS_SCOPES);
     }
   });
 });

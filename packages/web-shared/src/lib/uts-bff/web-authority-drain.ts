@@ -15,14 +15,12 @@ import {
   SubjectSchema,
   UTS_AUTHORITY_PATH_PREFIX,
   UTS_AUTHORITY_SCOPE,
-  UTS_ENDPOINTS,
-  UTS_INTERNAL_AUDIENCE,
   UTS_SUBJECT_OPERATIONS,
   UTS_SUBJECT_OPERATIONS_PATH_PREFIX,
   UTS_UNCONFIRMED_MAILBOX_PATH,
 } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
+import { webAuthorityTransportConfig } from './web-authority-transport';
 import { webAccountCopyEnabled } from './account-import-config';
 import {
   isSubjectOperation,
@@ -51,6 +49,7 @@ type Delivery =
       confirmedSsoDomainConflict?: true;
       confirmedMailboxConflict?: true;
     };
+type WebAuthoritySender = (row: ClaimedRow, signal?: AbortSignal) => Promise<Delivery>;
 export type WebAuthorityScope =
   | typeof UTS_AUTHORITY_SCOPE
   | (typeof UTS_SUBJECT_OPERATIONS)[keyof typeof UTS_SUBJECT_OPERATIONS]['scope'];
@@ -72,7 +71,7 @@ export function createWebAuthoritySender({
 }: {
   issuer: string;
   mint: (scope: WebAuthorityScope) => Promise<string>;
-}): (row: ClaimedRow, signal?: AbortSignal) => Promise<Delivery> {
+}): WebAuthoritySender {
   return async (row, signal) => {
     const { kind, operation_id, source_version } = row;
     if (
@@ -416,22 +415,20 @@ async function claim(leaseId: string, operationIds?: readonly string[]): Promise
   });
 }
 
-const sendProduction = createWebAuthoritySender({
-  issuer: UTS_ENDPOINTS.production.issuer,
-  mint: scope => stsServiceToken('production', { audience: UTS_INTERNAL_AUDIENCE, scope }),
-});
-
-function isProductionSender() {
-  return process.env.VERCEL_ENV === 'production' && process.env.VERCEL_TARGET_ENV === 'production';
+function configuredSender() {
+  const config = webAuthorityTransportConfig();
+  return config === null ? null : createWebAuthoritySender(config);
 }
 
 /** Attempts only committed effects; failures retain the same leased rows for the cron. */
 export async function pushCommittedWebAuthority(operationIds: readonly string[]): Promise<void> {
-  if (operationIds.length === 0 || !isProductionSender()) return;
+  if (operationIds.length === 0 || !webAuthorityEnabled()) return;
+  const sender = configuredSender();
+  if (!sender) return;
   const signal = AbortSignal.timeout(2_000);
   const { promise: expired, resolve } = Promise.withResolvers<void>();
   signal.addEventListener('abort', () => resolve(), { once: true });
-  const send = async (row: ClaimedRow) => sendProduction(row, signal);
+  const send = async (row: ClaimedRow) => sender(row, signal);
   await Promise.race([
     expired,
     (async () => {
@@ -445,20 +442,19 @@ export async function pushCommittedWebAuthority(operationIds: readonly string[])
 
 export async function drainWebAuthority({
   lookupSso,
-  send = sendProduction,
+  send,
 }: {
   lookupSso: SsoLookup;
-  send?: typeof sendProduction;
+  send?: WebAuthoritySender;
 }) {
   if (!webAuthorityEnabled()) return { enabled: false } as const;
-  if (send === sendProduction && !isProductionSender()) {
-    return { enabled: false } as const;
-  }
-  return deliverAuthorityBatch(send, (row, leaseId) => materializeSso(row, leaseId, lookupSso));
+  const sender = send ?? configuredSender();
+  if (!sender) return { enabled: false } as const;
+  return deliverAuthorityBatch(sender, (row, leaseId) => materializeSso(row, leaseId, lookupSso));
 }
 
 async function deliverAuthorityBatch(
-  send: typeof sendProduction,
+  send: WebAuthoritySender,
   prepare: (
     row: ClaimedRow,
     leaseId: string

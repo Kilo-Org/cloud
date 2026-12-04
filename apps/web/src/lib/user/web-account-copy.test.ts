@@ -18,6 +18,7 @@ import {
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { unblockBulkBlockedUsers } from '@/lib/abuse/bulkBlock';
 import { UTS_ENDPOINTS, SubjectOperationRequestSchema } from '@kilocode/uts-contracts';
+import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { drainWebAuthority } from '@kilocode/web-shared/lib/uts-bff/web-authority-drain';
 import { keyUtsImportSubjects } from '@kilocode/web-shared/lib/uts-bff/account-import-key';
 import {
@@ -101,9 +102,18 @@ it('rolls back the block, dirty version, and unsent revoke together', async () =
   expect(fetch).not.toHaveBeenCalled();
 });
 
-it.each(['access_block', 'account_deleted'] as const)(
-  'sends %s after commit and retries the same operation',
-  async reason => {
+it.each([
+  ['production', 'access_block'],
+  ['production', 'account_deleted'],
+  ['staging', 'access_block'],
+  ['staging', 'account_deleted'],
+] as const)('sends %s %s after commit and retries the same operation', async (environment, reason) => {
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      VERCEL_ENV: environment === 'production' ? 'production' : 'preview',
+      VERCEL_TARGET_ENV: environment,
+    });
+    jest.mocked(stsServiceToken).mockClear();
     const user = await insertTestUser();
     const [{ subject_key }] = await keyUtsImportSubjects([user.id]);
     const calls: {
@@ -115,7 +125,7 @@ it.each(['access_block', 'account_deleted'] as const)(
     }[] = [];
     jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const request = new Request(input, init);
-      if (new URL(request.url).origin !== UTS_ENDPOINTS.production.issuer)
+      if (new URL(request.url).origin !== UTS_ENDPOINTS[environment].issuer)
         throw new Error('Unexpected origin');
       const payload = SubjectOperationRequestSchema.parse(await request.json());
       const [source] = await db
@@ -169,14 +179,17 @@ it.each(['access_block', 'account_deleted'] as const)(
     await expect(drainWebAuthority({ lookupSso: async () => null })).resolves.toMatchObject({
       done: 1,
     });
+    expect(stsServiceToken).toHaveBeenCalledTimes(2);
+    expect(stsServiceToken).toHaveBeenCalledWith(environment, {
+      audience: 'uts', scope: 'uts:subjects.revoke',
+    });
     expect(calls).toEqual([calls[0], calls[0]]);
     expect(
       await db.query.uts_web_authority_outbox.findFirst({
         where: eq(authorityOutbox.operation_id, operation_id),
       })
     ).toBeUndefined();
-  }
-);
+});
 
 it('keeps the invalidation floor when a later positive mutation reopens the copy', async () => {
   const user = await insertTestUser();

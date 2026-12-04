@@ -50,7 +50,7 @@ scopes:
 # (uts:accounts.import, POST /internal/accounts/import), its existence read (uts:accounts.read,
 # POST /internal/accounts/check), the end of a user's own browser sessions when they sign out
 # everywhere (uts:browser-sessions.end, POST /internal/subjects/end-browser-sessions, reason
-# sign_out). Staging grants only the account read and import scopes for gated copy.
+# sign_out). The custom staging target grants the gated copy and Web lifecycle scopes too.
 # Each request still mints one token for its exact audience and scope.
 # Production also grants uts:grants.live.read (POST /internal/grants/live): the exact (user,
 # sid) liveness read a mobile delivery registration makes before it replaces another account's row.
@@ -88,6 +88,11 @@ environmentGrants:
       - uts-feed:revocation.read
       - uts:accounts.import
       - uts:accounts.read
+      - uts:browser-sessions.end
+      - uts:authority.sync
+      - uts:subjects.revoke
+      - uts:device-sessions.end
+      - uts:api-credentials.revoke
     secrets:
       - INTERNAL_API_SECRET
       - POSTGRES_URL

@@ -116,6 +116,10 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
     vars: {
       KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED: 'false',
       SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT: 'sts-only',
+      // The shared receiver reads its STS settings as staging here and is given no canonical
+      // resource origin, so the strict production value would answer every web-route request
+      // with 500 server_misconfigured. Local Web sends the legacy credential anyway.
+      SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT: 'legacy-and-sts',
       SESSION_INGEST_UTS_INGEST: 'legacy-and-uts',
       SESSION_INGEST_UTS_TITLE: 'legacy-and-uts',
       SESSION_INGEST_UTS_DELETE: 'legacy-and-uts',

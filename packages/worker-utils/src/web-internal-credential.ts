@@ -31,6 +31,18 @@ export function webInternalAuthMode(value: string | undefined): WebInternalAuthM
   return value === 'sts' ? 'sts' : null;
 }
 
+/**
+ * The credential environment of a deployment: production pins `sts`, so `WEB_INTERNAL_AUTH` only
+ * governs non-production deployments (which keep their `legacy`/`sts` selection and rollback).
+ * The caller owns the production test, because each Worker names its deployment environment.
+ */
+export function productionWebInternalAuth(
+  env: WebInternalAuthEnv,
+  production: boolean
+): WebInternalAuthEnv {
+  return production ? { ...env, WEB_INTERNAL_AUTH: 'sts' } : env;
+}
+
 // ---------------------------------------------------------------------------------------------
 // Scopes pending registration in `@kilocode/sts-contracts`.
 //

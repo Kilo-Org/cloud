@@ -23,7 +23,7 @@ describe('CI bot provisioning', () => {
     const { verify, ensure } = fixture();
     const response = await handleCiBotAccount(
       request({ organizationId }),
-      organizationId,
+      [organizationId],
       verify,
       ensure
     );
@@ -40,13 +40,13 @@ describe('CI bot provisioning', () => {
     const web = fixture();
     const unauthorized = await handleCiBotAccount(
       request({ organizationId }),
-      organizationId,
+      [organizationId],
       ci.verify,
       ci.ensure
     );
     const wrongOrganization = await handleCiBotAccount(
       request({ organizationId: otherOrganizationId }),
-      organizationId,
+      [organizationId],
       web.verify,
       web.ensure
     );
@@ -61,14 +61,14 @@ describe('CI bot provisioning', () => {
     ensure.mockResolvedValueOnce(false);
     const unusable = await handleCiBotAccount(
       request({ organizationId }),
-      organizationId,
+      [organizationId],
       verify,
       ensure
     );
     expect(unusable.status).toBe(409);
     const unavailable = await handleCiBotAccount(
       request({ organizationId }),
-      organizationId,
+      [organizationId],
       verify,
       null
     );

@@ -657,6 +657,33 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
     expect(clearSupersededAnalysisStatus).not.toHaveBeenCalled();
   });
 
+  it.each([undefined, 'legacy', 'both'])(
+    'pins the STS result read in production whatever the deployment switch is %j',
+    async SECURITY_ANALYSIS_RESULT_READ_AUTH => {
+      vi.mocked(getSecurityFindingById).mockResolvedValue({ ...finding, analysis: null } as never);
+      vi.mocked(triageSecurityFinding).mockResolvedValue({
+        ...existingTriage,
+        needsSandboxAnalysis: false,
+        suggestedAction: 'manual_review',
+      });
+      const params = createParams(true, vi.fn() as never);
+      params.env.ENVIRONMENT = 'production';
+      params.env.SECURITY_ANALYSIS_RESULT_READ_AUTH = SECURITY_ANALYSIS_RESULT_READ_AUTH;
+
+      await expect(startSecurityAnalysis(params)).resolves.toEqual({
+        started: true,
+        triageOnly: true,
+      });
+
+      expect(setFindingPending).toHaveBeenCalledWith(
+        {},
+        expect.objectContaining({ findingId: finding.id }),
+        null,
+        { phase: 'reserve', selector: 'sts' }
+      );
+    }
+  );
+
   it('launches sandbox analysis when explicitly forced by remediation', async () => {
     vi.mocked(getSecurityFindingById).mockResolvedValue({ ...finding, analysis: null } as never);
     vi.mocked(triageSecurityFinding).mockResolvedValue({

@@ -107,13 +107,23 @@ async function proveWorker<N extends string>(worker: {
   /** The reader's own name union; a name outside it is a type error here, not a runtime failure. */
   names: readonly N[];
   additionalGrants?: readonly string[];
+  /**
+   * A name a deployment this one replaces still reads through the Secrets Store binding the
+   * manifest keeps: the policy and the copier table keep both until that artifact leaves the
+   * approved rollback set, but the current reader does not serve the name.
+   */
+  rollback?: readonly { name: string; binding: string }[];
   plainBindings?: Partial<Record<N, string>>;
   read: (env: Record<string, string>, name: N) => Promise<string>;
 }): Promise<CopierRow[]> {
   const policy = shippedPolicies().get(worker.workload);
   if (policy === undefined) throw new Error(`no shipped policy for ${worker.workload}`);
   expect([...policy.secrets].sort(), worker.workload).toEqual(
-    [...worker.names, ...(worker.additionalGrants ?? [])].sort()
+    [
+      ...worker.names,
+      ...(worker.additionalGrants ?? []),
+      ...(worker.rollback ?? []).map(row => row.name),
+    ].sort()
   );
   for (const name of worker.names) {
     expect(name, `${worker.workload}: ${name}`).toMatch(/^[A-Z][A-Z0-9_]*$/);
@@ -173,6 +183,30 @@ async function proveWorker<N extends string>(worker: {
     });
   }
 
+  for (const { name, binding } of worker.rollback ?? []) {
+    const entry = storeEntries.find(candidate => candidate.binding === binding);
+    if (entry === undefined) {
+      throw new Error(`no store entry for ${worker.workload}: ${binding}`);
+    }
+    const alias = STORE_NAME_ALIASES[`${worker.workload}|${name}`];
+    if (alias !== undefined) {
+      expect(entry.secret_name, `${worker.workload}: ${name}`).toBe(alias);
+    } else {
+      expect([binding, `${binding}_PROD`], `${worker.workload}: ${name}`).toContain(
+        entry.secret_name
+      );
+    }
+    rows.push({
+      workload: worker.workload,
+      oldBinding: binding,
+      storeSecretName: entry.secret_name,
+      stsLookup: SHARED_SECRET_NAMES.includes(name)
+        ? `/shared/${name}`
+        : `/workloads/${worker.workload}/${name}`,
+      policyEntry: name,
+    });
+  }
+
   // One-to-one: no two policy entries share a binding, and the manifest holds no Secrets Store
   // binding the reader does not serve.
   expect(new Set(rows.map(row => row.oldBinding)).size, worker.workload).toBe(rows.length);
@@ -191,7 +225,9 @@ describe('the secrets copier table for the Workers that read STS', () => {
       ...(await proveWorker({
         workload: 'session-sync',
         configPath: 'services/session-sync/wrangler.jsonc',
-        names: ['NEXTAUTH_SECRET', 'SESSION_SYNC_SECRET', 'INTERNAL_API_SECRET'],
+        names: ['NEXTAUTH_SECRET', 'SESSION_SYNC_SECRET'],
+        // The previous deployment still reads the shared internal secret for its erasure check.
+        rollback: [{ name: 'INTERNAL_API_SECRET', binding: 'INTERNAL_API_SECRET_PROD' }],
         read: (env, name) => readSessionSyncSecret({ ...env, ENVIRONMENT: 'staging' }, name),
       })),
       ...(await proveWorker({

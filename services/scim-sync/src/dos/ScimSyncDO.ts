@@ -5,6 +5,7 @@ import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import {
   STS_WEB_SCIM_SYNC,
+  productionWebInternalAuth,
   webInternalCredential,
 } from '@kilocode/worker-utils/web-internal-credential';
 
@@ -170,10 +171,15 @@ export class ScimSyncDO extends DurableObject<Env> {
       const app: AppCallContext = {
         origin: this.env.BACKEND_API_URL,
         credential: () =>
-          webInternalCredential(this.env, STS_WEB_SCIM_SYNC, {
-            header: 'x-internal-api-key',
-            secret: () => this.secret('INTERNAL_API_SECRET'),
-          }),
+          // Production pins `sts`; staging keeps its legacy secret (it binds no STS).
+          webInternalCredential(
+            productionWebInternalAuth(this.env, this.env.ENVIRONMENT === 'production'),
+            STS_WEB_SCIM_SYNC,
+            {
+              header: 'x-internal-api-key',
+              secret: () => this.secret('INTERNAL_API_SECRET'),
+            }
+          ),
         // A plain Worker secret rather than a Secrets Store binding, because
         // only the protected origin needs one: a `secrets_store_secrets` entry
         // for a secret that does not exist fails the deploy, so production

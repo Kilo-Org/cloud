@@ -27,8 +27,10 @@
 
   // `BACKEND_API_URL` and the WorkOS hostname are both stubbed at the `fetch`
   // boundary rather than served, so these origins are never dialed.
+  // `development` keeps `WEB_INTERNAL_AUTH` in charge: the production profile pins STS, which a
+  // test of the legacy arm cannot select.
   "vars": {
-    "ENVIRONMENT": "production",
+    "ENVIRONMENT": "development",
     "BACKEND_API_URL": "https://app.test",
     "SCIM_POLL_INTERVAL_SECONDS": "60",
     "WORKOS_EVENT_CURSOR": "",

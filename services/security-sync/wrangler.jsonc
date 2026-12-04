@@ -44,7 +44,8 @@
     "STS_ENVIRONMENT": "production",
     "STS_RESOURCE_ORIGIN": "https://security-sync.kilosessions.ai",
     "BACKEND_API_URL": "https://app.kilo.ai",
-    "WEB_INTERNAL_AUTH": "sts",
+    // Production pins the dispatch credential to STS; WEB_INTERNAL_AUTH governs the development
+    // environment below only.
     "SECURITY_NOTIFICATION_MATERIALIZATION_ENABLED": "true",
     "SECURITY_NOTIFICATION_DISPATCH_ENABLED": "true",
   },

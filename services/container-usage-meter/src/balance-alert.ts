@@ -1,6 +1,7 @@
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   STS_WEB_COMPUTE_BALANCE_ALERT,
+  productionWebInternalAuth,
   webInternalCredential,
   type WebInternalAuthEnv,
 } from '@kilocode/worker-utils/web-internal-credential';
@@ -14,10 +15,16 @@ export async function notifyOrganizationBalanceAlert(
   ctx?: SecretsExecutionContext
 ): Promise<void> {
   try {
-    const credential = await webInternalCredential(env, STS_WEB_COMPUTE_BALANCE_ALERT, {
-      header: 'X-Internal-Secret',
-      secret: () => readContainerUsageMeterSecret(env, 'INTERNAL_API_SECRET', ctx),
-    });
+    // Production pins `sts`; elsewhere `WEB_INTERNAL_AUTH` selects the internal secret or a
+    // `web:compute-balance-alert.send` STS token.
+    const credential = await webInternalCredential(
+      productionWebInternalAuth(env, env.WORKER_ENV === 'production'),
+      STS_WEB_COMPUTE_BALANCE_ALERT,
+      {
+        header: 'X-Internal-Secret',
+        secret: () => readContainerUsageMeterSecret(env, 'INTERNAL_API_SECRET', ctx),
+      }
+    );
     if (credential.kind === 'unavailable') {
       throw new Error('Internal service authentication is unavailable');
     }

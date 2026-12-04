@@ -18,6 +18,7 @@ import {
 } from './active-sessions-live';
 import { currentAuthEpoch, isCurrentAuthEpoch } from './auth/auth-epoch';
 import { isSignOutActive } from './auth/sign-out-state';
+import { captureTelemetry } from './telemetry/error-sink';
 import { isTerminalTrpcCode, readTrpcErrorField } from './trpc-error';
 import {
   captureActiveSessionsQueryRefresh,
@@ -32,6 +33,26 @@ const ENRICHMENT_RETRY_MIN_INTERVAL_MS = 10_000;
  * response slower than the heartbeat period still settles.
  */
 const MAX_UNACCEPTED_CANCELS = 2;
+/**
+ * A batch of refresh triggers this large is a storm worth one telemetry line.
+ * A single trigger, and the ordinary pair of a foreground refresh with a
+ * reconnect, stay quiet.
+ */
+const REFRESH_STORM_MIN_TRIGGERS = 3;
+/** Fixed message: the projection's discriminator, so it is never templated. */
+const REFRESH_STORM_MESSAGE = 'Active sessions refresh storm';
+/** Fixed fingerprint, so every storm is one countable event family. */
+const REFRESH_STORM_FINGERPRINT = ['active-sessions-refresh-storm'] as const;
+/** The fixed reason schema of the line; a reason absent from a storm is 0. */
+const REFRESH_REASONS = [
+  'enrichment',
+  'cli-connected',
+  'cli-disconnected',
+  'reconnect',
+  'manual',
+  'foreground',
+  'reconcile',
+] as const;
 type LiveSyncReason = 'enrichment' | 'cli-connected' | 'cli-disconnected' | 'reconnect' | 'manual';
 /**
  * `reconcile` is not a refresh trigger of its own: it records that this scope
@@ -65,6 +86,16 @@ export class ActiveSessionsLiveSync {
   private inFlightReasons: Set<RefreshReason> | null = null;
   private isFetchInFlight = false;
   private inFlightFetchCanceled = false;
+  /** Tasks queued or running; a trigger joins them instead of adding one. */
+  private queuedProcessCount = 0;
+  /** A refresh trigger arrived while this read was in flight. */
+  private readonly flightTriggeredReasons = new Set<RefreshReason>();
+  /** The read about to start is the one replacement this storm collapses into. */
+  private replacementDue = false;
+  /** The read in flight is a storm replacement, so a write must let it land. */
+  private replacementInFlight = false;
+  /** Reason counts since the last read start; the storm line's fixed schema. */
+  private readonly triggerCounts = new Map<RefreshReason, number>();
   private lastEnrichmentAttemptAt: number | null = null;
   /** Consecutive cancels with no server outcome; reset once the scope gains an outcome. */
   private unacceptedCancelCount = 0;
@@ -121,6 +152,10 @@ export class ActiveSessionsLiveSync {
   detach(): void {
     this.attachmentEpoch += 1;
     this.pendingReasons.clear();
+    this.triggerCounts.clear();
+    this.flightTriggeredReasons.clear();
+    this.replacementDue = false;
+    this.replacementInFlight = false;
     this.systemListenerUnsubscribe?.();
     this.connectionListenerUnsubscribe?.();
     this.releaseRetain?.();
@@ -143,6 +178,10 @@ export class ActiveSessionsLiveSync {
       return;
     }
     this.pendingReasons.add(reason);
+    this.triggerCounts.set(reason, (this.triggerCounts.get(reason) ?? 0) + 1);
+    if (this.isFetchInFlight) {
+      this.flightTriggeredReasons.add(reason);
+    }
     this.kickFetch();
   }
 
@@ -231,10 +270,14 @@ export class ActiveSessionsLiveSync {
       }
       const settled = hasActiveSessionsServerOutcome(queryClient, queryKey);
       // The scope never reached a server outcome and this write already spent
-      // its share of cancels: let the in-flight attempt land, then apply this
-      // write on top of what the server published.
+      // its share of cancels, or this read is the one replacement a storm
+      // already collapsed into: let the in-flight attempt land, then apply this
+      // write on top of what the server published. A write after the first one
+      // of a storm must not restart the replacement, or the storm costs one
+      // read per write again.
       const yieldToFetch =
-        this.isFetchInFlight && !settled && this.unacceptedCancelCount >= MAX_UNACCEPTED_CANCELS;
+        this.isFetchInFlight &&
+        (settled ? this.replacementInFlight : this.unacceptedCancelCount >= MAX_UNACCEPTED_CANCELS);
       if (yieldToFetch) {
         await this.getFetchCompletion();
       } else {
@@ -317,18 +360,32 @@ export class ActiveSessionsLiveSync {
     }
   }
 
+  /**
+   * A refresh trigger asks for a read that starts after it. A read already in
+   * flight keeps running: cancelling it per trigger is what turned one storm
+   * into one read per trigger, and the attempt's own tail starts the single
+   * replacement. Only a trigger that lands before the queued read starts is
+   * folded into it.
+   */
   private kickFetch(): void {
     if (!this.isCurrentAttachment(this.attachmentEpoch)) {
       return;
     }
-    const attachmentEpoch = this.attachmentEpoch;
-    if (this.isFetchInFlight) {
-      this.inFlightFetchCanceled = true;
-      void this.options.queryClient.cancelQueries({ queryKey: this.options.queryKey, exact: true });
+    if (this.isFetchInFlight || this.queuedProcessCount > 0) {
+      return;
     }
+    this.queueFetch(this.attachmentEpoch);
+  }
+
+  private queueFetch(attachmentEpoch: number): void {
+    this.queuedProcessCount += 1;
     this.fetchQueue = (async () => {
       await this.fetchQueue;
-      await this.processFetchQueue(attachmentEpoch);
+      try {
+        await this.processFetchQueue(attachmentEpoch);
+      } finally {
+        this.queuedProcessCount -= 1;
+      }
     })();
   }
 
@@ -341,6 +398,8 @@ export class ActiveSessionsLiveSync {
     }
     this.isFetchInFlight = true;
     this.inFlightFetchCanceled = false;
+    this.replacementInFlight = this.replacementDue;
+    this.replacementDue = false;
     const inFlightReasons = new Set(this.pendingReasons);
     this.inFlightReasons = inFlightReasons;
     const { queryClient, queryKey, queryFn } = this.options;
@@ -349,6 +408,7 @@ export class ActiveSessionsLiveSync {
     try {
       await queryClient.cancelQueries({ queryKey, exact: true });
       if (this.isCurrentAttachment(attachmentEpoch) && refresh.isCurrent()) {
+        this.reportTriggerStorm();
         const fetchPromise = queryClient.query({
           queryKey,
           queryFn: fenceActiveSessionsQuery(queryFn, () =>
@@ -382,13 +442,56 @@ export class ActiveSessionsLiveSync {
       this.updateEnrichmentReason();
     }
     this.updateReconcileReason();
+    // A trigger that arrived during this read is newer than it: reopen its
+    // reason so the one replacement below serves it too. Without this a
+    // read that covers that reason would silently satisfy a trigger it
+    // started before.
+    const triggeredDuringFlight = this.flightTriggeredReasons.size > 0;
+    for (const reason of this.flightTriggeredReasons) {
+      this.pendingReasons.add(reason);
+    }
+    this.flightTriggeredReasons.clear();
     const hasNewReasons = [...this.pendingReasons].some(reason => !inFlightReasons.has(reason));
     const wasCanceled = this.readInFlightFetchCanceled();
     this.inFlightReasons = null;
     this.notifyFetchCompletion();
-    if (this.pendingReasons.size > 0 && (wasCanceled || hasNewReasons)) {
-      this.kickFetch();
+    if (this.pendingReasons.size > 0 && (wasCanceled || triggeredDuringFlight || hasNewReasons)) {
+      this.replacementDue = wasCanceled || triggeredDuringFlight;
+      this.queueFetch(attachmentEpoch);
     }
+  }
+
+  /**
+   * Emit one bounded line for a batch of refresh triggers folded into one read.
+   * A single trigger stays quiet. The message, the reason keys and the counts
+   * are the fixed fields, and nothing here names a user, organization or
+   * session. Called at a read start, so one storm is one line.
+   */
+  private reportTriggerStorm(): void {
+    let triggers = 0;
+    for (const count of this.triggerCounts.values()) {
+      triggers += count;
+    }
+    if (triggers < REFRESH_STORM_MIN_TRIGGERS) {
+      this.triggerCounts.clear();
+      return;
+    }
+    const reasons: Record<string, number> = {};
+    for (const reason of REFRESH_REASONS) {
+      reasons[reason] = this.triggerCounts.get(reason) ?? 0;
+    }
+    this.triggerCounts.clear();
+    captureTelemetry({
+      level: 'warning',
+      message: REFRESH_STORM_MESSAGE,
+      fingerprint: REFRESH_STORM_FINGERPRINT,
+      extra: {
+        triggers,
+        coalesced: triggers - 1,
+        replacements: this.replacementInFlight ? 1 : 0,
+        reasons,
+      },
+    });
   }
 
   private readInFlightFetchCanceled(): boolean {

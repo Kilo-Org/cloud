@@ -1,0 +1,200 @@
+import { afterEach, describe, expect, it } from 'vitest';
+
+import { setTelemetrySink, type TelemetryEvent } from '@/lib/telemetry/error-sink';
+import { getActiveSessionsQueryMetadata } from '@/lib/query-client';
+
+import {
+  acceptScope,
+  ActiveSessionsLiveSync,
+  type CachedActiveSessionsData,
+  flushQueryUpdates,
+  makeCached,
+  makeConnection,
+  makeFakeQueryClient,
+  makeQueryFn,
+  QUERY_KEY,
+  setupTimers,
+  type SystemEvent,
+} from '@/lib/active-sessions-live-sync.test-helpers';
+
+setupTimers();
+
+/** An already-fetched row: enriched, so no enrichment refresh competes here. */
+const enriched = makeCached({ id: 'a1', createdAt: '2026-07-20T00:00:00.000Z' });
+const heartbeat: SystemEvent = {
+  event: 'sessions.heartbeat',
+  data: { connectionId: 'c1', sessions: [] },
+};
+const statusUpdate: SystemEvent = {
+  event: 'session.status.updated',
+  data: { sessionId: 'a1', status: 'idle', statusUpdatedAt: '2026-12-03T20:55:26.000Z' },
+};
+
+let sync: ActiveSessionsLiveSync | null = null;
+
+afterEach(() => {
+  sync?.detach();
+  sync = null;
+  setTelemetrySink(null);
+});
+
+function makeOwner(initial?: CachedActiveSessionsData) {
+  const qc = makeFakeQueryClient(initial);
+  const queryFn = makeQueryFn({ sessions: [enriched] });
+  const connection = makeConnection();
+  sync = new ActiveSessionsLiveSync({ connection, queryClient: qc, queryKey: QUERY_KEY, queryFn });
+  sync.attach();
+  return { qc, connection, owner: sync };
+}
+
+/** One event-loop turn, like one socket message delivered on its own task. */
+async function nextTurn(): Promise<void> {
+  await new Promise<void>(resolve => {
+    setImmediate(resolve);
+  });
+}
+
+/** Deliver `count` triggers, each on its own task: the shape of the storm. */
+async function deliverStorm(deliver: (index: number) => void, count: number): Promise<void> {
+  /* eslint-disable no-await-in-loop -- one trigger per task is the storm shape under test */
+  for (let index = 0; index < count; index += 1) {
+    deliver(index);
+    await nextTurn();
+  }
+  /* eslint-enable no-await-in-loop */
+}
+
+const stormReasons = [
+  'foreground',
+  'reconnect',
+  'cli-connected',
+  'cli-disconnected',
+  'manual',
+] as const;
+
+function stormReason(index: number): (typeof stormReasons)[number] {
+  return stormReasons[index % stormReasons.length] ?? 'foreground';
+}
+
+describe('ActiveSessionsLiveSync — refresh storms', () => {
+  it('collapses 150 reasons one turn apart into one replacement read', async () => {
+    const { qc, owner } = makeOwner();
+    owner.scheduleRefresh('foreground');
+    await owner.getFetchQueue();
+    expect(qc.fetchQueryCalls).toBe(1);
+
+    // The storm arrives while the original read is in flight, one trigger per
+    // task, which is the shape that produced one request per trigger.
+    await deliverStorm(index => {
+      owner.scheduleRefresh(stormReason(index));
+    }, 150);
+    // The read that was already running is not cancelled by the storm.
+    expect(qc.fetchQueryCalls).toBe(1);
+
+    qc.__triggerFetchResolve({ sessions: [enriched] });
+    await owner.getFetchCompletion();
+    await owner.getFetchQueue();
+    // The original plus exactly one replacement.
+    expect(qc.fetchQueryCalls).toBe(2);
+
+    qc.__triggerFetchResolve({ sessions: [enriched] });
+    await owner.getFetchCompletion();
+    expect(qc.fetchQueryCalls).toBe(2);
+    expect(owner.getPendingReasons()).toEqual(new Set());
+    expect(
+      getActiveSessionsQueryMetadata(qc.getQueryCache().find({ queryKey: QUERY_KEY, exact: true }))
+        .acceptedRevision
+    ).toBe(2);
+  });
+
+  it('coalesces 150 reasons that land before any read starts into one read', async () => {
+    const { qc, owner } = makeOwner();
+    for (let index = 0; index < 150; index += 1) {
+      owner.scheduleRefresh(stormReason(index));
+    }
+    await owner.getFetchQueue();
+    expect(qc.fetchQueryCalls).toBe(1);
+
+    qc.__triggerFetchResolve({ sessions: [enriched] });
+    await owner.getFetchCompletion();
+    expect(qc.fetchQueryCalls).toBe(1);
+    expect(owner.getPendingReasons()).toEqual(new Set());
+  });
+
+  it('collapses 150 socket writes against one read into one replacement', async () => {
+    const { qc, connection, owner } = makeOwner();
+    await acceptScope(qc, owner, { sessions: [enriched] });
+    const settledCalls = qc.fetchQueryCalls;
+    owner.scheduleRefresh('foreground');
+    await owner.getFetchQueue();
+    expect(qc.fetchQueryCalls).toBe(settledCalls + 1);
+
+    await deliverStorm(index => {
+      connection.__fireSystem(index % 2 === 0 ? heartbeat : statusUpdate);
+    }, 150);
+    // The first write cancels the read and its replacement starts; every
+    // later write waits for that replacement instead of restarting it.
+    expect(qc.fetchQueryCalls).toBe(settledCalls + 2);
+
+    qc.__triggerFetchResolve({ sessions: [enriched] });
+    await owner.getFetchCompletion();
+    await owner.getWriteQueue();
+    await flushQueryUpdates();
+
+    expect(qc.fetchQueryCalls).toBe(settledCalls + 2);
+    expect(qc.__getCached()).toBeDefined();
+    expect(owner.getPendingReasons()).toEqual(new Set());
+  });
+
+  it('emits one fixed storm line and stays quiet for a single trigger', async () => {
+    const events: TelemetryEvent[] = [];
+    setTelemetrySink(event => {
+      events.push(event);
+    });
+    const { qc, owner } = makeOwner();
+
+    owner.scheduleRefresh('foreground');
+    await owner.getFetchQueue();
+    owner.scheduleRefresh('reconnect');
+    await nextTurn();
+    qc.__triggerFetchResolve({ sessions: [enriched] });
+    await owner.getFetchCompletion();
+    await owner.getFetchQueue();
+    // One trigger during an in-flight read is not a storm.
+    expect(events).toEqual([]);
+    qc.__triggerFetchResolve({ sessions: [enriched] });
+    await owner.getFetchCompletion();
+
+    owner.scheduleRefresh('foreground');
+    await owner.getFetchQueue();
+    await deliverStorm(index => {
+      owner.scheduleRefresh(stormReason(index));
+    }, 150);
+    qc.__triggerFetchResolve({ sessions: [enriched] });
+    await owner.getFetchCompletion();
+    await owner.getFetchQueue();
+
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      level: 'warning',
+      message: 'Active sessions refresh storm',
+      fingerprint: ['active-sessions-refresh-storm'],
+    });
+    expect(events[0]?.extra).toEqual({
+      triggers: 150,
+      coalesced: 149,
+      replacements: 1,
+      reasons: {
+        enrichment: 0,
+        'cli-connected': 30,
+        'cli-disconnected': 30,
+        reconnect: 30,
+        manual: 30,
+        foreground: 30,
+        reconcile: 0,
+      },
+    });
+    qc.__triggerFetchResolve({ sessions: [enriched] });
+    await owner.getFetchCompletion();
+  });
+});

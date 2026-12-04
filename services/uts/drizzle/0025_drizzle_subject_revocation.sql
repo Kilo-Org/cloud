@@ -117,6 +117,22 @@ CREATE POLICY subject_tombstones_import_cleanup ON uts.subject_tombstones FOR DE
 GRANT SELECT (source_version, legacy_class), INSERT (subject, target_ref, effective_ref, source_version, legacy_class),
   UPDATE (effective_ref, source_version, legacy_class) ON uts.credential_removal_fences TO uts_app;
 --> statement-breakpoint
+CREATE FUNCTION uts.guard_credential_removal_fence_progress() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  IF NEW.source_version < OLD.source_version
+    OR (OLD.effective_ref IS NOT NULL AND NEW.effective_ref IS DISTINCT FROM OLD.effective_ref)
+    OR (OLD.legacy_class IS NOT NULL AND NEW.legacy_class IS DISTINCT FROM OLD.legacy_class)
+  THEN
+    RAISE EXCEPTION 'credential removal fence cannot regress' USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END
+$$;
+--> statement-breakpoint
+CREATE TRIGGER credential_removal_fences_guard_progress BEFORE UPDATE ON uts.credential_removal_fences
+FOR EACH ROW EXECUTE FUNCTION uts.guard_credential_removal_fence_progress();
+--> statement-breakpoint
 GRANT SELECT (source_version, credential_target_ref, credential_recovery_required),
   INSERT (credential_target_ref, credential_recovery_required) ON uts.subject_operations TO uts_app;
 --> statement-breakpoint

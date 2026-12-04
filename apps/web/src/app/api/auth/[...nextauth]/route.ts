@@ -315,7 +315,7 @@ async function handler(request: NextRequest, context: { params: Promise<{ nextau
     openAiStart === null
       ? stripGitHubIssParam(request)
       : new NextRequest(openAiStart, request.clone());
-  return withWebSignInDevice(
+  const response = await withWebSignInDevice(
     request,
     async () => {
       if (!scoped && !link && !migration) return nextAuthHttpHandler(authRequest, context);
@@ -342,6 +342,12 @@ async function handler(request: NextRequest, context: { params: Promise<{ nextau
     },
     issuesNextAuthSession
   );
+  if (action !== 'signout' || !hasBrowserBinding(cookie)) return response;
+  const secure = NEXTAUTH_URL.startsWith('https://');
+  const selected = await readBrowserAuthority(cookie, secure);
+  return selected.kind === 'initial' || selected.kind === 'unbound'
+    ? withClearedCookies(response, clearedBindingCookies(cookie, secure))
+    : response;
 }
 
 export { handler as GET, handler as POST };

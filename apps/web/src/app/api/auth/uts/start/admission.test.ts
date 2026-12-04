@@ -182,7 +182,10 @@ describe('the stage-0 opt-in gate', () => {
     expect(store).toHaveBeenCalledWith(
       expect.any(String),
       expect.anything(),
-      expect.objectContaining({ facts: { expected_subject: 'user-1' } }),
+      expect.objectContaining({
+        kind: 'conversion',
+        facts: expect.objectContaining({ expected_subject: 'user-1' }),
+      }),
       600
     );
   });

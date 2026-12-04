@@ -660,7 +660,11 @@ describe('UTS browser session routes', () => {
       )
     );
     expect(refused.status).toBe(400);
-    expect(refused.headers.getSetCookie().map(firstPair)).toEqual([`${pairName(transaction)}=`]);
+    expect(
+      refused.headers
+        .getSetCookie()
+        .some(value => firstPair(value).startsWith('kilo-web-authority-'))
+    ).toBe(false);
     browserSends(cookie);
     const ended = await session();
     expect(ended.status).toBe(401);

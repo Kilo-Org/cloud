@@ -22,13 +22,15 @@ function authorityChanging(): never {
 
 export async function selectedOrgSsoIsCurrent(
   tx: UtsDb,
-  subject: string,
-  orgId: string,
+  subject: string | null,
+  orgId: string | null,
   connection: string | null,
   workosOrg: string | null,
   activation: string | null
 ): Promise<boolean> {
-  if (connection === null || workosOrg === null || activation === null) return false;
+  if (subject === null || orgId === null || connection === null || workosOrg === null || activation === null) {
+    return false;
+  }
   const { rows } = await tx.execute<{ locked: boolean }>(sql`
     select pg_try_advisory_xact_lock_shared(hashtextextended('uts.subject:' || ${subject}::text, 0)) as locked
   `);

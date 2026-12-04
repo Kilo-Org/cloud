@@ -166,7 +166,10 @@ it('matches selected-SSO activation, advisory conflict, and row-lock refusal', a
       `insert into uts.sso_connections (org_id, workos_connection_id, workos_organization_id)
        values ($1, 'conn_current', 'org_current') returning selected_sso_activation`, [orgId]
     );
-    await owner.query(`insert into uts.org_memberships (org_id, account_id, role) values ($1, $2, 'member')`, [orgId, subject]);
+    await owner.query(
+      `insert into uts.org_memberships (org_id, account_id, role, event_version) values ($1, $2, 'member', 1)`,
+      [orgId, subject]
+    );
     const legacyCurrent = async () => (await legacy.query<{ current: boolean }>(
       `select uts.selected_org_sso_is_current($1, $2, 'conn_current', 'org_current', $3) as current`,
       [subject, orgId, activation]

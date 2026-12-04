@@ -487,7 +487,7 @@ LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
   IF NEW.delivery = 'pending' THEN
     IF NEW.next_attempt_at IS DISTINCT FROM
-      now() + CASE OLD.rounds WHEN 1 THEN interval '1 minute' ELSE interval '5 minutes' END
+      now() + (CASE OLD.rounds WHEN 1 THEN interval '1 minute' ELSE interval '5 minutes' END)
     THEN
       RAISE EXCEPTION 'notice retry requires the next delivery window' USING ERRCODE = '23514';
     END IF;

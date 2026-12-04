@@ -10,11 +10,7 @@ import { identityStoreSubjects } from './store';
  * The subject statements over the identity store's primary config, and the feed publisher. Null
  * until the environment binds its identity store, so every caller answers `unavailable`.
  */
-export function subjectDeps(
-  env: Env,
-  context: WaitUntil,
-  config: UtsConfig
-): SubjectDeps | null {
+export function subjectDeps(env: Env, context: WaitUntil, config: UtsConfig): SubjectDeps | null {
   const binding = identityStoreBinding(env);
   if (binding.kind === 'unprovisioned') return null;
   return connectSubjectDeps(env, context, config, binding.connectionString);
@@ -29,7 +25,14 @@ export function accountImportDeps(
 ): SubjectDeps | null {
   const binding = env.IDENTITY_STORE_IMPORT;
   if (!binding) return null;
-  return connectSubjectDeps(env, context, config, binding.connectionString, continuity, additionalBulkProviders);
+  return connectSubjectDeps(
+    env,
+    context,
+    config,
+    binding.connectionString,
+    continuity,
+    additionalBulkProviders
+  );
 }
 
 function connectSubjectDeps(

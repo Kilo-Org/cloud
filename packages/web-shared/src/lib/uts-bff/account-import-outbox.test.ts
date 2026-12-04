@@ -86,7 +86,8 @@ afterEach(async () => {
   await db
     .delete(user_auth_provider)
     .where(inArray(user_auth_provider.kilo_user_id, [...fixtureUsers]));
-  await db.delete(uts_web_authority_versions)
+  await db
+    .delete(uts_web_authority_versions)
     .where(inArray(uts_web_authority_versions.subject, [...fixtureUsers]));
   await db.delete(kilocode_users).where(inArray(kilocode_users.id, [...fixtureUsers]));
   fixtureUsers.clear();
@@ -107,15 +108,30 @@ it('keeps the initial copy high-water fixed and captures a later signup outside 
   process.env.UTS_WEB_ACCOUNT_COPY = 'on';
   await seedAccounts(Array.from({ length: 101 }, (_, index) => `mirror-scan-${index}`));
   const scan = { ...all, scan: 'fixture' };
-  expect(await scanUtsAccounts(scan, deadline())).toMatchObject({ state: 'advanced', candidates: 100, queued: 100 });
-  const [before] = await db.select().from(checkpoints).where(eq(checkpoints.scan, 'mirror:fixture'));
+  expect(await scanUtsAccounts(scan, deadline())).toMatchObject({
+    state: 'advanced',
+    candidates: 100,
+    queued: 100,
+  });
+  const [before] = await db
+    .select()
+    .from(checkpoints)
+    .where(eq(checkpoints.scan, 'mirror:fixture'));
   await withWebAuthorityWriter(async tx => {
     await seedAccounts(['mirror-late'], true, tx);
     await advanceUserAuthorityVersion(tx, 'mirror-late');
   });
-  expect(await scanUtsAccounts(scan, deadline())).toMatchObject({ state: 'finished', candidates: 1, queued: 1 });
+  expect(await scanUtsAccounts(scan, deadline())).toMatchObject({
+    state: 'finished',
+    candidates: 1,
+    queued: 1,
+  });
   const [after] = await db.select().from(checkpoints).where(eq(checkpoints.scan, 'mirror:fixture'));
-  expect(after).toMatchObject({ high_water: before.high_water, candidate_count: 101, queued_count: 101 });
+  expect(after).toMatchObject({
+    high_water: before.high_water,
+    candidate_count: 101,
+    queued_count: 101,
+  });
   const [late] = await db.select().from(outbox).where(eq(outbox.user_id, 'mirror-late'));
   expect(late.status).toBe('pending');
   expect(late.source_version).toBeGreaterThan(0);
@@ -135,7 +151,9 @@ it('does not settle a versioned copy from a mismatched success receipt', async (
     status: 200,
   });
   expect(await drainUtsAccounts(scope, send, deadline())).toMatchObject({
-    claimed_count: 1, completed_count: 0, invariant_failure_count: 1,
+    claimed_count: 1,
+    completed_count: 0,
+    invariant_failure_count: 1,
   });
   const [record] = await db.select().from(outbox).where(eq(outbox.user_id, userId));
   expect(record).toMatchObject({ status: 'pending', last_outcome: 'unexpected_reply' });

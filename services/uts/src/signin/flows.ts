@@ -19,12 +19,7 @@ import { continuedReturnPath, plainReturnPath } from './device/continuation';
 import { clientReturnOrigin } from './form-action';
 import { anonymousWriteRetryAfter } from './limits';
 import { requestNetwork } from './network';
-import {
-  type SignInChoices,
-  continuePage,
-  messagePage,
-  unavailablePage,
-} from './pages';
+import { type SignInChoices, continuePage, messagePage, unavailablePage } from './pages';
 import type { SignInResolver } from './lazy-import';
 import type { SignInConfig } from './providers/config';
 import type { FlowValues, IdentityResult } from './providers/exchange';
@@ -238,7 +233,10 @@ const REFUSALS: Record<SignInRefusal, { status: number; message: string }> = {
     message:
       'An account with this email address already exists. Sign in with a method that account already uses, then add this one in your account settings.',
   },
-  account_managed_by_web: { status: 409, message: 'Manage sign-in methods from your Kilo account settings.' },
+  account_managed_by_web: {
+    status: 409,
+    message: 'Manage sign-in methods from your Kilo account settings.',
+  },
   email_required: {
     status: 400,
     message: 'The provider did not share an email address. Use another sign-in method.',
@@ -522,7 +520,9 @@ export async function finishFlow(
     try {
       flow = await methods.store(store => store.readFlow(stateHash, binderHash, provider));
     } catch (error) {
-      return withCleared(unavailablePage(classifyFailure(error, 'signin_flow_read') === 'retryable'));
+      return withCleared(
+        unavailablePage(classifyFailure(error, 'signin_flow_read') === 'retryable')
+      );
     }
     if (flow === null) return withCleared(refusalPage('invalid_state', null));
   }
@@ -540,18 +540,27 @@ export async function finishFlow(
   }
   let expectedAccount: string | undefined;
   const proved = identity.identity;
-  const email = proved.emailProven ? proved.email ?? undefined : undefined;
+  const email = proved.emailProven ? (proved.email ?? undefined) : undefined;
   if (flow?.intent === 'sign_in' && resolve !== undefined) {
     try {
-      expectedAccount = await methods.store(store => store.localSignInOwner(provider, proved.subject));
+      expectedAccount = await methods.store(store =>
+        store.localSignInOwner(provider, proved.subject)
+      );
       if (expectedAccount === undefined) {
         let result;
         if (provider === 'workos') {
           const workos = methods.settings.sso;
           const domain = proved.email?.split('@')[1];
-          if (workos.status !== 'on' || !domain || !proved.email || !proved.workosConnectionId ||
-            !proved.workosOrganizationId || !flow.appOrganizationId ||
-            flow.connection !== proved.workosConnectionId || flow.organization !== proved.workosOrganizationId) {
+          if (
+            workos.status !== 'on' ||
+            !domain ||
+            !proved.email ||
+            !proved.workosConnectionId ||
+            !proved.workosOrganizationId ||
+            !flow.appOrganizationId ||
+            flow.connection !== proved.workosConnectionId ||
+            flow.organization !== proved.workosOrganizationId
+          ) {
             return withCleared(refusalPage('sso_refused', plainReturnPath(flow.returnTo)));
           }
           result = await resolve({
@@ -569,7 +578,9 @@ export async function finishFlow(
           result = await resolve({ provider, subject: proved.subject, emailHint: email });
         }
         if (result.outcome !== 'ready')
-          return withCleared(lazyImportRefusal(methods.config, result.outcome, flow.returnTo, email));
+          return withCleared(
+            lazyImportRefusal(methods.config, result.outcome, flow.returnTo, email)
+          );
         expectedAccount = result.accountId;
       }
     } catch (error) {
@@ -614,4 +625,3 @@ export async function finishFlow(
       return withCleared(refusalPage(result.outcome, plainReturnPath(result.returnTo)));
   }
 }
-

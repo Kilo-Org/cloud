@@ -802,20 +802,40 @@ it('requires the unconfirmed mailbox discriminator only on the protected route',
 });
 
 it('only enables mirror writes for a scoped Web caller and acknowledges the exact version', async () => {
-  const body = { mode: 'web_mirror', app_user_id: 'oauth/existing', status: 'deleted', source_version: 40 };
+  const body = {
+    mode: 'web_mirror',
+    app_user_id: 'oauth/existing',
+    status: 'deleted',
+    source_version: 40,
+  };
   const post = (workload: string, deps: InternalDeps, path = UTS_ACCOUNT_IMPORT_PATH) =>
-    handleInternalRequest(new Request(`${ISSUER}${path}`, {
-      method: 'POST', headers: { authorization: `Bearer ${workload} ${UTS_ACCOUNT_IMPORT_SCOPE}` },
-      body: JSON.stringify(body),
-    }), path, deps);
+    handleInternalRequest(
+      new Request(`${ISSUER}${path}`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${workload} ${UTS_ACCOUNT_IMPORT_SCOPE}` },
+        body: JSON.stringify(body),
+      }),
+      path,
+      deps
+    );
   expect((await post('web', deps()))?.status).toBe(503);
-  expect((await post('web', { ...deps(), importSubjects: null, webAccountCopyEnabled: true }))?.status).toBe(503);
+  expect(
+    (await post('web', { ...deps(), importSubjects: null, webAccountCopyEnabled: true }))?.status
+  ).toBe(503);
   expect((await post('staff', { ...deps(), webAccountCopyEnabled: true }))?.status).toBe(403);
-  const publishing = deps({ publish: 'unpublished', mirror: { outcome: 'imported', feedEntries: [entry] } });
+  const publishing = deps({
+    publish: 'unpublished',
+    mirror: { outcome: 'imported', feedEntries: [entry] },
+  });
   expect((await post('web', { ...publishing, webAccountCopyEnabled: true }))?.status).toBe(503);
   const response = await post('web', {
-    ...deps({ mirror: { outcome: 'imported', feedEntries: [entry] } }), webAccountCopyEnabled: true,
+    ...deps({ mirror: { outcome: 'imported', feedEntries: [entry] } }),
+    webAccountCopyEnabled: true,
   });
   expect(response?.status).toBe(200);
-  expect(await response?.json()).toEqual({ outcome: 'imported', account_id: body.app_user_id, source_version: 40 });
+  expect(await response?.json()).toEqual({
+    outcome: 'imported',
+    account_id: body.app_user_id,
+    source_version: 40,
+  });
 });

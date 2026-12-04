@@ -58,7 +58,12 @@ export function replicaAccountCheck(
     });
 }
 
-function readPrimaryBoolean(connectionString: string, context: WaitUntil, text: string, values: string[]) {
+function readPrimaryBoolean(
+  connectionString: string,
+  context: WaitUntil,
+  text: string,
+  values: string[]
+) {
   return withIdentityStore(connectionString, context, async store => {
     const row = await store.maybeOne({ text, values }, ExistsRowSchema);
     if (row === null) throw new Error('the account check returned no row');
@@ -66,17 +71,35 @@ function readPrimaryBoolean(connectionString: string, context: WaitUntil, text: 
   });
 }
 
-export function primaryAccountEmailCheck(connectionString: string, context: WaitUntil): AccountCheckRead {
-  return email => readPrimaryBoolean(connectionString, context, `SELECT EXISTS (SELECT 1 FROM uts.accounts
-    WHERE status IN ('active', 'blocked') AND lower(btrim(primary_email)) = $1) AS exists`, [email]);
+export function primaryAccountEmailCheck(
+  connectionString: string,
+  context: WaitUntil
+): AccountCheckRead {
+  return email =>
+    readPrimaryBoolean(
+      connectionString,
+      context,
+      `SELECT EXISTS (SELECT 1 FROM uts.accounts
+    WHERE status IN ('active', 'blocked') AND lower(btrim(primary_email)) = $1) AS exists`,
+      [email]
+    );
 }
 
 type MailboxReservationRead = (subject: string, email: string) => Promise<boolean>;
 
-export function primaryMailboxReservationCheck(connectionString: string, context: WaitUntil): MailboxReservationRead {
-  return (subject, email) => readPrimaryBoolean(connectionString, context, `SELECT EXISTS (
+export function primaryMailboxReservationCheck(
+  connectionString: string,
+  context: WaitUntil
+): MailboxReservationRead {
+  return (subject, email) =>
+    readPrimaryBoolean(
+      connectionString,
+      context,
+      `SELECT EXISTS (
     SELECT 1 FROM uts.pending_mailbox_moves WHERE subject = $1 OR primary_email = $2
-  ) AS exists`, [subject, email]);
+  ) AS exists`,
+      [subject, email]
+    );
 }
 
 export type AccountCheckDeps = {
@@ -144,7 +167,9 @@ export async function handleAccountCheckRequest(
   if (reservation) {
     const readReservation = deps.emailReserved;
     if (!readReservation) return unavailable(NO_VERIFIER_RETRY_SECONDS);
-    const parsed = AccountEmailReservedRequestSchema.safeParse(await request.json().catch(() => undefined));
+    const parsed = AccountEmailReservedRequestSchema.safeParse(
+      await request.json().catch(() => undefined)
+    );
     if (!parsed.success) return jsonResponse({ error: 'invalid_request' }, 400);
     const { app_user_id: subject, email } = parsed.data;
     return answerLookup(() => readReservation(subject, email));

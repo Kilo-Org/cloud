@@ -150,12 +150,17 @@ export async function runWebMirrorImport(
     );
     if (row.outcome === 'unavailable') return unavailable;
     if (row.outcome === 'refused') {
-      if (row.feedEntries && (await deps.publish(row.feedEntries)) === 'unpublished') return unavailable;
+      if (row.feedEntries && (await deps.publish(row.feedEntries)) === 'unpublished')
+        return unavailable;
       return { outcome: 'refused', error: row.error };
     }
     if (row.outcome === 'retry_later' || row.outcome === 'not_ready') return row;
     if ((await deps.publish(row.feedEntries)) === 'unpublished') return unavailable;
-    return { outcome: row.outcome, account_id: request.app_user_id, source_version: request.source_version };
+    return {
+      outcome: row.outcome,
+      account_id: request.app_user_id,
+      source_version: request.source_version,
+    };
   } catch (error) {
     if (error instanceof IdentityStoreError && error.sqlState === '23505') {
       if (error.constraint === 'sign_in_methods_provider_subject_key')

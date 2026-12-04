@@ -90,8 +90,8 @@ function syntheticValue(name: string): string {
     return generateEnvelopeKeypair().privateKey;
   if (name === 'SCM_SESSION_CAPABILITY_ENCRYPTION_KEY') return randomBytes(32).toString('base64');
   if (name.endsWith('_PRIVATE_KEY')) {
-    return generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey
-      .export({ format: 'pem', type: 'pkcs8' })
+    return generateKeyPairSync('rsa', { modulusLength: 2048 })
+      .privateKey.export({ format: 'pem', type: 'pkcs8' })
       .toString();
   }
   if (name === 'BITBUCKET_CLIENT_ID') return 'local-bitbucket-client';

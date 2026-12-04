@@ -3,12 +3,19 @@ import type { UtsDb } from '../db/client';
 import { webInvalidationFloors as floors } from '../db/schema';
 
 export async function readWebInvalidationFloor(db: UtsDb, subject: string) {
-  const [row] = await db.select({ version: floors.sourceVersion }).from(floors)
+  const [row] = await db
+    .select({ version: floors.sourceVersion })
+    .from(floors)
     .where(eq(floors.subject, subject));
   return BigInt(row?.version ?? 0);
 }
 
-export async function advanceWebInvalidationFloor(tx: UtsDb, subject: string, version: number, operationId: string) {
+export async function advanceWebInvalidationFloor(
+  tx: UtsDb,
+  subject: string,
+  version: number,
+  operationId: string
+) {
   await tx.execute(sql`
     INSERT INTO ${floors} (subject, source_version, operation_id)
     SELECT ${subject}::text, ${version}::bigint, ${operationId}::uuid

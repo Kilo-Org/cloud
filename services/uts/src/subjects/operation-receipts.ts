@@ -22,7 +22,11 @@ export async function repeatedOperation(
     .from(subjectOperations)
     .where(eq(subjectOperations.operationId, operationId));
   if (row === undefined) return null;
-  if (row.operation !== operation || row.target !== target || row.sourceVersion !== String(sourceVersion)) {
+  if (
+    row.operation !== operation ||
+    row.target !== target ||
+    row.sourceVersion !== String(sourceVersion)
+  ) {
     throw new IdentityStoreError('permanent', {
       sqlState: '22023',
       constraint: undefined,

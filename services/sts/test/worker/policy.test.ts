@@ -2051,7 +2051,9 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
   it('grants the copy and lifecycle scopes, but no other UTS scopes, in custom staging', () => {
     const staging = policyIndex.get('staging', 'web', 'custom:env_AWLwIFdyYSjUqXEoh7aH9E8Kg39b');
     expect(staging?.audiences).toContain('uts');
-    expect(staging?.scopes.filter(scope => scope.startsWith('uts:'))).toEqual(WEB_STAGING_UTS_SCOPES);
+    expect(staging?.scopes.filter(scope => scope.startsWith('uts:'))).toEqual(
+      WEB_STAGING_UTS_SCOPES
+    );
     expect(policyIndex.get('staging', 'web', 'preview')).toBeNull();
   });
 });

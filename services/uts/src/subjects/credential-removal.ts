@@ -123,20 +123,29 @@ export async function syncCredentialRemoval(
       if (credential.kind === 'passkey' && passkey !== null) {
         const k = passkeyCredentials;
         removed =
-          (
-            await tx
-              .delete(k)
-              .where(
-                and(eq(k.accountId, subject), eq(k.credentialId, passkey))
-              )
-          ).rowCount !== 0;
+          (await tx.delete(k).where(and(eq(k.accountId, subject), eq(k.credentialId, passkey))))
+            .rowCount !== 0;
       } else if (credential.kind === 'identity') {
         const m = signInMethods;
-        const identities = await tx.delete(m).where(and(eq(m.accountId, subject), or(
-          and(isNull(m.legacyCredentialRef), eq(m.provider, credential.provider),
-            inArray(m.providerSubject, providerSubjectKeys(credential.provider, credential.provider_subject))),
-          eq(m.legacyCredentialRef, ref)
-        ))).returning({ provider: m.provider, subject: m.providerSubject });
+        const identities = await tx
+          .delete(m)
+          .where(
+            and(
+              eq(m.accountId, subject),
+              or(
+                and(
+                  isNull(m.legacyCredentialRef),
+                  eq(m.provider, credential.provider),
+                  inArray(
+                    m.providerSubject,
+                    providerSubjectKeys(credential.provider, credential.provider_subject)
+                  )
+                ),
+                eq(m.legacyCredentialRef, ref)
+              )
+            )
+          )
+          .returning({ provider: m.provider, subject: m.providerSubject });
         for (const identity of identities) {
           const removedRef = identityRef(identity.provider, identity.subject);
           if (effectiveRef === null || !removedRef.equals(ref)) effectiveRef = removedRef;
@@ -148,7 +157,8 @@ export async function syncCredentialRemoval(
     if (method === 'passkey' && !methods.passkey) strongestClassLost = 'passkey';
     else if (method === 'workos' && (methods.ssoRequired || !methods.passkey) && !methods.sso)
       strongestClassLost = 'sso';
-    quarantine = !account.recovery && (quarantine || strongestClassLost !== null || !methods.usable);
+    quarantine =
+      !account.recovery && (quarantine || strongestClassLost !== null || !methods.usable);
   }
   if (!deleted) {
     const f = credentialRemovalFences;

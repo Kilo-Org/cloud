@@ -278,8 +278,7 @@ export async function runHeldWebAuthorityMutation<Result>(
   if (!webAuthorityHoldEnabled()) throw new WebAuthorityHoldUnavailable();
   const transport = suppliedTransport ?? configuredTransport();
   if (!transport) throw new WebAuthorityHoldUnavailable();
-  if (suppliedTransport && !(await transport.ready()))
-    throw new WebAuthorityHoldUnavailable();
+  if (suppliedTransport && !(await transport.ready())) throw new WebAuthorityHoldUnavailable();
   const lease = randomUUID();
   const reservation = await withWebAuthorityWriter(async tx => {
     const plan = await mutation.plan(tx);
@@ -495,7 +494,9 @@ export async function runHeldWebAuthorityMutation<Result>(
       .update(uts_web_authority_versions)
       .set({
         source_version: sourceVersion,
-        ...(mailbox?.kind === 'email' ? { mailbox_unconfirmed: mailbox.body.move?.kind === 'unconfirmed' } : {}),
+        ...(mailbox?.kind === 'email'
+          ? { mailbox_unconfirmed: mailbox.body.move?.kind === 'unconfirmed' }
+          : {}),
         ...(copy && actual.effects.some(invalidatesWebAccountCopy)
           ? { last_invalidating_version: sourceVersion }
           : {}),

@@ -252,7 +252,9 @@ export const accounts = uts.table(
     index('accounts_primary_email_idx').using('btree', table.primaryEmail),
     uniqueIndex('accounts_normalized_primary_email_key')
       .on(sql`lower(btrim((primary_email)::text))`)
-      .where(sql`(status = ANY (ARRAY['active'::uts.account_status, 'blocked'::uts.account_status]))`),
+      .where(
+        sql`(status = ANY (ARRAY['active'::uts.account_status, 'blocked'::uts.account_status]))`
+      ),
     check('accounts_event_version_check', sql`(event_version >= 0)`),
     check(
       'accounts_status_shape',
@@ -277,25 +279,45 @@ export const accounts = uts.table(
   ]
 );
 
-export const webAccountMirrors = uts.table('web_account_mirrors', {
-  subject: text().primaryKey(),
-  sourceVersion: bigintString('source_version').notNull(),
-  snapshotHash: bytea('snapshot_hash').notNull(),
-  deleted: boolean().notNull(),
-  feedEntries: jsonb('feed_entries').$type<FeedEntry[]>().notNull().default(sql`'[]'::jsonb`),
-}, () => [
-  check('web_account_mirrors_subject_check', sql`((length(subject) >= 1) AND (length(subject) <= 255))`),
-  check('web_account_mirrors_version_check', sql`((source_version >= 0) AND (source_version <= '9007199254740991'::bigint))`),
-  check('web_account_mirrors_hash_check', sql`(octet_length(snapshot_hash) = 32)`),
-]);
+export const webAccountMirrors = uts.table(
+  'web_account_mirrors',
+  {
+    subject: text().primaryKey(),
+    sourceVersion: bigintString('source_version').notNull(),
+    snapshotHash: bytea('snapshot_hash').notNull(),
+    deleted: boolean().notNull(),
+    feedEntries: jsonb('feed_entries')
+      .$type<FeedEntry[]>()
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+  },
+  () => [
+    check(
+      'web_account_mirrors_subject_check',
+      sql`((length(subject) >= 1) AND (length(subject) <= 255))`
+    ),
+    check(
+      'web_account_mirrors_version_check',
+      sql`((source_version >= 0) AND (source_version <= '9007199254740991'::bigint))`
+    ),
+    check('web_account_mirrors_hash_check', sql`(octet_length(snapshot_hash) = 32)`),
+  ]
+);
 
-export const webInvalidationFloors = uts.table('web_invalidation_floors', {
-  subject: text().primaryKey(),
-  sourceVersion: bigintString('source_version').notNull(),
-  operationId: uuid('operation_id').notNull(),
-}, () => [
-  check('web_invalidation_floors_version_check', sql`((source_version >= 0) AND (source_version <= '9007199254740991'::bigint))`),
-]);
+export const webInvalidationFloors = uts.table(
+  'web_invalidation_floors',
+  {
+    subject: text().primaryKey(),
+    sourceVersion: bigintString('source_version').notNull(),
+    operationId: uuid('operation_id').notNull(),
+  },
+  () => [
+    check(
+      'web_invalidation_floors_version_check',
+      sql`((source_version >= 0) AND (source_version <= '9007199254740991'::bigint))`
+    ),
+  ]
+);
 
 export const ssoDomains = uts.table(
   'sso_domains',
@@ -428,19 +450,23 @@ export const signInMethods = uts.table(
   ]
 );
 
-export const accountImportReceipts = uts.table('account_import_receipts', {
-  accountId: text('account_id').notNull(),
-  provider: signInProvider().notNull(),
-  providerSubject: text('provider_subject').notNull(),
-  xid: xid8().notNull(),
-}, table => [
-  primaryKey({ columns: [table.accountId, table.provider, table.providerSubject] }),
-  foreignKey({
-    columns: [table.provider, table.providerSubject],
-    foreignColumns: [signInMethods.provider, signInMethods.providerSubject],
-    name: 'account_import_receipts_method_fkey',
-  }).onDelete('cascade'),
-]);
+export const accountImportReceipts = uts.table(
+  'account_import_receipts',
+  {
+    accountId: text('account_id').notNull(),
+    provider: signInProvider().notNull(),
+    providerSubject: text('provider_subject').notNull(),
+    xid: xid8().notNull(),
+  },
+  table => [
+    primaryKey({ columns: [table.accountId, table.provider, table.providerSubject] }),
+    foreignKey({
+      columns: [table.provider, table.providerSubject],
+      foreignColumns: [signInMethods.provider, signInMethods.providerSubject],
+      name: 'account_import_receipts_method_fkey',
+    }).onDelete('cascade'),
+  ]
+);
 
 export const deviceSessions = uts.table(
   'device_sessions',

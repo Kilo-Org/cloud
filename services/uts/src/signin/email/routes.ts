@@ -337,8 +337,11 @@ export async function handleEmailRequest(
       return unavailablePage(classifyFailure(error, 'email_code') === 'retryable');
     }
     if (result.outcome === 'redeemed_email') {
-      const resolved = await completeRedeemedEmail(methods, result, 'email_code', { environment,
-        network, sessionTokenHash });
+      const resolved = await completeRedeemedEmail(methods, result, 'email_code', {
+        environment,
+        network,
+        sessionTokenHash,
+      });
       if (resolved instanceof Response) return resolved;
       result = resolved;
     }
@@ -412,11 +415,16 @@ export async function handleEmailRequest(
     return unavailablePage(classifyFailure(error, 'email_link') === 'retryable');
   }
   if (result.outcome === 'redeemed_email') {
-    const resolved = await completeRedeemedEmail(methods, result, 'email_link', { environment,
-      network, sessionTokenHash });
+    const resolved = await completeRedeemedEmail(methods, result, 'email_link', {
+      environment,
+      network,
+      sessionTokenHash,
+    });
     if (resolved instanceof Response) {
-      resolved.headers.append('Set-Cookie',
-        `${emailCookieName(linkHash)}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`);
+      resolved.headers.append(
+        'Set-Cookie',
+        `${emailCookieName(linkHash)}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`
+      );
       return resolved;
     }
     result = resolved;
@@ -460,14 +468,18 @@ async function completeRedeemedEmail(
   const resolve = methods.resolve;
   if (resolve === undefined) throw new Error('Redeemed email has no resolver');
   try {
-    let expectedAccount = await methods.store(store => store.localSignInOwner('email', proof.email));
+    let expectedAccount = await methods.store(store =>
+      store.localSignInOwner('email', proof.email)
+    );
     if (expectedAccount === undefined) {
       const resolved = await resolve({ provider: 'email', subject: proof.email });
       if (resolved.outcome !== 'ready')
         return lazyImportRefusal(methods.config, resolved.outcome, proof.returnTo, proof.email);
       expectedAccount = resolved.accountId;
     }
-    return await methods.store(store => store.finishResolvedEmail({ ...session, proof, method, expectedAccount }));
+    return await methods.store(store =>
+      store.finishResolvedEmail({ ...session, proof, method, expectedAccount })
+    );
   } catch (error) {
     return unavailablePage(classifyFailure(error, 'email_settlement') === 'retryable');
   }

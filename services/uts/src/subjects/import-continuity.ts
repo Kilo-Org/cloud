@@ -142,9 +142,14 @@ export function importContinuityFor(
     for (const identity of request.verified_identities) {
       const provider = importContinuityProvider(identity.provider);
       const claim = identity.continuity;
-      if ('mode' in request && identity.legacy_provider_subject !== undefined &&
-        (claim === undefined || (provider !== 'openai' && provider !== 'anthropic') ||
-          identity.legacy_provider_subject !== `${claim.legacy.issuer}#${identity.provider_subject}`))
+      if (
+        'mode' in request &&
+        identity.legacy_provider_subject !== undefined &&
+        (claim === undefined ||
+          (provider !== 'openai' && provider !== 'anthropic') ||
+          identity.legacy_provider_subject !==
+            `${claim.legacy.issuer}#${identity.provider_subject}`)
+      )
         return 'refused';
       if (claim === undefined) {
         if (provider === undefined || config.environment !== 'production') continue;

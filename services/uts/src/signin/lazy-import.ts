@@ -25,7 +25,11 @@ export function signInResolver(
   return async input => {
     if (origin === null || !canMint(binding)) return { outcome: 'retry' };
     try {
-      const token = await readStsToken(binding, { audience: 'web', scope: UTS_SIGN_IN_RESOLVE_SCOPE }, context);
+      const token = await readStsToken(
+        binding,
+        { audience: 'web', scope: UTS_SIGN_IN_RESOLVE_SCOPE },
+        context
+      );
       if (token.kind !== 'token') return { outcome: 'retry' };
       const response = await fetch(new URL(UTS_SIGN_IN_RESOLVE_PATH, origin), {
         method: 'POST',

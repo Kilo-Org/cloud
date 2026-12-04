@@ -535,10 +535,12 @@ describe('credential removal authority', () => {
         [id, Buffer.from(key.credential_id, 'base64url')]
       )
     ).rejects.toMatchObject({ code: '23514' });
-    await expect(login.query(
-      'DELETE FROM uts.passkey_credentials WHERE account_id = $1 AND credential_id = $2',
-      [id, native]
-    )).rejects.toMatchObject({ code: '23514' });
+    await expect(
+      login.query(
+        'DELETE FROM uts.passkey_credentials WHERE account_id = $1 AND credential_id = $2',
+        [id, native]
+      )
+    ).rejects.toMatchObject({ code: '23514' });
     const importedKey = { kind: 'passkey', credential_id: key.credential_id } as const;
     const nativeKey = { kind: 'passkey', credential_id: native.toString('base64url') } as const;
     expect(await removal(id, importedKey, 8)).toMatchObject({ outcome: 'already_applied' });

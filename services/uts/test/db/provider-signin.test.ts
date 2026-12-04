@@ -86,11 +86,17 @@ async function accountWithEmail(email: string, status: 'active' | 'blocked' = 'a
 }
 
 async function seedMethod(
-  accountId: string, provider: FlowProvider | 'email', subject: string, email?: string, connection?: string
+  accountId: string,
+  provider: FlowProvider | 'email',
+  subject: string,
+  email?: string,
+  connection?: string
 ) {
-  await owner.query(`insert into uts.sign_in_methods (account_id, provider, provider_subject, verified_email, sso_connection_id)
+  await owner.query(
+    `insert into uts.sign_in_methods (account_id, provider, provider_subject, verified_email, sso_connection_id)
     values ($1,$2,$3,$4,(select id from uts.sso_connections where workos_connection_id=$5))`,
-    [accountId, provider, subject, email ?? null, connection ?? null]);
+    [accountId, provider, subject, email ?? null, connection ?? null]
+  );
 }
 
 async function accountWithEmailMethod(email: string) {
@@ -129,11 +135,7 @@ async function startFlow(
   return { flow, result };
 }
 
-async function complete(
-  flow: Flow,
-  identity: Partial<ProviderIdentity>,
-  binder = flow.binder
-) {
+async function complete(flow: Flow, identity: Partial<ProviderIdentity>, binder = flow.binder) {
   const sessionToken = token();
   const result = await store.completeFlow({
     environment,
@@ -199,10 +201,7 @@ describe('provider sign-in', () => {
     const freshEmail = address();
     for (const presentedEmail of [email, freshEmail, null]) {
       const { flow: unknown } = await startFlow('linkedin');
-      const refusal = await complete(
-        unknown,
-        { email: presentedEmail, emailProven: true }
-      );
+      const refusal = await complete(unknown, { email: presentedEmail, emailProven: true });
       expect(refusal.result.outcome).toBe('account_missing');
       expect(await sessionRow(refusal.sessionToken)).toBeUndefined();
     }
@@ -228,7 +227,11 @@ describe('provider sign-in', () => {
     const { result, sessionToken } = await complete(flow, { subject, email: null });
     if (result.outcome !== 'signed_in') throw new Error(result.outcome);
     expect(result.returnTo).toBe('/authorize?client_id=kilo-cli');
-    expect(result.signedIn).toMatchObject({ accountId, accountCreated: false, methodLinked: false });
+    expect(result.signedIn).toMatchObject({
+      accountId,
+      accountCreated: false,
+      methodLinked: false,
+    });
     expect(await sessionRow(sessionToken)).toEqual({
       account_id: accountId,
       amr: ['oauth'],
@@ -252,23 +255,32 @@ describe('provider sign-in', () => {
     const email = address();
     const accountId = await accountWithEmail(email);
     const subject = randomUUID();
-    expect(await signIn('discord', { subject, email, emailProven: true }))
-      .toMatchObject({ outcome: 'account_missing' });
-    expect((await owner.query(
-      'SELECT id FROM uts.sign_in_methods WHERE account_id=$1 AND provider_subject=$2',
-      [accountId, subject]
-    )).rowCount).toBe(0);
-    expect((await owner.query('SELECT id FROM uts.browser_sessions WHERE account_id=$1', [accountId]))
-      .rowCount).toBe(0);
+    expect(await signIn('discord', { subject, email, emailProven: true })).toMatchObject({
+      outcome: 'account_missing',
+    });
+    expect(
+      (
+        await owner.query(
+          'SELECT id FROM uts.sign_in_methods WHERE account_id=$1 AND provider_subject=$2',
+          [accountId, subject]
+        )
+      ).rowCount
+    ).toBe(0);
+    expect(
+      (await owner.query('SELECT id FROM uts.browser_sessions WHERE account_id=$1', [accountId]))
+        .rowCount
+    ).toBe(0);
   });
-
 
   it('refuses a blocked account', async () => {
     const email = address();
     const accountId = await accountWithEmail(email, 'blocked');
     const subject = randomUUID();
-    await owner.query(`insert into uts.sign_in_methods (account_id, provider, provider_subject)
-      values ($1, 'google', $2)`, [accountId, subject]);
+    await owner.query(
+      `insert into uts.sign_in_methods (account_id, provider, provider_subject)
+      values ($1, 'google', $2)`,
+      [accountId, subject]
+    );
     expect(await signIn('google', { subject, email, emailProven: true })).toMatchObject({
       outcome: 'account_blocked',
     });
@@ -651,10 +663,7 @@ describe('WorkOS SSO', () => {
     const email = `unknown-${randomUUID()}@${domain}`;
     const accountId = await accountWithEmail(email);
     const flow = await ssoFlow();
-    const refusal = await complete(
-      flow,
-      { email, workosConnectionId: connection }
-    );
+    const refusal = await complete(flow, { email, workosConnectionId: connection });
     expect(refusal.result.outcome).toBe('account_missing');
     expect(await sessionRow(refusal.sessionToken)).toBeUndefined();
     expect(
@@ -669,9 +678,15 @@ describe('WorkOS SSO', () => {
     const subject = randomUUID();
     await seedMethod(accountId, 'workos', subject, email, connection);
     const { result, sessionToken } = await complete(await ssoFlow(), {
-      subject, email, workosConnectionId: connection, workosOrganizationId: 'org_profile',
+      subject,
+      email,
+      workosConnectionId: connection,
+      workosOrganizationId: 'org_profile',
     });
-    expect(result).toMatchObject({ outcome: 'signed_in', signedIn: { accountId, accountCreated: false } });
+    expect(result).toMatchObject({
+      outcome: 'signed_in',
+      signedIn: { accountId, accountCreated: false },
+    });
     // The web BFF reads the WorkOS ids from the verified profile only (migration 0013).
     expect(await sessionSso(sessionToken)).toMatchObject({
       amr: ['sso'],
@@ -766,8 +781,9 @@ describe('WorkOS SSO', () => {
   it('does not link a new WorkOS subject by email even when SSO is required', async () => {
     const email = `member-${randomUUID()}@${domain}`;
     const accountId = await accountWithEmail(email);
-    expect((await complete(await ssoFlow(), { email, workosConnectionId: connection })).result)
-      .toMatchObject({ outcome: 'account_missing' });
+    expect(
+      (await complete(await ssoFlow(), { email, workosConnectionId: connection })).result
+    ).toMatchObject({ outcome: 'account_missing' });
     expect(await auditTypes(accountId)).toEqual([]);
   });
   it('never links SSO to an existing account by email where the domain does not require SSO', async () => {
@@ -830,11 +846,7 @@ describe('email sign-in', () => {
     return { link, result };
   }
 
-  async function enter(
-    email: string,
-    code: string,
-    from: NetworkContext = network
-  ) {
+  async function enter(email: string, code: string, from: NetworkContext = network) {
     const sessionToken = token();
     const result = await store.verifyEmailCode({
       environment,
@@ -847,10 +859,7 @@ describe('email sign-in', () => {
   }
 
   /** Opens the link in the browser that asked for it, or in another one. */
-  async function follow(
-    link: string,
-    browser: 'same' | 'other' | 'other_confirmed' = 'same'
-  ) {
+  async function follow(link: string, browser: 'same' | 'other' | 'other_confirmed' = 'same') {
     const binder = binders.get(link);
     return await store.completeEmailLink({
       environment,
@@ -1007,7 +1016,10 @@ describe('email sign-in', () => {
     expect((await sendEmail(email)).result).toMatchObject({ outcome: 'stored', withCode: true });
     const { result, sessionToken } = await enter(email, '123456');
     if (result.outcome !== 'signed_in') throw new Error(result.outcome);
-    expect(result).toMatchObject({ returnTo: '/signin/done', signedIn: { accountId, accountCreated: false } });
+    expect(result).toMatchObject({
+      returnTo: '/signin/done',
+      signedIn: { accountId, accountCreated: false },
+    });
     expect((await sessionRow(sessionToken)).amr).toEqual(['email_code']);
     // The same code does not work twice, and its link died with it.
     expect((await enter(email, '123456')).result).toMatchObject({ outcome: 'invalid_code' });

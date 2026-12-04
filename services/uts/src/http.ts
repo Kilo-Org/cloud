@@ -33,7 +33,10 @@ import {
 } from '@kilocode/uts-contracts';
 import { shardAccessTokenKeys } from './account/bearer';
 import {
-  handleAccountCheckRequest, primaryAccountEmailCheck, primaryMailboxReservationCheck, replicaAccountCheck,
+  handleAccountCheckRequest,
+  primaryAccountEmailCheck,
+  primaryMailboxReservationCheck,
+  replicaAccountCheck,
 } from './account/check';
 import { handleGrantsLiveRequest, identityStoreGrantsLive } from './grants/live';
 import { isBrowserSessionPath } from './bff/routes';
@@ -579,11 +582,13 @@ export async function handleRequest(
     appUserId: env.UTS_ACCOUNT_IMPORT_CANARY_ID ?? null,
   };
   const importContinuity = importContinuityFor(env, config, secrets);
-  const webAccountCopyEnabled = config.webBrowserSignIn === true || env.UTS_WEB_ACCOUNT_COPY === 'on';
+  const webAccountCopyEnabled =
+    config.webBrowserSignIn === true || env.UTS_WEB_ACCOUNT_COPY === 'on';
   const internal = await handleInternalRequest(request, pathname, {
     authoritySyncEnabled: env.UTS_AUTHORITY_SYNC_MODE === 'on',
     webAccountCopyEnabled,
-    credentialRemovalEnabled: webAccountCopyEnabled || env.UTS_CREDENTIAL_REMOVAL_SYNC_MODE === 'on',
+    credentialRemovalEnabled:
+      webAccountCopyEnabled || env.UTS_CREDENTIAL_REMOVAL_SYNC_MODE === 'on',
     authorityHoldEnabled: env.UTS_AUTHORITY_HOLD_MODE === 'on',
     bulkRequested: env.UTS_ACCOUNT_IMPORT_BULK_RECEIVER === 'on',
     readinessRequested:
@@ -612,9 +617,10 @@ export async function handleRequest(
     serviceTokens: mint.serviceTokens,
     canary,
     subjects: subjectDeps(env, ctx, config),
-    importSubjects: pathname === UTS_ACCOUNT_IMPORT_PATH
-      ? accountImportDeps(env, ctx, config, importContinuity)
-      : null,
+    importSubjects:
+      pathname === UTS_ACCOUNT_IMPORT_PATH
+        ? accountImportDeps(env, ctx, config, importContinuity)
+        : null,
     readImportContinuity: importContinuity.read,
   });
   if (internal !== null) return internal;
@@ -623,12 +629,14 @@ export async function handleRequest(
     serviceTokens: mint.serviceTokens,
     canary,
     check: replica === undefined ? null : replicaAccountCheck(replica.connectionString, ctx),
-    emailExists: webAccountCopyEnabled && env.IDENTITY_STORE
-      ? primaryAccountEmailCheck(env.IDENTITY_STORE.connectionString, ctx)
-      : undefined,
-    emailReserved: webAccountCopyEnabled && env.IDENTITY_STORE
-      ? primaryMailboxReservationCheck(env.IDENTITY_STORE.connectionString, ctx)
-      : undefined,
+    emailExists:
+      webAccountCopyEnabled && env.IDENTITY_STORE
+        ? primaryAccountEmailCheck(env.IDENTITY_STORE.connectionString, ctx)
+        : undefined,
+    emailReserved:
+      webAccountCopyEnabled && env.IDENTITY_STORE
+        ? primaryMailboxReservationCheck(env.IDENTITY_STORE.connectionString, ctx)
+        : undefined,
   });
   if (accountCheck !== null) return accountCheck;
   const grantsLive = await handleGrantsLiveRequest(request, pathname, {

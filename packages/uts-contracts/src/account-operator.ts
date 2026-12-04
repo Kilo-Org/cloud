@@ -97,15 +97,17 @@ export function createUtsAccountOperator({
   async function deliverImport(
     snapshot: AccountImportRequest | WebMirrorImportRequest,
     deadline?: AbortSignal,
-    exactReplay?: ImportReplayMode,
+    exactReplay?: ImportReplayMode
   ): Promise<AccountImportDelivery> {
     const mirror = 'mode' in snapshot;
     const request = mirror
       ? WebMirrorImportRequestSchema.safeParse(snapshot)
       : AccountImportRequestSchema.safeParse(snapshot);
-    if (!request.success ||
+    if (
+      !request.success ||
       (exactReplay === UTS_EXACT_PORTABLE_REPLAY &&
-        (mirror || request.data.status === 'deleted' || !canAttestPortableImport(request.data)))) {
+        (mirror || request.data.status === 'deleted' || !canAttestPortableImport(request.data)))
+    ) {
       return { result: { outcome: 'unsupported_snapshot' }, status: null, retryAfterMs: 0 };
     }
     const response = await send(

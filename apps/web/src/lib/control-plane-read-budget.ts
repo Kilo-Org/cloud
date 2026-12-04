@@ -1,8 +1,10 @@
 import 'server-only';
 
-import { TRPCError } from '@trpc/server';
 import { RequestDeadlineError, withDeadline } from '@kilocode/event-service';
-import { CONTROL_PLANE_PROCEDURE_BUDGET_MS } from '@kilocode/web-shared/lib/trpc/control-plane-budget';
+import {
+  CONTROL_PLANE_PROCEDURE_BUDGET_MS,
+  ControlPlaneReadBudgetExceededError,
+} from '@kilocode/web-shared/lib/trpc/control-plane-budget';
 
 /**
  * Budget held back from the mobile procedure budget so a read that expires
@@ -15,11 +17,13 @@ const RESPONSE_SLACK_MS = 2_000;
  * The context fields that say whether the caller has a mobile procedure
  * budget: `createTRPCContext` stamps `controlPlaneStartedAt` for a mobile
  * client only, so its presence is the same test the budget middleware makes.
+ * `trpcPath` is the procedure path `baseProcedure` puts on the context; it
+ * names the read in the expiry line.
  */
-export type ControlPlaneReadClock = { controlPlaneStartedAt?: number };
+export type ControlPlaneReadClock = { controlPlaneStartedAt?: number; trpcPath?: string };
 
 export type ControlPlaneReadBudgetOptions<TResult> = {
-  /** The procedure context (`ctx`); only the budget clock is read. */
+  /** The procedure context (`ctx`); only the budget clock and path are read. */
   clock: ControlPlaneReadClock;
   /** Retryable copy for the deadline answer. Fixed text, never an upstream message. */
   message: string;
@@ -27,9 +31,12 @@ export type ControlPlaneReadBudgetOptions<TResult> = {
   read: (signal: AbortSignal) => Promise<TResult>;
 };
 
+/** Where the read was when the budget ran out. */
+type ReadBudgetPhase = 'before_read' | 'during_read';
+
 /**
- * Remaining budget for one read, or null for a caller with no mobile budget
- * (web, CLI, tests).
+ * Budget for one read, or null for a caller with no mobile budget (web, CLI,
+ * tests).
  */
 function remainingBudgetMs(clock: ControlPlaneReadClock): number | null {
   if (clock.controlPlaneStartedAt === undefined) return null;
@@ -48,8 +55,14 @@ function remainingBudgetMs(clock: ControlPlaneReadClock): number | null {
  * read that stalls leaves that outer budget to fire, and the app is told the
  * procedure failed as an internal error 10 s later at the earliest. This runs
  * the read under what remains of the procedure budget (minus
- * {@link RESPONSE_SLACK_MS}) and answers the stall with `SERVICE_UNAVAILABLE`:
- * a retryable state the app already renders, reached before the outer budget.
+ * {@link RESPONSE_SLACK_MS}) and answers the stall with the typed
+ * {@link ControlPlaneReadBudgetExceededError}: a retryable state the app
+ * already renders, reached before the outer budget.
+ *
+ * Each expiry writes one line (`control_plane_read_budget_exceeded`) with the
+ * phase, the budget the read was granted (`remainingBudgetMs`), the elapsed
+ * time from the shared budget start (`elapsedMs`), and the procedure path, so
+ * expiries stay countable once Sentry stops reporting them.
  *
  * Web and CLI callers are returned untouched — they have no such budget and may
  * legitimately wait for a slow read.
@@ -65,16 +78,56 @@ export async function withControlPlaneReadBudget<TResult>({
 }: ControlPlaneReadBudgetOptions<TResult>): Promise<TResult> {
   const budgetMs = remainingBudgetMs(clock);
   if (budgetMs === null) return read(new AbortController().signal);
-  if (budgetMs <= 0) throw unavailable(message);
+
+  if (budgetMs <= 0) {
+    logReadBudgetExceeded({ clock, phase: 'before_read', budgetMs });
+    throw new ControlPlaneReadBudgetExceededError(message);
+  }
 
   try {
     return await withDeadline(budgetMs, signal => read(signal));
   } catch (error) {
-    if (error instanceof RequestDeadlineError) throw unavailable(message, error);
+    if (error instanceof RequestDeadlineError) {
+      logReadBudgetExceeded({ clock, phase: 'during_read', budgetMs });
+      throw new ControlPlaneReadBudgetExceededError(message, error);
+    }
     throw error;
   }
 }
 
-function unavailable(message: string, cause?: unknown) {
-  return new TRPCError({ code: 'SERVICE_UNAVAILABLE', message, cause });
+/**
+ * One line per expiry. `remainingBudgetMs` is what the read was granted: a
+ * value at or below zero means the shared window was already spent when the
+ * read would have started. `elapsedMs` is the time since the shared request
+ * budget started. The two fields say where the read was when the window closed;
+ * they do not attribute that time to any procedure, because tRPC runs the calls
+ * of one batch concurrently under one clock. No input, user or header value is
+ * read.
+ */
+function logReadBudgetExceeded({
+  clock,
+  phase,
+  budgetMs,
+}: {
+  clock: ControlPlaneReadClock;
+  phase: ReadBudgetPhase;
+  budgetMs: number;
+}): void {
+  try {
+    const elapsedMs =
+      clock.controlPlaneStartedAt === undefined
+        ? 0
+        : performance.now() - clock.controlPlaneStartedAt;
+    console.log(
+      JSON.stringify({
+        type: 'control_plane_read_budget_exceeded',
+        path: clock.trpcPath,
+        phase,
+        remainingBudgetMs: Math.round(budgetMs),
+        elapsedMs: Math.round(elapsedMs),
+      })
+    );
+  } catch {
+    // Logging must never throw into the request path.
+  }
 }

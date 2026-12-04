@@ -18,7 +18,7 @@ import {
 import { and, eq, exists, isNotNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { IdentityStore } from '../db/client';
-import { accounts, appAccountEvents } from '../db/schema';
+import { accounts, appAccountEvents, authorityHolds } from '../db/schema';
 import { type FeedEntry, StatementFeedEntriesSchema } from '../revocation/entries';
 import type { ImportContinuity } from './import-continuity';
 import { freshReadiness } from './readiness-store';
@@ -520,6 +520,26 @@ export function identityStoreSubjects(
           ],
           HoldRowSchema
         );
+      }
+      if (action === 'status') {
+        return await store.transaction(async tx => {
+          await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended('uts.subject:' || ${request.subject}::text, 0))`);
+          const [held] = await tx.select({
+            outcome: authorityHolds.state,
+            applied_count: authorityHolds.appliedCount,
+          }).from(authorityHolds).where(and(
+            eq(authorityHolds.intentId, request.intent_id),
+            eq(authorityHolds.subject, request.subject),
+            eq(authorityHolds.batchDigest, Buffer.from(request.batch_digest, 'hex')),
+          ));
+          return held === undefined
+            ? { outcome: 'refused', error: 'intent_unknown', intent_id: request.intent_id }
+            : AuthorityHoldStateSchema.parse({
+                ...held,
+                intent_id: request.intent_id,
+                batch_digest: request.batch_digest,
+              });
+        });
       }
       return await one(
         `SELECT result.*, $4::uuid AS intent_id FROM uts.resolve_authority_hold($1, $2, $3, $4, $5, $6) AS result`,

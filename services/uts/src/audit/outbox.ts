@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { IdentityStore } from '../db/client';
 import { AuditEventRowSchema } from '../db/rows';
+import { maintainGuidedAttempts, maintainSubjectOperationRows } from '../subjects/maintenance-store';
 import type { AuditOutbox, OutboxRead, ShardWatermark } from './relay';
 
 /**
@@ -79,8 +80,8 @@ const ROW_MAINTENANCE = {
   oauth_rows: 'SELECT kind, deleted FROM uts.maintain_oauth_rows()',
   sign_in_rows: 'SELECT kind, deleted FROM uts.maintain_sign_in_rows()',
   provider_sign_in_rows: 'SELECT kind, deleted FROM uts.maintain_provider_sign_in_rows()',
-  guided_attempts: 'SELECT kind, deleted FROM uts.maintain_guided_attempts()',
-  subject_operation_rows: 'SELECT kind, deleted FROM uts.maintain_subject_operation_rows()',
+  guided_attempts: maintainGuidedAttempts,
+  subject_operation_rows: maintainSubjectOperationRows,
   attestation_rows: 'SELECT kind, deleted FROM uts.maintain_attestation_rows()',
   third_party_client_rows: 'SELECT kind, deleted FROM uts.maintain_third_party_client_rows()',
   runtime_delegations: 'SELECT kind, deleted FROM uts.maintain_runtime_delegations()',
@@ -167,7 +168,10 @@ export async function maintainRows(
   store: IdentityStore,
   which: RowMaintenance
 ): Promise<OAuthStep[]> {
-  return await store.rows({ text: ROW_MAINTENANCE[which], values: [] }, OAuthStepSchema);
+  const maintenance = ROW_MAINTENANCE[which];
+  return typeof maintenance === 'string'
+    ? await store.rows({ text: maintenance, values: [] }, OAuthStepSchema)
+    : await store.transaction(maintenance);
 }
 
 const EndedSessionSchema = z.strictObject({

@@ -82,3 +82,32 @@ CREATE TRIGGER web_authority_readiness_progress
 BEFORE INSERT OR UPDATE ON uts.web_authority_readiness
 FOR EACH ROW WHEN (current_user <> 'uts_owner')
 EXECUTE FUNCTION uts.guard_web_authority_readiness_progress();
+
+-- Cleanup can remove only rows whose replay window has expired.
+GRANT DELETE ON uts.guided_provider_attempts, uts.guided_signin_continuations,
+  uts.subject_operations, uts.unconfirmed_mailbox_receipts TO uts_app;
+GRANT SELECT (operation_id, expires_at) ON uts.subject_operations TO uts_app;
+GRANT SELECT (operation_id, expires_at) ON uts.unconfirmed_mailbox_receipts TO uts_app;
+
+ALTER TABLE uts.guided_provider_attempts ENABLE ROW LEVEL SECURITY;
+CREATE POLICY attempt_read ON uts.guided_provider_attempts FOR SELECT TO uts_app USING (true);
+CREATE POLICY attempt_insert ON uts.guided_provider_attempts FOR INSERT TO uts_app WITH CHECK (true);
+CREATE POLICY attempt_update ON uts.guided_provider_attempts FOR UPDATE TO uts_app USING (true);
+CREATE POLICY attempt_expiry ON uts.guided_provider_attempts FOR DELETE TO uts_app USING (expires_at <= now());
+
+ALTER TABLE uts.guided_signin_continuations ENABLE ROW LEVEL SECURITY;
+CREATE POLICY continuation_read ON uts.guided_signin_continuations FOR SELECT TO uts_app USING (true);
+CREATE POLICY continuation_insert ON uts.guided_signin_continuations FOR INSERT TO uts_app WITH CHECK (true);
+CREATE POLICY continuation_expiry ON uts.guided_signin_continuations FOR DELETE TO uts_app USING (expires_at <= now());
+
+ALTER TABLE uts.subject_operations ENABLE ROW LEVEL SECURITY;
+CREATE POLICY operation_read ON uts.subject_operations FOR SELECT TO uts_app USING (true);
+CREATE POLICY operation_insert ON uts.subject_operations FOR INSERT TO uts_app WITH CHECK (true);
+CREATE POLICY operation_expiry ON uts.subject_operations FOR DELETE TO uts_app USING (expires_at < now());
+
+ALTER TABLE uts.unconfirmed_mailbox_receipts ENABLE ROW LEVEL SECURITY;
+CREATE POLICY receipt_read ON uts.unconfirmed_mailbox_receipts FOR SELECT TO uts_app USING (true);
+CREATE POLICY receipt_insert ON uts.unconfirmed_mailbox_receipts FOR INSERT TO uts_app WITH CHECK (true);
+CREATE POLICY receipt_expiry ON uts.unconfirmed_mailbox_receipts FOR DELETE TO uts_app USING (expires_at < now());
+
+GRANT SELECT (intent_id, subject, state, batch_digest, applied_count) ON uts.authority_holds TO uts_app;

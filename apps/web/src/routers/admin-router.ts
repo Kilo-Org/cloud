@@ -83,6 +83,7 @@ import { adminAutoFreeConfigRouter } from '@/routers/admin/auto-free-config-rout
 import { adminGatewayModelListsRouter } from '@/routers/admin/gateway-model-lists-router';
 import { adminVercelModelIdOverridesRouter } from '@/routers/admin/vercel-model-id-overrides-router';
 import { adminPreferredProviderOrderRouter } from '@/routers/admin/preferred-provider-order-router';
+import { adminByokOnlyProvidersRouter } from '@/routers/admin/byok-only-providers-router';
 import { adminCustomPricingRouter } from '@/routers/admin/custom-pricing-router';
 import { adminBlacklistDomainsRouter } from '@/routers/admin/blacklist-domains-router';
 import { adminRequestLoggingOptInsRouter } from '@/routers/admin/request-logging-opt-ins-router';
@@ -3145,6 +3146,7 @@ export const adminRouter = createTRPCRouter({
   enkryptCalls: adminEnkryptCallsRouter,
   vercelModelIdOverrides: adminVercelModelIdOverridesRouter,
   preferredProviderOrder: adminPreferredProviderOrderRouter,
+  byokOnlyProviders: adminByokOnlyProvidersRouter,
   customPricing: adminCustomPricingRouter,
   blacklistDomains: adminBlacklistDomainsRouter,
   requestLoggingOptIns: adminRequestLoggingOptInsRouter,

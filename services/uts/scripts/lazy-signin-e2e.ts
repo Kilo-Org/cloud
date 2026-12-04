@@ -203,6 +203,16 @@ async function signedInAs(context: BrowserContext, id: string) {
   assert.equal(issued.rowCount, 1, 'UTS session belongs to the original Kilo user');
 }
 
+async function openProtectedProfile(page: Page, context: BrowserContext, id: string) {
+  await page.waitForURL(url =>
+    url.origin === web && (url.pathname === '/users/continue' || url.pathname === '/profile')
+  );
+  await signedInAs(context, id);
+  const profile = await page.goto(`${web}/profile`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+  assert.equal(profile?.status(), 200, 'the authenticated browser reached the protected page');
+  assert.equal(new URL(page.url()).pathname, '/profile');
+}
+
 async function noLink(context: BrowserContext, identity: Identity, expectedOwners: number, storedWebLink = 0) {
   assert.equal((await context.request.get(`${web}/api/auth/uts/session`)).status(), 401);
   const webOwners = await webDb.query(`SELECT id FROM kilocode_users WHERE google_user_email = $1`, [identity.email]);
@@ -350,8 +360,7 @@ try {
 
     await scenario('exact Google link signs in as the same Kilo user', async (page, context) => {
       assert.equal(await open(page, google), 303);
-      await page.waitForURL(url => url.origin === web && url.pathname === '/profile');
-      await signedInAs(context, googleId);
+      await openProtectedProfile(page, context, googleId);
     });
     await scenario('unknown Google identity reaches normal signup', async (page, context) => {
       const identity = { ...google, subject: randomUUID(), email: email('new') };
@@ -382,8 +391,7 @@ try {
       assert.equal(new URL(message.link).origin, uts);
       await page.goto(message.link);
       await page.getByRole('button', { name: /^Sign in as / }).click();
-      await page.waitForURL(url => url.origin === web && url.pathname === '/profile');
-      await signedInAs(context, linkedinId);
+      await openProtectedProfile(page, context, linkedinId);
     });
     assert.equal(failed, 0, 'all browser scenarios passed');
   } finally {

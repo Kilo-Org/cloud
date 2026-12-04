@@ -2,11 +2,18 @@
 set -euo pipefail
 
 workspace=$(realpath -e -- "$GITHUB_WORKSPACE")
-worker=$(realpath -e -- "$1")
-case "$worker" in
-  "$workspace/services/uts"|"$workspace/services/uts-feed") ;;
-  *) exit 0 ;;
-esac
+physical_worker=$(realpath -m -- "$1")
+selected_worker=$(realpath -ms -- "$1")
+requires_receipt=false
+for worker in "$physical_worker" "$selected_worker"; do
+  case "$worker" in
+    "$workspace"/services/uts|"$workspace"/services/uts/*|"$workspace"/services/uts-feed|"$workspace"/services/uts-feed/*)
+      requires_receipt=true
+      break
+      ;;
+  esac
+done
+[[ "$requires_receipt" == true ]] || exit 0
 
 sha=$(git rev-parse --verify HEAD)
 runs=$(gh api --method GET --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \

@@ -109,6 +109,18 @@ jq -r "$2" <<< "$response"
       const allowed = dispatch([run], [migration]);
       assert.equal(allowed.status, 0, allowed.stderr);
       assert.match(allowed.stdout, /Verified UTS migrations/);
+      for (const descendant of [
+        'services/uts/src/../package.json',
+        join(cwd, 'services/uts-feed/src/child'),
+      ]) {
+        const denied = dispatch([], [], descendant);
+        assert.equal(denied.status, 1, denied.stderr);
+        assert.match(denied.stderr, /requires a successful uts-migrations/);
+        const allowed = dispatch([run], [migration], descendant);
+        assert.equal(allowed.status, 0, allowed.stderr);
+        assert.match(allowed.stdout, /Verified UTS migrations/);
+      }
+      assert.equal(dispatch([], [], 'services/uts-feed-other/src').status, 0);
       assert.equal(dispatch([], [], 'services/session-ingest').status, 0);
     }
   } finally {

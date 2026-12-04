@@ -1032,6 +1032,7 @@ describe('relation privileges', () => {
           'claimed_at',
           'state',
           'settled_at',
+          'released_at',
         ],
         sign_in_flows: ['status', 'consumed_at'],
         device_codes: [

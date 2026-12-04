@@ -462,6 +462,24 @@ it('matches sign-in history, new-network notices and bounded retention against t
           });
         }
       });
+      await app.query('BEGIN');
+      try {
+        await app.query(
+          `INSERT INTO uts.known_networks (account_id, network_key, first_seen_at, last_seen_at)
+           VALUES ($1, 'net:203.0.113.0/24', now(), now())`,
+          [accountId]
+        );
+        await app.query(
+          `INSERT INTO uts.sign_ins (account_id, session_kind, amr, client_ip, new_device, new_network)
+           VALUES ($1, 'browser', '{oauth}', '203.0.113.9', true, true)`,
+          [accountId]
+        );
+        await expect(
+          app.query('SET CONSTRAINTS uts.sign_ins_guard_new_notice IMMEDIATE')
+        ).rejects.toMatchObject({ constraint: 'sign_ins_guard_new_notice' });
+      } finally {
+        await app.query('ROLLBACK');
+      }
       for (const name of ['known_devices', 'known_networks', 'notices', 'sign_ins']) {
         expect(await sqlStateOf(() => app.query(`DELETE FROM uts.${name}`))).toBe('23514');
       }

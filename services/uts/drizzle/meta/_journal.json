@@ -218,6 +218,13 @@
       "when": 1796358045462,
       "tag": "0030_signin_write_invariants",
       "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1796361973145,
+      "tag": "0031_authority_result_invariants",
+      "breakpoints": true
     }
   ]
 }

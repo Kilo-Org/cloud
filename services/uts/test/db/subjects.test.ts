@@ -1680,7 +1680,7 @@ describe('uts.apply_subject_operation', () => {
       app.query("UPDATE uts.accounts SET status = 'blocked', blocked_at = now() WHERE id = $1", [
         accountId,
       ])
-    ).rejects.toMatchObject({ code: '23514' });
+    ).rejects.toMatchObject({ code: '23514', constraint: 'accounts_guard_access_block_cutoff' });
     await expect(
       app.query('UPDATE uts.accounts SET status_version = 4 WHERE id = $1', [accountId])
     ).rejects.toMatchObject({ code: '23514' });
@@ -1870,6 +1870,19 @@ describe('authority sync', () => {
        VALUES ($1, 'org', $2, 'efgh', 'uts', 'uts:probe.read', $3, $4, now() + interval '30 days')`,
       [accountId, randomBytes(32), orgId, await insertGatePass(owner, accountId, 'pat_create')]
     );
+    await app.query('BEGIN');
+    try {
+      await app.query(
+        `UPDATE uts.org_memberships SET status = 'removed', removed_at = now(), event_version = 3
+         WHERE account_id = $1 AND org_id = $2`,
+        [accountId, orgId]
+      );
+      await expect(
+        app.query('SET CONSTRAINTS uts.org_memberships_guard_removal_result IMMEDIATE')
+      ).rejects.toMatchObject({ constraint: 'org_memberships_guard_removal_result' });
+    } finally {
+      await app.query('ROLLBACK');
+    }
     const removed = await sync(null, 3);
     if (removed.outcome !== 'applied') throw new Error(`removal answered ${removed.outcome}`);
     expect(kindsOf(removed.feedEntries)).toEqual(['pat']);

@@ -365,6 +365,12 @@ describe('settle_code_attestation', () => {
   it('kills the code on a refusal and writes one denied audit row without credential values', async () => {
     const fixture = await mobileCode();
     const claimed = await claimAs(fixture, { type: 'play_integrity', keyId: null });
+    await expect(
+      app.query(
+        "UPDATE uts.code_attestations SET state = 'refused', settled_at = now() WHERE code_hash = $1",
+        [fixture.codeHash]
+      )
+    ).rejects.toMatchObject({ constraint: 'code_attestations_guard_refusal_audit' });
     expect(
       await attestations.settle({
         environment,
@@ -399,9 +405,12 @@ describe('settle_code_attestation', () => {
     }
   });
 
-  it('drops the claim on a release, so a retry can claim again', async () => {
+  it('retains a live claim and allows a released claim to be replaced', async () => {
     const fixture = await mobileCode();
     const claimed = await claimAs(fixture, { type: 'play_integrity', keyId: null });
+    await expect(
+      app.query('DELETE FROM uts.code_attestations WHERE code_hash = $1', [fixture.codeHash])
+    ).rejects.toMatchObject({ constraint: 'code_attestations_guard_retention' });
     expect(
       await attestations.settle({
         environment,
@@ -411,6 +420,17 @@ describe('settle_code_attestation', () => {
       })
     ).toBe('released');
     expect((await claim(fixture, { type: 'play_integrity', keyId: null })).outcome).toBe('claimed');
+    const stale = await mobileCode();
+    await claimAs(stale, { type: 'play_integrity', keyId: null });
+    await owner.query(
+      `UPDATE uts.authorization_codes SET created_at = now() - interval '62 minutes',
+         expires_at = now() - interval '61 minutes' WHERE code_hash = $1`,
+      [stale.codeHash]
+    );
+    expect(
+      (await app.query('DELETE FROM uts.code_attestations WHERE code_hash = $1', [stale.codeHash]))
+        .rowCount
+    ).toBe(1);
   });
 });
 

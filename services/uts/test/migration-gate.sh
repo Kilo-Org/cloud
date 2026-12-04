@@ -214,6 +214,17 @@ diff -u "$fixture/expected-prefix-ledger" "$fixture/ledger"
 query 'ALTER DEFAULT PRIVILEGES FOR ROLE uts_owner REVOKE EXECUTE ON FUNCTIONS FROM uts_app' >/dev/null
 echo 'PASS drifted global function defaults stop the whole pending legacy suffix'
 
+for schema in uts uts_read; do
+  query "ALTER DEFAULT PRIVILEGES FOR ROLE uts_owner IN SCHEMA $schema GRANT EXECUTE ON FUNCTIONS TO uts_app" >/dev/null
+  refuses "$schema owner function defaults drift before the legacy suffix" \
+    'Migration did not complete. Check the ledger before retrying.' "$fixture/suffix-pending" \
+    gate "--expect=$suffix" --apply
+  query 'SELECT name, checksum FROM uts_migrations.applied ORDER BY name COLLATE "C"' >"$fixture/ledger"
+  diff -u "$fixture/expected-prefix-ledger" "$fixture/ledger"
+  query "ALTER DEFAULT PRIVILEGES FOR ROLE uts_owner IN SCHEMA $schema REVOKE EXECUTE ON FUNCTIONS FROM uts_app" >/dev/null
+done
+echo 'PASS drifted per-schema function defaults stop the whole pending legacy suffix'
+
 # An apply bound to a window and to the freshness of main: refused with the ledger unchanged when
 # the lock stays held past the deadline, when the deadline has passed, when a file it would apply
 # changed on main, or when main inserted a migration before one of them. A newer migration on main

@@ -1,4 +1,4 @@
-import { and, eq, gt, lt, sql } from 'drizzle-orm';
+import { and, eq, lt, sql } from 'drizzle-orm';
 import { auditClientId } from '../audit/write';
 import type { UtsDb } from '../db/client';
 import { appAttestKeys, authorizationCodes, codeAttestations } from '../db/schema';
@@ -40,7 +40,10 @@ export async function claimCodeAttestation(tx: UtsDb, input: ClaimInput): Promis
     return { outcome: storedCode.status === 'consumed' ? 'reused' : 'invalid_grant' };
 
   const [existing] = await tx
-    .select({ state: claim.state, busy: gt(claim.claimedAt, sql`now() - interval '15 seconds'`) })
+    .select({
+      state: claim.state,
+      busy: sql<boolean>`${claim.releasedAt} IS NULL AND ${claim.claimedAt} > now() - interval '15 seconds'`,
+    })
     .from(claim)
     .where(eq(claim.codeHash, hash))
     .for('update');
@@ -66,7 +69,7 @@ export async function claimCodeAttestation(tx: UtsDb, input: ClaimInput): Promis
     values (${hash}, ${proof.type}, ${keyId}, ${input.claimId})
     on conflict on constraint code_attestations_pkey do update
     set ${col(claim.attestationType)} = excluded.attestation_type, ${col(claim.keyId)} = excluded.key_id,
-      ${col(claim.claimId)} = excluded.claim_id, ${col(claim.claimedAt)} = now()
+    ${col(claim.claimId)} = excluded.claim_id, ${col(claim.claimedAt)} = now(), ${col(claim.releasedAt)} = null
   `);
   return { outcome: 'claimed', storedKey };
 }
@@ -80,6 +83,7 @@ export async function settleCodeAttestation(tx: UtsDb, input: SettleInput): Prom
   const [existing] = await tx
     .select({
       state: claim.state,
+      releasedAt: claim.releasedAt,
       claimId: claim.claimId,
       type: claim.attestationType,
       keyId: claim.keyId,
@@ -87,10 +91,15 @@ export async function settleCodeAttestation(tx: UtsDb, input: SettleInput): Prom
     .from(claim)
     .where(eq(claim.codeHash, hash))
     .for('update');
-  if (!existing || existing.claimId !== input.claimId || existing.state !== 'verifying')
+  if (
+    !existing ||
+    existing.claimId !== input.claimId ||
+    existing.state !== 'verifying' ||
+    existing.releasedAt !== null
+  )
     return 'stale';
   if (result.kind === 'released') {
-    await tx.delete(claim).where(eq(claim.codeHash, hash));
+    await tx.update(claim).set({ releasedAt: now }).where(eq(claim.codeHash, hash));
     return 'released';
   }
 
@@ -105,7 +114,7 @@ export async function settleCodeAttestation(tx: UtsDb, input: SettleInput): Prom
         returning ${key.keyId}
       `);
       if (inserted.rowCount === 0) {
-        await tx.delete(claim).where(eq(claim.codeHash, hash));
+        await tx.update(claim).set({ releasedAt: now }).where(eq(claim.codeHash, hash));
         return 'key_known';
       }
     } else if (existing.type === 'app_attest_assertion') {
@@ -143,6 +152,7 @@ export async function settleCodeAttestation(tx: UtsDb, input: SettleInput): Prom
       {
         grantType: 'authorization_code',
         clientId: await auditClientId(owner.clientId),
+        claimId: input.claimId,
         codeRef: hash.toString('base64url').slice(0, 8),
         attestationType: existing.type,
         reason: refusal,

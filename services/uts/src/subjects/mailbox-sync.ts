@@ -400,12 +400,17 @@ async function syncMailboxRows(
       }
       mailboxAction = outcome === 'refused' ? 'assisted_recovery' : 'confirm_with_existing_method';
     }
-    if (!deleted)
+    if (!deleted) {
+      await auditEmail(tx, input, 'primary_email.reservation_requested', {
+        requestedBy: actor,
+        sourceVersion: version,
+      });
       await tx.execute(sql`
-      INSERT INTO ${p} (subject, primary_email, source_version) VALUES (${subject}, ${email}, ${version})
-      ON CONFLICT (subject) DO UPDATE SET primary_email = excluded.primary_email, source_version = excluded.source_version
-      WHERE ${p.sourceVersion} < excluded.source_version
-    `);
+        INSERT INTO ${p} (subject, primary_email, source_version) VALUES (${subject}, ${email}, ${version})
+        ON CONFLICT (subject) DO UPDATE SET primary_email = excluded.primary_email, source_version = excluded.source_version
+        WHERE ${p.sourceVersion} < excluded.source_version
+      `);
+    }
   } else if (
     outcome === 'applied' ||
     (outcome === 'no_subject' &&

@@ -2107,6 +2107,7 @@ export const codeAttestations = uts.table(
       .notNull()
       .defaultNow(),
     settledAt: timestamp('settled_at', { withTimezone: true, mode: 'string' }),
+    releasedAt: timestamp('released_at', { withTimezone: true, mode: 'string' }),
   },
   table => [
     foreignKey({
@@ -2118,6 +2119,7 @@ export const codeAttestations = uts.table(
       'code_attestations_settled_shape',
       sql`((state = 'verifying'::uts.attestation_state) = (settled_at IS NULL))`
     ),
+    check('code_attestations_release_shape', sql`(released_at IS NULL OR state = 'verifying')`),
     check(
       'code_attestations_type_shape',
       sql`((state = 'exempt'::uts.attestation_state) = (attestation_type IS NULL))`

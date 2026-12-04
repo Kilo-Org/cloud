@@ -261,12 +261,17 @@ export async function readAppliedPrefixLength(
 }
 
 async function assertOwnerFunctionDefaults(client: pg.Client, identityInstalled: boolean) {
-  const { rows } = await client.query<{ matches: boolean }>(`
-    SELECT defaclacl::text = '{uts_owner=X/uts_owner}' AS matches
+  const { rows } = await client.query<{ matches: boolean; global: boolean }>(`
+    SELECT defaclnamespace = 0 AS global, defaclacl::text = '{uts_owner=X/uts_owner}' AS matches
     FROM pg_catalog.pg_default_acl
     WHERE defaclrole = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = 'uts_owner')
-      AND defaclnamespace = 0 AND defaclobjtype = 'f'
+      AND ((defaclnamespace = 0 AND defaclobjtype = 'f') OR defaclnamespace IN (
+        SELECT oid FROM pg_catalog.pg_namespace WHERE nspname IN ('uts', 'uts_read')
+      ))
   `);
+  if (rows.some(row => !row.global)) {
+    throw new MigrationStateError('UTS owner per-schema default ACLs differ from the baseline');
+  }
   if (rows[0]?.matches !== true && (identityInstalled || rows.length !== 0)) {
     throw new MigrationStateError('UTS owner global function defaults differ from the baseline');
   }

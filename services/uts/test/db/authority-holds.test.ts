@@ -195,6 +195,19 @@ it('keeps sign-in, PAT lookup and import closed until exact ordered effects and 
   expect(await act('abort', ref)).toEqual({ outcome: 'refused', error: 'effects_started' });
   expect(await act('status', ref)).toMatchObject({ outcome: 'prepared', applied_count: 1 });
   expect(await workingPat(hash)).toBe(false);
+  await app.query('BEGIN');
+  try {
+    await app.query(
+      `UPDATE uts.authority_hold_effects SET settled_result = '{"outcome":"applied","feed_entries":[]}'
+       WHERE operation_id = $1`,
+      [block.body.operation_id]
+    );
+    await expect(
+      app.query('SET CONSTRAINTS uts.authority_hold_effects_guard_revoke_result IMMEDIATE')
+    ).rejects.toMatchObject({ constraint: 'authority_hold_effects_guard_revoke_result' });
+  } finally {
+    await app.query('ROLLBACK');
+  }
   expect(await deliverBlock()).toMatchObject({ outcome: 'applied' });
   expect(await act('status', ref)).toMatchObject({ outcome: 'prepared', applied_count: 2 });
   expect(await act('commit', ref)).toMatchObject({ outcome: 'committed', applied_count: 2 });

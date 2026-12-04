@@ -143,6 +143,12 @@ it('reserves an unconfirmed moved address for the same account without enrolling
   expect(await receive(original)).toEqual({ outcome: 'imported' });
   const login = await db.connect('uts_app_a');
   await expect(
+    login.query(
+      'INSERT INTO uts.pending_mailbox_moves (subject, primary_email, source_version) VALUES ($1, $2, 5)',
+      [subject, email]
+    )
+  ).rejects.toMatchObject({ constraint: 'pending_mailbox_moves_guard_result' });
+  await expect(
     login.query("DELETE FROM uts.sign_in_methods WHERE account_id = $1 AND provider = 'email'", [
       subject,
     ])
@@ -198,6 +204,12 @@ it('reserves an unconfirmed moved address for the same account without enrolling
       )
     ).rejects.toMatchObject({ code: '23514' });
   }
+  await expect(
+    login.query(
+      'UPDATE uts.pending_mailbox_moves SET primary_email = $2, source_version = 6 WHERE subject = $1',
+      [subject, `${randomUUID()}@example.test`]
+    )
+  ).rejects.toMatchObject({ constraint: 'pending_mailbox_moves_guard_result' });
   expect(await subjects.syncPrimaryEmail({ ...move, revokeEmailAccess: false })).toMatchObject({
     outcome: 'already_applied',
     mailboxMove: 'unconfirmed',

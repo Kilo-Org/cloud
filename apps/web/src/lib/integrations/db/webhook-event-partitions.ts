@@ -41,7 +41,7 @@ const CREATE_PARTITION_LOCK_TIMEOUT = '2s';
  * (event payloads). Freezing it in small, throttled vacuums through its day avoids
  * one anti-wraparound vacuum, about a week later, that freezes the whole TOAST
  * table at once and writes WAL faster than the us-west replica receives it.
- * Migration 0431 set them on the partitions that existed before it, and
+ * Migration 0432 set them on the partitions that existed before it, and
  * tuneWebhookEventPartitions repairs any attached partition that lacks them.
  */
 export const WEBHOOK_EVENT_PARTITION_RELOPTIONS = ['fillfactor=90', 'autovacuum_freeze_min_age=0'];
@@ -203,7 +203,7 @@ export async function provisionWebhookEventPartitions(
 
 /**
  * Adds the storage parameters to attached partitions that lack them: ones that
- * predate them, that migration 0431 skipped because a vacuum held the lock, or
+ * predate them, that migration 0432 skipped because a vacuum held the lock, or
  * that a deployment without this code created. Cron only, so a lock wait never
  * delays a webhook insert. A lock timeout is transient, so a later run retries,
  * and each run alters at most TUNE_PARTITIONS_PER_RUN partitions.

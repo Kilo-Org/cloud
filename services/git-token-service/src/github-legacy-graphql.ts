@@ -24,7 +24,7 @@ export type LegacyGitHubGraphqlDecision =
   | { allowed: false; reason: LegacyGitHubGraphqlFailureReason };
 
 /** Matches MAX_GITHUB_LEGACY_GRAPHQL_BYTES in @kilocode/worker-utils/scm-capability-contract. */
-export const MAX_LEGACY_GRAPHQL_BODY_BYTES = 3 * 1024 * 1024;
+export const MAX_LEGACY_GRAPHQL_BODY_BYTES = 6 * 1024 * 1024;
 const MAX_GRAPHQL_QUERY_CHARS = 65_536;
 const MAX_GRAPHQL_TOKENS = 4096;
 const MAX_SELECTION_DEPTH = 32;

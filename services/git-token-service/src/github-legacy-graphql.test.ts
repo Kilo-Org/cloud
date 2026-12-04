@@ -220,10 +220,29 @@ describe('legacy kgh2 repository-binding GraphQL filter', () => {
     });
     expect(
       authorizeLegacyGitHubGraphql(
-        { contentType: 'application/json', body: new Uint8Array(3 * 1024 * 1024 + 1) },
+        { contentType: 'application/json', body: new Uint8Array(6 * 1024 * 1024 + 1) },
         repository
       )
     ).toEqual({ allowed: false, reason: 'invalid_upstream_request' });
+    expect(
+      graphql({
+        query: COMMIT_MUTATION,
+        variables: {
+          input: {
+            branch: { repositoryNameWithOwner: 'acme/repo', branchName: 'feat/max-files' },
+            expectedHeadOid: 'a'.repeat(40),
+            message: { headline: 'feat: max 1000 additions' },
+            fileChanges: {
+              additions: Array.from({ length: 1_000 }, (_, i) => ({
+                path: `src/file-${i}.ts`,
+                contents: 'YQ==',
+              })),
+              deletions: [],
+            },
+          },
+        },
+      })
+    ).toEqual({ allowed: true, repositoryNodeIds: [] });
     expect(
       graphql({
         query: 'mutation($input: AddCommentInput!) { addComment(input: $input) { __typename } }',

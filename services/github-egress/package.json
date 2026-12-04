@@ -1,0 +1,25 @@
+{
+  "name": "@kilocode/github-egress",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "esbuild src/main.ts --bundle --platform=node --target=node24 --format=esm --outfile=dist/server.mjs",
+    "typecheck": "tsgo --noEmit",
+    "lint": "pnpm -w exec oxlint --config .oxlintrc.json services/github-egress/src services/github-egress/test",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@kilocode/github-egress-client": "workspace:*",
+    "@kilocode/sts-contracts": "workspace:*",
+    "@kilocode/verify": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "@typescript/native-preview": "catalog:",
+    "esbuild": "0.28.2",
+    "jose": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:vitest5"
+  }
+}

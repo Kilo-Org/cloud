@@ -1,0 +1,121 @@
+# GitHub egress service
+
+A Node service for the Kilo-owned GitHub egress on AWS. It listens on a private instance port behind
+the load balancer, which terminates TLS. It authenticates the caller with a short-lived STS service
+token, checks the destination against a fixed allowlist, forwards the GitHub request, and streams
+the answer back. The code is deployed by the egress CloudFormation stack; this package does not
+create AWS resources.
+
+The request contract is shared with `@kilocode/github-egress-client`: the caller sends
+
+```
+POST https://<egress>/<caller>/api.github.com/graphql
+Kilo-Egress-Authorization: Bearer <STS service token>
+X-Kilo-Org: <Kilo organization UUID>
+Kilo-Egress-Request-Id: <caller-generated id>
+Authorization: <the GitHub App JWT or installation token>
+```
+
+The answer echoes `Kilo-Egress-Request-Id`. A refusal carries `Kilo-Egress-Refusal` with one of the
+closed reasons in the client contract.
+
+## Authentication
+
+The token is an STS service token with audience `github-egress-rest` for `api.github.com` or
+`github-egress-git` for `github.com`, and scope `<audience>:<caller>`. It is verified with
+`@kilocode/verify` against `STS_ISSUERS` for the configured environment: signature, issuer, `env`,
+audience, scope, lifetime and the service-token profile. The path caller must equal the token's
+`client_id` and the permission part of its scope. There is **no organization claim** in the token.
+
+The `X-Kilo-Org` header must be a UUID. It is used only in the log line and as the per-organization
+limit key; it grants and denies nothing. A missing or malformed value is `400`.
+
+## Destination allowlist
+
+- Exact hosts: `api.github.com` and `github.com`, on port 443. The host is a path segment, never a
+  header.
+- Refused: an IP literal, a host with a port, a dot segment (including `%2e` forms), an encoded
+  slash or backslash, a fragment, `//`, and a target that is not an absolute path.
+- The host is resolved on the instance with the VPC resolver. Every answer must be public; IPv4 is
+  preferred because the VPC has no IPv6 route. A private, loopback, link-local, metadata,
+  documentation or mapped answer is refused before any connection.
+- The connection is pinned to the checked address, TLS verifies the original host name, and a
+  redirect is returned as it came: never followed, never with `Location`.
+- Only `authorization`, `accept`, `content-type`, `x-github-api-version`, `if-none-match` and
+  `if-modified-since` are forwarded. The service sets its own `User-Agent` and replaces the caller's.
+  Only `content-type`, `etag`, `last-modified`, `link`, `retry-after`, `x-github-request-id` and
+  `x-ratelimit-*` come back.
+- Request and response bodies stream; neither is read to the end first.
+
+## Limits
+
+| Limit | Default | Source |
+|:---|:---|:---|
+| Per organization | 600 requests/minute | User decision of 2026-12-04, replacing the design's guessed 60 |
+| Per caller, all its organizations | 6000 requests/minute | The design's original 10:1 caller-to-organization ratio |
+| In-flight per caller | 32 | The approved design's bound, the same as the GitHub relay's |
+| Streamed response | 64 MiB | The approved design's bound; configurable |
+| Connect / first byte | 10 s | The approved design's connect bound |
+| Response headers | 25 s | The approved design's upstream deadline, below the client's 30 s timeout |
+
+Every value is configuration. A limit refusal is `503` with `Retry-After` and
+`Kilo-Egress-Refusal: egress_unavailable`, because the client's closed reason set has no separate
+rate-limit member. The counters are per process, so two instances enforce at most twice the
+configured value in aggregate.
+
+## Logs
+
+One JSON line per request on stdout (`journald`), `event: "github_egress_request"`, and one more
+when the request fails or is refused, `event: "github_egress_denied"`. A line carries the time,
+request id, caller, organization id, host, method, status, duration, STS environment and, on a
+refusal, the closed reason plus a stable code such as `org_malformed`, `rate_limited_org`,
+`tls_failed` or `response_too_large`. It never carries a header, token, body, path or query string.
+The denial event drives the CloudWatch metric filter and alarm in the CloudFormation stack; the
+request id correlates the line with the caller's Axiom line.
+
+## Configuration
+
+Non-secret environment variables. The process refuses to start when a value is invalid and writes
+`github_egress_configuration_invalid` with the variable name.
+
+| Variable | Default | Meaning |
+|:---|:---|:---|
+| `GITHUB_EGRESS_PUBLIC_URL` | required | Public origin for the RFC 9728 challenge, such as `https://egress.example.com` |
+| `GITHUB_EGRESS_PORT` | `8080` | The private instance port |
+| `GITHUB_EGRESS_STS_ENVIRONMENTS` | `production` | Comma-separated STS environments whose tokens are accepted |
+| `GITHUB_EGRESS_ORG_REQUESTS_PER_MINUTE` | `600` | Per-organization limit |
+| `GITHUB_EGRESS_CALLER_REQUESTS_PER_MINUTE` | `6000` | Per-caller limit |
+| `GITHUB_EGRESS_MAX_IN_FLIGHT_PER_CALLER` | `32` | Concurrent upstream exchanges per caller |
+| `GITHUB_EGRESS_CONNECT_TIMEOUT_MS` | `10000` | Stalled connect or handshake bound |
+| `GITHUB_EGRESS_UPSTREAM_TIMEOUT_MS` | `25000` | Time to upstream response headers |
+| `GITHUB_EGRESS_MAX_RESPONSE_BYTES` | `67108864` | Streamed response bound |
+
+## Checks
+
+```sh
+pnpm --filter @kilocode/github-egress typecheck
+pnpm --filter @kilocode/github-egress lint
+pnpm --filter @kilocode/github-egress test
+pnpm --filter @kilocode/github-egress build   # dist/server.mjs, the one file the host runs
+```
+
+## Known limitations
+
+- The counts are per process. With two instances the effective per-organization and per-caller
+  limits are up to twice the configured numbers; a shared counter would need a store the instance
+  role does not have.
+- The approved design's 8 MiB request-body cap is not enforced here. GitHub enforces its own body
+  limit; an authenticated caller can stream more than 8 MiB. Add the cap when a caller needs it.
+- The 64 MiB response cap breaks a git clone or fetch whose packfile is larger. Raise it per
+  deployment if that flow is enabled.
+- The service terminates no TLS and has no public address; it is reachable only from the load
+  balancer's security group. The CloudFormation stack is a separate change.
+- The `github-egress-*` scopes are registered in `STS_SCOPE_REGISTRY`, but no STS policy grants them
+  yet. A caller cannot mint a token until its own policy change lands; a token for a scope outside
+  the registry is refused with `scope_unknown`.
+- The caller supplies `X-Kilo-Org`, so an authenticated caller can choose a different organization
+  per request and avoid the per-organization limit. The decision that removed the token's
+  organization binding accepts this: the per-caller limit still bounds the caller, and the org
+  header is never an access decision.
+- `CONNECT` is not served. Node's HTTP server closes it because the service registers no listener;
+  no caller uses it.

@@ -558,12 +558,16 @@ preparation that continued while the wrapper was disconnected.
   because their consumers have a backstop, and they are never yielded. When the grace ends or the
   batch yields, it is dropped once and recorded.
 - Compatible adjacent pending event batches for the same session coalesce in event order, retaining
-  the oldest enqueue time/deadline. Coalescing never crosses a route transition or outcome. Retained
-  earlier events precede that session's outcome; transitions from different attempts remain distinct.
+  the oldest enqueue time/deadline. Coalescing never crosses a route transition or outcome, and never
+  joins a batch that already started an attempt or entered grace, so fresh events keep their own
+  deadline and delivery identity. Retained earlier events precede that session's outcome; transitions
+  from different attempts remain distinct.
 - At capacity, evict the oldest pending event traffic before critical route/outcome notifications.
   Active work is not evicted. If only critical work remains, drop the newest incoming notification
   rather than overwrite a retained transition. Critical work has the same finite capacity and age
-  budget. Four slow lanes can exhaust a fifth session's budget: fairness is not guaranteed delivery.
+  budget. A retry that yields to a critical notification releases its byte reservation at once, so
+  the critical notification is admitted against the freed capacity. Four slow lanes can exhaust a
+  fifth session's budget: fairness is not guaranteed delivery.
 - Loss is an internal bounded aggregate by cause (capacity, expiry, failure, retirement, wrapper,
   yield), with dropped count/bytes, the transcript event count, the largest number of sends one
   dropped batch reached, maximum queue age and at most one safe session-identity sample per cause. A

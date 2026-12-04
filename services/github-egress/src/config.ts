@@ -103,33 +103,42 @@ function environments(env: NodeJS.ProcessEnv): StsEnvironment[] {
 }
 
 export function readConfig(env: NodeJS.ProcessEnv): EgressConfig {
+  const limits: LimitConfig = {
+    orgPerMinute: integer(
+      env,
+      'GITHUB_EGRESS_ORG_REQUESTS_PER_MINUTE',
+      DEFAULT_ORG_REQUESTS_PER_MINUTE,
+      1,
+      1_000_000
+    ),
+    callerPerMinute: integer(
+      env,
+      'GITHUB_EGRESS_CALLER_REQUESTS_PER_MINUTE',
+      DEFAULT_CALLER_REQUESTS_PER_MINUTE,
+      1,
+      1_000_000
+    ),
+    maxInFlightPerCaller: integer(
+      env,
+      'GITHUB_EGRESS_MAX_IN_FLIGHT_PER_CALLER',
+      DEFAULT_MAX_IN_FLIGHT_PER_CALLER,
+      1,
+      10_000
+    ),
+  };
+  // The per-caller budget covers every organization of that caller, so it must not be the tighter
+  // of the two; equal values would deny every second organization's first request.
+  if (limits.callerPerMinute <= limits.orgPerMinute) {
+    throw new ConfigurationError(
+      'GITHUB_EGRESS_CALLER_REQUESTS_PER_MINUTE',
+      'must be greater than GITHUB_EGRESS_ORG_REQUESTS_PER_MINUTE'
+    );
+  }
   return {
     port: integer(env, 'GITHUB_EGRESS_PORT', DEFAULT_PORT, 1, 65_535),
     publicUrl: publicUrl(env),
     environments: environments(env),
-    limits: {
-      orgPerMinute: integer(
-        env,
-        'GITHUB_EGRESS_ORG_REQUESTS_PER_MINUTE',
-        DEFAULT_ORG_REQUESTS_PER_MINUTE,
-        1,
-        1_000_000
-      ),
-      callerPerMinute: integer(
-        env,
-        'GITHUB_EGRESS_CALLER_REQUESTS_PER_MINUTE',
-        DEFAULT_CALLER_REQUESTS_PER_MINUTE,
-        1,
-        1_000_000
-      ),
-      maxInFlightPerCaller: integer(
-        env,
-        'GITHUB_EGRESS_MAX_IN_FLIGHT_PER_CALLER',
-        DEFAULT_MAX_IN_FLIGHT_PER_CALLER,
-        1,
-        10_000
-      ),
-    },
+    limits,
     connectTimeoutMs: integer(
       env,
       'GITHUB_EGRESS_CONNECT_TIMEOUT_MS',

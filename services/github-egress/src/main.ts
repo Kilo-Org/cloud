@@ -73,6 +73,14 @@ function main(): void {
   });
 
   const server = createEgressServer(egress, () => write({ event: 'github_egress_internal_error' }));
+  server.on('error', error => {
+    const code = (error as NodeJS.ErrnoException).code ?? 'unknown';
+    write({
+      event: server.listening ? 'github_egress_server_error' : 'github_egress_listen_failed',
+      code,
+    });
+    process.exitCode = 1;
+  });
   server.listen(config.port, '0.0.0.0', () => {
     write({
       event: 'github_egress_started',

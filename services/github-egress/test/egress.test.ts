@@ -23,7 +23,8 @@ import { serviceToken, testIssuer, verifiersFor, type TestIssuer } from './issue
 const ORG = '11111111-2222-3333-4444-555555555555';
 const OTHER_ORG = '66666666-7777-8888-9999-000000000000';
 const CALLER = 'git-token-service';
-const REQUEST_ID = 'egress-request-1';
+const REQUEST_ID = '9f1c2f6e-3b4a-4c5d-8e7f-0123456789ab';
+const GENERATED_ID = '0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d';
 const GITHUB_AUTHORIZATION = 'Bearer ghs_example_installation_token';
 const REST_TARGET = `/${CALLER}/api.github.com/repos/o/r/issues?state=open&per_page=50`;
 
@@ -226,6 +227,30 @@ describe('forwarding', () => {
     expect(calls[0].request.path).toBe('/o/r.git/info/refs?service=git-upload-pack');
   });
 
+  it('accepts the shipped cloudflare-security-sync workload', async () => {
+    const token = await serviceToken(issuer, {
+      caller: 'cloudflare-security-sync',
+      audience: GITHUB_EGRESS_REST_AUDIENCE,
+    });
+    const { egress, calls } = setup();
+    const response = await egress(
+      request({ token, target: '/cloudflare-security-sync/api.github.com/repos/o/r' })
+    );
+
+    expect(response.status).toBe(200);
+    expect(calls[0].request.path).toBe('/repos/o/r');
+  });
+
+  it('allows a doubled separator in the query', async () => {
+    const { egress, calls } = setup();
+    const response = await egress(
+      request({ target: `/${CALLER}/api.github.com/repos/o/r?q=a//b` })
+    );
+
+    expect(response.status).toBe(200);
+    expect(calls[0].request.path).toBe('/repos/o/r?q=a//b');
+  });
+
   it('returns a redirect without Location and never follows it', async () => {
     let forwarded = 0;
     const { egress } = setup({
@@ -270,6 +295,8 @@ describe('caller authentication', () => {
       GITHUB_EGRESS_DENIED_EVENT,
     ]);
     expect(lines[1]).toMatchObject({ reason: 'egress_auth_rejected', code: 'missing_credential' });
+    expect(lines[0]).toMatchObject({ caller: null, org: null });
+    expect(lines[1]).toMatchObject({ caller: null, org: null });
   });
 
   it('refuses an expired token', async () => {
@@ -283,6 +310,8 @@ describe('caller authentication', () => {
 
     expect(response.status).toBe(401);
     expect(lines[1]).toMatchObject({ reason: 'egress_auth_rejected', code: 'expired' });
+    expect(lines[0]).toMatchObject({ caller: null, org: null });
+    expect(lines[1]).toMatchObject({ caller: null, org: null });
   });
 
   it('refuses a token minted for another scope', async () => {
@@ -353,6 +382,28 @@ describe('organization header', () => {
   });
 });
 
+describe('untrusted input', () => {
+  it('replaces a request id that is not a UUID and never logs it', async () => {
+    const { egress, lines } = setup({ requestId: () => GENERATED_ID });
+    const response = await egress(
+      request({ headers: { [GITHUB_EGRESS_REQUEST_ID_HEADER]: 'not-a-uuid' } })
+    );
+
+    expect(response.headers.get(GITHUB_EGRESS_REQUEST_ID_HEADER)).toBe(GENERATED_ID);
+    expect(lines[0]).toMatchObject({ egress_request_id: GENERATED_ID });
+    expect(JSON.stringify(lines)).not.toContain('not-a-uuid');
+  });
+
+  it('does not log an untrusted caller segment', async () => {
+    const { egress, lines } = setup();
+    const response = await egress(request({ target: '/Bad_Caller/api.github.com/repos' }));
+
+    expect(response.status).toBe(400);
+    expect(lines[0]).toMatchObject({ caller: null, org: null, host: null });
+    expect(lines[1]).toMatchObject({ caller: null, org: null, code: 'caller_invalid' });
+  });
+});
+
 describe('destination allowlist', () => {
   it('refuses a host outside the allowlist', async () => {
     const { egress, calls, lines } = setup();
@@ -403,6 +454,7 @@ describe('destination allowlist', () => {
     'repo',
     `/${CALLER}`,
     `/${CALLER}//repos`,
+    `/${CALLER}/api.github.com/repos//o/r`,
     `/${CALLER}/api.github.com/repos\\o`,
     `/${CALLER}/api.github.com/repos#fragment`,
     `/Bad_Caller/api.github.com/repos`,
@@ -470,6 +522,29 @@ describe('limits', () => {
     expect(lines.at(-1)).toMatchObject({ code: 'rate_limited_org', org: ORG });
   });
 
+  it('releases the in-flight slot when the caller aborts', async () => {
+    let calls = 0;
+    const { egress } = setup({
+      limits: { orgPerMinute: 100, callerPerMinute: 100, maxInFlightPerCaller: 1 },
+      forward: async request => {
+        calls += 1;
+        if (calls > 1) return new Response(null, { status: 200 });
+        if (request.signal.aborted) throw new UpstreamError('aborted');
+        return await new Promise<Response>((_resolve, reject) => {
+          request.signal.addEventListener('abort', () => reject(new UpstreamError('aborted')), {
+            once: true,
+          });
+        });
+      },
+    });
+    const controller = new AbortController();
+    const first = egress({ ...request(), signal: controller.signal });
+    controller.abort();
+
+    expect((await first).status).toBe(502);
+    expect((await egress(request())).status).toBe(200);
+  });
+
   it('bounds in-flight requests per caller until the body ends', async () => {
     const { egress, lines } = setup({
       limits: { orgPerMinute: 100, callerPerMinute: 100, maxInFlightPerCaller: 1 },
@@ -531,22 +606,66 @@ describe('upstream failures', () => {
       GITHUB_EGRESS_REQUEST_EVENT,
       GITHUB_EGRESS_DENIED_EVENT,
     ]);
+    expect(lines).toHaveLength(2);
     expect(lines[1]).toMatchObject({
       reason: 'egress_response_too_large',
       code: 'response_too_large',
     });
   });
+
+  it('logs one correlated line when the upstream body resets', async () => {
+    const { egress, lines } = setup({
+      forward: async () =>
+        new Response(
+          new ReadableStream<Uint8Array>(
+            {
+              pull(controller) {
+                controller.error(new Error('reset'));
+              },
+            },
+            { highWaterMark: 0 }
+          ),
+          { status: 200 }
+        ),
+    });
+    const response = await egress(request());
+    await expect(response.arrayBuffer()).rejects.toThrow();
+
+    expect(lines.map(line => line.event)).toEqual([
+      GITHUB_EGRESS_REQUEST_EVENT,
+      GITHUB_EGRESS_DENIED_EVENT,
+    ]);
+    expect(lines[1]).toMatchObject({
+      code: 'response_reset',
+      egress_request_id: REQUEST_ID,
+      status: 200,
+    });
+  });
+
+  it('logs a caller disconnect with its own code', async () => {
+    const { egress, lines } = setup({
+      forward: async () => new Response(new ReadableStream<Uint8Array>(), { status: 200 }),
+    });
+    const response = await egress(request());
+    await response.body?.cancel();
+
+    expect(lines.map(line => line.event)).toEqual([
+      GITHUB_EGRESS_REQUEST_EVENT,
+      GITHUB_EGRESS_DENIED_EVENT,
+    ]);
+    expect(lines[1]).toMatchObject({ code: 'client_closed' });
+  });
 });
 
 describe('request id', () => {
   it('generates one when the caller sends no valid id', async () => {
-    const { egress, lines } = setup({ requestId: () => 'generated-id' });
+    const { egress, lines } = setup({ requestId: () => GENERATED_ID });
     const response = await egress(
       request({ headers: { [GITHUB_EGRESS_REQUEST_ID_HEADER]: 'not a valid id' } })
     );
 
-    expect(response.headers.get(GITHUB_EGRESS_REQUEST_ID_HEADER)).toBe('generated-id');
-    expect(lines[0].egress_request_id).toBe('generated-id');
+    expect(response.headers.get(GITHUB_EGRESS_REQUEST_ID_HEADER)).toBe(GENERATED_ID);
+    expect(lines[0].egress_request_id).toBe(GENERATED_ID);
   });
 
   it('echoes a caller id on a refusal', async () => {

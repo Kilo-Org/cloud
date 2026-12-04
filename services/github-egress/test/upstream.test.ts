@@ -225,6 +225,58 @@ describe('createUpstream', () => {
     });
   });
 
+  it('fails the deadline while DNS is pending and never connects on a late answer', async () => {
+    const dns = Promise.withResolvers<string>();
+    let requests = 0;
+    const forward = createUpstream({
+      resolve: () => dns.promise,
+      request: () => {
+        requests += 1;
+        throw new Error('must not connect');
+      },
+      upstreamTimeoutMs: 30,
+    });
+
+    await expect(forward(upstreamRequest(), NO_HOOKS)).rejects.toMatchObject({
+      code: 'timeout',
+    });
+    dns.resolve('140.82.112.3');
+    await new Promise(resolve => setTimeout(resolve, 5));
+    expect(requests).toBe(0);
+  });
+
+  it('honors the caller abort while DNS is pending', async () => {
+    const dns = Promise.withResolvers<string>();
+    const controller = new AbortController();
+    let requests = 0;
+    const forward = createUpstream({
+      resolve: () => dns.promise,
+      request: () => {
+        requests += 1;
+        throw new Error('must not connect');
+      },
+    });
+
+    const pending = forward(upstreamRequest({ signal: controller.signal }), NO_HOOKS);
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ code: 'aborted' });
+    dns.resolve('140.82.112.3');
+    await new Promise(resolve => setTimeout(resolve, 5));
+    expect(requests).toBe(0);
+  });
+
+  it('refuses a non-public IPv6 answer before connecting', async () => {
+    const forward = createUpstream({
+      resolve: async () => 'fec0::1',
+      request: () => {
+        throw new Error('must not connect');
+      },
+    });
+    await expect(forward(upstreamRequest(), NO_HOOKS)).rejects.toMatchObject({
+      code: 'destination_denied',
+    });
+  });
+
   it('reports a DNS failure as unavailable', async () => {
     const forward = createUpstream({
       resolve: async () => {

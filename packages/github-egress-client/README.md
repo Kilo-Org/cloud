@@ -46,7 +46,7 @@ When the egress refuses the call, Octokit wraps the `GitHubEgressError` as the c
 | URL | `https://<egress-origin>/<caller>/<github-host>/<path>?<query>` |
 | `Kilo-Egress-Authorization` | `Bearer <STS service token>` |
 | `X-Kilo-Org` | the Kilo organization UUID, for egress logging and rate limits |
-| `Kilo-Egress-Request-Id` | one new id per call |
+| `Kilo-Egress-Request-Id` | one new UUID per call |
 | every other header | copied from the caller, `Authorization` included |
 
 The client overwrites `Kilo-Egress-Authorization`, `X-Kilo-Org` and `Kilo-Egress-Request-Id` when
@@ -66,7 +66,9 @@ so a cancel also stops a streamed transfer.
 
 The egress puts `Kilo-Egress-Refusal: <reason>` on a refusal it produces, and echoes
 `Kilo-Egress-Request-Id` with this call's id on every response, a forwarded GitHub response
-included. The client throws `GitHubEgressError` with one of these reasons:
+included, when the id is a UUID. A caller that replaces the default id must keep the UUID form, or
+the egress logs and echoes its own id and the caller's line does not correlate. The client throws
+`GitHubEgressError` with one of these reasons:
 
 | Reason | Meaning |
 |:---|:---|

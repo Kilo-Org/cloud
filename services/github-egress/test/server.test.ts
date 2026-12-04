@@ -90,6 +90,33 @@ describe('createEgressServer', () => {
     }
   });
 
+  it('sends response headers before the first body chunk', async () => {
+    const gate = Promise.withResolvers<void>();
+    const { server, base } = await start(
+      async () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            async pull(controller) {
+              await gate.promise;
+              controller.enqueue(new TextEncoder().encode('late'));
+              controller.close();
+            },
+          }),
+          { status: 200 }
+        )
+    );
+    try {
+      const response = await fetch(`${base}/git-token-service/api.github.com/repos`);
+      expect(response.status).toBe(200);
+
+      gate.resolve();
+      await expect(response.text()).resolves.toBe('late');
+    } finally {
+      gate.resolve();
+      await close(server);
+    }
+  });
+
   it('aborts the handler signal when the caller disconnects', async () => {
     const started = Promise.withResolvers<void>();
     const aborted = Promise.withResolvers<void>();

@@ -53,6 +53,8 @@ export function createEgressServer(
       // being forwarded is already flowing and is not disturbed.
       if (!req.readableEnded) req.resume();
       res.writeHead(response.status, Object.fromEntries(response.headers));
+      // A caller waits for the headers even when the first body chunk is delayed.
+      res.flushHeaders();
       if (response.body === null) {
         res.end();
         return;

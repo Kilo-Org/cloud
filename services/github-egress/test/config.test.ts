@@ -82,6 +82,19 @@ describe('readConfig', () => {
     expect(() => readConfig({ ...BASE, [name]: value })).toThrow(ConfigurationError);
   });
 
+  it.each([
+    { org: '10', caller: '10' },
+    { org: '20', caller: '10' },
+  ])('refuses a caller limit that is not above the organization limit', values => {
+    expect(() =>
+      readConfig({
+        ...BASE,
+        GITHUB_EGRESS_ORG_REQUESTS_PER_MINUTE: values.org,
+        GITHUB_EGRESS_CALLER_REQUESTS_PER_MINUTE: values.caller,
+      })
+    ).toThrow(/GITHUB_EGRESS_CALLER_REQUESTS_PER_MINUTE/);
+  });
+
   it('refuses an unknown STS environment', () => {
     expect(() => readConfig({ ...BASE, GITHUB_EGRESS_STS_ENVIRONMENTS: 'development' })).toThrow(
       /GITHUB_EGRESS_STS_ENVIRONMENTS/

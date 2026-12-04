@@ -32,8 +32,8 @@ async function runRace(arms: readonly ['old' | 'new', 'old' | 'new']) {
   }));
   await owner.query('BEGIN');
   await owner.query('SELECT ticket_hash FROM uts.tickets WHERE ticket_hash = $1 FOR UPDATE', [hash]);
-  const race = Promise.allSettled(racers.map(async (client, index) => {
-    if (arms[index] === 'new') {
+  async function redeem(client: pg.Client, arm: 'old' | 'new') {
+    if (arm === 'new') {
       const result = await identityStoreTickets(new IdentityStore(client)).redeem(
         'development', hash, 'cloud-agent-preview', 'preview', '/fixture'
       );
@@ -48,23 +48,32 @@ async function runRace(arms: readonly ['old' | 'new', 'old' | 'new']) {
       user: result.ticket_account, parent: result.ticket_grant, purpose: result.ticket_purpose,
       resource: result.ticket_resource, client: result.ticket_client, org: result.ticket_org,
     };
-  }));
-  try {
-    const deadline = performance.now() + 700;
+  }
+  const first = Promise.allSettled([redeem(racers[0], arms[0])]);
+  const deadline = performance.now() + 700;
+  async function waitForLock(pid: number) {
     for (;;) {
-      const { rows: [row] } = await owner.query<{ waiting: boolean }>(`SELECT
-        cardinality(pg_blocking_pids($1)) > 0 AND cardinality(pg_blocking_pids($2)) > 0 AS waiting`, pids);
-      if (row.waiting) break;
-      if (performance.now() > deadline) throw new Error('redemptions did not both wait on the ticket');
+      const { rows: [row] } = await owner.query<{ waiting: boolean }>(
+        'SELECT cardinality(pg_blocking_pids($1)) > 0 AS waiting', [pid]
+      );
+      if (row.waiting) return;
+      if (performance.now() > deadline) throw new Error('redemption did not wait on the ticket');
     }
+  }
+  let second;
+  try {
+    await waitForLock(pids[0]);
+    second = Promise.allSettled([redeem(racers[1], arms[1])]);
+    await waitForLock(pids[1]);
   } finally {
     await owner.query('ROLLBACK');
-    await race;
+    await first;
+    await second;
   }
-  expect(await race).toEqual(expect.arrayContaining([
-    { status: 'fulfilled', value: null },
+  expect([...(await first), ...(await second)]).toEqual([
     { status: 'fulfilled', value: { user, parent: browser.id, purpose: 'preview', resource: '/fixture', client: 'kilo-web', org: null } },
-  ]));
+    { status: 'fulfilled', value: null },
+  ]);
   const { rows: state } = await owner.query(`SELECT status, consumed_at IS NOT NULL AS consumed,
     denied_audited_at IS NOT NULL AS reuse_marked FROM uts.tickets WHERE ticket_hash = $1`, [hash]);
   const { rows: audit } = await owner.query(`SELECT event_type,

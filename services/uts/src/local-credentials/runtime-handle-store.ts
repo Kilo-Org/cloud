@@ -1,13 +1,14 @@
 import { RuntimeHandleBindingSchema, RuntimeHandleClaimsSchema, UTS_RUNTIME_HANDLE_AUDIENCE, type RuntimeHandleBinding } from '@kilocode/uts-contracts';
 import { and, eq, exists, gt, isNull, or, sql } from 'drizzle-orm';
 import { writeSessionAudit } from '../bff/session-audit';
+import { subjectNotRevoked } from '../bff/session-queries';
 import type { UtsDb } from '../db/client';
 import { accounts, orgMemberships, runtimeHandles, sandboxGrants } from '../db/schema';
 
 function liveAuthority(db: UtsDb) {
   return and(
     eq(accounts.status, 'active'),
-    sql`NOT uts.subject_revoked_since(${accounts.id}, ${sandboxGrants.createdAt})`,
+    subjectNotRevoked(db, accounts.id, sandboxGrants.createdAt),
     or(
       isNull(sandboxGrants.orgId),
       exists(db.select({ id: orgMemberships.orgId }).from(orgMemberships).where(and(

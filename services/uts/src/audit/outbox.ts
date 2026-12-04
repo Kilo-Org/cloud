@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { maintainSignInRows } from '../bff/session-maintenance';
 import type { IdentityStore } from '../db/client';
 import { AuditEventRowSchema } from '../db/rows';
 import type { AuditOutbox, OutboxRead, ShardWatermark } from './relay';
@@ -77,7 +78,7 @@ const PARTITION_RUNWAY = `SELECT count(*)::integer AS days
  */
 const ROW_MAINTENANCE = {
   oauth_rows: 'SELECT kind, deleted FROM uts.maintain_oauth_rows()',
-  sign_in_rows: 'SELECT kind, deleted FROM uts.maintain_sign_in_rows()',
+  sign_in_rows: maintainSignInRows,
   provider_sign_in_rows: 'SELECT kind, deleted FROM uts.maintain_provider_sign_in_rows()',
   guided_attempts: 'SELECT kind, deleted FROM uts.maintain_guided_attempts()',
   subject_operation_rows: 'SELECT kind, deleted FROM uts.maintain_subject_operation_rows()',
@@ -167,7 +168,10 @@ export async function maintainRows(
   store: IdentityStore,
   which: RowMaintenance
 ): Promise<OAuthStep[]> {
-  return await store.rows({ text: ROW_MAINTENANCE[which], values: [] }, OAuthStepSchema);
+  const work = ROW_MAINTENANCE[which];
+  return typeof work === 'string'
+    ? store.rows({ text: work, values: [] }, OAuthStepSchema)
+    : store.transaction(work);
 }
 
 const EndedSessionSchema = z.strictObject({

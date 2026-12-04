@@ -3,6 +3,7 @@ import { AuditEventSchema } from '@kilocode/sts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
+import { maintainRows } from '../../src/audit/outbox';
 import { IdentityStore } from '../../src/db/client';
 import { type DeviceContext, type GrantStore, identityStoreGrants } from '../../src/grants/store';
 import {
@@ -1394,7 +1395,13 @@ describe('one-time tickets', () => {
   });
 });
 
-describe('sign-in row maintenance', () => {
+describe.each(['legacy', 'drizzle'])('sign-in row maintenance (%s)', arm => {
+  async function clean(app: pg.Client) {
+    return arm === 'drizzle'
+      ? maintainRows(new IdentityStore(app), 'sign_in_rows')
+      : (await app.query<{ kind: string; deleted: number }>('SELECT kind, deleted FROM uts.maintain_sign_in_rows()')).rows;
+  }
+
   it('deletes challenges, device codes, tickets and step-ups an hour past their lifetime', async () => {
     const accountId = await insertAccount(owner);
     const session = await browserSession(accountId);
@@ -1417,11 +1424,20 @@ describe('sign-in row maintenance', () => {
        VALUES ($1, $2, 'gate', $3, now() - interval '2 hours', now() - interval '2 hours' + interval '10 minutes')`,
       [accountId, session.id, passkey.id]
     );
+    const freshTicket = randomBytes(32);
+    const staleTicket = randomBytes(32);
+    for (const [hash, date] of [[freshTicket, '0 seconds'], [staleTicket, '2 hours']] satisfies [Buffer, string][]) {
+      await owner.query(`INSERT INTO uts.tickets (ticket_hash, purpose, audience, account_id, created_at, expires_at, client_id, web_session_id)
+        VALUES ($1, 'preview', 'cloud-agent-preview', $2, now() - $3::interval, now() - $3::interval + interval '1 minute', 'kilo-web', $4)`,
+        [hash, accountId, date, session.id]);
+    }
     const app = await db.connect('uts_app_b');
-    const result = await app.query<{ kind: string; deleted: number }>(
-      'SELECT kind, deleted FROM uts.maintain_sign_in_rows()'
-    );
-    expect(Object.fromEntries(result.rows.map(row => [row.kind, row.deleted]))).toMatchObject({
+    if (arm === 'drizzle') {
+      expect(await sqlStateOf(() => app.query('DELETE FROM uts.tickets WHERE ticket_hash = $1', [freshTicket]))).toBe('23514');
+    }
+    const counts = await clean(app);
+    expect(Object.fromEntries(counts.map(row => [row.kind, row.deleted]))).toMatchObject({
+      tickets: 1,
       webauthn_challenges: 1,
       device_codes: 1,
       step_ups: 1,
@@ -1431,6 +1447,8 @@ describe('sign-in row maintenance', () => {
       [[old.hash, kept.hash]]
     );
     expect(left.rows[0].count).toBe(1);
+    expect((await owner.query('SELECT 1 FROM uts.tickets WHERE ticket_hash = $1', [freshTicket])).rowCount).toBe(1);
+    expect((await owner.query('SELECT 1 FROM uts.tickets WHERE ticket_hash = $1', [staleTicket])).rowCount).toBe(0);
   });
 
   it('deletes a browser session a day after it ended unless a credential still refers to one of its passes', async () => {
@@ -1463,7 +1481,12 @@ describe('sign-in row maintenance', () => {
       [revoked.id]
     );
     const app = await db.connect('uts_app_a');
-    await app.query('SELECT * FROM uts.maintain_sign_in_rows()');
+    if (arm === 'drizzle') {
+      for (const id of [live.id, endedWithPasskey.id]) {
+        expect(await sqlStateOf(() => app.query('DELETE FROM uts.browser_sessions WHERE id = $1', [id]))).toBe('23514');
+      }
+    }
+    await clean(app);
     const left = await owner.query<{ id: string }>(
       'SELECT id FROM uts.browser_sessions WHERE account_id = $1',
       [accountId]
@@ -1484,13 +1507,13 @@ describe('sign-in row maintenance', () => {
     const first = await stamp();
     expect(first).toBeInstanceOf(Date);
     await owner.query('DELETE FROM uts.passkey_credentials WHERE id = $1', [passkey.id]);
-    await app.query('SELECT * FROM uts.maintain_sign_in_rows()');
+    await clean(app);
     expect(await stamp()).toEqual(first);
     await owner.query(
       `UPDATE uts.browser_sessions SET cleanup_kept_at = now() - interval '25 hours' WHERE id = $1`,
       [endedWithPasskey.id]
     );
-    await app.query('SELECT * FROM uts.maintain_sign_in_rows()');
+    await clean(app);
     expect(await stamp()).toBeUndefined();
   });
 
@@ -1530,7 +1553,7 @@ describe('sign-in row maintenance', () => {
       [`${host(0)}/24`]
     );
     const app = await db.connect('uts_app_a');
-    await app.query('SELECT * FROM uts.maintain_sign_in_rows()');
+    await clean(app);
     const accounts = await owner.query<{ account_id: string }>(
       'SELECT account_id FROM uts.account_user_code_failures WHERE account_id = ANY($1)',
       [[running, passed]]

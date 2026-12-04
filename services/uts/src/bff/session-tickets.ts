@@ -1,9 +1,11 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { UtsDb } from '../db/client';
-import { accounts, orgMemberships, orgSsoPolicies, tickets } from '../db/schema';
+import { tickets } from '../db/schema';
+import { roleAllowsScopes } from '../grants/refresh-queries';
+import { orgRequirementMet } from '../subjects/selected-sso';
 import { writeSessionAudit } from './session-audit';
-import { acceptClientAssertion, byteaParameter, liveWebSession } from './session-queries';
+import { acceptClientAssertion, byteaParameter, liveWebSession, readSessionAuthority } from './session-queries';
 import type { IssueTicketInput, IssueTicketResult } from './store';
 
 const IssuedTicketSchema = z.object({ expires_at: z.string() });
@@ -13,14 +15,9 @@ export async function issueWebSessionTicket(tx: UtsDb, input: IssueTicketInput):
   if (!(await acceptClientAssertion(tx, jkt, jti, expiresAt))) return { outcome: 'assertion_replay' };
   const live = await liveWebSession(tx, input.handleHash);
   if (!live) return { outcome: 'invalid_session' };
-  const [authority] = await tx.select({ allowed: sql<boolean>`(uts.org_requirement_met(${input.orgId}::uuid,
-    ${orgMemberships.status}, ${orgSsoPolicies.enforcement}, ${sql.param(live.handleAmr)}::uts.auth_method[]) IS TRUE
-    AND uts.role_allows_scopes(ARRAY[${input.scope}::text], ${orgMemberships.role}) IS NOT FALSE)` })
-    .from(accounts)
-    .leftJoin(orgMemberships, and(eq(orgMemberships.accountId, accounts.id), sql`${orgMemberships.orgId} = ${input.orgId}::uuid`))
-    .leftJoin(orgSsoPolicies, eq(orgSsoPolicies.orgId, orgMemberships.orgId))
-    .where(eq(accounts.id, live.accountId));
-  if (!authority?.allowed) return { outcome: 'org_denied' };
+  const authority = input.orgId === null ? undefined : await readSessionAuthority(tx, live.accountId, input.orgId);
+  if (!orgRequirementMet(input.orgId, authority?.membership ?? null, authority?.enforcement ?? null, live.handleAmr) ||
+      !roleAllowsScopes([input.scope], authority?.role ?? null)) return { outcome: 'org_denied' };
   const hash = byteaParameter(input.ticketHash);
   const result = await tx.execute(sql`INSERT INTO ${tickets}
     (ticket_hash, purpose, audience, account_id, resource, expires_at, client_id, org_id, web_session_id)

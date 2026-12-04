@@ -1,9 +1,11 @@
 import { and, eq, gt, isNull, lte, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { writeSessionAudit } from '../bff/session-audit';
-import { byteaParameter } from '../bff/session-queries';
+import { byteaParameter, readSessionAuthority } from '../bff/session-queries';
 import type { UtsDb } from '../db/client';
-import { accounts, deviceSessions, dpopProofs, orgMemberships, orgSsoPolicies, refreshGrants, tickets } from '../db/schema';
+import { accounts, deviceSessions, orgMemberships, orgSsoPolicies, refreshGrants, tickets } from '../db/schema';
+import { consumeProof, roleAllowsScopes } from '../grants/refresh-queries';
+import { orgRequirementMet } from '../subjects/selected-sso';
 import type { IssueTicketInput, IssueScopeTicketInput, IssueTicketResult, IssueScopeTicketResult } from './store';
 
 const issued = z.object({ expires_at: z.string() });
@@ -25,7 +27,7 @@ async function issue(tx: UtsDb, input: IssueTicketInput, scoped: IssueScopeTicke
   }
   const [row] = await tx.select({
     grant: refreshGrants, amr: deviceSessions.amr,
-    orgAllowed: sql<boolean>`uts.org_requirement_met(${refreshGrants.orgId}, ${orgMemberships.status}, ${orgSsoPolicies.enforcement}, ${deviceSessions.amr})`,
+    membership: orgMemberships.status, enforcement: orgSsoPolicies.enforcement,
   }).from(refreshGrants)
     .innerJoin(deviceSessions, eq(refreshGrants.deviceSessionId, deviceSessions.id))
     .innerJoin(accounts, eq(refreshGrants.accountId, accounts.id))
@@ -54,25 +56,18 @@ async function issue(tx: UtsDb, input: IssueTicketInput, scoped: IssueScopeTicke
     });
     return { outcome: 'dpop_mismatch' };
   }
-  const [proof] = await tx.insert(dpopProofs).values({
-    jkt: grant.dpopJkt, jti: input.proof.jti, expiresAt: sql`now() + interval '121 seconds'`,
-  }).onConflictDoNothing({ target: [dpopProofs.jkt, dpopProofs.jti] }).returning({ jti: dpopProofs.jti });
-  if (!proof) return { outcome: 'dpop_replay' };
+  if (!(await consumeProof(tx, grant.dpopJkt, input.proof.jti))) return { outcome: 'dpop_replay' };
   let orgId = grant.orgId;
   if (scoped) {
     if (!grant.allowedScopes.includes(scoped.scope)) return { outcome: 'invalid_target' };
     const requestedOrgId = scoped.orgId?.toLowerCase() ?? null;
     if (orgId !== null && requestedOrgId !== null && requestedOrgId !== orgId) return { outcome: 'org_denied' };
     orgId ??= requestedOrgId;
-    const [authority] = await tx.select({ allowed: sql<boolean>`
-      uts.org_requirement_met(${orgId}::uuid, ${orgMemberships.status}, ${orgSsoPolicies.enforcement}, ${sql.param(row.amr)}::uts.auth_method[]) IS TRUE
-      AND uts.role_allows_scopes(ARRAY[${scoped.scope}::text], ${orgMemberships.role})` }).from(accounts)
-      .leftJoin(orgMemberships, and(eq(orgMemberships.accountId, accounts.id), sql`${orgMemberships.orgId} = ${orgId}::uuid`))
-      .leftJoin(orgSsoPolicies, eq(orgSsoPolicies.orgId, orgMemberships.orgId))
-      .where(eq(accounts.id, grant.accountId));
-    if (!authority?.allowed) return { outcome: 'org_denied' };
+    const authority = orgId === null ? undefined : await readSessionAuthority(tx, grant.accountId, orgId);
+    if (!orgRequirementMet(orgId, authority?.membership ?? null, authority?.enforcement ?? null, row.amr) ||
+        !roleAllowsScopes([scoped.scope], authority?.role ?? null)) return { outcome: 'org_denied' };
   } else {
-    if (!row.orgAllowed) return { outcome: 'invalid_grant' };
+    if (!orgRequirementMet(grant.orgId, row.membership, row.enforcement, row.amr)) return { outcome: 'invalid_grant' };
     if (!grant.allowedScopes.some(scope => scope.startsWith(`${input.audience}:`))) return { outcome: 'invalid_target' };
   }
   const hash = byteaParameter(input.ticketHash);

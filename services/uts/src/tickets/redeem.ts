@@ -1,8 +1,10 @@
 import type { UtsTicketPurpose } from '@kilocode/uts-contracts';
 import { and, eq, gt, isNotNull, isNull, lt, lte, or, sql } from 'drizzle-orm';
 import { writeSessionAudit } from '../bff/session-audit';
+import { subjectNotRevoked } from '../bff/session-queries';
 import type { UtsDb } from '../db/client';
 import { accounts, browserSessions, deviceSessions, orgMemberships, orgSsoPolicies, refreshGrants, tickets } from '../db/schema';
+import { orgRequirementMet } from '../subjects/selected-sso';
 import type { RedeemTicketResult } from './store';
 
 type Ticket = typeof tickets.$inferSelect;
@@ -14,7 +16,8 @@ async function sourceIsLive(tx: UtsDb, ticket: Ticket) {
   );
   const policyMatch = sql`${orgSsoPolicies.orgId} = ${ticket.orgId}::uuid`;
   if (ticket.grantId !== null) {
-    const [live] = await tx.select({ id: refreshGrants.id }).from(refreshGrants)
+    const [live] = await tx.select({ amr: deviceSessions.amr, membership: orgMemberships.status,
+      enforcement: orgSsoPolicies.enforcement }).from(refreshGrants)
       .innerJoin(deviceSessions, eq(deviceSessions.id, refreshGrants.deviceSessionId))
       .innerJoin(accounts, eq(accounts.id, refreshGrants.accountId))
       .leftJoin(orgMemberships, membershipMatch)
@@ -25,12 +28,12 @@ async function sourceIsLive(tx: UtsDb, ticket: Ticket) {
         gt(refreshGrants.expiresAt, sql`now()`),
         gt(refreshGrants.idleExpiresAt, sql`now()`),
         eq(deviceSessions.status, 'active'),
-        eq(accounts.status, 'active'),
-        sql`uts.org_requirement_met(${ticket.orgId}::uuid, ${orgMemberships.status}, ${orgSsoPolicies.enforcement}, ${deviceSessions.amr})`
+        eq(accounts.status, 'active')
       ));
-    return live !== undefined;
+    return live !== undefined && orgRequirementMet(ticket.orgId, live.membership, live.enforcement, live.amr);
   }
-  const [live] = await tx.select({ id: browserSessions.id }).from(browserSessions)
+  const [live] = await tx.select({ amr: browserSessions.handleAmr, membership: orgMemberships.status,
+    enforcement: orgSsoPolicies.enforcement }).from(browserSessions)
     .innerJoin(accounts, eq(accounts.id, browserSessions.accountId))
     .leftJoin(orgMemberships, membershipMatch)
     .leftJoin(orgSsoPolicies, policyMatch)
@@ -41,10 +44,9 @@ async function sourceIsLive(tx: UtsDb, ticket: Ticket) {
       gt(browserSessions.expiresAt, sql`now()`),
       isNotNull(browserSessions.handleHash),
       eq(accounts.status, 'active'),
-      sql`NOT uts.subject_revoked_since(${browserSessions.accountId}, ${browserSessions.handleIssuedAt})`,
-      sql`uts.org_requirement_met(${ticket.orgId}::uuid, ${orgMemberships.status}, ${orgSsoPolicies.enforcement}, ${browserSessions.handleAmr})`
+      subjectNotRevoked(tx, browserSessions.accountId, browserSessions.handleIssuedAt)
     ));
-  return live !== undefined;
+  return live !== undefined && orgRequirementMet(ticket.orgId, live.membership, live.enforcement, live.amr);
 }
 
 export async function redeemTicket(

@@ -7,21 +7,77 @@ GRANT INSERT (account_id, token_hash, auth_time, amr, idle_expires_at, expires_a
   sso_connection_id, sso_organization_id) ON uts.browser_sessions TO uts_app;
 GRANT UPDATE (last_seen_at, idle_expires_at, denied_audited_at, handle_hash, handle_issued_at,
   handle_auth_time, handle_amr, status, revoked_at, revoke_reason, sso_connection_id,
-  sso_organization_id, selected_sso_activation) ON uts.browser_sessions TO uts_app;
+  sso_organization_id, selected_sso_activation, cleanup_kept_at) ON uts.browser_sessions TO uts_app;
 GRANT INSERT (jkt, jti, expires_at) ON uts.dpop_proofs TO uts_app;
 GRANT UPDATE (status, revoked_at, revoke_reason) ON uts.device_sessions TO uts_app;
 GRANT SELECT, INSERT ON uts.runtime_handles, uts.preview_sessions TO uts_app;
 GRANT UPDATE (credential_hash, binding, expires_at) ON uts.runtime_handles TO uts_app;
 
-GRANT EXECUTE ON FUNCTION
-  uts.subject_revoked_since(text, timestamptz),
-  uts.org_requirement_met(uuid, uts.membership_status, uts.sso_enforcement, uts.auth_method[]),
-  uts.role_allows_scopes(text[], uts.org_role),
-  uts.select_token_scopes(text[], text[], text[]),
-  uts.scopes_need_step_up(text[]),
-  uts.scope_audiences(text[]),
-  uts.scope_org_roles(text)
-TO uts_app;
+GRANT DELETE ON uts.browser_sessions, uts.tickets TO uts_app;
+
+CREATE FUNCTION uts.guard_ticket_retention() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  IF OLD.expires_at >= now() - interval '1 hour' THEN
+    RAISE EXCEPTION 'a retained ticket cannot be deleted' USING ERRCODE = '23514';
+  END IF;
+  RETURN OLD;
+END;
+$$;
+
+CREATE TRIGGER tickets_guard_retention BEFORE DELETE ON uts.tickets
+FOR EACH ROW WHEN (pg_trigger_depth() = 0 AND pg_has_role(current_user, 'uts_app', 'USAGE'))
+EXECUTE FUNCTION uts.guard_ticket_retention();
+
+CREATE FUNCTION uts.guard_browser_session_retention() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  IF greatest(least(OLD.idle_expires_at, OLD.expires_at, coalesce(OLD.revoked_at, 'infinity')),
+      coalesce(OLD.cleanup_kept_at, '-infinity')) >= now() - interval '1 day'
+    OR EXISTS (
+      SELECT 1 FROM uts.gate_passes AS pass WHERE pass.browser_session_id = OLD.id AND (
+        EXISTS (SELECT 1 FROM uts.passkey_credentials AS row WHERE row.gate_pass_id = pass.id)
+        OR EXISTS (SELECT 1 FROM uts.personal_access_tokens AS row WHERE row.gate_pass_id = pass.id)
+        OR EXISTS (SELECT 1 FROM uts.org_bot_keys AS row WHERE row.gate_pass_id = pass.id)
+        OR EXISTS (SELECT 1 FROM uts.ci_trust_policies AS row WHERE row.gate_pass_id = pass.id)
+        OR EXISTS (SELECT 1 FROM uts.third_party_consents AS row WHERE row.gate_pass_id = pass.id)
+        OR EXISTS (SELECT 1 FROM uts.device_codes AS row WHERE row.gate_pass_id = pass.id)
+        OR EXISTS (SELECT 1 FROM uts.sign_in_methods AS row WHERE row.gate_pass_id = pass.id)
+        OR EXISTS (SELECT 1 FROM uts.sign_in_flows AS row WHERE row.gate_pass_id = pass.id)
+      )
+    ) THEN
+    RAISE EXCEPTION 'a retained browser session cannot be deleted' USING ERRCODE = '23514';
+  END IF;
+  RETURN OLD;
+END;
+$$;
+
+CREATE TRIGGER browser_sessions_guard_retention BEFORE DELETE ON uts.browser_sessions
+FOR EACH ROW WHEN (pg_trigger_depth() = 0 AND pg_has_role(current_user, 'uts_app', 'USAGE'))
+EXECUTE FUNCTION uts.guard_browser_session_retention();
+
+REVOKE ALL ON FUNCTION uts.guard_ticket_retention(), uts.guard_browser_session_retention() FROM PUBLIC;
+
+CREATE FUNCTION uts.guard_browser_session_retention_clock() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  IF NEW.idle_expires_at < OLD.idle_expires_at
+    OR (OLD.status = 'active' AND NEW.status = 'revoked' AND NEW.revoked_at IS DISTINCT FROM now())
+    OR (OLD.status = 'revoked' AND (NEW.revoked_at, NEW.revoke_reason) IS DISTINCT FROM (OLD.revoked_at, OLD.revoke_reason))
+    OR (NEW.cleanup_kept_at IS DISTINCT FROM OLD.cleanup_kept_at AND NEW.cleanup_kept_at IS DISTINCT FROM now())
+  THEN
+    RAISE EXCEPTION 'a browser session retention clock cannot be backdated' USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER browser_sessions_guard_retention_clock
+BEFORE UPDATE OF idle_expires_at, status, revoked_at, revoke_reason, cleanup_kept_at ON uts.browser_sessions
+FOR EACH ROW WHEN (pg_has_role(current_user, 'uts_app', 'USAGE'))
+EXECUTE FUNCTION uts.guard_browser_session_retention_clock();
+
+REVOKE ALL ON FUNCTION uts.guard_browser_session_retention_clock() FROM PUBLIC;
 
 CREATE FUNCTION uts.guard_consumed_ticket() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$

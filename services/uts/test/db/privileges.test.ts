@@ -443,7 +443,7 @@ describe.each(['uts_app_a', 'uts_app_b'] as const)('app login %s', login => {
   });
 
   it.each(FUNCTION_WRITTEN_TABLES)(
-    'cannot use unrestricted INSERT, UPDATE or DELETE on uts.%s',
+    'cannot expand the runtime write boundary on uts.%s',
     async table => {
       const app = await db.connect(login);
       // Closed here: this file opens a connection per test, and these cases alone are dozens.
@@ -457,7 +457,7 @@ describe.each(['uts_app_a', 'uts_app_b'] as const)('app login %s', login => {
               ? ["INSERT INTO uts.browser_sessions (status) VALUES ('active')"]
               : table === 'dpop_proofs' ? [] : [`INSERT INTO uts.${table} DEFAULT VALUES`]),
           `UPDATE uts.${table} SET ${column} = ${column} WHERE false`,
-          `DELETE FROM uts.${table} WHERE false`,
+          ...(table === 'tickets' || table === 'browser_sessions' ? [] : [`DELETE FROM uts.${table} WHERE false`]),
         ]) {
           expect(await sqlStateOf(() => app.query(statement))).toBe(INSUFFICIENT_PRIVILEGE);
         }
@@ -703,10 +703,12 @@ describe('table privileges', () => {
       ...['ticket_hash', 'purpose', 'audience', 'account_id', 'resource', 'expires_at', 'client_id', 'org_id', 'web_session_id', 'grant_id'].map(column =>
         app(`uts.tickets(${column})`, 'INSERT')
       ),
+      app('uts.tickets', 'DELETE'),
+      app('uts.browser_sessions', 'DELETE'),
       ...[
         'last_seen_at', 'idle_expires_at', 'denied_audited_at', 'handle_hash', 'handle_issued_at',
         'handle_auth_time', 'handle_amr', 'status', 'revoked_at', 'revoke_reason', 'sso_connection_id',
-        'sso_organization_id', 'selected_sso_activation',
+        'sso_organization_id', 'selected_sso_activation', 'cleanup_kept_at',
       ].map(column => app(`uts.browser_sessions(${column})`, 'UPDATE')),
       ...[
         'account_id', 'token_hash', 'auth_time', 'amr', 'idle_expires_at', 'expires_at', 'user_agent',
@@ -824,7 +826,6 @@ describe('functions', () => {
       { routine: 'list_bot_keys', grantee: 'uts_app' },
       { routine: 'list_pats', grantee: 'uts_app' },
       { routine: 'list_third_party_consents', grantee: 'uts_app' },
-      { routine: 'live_discord_stream_run', grantee: 'uts_app' },
       { routine: 'live_feed_entries', grantee: 'uts_app' },
       { routine: 'live_feed_entries_of_refresh_token', grantee: 'uts_app' },
       { routine: 'live_mobile_grants', grantee: 'uts_app' },
@@ -882,20 +883,14 @@ describe('functions', () => {
       { routine: 'revoke_runtime_delegation', grantee: 'uts_app' },
       { routine: 'revoke_web_device', grantee: 'uts_app' },
       { routine: 'revoke_work_source', grantee: 'uts_app' },
-      { routine: 'role_allows_scopes', grantee: 'uts_app' },
       { routine: 'save_guided_signin_continuation', grantee: 'uts_app' },
       { routine: 'save_third_party_client', grantee: 'uts_app' },
-      { routine: 'scope_audiences', grantee: 'uts_app' },
-      { routine: 'scope_org_roles', grantee: 'uts_app' },
-      { routine: 'scopes_need_step_up', grantee: 'uts_app' },
-      { routine: 'select_token_scopes', grantee: 'uts_app' },
       { routine: 'selected_org_mobile_grant_is_current', grantee: 'uts_app' },
       { routine: 'settle_code_attestation', grantee: 'uts_app' },
       { routine: 'settle_guided_provider_callback', grantee: 'uts_app' },
       { routine: 'sso_app_organization', grantee: 'uts_app' },
       { routine: 'start_email_sign_in', grantee: 'uts_app' },
       { routine: 'start_sign_in_flow', grantee: 'uts_app' },
-      { routine: 'subject_revoked_since', grantee: 'uts_app' },
       { routine: 'sync_credential_removal', grantee: 'uts_app' },
       { routine: 'sync_org_membership', grantee: 'uts_app' },
       { routine: 'sync_primary_email', grantee: 'uts_app' },

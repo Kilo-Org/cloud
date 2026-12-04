@@ -1,20 +1,17 @@
-import { audienceOfScope } from '@kilocode/uts-contracts';
+import { audienceOfScope, UtsScopeSchema, utsScopeEntry } from '@kilocode/uts-contracts';
 import { and, eq, gt, isNotNull, isNull, lte, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { UtsDb } from '../db/client';
-import { ORG_ROLES } from '../db/enums';
-import { accounts, authorizationCodes, browserSessions, orgMemberships, orgSsoPolicies, stepUps } from '../db/schema';
+import { accounts, authorizationCodes, browserSessions, stepUps } from '../db/schema';
+import { roleAllowsScopes, selectTokenScopes } from '../grants/refresh-queries';
+import { orgRequirementMet } from '../subjects/selected-sso';
 import { accessTokenLifetimeSeconds } from '../token/mint';
 import { writeSessionAudit } from './session-audit';
-import { acceptClientAssertion, byteaParameter } from './session-queries';
+import { acceptClientAssertion, byteaParameter, readSessionAuthority, subjectNotRevoked } from './session-queries';
 import type { BridgeInput, BridgeResult, WebCodeInput, WebCodeResult, WebSession } from './store';
 
 const clock = z.object({ at: z.string() });
-const choice = z.discriminatedUnion('outcome', [
-  z.object({ outcome: z.literal('ok'), scopes: z.array(z.string()) }),
-  z.object({ outcome: z.enum(['invalid_scope', 'invalid_target']) }),
-]);
-const roleCheck = z.object({ role: z.enum(ORG_ROLES).nullable(), org_allowed: z.boolean(), scope_allowed: z.boolean() });
+const scopeSet = z.array(UtsScopeSchema).min(1).max(64);
 
 export function currentHandleSession(row: typeof browserSessions.$inferSelect): WebSession {
   const current = z.object({
@@ -67,25 +64,18 @@ export async function exchangeWebCode(tx: UtsDb, input: WebCodeInput): Promise<W
   )).for('update');
   if (!code?.browserSessionId) return { outcome: 'invalid_grant' };
   const retry = code.status === 'consumed';
-  const chosen = choice.parse((await tx.execute(sql`SELECT * FROM uts.select_token_scopes(
-    ${sql.param(code.scopes)}::text[], ${sql.param(input.scopes)}::text[], ${sql.param(input.resources)}::text[])`)).rows[0]);
+  const chosen = selectTokenScopes(code.scopes, input);
   if (chosen.outcome !== 'ok') return { outcome: chosen.outcome };
-  const [stepUp] = await tx.select({ needed: sql<boolean>`uts.scopes_need_step_up(${sql.param(chosen.scopes)}::text[])` }).from(accounts).where(eq(accounts.id, code.accountId));
-  if (stepUp?.needed) return { outcome: 'invalid_scope' };
-  const { rows: [authority] } = await tx.execute(sql`SELECT ${orgMemberships.role} AS role,
-    uts.org_requirement_met(${code.orgId}::uuid, ${orgMemberships.status}, ${orgSsoPolicies.enforcement}, ${sql.param(code.amr)}::uts.auth_method[]) IS TRUE AS org_allowed,
-    uts.role_allows_scopes(${sql.param(chosen.scopes)}::text[], ${orgMemberships.role}) AS scope_allowed
-    FROM ${accounts} LEFT JOIN ${orgMemberships} ON ${orgMemberships.accountId} = ${accounts.id} AND ${orgMemberships.orgId} = ${code.orgId}::uuid
-    LEFT JOIN ${orgSsoPolicies} ON ${orgSsoPolicies.orgId} = ${orgMemberships.orgId}
-    WHERE ${accounts.id} = ${code.accountId} AND ${accounts.status} = 'active'`);
-  if (!authority) return { outcome: 'invalid_grant' };
-  const checked = roleCheck.parse(authority);
-  if (!checked.org_allowed) return { outcome: 'invalid_grant' };
-  if (!checked.scope_allowed) return { outcome: 'invalid_scope' };
+  if (chosen.scopes.some(scope => utsScopeEntry(scope)?.stepUp)) return { outcome: 'invalid_scope' };
+  const authority = await readSessionAuthority(tx, code.accountId, code.orgId);
+  if (authority?.status !== 'active' || !orgRequirementMet(code.orgId, authority.membership, authority.enforcement, code.amr)) {
+    return { outcome: 'invalid_grant' };
+  }
+  if (!roleAllowsScopes(chosen.scopes, authority.role)) return { outcome: 'invalid_scope' };
   const [session] = await tx.select().from(browserSessions).where(and(
     eq(browserSessions.id, code.browserSessionId), eq(browserSessions.accountId, code.accountId),
     eq(browserSessions.status, 'active'), gt(browserSessions.idleExpiresAt, sql`now()`), gt(browserSessions.expiresAt, sql`now()`),
-    sql`NOT uts.subject_revoked_since(${browserSessions.accountId}, ${browserSessions.createdAt})`,
+    subjectNotRevoked(tx, browserSessions.accountId, browserSessions.createdAt),
     retry ? eq(browserSessions.handleHash, handleHash) : undefined
   )).for('update');
   if (!session) return { outcome: 'invalid_grant' };
@@ -109,7 +99,7 @@ export async function exchangeWebCode(tx: UtsDb, input: WebCodeInput): Promise<W
       rotation: retry ? 'code_retry' : 'session_handle', codeRef: codeHash.toString('base64url').slice(0, 8),
       handleRef: handleHash.toString('base64url').slice(0, 8), org: code.orgId },
   });
-  return { outcome: 'issued', ...minted, orgRole: checked.role, orgId: code.orgId };
+  return { outcome: 'issued', ...minted, orgRole: authority.role, orgId: code.orgId };
 }
 
 export async function bridgeLegacySession(tx: UtsDb, input: BridgeInput): Promise<BridgeResult> {
@@ -117,12 +107,12 @@ export async function bridgeLegacySession(tx: UtsDb, input: BridgeInput): Promis
   if (!(await acceptClientAssertion(tx, assertion.jkt, assertion.jti, assertion.expiresAt))) return { outcome: 'assertion_replay' };
   if (!(await acceptClientAssertion(tx, subjectToken.jkt, subjectToken.jti, subjectToken.expiresAt))) return { outcome: 'invalid_grant' };
   const legacyTime = sql`least(${input.authTime.toISOString()}::timestamptz, now())`;
-  const scopeSet = sql`${sql.param(input.scopes)}::text[]`;
-  const [live] = await tx.select({ allowed: sql<boolean>`uts.is_scope_set(${scopeSet})
-    AND uts.role_allows_scopes(${scopeSet}, NULL) AND NOT uts.scopes_need_step_up(${scopeSet})` }).from(accounts)
-    .where(and(eq(accounts.id, input.accountId), eq(accounts.status, 'active'), sql`NOT uts.subject_revoked_since(${accounts.id}, ${legacyTime})`));
+  const [live] = await tx.select({ id: accounts.id }).from(accounts)
+    .where(and(eq(accounts.id, input.accountId), eq(accounts.status, 'active'), subjectNotRevoked(tx, accounts.id, legacyTime)));
   if (!live) return { outcome: 'invalid_grant' };
-  if (!live.allowed) return { outcome: 'invalid_scope' };
+  if (!scopeSet.safeParse(input.scopes).success ||
+      input.scopes.some((scope, index) => (index > 0 && input.scopes[index - 1] >= scope) || utsScopeEntry(scope)?.stepUp) ||
+      !roleAllowsScopes(input.scopes, null)) return { outcome: 'invalid_scope' };
   const amr: (typeof browserSessions.$inferInsert)['amr'] = input.sso === null ? ['legacy_session'] : ['legacy_session', 'sso'];
   const hash = byteaParameter(input.handleHash);
   await tx.execute(sql`INSERT INTO ${browserSessions} (account_id, auth_time, amr, idle_expires_at,

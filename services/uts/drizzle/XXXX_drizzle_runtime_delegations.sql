@@ -36,16 +36,3 @@ CREATE TRIGGER bot_runtime_retirement_feed
 AFTER UPDATE OF revoked_at ON uts.bot_runtime_delegations
 FOR EACH ROW WHEN (OLD.revoked_at IS NULL AND NEW.revoked_at IS NOT NULL)
 EXECUTE FUNCTION uts.feed_retired_bot_runtime_lease();
-
-REVOKE EXECUTE ON FUNCTION
-  uts.create_runtime_delegation(text, text, text, uuid, uuid, text, timestamptz, uuid, text, text, text, integer, uuid, timestamptz, integer, bytea, timestamptz),
-  uts.renew_runtime_delegation(text, text, uuid, integer, bytea, timestamptz, integer),
-  uts.revoke_runtime_delegation(text, text, uuid),
-  uts.register_bot_runtime_delegation(text, uuid, uuid, text, text, uuid, text, timestamptz, text, timestamptz, integer, bytea),
-  uts.read_bot_runtime_delegation(text, uuid),
-  uts.renew_bot_runtime_delegation(text, uuid, integer, bytea, timestamptz),
-  uts.revoke_bot_runtime_delegation(text, uuid),
-  uts.register_automation_runtime_delegation(text, uuid, jsonb, timestamptz, text, timestamptz, integer, bytea),
-  uts.renew_automation_runtime_delegation(text, uuid, integer, bytea, timestamptz),
-  uts.read_workspace_runtime_link(text, uuid)
-FROM uts_app;

@@ -214,12 +214,27 @@ describe('invalidateOrganizationSessionAccess, sts', () => {
 });
 
 describe('invalidateOrganizationSessionAccess, legacy and refused', () => {
-  test.each([
-    ['Vercel production', PRODUCTION],
-    ['staging', STAGING],
-  ])('%s keeps the internal secret when the switch is unset', async (_name, runtime) => {
+  for (const auth of [undefined, 'legacy'] as const) {
+    test(`Vercel production pins STS even when the switch is ${auth ?? 'unset'}`, async () => {
+      mockFetch.mockResolvedValue(new Response(null, { status: 204 }));
+      mockTokenGet.mockResolvedValue(TOKEN);
+      const client = await loadClient({ auth });
+      await client.invalidateOrganizationSessionAccess(USER_ID, ORGANIZATION_ID);
+
+      expect(mockTokenGet.mock.calls[0]?.[0]).toEqual({
+        audience: 'session-ingest',
+        scope: 'session-ingest:session-access.invalidate',
+      });
+      const init = mockFetch.mock.calls[0]?.[1];
+      expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${TOKEN}`);
+      expect(new Headers(init?.headers).has('x-internal-secret')).toBe(false);
+      expect(init?.redirect).toBe('error');
+    });
+  }
+
+  test('staging keeps the internal secret when the switch is unset', async () => {
     mockFetch.mockResolvedValue(new Response(null, { status: 204 }));
-    const client = await loadClient({ runtime, url: 'https://ingest.example.test' });
+    const client = await loadClient({ runtime: STAGING, url: 'https://ingest.example.test' });
     await client.invalidateOrganizationSessionAccess(USER_ID, ORGANIZATION_ID);
     const init = mockFetch.mock.calls[0]?.[1];
     expect(new Headers(init?.headers).get('x-internal-secret')).toBe(SECRET);
@@ -228,7 +243,7 @@ describe('invalidateOrganizationSessionAccess, legacy and refused', () => {
   });
 
   test.each([
-    ['an invalid switch', { auth: 'dual' }, 'invalid_auth'],
+    ['an invalid switch', { auth: 'dual', runtime: STAGING }, 'invalid_auth'],
     ['sts on staging', { auth: 'sts', runtime: STAGING }, 'sts_production_only'],
     [
       'sts to a plaintext URL',

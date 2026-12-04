@@ -81,6 +81,22 @@ describe('PUT /api/code-indexing/upsert-by-file', () => {
     expect(mockedGetIndexStorage).not.toHaveBeenCalled();
   });
 
+  test('refuses a UTS upload that changes the bound organization in the multipart body', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      authFailedResponse: null,
+      user: { id: 'fixture-account' },
+      userBearerFamily: 'uts',
+      organizationId: 'd142fe1b-24b6-4b70-b503-002fd0867a3c',
+    } as never);
+
+    const response = await PUT(upload());
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
+    expect(mockedEnsureOrganizationAccessAndFetchOrg).not.toHaveBeenCalled();
+    expect(mockedGetIndexStorage).not.toHaveBeenCalled();
+  });
+
   test('admits organization staff as a write of this request and passes its refusal through before any index change', async () => {
     const admin = { id: 'admin-1', is_admin: true };
     mockedGetUserFromAuth.mockResolvedValue({

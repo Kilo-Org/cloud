@@ -37,7 +37,9 @@
     "STS_ENVIRONMENT": "production",
     "STS_RESOURCE_ORIGIN": "https://ingest.kilosessions.ai",
     "SESSION_INGEST_ACCOUNT_ERASURE_ACCEPT": "sts-only",
-    "SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT": "legacy-and-sts",
+    // Strict: both web routes require the route-scoped `web` STS bearer beside the user proof
+    // and refuse the shared secret. Roll back by restoring `legacy-and-sts`.
+    "SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT": "sts-only",
     "SESSION_INGEST_LIVE_ROSTER": "on",
   },
   "observability": {

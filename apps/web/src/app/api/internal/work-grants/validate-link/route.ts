@@ -39,7 +39,6 @@ import {
   UTS_WORK_GRANT_LINK_SCOPE,
   UtsGitHubForgeRetirementTargetSchema,
   WorkGrantLinkSchema,
-  WorkGrantRevokeSchema,
   WebWorkGrantRevokeSchema,
 } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -67,6 +66,22 @@ const knownInstallation = alias(installations, 'known_installation');
 
 type WorkGrantLink = z.infer<typeof WorkGrantLinkSchema>;
 const LinkRequest = WorkGrantLinkSchema.or(WebWorkGrantRevokeSchema);
+/**
+ * A retirement target this app has removed. Its shape is still a syntactically valid revoke, so it
+ * reads as a miss (404) rather than a malformed request; any other unretirable target is invalid.
+ */
+const RemovedWorkGrantRevokeSchema = z.strictObject({
+  grant_id: z.uuid(),
+  target: z.templateLiteral(['gitlab-credential:', z.uuid()]),
+});
+/**
+ * A retirement target this app has removed. Its shape is still a syntactically valid revoke, so it
+ * reads as a miss (404) rather than a malformed request; any other unretirable target is invalid.
+ */
+const RemovedWorkGrantRevokeSchema = z.strictObject({
+  grant_id: z.uuid(),
+  target: z.templateLiteral(['gitlab-credential:', z.uuid()]),
+});
 
 function reviewIntegrationId(root: string) {
   return root.slice('review-installation:'.length);
@@ -415,8 +430,10 @@ export async function POST(request: Request): Promise<Response> {
   const input = LinkRequest.safeParse(body);
   if (!input.success) {
     // A revoke for a target the web app no longer retires is a miss, not a malformed request.
-    const revoke = WorkGrantRevokeSchema.safeParse(body);
-    return revoke.success
+    const revoke =
+      WebWorkGrantRevokeSchema.safeParse(body).success ||
+      RemovedWorkGrantRevokeSchema.safeParse(body).success;
+    return revoke
       ? Response.json({ error: 'not_found' }, { status: 404, headers: NO_STORE })
       : Response.json({ error: 'invalid_request' }, { status: 400, headers: NO_STORE });
   }

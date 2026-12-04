@@ -493,7 +493,9 @@ describe('Session Ingest personal rename relay', () => {
         STS_ENVIRONMENT: 'production',
       })
     );
-    expect(scopesSupported.parse(await stsOnly.json()).scopes_supported).not.toContain(
+    // Strict is an STS receiver too: the scope is advertised exactly when the workload proof
+    // can be verified.
+    expect(scopesSupported.parse(await stsOnly.json()).scopes_supported).toContain(
       'session-ingest:sessions.rename-notify'
     );
     // A mixed mode without a valid STS environment/origin is not ready either.
@@ -514,7 +516,7 @@ describe('Session Ingest personal rename relay', () => {
     const renameBearer = await mutationBearer('session-ingest:sessions.rename-notify');
     const service = await renameServiceBearer();
     const path = `/api/session/${id}/rename-notify`;
-    // `sts-only` is a later step: the scoped arm refuses until the shared legacy flows migrate.
+    // Strict admits the scoped arm through the same STS workload proof.
     expect(
       (
         await request(
@@ -528,7 +530,7 @@ describe('Session Ingest personal rename relay', () => {
           })
         )
       ).status
-    ).toBe(401);
+    ).toBe(200);
     expect((await request(path, renameBearer, rename('T'))).status).toBe(401);
     // Selected arm without the STS workload proof refuses before touching the session.
     expect((await request(path, renameBearer, rename('T'), renameEnv())).status).toBe(401);

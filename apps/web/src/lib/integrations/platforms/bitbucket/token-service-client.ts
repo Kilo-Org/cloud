@@ -7,12 +7,18 @@ import type { GitTokenRoute } from '@kilocode/worker-utils/git-token-assertion';
 import { GIT_TOKEN_SERVICE_API_URL } from '@kilocode/web-shared/lib/config.server';
 import { gitTokenServiceAuth } from '../git-token-service-auth';
 import { mintGitForgeToken } from '../git-forge-grants';
-import { bitbucketCodeReviewIssuer, liveBitbucketCodeReviewGrant } from './code-review-grant';
+import {
+  bitbucketCodeReviewIssuer,
+  liveBitbucketCodeReviewGrant,
+  type BitbucketCodeReviewWorkspaceIdentity,
+} from './code-review-grant';
 import {
   forgeTokenServiceOrigin,
   mintForgeAccountToken,
   type ForgeBrowserSession,
 } from './forge-token-mint';
+
+export type { BitbucketCodeReviewWorkspaceIdentity };
 
 export const BitbucketRepositorySchema = z
   .object({
@@ -268,12 +274,6 @@ export type BitbucketPullRequestResult = z.infer<typeof BitbucketPullRequestResu
 export type BitbucketWorkspaceWebhook = z.infer<typeof BitbucketWorkspaceWebhookSchema>;
 export type BitbucketEnsureWebhookResult = z.infer<typeof BitbucketEnsureWebhookResultSchema>;
 export type BitbucketDeleteWebhookResult = z.infer<typeof BitbucketDeleteWebhookResultSchema>;
-
-export type BitbucketCodeReviewWorkspaceIdentity = {
-  integrationId: string;
-  workspaceUuid: string;
-  workspaceSlug: string;
-};
 
 export type BitbucketCodeReviewRepositoryIdentity = {
   repositoryUuid: string;

@@ -1,4 +1,5 @@
 import { NextRequest } from 'next/server';
+import { captureMessage } from '@sentry/nextjs';
 import { checkRateLimit } from '@vercel/firewall';
 import type { Organization, User } from '@kilocode/db/schema';
 import {
@@ -12,15 +13,24 @@ import { createPagesMemberSearchProof } from '@/lib/pages-auth/pages-member-sear
 import { POST } from './route';
 
 jest.mock('@vercel/firewall');
+jest.mock('@sentry/nextjs');
 
 const mockCheckRateLimit = jest.mocked(checkRateLimit);
+const mockCaptureMessage = jest.mocked(captureMessage);
 
-const PAGES = 'pages';
+/** The retired production deployment; no longer a client. */
+const PAGES_RETIRED = 'pages';
 const PAGES_DEV = 'pages-dev';
+/** The retired production secret, kept configured to prove it buys nothing. */
 const SECRET = 'p'.repeat(40);
+/** The configured pages-dev deployment secret. */
 const DEV_SECRET = 'd'.repeat(40);
 
-function call(body: unknown, secret: string | null = SECRET) {
+function call(
+  body: unknown,
+  secret: string | null = DEV_SECRET,
+  extraHeaders: Record<string, string> = {}
+) {
   return POST(
     new NextRequest('http://localhost:3000/api/pages-auth/organization-members', {
       method: 'POST',
@@ -28,6 +38,7 @@ function call(body: unknown, secret: string | null = SECRET) {
       headers: {
         'Content-Type': 'application/json',
         ...(secret === null ? {} : { Authorization: `Bearer ${secret}` }),
+        ...extraHeaders,
       },
     })
   );
@@ -39,10 +50,10 @@ let colleague: User;
 
 async function searchBody(overrides: Record<string, unknown> = {}) {
   return {
-    audience: PAGES,
+    audience: PAGES_DEV,
     searcher_id: searcher.id,
     organization_id: organization.id,
-    proof: await createPagesMemberSearchProof({ userId: searcher.id, audience: PAGES }),
+    proof: await createPagesMemberSearchProof({ userId: searcher.id, audience: PAGES_DEV }),
     query: 'jes',
     ...overrides,
   };
@@ -51,7 +62,6 @@ async function searchBody(overrides: Record<string, unknown> = {}) {
 function setMemberSearch(value: string | undefined) {
   jest.replaceProperty(process, 'env', {
     ...process.env,
-    PAGES_AUTH_SECRET: SECRET,
     PAGES_DEV_AUTH_SECRET: DEV_SECRET,
     PAGES_MEMBER_SEARCH_ENABLED: value,
   });
@@ -85,9 +95,9 @@ describe('POST /api/pages-auth/organization-members', () => {
       setMemberSearch(value);
 
       for (const [body, secret] of [
-        [await searchBody(), SECRET],
+        [await searchBody(), DEV_SECRET],
         [await searchBody(), null],
-        ['not json', SECRET],
+        ['not json', DEV_SECRET],
       ] as const) {
         const response = await call(body, secret);
         expect(response.status).toBe(404);
@@ -150,10 +160,11 @@ describe('POST /api/pages-auth/organization-members', () => {
   });
 
   test.each([
-    ['no secret', null, PAGES],
-    ['a wrong secret', 'w'.repeat(40), PAGES],
-    ['another deployment secret', DEV_SECRET, PAGES],
-    ['an unknown audience', SECRET, 'pages-other'],
+    ['no secret', null, PAGES_DEV],
+    ['a wrong secret', 'w'.repeat(40), PAGES_DEV],
+    ['the retired production secret', SECRET, PAGES_DEV],
+    ['the retired production deployment', DEV_SECRET, PAGES_RETIRED],
+    ['an unknown audience', DEV_SECRET, 'pages-other'],
   ])(
     'refuses %s with 401 invalid_client before any rate limit',
     async (_label, secret, audience) => {
@@ -167,9 +178,13 @@ describe('POST /api/pages-auth/organization-members', () => {
 
   test('refuses a proof for another person, another deployment, or another purpose', async () => {
     const proofs = [
-      await createPagesMemberSearchProof({ userId: colleague.id, audience: PAGES }),
-      await createPagesMemberSearchProof({ userId: searcher.id, audience: PAGES_DEV }),
-      await createPagesAuthCode({ userId: searcher.id, audience: PAGES, state: 'A'.repeat(43) }),
+      await createPagesMemberSearchProof({ userId: colleague.id, audience: PAGES_DEV }),
+      await createPagesMemberSearchProof({ userId: searcher.id, audience: PAGES_RETIRED }),
+      await createPagesAuthCode({
+        userId: searcher.id,
+        audience: PAGES_DEV,
+        state: 'A'.repeat(43),
+      }),
     ];
 
     for (const proof of proofs) {
@@ -185,7 +200,7 @@ describe('POST /api/pages-auth/organization-members', () => {
     const response = await call(
       await searchBody({
         searcher_id: kiloAdmin.id,
-        proof: await createPagesMemberSearchProof({ userId: kiloAdmin.id, audience: PAGES }),
+        proof: await createPagesMemberSearchProof({ userId: kiloAdmin.id, audience: PAGES_DEV }),
       })
     );
 
@@ -199,9 +214,9 @@ describe('POST /api/pages-auth/organization-members', () => {
     expect(mockCheckRateLimit.mock.calls).toEqual([
       [
         'pages-member-search-searcher',
-        expect.objectContaining({ rateLimitKey: `${PAGES}:${searcher.id}` }),
+        expect.objectContaining({ rateLimitKey: `${PAGES_DEV}:${searcher.id}` }),
       ],
-      ['pages-member-search-deployment', expect.objectContaining({ rateLimitKey: PAGES })],
+      ['pages-member-search-deployment', expect.objectContaining({ rateLimitKey: PAGES_DEV })],
     ]);
   });
 
@@ -238,6 +253,72 @@ describe('POST /api/pages-auth/organization-members', () => {
 
     expect(response.status).toBe(503);
     expect(await response.json()).toEqual({ error: 'RATE_LIMIT_UNAVAILABLE' });
+  });
+
+  test('passes only routing headers to checkRateLimit without authorization, cookie, or request', async () => {
+    const response = await call(await searchBody(), DEV_SECRET, {
+      host: 'app.kilo.ai',
+      'x-real-ip': '203.0.113.15',
+      'x-forwarded-for': '203.0.113.15, 10.0.0.2',
+      cookie: 'session=secret-cookie',
+    });
+
+    expect(response.status).toBe(200);
+    expect(mockCheckRateLimit).toHaveBeenCalledTimes(2);
+    for (const [, options] of mockCheckRateLimit.mock.calls) {
+      expect(options).not.toHaveProperty('request');
+      expect(options?.headers).toEqual({
+        host: 'app.kilo.ai',
+        'x-real-ip': '203.0.113.15',
+        'x-forwarded-for': '203.0.113.15, 10.0.0.2',
+      });
+      expect(options?.headers).not.toHaveProperty('authorization');
+      expect(options?.headers).not.toHaveProperty('cookie');
+    }
+  });
+
+  test('fails closed with 503 and reports to Sentry when checkRateLimit throws', async () => {
+    mockCheckRateLimit.mockRejectedValueOnce(
+      new Error("Unexpected rate-limit API response status 'pages-member-search-searcher': 500")
+    );
+
+    const response = await call(await searchBody());
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('retry-after')).toBeNull();
+    expect(await response.json()).toEqual({ error: 'RATE_LIMIT_UNAVAILABLE' });
+    expect(mockCaptureMessage).toHaveBeenCalledWith(
+      "Firewall rate limit 'pages-member-search-searcher' request failed",
+      { level: 'error', tags: { source: 'pages_member_search_searcher' } }
+    );
+
+    mockCheckRateLimit
+      .mockResolvedValueOnce({ rateLimited: false })
+      .mockRejectedValueOnce(new Error('network error'));
+
+    const deploymentFailed = await call(await searchBody());
+
+    expect(deploymentFailed.status).toBe(503);
+    expect(deploymentFailed.headers.get('retry-after')).toBeNull();
+    expect(await deploymentFailed.json()).toEqual({ error: 'RATE_LIMIT_UNAVAILABLE' });
+    expect(mockCaptureMessage).toHaveBeenCalledWith(
+      "Firewall rate limit 'pages-member-search-deployment' request failed",
+      { level: 'error', tags: { source: 'pages_member_search_deployment' } }
+    );
+  });
+
+  test('fails closed with 503 without Retry-After when the firewall responds blocked', async () => {
+    mockCheckRateLimit.mockResolvedValueOnce({ rateLimited: true, error: 'blocked' });
+
+    const response = await call(await searchBody());
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('retry-after')).toBeNull();
+    expect(await response.json()).toEqual({ error: 'RATE_LIMIT_UNAVAILABLE' });
+    expect(mockCaptureMessage).toHaveBeenCalledWith(
+      "Firewall rate limit 'pages-member-search-searcher' could not be evaluated",
+      { level: 'error', tags: { source: 'pages_member_search_searcher' } }
+    );
   });
 
   test('spends no rate limit on an invalid proof', async () => {

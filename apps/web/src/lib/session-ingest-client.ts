@@ -100,12 +100,14 @@ const SESSION_INGEST_PRODUCTION_ORIGIN = 'https://ingest.kilosessions.ai';
 
 /**
  * `SESSION_INGEST_SENDER_AUTH` (`service-sender-auth.ts`), the credential of
- * web's service-only calls to Session Ingest: `legacy` sends the internal API
- * secret in `X-Internal-Secret`, as before (also when unset); explicit `sts`
- * sends only a `SESSION_INGEST_INVALIDATE_SCOPE` token.
+ * web's service-only calls to Session Ingest: Vercel production always sends
+ * only a `SESSION_INGEST_INVALIDATE_SCOPE` token. The switch governs the other
+ * deployments only: `legacy` sends the internal API secret in
+ * `X-Internal-Secret`, as before (also when unset), and explicit `sts` sends
+ * the token.
  */
 const sessionIngestSender = resolveServiceSenderAuth({
-  auth: SESSION_INGEST_SENDER_AUTH,
+  auth: process.env.VERCEL_ENV === 'production' ? 'sts' : SESSION_INGEST_SENDER_AUTH,
   url: SESSION_INGEST_WORKER_URL,
   productionOrigin: SESSION_INGEST_PRODUCTION_ORIGIN,
   runtime: process.env,

@@ -33,6 +33,7 @@ import {
 } from './paid-benchmark-plan';
 import {
   STS_WEB_AUTO_ROUTING_POOL_PINS_WRITE,
+  productionWebInternalAuth,
   webInternalCredential,
   type WebInternalAuthEnv,
 } from '@kilocode/worker-utils/web-internal-credential';
@@ -44,6 +45,7 @@ export type PaidBillingEnv = WebInternalAuthEnv & {
   BENCH_DB: D1Database;
   KILO_WEB_API_BASE_URL: string;
   INTERNAL_API_SECRET_PROD: SecretsStoreSecret;
+  STS_ENVIRONMENT?: string;
 };
 
 async function deliverPaidPoolPins(
@@ -52,12 +54,16 @@ async function deliverPaidPoolPins(
   fetchImpl: typeof fetch = fetch,
   ctx?: SecretsExecutionContext
 ): Promise<{ ok: true; response: CustomRouterPoolPinsResponse } | { ok: false; error: string }> {
-  // The internal secret unless `WEB_INTERNAL_AUTH=sts`, then a `web:auto-routing.pool-pins.write`
-  // STS token. Without one the intent stays pending for a later drain.
-  const credential = await webInternalCredential(env, STS_WEB_AUTO_ROUTING_POOL_PINS_WRITE, {
-    header: 'x-internal-api-key',
-    secret: () => readAutoRoutingBenchmarkSecret(env, 'INTERNAL_API_SECRET', ctx),
-  });
+  // Production pins `sts`; elsewhere `WEB_INTERNAL_AUTH` selects the internal secret or a
+  // `web:auto-routing.pool-pins.write` STS token. Without one the intent stays pending.
+  const credential = await webInternalCredential(
+    productionWebInternalAuth(env, env.STS_ENVIRONMENT === 'production'),
+    STS_WEB_AUTO_ROUTING_POOL_PINS_WRITE,
+    {
+      header: 'x-internal-api-key',
+      secret: () => readAutoRoutingBenchmarkSecret(env, 'INTERNAL_API_SECRET', ctx),
+    }
+  );
   if (credential.kind === 'unavailable') {
     return { ok: false, error: `pool pins credential ${credential.reason}` };
   }

@@ -740,6 +740,14 @@ test('leaves the session share signing secret to the strict local profile', () =
   assert.deepEqual(rendered.secrets_store_secrets, []);
 });
 
+test('keeps the session-ingest web routes on the dual receiver locally', () => {
+  const { vars } = renderStrictWorker('services/session-ingest');
+  // The local launcher labels the receiver staging and pins no canonical resource origin, so the
+  // strict production value would answer both web routes with 500 server_misconfigured.
+  assert.equal(vars.STS_ENVIRONMENT, 'staging');
+  assert.equal(vars.SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT, 'legacy-and-sts');
+});
+
 test('applies generation only to the annotated Secrets Store binding', () => {
   const repo = createAnnotatedSecretRepo({
     rootSecretBinding: `{
@@ -988,6 +996,14 @@ test('points the strict local auto routing worker at the local gateway', () => {
   assert.deepEqual(rendered.secrets_store_secrets, []);
   // Legacy `*_AUTH` switches are dropped rather than inherited.
   for (const value of Object.values(rendered.vars)) assert.notEqual(value, 'legacy');
+});
+
+test('runs the local benchmark Web mint on the shared secret, not the production STS proof', () => {
+  const { vars } = renderStrictWorker('services/auto-routing-benchmark');
+  // The renderer rewrites KILO_WEB_API_BASE_URL to loopback, where the STS sender would refuse
+  // the mint, so production's `sts` switch is dropped and the worker sends the shared secret.
+  assert.equal(vars.BENCHMARK_BOT_MINT_SENDER_AUTH, undefined);
+  assert.equal(vars.KILO_WEB_API_BASE_URL, `http://localhost:${getService('nextjs').port}`);
 });
 
 test('renders kilo-chat without local Secrets Store bindings', () => {

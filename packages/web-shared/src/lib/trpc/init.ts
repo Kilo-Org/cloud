@@ -162,6 +162,11 @@ export type TRPCContext = {
    */
   userBearerSid?: string;
   /**
+   * The signed `org` a verified UTS bearer bound to this request, in canonical spelling: the
+   * route's own organization. Absent for a personal UTS token and every legacy credential.
+   */
+  organizationId?: string;
+  /**
    * Step-up state measured by `adminProcedure` for a request proof, so a
    * specialized guard chained on it can reuse the result instead of
    * evaluating twice.
@@ -405,6 +410,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     scopedUtsBrowserSession,
     userBearerFamily,
     orgPendingInteractionsGrant,
+    organizationId,
     userBearerSid,
     utsGrant,
     authFailedResponse,
@@ -463,6 +469,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     ...(scopedUtsBrowserSession === true && { scopedUtsBrowserSession }),
     userBearerFamily,
     ...(orgPendingInteractionsGrant !== undefined && { orgPendingInteractionsGrant }),
+    ...(organizationId !== undefined && { organizationId }),
     ...(userBearerSid !== undefined && { userBearerSid }),
     ...(userBearerFamily === 'uts' && utsGrant !== undefined && { utsGrant }),
     ...(userBearerFamily === 'uts' &&

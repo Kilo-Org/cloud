@@ -61,7 +61,6 @@ interface __BaseEnv_Env {
 	TOOL_CGROUP_SERVER_CPU_WEIGHT?: "75";
 	SECRETS_SOURCE?: "sts";
 	KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED?: "true";
-	WEBHOOK_AGENT_INGEST?: Fetcher /* cloudflare-webhook-agent-ingest */;
 	SECURITY_AUTO_ANALYSIS?: Fetcher /* security-auto-analysis */;
 	STS?: Service /* entrypoint SecretsBroker from sts */;
 }

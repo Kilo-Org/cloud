@@ -15,6 +15,8 @@ import { accounts, orgMemberships } from '../db/schema';
 import { lockAccount, lockMembership, lockSubject } from '../subjects/authority-locks';
 import { botAccountRevoked } from './revocation';
 
+type InternalBotEnsure = (bot: EnsurableInternalBot) => Promise<InternalBotAccountResponse | null>;
+
 async function admitWebBotProvision(request: Request, verify: ServiceTokenVerifier) {
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
@@ -41,7 +43,7 @@ export async function handleInternalBotAccount(
   request: Request,
   mode: string | undefined,
   verify: ServiceTokenVerifier,
-  ensure: ((bot: EnsurableInternalBot) => Promise<InternalBotAccountResponse | null>) | null
+  ensure: InternalBotEnsure | null
 ): Promise<Response> {
   if (mode !== 'on') return jsonResponse({ error: 'not_found' }, 404);
   const refusal = await admitWebBotProvision(request, verify);
@@ -65,22 +67,25 @@ export async function handleInternalBotAccount(
 
 export async function handleCiBotAccount(
   request: Request,
-  payerOrganizationId: string | undefined,
+  payerOrganizationIds: ReadonlyArray<string | undefined>,
   verify: ServiceTokenVerifier,
   ensure: ((organizationId: string) => Promise<boolean>) | null
 ): Promise<Response> {
-  const payer = CiBotAccountInputSchema.safeParse({ organizationId: payerOrganizationId });
-  if (!payer.success) return jsonResponse({ error: 'not_found' }, 404);
+  const payers = payerOrganizationIds.flatMap(payerOrganizationId => {
+    const payer = CiBotAccountInputSchema.safeParse({ organizationId: payerOrganizationId });
+    return payer.success ? [payer.data.organizationId] : [];
+  });
+  if (payers.length === 0) return jsonResponse({ error: 'not_found' }, 404);
   const refusal = await admitWebBotProvision(request, verify);
   if (refusal !== null) return refusal;
   const input = CiBotAccountInputSchema.safeParse(await request.json().catch(() => null));
   if (!input.success) return jsonResponse({ error: 'invalid_request' }, 400);
-  if (input.data.organizationId !== payer.data.organizationId) {
+  if (!payers.includes(input.data.organizationId)) {
     return jsonResponse({ error: 'access_denied' }, 403);
   }
   try {
     if (ensure !== null) {
-      return (await ensure(payer.data.organizationId))
+      return (await ensure(input.data.organizationId))
         ? jsonResponse({ outcome: 'ensured' }, 200)
         : jsonResponse({ error: 'account_unusable' }, 409);
     }

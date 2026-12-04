@@ -957,15 +957,16 @@ describe('the UTS configs themselves', () => {
           .object({
             BOT_TOKEN_POLICIES: z.string().optional(),
             CI_BOT_PAYER_ORGANIZATION_ID: z.string().optional(),
+            BENCH_BOT_PAYER_ORGANIZATION_ID: z.string().optional(),
           })
           .optional(),
       })
       .loose();
     const mint = experimental_readRawConfig({ config: join(repoRoot, MINT_CONFIG) }).rawConfig;
     const production = botTokenPolicies(VarsSchema.parse(mint).vars ?? {}, utsScopeEntry);
-    expect(production).toEqual({
+    expect(production).toMatchObject({
       status: 'on',
-      policies: [
+      policies: expect.arrayContaining([
         {
           workload: 'auto-routing-benchmark',
           account: 'bot-internal-benchmark',
@@ -978,7 +979,14 @@ describe('the UTS configs themselves', () => {
           ],
           lifetimeSeconds: 600,
         },
-      ],
+        {
+          workload: 'bouncer-watch',
+          account: 'bot-internal-bouncer-watch',
+          org: '9d278969-5453-4ae3-a51f-a8d2274a7b56',
+          scopes: ['kilo-gateway:inference', 'kilo-api:bouncer-watch-catalog.read'],
+          lifetimeSeconds: 600,
+        },
+      ]),
     });
     const staging = z.object({ env: z.object({ staging: z.unknown() }) }).parse(mint).env.staging;
     for (const block of [

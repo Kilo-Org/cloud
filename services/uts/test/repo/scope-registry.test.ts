@@ -1,8 +1,8 @@
 import {
-  BITBUCKET_CODE_REVIEW_SCOPES,
   BFF_ATTRIBUTION_RESOURCE_SCOPES,
   BFF_ORG_RESOURCE_SCOPES,
   BFF_PERSONAL_RESOURCE_SCOPES,
+  BITBUCKET_CODE_REVIEW_SCOPES,
   KILO_API_BENCHMARK_CATALOG_SCOPE,
   KILO_API_WATCH_CATALOG_SCOPE,
   KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
@@ -25,7 +25,6 @@ import {
   UTS_FIRST_PARTY_CLIENTS,
   UTS_ORG_ROLES,
   UTS_PATS_MANAGE_SCOPE,
-  UTS_PROBE_READ_SCOPE,
   UTS_SCOPE_REGISTRY,
   UTS_SECURITY_READ_SCOPE,
   type UtsFirstPartyClient,
@@ -85,7 +84,7 @@ describe('the UTS scope registry', () => {
     expect(scopeRegistryProblems(UTS_SCOPE_REGISTRY)).toEqual([]);
   });
 
-  it('lists the scopes the account API and the probe route need, as they need them', () => {
+  it('lists the session-bound account API scopes', () => {
     for (const scope of [UTS_PATS_MANAGE_SCOPE, UTS_BOT_KEYS_MANAGE_SCOPE]) {
       expect(utsScopeEntry(scope)).toMatchObject({
         audience: UTS_ACCOUNT_AUDIENCE,
@@ -96,12 +95,14 @@ describe('the UTS scope registry', () => {
         requiresOrgClaim: false,
       });
     }
-    expect(utsScopeEntry(UTS_PROBE_READ_SCOPE)).toMatchObject({
-      audience: UTS_ACCOUNT_AUDIENCE,
-      allowedClients: ['kilo-cli'],
-      patEligible: true,
-      requiresSession: false,
-    });
+  });
+
+  it('allows only inference on a personal access token', () => {
+    expect(
+      Object.entries(UTS_SCOPE_REGISTRY)
+        .filter(([, entry]) => entry.patEligible)
+        .map(([scope]) => scope)
+    ).toEqual([KILO_GATEWAY_INFERENCE_SCOPE]);
   });
 
   it('lets the CLI and the web BFF hold the credential-manage scopes, and no other client', () => {
@@ -119,16 +120,9 @@ describe('the UTS scope registry', () => {
         expect(clientScopeRefusal([scope], client, utsScopeEntry)).toBe(scope);
       }
     }
-    expect(
-      clientScopeRefusal(
-        [UTS_PROBE_READ_SCOPE],
-        { kind: 'confidential_web', clientId: 'kilo-web' },
-        utsScopeEntry
-      )
-    ).toBe(UTS_PROBE_READ_SCOPE);
   });
 
-  it('lists the Kilo API profile scope for CLI, mobile, browser extension and PATs', () => {
+  it('lists the Kilo API profile scope for CLI, mobile and browser extension access tokens only', () => {
     const entry = utsScopeEntry(KILO_API_PROFILE_READ_SCOPE);
     expect(entry).toEqual({
       audience: 'kilo-api',
@@ -137,7 +131,7 @@ describe('the UTS scope registry', () => {
       subjects: { kind: 'any_user' },
       thirdPartySafe: false,
       stepUp: false,
-      patEligible: true,
+      patEligible: false,
       privileged: false,
       requiresSession: false,
       requiresOrgClaim: false,
@@ -147,7 +141,9 @@ describe('the UTS scope registry', () => {
       consentText: null,
     });
     expect(scopeRegistryProblems({ [KILO_API_PROFILE_READ_SCOPE]: entry ?? base })).toEqual([]);
-    expect(credentialScopeCheck(KILO_API_PROFILE_READ_SCOPE, null)).toEqual({ status: 'allowed' });
+    expect(credentialScopeCheck(KILO_API_PROFILE_READ_SCOPE, null)).toEqual({
+      status: 'not_pat_eligible',
+    });
   });
 
   it('admits the browser extension to the profile, organization, gateway, preference, search and Cloud Agent scopes', () => {
@@ -529,6 +525,11 @@ describe('the UTS scope registry', () => {
       'kilo-api:exa.search',
       'kilo-api:feedback.write',
       'kilo-api:home-widget.use',
+      'kilo-api:indexing.delete',
+      'kilo-api:indexing.enabled',
+      'kilo-api:indexing.manifest',
+      'kilo-api:indexing.search',
+      'kilo-api:indexing.upsert',
       'kilo-api:mcp.call',
       KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
       'kilo-api:mcp.read',

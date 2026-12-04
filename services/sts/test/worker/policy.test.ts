@@ -8,6 +8,7 @@ import {
   STS_SCOPE_REGISTRY,
   STS_UTS_ACCOUNTS_IMPORT,
   STS_UTS_ACCOUNTS_READ,
+  STS_UTS_PAT_LOOKUP,
   STS_UTS_GRANTS_LIVE_READ,
 } from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
@@ -47,8 +48,17 @@ const GATEWAY_STAGING_SCOPES = [
   ...GATEWAY_BASE_SCOPES,
   'web:usage.region-handoff.record',
   'web:claude-billing.payer-state.read',
+  'uts-feed:revocation.read',
+  'uts:pats.lookup',
 ];
-const GATEWAY_STAGING_AUDIENCES = ['usage-ingest', 'o11y', 'ai-gateway-secure-proxy', 'web'];
+const GATEWAY_STAGING_AUDIENCES = [
+  'usage-ingest',
+  'o11y',
+  'ai-gateway-secure-proxy',
+  'web',
+  'uts-feed',
+  'uts',
+];
 
 /**
  * The four database URLs web and ai-gateway read from their own bundles in staging and production
@@ -121,8 +131,8 @@ const WEB_PRODUCTION_SECRETS = [
   'GITLAB_CLIENT_SECRET',
   'GITLAB_PROJECT_WEBHOOK_SIGNING_KEY',
   'GITLAB_PROJECT_WEBHOOK_PREVIOUS_SIGNING_KEY',
+  'GIT_TOKEN_SERVICE_WEB_ASSERTION_KEY',
   'GOOGLE_CLIENT_SECRET',
-  'GOOGLE_WEB_RISK_API_KEY',
   'GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET',
   'GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY',
   'IMPACT_ADVOCATE_AUTH_TOKEN',
@@ -192,6 +202,7 @@ const WEB_PRODUCTION_AUDIENCES = [
   'uts',
   'ai-attribution',
   'uts-feed',
+  'git-token-service',
 ];
 const WEB_PRODUCTION_SCOPES = [
   ...WEB_BASE_SCOPES,
@@ -251,6 +262,14 @@ const WEB_PRODUCTION_SCOPES = [
   'ai-attribution:admin.read',
   'ai-attribution:admin.write',
   'uts-feed:revocation.read',
+  'git-token-service:github-user-authorizations.disconnect',
+  'git-token-service:github-user-authorizations.token',
+  'git-token-service:gitlab-credentials.resolve',
+  'git-token-service:bitbucket.repositories.read',
+  'git-token-service:bitbucket.workspace-access-token',
+  'git-token-service:bitbucket.pull-request.read',
+  'git-token-service:bitbucket.webhooks.ensure',
+  'git-token-service:bitbucket.webhooks.delete',
 ];
 
 /** The shipped ai-gateway policy's audiences and scopes in production. */
@@ -265,6 +284,7 @@ const GATEWAY_PRODUCTION_AUDIENCES = [
   'auto-routing-benchmark',
   'notifications',
   'uts-feed',
+  'uts',
 ];
 const GATEWAY_PRODUCTION_SCOPES = [
   ...GATEWAY_BASE_SCOPES,
@@ -280,6 +300,7 @@ const GATEWAY_PRODUCTION_SCOPES = [
   'auto-routing-benchmark:case-inference',
   'notifications:low-balance.dispatch',
   'uts-feed:revocation.read',
+  'uts:pats.lookup',
 ];
 const GATEWAY_PRODUCTION_SECRETS = [
   ...APP_SECRETS,
@@ -1428,11 +1449,10 @@ secrets: [APP_TWO_SECRET]
       dynamic: [],
       environmentGrants: {},
     });
-    expect(policyFor('staging', 'ai-gateway')?.audiences).not.toContain('uts-feed');
   });
 
   it.each([
-    ['staging', ['web']],
+    ['staging', ['ai-gateway', 'web']],
     ['production', ['ai-gateway', 'web']],
   ] as const)(
     'grants the UTS feed read to exactly the expected workloads in %s',
@@ -1442,6 +1462,17 @@ secrets: [APP_TWO_SECRET]
       const scopes = policies.filter(policy => policy.scopes.includes('uts-feed:revocation.read'));
       expect(audiences.map(policy => policy.workload).sort()).toEqual(expected);
       expect(scopes.map(policy => policy.workload).sort()).toEqual(expected);
+    }
+  );
+
+  it.each(['staging', 'production'] as const)(
+    'grants PAT lookup only to Gateway in %s',
+    environment => {
+      const granted = policyIndex
+        .forEnvironment(environment)
+        .filter(policy => policy.scopes.includes(STS_UTS_PAT_LOOKUP.scope));
+      expect(granted.map(policy => policy.workload)).toEqual(['ai-gateway']);
+      expect(granted[0]?.audiences).toContain(STS_UTS_PAT_LOOKUP.audience);
     }
   );
 });
@@ -1650,6 +1681,14 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'byok-kms:envelope.decrypt': ['ai-gateway', 'web'],
     'ai-attribution:admin.read': ['web'],
     'ai-attribution:admin.write': ['web'],
+    'git-token-service:github-user-authorizations.disconnect': ['web'],
+    'git-token-service:github-user-authorizations.token': ['web'],
+    'git-token-service:gitlab-credentials.resolve': ['web'],
+    'git-token-service:bitbucket.repositories.read': ['web'],
+    'git-token-service:bitbucket.workspace-access-token': ['web'],
+    'git-token-service:bitbucket.pull-request.read': ['web'],
+    'git-token-service:bitbucket.webhooks.ensure': ['web'],
+    'git-token-service:bitbucket.webhooks.delete': ['web'],
   };
   /** The Workers that send C1 tokens over a production-only worker binding. */
   const ACTIVATED = [
@@ -1673,6 +1712,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'web:sts.canary': 'canary',
     'usage-ingest:sts.canary': 'canary',
     'uts-feed:revocation.read': 'UTS',
+    [STS_UTS_PAT_LOOKUP.scope]: 'UTS Gateway PAT lookup',
     'uts:subjects.revoke': 'UTS',
     'uts:authority.sync': 'UTS',
     'uts:browser-sessions.end': 'UTS',
@@ -1722,22 +1762,6 @@ describe('phase 2 C1 grants of the shipped policies', () => {
   /** Registered scopes that no shipped policy grants, with the reason for each omission. */
   const UNGRANTED: Readonly<Record<string, string>> = {
     'uts:workflow-token.mint': 'workflow grant mint; grant requires rollout approval',
-    'git-token-service:github-user-authorizations.disconnect':
-      'receiver contract only; the Web grant is separate',
-    'git-token-service:github-user-authorizations.token':
-      'receiver contract only; the Web grant is separate',
-    'git-token-service:gitlab-credentials.resolve':
-      'receiver contract only; the Web grant is separate',
-    'git-token-service:bitbucket.repositories.read':
-      'receiver contract only; the Web grant is separate',
-    'git-token-service:bitbucket.workspace-access-token':
-      'receiver contract only; the Web grant is separate',
-    'git-token-service:bitbucket.pull-request.read':
-      'receiver contract only; the Web grant is separate',
-    'git-token-service:bitbucket.webhooks.ensure':
-      'receiver contract only; the Web grant is separate',
-    'git-token-service:bitbucket.webhooks.delete':
-      'receiver contract only; the Web grant is separate',
     'cloud-agent-next:org-pending-interactions.forward': 'dormant organization read receiver',
     'uts:selected-organization-grants.current': 'dormant organization grant lookup',
   };
@@ -1795,7 +1819,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
       for (const policy of policyIndex.forEnvironment(environment)) {
         expect(policy.scopes.filter(scope => Object.hasOwn(SENDERS, scope))).toEqual(
           environment === 'staging' && policy.workload === 'ai-gateway'
-            ? GATEWAY_STAGING_SCOPES.slice(GATEWAY_BASE_SCOPES.length)
+            ? ['web:usage.region-handoff.record', 'web:claude-billing.payer-state.read']
             : []
         );
       }

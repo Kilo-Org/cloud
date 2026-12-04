@@ -1900,8 +1900,8 @@ production sets 32 (cap 96), the PAT config's 20 percent of `max_connections` 16
 config's connection limit changes the var in the same deploy. Staging and production refuse to
 start without a valid var; development may leave it out (cap 100).
 
-Staging and production bind all three configs in `wrangler.jsonc`; both identity stores hold
-migrations 0000 to 0014. `test/repo` fails a deployed block whose Hyperdrive bindings differ from
+Staging and production bind the primary, PAT lookup, import and replica configs in `wrangler.jsonc`.
+`test/repo` fails a deployed block whose Hyperdrive bindings differ from
 `IDENTITY_STORE_HYPERDRIVE` in `test/repo/worker-configs.ts`, or that names a local connection
 string. Apply a new migration to both stores before the deploy that needs it.
 

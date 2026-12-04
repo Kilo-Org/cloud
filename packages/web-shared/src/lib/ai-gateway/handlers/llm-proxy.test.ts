@@ -971,45 +971,7 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
       });
     });
 
-    it('refuses private provider and custom router IDs for CIMD without sending upstream', async () => {
-      await runWithDualMode(async () => {
-        const directModel = 'synthetic/acme/coder';
-        mockedGetDirectByokModel.mockImplementation(async modelId =>
-          modelId === directModel
-            ? { provider: { id: 'synthetic' } as never, model: {} as never }
-            : null
-        );
-        try {
-          const bearer = await fixture.token({
-            ...target,
-            sub: user.id,
-            client_id: 'https://client.example.com/oauth/client.json',
-          });
-          for (const modelId of [
-            directModel,
-            'private-a1b2c3d4e5/acme/coder',
-            'kilo-auto/custom/fixture-router',
-            'kilo-auto/custom/org/fixture-router',
-          ]) {
-            const result = await handleLlmProxyRequest(
-              makeRequest(makeBody(modelId), { authorization: `Bearer ${bearer}` })
-            );
-            expect(result.status).toBe(404);
-          }
-          expect(mockedUpstreamRequest).not.toHaveBeenCalled();
-          const ownToken = await fixture.token({ ...target, sub: user.id, client_id: 'kilo-cli' });
-          const ownRequest = await handleLlmProxyRequest(
-            makeRequest(makeBody(directModel), { authorization: `Bearer ${ownToken}` })
-          );
-          expect(ownRequest.status).toBe(200);
-          expect(mockedUpstreamRequest).toHaveBeenCalledTimes(1);
-        } finally {
-          mockedGetDirectByokModel.mockReset().mockResolvedValue(null);
-        }
-      });
-    });
-
-    it('refuses Organization Auto for CIMD without reading or disclosing its target', async () => {
+    it('routes CIMD inference through the organization’s Auto and custom router', async () => {
       await runWithDualMode(async () => {
         const organizationId = randomUUID();
         const pick = 'openai/gpt-4o';
@@ -1026,16 +988,14 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
         };
         const autoModel = 'kilo-auto/org';
         const customTarget = 'kilo-auto/custom/org/fixture-private';
-        const setOrganizationAutoTarget = (modelId: string) => {
-          mockedGetBalanceAndOrgSettings.mockResolvedValue({
-            balance: 1000,
-            plan: 'enterprise',
-            settings: {
-              default_model: autoModel,
-              org_auto_model: { routes: { code: modelId }, fallback_model: 'kilo-auto/balanced' },
-            },
-          });
-        };
+        mockedGetBalanceAndOrgSettings.mockResolvedValueOnce({
+          balance: 1000,
+          plan: 'enterprise',
+          settings: {
+            default_model: autoModel,
+            org_auto_model: { routes: { code: customTarget }, fallback_model: 'kilo-auto/balanced' },
+          },
+        });
         mockedFindCustomRouter.mockResolvedValueOnce(router);
         mockedFindDecisionPool.mockResolvedValueOnce({ router, aliasTargets: new Map() });
         mockedFetchCustomRouterDecision.mockResolvedValueOnce({
@@ -1055,37 +1015,23 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
           typeof AutoModelResolution
         >('@kilocode/web-shared/lib/ai-gateway/auto-model/resolution');
         await mockedApplyResolvedAutoModel.withImplementation(resolveAuto, async () => {
-          const send = async (client_id: string) => {
-            const bearer = await fixture.token({ ...target, sub: user.id, client_id });
-            return handleLlmProxyRequest(
-              makeRequest(makeBody(autoModel), {
-                authorization: `Bearer ${bearer}`,
-                'x-kilocode-organizationid': organizationId,
-                'x-kilocode-mode': 'code',
-              })
-            );
-          };
-          for (const modelId of [customTarget, 'private-a1b2c3d4e5/acme/coder']) {
-            setOrganizationAutoTarget(modelId);
-            const restricted = await send('https://client.example.com/oauth/client.json');
-            expect(restricted.status).toBe(404);
-            await expect(restricted.json()).resolves.toEqual({
-              error: 'Model not found',
-              error_type: 'model_not_found',
-              message: 'The requested model could not be found.',
-            });
-          }
-          expect(mockedGetBalanceAndOrgSettings).not.toHaveBeenCalled();
-          expect(mockedApplyResolvedAutoModel).not.toHaveBeenCalled();
-          expect(mockedFindCustomRouter).not.toHaveBeenCalled();
-          expect(mockedFindDecisionPool).not.toHaveBeenCalled();
-          expect(mockedFetchCustomRouterDecision).not.toHaveBeenCalled();
-          expect(mockedFetchEfficientAutoDecision).not.toHaveBeenCalled();
-          expect(mockedUpstreamRequest).not.toHaveBeenCalled();
-
-          setOrganizationAutoTarget(customTarget);
-          expect((await send('kilo-cli')).status).toBe(200);
-          expect(mockedFetchCustomRouterDecision).toHaveBeenCalledTimes(1);
+          const bearer = await fixture.token({
+            ...target,
+            sub: user.id,
+            client_id: 'https://client.example.com/oauth/client.json',
+          });
+          const response = await handleLlmProxyRequest(
+            makeRequest(makeBody(autoModel), {
+              authorization: `Bearer ${bearer}`,
+              'x-kilocode-organizationid': organizationId,
+              'x-kilocode-mode': 'code',
+            })
+          );
+          expect(response.status).toBe(200);
+          expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
+            organizationId,
+            kiloUserId: user.id,
+          });
           expect(mockedUpstreamRequest.mock.calls[0]?.[0].body.model).toBe(pick);
         });
       });

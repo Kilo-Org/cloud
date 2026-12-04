@@ -399,7 +399,7 @@ describe('the consent screen', () => {
     expect(result.response.headers.get('X-Frame-Options')).toBe('DENY');
   });
 
-  it('discloses credit use and requires explicit inference consent from a new app', async () => {
+  it('discloses provider key use and charges and requires explicit inference consent', async () => {
     const store = fakeStore({
       findConsent: async () => null,
       grantConsent: async () => ({ outcome: 'granted', consentId: CONSENT_ID }),
@@ -413,7 +413,8 @@ describe('the consent screen', () => {
     const shown = await handoff(new Request(authorizeUrl), inference, session);
     if (shown.status !== 'interaction') throw new Error('expected inference consent');
     const html = await shown.response.text();
-    expect(html).toContain('may spend credits you have access to');
+    expect(html).toContain('provider keys available to you or your organization');
+    expect(html).toContain('may spend Kilo credits or incur provider charges');
     expect(html).toContain(`name="consent" value="${KILO_GATEWAY_INFERENCE_SCOPE}" required`);
     const unticked = await handoff(consentPost({ decision: 'allow' }), inference, session);
     expect(unticked.status).toBe('interaction');

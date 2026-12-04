@@ -259,21 +259,6 @@ describe('getProvider local fake deterministic routing', () => {
     missingUrl.restore();
   });
 
-  test('managed chat uses Kilo rather than the provider key a first-party call uses', async () => {
-    const key: BYOKResult = { decryptedAPIKey: 'fixture-key', providerId: 'openai' };
-    const decrypt = storeKeys(key);
-    jest.mocked(getModelInferenceUserByokProviders).mockResolvedValueOnce(['openai']);
-    const input = getProviderInput(providerInput('openai/gpt-4o'));
-
-    const managed = await onlyRoute(await getProvider({ ...input, managedRoutesOnly: true }));
-    expect(managed.provider).toBe(OPENROUTER);
-    expect(managed.userByok).toBeNull();
-    expect(decrypt).not.toHaveBeenCalled();
-
-    const owner = await onlyRoute(await getProvider(input));
-    expect(owner.userByok).toEqual([key]);
-  });
-
   test('routes transcription requests to FAKE_LLM_URL only when enabled', async () => {
     storeKeys();
     const input = { requestedModel: 'fake-transcribe', user, organizationId: undefined };

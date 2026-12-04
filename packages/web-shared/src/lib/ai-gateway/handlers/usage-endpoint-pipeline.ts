@@ -4,8 +4,6 @@ import type { User } from '@kilocode/db/schema';
 import type { OrganizationDataRegion } from '@kilocode/db/schema-types';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { getGatewayUserFromAuth, resolveGatewayBearer } from './gateway-bearer';
-import { isCustomRouterModelId } from '@kilocode/auto-routing-contracts';
-import { isOwnerByokModelId } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/owner-byok-model-id';
 import { sentryRootSpan } from '@kilocode/web-shared/lib/getRootSpan';
 import { validateFeatureHeader, FEATURE_HEADER } from '@kilocode/web-shared/lib/feature-detection';
 import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
@@ -137,7 +135,6 @@ export type UsageEndpoint<Body> = {
     requestedModelLowerCased: string;
     user: User | AnonymousUserContext;
     organizationId: string | undefined;
-    managedRoutesOnly?: true;
     organizationDecision: () => Promise<EffectiveModelDecision | undefined>;
     /** The organization's gateway settings; the pipeline checks the chosen route against them. */
     gatewaySettings: OrganizationGatewaySettings;
@@ -208,16 +205,12 @@ export async function handleUsageEndpointRequest<Body>(
   if (caller.kind === 'rejected') return caller.response;
   const { user } = caller;
   const organizationId = caller.kind === 'signed-in' ? caller.organizationId : undefined;
-  const publicModelsOnly = gatewayBearer.kind === 'uts' && gatewayBearer.publicModelsOnly === true;
 
   // Custom LLMs and private providers are served only through chat routes; never forward their ids
   // elsewhere. Checked after auth so anonymous callers cannot probe for them.
   if (
     isByokPrivateModelId(requestedModelLowerCased) ||
-    (await isCustomLlm(requestedModelLowerCased)) ||
-    (publicModelsOnly &&
-      (isCustomRouterModelId(requestedModelLowerCased) ||
-        (await isOwnerByokModelId(requestedModelLowerCased))))
+    (await isCustomLlm(requestedModelLowerCased))
   ) {
     return modelDoesNotExistResponse();
   }
@@ -264,7 +257,6 @@ export async function handleUsageEndpointRequest<Body>(
     requestedModelLowerCased,
     user,
     organizationId,
-    ...(publicModelsOnly ? { managedRoutesOnly: true } : {}),
     organizationDecision,
     gatewaySettings,
   });

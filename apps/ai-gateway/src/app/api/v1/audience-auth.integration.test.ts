@@ -924,7 +924,7 @@ describe('gateway models audience authentication', () => {
     expect(malformed.retryAfter).not.toBeUndefined();
   });
 
-  test('CIMD cannot list or validate private models that the same first-party account can use', async () => {
+  test('CIMD can list and validate the private models available to its account', async () => {
     process.env.KILO_GATEWAY_BEARER_ACCEPT = 'legacy-and-uts';
     const user = await insertTestUser();
     await db.insert(auto_routing_custom_routers).values({
@@ -954,43 +954,36 @@ describe('gateway models audience authentication', () => {
       },
     });
     const privateModelIds = ['private/byok', 'kilo-auto/custom/fixture-private'];
-    for (const [clientId, canUsePrivateModels] of [
-      ['kilo-cli', true],
-      ['https://client.example.com/oauth/client.json', false],
-    ] as const) {
-      const token = await fixture.token({
-        sub: user.id,
-        aud: KILO_GATEWAY_AUDIENCE,
-        scope: INFERENCE_SCOPE,
-        client_id: clientId,
-      });
-      const response = await modelsRequest(token);
-      expect(response.status).toBe(200);
-      const catalog = await response.json();
-      expect(catalog.data.map((model: { id: string }) => model.id)).toEqual(
-        canUsePrivateModels ? ['public/model', ...privateModelIds] : ['public/model']
+    const token = await fixture.token({
+      sub: user.id,
+      aud: KILO_GATEWAY_AUDIENCE,
+      scope: INFERENCE_SCOPE,
+      client_id: 'https://client.example.com/oauth/client.json',
+    });
+    const response = await modelsRequest(token);
+    expect(response.status).toBe(200);
+    expect((await response.json()).data.map((model: { id: string }) => model.id)).toEqual([
+      'public/model',
+      ...privateModelIds,
+    ]);
+    const providerResponse = await modelsByProvider(
+      new NextRequest('http://localhost/api/v1/models-by-provider', { headers: currentHeaders })
+    );
+    expect(providerResponse.status).toBe(200);
+    expect(await providerResponse.json()).toMatchObject({
+      providers: [managed, byok],
+      total_models: 2,
+    });
+    for (const modelId of privateModelIds) {
+      const answer = await validateModel(
+        new NextRequest('http://localhost/api/v1/models/validate', {
+          method: 'POST',
+          headers: currentHeaders,
+          body: JSON.stringify({ modelId }),
+        })
       );
-      const providerResponse = await modelsByProvider(
-        new NextRequest('http://localhost/api/v1/models-by-provider', { headers: currentHeaders })
-      );
-      expect(providerResponse.status).toBe(200);
-      expect(await providerResponse.json()).toMatchObject({
-        providers: canUsePrivateModels ? [managed, byok] : [managed],
-        total_models: canUsePrivateModels ? 2 : 1,
-      });
-      for (const modelId of ['public/model', ...privateModelIds]) {
-        const answer = await validateModel(
-          new NextRequest('http://localhost/api/v1/models/validate', {
-            method: 'POST',
-            headers: currentHeaders,
-            body: JSON.stringify({ modelId }),
-          })
-        );
-        expect(answer.status).toBe(200);
-        expect(await answer.json()).toMatchObject({
-          valid: modelId === 'public/model' || canUsePrivateModels,
-        });
-      }
+      expect(answer.status).toBe(200);
+      expect(await answer.json()).toMatchObject({ valid: true });
     }
   });
 

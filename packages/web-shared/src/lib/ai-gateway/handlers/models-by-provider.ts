@@ -26,18 +26,6 @@ export async function handleModelsByProviderRequest(request: Request) {
 
   const auth = await getGatewayCatalogAuth(request.headers);
   if (auth?.authFailedResponse) return auth.authFailedResponse;
-  if (auth?.publicModelsOnly) {
-    const providers = snapshot.providers.filter(provider => !provider.byokOnly);
-    return NextResponse.json(
-      {
-        ...snapshot,
-        providers,
-        total_providers: providers.length,
-        total_models: providers.reduce((total, provider) => total + provider.models.length, 0),
-      },
-      { headers: CATALOG_CACHE_HEADERS.perCaller }
-    );
-  }
   if (auth?.organizationId && auth.user) {
     // Filter to the caller's own member-effective access so the catalog agrees
     // with what the gateway (`llm-proxy.ts`) will actually allow. Owners

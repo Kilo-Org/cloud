@@ -91,14 +91,13 @@ export async function resolveEmbeddingOrDecisionRoute(input: {
   /** The OpenRouter provider slugs the organization policy allows, or undefined for any. */
   allowedProviders: ReadonlySet<string> | undefined;
   openRouterDisabled: boolean;
-  managedRoutesOnly?: true;
 }): Promise<NonChatRoute | ByokKeysUnreadable> {
   const { requestedModel, modelType, user, organizationId } = input;
   let vercelServesModel: Promise<boolean> | undefined;
   const servesOnVercel = () =>
     (vercelServesModel ??= isVercelNonChatModel(requestedModel, modelType));
 
-  if (!input.managedRoutesOnly && !isAnonymousContext(user)) {
+  if (!isAnonymousContext(user)) {
     const allowedProviderIds = await getAllowedGatewayRoutedByokProviders(requestedModel, {
       includeGatewayKeys: await isGatewayUserByokEligibleModel(requestedModel),
       getAllowedProviders: async () => input.allowedProviders,
@@ -161,14 +160,9 @@ export async function resolveTranscriptionRoute(input: {
   requestedModel: string;
   user: User | AnonymousUserContext;
   organizationId: string | undefined;
-  managedRoutesOnly?: true;
 }): Promise<NonChatRoute | ByokKeysUnreadable> {
   const { requestedModel, user, organizationId } = input;
-  if (
-    !input.managedRoutesOnly &&
-    !isAnonymousContext(user) &&
-    (await isGatewayUserByokEligibleModel(requestedModel))
-  ) {
+  if (!isAnonymousContext(user) && (await isGatewayUserByokEligibleModel(requestedModel))) {
     const { keys, decrypt } = await loadEnabledKeysInRouteOrder(user, organizationId);
     const key = keys.find(candidate => candidate.providerId === 'openrouter');
     if (key) {

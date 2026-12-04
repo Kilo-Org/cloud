@@ -112,13 +112,12 @@ export async function handleModelsRequest(
           authFailedResponse: null,
           user: { id: bot.userId },
           organizationId: bot.organizationId,
-          publicModelsOnly: false,
         }
       : await getGatewayCatalogAuth(request.headers);
   if (auth?.authFailedResponse) return auth.authFailedResponse;
   const countryCode = requestCountryCode(request.headers);
   try {
-    if (auth?.organizationId && auth.user && !auth.publicModelsOnly) {
+    if (auth?.organizationId && auth.user) {
       return await modelResponse(
         await organizationMemberCatalog({
           organizationId: auth.organizationId,
@@ -131,20 +130,19 @@ export async function handleModelsRequest(
       );
     }
 
-    if (!auth?.user || auth.publicModelsOnly) {
-      const cacheScope = auth?.publicModelsOnly ? 'perCaller' : 'sharedByCountry';
+    if (!auth?.user) {
       const data = await getEnhancedOpenRouterModels({ countryCode, fromDb: readDb });
       if (!Array.isArray(data.data)) {
         // The passed-through body belongs to the catalog for this request
         // country, so it carries the same directive as the catalog response.
-        return NextResponse.json(data, { headers: CATALOG_CACHE_HEADERS[cacheScope] });
+        return NextResponse.json(data, { headers: CATALOG_CACHE_HEADERS.sharedByCountry });
       }
       const models = await addAutoRoutingModels(data.data);
       return await modelResponse(
         {
           data: appendLocalFakeDeterministicCatalogModels(models),
         },
-        cacheScope,
+        'sharedByCountry',
         readDb
       );
     }

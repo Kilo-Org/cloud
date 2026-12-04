@@ -393,12 +393,11 @@ export async function decideGatewayUtsAccess(
     return { kind: 'uts-ci', subject, organizationId: payerOrganizationId } as const;
   }
   // The issuer's canonical HTTPS client IDs name consent-based CIMD clients.
-  const publicModelsOnly = actor === null && clientId.startsWith('https://');
   if (
     !scopeEntry ||
     (actor === null &&
       !scopeEntry.allowedClients.some(client =>
-        client === THIRD_PARTY_CLIENTS ? publicModelsOnly : client === clientId
+        client === THIRD_PARTY_CLIENTS ? clientId.startsWith('https://') : client === clientId
       ))
   ) {
     return insufficientScope('client_not_allowed');
@@ -407,10 +406,5 @@ export async function decideGatewayUtsAccess(
   if (actor === null && org !== null) {
     return { kind: 'refused', status: 403, error: 'org_mismatch', reason: 'org_in_token' } as const;
   }
-  return {
-    kind: 'uts',
-    subject,
-    ...(org === null ? {} : { boundOrganizationId: org }),
-    ...(publicModelsOnly ? { publicModelsOnly: true as const } : {}),
-  } as const;
+  return { kind: 'uts', subject, ...(org === null ? {} : { boundOrganizationId: org }) } as const;
 }

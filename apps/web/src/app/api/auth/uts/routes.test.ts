@@ -851,9 +851,7 @@ describe('UTS browser session routes', () => {
     expect(conversion.status).toBe(303);
     // A later ordinary flow starts while signed out and binds the account from its callback.
     browserSends(binding);
-    const ordinary = await start(
-      navigation(`${APP}/api/auth/uts/start?callbackPath=%2Fprofile`, { cookie: binding })
-    );
+    const ordinary = await start(navigation(url, { cookie: binding }));
     expect(ordinary.status).toBe(303);
     const transaction = firstPair(ordinary.headers.getSetCookie()[0] ?? '');
     const { verifier } = JSON.parse(

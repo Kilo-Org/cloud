@@ -628,17 +628,19 @@ async function runLegacyBrowserAttempt(
     } else {
       if (mode === 'link') return unavailable();
       if (!isOrigin || request.method !== 'POST') return unavailable();
-      if (mode === 'signup') {
-        if (provider !== 'email') return unavailable();
+      if (mode === 'signup' && provider !== 'email') return unavailable();
+      if (mode === 'signup' || mode === 'reauth') {
         const form = await request
           .clone()
           .formData()
           .catch(() => null);
-        returnPath = legacyBrowserReturnPath(
-          form === null ? undefined : onlyString(form.getAll('callbackUrl')),
-          setup.appOrigin
-        );
-        if (!isBrowserSignupReturn(returnPath)) return unavailable();
+        const callbackUrl = form === null ? undefined : onlyString(form.getAll('callbackUrl'));
+        if (callbackUrl !== undefined || mode === 'signup') {
+          returnPath = legacyBrowserReturnPath(callbackUrl, setup.appOrigin);
+        }
+        if (mode === 'signup' && (returnPath === undefined || !isBrowserSignupReturn(returnPath))) {
+          return unavailable();
+        }
       }
       const selected = await readBrowserAuthority(cookieHeader, secure);
       settlement.readCookies = staleBrowserAuthorityCookies(selected, cookieHeader, secure);

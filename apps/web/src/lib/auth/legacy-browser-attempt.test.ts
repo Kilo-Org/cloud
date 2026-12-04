@@ -436,6 +436,33 @@ test('an inconsistent reservation refuses the provider start before calling the 
   expect(storeBrowserContinuation).not.toHaveBeenCalled();
 });
 
+test.each([
+  ['/organizations/new?from=fallback', '/organizations/new?from=fallback'],
+  ['https://other.example/signed-in', '/users/after-sign-in'],
+])('a scoped credentials fallback parks a safe return path (%s)', async (callbackUrl, returnPath) => {
+  jest.mocked(readBrowserAuthority).mockResolvedValue({
+    kind: 'ended',
+    authority: { ...authority, state: 'ended' },
+  });
+  jest.mocked(reserveBrowserAuthority).mockResolvedValue(true);
+  const facts = verifiedFacts('apple');
+  const response = await withLegacyBrowserAttempt(
+    request('callback/fake-login', {}, new URLSearchParams({ callbackUrl })),
+    ['callback', 'fake-login'],
+    async () => {
+      const location = await parkLegacyBrowserVerification(
+        { ...facts, account: { ...facts.account, provider: 'fake-login' } },
+        null,
+        null
+      );
+      return new Response(null, { status: 302, headers: location === null ? {} : { location } });
+    },
+    'reauth'
+  );
+  expect(response.headers.get('location')).toMatch(/^\/users\/sign_in\/finish\?attempt=/);
+  expect([...stored.values()][0]?.facts).toMatchObject({ scopedReauth: true, returnPath });
+});
+
 test('switch-off accepts only an ended generation and its own Apple attempt', async () => {
   const handle = jest.fn(async () => Response.redirect(authorization));
   const oldState = 'first-synthetic-state';

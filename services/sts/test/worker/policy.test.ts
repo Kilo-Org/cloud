@@ -1799,6 +1799,20 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'uts:workflow-token.mint': 'workflow grant mint; grant requires rollout approval',
     'cloud-agent-next:org-pending-interactions.forward': 'dormant organization read receiver',
     'uts:selected-organization-grants.current': 'dormant organization grant lookup',
+    'github-egress-rest:git-token-service': 'egress caller scope; its grant lands with the caller',
+    'github-egress-rest:cloud-agent-next': 'egress caller scope; its grant lands with the caller',
+    'github-egress-rest:web': 'egress caller scope; its grant lands with the caller',
+    'github-egress-rest:cloudflare-security-sync':
+      'egress caller scope; its grant lands with the caller',
+    'github-egress-rest:security-auto-analysis':
+      'egress caller scope; its grant lands with the caller',
+    'github-egress-git:git-token-service': 'egress caller scope; its grant lands with the caller',
+    'github-egress-git:cloud-agent-next': 'egress caller scope; its grant lands with the caller',
+    'github-egress-git:web': 'egress caller scope; its grant lands with the caller',
+    'github-egress-git:cloudflare-security-sync':
+      'egress caller scope; its grant lands with the caller',
+    'github-egress-git:security-auto-analysis':
+      'egress caller scope; its grant lands with the caller',
   };
 
   it('addresses Security Sync notification dispatch only to Web', () => {

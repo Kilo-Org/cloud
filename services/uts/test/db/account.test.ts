@@ -10,7 +10,8 @@ import {
   type CreatePatInput,
   identityStoreAccount,
 } from '../../src/account/store';
-import { IdentityStore } from '../../src/db/client';
+import { writeAuditEvent } from '../../src/audit/write';
+import { createUtsDb, IdentityStore } from '../../src/db/client';
 import { lookupBotKey, lookupPat } from '../../src/db/lookups';
 import { createSecret, hexOfHash, lastFour } from '../../src/pat/format';
 import { TestDatabase, insertAccount, insertGatePass, sqlStateOf } from './harness';
@@ -623,6 +624,39 @@ async function insertBotKeys(
   );
 }
 
+it.each([
+  ['org_bot_keys', 'created_by', 'bot_key_create', 'member'],
+  ['org_bot_keys', 'created_by', 'bot_key_create', 'admin'],
+  ['personal_access_tokens', 'account_id', 'pat_create', 'admin'],
+] as const)(
+  'rejects direct %s creation without organization sign-in authority',
+  async (table, ownerColumn, action, role) => {
+    const caller = await session();
+    const orgId = randomUUID();
+    await membership(orgId, caller.accountId, role, role === 'admin' ? 'required' : undefined);
+    await app.query('BEGIN');
+    try {
+      const {
+        rows: [{ id: gatePassId }],
+      } = await app.query<{ id: string }>(
+        `INSERT INTO uts.gate_passes (account_id, device_session_id, tier, action, satisfied_by, expires_at, status, consumed_at)
+       VALUES ($1, $2, 'b', $3, '{recent_sign_in}', now() + interval '10 minutes', 'consumed', now())
+       RETURNING id`,
+        [caller.accountId, caller.deviceSessionId, action]
+      );
+      await expect(
+        app.query(
+          `INSERT INTO uts.${table} (${ownerColumn}, org_id, name, token_hash, last_four, audience, scope, gate_pass_id, expires_at)
+       VALUES ($1, $2, 'fixture', $3, 'wxyz', 'uts', 'uts:probe.read', $4, now() + interval '1 day')`,
+          [caller.accountId, orgId, randomBytes(32), gatePassId]
+        )
+      ).rejects.toMatchObject({ code: '23514', constraint: 'org_credential_creator' });
+    } finally {
+      await app.query('ROLLBACK');
+    }
+  }
+);
+
 describe('org bot keys', () => {
   it('lets only an owner or admin create one, after a tier B gate', async () => {
     const { orgId, admin, member } = await organization();
@@ -901,6 +935,42 @@ describe('member removal', () => {
     );
     expect(refused?.event.data.attributes).toMatchObject({ action: 'bot_key_keep', tier: 'b' });
     const keep = (keyId: string) => account.keepBotKey({ environment, ...admin, orgId, keyId });
+    for (const [keeper, keyId, constraint] of [
+      [admin, lapsed.id, 'bot_key_keep_deadline'],
+      [stale, fresh.id, 'bot_key_keep_authority'],
+    ] as const) {
+      await app.query('BEGIN');
+      try {
+        await writeAuditEvent(createUtsDb(app), {
+          environment,
+          type: 'ai.kilo.uts.bot_key.kept',
+          classUid: 6003,
+          activityId: 3,
+          outcome: 'success',
+          accountId: keeper.accountId,
+          attributes: {
+            botKeyId: keyId,
+            org: orgId,
+            createdBy: member.accountId,
+            grantId: keeper.grantId,
+            clientId: 'kilo-cli',
+            gateChecks: ['recent_sign_in'],
+          },
+        });
+        const keepRow = app.query(
+          "UPDATE uts.org_bot_keys SET status = 'kept', kept_by = $2, kept_at = now() WHERE id = $1",
+          [keyId, keeper.accountId]
+        );
+        if (keeper === admin) {
+          await expect(keepRow).rejects.toMatchObject({ code: '23514', constraint });
+        } else {
+          await keepRow;
+          await expect(app.query('COMMIT')).rejects.toMatchObject({ code: '23514', constraint });
+        }
+      } finally {
+        await app.query('ROLLBACK');
+      }
+    }
     expect(await keep(fresh.id)).toBe('kept');
     expect(await keep(fresh.id)).toBe('not_flagged');
     expect(await keep(lapsed.id)).toBe('lapsed');

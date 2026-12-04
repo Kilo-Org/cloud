@@ -9,6 +9,7 @@ import {
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import { writeAuditEvent } from '../../src/audit/write';
 import { createUtsDb, IdentityStore } from '../../src/db/client';
 import {
   type DelegatedExchangeInput,
@@ -87,6 +88,82 @@ async function client(): Promise<string> {
   });
   return clientId;
 }
+
+it.each([
+  ['open gate', 'third_party_consent_authority'],
+  ['stale sign-in', 'third_party_consent_authority'],
+  ['missing audit', 'third_party_consent_approval_effects'],
+  ['missing notice', 'third_party_consent_approval_effects'],
+] as const)('rolls back direct consent with %s', async (failure, constraint) => {
+  const accountId = await insertAccount(owner);
+  const clientId = await client();
+  const hash = await browserSession(accountId, failure === 'stale sign-in' ? 30 : 1);
+  const {
+    rows: [{ id: sessionId }],
+  } = await owner.query<{ id: string }>(
+    'SELECT id FROM uts.browser_sessions WHERE token_hash = $1',
+    [hash]
+  );
+  const consentId = randomUUID();
+  await app.query('BEGIN');
+  try {
+    const {
+      rows: [{ id: gatePassId }],
+    } = await app.query<{ id: string }>(
+      `INSERT INTO uts.gate_passes
+         (account_id, browser_session_id, tier, action, satisfied_by, expires_at, status, consumed_at)
+       VALUES ($1, $2, 'b', 'third_party_approve', '{recent_sign_in}', now() + interval '10 minutes',
+         $3::uts.gate_pass_status, CASE WHEN $3 = 'consumed' THEN now() END)
+       RETURNING id`,
+      [accountId, sessionId, failure === 'open gate' ? 'open' : 'consumed']
+    );
+    const insert = app.query(
+      `INSERT INTO uts.third_party_consents (id, account_id, client_id, scopes, gate_pass_id)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [consentId, accountId, clientId, [SCOPE], gatePassId]
+    );
+    if (failure === 'open gate' || failure === 'stale sign-in') {
+      await expect(insert).rejects.toMatchObject({ code: '23514', constraint });
+    } else {
+      await insert;
+      if (failure === 'missing notice') {
+        await writeAuditEvent(createUtsDb(app), {
+          environment,
+          type: 'ai.kilo.uts.consent.granted',
+          classUid: 3002,
+          activityId: 1,
+          outcome: 'success',
+          accountId,
+          attributes: {
+            clientId,
+            clientKind: 'third_party',
+            consentId,
+            gatePassId,
+            gateChecks: ['recent_sign_in'],
+            scopes: [SCOPE],
+            sessionId,
+          },
+        });
+      }
+      await expect(app.query('COMMIT')).rejects.toMatchObject({ code: '23514', constraint });
+    }
+  } finally {
+    await app.query('ROLLBACK');
+  }
+  expect(
+    (await owner.query('SELECT id FROM uts.gate_passes WHERE account_id = $1', [accountId])).rows
+  ).toEqual([]);
+  expect(await auditRows(accountId)).toEqual([]);
+  expect(
+    await thirdParty.grantConsent({
+      environment,
+      sessionTokenHash: hash,
+      clientId,
+      scopes: [SCOPE],
+      orgId: null,
+    })
+  ).toMatchObject({ outcome: failure === 'stale sign-in' ? 'gate_required' : 'granted' });
+});
 
 /** A consent family through the real statements: consent, code, code exchange. */
 async function consentFamily(accountId: string, clientId: string, consentId: string) {

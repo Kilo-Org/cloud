@@ -398,19 +398,5 @@ export async function keepBotKey(tx: UtsDb, input: BotKeyActionInput): Promise<K
       gateChecks: checks,
     },
   });
-  // The key lock can wait while the keeper's session or organization policy changes.
-  const [current] = await accountSession(tx, input).limit(1);
-  if (
-    !current ||
-    !(await hasOrgRole(tx, accountId, orgId, current, true)) ||
-    !(await tierBChecks(tx, accountId, current.browserSessionId, current.deviceSessionId))?.length
-  ) {
-    throw new IdentityStoreError('permanent', {
-      sqlState: '23514',
-      table: undefined,
-      constraint: undefined,
-      systemCode: undefined,
-    });
-  }
   return 'kept';
 }

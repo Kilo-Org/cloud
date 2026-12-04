@@ -161,7 +161,7 @@ async function sessionRow(tokenValue: string) {
 /** The WorkOS ids a session recorded from its verified profile (migration 0013). */
 async function sessionSso(tokenValue: string) {
   const result = await owner.query(
-    `SELECT amr::text[] AS amr, sso_connection_id, sso_organization_id
+    `SELECT amr::text[] AS amr, sso_connection_id, sso_organization_id, selected_sso_activation
      FROM uts.browser_sessions WHERE token_hash = $1`,
     [sha256(tokenValue)]
   );
@@ -743,6 +743,46 @@ describe('WorkOS SSO', () => {
       sso_connection_id: connection,
       sso_organization_id: 'org_profile',
     });
+  });
+
+  it('pins selected organization proof at callback and refuses changes to existing sessions', async () => {
+    const orgId = randomUUID();
+    const workosOrg = `org_${randomUUID()}`;
+    const workosConnection = `conn_${randomUUID()}`;
+    const verifiedDomain = `${randomBytes(4).toString('hex')}.example.org`;
+    const {
+      rows: [{ selected_sso_activation: activation }],
+    } = await owner.query<{ selected_sso_activation: string }>(
+      `INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id)
+       VALUES ($1, $2, $3) RETURNING selected_sso_activation`,
+      [orgId, workosConnection, workosOrg]
+    );
+    await owner.query(
+      `INSERT INTO uts.sso_domains (org_id, domain, dns_challenge_hash, status, verified_at)
+       VALUES ($1, $2, $3, 'verified', now())`,
+      [orgId, verifiedDomain, randomBytes(32)]
+    );
+    const signedIn = await complete(await ssoFlow(verifiedDomain, workosConnection), {
+      email: `member@${verifiedDomain}`,
+      workosConnectionId: workosConnection,
+      workosOrganizationId: workosOrg,
+    });
+    expect(signedIn.result).toMatchObject({ outcome: 'signed_in' });
+    expect(await sessionSso(signedIn.sessionToken)).toMatchObject({
+      amr: ['sso'],
+      sso_connection_id: workosConnection,
+      sso_organization_id: workosOrg,
+      selected_sso_activation: activation,
+    });
+    const old = await browserSession(await insertAccount(owner));
+    await expect(
+      app.query(
+        `UPDATE uts.browser_sessions
+       SET sso_connection_id = $2, sso_organization_id = $3, selected_sso_activation = $4
+       WHERE id = $1`,
+        [old.id, workosConnection, workosOrg, activation]
+      )
+    ).rejects.toMatchObject({ code: '23514', constraint: 'browser_selected_sso_proof' });
   });
 
   it('records no WorkOS organization for a connection without one, and none for other providers', async () => {

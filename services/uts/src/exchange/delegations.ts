@@ -17,7 +17,6 @@ import {
   grantAuthority,
   grantIdentity,
   leaseAuthority,
-  personalExchange,
   selectedOrgCurrent,
 } from './personal-runtime-authority';
 
@@ -78,21 +77,21 @@ export function runtimeDelegations(
             .from(refreshGrants)
             .innerJoin(deviceSessions, eq(deviceSessions.id, refreshGrants.deviceSessionId))
             .where(and(grantIdentity(input), activeGrant()));
-          const exchange = { ...input, subjectIssuedAt: input.subjectIssuedAt.toISOString() };
+          const subjectIssuedAt = input.subjectIssuedAt.toISOString();
           if (
             current === undefined ||
             Date.parse(current.deadline) < input.tokenExpiresAt.getTime() ||
             !(await leaseAuthority(
               tx,
               input.accountId,
-              exchange.subjectIssuedAt,
+              subjectIssuedAt,
               input.subjectKid,
               input.tokenExpiresAt.toISOString()
             ))
           ) {
             return { outcome: 'invalid_grant' };
           }
-          const issuance = await personalExchange(tx, exchange);
+          const issuance = await exchangeDelegated(tx, input);
           if (issuance.outcome !== 'issued') return issuance;
           await tx.insert(leases).values({
             id: input.id,
@@ -103,7 +102,7 @@ export function runtimeDelegations(
             clientId: input.clientId,
             orgId: input.orgId,
             subjectScope: input.subjectScope,
-            subjectIssuedAt: exchange.subjectIssuedAt,
+            subjectIssuedAt,
             subjectTokenId: input.subjectTokenId,
             subjectKid: input.subjectKid,
             scope: input.scope,
@@ -170,7 +169,9 @@ export function runtimeDelegations(
               : null;
           }
           if (!lease.tagMatches) return null;
-          const issuance = await personalExchange(tx, { ...lease, environment, actor });
+          const issuance = await exchangeDelegated(tx, {
+            ...lease, environment, actor, clientKind: 'first_party', subjectIssuedAt: new Date(lease.subjectIssuedAt),
+          });
           if (issuance.outcome !== 'issued') return null;
           return RenewedSchema.parse({
             outcome: 'issued',

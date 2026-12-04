@@ -155,7 +155,7 @@ it.each(raceCases)('serializes competing $conflict claims ($winner winner, $wait
       workosConnectionIds: conflict === 'domain' ? ['conn_competing'] : input.workosConnectionIds,
       verifiedDomains: conflict === 'domain' ? input.verifiedDomains : [replacement],
     };
-    let pending;
+    let pending: Promise<{ outcome: string }> | undefined;
     const waitForBlockedClaim = async () => {
       pending = waiter === 'legacy' ? legacy(second, competing) : syncSsoOrganization(new IdentityStore(second), competing);
       void pending.catch(() => undefined);
@@ -178,6 +178,7 @@ it.each(raceCases)('serializes competing $conflict claims ($winner winner, $wait
         await waitForBlockedClaim();
       });
     }
+    if (pending === undefined) throw new Error('Expected a competing authority write');
     expect(await pending).toEqual({ outcome: 'retry_later', error: `${conflict}_conflict` });
     expect((await owner.query('select org_id from uts.sso_domains')).rows).toEqual([{ org_id: orgId }]);
     expect((await owner.query('select org_id from uts.org_sso_policies')).rows).toEqual([{ org_id: orgId }]);

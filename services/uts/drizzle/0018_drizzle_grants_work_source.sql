@@ -1,6 +1,8 @@
 SET LOCAL ROLE uts_owner;
+--> statement-breakpoint
 
 GRANT SELECT ON uts.work_sources TO uts_app;
+--> statement-breakpoint
 
 -- Make the feed entry unavoidable for every revocation; old writers' inserts are idempotent.
 CREATE FUNCTION uts.guard_workflow_grant_revocation() RETURNS trigger
@@ -20,11 +22,14 @@ BEGIN
   RETURN NEW;
 END
 $$;
+--> statement-breakpoint
 
 REVOKE ALL ON FUNCTION uts.guard_workflow_grant_revocation() FROM PUBLIC;
+--> statement-breakpoint
 CREATE TRIGGER workflow_grant_revocation_guard
 AFTER UPDATE OF status, revoked_at ON uts.workflow_grants
 FOR EACH ROW EXECUTE FUNCTION uts.guard_workflow_grant_revocation();
+--> statement-breakpoint
 
 -- Owner routines already record the enclosing event; a direct revocation needs its own audit.
 CREATE FUNCTION uts.check_workflow_grant_revocation_audited() RETURNS trigger
@@ -45,12 +50,15 @@ BEGIN
   RETURN NEW;
 END
 $$;
+--> statement-breakpoint
 
 REVOKE ALL ON FUNCTION uts.check_workflow_grant_revocation_audited() FROM PUBLIC;
+--> statement-breakpoint
 CREATE CONSTRAINT TRIGGER workflow_grant_revocation_audited
 AFTER UPDATE OF status ON uts.workflow_grants DEFERRABLE INITIALLY DEFERRED
 FOR EACH ROW WHEN (OLD.status = 'active' AND NEW.status = 'revoked' AND current_user <> 'uts_owner')
 EXECUTE FUNCTION uts.check_workflow_grant_revocation_audited();
+--> statement-breakpoint
 
 GRANT UPDATE (status, revoked_at) ON uts.workflow_grants TO uts_app;
 

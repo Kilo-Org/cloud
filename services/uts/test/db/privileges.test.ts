@@ -171,7 +171,7 @@ const UPDATE_COLUMN: Partial<Record<string, string>> = {
 const RETENTION_TABLES = ['known_devices', 'known_networks', 'notices', 'revocations', 'sign_ins'];
 
 const SSO_COLUMN_GRANTS = {
-  accounts: { UPDATE: ['id', 'status', 'blocked_at'] },
+  accounts: { UPDATE: ['id', 'status', 'blocked_at', 'status_version', 'updated_at', 'revoked_before'] },
   sso_connections: {
     INSERT: ['org_id', 'workos_connection_id', 'workos_organization_id'],
     UPDATE: ['org_id', 'workos_organization_id', 'status', 'updated_at'],
@@ -186,7 +186,7 @@ const SSO_COLUMN_GRANTS = {
     UPDATE: ['account_id', 'role', 'status', 'removed_at', 'event_version', 'updated_at'],
   },
   org_bot_keys: { UPDATE: ['flagged_at'] },
-  subject_tombstones: { INSERT: ['subject', 'operation', 'source_version', 'operation_id'] },
+  subject_tombstones: { INSERT: ['subject', 'operation', 'reason', 'source_version', 'operation_id'] },
   absent_membership_receipts: {
     SELECT: ['operation_id', 'subject', 'effect_digest'],
     INSERT: ['operation_id', 'subject', 'effect_digest'],
@@ -376,7 +376,6 @@ describe.each(['uts_app_a', 'uts_app_b'] as const)('app login %s', login => {
       pat.rows[0].id,
     ]);
     expect(read.rowCount).toBe(1);
-    // PATs change only through the account functions (migration 0005).
     expect(
       await sqlStateOf(() =>
         app.query(
@@ -386,7 +385,7 @@ describe.each(['uts_app_a', 'uts_app_b'] as const)('app login %s', login => {
           [pat.rows[0].id]
         )
       )
-    ).toBe('42501');
+    ).toBe('23514');
     await owner.query(
       `UPDATE uts.personal_access_tokens
        SET status = 'revoked', revoked_at = now(), revoke_reason = 'user_revoke'
@@ -1016,6 +1015,8 @@ describe('table privileges', () => {
         app(`uts.authority_holds(${column})`, 'SELECT')
       ),
       ...['subject', 'reason'].map(column => app(`uts.subject_tombstones(${column})`, 'SELECT')),
+      app('uts.accounts', 'DELETE'),
+      app('uts.credential_removal_fences', 'DELETE'),
       ...['environment', 'fresh_until', 'generation'].map(column =>
         app(`uts.web_authority_readiness(${column})`, 'SELECT')
       ),

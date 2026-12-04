@@ -1,8 +1,11 @@
 SET LOCAL ROLE uts_owner;
+--> statement-breakpoint
 
 ALTER TABLE uts.workflow_grants ADD COLUMN source_bound boolean NOT NULL DEFAULT false;
+--> statement-breakpoint
 UPDATE uts.workflow_grants AS grant_row SET source_bound = true
 WHERE EXISTS (SELECT 1 FROM uts.work_sources AS source WHERE source.grant_id = grant_row.id);
+--> statement-breakpoint
 
 CREATE FUNCTION uts.check_workflow_source_binding() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -27,14 +30,18 @@ BEGIN
   RETURN NULL;
 END
 $$;
+--> statement-breakpoint
 
 REVOKE ALL ON FUNCTION uts.check_workflow_source_binding() FROM PUBLIC;
+--> statement-breakpoint
 CREATE CONSTRAINT TRIGGER workflow_grant_source_binding
 AFTER INSERT ON uts.workflow_grants DEFERRABLE INITIALLY DEFERRED
 FOR EACH ROW WHEN (current_user <> 'uts_owner') EXECUTE FUNCTION uts.check_workflow_source_binding();
+--> statement-breakpoint
 CREATE CONSTRAINT TRIGGER work_source_grant_binding
 AFTER INSERT ON uts.work_sources DEFERRABLE INITIALLY DEFERRED
 FOR EACH ROW WHEN (current_user <> 'uts_owner') EXECUTE FUNCTION uts.check_workflow_source_binding();
+--> statement-breakpoint
 
 -- A grant cannot become visible without the audit event for its creation.
 CREATE FUNCTION uts.check_workflow_creation_audited() RETURNS trigger
@@ -54,13 +61,17 @@ BEGIN
   RETURN NULL;
 END
 $$;
+--> statement-breakpoint
 
 REVOKE ALL ON FUNCTION uts.check_workflow_creation_audited() FROM PUBLIC;
+--> statement-breakpoint
 CREATE CONSTRAINT TRIGGER workflow_grant_creation_audited
 AFTER INSERT ON uts.workflow_grants DEFERRABLE INITIALLY DEFERRED
 FOR EACH ROW WHEN (current_user <> 'uts_owner') EXECUTE FUNCTION uts.check_workflow_creation_audited();
+--> statement-breakpoint
 
 GRANT INSERT (id, account_id, purpose, requesting_workload, client_id, allowed_scopes, org_id, source_bound)
   ON uts.workflow_grants TO uts_app;
+--> statement-breakpoint
 GRANT INSERT (grant_id, environment, kind, audience, target, principal, sso_connection_id,
   sso_organization_id, parent_grant_id, derivation_scope) ON uts.work_sources TO uts_app;

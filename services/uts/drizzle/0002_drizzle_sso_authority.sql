@@ -1,14 +1,22 @@
 SET LOCAL ROLE uts_owner;
+--> statement-breakpoint
 
 GRANT INSERT (org_id, workos_connection_id, workos_organization_id),
   UPDATE (org_id, workos_organization_id, status, updated_at) ON uts.sso_connections TO uts_app;
+--> statement-breakpoint
 GRANT INSERT (org_id, domain, status, verified_at), DELETE ON uts.sso_domains TO uts_app;
+--> statement-breakpoint
 GRANT INSERT (org_id, enforcement, event_version, updated_at),
   UPDATE (enforcement, event_version, updated_at) ON uts.org_sso_policies TO uts_app;
+--> statement-breakpoint
 GRANT SELECT, INSERT, UPDATE (state, effect) ON uts.web_organization_authority_holds TO uts_app;
+--> statement-breakpoint
 GRANT SELECT, INSERT, DELETE ON uts.web_organization_authority_domains TO uts_app;
+--> statement-breakpoint
 GRANT UPDATE (account_id) ON uts.org_memberships TO uts_app;
+--> statement-breakpoint
 GRANT UPDATE (id) ON uts.accounts TO uts_app;
+--> statement-breakpoint
 
 CREATE FUNCTION uts.guard_sso_policy_version() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp
@@ -20,8 +28,10 @@ BEGIN
   RETURN NEW;
 END
 $$;
+--> statement-breakpoint
 CREATE TRIGGER org_sso_policies_guard_version BEFORE UPDATE OF event_version ON uts.org_sso_policies
 FOR EACH ROW EXECUTE FUNCTION uts.guard_sso_policy_version();
+--> statement-breakpoint
 
 CREATE FUNCTION uts.guard_active_sso_connection_owner() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp
@@ -33,8 +43,10 @@ BEGIN
   RETURN NEW;
 END
 $$;
+--> statement-breakpoint
 CREATE TRIGGER sso_connections_guard_owner BEFORE UPDATE OF org_id ON uts.sso_connections
 FOR EACH ROW EXECUTE FUNCTION uts.guard_active_sso_connection_owner();
+--> statement-breakpoint
 
 CREATE FUNCTION uts.guard_organization_hold_lifecycle() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp
@@ -47,9 +59,11 @@ BEGIN
   RETURN NEW;
 END
 $$;
+--> statement-breakpoint
 CREATE TRIGGER web_organization_holds_guard_lifecycle
 BEFORE INSERT OR UPDATE ON uts.web_organization_authority_holds
 FOR EACH ROW EXECUTE FUNCTION uts.guard_organization_hold_lifecycle();
+--> statement-breakpoint
 
 CREATE FUNCTION uts.guard_organization_domain_release() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp
@@ -62,9 +76,11 @@ BEGIN
   RETURN OLD;
 END
 $$;
+--> statement-breakpoint
 CREATE TRIGGER web_organization_authority_domains_guard_release
 BEFORE DELETE ON uts.web_organization_authority_domains
 FOR EACH ROW EXECUTE FUNCTION uts.guard_organization_domain_release();
+--> statement-breakpoint
 
 -- These immutable column grants exist solely to permit row locks.
 CREATE FUNCTION uts.reject_identity_row_reassignment() RETURNS trigger
@@ -74,12 +90,15 @@ BEGIN
   RAISE EXCEPTION 'identity row owner cannot be changed' USING ERRCODE = '23514';
 END
 $$;
+--> statement-breakpoint
 CREATE TRIGGER org_memberships_immutable_account
 BEFORE UPDATE OF account_id ON uts.org_memberships
 FOR EACH ROW EXECUTE FUNCTION uts.reject_identity_row_reassignment();
+--> statement-breakpoint
 CREATE TRIGGER accounts_immutable_id
 BEFORE UPDATE OF id ON uts.accounts
 FOR EACH ROW EXECUTE FUNCTION uts.reject_identity_row_reassignment();
+--> statement-breakpoint
 
 CREATE FUNCTION uts.guard_sso_domain_withdrawal() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp
@@ -106,6 +125,7 @@ BEGIN
   RETURN OLD;
 END
 $$;
+--> statement-breakpoint
 CREATE TRIGGER sso_domains_guard_withdrawal
 BEFORE DELETE ON uts.sso_domains
 FOR EACH ROW EXECUTE FUNCTION uts.guard_sso_domain_withdrawal();

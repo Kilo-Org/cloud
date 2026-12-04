@@ -2,7 +2,7 @@ import type pg from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { rowMaintenance, runMaintenance } from '../../src/audit/maintenance';
 import { maintainRows } from '../../src/audit/outbox';
-import { IdentityStore, withIdentityStore } from '../../src/db/client';
+import { type IdentityStore, withIdentityStore } from '../../src/db/client';
 import { TestDatabase, auditEvent } from './harness';
 
 /**

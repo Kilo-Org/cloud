@@ -4,6 +4,8 @@ import { writeAuditEvent } from '../audit/write';
 import type { JtiUse } from '../bff/client-auth';
 import { IdentityStoreError, type IdentityStore, type UtsDb, type WaitUntil, withIdentityStore } from '../db/client';
 import { accounts, browserSessions, dpopProofs, orgMemberships, orgSsoPolicies, revocations, ssoConnections, workflowGrants, workSources } from '../db/schema';
+import type { FeedEntry } from '../revocation/entries';
+import { feedEntriesOfTransaction, liveFeedEntries } from '../revocation/store';
 
 export type WorkflowGrantInput = {
   environment: UtsEnvironment;
@@ -183,6 +185,33 @@ export async function createWorkflowGrant(
   return { outcome: 'created', grantId };
 }
 
+type BitbucketRevocation = { environment: UtsEnvironment; grantId: string; organizationId: string };
+
+async function revokeBitbucketGrant(tx: UtsDb, input: BitbucketRevocation, codeReview: boolean) {
+  const grantId = input.grantId.toLowerCase();
+  const orgId = input.organizationId.toLowerCase();
+  const scopes = codeReview ? [
+    'git-token-service:bitbucket.code-review.pull-request',
+    'git-token-service:bitbucket.code-review.webhooks.delete',
+    'git-token-service:bitbucket.code-review.webhooks.ensure',
+  ] : ['git-token-service:bitbucket.workspace-access-token'];
+  const g = workflowGrants;
+  const [grant] = await tx.select({ accountId: g.accountId, status: g.status }).from(g)
+    .where(and(eq(g.id, grantId), eq(g.orgId, orgId), eq(g.purpose, 'git-forge'),
+      eq(g.requestingWorkload, 'web'), sql`${g.allowedScopes} = ${sql.param(scopes)}::text[]`)).for('update');
+  if (!grant) return [];
+  if (grant.status === 'active') {
+    await tx.update(g).set({ status: 'revoked', revokedAt: sql`now()` }).where(eq(g.id, grantId));
+    await writeAuditEvent(tx, {
+      environment: input.environment, type: 'ai.kilo.uts.workflow_grant.revoked', classUid: 3002,
+      activityId: 2, outcome: 'success', outcomeDetail: codeReview ? 'web' : null, accountId: grant.accountId,
+      attributes: { grantIds: [grantId], org: orgId, ...(codeReview ? {} : { requestingWorkload: 'web' }) },
+    });
+    if (codeReview) return feedEntriesOfTransaction(tx);
+  }
+  return liveFeedEntries(tx, 'workflow_grant', grantId);
+}
+
 export function identityStoreWorkflowGrants(store: IdentityStore): WorkflowGrantStore {
   return {
     create: input => store.transaction(tx => createWorkflowGrant(tx, input, false)),
@@ -230,6 +259,8 @@ export function identityStoreWorkflowGrants(store: IdentityStore): WorkflowGrant
       if (grant === undefined || tokenId === null) throw new Error('Missing issued workflow grant');
       return { outcome, tokenId, grantId, subjectId: grant.accountId, orgId: grant.orgId, purpose: grant.purpose };
     }),
+    revokeBitbucketWorkspaceAccessToken: input => store.transaction(tx => revokeBitbucketGrant(tx, input, false)),
+    revokeBitbucketCodeReview: input => store.transaction(tx => revokeBitbucketGrant(tx, input, true)),
   };
 }
 

@@ -1,4 +1,5 @@
 SET LOCAL ROLE uts_owner;
+--> statement-breakpoint
 
 GRANT SELECT (environment, intent_id, provider, registration, launch_hash, workos_connection_id,
   workos_organization_id, app_organization_id, state_hash, flow_id, binder_hash, expires_at,
@@ -10,12 +11,15 @@ GRANT SELECT (environment, intent_id, provider, registration, launch_hash, worko
   UPDATE (state_hash, binder_hash, callback_started_at, settled_at, completion_hash, subject,
     issuer, verified_email, sso_verified_domain, claimed_at)
   ON uts.guided_provider_attempts TO uts_app;
+--> statement-breakpoint
 GRANT SELECT (environment, flow_id, binder_hash, expires_at, return_to),
   INSERT (environment, flow_id, binder_hash, expires_at, return_to)
   ON uts.guided_signin_continuations TO uts_app;
+--> statement-breakpoint
 GRANT SELECT (environment, intent_id, flow_id, account_id, resume_hash),
   INSERT (environment, intent_id, flow_id, account_id, resume_hash), UPDATE (resume_hash)
   ON uts.guided_resume_grants TO uts_app;
+--> statement-breakpoint
 
 CREATE FUNCTION uts.guard_guided_resume_hash() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp
@@ -27,10 +31,13 @@ BEGIN
   RETURN NEW;
 END
 $$;
+--> statement-breakpoint
 REVOKE ALL ON FUNCTION uts.guard_guided_resume_hash() FROM PUBLIC;
+--> statement-breakpoint
 CREATE TRIGGER guided_resume_hash_immutable
 BEFORE UPDATE OF resume_hash ON uts.guided_resume_grants
 FOR EACH ROW EXECUTE FUNCTION uts.guard_guided_resume_hash();
+--> statement-breakpoint
 
 CREATE FUNCTION uts.guard_guided_attempt_callback_progress() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp
@@ -54,15 +61,20 @@ BEGIN
   RETURN NEW;
 END
 $$;
+--> statement-breakpoint
 REVOKE ALL ON FUNCTION uts.guard_guided_attempt_callback_progress() FROM PUBLIC;
+--> statement-breakpoint
 CREATE TRIGGER guided_attempt_callback_progress
 BEFORE UPDATE OF state_hash, binder_hash, callback_started_at, settled_at, completion_hash, subject,
   issuer, verified_email, sso_verified_domain, claimed_at ON uts.guided_provider_attempts
 FOR EACH ROW EXECUTE FUNCTION uts.guard_guided_attempt_callback_progress();
+--> statement-breakpoint
 
 GRANT SELECT (environment, fresh_until, generation), INSERT (environment, fresh_until),
   UPDATE (fresh_until, generation) ON uts.web_authority_readiness TO uts_app;
+--> statement-breakpoint
 GRANT SELECT (event_id, account_id, primary_email, occurred_at) ON uts.app_account_events TO uts_app;
+--> statement-breakpoint
 
 CREATE FUNCTION uts.guard_web_authority_readiness_progress() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp
@@ -77,44 +89,69 @@ BEGIN
   RAISE EXCEPTION 'authority readiness generation or cutoff is invalid' USING ERRCODE = '23514';
 END
 $$;
+--> statement-breakpoint
 REVOKE ALL ON FUNCTION uts.guard_web_authority_readiness_progress() FROM PUBLIC;
+--> statement-breakpoint
 CREATE TRIGGER web_authority_readiness_progress
 BEFORE INSERT OR UPDATE ON uts.web_authority_readiness
 FOR EACH ROW WHEN (current_user <> 'uts_owner')
 EXECUTE FUNCTION uts.guard_web_authority_readiness_progress();
+--> statement-breakpoint
 
 -- Cleanup can remove only rows whose replay window has expired.
 GRANT DELETE ON uts.guided_provider_attempts, uts.guided_signin_continuations TO uts_app;
+--> statement-breakpoint
 
 ALTER TABLE uts.guided_provider_attempts ENABLE ROW LEVEL SECURITY;
+--> statement-breakpoint
 CREATE POLICY attempt_read ON uts.guided_provider_attempts FOR SELECT TO uts_app USING (true);
+--> statement-breakpoint
 CREATE POLICY attempt_insert ON uts.guided_provider_attempts FOR INSERT TO uts_app WITH CHECK (true);
+--> statement-breakpoint
 CREATE POLICY attempt_update ON uts.guided_provider_attempts FOR UPDATE TO uts_app USING (true);
+--> statement-breakpoint
 CREATE POLICY attempt_expiry ON uts.guided_provider_attempts FOR DELETE TO uts_app USING (expires_at <= now());
+--> statement-breakpoint
 
 ALTER TABLE uts.guided_signin_continuations ENABLE ROW LEVEL SECURITY;
+--> statement-breakpoint
 CREATE POLICY continuation_read ON uts.guided_signin_continuations FOR SELECT TO uts_app USING (true);
+--> statement-breakpoint
 CREATE POLICY continuation_insert ON uts.guided_signin_continuations FOR INSERT TO uts_app WITH CHECK (true);
+--> statement-breakpoint
 CREATE POLICY continuation_expiry ON uts.guided_signin_continuations FOR DELETE TO uts_app USING (expires_at <= now());
+--> statement-breakpoint
 
 GRANT SELECT (intent_id, subject, state, batch_digest, applied_count) ON uts.authority_holds TO uts_app;
+--> statement-breakpoint
 GRANT SELECT (subject, reason) ON uts.subject_tombstones TO uts_app;
+--> statement-breakpoint
 
 GRANT SELECT (operation_id, operation, target, feed_entries, expires_at),
   INSERT (operation_id, operation, target, source_version, feed_entries, expires_at), DELETE
   ON uts.subject_operations TO uts_app;
+--> statement-breakpoint
 GRANT SELECT (operation_id, expires_at), DELETE ON uts.unconfirmed_mailbox_receipts TO uts_app;
+--> statement-breakpoint
 
 ALTER TABLE uts.subject_operations ENABLE ROW LEVEL SECURITY;
+--> statement-breakpoint
 CREATE POLICY operation_read ON uts.subject_operations FOR SELECT TO uts_app USING (true);
+--> statement-breakpoint
 CREATE POLICY operation_insert ON uts.subject_operations FOR INSERT TO uts_app WITH CHECK (true);
+--> statement-breakpoint
 CREATE POLICY operation_expiry ON uts.subject_operations FOR DELETE TO uts_app USING (expires_at < now());
+--> statement-breakpoint
 
 ALTER TABLE uts.unconfirmed_mailbox_receipts ENABLE ROW LEVEL SECURITY;
+--> statement-breakpoint
 CREATE POLICY receipt_read ON uts.unconfirmed_mailbox_receipts FOR SELECT TO uts_app USING (true);
+--> statement-breakpoint
 CREATE POLICY receipt_expiry ON uts.unconfirmed_mailbox_receipts FOR DELETE TO uts_app USING (expires_at < now());
+--> statement-breakpoint
 
 GRANT DELETE ON uts.app_account_events TO uts_app;
+--> statement-breakpoint
 CREATE FUNCTION uts.guard_app_account_event_ack_batch() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp
 AS $$
@@ -125,7 +162,9 @@ BEGIN
   RETURN NULL;
 END
 $$;
+--> statement-breakpoint
 REVOKE ALL ON FUNCTION uts.guard_app_account_event_ack_batch() FROM PUBLIC;
+--> statement-breakpoint
 CREATE TRIGGER app_account_event_ack_batch
 AFTER DELETE ON uts.app_account_events
 REFERENCING OLD TABLE AS removed_events

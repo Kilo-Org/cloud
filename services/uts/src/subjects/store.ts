@@ -20,7 +20,6 @@ import { IdentityStoreError, type IdentityStore, type UtsDb } from '../db/client
 import {
   accounts,
   appAccountEvents,
-  authorityHolds,
   guidedProviderAttempts,
   orgSsoPolicies,
   signInMethods,
@@ -35,6 +34,7 @@ import { lockSubject } from './authority-locks';
 import { authorityHold } from './hold-store';
 import { syncOrgMembership } from './membership-sync';
 import { freshReadiness } from './readiness-store';
+import { applySubjectOperation } from './revoke-store';
 import { syncSsoOrganization } from './sso-sync';
 
 const READINESS_EXPIRED = Symbol('authority readiness expired');
@@ -281,15 +281,6 @@ async function guardedImport(
   return ImportRowSchema.parse(rows[0]);
 }
 
-/** The database spelling of each operation (`uts.subject_operation`). */
-const DB_OPERATION: Readonly<Record<SubjectOperation, string>> = {
-  revoke: 'revoke',
-  unblock: 'unblock',
-  'end-browser-sessions': 'end_browser_sessions',
-  'end-device-sessions': 'end_device_sessions',
-  'revoke-api-credentials': 'revoke_api_credentials',
-};
-
 /** Who called and what the app said, for every statement here. */
 type Caller = { environment: UtsEnvironment; workload: string };
 
@@ -408,21 +399,6 @@ export type SubjectAccess = <Result>(
   work: (store: SubjectStore) => Promise<Result>
 ) => Promise<Result>;
 
-const OperationRowSchema = z.discriminatedUnion('outcome', [
-  z.object({
-    outcome: z.enum(['applied', 'already_applied', 'no_subject']),
-    feed_entries: StatementFeedEntriesSchema,
-  }),
-  z.object({
-    outcome: z.literal('retry_later'),
-    retry_after_seconds: z.number().int().min(1).max(60),
-  }),
-  z.object({
-    outcome: z.literal('refused'),
-    error: z.enum(['account_deleted', 'credential_recovery_required']),
-  }),
-]);
-
 const ImportRowSchema = z.discriminatedUnion('outcome', [
   z.object({
     outcome: z.enum([
@@ -481,15 +457,6 @@ const EmailRowSchema = z.union([
   z.object({ outcome: z.literal('retry_later'), error: z.literal('email_taken') }),
 ]);
 
-const AppEventRowSchema = z.object({
-  event_id: z.uuid(),
-  account_id: z.string(),
-  primary_email: z.string(),
-  occurred_at: z.date(),
-});
-
-const CountSchema = z.object({ acknowledged: z.number().int().nonnegative() });
-
 /** The providers the bulk import statement admits without an additional-provider setting. */
 const BULK_BASE_PROVIDERS: Readonly<Record<string, true>> = {
   google: true,
@@ -506,16 +473,6 @@ export function identityStoreSubjects(
   additionalBulkProviders?: readonly string[],
   requireFreshHold = false
 ): SubjectStore {
-  async function one<Row extends z.ZodType>(
-    text: string,
-    values: readonly unknown[],
-    row: Row
-  ): Promise<z.output<Row>> {
-    const result = await store.maybeOne({ text, values }, row);
-    if (result === null) throw new Error('a subject function returned no row');
-    return result;
-  }
-
   async function guardedRow<Row extends z.ZodType>(
     statement: SQL,
     schema: Row
@@ -527,23 +484,7 @@ export function identityStoreSubjects(
   }
 
   return {
-    async applyOperation(input) {
-      const row = await guardedRow(
-        sql`SELECT outcome, error, retry_after_seconds, feed_entries FROM uts.apply_subject_operation(
-          ${input.environment}, ${input.operationId}, ${DB_OPERATION[input.operation]},
-          ${input.subject}, ${input.reason}, ${input.actor}, ${input.workload}, ${input.sourceVersion}
-        )`,
-        OperationRowSchema
-      );
-      switch (row.outcome) {
-        case 'retry_later':
-          return { outcome: 'retry_later', retryAfterSeconds: row.retry_after_seconds };
-        case 'refused':
-          return { outcome: 'refused', error: row.error };
-        default:
-          return { outcome: row.outcome, feedEntries: row.feed_entries };
-      }
-    },
+    applyOperation: input => store.transaction(tx => applySubjectOperation(tx, input)),
 
     async readGuidedImportStatus(appUserId, environment) {
       return await store.drizzle(async db => {

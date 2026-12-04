@@ -1,20 +1,28 @@
 SET LOCAL ROLE uts_owner;
+--> statement-breakpoint
 
 GRANT SELECT, DELETE ON uts.sign_in_flows TO uts_app;
+--> statement-breakpoint
 GRANT INSERT (state_hash, provider, binder_hash, intent, link_session_id, gate_pass_id, sso_connection_id, return_to, expires_at),
   UPDATE (status, consumed_at) ON uts.sign_in_flows TO uts_app;
+--> statement-breakpoint
 GRANT INSERT (device_code_hash, user_code_hash, client_id, scopes, expires_at, user_agent, client_ip, asn, country, city),
   UPDATE (status, account_id, gate_pass_id, approved_at, denied_at, auth_time, amr, consumed_at, grant_id, dpop_jkt,
     last_polled_at, poll_interval_seconds) ON uts.device_codes TO uts_app;
+--> statement-breakpoint
 GRANT DELETE ON uts.device_codes, uts.email_codes, uts.email_code_limits, uts.network_email_code_failures TO uts_app;
+--> statement-breakpoint
 
 GRANT EXECUTE ON FUNCTION uts.anonymous_writer(inet) TO uts_app;
+--> statement-breakpoint
 -- The row fence is also used by the legacy function. Its narrow privileges cover the shared
 -- organization lock, without granting the Worker general writes on the SSO connection.
 ALTER FUNCTION uts.fence_workos_callback_during_organization_hold() SECURITY DEFINER;
+--> statement-breakpoint
 
 CREATE TRIGGER sign_in_flows_guard_consumed BEFORE UPDATE ON uts.sign_in_flows
   FOR EACH ROW EXECUTE FUNCTION uts.guard_consumed_proof();
+--> statement-breakpoint
 
 CREATE FUNCTION uts.guard_device_code_progress() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp
@@ -35,11 +43,14 @@ BEGIN
   RETURN NEW;
 END
 $$;
+--> statement-breakpoint
 REVOKE ALL ON FUNCTION uts.guard_device_code_progress() FROM PUBLIC;
+--> statement-breakpoint
 CREATE TRIGGER device_codes_guard_progress BEFORE UPDATE ON uts.device_codes
   FOR EACH ROW EXECUTE FUNCTION uts.guard_device_code_progress();
+--> statement-breakpoint
 
-CREATE FUNCTION uts.guard_sign_in_retention() RETURNS trigger
+CREATE FUNCTION uts.guard_provider_sign_in_retention() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
@@ -63,15 +74,21 @@ BEGIN
   RETURN OLD;
 END
 $$;
-REVOKE ALL ON FUNCTION uts.guard_sign_in_retention() FROM PUBLIC;
+--> statement-breakpoint
+REVOKE ALL ON FUNCTION uts.guard_provider_sign_in_retention() FROM PUBLIC;
+--> statement-breakpoint
 CREATE TRIGGER sign_in_flows_guard_retention BEFORE DELETE ON uts.sign_in_flows
-  FOR EACH ROW EXECUTE FUNCTION uts.guard_sign_in_retention();
+  FOR EACH ROW EXECUTE FUNCTION uts.guard_provider_sign_in_retention();
+--> statement-breakpoint
 CREATE TRIGGER email_codes_guard_retention BEFORE DELETE ON uts.email_codes
-  FOR EACH ROW EXECUTE FUNCTION uts.guard_sign_in_retention();
+  FOR EACH ROW EXECUTE FUNCTION uts.guard_provider_sign_in_retention();
+--> statement-breakpoint
 CREATE TRIGGER email_code_limits_guard_retention BEFORE DELETE ON uts.email_code_limits
-  FOR EACH ROW EXECUTE FUNCTION uts.guard_sign_in_retention();
+  FOR EACH ROW EXECUTE FUNCTION uts.guard_provider_sign_in_retention();
+--> statement-breakpoint
 CREATE TRIGGER network_email_code_failures_guard_retention BEFORE DELETE ON uts.network_email_code_failures
-  FOR EACH ROW EXECUTE FUNCTION uts.guard_sign_in_retention();
+  FOR EACH ROW EXECUTE FUNCTION uts.guard_provider_sign_in_retention();
+--> statement-breakpoint
 CREATE TRIGGER device_codes_guard_retention BEFORE DELETE ON uts.device_codes
   FOR EACH ROW WHEN (current_user <> 'uts_owner' AND pg_trigger_depth() = 0)
   EXECUTE FUNCTION uts.guard_expiring_sign_in_row();

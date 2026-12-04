@@ -13,7 +13,6 @@ import {
   KILO_WEB_CLIENT_ID,
   UTS_RUNTIME_DELEGATION_STS_SCOPE,
 } from '@kilocode/uts-contracts';
-import { z } from 'zod';
 import { withIdentityStore, type WaitUntil } from '../db/client';
 import type { UtsConfig } from '../env';
 import { failureResponse, oauthError, temporarilyUnavailable } from '../oauth/errors';

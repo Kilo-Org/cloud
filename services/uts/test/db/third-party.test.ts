@@ -15,7 +15,7 @@ import {
   identityStoreGrants,
 } from '../../src/grants/store';
 import { type ThirdPartyStore, identityStoreThirdParty } from '../../src/third-party/store';
-import { TestDatabase, insertAccount, insertGatePass, sqlStateOf } from './harness';
+import { TestDatabase, insertAccount, insertGatePass } from './harness';
 
 /**
  * Third-party clients, consent and the broker exchange (migration 0012) through the Worker's own

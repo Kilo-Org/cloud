@@ -55,6 +55,7 @@
     "dev:pixel-diff": "tsx dev/local/pixel-diff/compare-pair.ts",
     "test:dev-local": "tsx --test 'dev/**/*.test.ts'",
     "dev:setup-env": "tsx dev/local/setup-env.ts",
+    "dev:check:cloud-agent": "tsx dev/local/checks/cloud-agent.ts",
     "dev:seed": "tsx dev/seed/index.ts",
     "dev:discord-gateway-cron": "tsx dev/discord-gateway-cron.ts",
     "dev:kiloclaw-fly-instances": "tsx services/kiloclaw/scripts/dev-fly-instances.ts",

@@ -51,9 +51,7 @@ const GraphQlErrorSchema = z.object({
 const CommitMutationSchema = z.object({
   data: z
     .object({
-      createCommitOnBranch: z
-        .object({ commit: z.object({ oid: z.string() }) })
-        .nullish(),
+      createCommitOnBranch: z.object({ commit: z.object({ oid: z.string() }) }).nullish(),
     })
     .nullish(),
   errors: z.array(GraphQlErrorSchema).nullish(),
@@ -76,7 +74,12 @@ export type GitHubSignedCommitOptions = {
 };
 
 export type GitHubSignedCommitOutcome =
-  | { kind: 'committed'; commitOid: string; commitMessage: string; localSync: 'synced' | 'deferred' }
+  | {
+      kind: 'committed';
+      commitOid: string;
+      commitMessage: string;
+      localSync: 'synced' | 'deferred';
+    }
   | { kind: 'not_required' }
   | { kind: 'unavailable'; reason: string }
   | {
@@ -122,7 +125,11 @@ export function parseGitHubRepository(remoteUrl: string): GitHubRepository | nul
     if (scp === null) return null;
     path = scp[1];
   }
-  const segments = path.replace(/^\/+/, '').replace(/\/+$/, '').replace(/\.git$/, '').split('/');
+  const segments = path
+    .replace(/^\/+/, '')
+    .replace(/\/+$/, '')
+    .replace(/\.git$/, '')
+    .split('/');
   if (segments.length !== 2) return null;
   const [owner, repo] = segments;
   if (!/^[A-Za-z0-9._-]+$/.test(owner) || !/^[A-Za-z0-9._-]+$/.test(repo)) return null;
@@ -359,30 +366,54 @@ export async function collectFileChanges(input: {
       continue;
     }
     if (change.newMode === '160000')
-      return { kind: 'unavailable', reason: 'a submodule change cannot be committed through the API' };
+      return {
+        kind: 'unavailable',
+        reason: 'a submodule change cannot be committed through the API',
+      };
     if (change.newMode === '120000')
-      return { kind: 'unavailable', reason: 'a symlink change cannot be committed through the API' };
+      return {
+        kind: 'unavailable',
+        reason: 'a symlink change cannot be committed through the API',
+      };
     if (change.newMode !== '100644' && change.newMode !== '100755')
-      return { kind: 'unavailable', reason: `file mode ${change.newMode} cannot be committed through the API` };
+      return {
+        kind: 'unavailable',
+        reason: `file mode ${change.newMode} cannot be committed through the API`,
+      };
     if (change.oldMode === '000000' && change.newMode !== '100644')
-      return { kind: 'unavailable', reason: 'a new executable or symlink cannot be committed through the API' };
+      return {
+        kind: 'unavailable',
+        reason: 'a new executable or symlink cannot be committed through the API',
+      };
     if (change.oldMode !== '000000' && change.oldMode !== change.newMode)
-      return { kind: 'unavailable', reason: 'a file mode change cannot be committed through the API' };
+      return {
+        kind: 'unavailable',
+        reason: 'a file mode change cannot be committed through the API',
+      };
     const size = await input.readSize(change.newSha);
     if (size === undefined || !Number.isSafeInteger(size) || size < 0)
       return { kind: 'unavailable', reason: 'a changed file could not be read' };
     if (size > MAX_SIGNED_COMMIT_FILE_BYTES)
-      return { kind: 'unavailable', reason: 'a changed file is too large for one signed commit request' };
+      return {
+        kind: 'unavailable',
+        reason: 'a changed file is too large for one signed commit request',
+      };
     totalBytes += size;
     if (totalBytes > MAX_SIGNED_COMMIT_TOTAL_BYTES)
-      return { kind: 'unavailable', reason: 'the change set is too large for one signed commit request' };
+      return {
+        kind: 'unavailable',
+        reason: 'the change set is too large for one signed commit request',
+      };
     const blob = await input.readBlob(change.newSha, size);
     if (blob === undefined || blob.length !== size)
       return { kind: 'unavailable', reason: 'a changed file could not be read' };
     additions.push({ path: change.path, contents: blob.toString('base64') });
   }
   if (additions.length + deletions.length > MAX_SIGNED_COMMIT_FILES)
-    return { kind: 'unavailable', reason: 'the change set is too large for one signed commit request' };
+    return {
+      kind: 'unavailable',
+      reason: 'the change set is too large for one signed commit request',
+    };
   return { kind: 'ok', additions, deletions };
 }
 
@@ -395,11 +426,17 @@ function parseCommitMessage(bytes: Uint8Array): ParsedMessage | null {
   while (index < lines.length && lines[index].trim() === '') index += 1;
   const headline = lines[index]?.trim() ?? '';
   if (headline === '') return null;
-  const body = lines.slice(index + 1).join('\n').trim();
+  const body = lines
+    .slice(index + 1)
+    .join('\n')
+    .trim();
   return { headline, body: body === '' ? undefined : body };
 }
 
-function mutationError(result: z.infer<typeof CommitMutationSchema>, status: number): {
+function mutationError(
+  result: z.infer<typeof CommitMutationSchema>,
+  status: number
+): {
   reason: string;
   stale: boolean;
 } {
@@ -410,7 +447,9 @@ function mutationError(result: z.infer<typeof CommitMutationSchema>, status: num
       .join('; ')
       .slice(0, MAX_ERROR_DETAIL_CHARS);
     const stale = errors.some(error =>
-      /STALE_DATA|expectedHeadOid|not the current head/i.test(`${error.type ?? ''} ${error.message}`)
+      /STALE_DATA|expectedHeadOid|not the current head/i.test(
+        `${error.type ?? ''} ${error.message}`
+      )
     );
     return { reason: reason === '' ? `GitHub API returned HTTP ${status}` : reason, stale };
   }
@@ -439,7 +478,8 @@ export async function publishSignedCommit(
     const value = result.exitCode === 0 ? result.stdout.trim() : '';
     return FULL_COMMIT_HASH.test(value) ? value : undefined;
   };
-  const treeOf = async (commit: string): Promise<string | undefined> => localOid(`${commit}^{tree}`);
+  const treeOf = async (commit: string): Promise<string | undefined> =>
+    localOid(`${commit}^{tree}`);
   let kiloOrg = false;
 
   try {
@@ -467,8 +507,7 @@ export async function publishSignedCommit(
     const localHead = await localOid('HEAD^{commit}');
     if (localHead === undefined) return unavailable('the local commit could not be read');
     const parent = await localOid('HEAD^^{commit}');
-    if (parent === undefined)
-      return unavailable('the commit has no parent to append to');
+    if (parent === undefined) return unavailable('the commit has no parent to append to');
 
     const lsRemote = await run(
       ['ls-remote', '--heads', 'origin', `refs/heads/${branch}`],
@@ -649,8 +688,7 @@ export async function publishSignedCommit(
     const oid = parsed.data.data?.createCommitOnBranch?.commit.oid;
     if (mutation.status < 200 || mutation.status >= 300 || oid === undefined)
       return failed(failure.reason, { remoteBranchChanged: failure.stale });
-    if (!FULL_COMMIT_HASH.test(oid))
-      return failed('GitHub returned an invalid commit object');
+    if (!FULL_COMMIT_HASH.test(oid)) return failed('GitHub returned an invalid commit object');
 
     log(`auto-commit: GitHub created signed commit ${oid}`);
     const localSync = await syncLocal({
@@ -697,13 +735,23 @@ async function syncLocal(input: {
   commitOid: string;
   localHead: string;
 }): Promise<'synced' | 'deferred'> {
-  const fetched = await input.run(['fetch', '--no-tags', 'origin', input.branch], GITHUB_NETWORK_TIMEOUT_MS);
+  const fetched = await input.run(
+    ['fetch', '--no-tags', 'origin', input.branch],
+    GITHUB_NETWORK_TIMEOUT_MS
+  );
   if (fetched.exitCode !== 0 || fetched.terminationReason !== undefined) {
     input.log('auto-commit: the published signed commit was not fetched locally');
     return 'deferred';
   }
   const updated = await input.run(
-    ['update-ref', '-m', 'kilo-autocommit: published signed commit', `refs/heads/${input.branch}`, input.commitOid, input.localHead],
+    [
+      'update-ref',
+      '-m',
+      'kilo-autocommit: published signed commit',
+      `refs/heads/${input.branch}`,
+      input.commitOid,
+      input.localHead,
+    ],
     GITHUB_LOCAL_TIMEOUT_MS
   );
   if (updated.exitCode !== 0) {

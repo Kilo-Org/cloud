@@ -1306,9 +1306,7 @@ describe('runAutoCommit', () => {
       existingBranch: true,
       graphql: () =>
         Response.json({
-          errors: [
-            { type: 'STALE_DATA', message: 'The expectedHeadOid is not the current head' },
-          ],
+          errors: [{ type: 'STALE_DATA', message: 'The expectedHeadOid is not the current head' }],
         }),
     });
 

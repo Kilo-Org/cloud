@@ -97,7 +97,8 @@ describe('githubTokenFromCredentialRecords', () => {
 });
 
 describe('parseRawTreeDiff', () => {
-  const modify = (path: string): string => `:100644 100644 ${'1'.repeat(40)} ${'2'.repeat(40)} M\0${path}\0`;
+  const modify = (path: string): string =>
+    `:100644 100644 ${'1'.repeat(40)} ${'2'.repeat(40)} M\0${path}\0`;
 
   it('reads added, modified and deleted paths', () => {
     const raw = [
@@ -106,9 +107,21 @@ describe('parseRawTreeDiff', () => {
       `:100644 000000 ${'4'.repeat(40)} ${'0'.repeat(40)} D\0gone.ts\0`,
     ].join('');
     expect(parseRawTreeDiff(Buffer.from(raw))).toEqual([
-      { oldMode: '100644', newMode: '100644', newSha: '2'.repeat(40), status: 'M', path: 'dir/file.ts' },
+      {
+        oldMode: '100644',
+        newMode: '100644',
+        newSha: '2'.repeat(40),
+        status: 'M',
+        path: 'dir/file.ts',
+      },
       { oldMode: '000000', newMode: '100644', newSha: '3'.repeat(40), status: 'A', path: 'new.ts' },
-      { oldMode: '100644', newMode: '000000', newSha: '0'.repeat(40), status: 'D', path: 'gone.ts' },
+      {
+        oldMode: '100644',
+        newMode: '000000',
+        newSha: '0'.repeat(40),
+        status: 'D',
+        path: 'gone.ts',
+      },
     ]);
   });
 
@@ -123,7 +136,13 @@ describe('collectFileChanges', () => {
   it('reads a file body as base64', async () => {
     const collected = await collectFileChanges({
       changes: [
-        { oldMode: '100644', newMode: '100644', newSha: '5'.repeat(40), status: 'M', path: 'a.bin' },
+        {
+          oldMode: '100644',
+          newMode: '100644',
+          newSha: '5'.repeat(40),
+          status: 'M',
+          path: 'a.bin',
+        },
       ],
       readSize: async () => contents.length,
       readBlob: async () => contents,
@@ -138,7 +157,13 @@ describe('collectFileChanges', () => {
   it('rejects a submodule and a file mode change', async () => {
     const submodule = await collectFileChanges({
       changes: [
-        { oldMode: '000000', newMode: '160000', newSha: '6'.repeat(40), status: 'A', path: 'vendor/lib' },
+        {
+          oldMode: '000000',
+          newMode: '160000',
+          newSha: '6'.repeat(40),
+          status: 'A',
+          path: 'vendor/lib',
+        },
       ],
       readSize: async () => 1,
       readBlob: async () => contents,
@@ -147,7 +172,13 @@ describe('collectFileChanges', () => {
 
     const modeChange = await collectFileChanges({
       changes: [
-        { oldMode: '100644', newMode: '100755', newSha: '7'.repeat(40), status: 'M', path: 'run.sh' },
+        {
+          oldMode: '100644',
+          newMode: '100755',
+          newSha: '7'.repeat(40),
+          status: 'M',
+          path: 'run.sh',
+        },
       ],
       readSize: async () => 1,
       readBlob: async () => contents,

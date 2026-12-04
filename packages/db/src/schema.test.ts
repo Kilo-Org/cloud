@@ -323,6 +323,29 @@ it('migration 0384 keeps insert-triggered autovacuum frequent on microdollar_usa
   );
 });
 
+it('migration 0432 freezes usage rows early and throttles their vacuum', async () => {
+  const result = await schemaTestDb.db.execute<{
+    relname: string;
+    reloptions: string[] | null;
+  }>(sql`
+    SELECT relname, reloptions FROM pg_class
+    WHERE oid IN (
+      to_regclass('public.microdollar_usage'),
+      to_regclass('public.microdollar_usage_metadata')
+    )
+  `);
+  const byName = new Map(result.rows.map(row => [row.relname, row.reloptions]));
+  const expected = expect.arrayContaining([
+    'autovacuum_vacuum_insert_scale_factor=0',
+    'autovacuum_vacuum_insert_threshold=500000',
+    'autovacuum_freeze_min_age=0',
+    'autovacuum_vacuum_cost_delay=20',
+  ]);
+
+  expect(byName.get('microdollar_usage')).toEqual(expected);
+  expect(byName.get('microdollar_usage_metadata')).toEqual(expected);
+});
+
 it('migration 0345 backfills old owners and folders to activity and copies built-in agent overrides', async () => {
   const migration = fs.readFileSync(
     path.join(__dirname, 'migrations/0345_cloud_agent_stacked_workspaces.sql'),

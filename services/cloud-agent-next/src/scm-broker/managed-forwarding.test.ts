@@ -80,6 +80,12 @@ describe('forwardResolvedScmCapability', () => {
         outboundContainerId: 'trusted-admitted-container',
         requestMethod: 'POST',
         requestUrl: url,
+        ...(provider === 'github'
+          ? {
+              requestContentType: 'application/json',
+              requestBody: new TextEncoder().encode('{"synthetic":"body"}'),
+            }
+          : {}),
       });
       expect(forward).toHaveBeenCalledOnce();
       const forwarded = forward.mock.calls[0]?.[0];
@@ -168,5 +174,122 @@ describe('forwardResolvedScmCapability', () => {
     expect(response.status).toBe(502);
     expect(redeem).toHaveBeenCalledOnce();
     expect(forward).not.toHaveBeenCalled();
+  });
+
+  it('forwards kgh2 GraphQL createCommitOnBranch bodies up to 3 MiB and rejects bodies above 3 MiB', async () => {
+    const largePayload = JSON.stringify({
+      query: 'mutation { createCommitOnBranch(input: $input) { commit { oid } } }',
+      variables: {
+        input: {
+          branch: { repositoryNameWithOwner: 'acme/repo', branchName: 'main' },
+          fileChanges: { additions: [{ path: 'big.txt', contents: 'A'.repeat(2 * 1024 * 1024) }] },
+        },
+      },
+    });
+    const redeem = vi.fn().mockResolvedValue({
+      success: true,
+      authorization: 'Bearer synthetic-scoped-token',
+    });
+    const forward = vi.fn(async (request: Request) =>
+      Response.json({ size: (await request.text()).length })
+    );
+    vi.stubGlobal('fetch', forward);
+
+    const response = await forwardResolvedScmCapability(
+      new Request('https://api.github.com/graphql', {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer kgh2.resolved',
+          'Content-Type': 'application/json',
+          'Content-Length': String(largePayload.length),
+        },
+        body: largePayload,
+      }),
+      { redeemGitHubSessionCapability: redeem },
+      { provider: 'github', capability: 'kgh2.resolved' },
+      'trusted-container'
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ size: largePayload.length });
+    expect(redeem).toHaveBeenCalledOnce();
+    const call = redeem.mock.calls[0]?.[0];
+    expect(call).toMatchObject({
+      capability: 'kgh2.resolved',
+      outboundContainerId: 'trusted-container',
+      requestMethod: 'POST',
+      requestUrl: 'https://api.github.com/graphql',
+      requestContentType: 'application/json',
+    });
+    expect(call?.requestBody).toBeInstanceOf(Uint8Array);
+    expect(new TextDecoder().decode(call?.requestBody)).toBe(largePayload);
+
+    redeem.mockClear();
+    forward.mockClear();
+    const oversized = await forwardResolvedScmCapability(
+      new Request('https://api.github.com/graphql', {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer kgh2.resolved',
+          'Content-Type': 'application/json',
+          'Content-Length': String(3 * 1024 * 1024 + 1),
+        },
+        body: 'x',
+      }),
+      { redeemGitHubSessionCapability: redeem },
+      { provider: 'github', capability: 'kgh2.resolved' },
+      'trusted-container'
+    );
+    expect(oversized.status).toBe(502);
+    expect(redeem).not.toHaveBeenCalled();
+    expect(forward).not.toHaveBeenCalled();
+  });
+
+  it('remains compatible with an old git-token-service that ignores kgh2 requestContentType and requestBody', async () => {
+    const oldRedeem = vi.fn(
+      async (params: {
+        capability: string;
+        outboundContainerId: string;
+        requestMethod: string;
+        requestUrl: string;
+      }) => {
+        // Old git-token-service reads only the four legacy fields and ignores extra fields.
+        const { capability, outboundContainerId, requestMethod, requestUrl } = params;
+        if (capability !== 'kgh2.resolved' || outboundContainerId !== 'trusted-container') {
+          return { success: false, reason: 'invalid_capability' };
+        }
+        if (requestMethod !== 'POST' || requestUrl !== 'https://api.github.com/graphql') {
+          return { success: false, reason: 'invalid_upstream_request' };
+        }
+        return { success: true, authorization: 'Bearer synthetic-legacy-upstream-token' };
+      }
+    );
+    const forward = vi.fn(async (request: Request) =>
+      Response.json({
+        authorization: request.headers.get('Authorization'),
+        body: await request.text(),
+      })
+    );
+    vi.stubGlobal('fetch', forward);
+    const graphql = '{"query":"query { repository(owner: \\"acme\\", name: \\"repo\\") { id } }"}';
+    const response = await forwardResolvedScmCapability(
+      new Request('https://api.github.com/graphql', {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer kgh2.resolved',
+          'Content-Type': 'application/json',
+        },
+        body: graphql,
+      }),
+      { redeemGitHubSessionCapability: oldRedeem },
+      { provider: 'github', capability: 'kgh2.resolved' },
+      'trusted-container'
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      authorization: 'Bearer synthetic-legacy-upstream-token',
+      body: graphql,
+    });
+    expect(oldRedeem).toHaveBeenCalledOnce();
   });
 });

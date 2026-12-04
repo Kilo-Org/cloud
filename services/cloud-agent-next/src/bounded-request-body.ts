@@ -16,6 +16,15 @@ export async function readBoundedRequestBodyBytes(
   return consumeBoundedRequestBodyBytes(request.clone(), maxBytes, deadlineMs);
 }
 
+function parseDeclaredContentLength(request: Request): number | 'invalid' | undefined {
+  const raw = request.headers.get('Content-Length');
+  if (raw === null) return undefined;
+  const trimmed = raw.trim();
+  if (!/^[0-9]+$/.test(trimmed)) return 'invalid';
+  const length = Number(trimmed);
+  return Number.isSafeInteger(length) ? length : 'invalid';
+}
+
 export async function consumeBoundedRequestBodyBytes(
   request: Request,
   maxBytes: number,
@@ -23,12 +32,19 @@ export async function consumeBoundedRequestBodyBytes(
 ): Promise<Uint8Array | undefined> {
   const body: ReadableStream<Uint8Array> | null = request.body;
   if (!body) return undefined;
+  const declaredLength = parseDeclaredContentLength(request);
+  if (declaredLength === 'invalid' || (declaredLength !== undefined && declaredLength > maxBytes)) {
+    body.cancel().catch(() => {});
+    return undefined;
+  }
   const reader = body.getReader();
   let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<'timeout'>(resolve => {
     deadlineTimer = setTimeout(() => resolve('timeout'), deadlineMs);
   });
-  let buffer = new Uint8Array(Math.min(INITIAL_BUFFER_BYTES, maxBytes));
+  let buffer = new Uint8Array(
+    declaredLength !== undefined ? declaredLength : Math.min(INITIAL_BUFFER_BYTES, maxBytes)
+  );
   let total = 0;
   let emptyReadRun = 0;
   try {
@@ -47,7 +63,7 @@ export async function consumeBoundedRequestBodyBytes(
         const next = new Uint8Array(
           Math.min(maxBytes, Math.max(buffer.byteLength * 2, total + value.byteLength))
         );
-        next.set(buffer);
+        next.set(buffer.subarray(0, total));
         buffer = next;
       }
       buffer.set(value, total);
@@ -59,5 +75,5 @@ export async function consumeBoundedRequestBodyBytes(
     clearTimeout(deadlineTimer);
     reader.cancel().catch(() => {});
   }
-  return buffer.subarray(0, total);
+  return total === buffer.byteLength ? buffer : buffer.slice(0, total);
 }

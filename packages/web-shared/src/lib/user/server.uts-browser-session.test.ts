@@ -692,21 +692,21 @@ describe('sessionLookupNeedsPrimaryRetry', () => {
       sessionLookupNeedsPrimaryRetry(
         false,
         'kilo-web-binding-abc=value',
-        miss as Parameters<typeof sessionLookupNeedsPrimaryRetry>[2]
+        miss as unknown as Parameters<typeof sessionLookupNeedsPrimaryRetry>[2]
       )
     ).toBe(true);
     expect(
       sessionLookupNeedsPrimaryRetry(
         false,
         'next-auth.session-token=value',
-        miss as Parameters<typeof sessionLookupNeedsPrimaryRetry>[2]
+        miss as unknown as Parameters<typeof sessionLookupNeedsPrimaryRetry>[2]
       )
     ).toBe(true);
     expect(
       sessionLookupNeedsPrimaryRetry(
         false,
         'kilo-web-session=value',
-        miss as Parameters<typeof sessionLookupNeedsPrimaryRetry>[2]
+        miss as unknown as Parameters<typeof sessionLookupNeedsPrimaryRetry>[2]
       )
     ).toBe(true);
   });
@@ -716,30 +716,28 @@ describe('sessionLookupNeedsPrimaryRetry', () => {
       sessionLookupNeedsPrimaryRetry(
         false,
         'kilo-web-binding-abc=value',
-        hit as Parameters<typeof sessionLookupNeedsPrimaryRetry>[2]
+        hit as unknown as Parameters<typeof sessionLookupNeedsPrimaryRetry>[2]
       )
     ).toBe(false);
     expect(
       sessionLookupNeedsPrimaryRetry(
         false,
         null,
-        miss as Parameters<typeof sessionLookupNeedsPrimaryRetry>[2]
+        miss as unknown as Parameters<typeof sessionLookupNeedsPrimaryRetry>[2]
       )
     ).toBe(false);
     expect(
       sessionLookupNeedsPrimaryRetry(
         false,
         'kilo-web-binding-abc=value',
-        { user: null, authFailedResponse: { status: 503 } } as Parameters<
-          typeof sessionLookupNeedsPrimaryRetry
-        >[2]
+        { user: null, authFailedResponse: { status: 503 } } as unknown as Parameters<typeof sessionLookupNeedsPrimaryRetry>[2]
       )
     ).toBe(false);
     expect(
       sessionLookupNeedsPrimaryRetry(
         true,
         'kilo-web-binding-abc=value',
-        miss as Parameters<typeof sessionLookupNeedsPrimaryRetry>[2]
+        miss as unknown as Parameters<typeof sessionLookupNeedsPrimaryRetry>[2]
       )
     ).toBe(false);
   });

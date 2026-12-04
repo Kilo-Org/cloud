@@ -252,11 +252,28 @@ const env = {
   HYPERDRIVE: { connectionString: 'postgres://worker' },
   AUTO_ROUTING_CONFIG: { get: async () => null, put: async () => {}, delete: async () => {} },
   BENCHMARK_SERVICE: { fetch: benchmarkFetch },
-  STS: stsBinding({
-    INTERNAL_API_SECRET: 'internal-secret',
-    NEXTAUTH_SECRET,
-    AUTO_ROUTING_DECISION_SECRET: DECISION_SECRET,
-  }),
+  STS: {
+    ...stsBinding({
+      INTERNAL_API_SECRET: 'internal-secret',
+      NEXTAUTH_SECRET,
+      AUTO_ROUTING_DECISION_SECRET: DECISION_SECRET,
+    }),
+    // Suites that spread `STS_ENV` run the production profile, which pins STS on the outbound
+    // web and benchmark senders; the fixture issues those tokens instead of throwing.
+    async mintTokens(request: { tokens: { audience: string; scope: string }[] }) {
+      return {
+        status: 'ok' as const,
+        tokens: request.tokens.map(({ audience, scope }) => ({
+          status: 'issued' as const,
+          audience,
+          scope,
+          token: `sts-${scope}`,
+          jti: `jti-${scope}`,
+          expiresAt: Math.floor(Date.now() / 1000) + 300,
+        })),
+      };
+    },
+  },
   AUTO_ROUTING_CLASSIFIER_METRICS_V2: { writeDataPoint: () => {} },
   AUTO_ROUTING_DECISION_CACHE: {
     idFromName: cacheIdFromName,

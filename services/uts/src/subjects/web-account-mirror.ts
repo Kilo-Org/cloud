@@ -18,7 +18,7 @@ import { syncPrimaryEmail } from './mailbox-sync';
 import { syncOrgMembership } from './membership-sync';
 import { rejectAuthorityEffect } from './held-effects';
 import { readWebInvalidationFloor } from './web-invalidation-floor';
-import { applySubjectOperation } from './revoke-store';
+import { applySubjectOperation, revokeForMirrorNarrowing } from './revoke-store';
 
 export type MirrorImportRow =
   | { outcome: 'imported' | 'already_imported'; feedEntries: FeedEntry[] }
@@ -289,12 +289,7 @@ export async function reconcileWebAccount(
         (row.verifiedEmail !== null && row.verifiedEmail !== desired.verifiedEmail));
     });
     if (methodNarrowed && account.status === 'active' && request.status === 'active') {
-      await applySubjectOperation(tx, {
-        ...operation,
-        operationId: randomUUID(),
-        operation: 'revoke',
-        reason: 'account_recovery',
-      });
+      await revokeForMirrorNarrowing(tx, { ...operation, operationId: randomUUID() });
     }
   }
   await mark([]);

@@ -226,6 +226,18 @@ export async function revokeEverything(
   };
 }
 
+// Copy narrows credential proof under the subject lock, never while a hold is prepared.
+export async function revokeForMirrorNarrowing(
+  tx: UtsDb,
+  input: Omit<OperationInput, 'operation' | 'reason'>
+) {
+  const operation = { ...input, operation: 'revoke', reason: 'account_recovery' } as const;
+  const counts = await revokeEverything(tx, input.subject, operation.reason, 70);
+  await audit(tx, operation, 'subject.revoked', 3001, 99, counts);
+  const entries = await feedEntriesOfTransaction(tx);
+  await recordOperation(tx, input.operationId, operation.operation, input.subject, input.sourceVersion, entries);
+}
+
 export function blockInFeed(tx: UtsDb, subject: string, keepMinutes: number) {
   const r = revocations;
   return tx.execute(sql`

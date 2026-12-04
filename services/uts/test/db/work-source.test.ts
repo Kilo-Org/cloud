@@ -147,8 +147,6 @@ it('refuses exchange of parentless review sources and disallows direct table wri
   );
   expect(rows).toMatchObject([{ outcome: 'grant_inactive', token_id: null }]);
   for (const statement of [
-    `INSERT INTO uts.work_sources (grant_id, kind, audience, target, principal)
-     VALUES ($1, 'run', 'code-review', 'other', 'session')`,
     "UPDATE uts.work_sources SET target = 'other' WHERE grant_id = $1",
     'DELETE FROM uts.work_sources WHERE grant_id = $1',
   ]) {

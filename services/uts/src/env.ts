@@ -189,6 +189,8 @@ export type Env = {
   UTS_AUTHORITY_SYNC_MODE?: string;
   CI_BOT_PAYER_ORGANIZATION_ID?: string;
   RELEASE_SMOKE_PAYER_ORGANIZATION_ID?: string;
+  /** `on` admits Web's ensure of the two fixed internal bots; every other value answers 404. */
+  UTS_INTERNAL_BOT_ENSURE_MODE?: string;
   /** `on` additionally admits Web credential removals; absent or `off` keeps them paused. */
   UTS_CREDENTIAL_REMOVAL_SYNC_MODE?: string;
   /** `on` lets Web prepare and resolve a durable subject authority hold. */

@@ -10,6 +10,7 @@ import {
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
 } from '@kilocode/uts-contracts';
+import { ensureCiBotAccount } from '../../src/bot-token/ci-account';
 import {
   type BotTokenInput,
   type BotTokenStore,
@@ -85,14 +86,7 @@ describe('uts.mint_bot_token', () => {
   it('ensures one direct CI membership and refuses a blocked account or changed role', async () => {
     const org = randomUUID();
     const id = `bot-ci-${org}`;
-    const app = await db.connect('uts_app_a');
-    const ensure = async () => {
-      const result = await app.query<{ ensured: boolean }>(
-        'SELECT uts.ensure_ci_bot_account($1) AS ensured',
-        [org]
-      );
-      return result.rows[0]?.ensured;
-    };
+    const ensure = () => ensureCiBotAccount(db.url('uts_app_a'), { waitUntil: () => undefined }, org);
     expect(await ensure()).toBe(true);
     expect(await ensure()).toBe(true);
     const ciInput = input(id, {
@@ -127,10 +121,8 @@ describe('uts.mint_bot_token', () => {
        VALUES ($1, 'revoke', 'account_deleted', 1, $2)`,
       [id, randomUUID()]
     );
-    const app = await db.connect('uts_app_a');
-    expect(
-      (await app.query('SELECT uts.ensure_ci_bot_account($1) AS ensured', [org])).rows
-    ).toEqual([{ ensured: false }]);
+    expect(await ensureCiBotAccount(db.url('uts_app_a'), { waitUntil: () => undefined }, org))
+      .toBe(false);
     expect((await owner.query('SELECT id FROM uts.accounts WHERE id = $1', [id])).rows).toEqual([]);
   });
 

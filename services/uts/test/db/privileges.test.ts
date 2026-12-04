@@ -697,6 +697,13 @@ describe('table privileges', () => {
       app('uts.audit_relay_watermarks', 'SELECT'),
       app('uts.workflow_grants(status)', 'UPDATE'),
       app('uts.workflow_grants(revoked_at)', 'UPDATE'),
+      ...['jkt', 'jti', 'expires_at'].map(column => app(`uts.dpop_proofs(${column})`, 'INSERT')),
+      ...['id', 'account_id', 'purpose', 'requesting_workload', 'client_id', 'allowed_scopes',
+        'org_id', 'source_bound'].map(column => app(`uts.workflow_grants(${column})`, 'INSERT')),
+      ...['grant_id', 'environment', 'kind', 'audience', 'target', 'principal', 'sso_connection_id',
+        'sso_organization_id', 'parent_grant_id', 'derivation_scope'].map(column =>
+          app(`uts.work_sources(${column})`, 'INSERT')
+      ),
       ...views.rows.map(view => ({
         grantee: 'uts_reader',
         relation: `uts_read.${view.relname}`,
@@ -730,7 +737,6 @@ describe('functions', () => {
       { routine: 'begin_guided_provider_attempt', grantee: 'uts_app' },
       { routine: 'bridge_legacy_session', grantee: 'uts_app' },
       { routine: 'bulk_import_ready', grantee: 'uts_app' },
-      { routine: 'ci_bot_tombstoned', grantee: 'uts_app' },
       { routine: 'claim_code_attestation', grantee: 'uts_app' },
       { routine: 'claim_credential_notice', grantee: 'uts_app' },
       { routine: 'claim_due_notices', grantee: 'uts_app' },
@@ -755,7 +761,9 @@ describe('functions', () => {
       { routine: 'end_retired_sandbox_grant', grantee: 'uts_app' },
       { routine: 'end_sandbox_grant', grantee: 'uts_app' },
       { routine: 'end_web_session', grantee: 'uts_app' },
+      { routine: 'ensurable_bot_tombstoned', grantee: 'uts_app' },
       { routine: 'ensure_ci_bot_account', grantee: 'uts_app' },
+      { routine: 'ensure_internal_bot_account', grantee: 'uts_app' },
       { routine: 'exchange_authorization_code', grantee: 'uts_app' },
       { routine: 'exchange_ci_token', grantee: 'uts_app' },
       { routine: 'exchange_delegated_token', grantee: 'uts_app' },

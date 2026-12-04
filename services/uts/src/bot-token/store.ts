@@ -44,7 +44,7 @@ export function identityStoreBotTokens(store: IdentityStore): BotTokenStore {
           accountStatus: accounts.status,
           membershipStatus: orgMemberships.status,
           role: orgMemberships.role,
-          ciRevoked: ciBot ? sql<boolean>`uts.ci_bot_tombstoned(${input.accountId}) or exists (
+          ciRevoked: ciBot ? sql<boolean>`uts.ensurable_bot_tombstoned(${input.accountId}) or exists (
             select 1 from ${revocations}
             where ${revocations.kind} = 'subject' and ${revocations.subjectId} = ${input.accountId}
           )` : sql<boolean>`false`,

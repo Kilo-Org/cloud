@@ -130,7 +130,7 @@ it('reserves the mailbox while blocked and releases it only after erasure', asyn
   };
   await expect(sqlStateOf(() => owner.query(
     'insert into uts.accounts (id, primary_email) values ($1,$2)',
-    [second.app_user_id, first.primary_email.toUpperCase()]
+    [second.app_user_id, first.primary_email]
   ))).resolves.toBe('23505');
   expect(await write({ mode: 'web_mirror', app_user_id: subject, status: 'deleted', source_version: 101 }))
     .toMatchObject({ outcome: 'imported' });

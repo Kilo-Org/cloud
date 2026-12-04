@@ -105,6 +105,20 @@ it('rolls back the Web method if the issuer rejects the snapshot containing it',
   expect(methods).toEqual([{ provider: 'linkedin' }]);
 });
 
+it('queues a strictly newer Web snapshot if issuer acceptance is uncertain', async () => {
+  const fixture = await seed('linkedin');
+  mockSend.mockResolvedValue({ status: 503, retryAfterMs: 2000, result: { outcome: 'unavailable' } });
+  expect(await (await call({ provider: 'email', subject: fixture.email })).json()).toEqual({ outcome: 'retry' });
+  const [attempted] = mockSend.mock.calls[0];
+  const authority = await db.query.uts_web_authority_versions.findFirst({
+    where: eq(uts_web_authority_versions.subject, fixture.id), columns: { source_version: true },
+  });
+  expect(authority?.source_version).toBeGreaterThan(attempted.source_version);
+  const methods = await db.select({ provider: user_auth_provider.provider }).from(user_auth_provider)
+    .where(eq(user_auth_provider.kilo_user_id, fixture.id));
+  expect(methods).toEqual([{ provider: 'linkedin' }]);
+});
+
 it('finds and enrolls a mixed-case primary with no normalized email', async () => {
   const fixture = await seed('linkedin');
   await db.update(kilocode_users).set({ google_user_email: fixture.email.toUpperCase(), normalized_email: null })

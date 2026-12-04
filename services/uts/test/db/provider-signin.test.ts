@@ -1032,9 +1032,11 @@ describe('email sign-in', () => {
 
   it('refuses a blocked account by code and by link', async () => {
     const email = address();
-    await accountWithEmail(email, 'blocked');
+    await seedMethod(await accountWithEmail(email, 'blocked'), 'email', email, email);
     await sendEmail(email);
     expect((await enter(email, '123456')).result).toMatchObject({ outcome: 'account_blocked' });
+    const { link } = await sendEmail(email);
+    expect(await follow(link)).toMatchObject({ outcome: 'account_blocked' });
   });
 
   it('refuses every code entry of a network past 30 wrong codes an hour, and keeps links working', async () => {

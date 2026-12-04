@@ -1753,13 +1753,16 @@ dynamic:
 Rules the loader enforces:
 
 - Only a `github-oidc` policy bound to a GitHub environment, accepting `refs/heads/main` alone, in
-  every STS environment.
+  every STS environment. `workflow_run` is refused except for the pinned `ci-kilo-mcp-release`
+  exception, and `issue_comment` is refused except for the pinned `ci-meta-janitor-approve`
+  exception.
 - `repositories` and `permissions` are explicit lists; no wildcard is expressible. Permission
   names are GitHub's own (`GITHUB_APP_PERMISSION_NAMES` in `@kilocode/sts-contracts`), each `read`
   or `write`; `metadata` is read-only. `write` on `secrets`, `dependabot_secrets`,
-  `organization_secrets`, `administration`, `members`, `organization_administration`,
-  `organization_custom_roles`, `organization_user_blocking`, `keys` or `gpg_keys` fails the load:
-  it can mint or grant a credential that outlives the token.
+  `organization_secrets`, `administration`, `environments`, `members`, `organization_administration`,
+  `organization_custom_org_roles`, `organization_custom_roles`, `organization_self_hosted_runners`,
+  `organization_user_blocking`, `keys` or `gpg_keys` fails the load: it can mint or grant a
+  credential that outlives the token.
 - `maxPerHour` is at most 12, `maxPerRun` at most 64. Without `maxPerRun`, the workload's mints in
   the last hour count. Under `maxPerRun`, each other run attempt counts once against `maxPerHour`
   and the caller's own run attempt may make `maxPerRun` mints (`run_limit` beyond), as for

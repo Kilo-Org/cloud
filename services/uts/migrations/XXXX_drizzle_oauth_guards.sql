@@ -14,10 +14,6 @@ GRANT EXECUTE ON FUNCTION uts.lock_widget_membership(text, uuid) TO uts_app;
 GRANT INSERT (id, account_id, client_id, org_id, scopes, gate_pass_id, selected_sso_activation),
       UPDATE (status, revoked_at) ON uts.third_party_consents TO uts_app;
 
-CREATE TRIGGER third_party_consents_stay_revoked BEFORE UPDATE ON uts.third_party_consents
-FOR EACH ROW WHEN (OLD.status = 'revoked' AND NEW.status <> 'revoked')
-EXECUTE FUNCTION uts.refuse_reopening('status');
-
 CREATE FUNCTION uts.require_consent_families_revoked() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp
 AS $$

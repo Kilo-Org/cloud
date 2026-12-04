@@ -39,7 +39,8 @@ END;
 $$;
 CREATE TRIGGER authorization_codes_stay_consumed
 BEFORE UPDATE OF status, consumed_at, grant_id ON uts.authorization_codes
-FOR EACH ROW EXECUTE FUNCTION uts.protect_consumed_authorization_code();
+FOR EACH ROW WHEN (current_user <> 'uts_owner')
+EXECUTE FUNCTION uts.protect_consumed_authorization_code();
 
 CREATE FUNCTION uts.require_refresh_rotation_tombstone() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp

@@ -159,7 +159,7 @@ function answer(action: Action): void {
 describe('code review worker client, legacy', () => {
   test.each(ACTION_NAMES)('%s sends the worker token as before', async action => {
     answer(action);
-    const { client } = await loadClient({ auth: 'legacy' });
+    const { client } = await loadClient({ auth: 'legacy', runtime: STAGING });
     await expect(ACTIONS[action].call(client)).resolves.toBeTruthy();
 
     expect(mockFetch).toHaveBeenCalledTimes(1);
@@ -170,13 +170,24 @@ describe('code review worker client, legacy', () => {
     expect(mockCreateHttpServiceTokens).not.toHaveBeenCalled();
   });
 
-  test.each([
-    ['Vercel production', PRODUCTION],
-    ['staging', STAGING],
-  ])('%s keeps the worker token when the switch is unset', async (_name, runtime) => {
+  test('Vercel production pins STS even when the switch is unset', async () => {
+    answer('statusRead');
+    mockTokenGet.mockResolvedValue(TOKEN);
+    const { client } = await loadClient({});
+    await client.codeReviewWorkerClient.getReviewStatus(REVIEW_ID);
+
+    expect(mockTokenGet.mock.calls[0]?.[0]).toEqual(client.CODE_REVIEW_WORKER_SCOPES.statusRead);
+    const [url, init] = mockFetch.mock.calls[0] ?? [];
+    expect(url).toBe(ACTIONS.statusRead.url);
+    expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${TOKEN}`);
+    expect(JSON.stringify(init)).not.toContain(SECRET);
+    expect(init?.redirect).toBe('error');
+  });
+
+  test('staging keeps the worker token when the switch is unset', async () => {
     answer('statusRead');
     const url = 'https://code-review.example.test';
-    const { client } = await loadClient({ runtime, url });
+    const { client } = await loadClient({ runtime: STAGING, url });
     await client.codeReviewWorkerClient.getReviewStatus(REVIEW_ID);
     expect(mockFetch.mock.calls[0]?.[0]).toBe(`${url}/reviews/${REVIEW_ID}/status`);
     expect(new Headers(mockFetch.mock.calls[0]?.[1]?.headers).get('authorization')).toBe(
@@ -187,7 +198,7 @@ describe('code review worker client, legacy', () => {
 
   test('reads a rotated worker token at request time', async () => {
     answer('statusRead');
-    const { client } = await loadClient({ auth: 'legacy' });
+    const { client } = await loadClient({ auth: 'legacy', runtime: STAGING });
     const rotatedToken = 'rotated-worker-token';
     setEnv('CODE_REVIEW_WORKER_AUTH_TOKEN', rotatedToken);
 
@@ -198,7 +209,7 @@ describe('code review worker client, legacy', () => {
   });
 
   test('legacy without the worker token refuses the request before fetching', async () => {
-    const { client } = await loadClient({ auth: 'legacy', secret: '' });
+    const { client } = await loadClient({ auth: 'legacy', secret: '', runtime: STAGING });
     await expect(client.codeReviewWorkerClient.getReviewStatus(REVIEW_ID)).rejects.toThrow(
       'CODE_REVIEW_WORKER_AUTH_TOKEN not configured'
     );
@@ -206,7 +217,11 @@ describe('code review worker client, legacy', () => {
   });
 
   test('rejects a malformed legacy worker token before fetching', async () => {
-    const { client } = await loadClient({ auth: 'legacy', secret: 'prefix\nsynthetic-marker' });
+    const { client } = await loadClient({
+      auth: 'legacy',
+      secret: 'prefix\nsynthetic-marker',
+      runtime: STAGING,
+    });
     await expect(client.codeReviewWorkerClient.getReviewStatus(REVIEW_ID)).rejects.toThrow(
       /^Invalid provider credential header$/
     );
@@ -214,7 +229,7 @@ describe('code review worker client, legacy', () => {
   });
 
   test('replaces a worker fetch error without retaining its cause', async () => {
-    const { client } = await loadClient({ auth: 'legacy' });
+    const { client } = await loadClient({ auth: 'legacy', runtime: STAGING });
     mockFetch.mockRejectedValue(new TypeError(SECRET, { cause: new Error(SECRET) }));
     const error = await client.codeReviewWorkerClient
       .getReviewStatus(REVIEW_ID)
@@ -234,7 +249,7 @@ describe('code review worker client, responses', () => {
   const marker = 'synthetic-worker-provider-detail';
 
   test('preserves only the allowlisted transport code needed for manual review recovery', async () => {
-    const { client } = await loadClient({ auth: 'legacy' });
+    const { client } = await loadClient({ auth: 'legacy', runtime: STAGING });
     const cause = Object.assign(new Error(marker), { code: 'ECONNREFUSED' });
     mockFetch.mockRejectedValue(new TypeError(marker, { cause }));
 
@@ -250,7 +265,7 @@ describe('code review worker client, responses', () => {
   test.each(ACTION_NAMES)(
     '%s keeps a failed HTTP status and discards the upstream body',
     async action => {
-      const { client } = await loadClient({ auth: 'legacy' });
+      const { client } = await loadClient({ auth: 'legacy', runtime: STAGING });
       mockFetch.mockResolvedValue(new Response(marker, { status: 502, statusText: marker }));
 
       const error = await ACTIONS[action].call(client).catch((e: unknown) => e);
@@ -263,7 +278,7 @@ describe('code review worker client, responses', () => {
   );
 
   test.each(ACTION_NAMES)('%s discards JSON parse and response schema errors', async action => {
-    const { client } = await loadClient({ auth: 'legacy' });
+    const { client } = await loadClient({ auth: 'legacy', runtime: STAGING });
     const responses = [
       new Response(marker),
       Response.json({ reviewId: REVIEW_ID, status: marker, success: marker }),
@@ -277,7 +292,7 @@ describe('code review worker client, responses', () => {
   });
 
   test('does not include a review ID from a terminal dispatch response in its error', async () => {
-    const { client } = await loadClient({ auth: 'legacy' });
+    const { client } = await loadClient({ auth: 'legacy', runtime: STAGING });
     mockFetch.mockResolvedValue(Response.json({ reviewId: marker, status: 'failed' }));
 
     await expect(ACTIONS.dispatch.call(client)).rejects.toThrow(
@@ -286,7 +301,7 @@ describe('code review worker client, responses', () => {
   });
 
   test('status read still returns null for HTTP 404', async () => {
-    const { client } = await loadClient({ auth: 'legacy' });
+    const { client } = await loadClient({ auth: 'legacy', runtime: STAGING });
     mockFetch.mockResolvedValue(new Response(marker, { status: 404 }));
 
     await expect(ACTIONS.statusRead.call(client)).resolves.toBeNull();
@@ -317,7 +332,7 @@ describe('code review worker client, sts', () => {
   );
 
   test('the four scopes are those of the E4 scope handoff', async () => {
-    const { client } = await loadClient({ auth: 'legacy' });
+    const { client } = await loadClient({ auth: 'legacy', runtime: STAGING });
     expect(client.CODE_REVIEW_WORKER_SCOPES).toEqual({
       dispatch: { audience: 'code-review', scope: 'code-review:review.dispatch' },
       statusRead: { audience: 'code-review', scope: 'code-review:review.status-read' },
@@ -446,7 +461,7 @@ describe('code review worker client, sts', () => {
 
 describe('code review worker client, refused', () => {
   test.each([
-    ['an invalid switch', { auth: 'STS' }, 'invalid_auth'],
+    ['an invalid switch outside production', { auth: 'STS', runtime: STAGING }, 'invalid_auth'],
     ['sts on staging', { auth: 'sts', runtime: STAGING }, 'sts_production_only'],
     [
       'sts to a plaintext worker URL',

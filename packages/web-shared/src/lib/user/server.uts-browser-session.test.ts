@@ -22,6 +22,12 @@ jest.mock('next/navigation', () => ({
   redirect: (url: string) => mockRedirect(url),
 }));
 
+jest.mock('@kilocode/web-shared/lib/drizzle', () => {
+  const actual = jest.requireActual<typeof DrizzleModule>(
+    '@kilocode/web-shared/lib/drizzle'
+  );
+  return { ...actual, readDb: new Proxy(actual.readDb, {}) };
+});
 jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => {
   const actual = jest.requireActual<typeof UserLookup>(
     '@kilocode/web-shared/lib/user/find-user-by-id'
@@ -46,6 +52,7 @@ import {
   type User,
 } from '@kilocode/db/schema';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
+import type * as DrizzleModule from '@kilocode/web-shared/lib/drizzle';
 import * as UserLookup from '@kilocode/web-shared/lib/user/find-user-by-id';
 import {
   readFeatureFlagPayload,
@@ -703,14 +710,14 @@ test('a verified UTS session retries a replica account miss without a second iss
   requestWith(await signInThroughUts(user));
   const lookup = jest.mocked(UserLookup.findUserById);
   lookup.mockClear().mockResolvedValueOnce(undefined);
-  fetchSpy.mockClear();
+  const before = uts.calls.length;
   const auth = await getUserFromAuth({ adminOnly: false });
   expect(auth.user?.id).toBe(user.id);
   expect(lookup.mock.calls).toEqual([
     [user.id, readDb],
     [user.id, db],
   ]);
-  expect(uts.calls.filter(call => call.path === READ_PATH)).toHaveLength(1);
+  expect(uts.calls.slice(before).filter(call => call.path === READ_PATH)).toHaveLength(1);
 });
 
 test('an unavailable allow-list leaves an active UTS session retryable', async () => {

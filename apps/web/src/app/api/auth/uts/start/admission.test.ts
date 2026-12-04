@@ -14,7 +14,7 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/posthog-feature-flags', () => ({
   readFeatureFlagValue: jest.fn(),
-  readFeatureFlagPayload: jest.fn(),
+  readFeatureFlagPayload: jest.fn(async () => ({ status: 'ok', payload: null })),
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => {
   const actual = jest.requireActual<typeof AuthorityModule>(
@@ -189,7 +189,8 @@ describe('the stage-0 opt-in gate', () => {
       expect.anything(),
       expect.objectContaining({
         kind: 'conversion',
-        facts: expect.objectContaining({ expected_subject: 'user-1' }),
+        user_id: 'user-1',
+        facts: { nextauth_web_session_id: 'session-1' },
       }),
       600
     );

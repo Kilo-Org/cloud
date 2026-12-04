@@ -53,7 +53,6 @@ describe('SCM failures survive issuance and build authorization', () => {
     ['repository_not_installed', 'denied'],
     ['database_not_configured', 'transient'],
     ['repository_permissions_unavailable', 'transient'],
-    ['github_installation_token_rejected', 'transient'],
   ] as const)('classifies GitHub %s', async (reason, kind) => {
     const refuse = async () => ({ success: false as const, reason });
     await assertFailure(
@@ -66,6 +65,21 @@ describe('SCM failures survive issuance and build authorization', () => {
       { issueGitHubSessionCapability: refuse, getCloudAgentAuthForRepo: refuse },
       kind
     );
+  });
+
+  it('keeps a bounded installation-token denial retryable', async () => {
+    const env = {
+      GIT_TOKEN_SERVICE: {
+        issueGitHubSessionCapability: async () => ({
+          success: false as const,
+          reason: 'github_installation_token_rejected',
+        }),
+      } as unknown as GitTokenService,
+    };
+    await expect(
+      refreshScmCapability(env, grant, github, 'allocation-binding', 1000)
+    ).rejects.toMatchObject({ kind: 'transient' });
+    expect(scmFailureKind('github', 'github_installation_token_rejected')).toBe('transient');
   });
 
   it.each([

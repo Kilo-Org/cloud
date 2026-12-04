@@ -1575,4 +1575,44 @@ describe('SandboxSessionV2 queued status check', () => {
       reason: 'byoc_aws_stack_outdated',
     });
   });
+
+  it('shows the bounded GitHub credential copy and accepts a retry in the same chat', async () => {
+    const { stub, peer } = await setup();
+    peer.prepareView = {
+      state: 'failed',
+      attemptId: peer.attemptId,
+      reason: 'github_installation_token_rejected',
+    };
+
+    await expect(bounded(stub.send(prompt('m1')))).resolves.toEqual({ type: 'ok' });
+
+    const copy = 'GitHub did not issue a repository credential. Try again shortly.';
+    expect(await latestCloudStatus(stub)).toEqual({ type: 'error', message: copy });
+    await expect(freshConnectedSnapshot(stub)).resolves.toMatchObject({
+      cloudStatus: { type: 'error', message: copy },
+    });
+
+    const failed = (await rows(stub)).find(row => row.message_id === 'm1');
+    expect(failed).toMatchObject({
+      state: 'failed',
+      reason: 'github_installation_token_rejected',
+    });
+    await expect(stub.getMessageResult('m1')).resolves.toMatchObject({
+      type: 'found',
+      result: { status: 'failed', failure: { code: 'workspace_setup_failed' } },
+    });
+
+    // The same chat accepts the next message and prepares the route again.
+    peer.prepareView = peer.view('preparing');
+    await expect(bounded(stub.send(prompt('m2')))).resolves.toEqual({ type: 'ok' });
+    expect(peer.prepareCalls).toHaveLength(2);
+    expect((await rows(stub)).find(row => row.message_id === 'm2')).toMatchObject({
+      state: 'queued',
+    });
+
+    // The retried route can still become ready and deliver that message.
+    peer.prepareView = peer.view('ready');
+    await stub.onRoute(peer.view('ready'));
+    expect(peer.deliverCalls.at(-1)?.messages).toEqual([prompt('m2')]);
+  });
 });

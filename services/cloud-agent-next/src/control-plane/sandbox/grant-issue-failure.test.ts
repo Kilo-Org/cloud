@@ -48,6 +48,26 @@ describe('grantIssueFailure', () => {
     });
   });
 
+  it('keeps a member installation-token denial bounded with the member stage', () => {
+    const error = new EnvironmentMemberCredentialError('acme/gadgets', {
+      cause: new ScmCapabilityIssueError('github', 'github_installation_token_rejected'),
+    });
+    expect(grantIssueFailure(error, 'credential_grant_failed')).toEqual({
+      reason: 'github_installation_token_rejected',
+      stage: 'member_credential_failed:acme_gadgets',
+    });
+  });
+
+  it('leaves a known member denial on the repository-access reason', () => {
+    const error = new EnvironmentMemberCredentialError('acme/gadgets', {
+      cause: new ScmCapabilityIssueError('github', 'repository_not_installed'),
+    });
+    expect(grantIssueFailure(error, 'credential_grant_failed')).toEqual({
+      reason: 'repository_access_failed',
+      stage: 'member_credential_failed:acme_gadgets',
+    });
+  });
+
   it('leaves a denied GitHub reason on the generic workspace failure', () => {
     expect(
       grantIssueFailure(

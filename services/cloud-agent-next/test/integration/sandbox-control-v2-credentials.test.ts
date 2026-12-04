@@ -4661,6 +4661,37 @@ describe('SandboxControlV2 environment repository credentials', () => {
     expect(provider.intents).toHaveLength(0);
   });
 
+  it('keeps a member installation-token denial bounded and names the member', async () => {
+    const provider = createFakeProvider();
+    const broker = createFakeCredentialBroker();
+    const issue = broker.issueGitHubSessionCapability.bind(broker);
+    broker.issueGitHubSessionCapability = params =>
+      params?.githubRepo === GADGETS
+        ? (Promise.resolve({
+            success: false,
+            reason: 'github_installation_token_rejected',
+          }) as ReturnType<typeof issue>)
+        : issue(params);
+    const stub = await setup(provider, broker);
+    const capture = captureRouteFailed();
+    const view = await stub.prepare(environmentInput([WIDGETS, GADGETS, LIBRARY]));
+    const events = capture.forAttempt(failedAttemptId(view));
+    capture.restore();
+
+    expect(view).toMatchObject({
+      state: 'failed',
+      reason: 'github_installation_token_rejected',
+    });
+    expect(events[0]).toMatchObject({
+      stage: 'member_credential_failed:acme_gadgets',
+      grantPhase: 'broker_issuance',
+      grantFailureReason: 'github_installation_token_rejected',
+    });
+    // A failed grant persists nothing and launches no sandbox.
+    expect((await readRouteRow(stub, SESSION))?.grant).toBeNull();
+    expect(provider.intents).toHaveLength(0);
+  });
+
   it('fails the start with the GitLab project that the integration cannot reach', async () => {
     const provider = createFakeProvider();
     const broker = createFakeCredentialBroker();

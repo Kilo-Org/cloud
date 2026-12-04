@@ -453,7 +453,16 @@ export function grantIssueFailure(
     return { reason: 'credential_upgrade_required', stage: 'credential_upgrade_required' };
   }
   if (error instanceof EnvironmentMemberCredentialError) {
-    return { reason: 'repository_access_failed', stage: memberCredentialFailureStage(error) };
+    // A member's bounded denial keeps the member stage; every other member
+    // failure keeps the existing repository-access reason.
+    return {
+      reason:
+        error.cause instanceof ScmCapabilityIssueError &&
+        error.cause.githubInstallationTokenRejected
+          ? 'github_installation_token_rejected'
+          : 'repository_access_failed',
+      stage: memberCredentialFailureStage(error),
+    };
   }
   if (error instanceof VercelScmContainmentError || error instanceof AwsScmContainmentError) {
     return { reason: error.reason, stage: admissionFailureStage(error, fallbackStage) };

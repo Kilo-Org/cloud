@@ -23,6 +23,7 @@ import { verifyKiloTokenForResource } from '@kilocode/worker-utils/kilo-token-po
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import {
   GITHUB_INSTALLATION_LOGIN_REPAIR_INCOMPLETE,
+  GITHUB_INSTALLATION_TOKEN_REJECTED,
   type GitHubBrokerRejectionProvenance,
   type GitHubRepositoryAuthorizationFailureReason,
   type GitHubRepositoryAuthorizationResult,
@@ -246,7 +247,8 @@ export type IssueGitHubSessionCapabilityResult =
         | 'capability_configuration_error'
         | 'repository_permissions_unavailable'
         | GitHubUserAuthorizationFailure
-        | GitHubTaskResourceFailure;
+        | GitHubTaskResourceFailure
+        | typeof GITHUB_INSTALLATION_TOKEN_REJECTED;
     };
 
 export type RedeemGitHubSessionCapabilityParams = {
@@ -1071,7 +1073,7 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
           error.status === 403 &&
           error.reason === undefined
         )
-          return { success: false, reason: 'github_installation_token_rejected' };
+          return { success: false, reason: GITHUB_INSTALLATION_TOKEN_REJECTED };
         throw error;
       }
       if (!auth.success) return auth;

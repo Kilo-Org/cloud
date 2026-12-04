@@ -971,11 +971,15 @@ export async function refreshScmCapability(
       !('capability' in issued.value) ||
       (repository.hostedRepositoryId !== undefined && issued.value.source !== 'installation')
     ) {
+      const rejectionProvenance =
+        !issued.success && 'rejectionProvenance' in issued.error
+          ? issued.error.rejectionProvenance
+          : undefined;
       diagnostic?.record(
         brokerGrantFailure(
           'broker_issuance',
           issued.success ? 'unknown' : issued.error.reason,
-          issued.success ? undefined : issued.error.rejectionProvenance
+          rejectionProvenance
         )
       );
       throw new ScmCapabilityIssueError('github', issued.success ? 'unknown' : issued.error.reason);

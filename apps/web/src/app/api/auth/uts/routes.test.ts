@@ -22,7 +22,11 @@ jest.mock('@/lib/auth/uts-internal-connection', () => ({
 
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-signin-ramp', () => {
   const actual = jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-signin-ramp');
-  return { ...actual, readBrowserSignInStage: jest.fn(actual.readBrowserSignInStage) };
+  return {
+    ...actual,
+    readBrowserSignInStage: jest.fn(actual.readBrowserSignInStage),
+    nextAuthCookieIsRetired: jest.fn(actual.nextAuthCookieIsRetired),
+  };
 });
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => {
   const actual = jest.requireActual<{ publishBrowserAuthority: typeof publishBrowserAuthority }>(
@@ -52,7 +56,10 @@ import {
   reserveBrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { credentialSessionRef } from '@kilocode/web-shared/lib/uts-bff/credential-issuer';
-import { readBrowserSignInStage } from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
+import {
+  nextAuthCookieIsRetired,
+  readBrowserSignInStage,
+} from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
 import type * as BrowserSignInRamp from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
 import { publishLegacyBrowserSignIn } from '@/lib/auth/legacy-browser-publication';
 import {
@@ -84,6 +91,10 @@ const stageActual = jest.requireActual<typeof BrowserSignInRamp>(
   '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp'
 ).readBrowserSignInStage;
 const stage = jest.mocked(readBrowserSignInStage);
+const retired = jest.mocked(nextAuthCookieIsRetired);
+const retiredActual = jest.requireActual<typeof BrowserSignInRamp>(
+  '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp'
+).nextAuthCookieIsRetired;
 
 let uts: FakeUts;
 
@@ -96,6 +107,8 @@ beforeEach(async () => {
   mockHeaders.mockResolvedValue(new Headers());
   stage.mockReset();
   stage.mockImplementation(stageActual);
+  retired.mockReset();
+  retired.mockImplementation(retiredActual);
 });
 
 afterEach(() => {
@@ -616,6 +629,7 @@ describe('UTS browser session routes', () => {
 
   test('a bare NextAuth browser converts to UTS end to end', async () => {
     stage.mockResolvedValue({ kind: 'internal' });
+    retired.mockResolvedValue(false);
     const owner = await insertTestUser({
       google_user_email: `tester-${randomUUID()}@kilocode.ai`,
     });
@@ -662,6 +676,7 @@ describe('UTS browser session routes', () => {
 
   test('a bare NextAuth conversion is refused after a sign-out', async () => {
     stage.mockResolvedValue({ kind: 'internal' });
+    retired.mockResolvedValue(false);
     const owner = await insertTestUser({
       google_user_email: `tester-${randomUUID()}@kilocode.ai`,
     });
@@ -705,6 +720,7 @@ describe('UTS browser session routes', () => {
 
   test('a conversion retry re-checks the NextAuth session after a sign-out', async () => {
     stage.mockResolvedValue({ kind: 'internal' });
+    retired.mockResolvedValue(false);
     const owner = await insertTestUser({
       google_user_email: `tester-${randomUUID()}@kilocode.ai`,
     });

@@ -29,34 +29,40 @@ async function blocked(owner: pg.Client, observer: pg.Client, count: number) {
 
 it('serializes old and new CI provisions and rechecks the subject after a concurrent retirement', async () => {
   const owner = await db.connectAsOwner();
-  const oldSession = await db.connect('uts_app_a');
+  const oldA = await db.connect('uts_app_a');
+  const oldB = await db.connect('uts_app_b');
   const observer = await db.connect();
-  const old = async (org: string) => (await oldSession.query<{ ensured: boolean }>(
+  const old = (session: pg.Client) => async (org: string) => (await session.query<{ ensured: boolean }>(
     'select uts.ensure_ci_bot_account($1) as ensured', [org]
   )).rows[0].ensured;
   const current = (org: string) => ensureCiBotAccount(db.url('uts_app_b'), ctx, org);
-  for (const retire of [false, true]) {
-    const org = randomUUID();
-    const subject = `bot-ci-${org}`;
-    await owner.query('begin');
-    try {
-      await owner.query('select uts.lock_subject($1)', [subject]);
-      const outcomes = Promise.all([old(org), current(org)]);
-      await blocked(owner, observer, 2);
-      if (retire) {
-        await owner.query(`insert into uts.subject_tombstones (subject, operation, reason, source_version, operation_id)
-          values ($1, 'revoke', 'account_deleted', 1, gen_random_uuid())`, [subject]);
+  for (const [first, second] of [[old(oldA), old(oldB)], [current, current],
+    [old(oldA), current], [current, old(oldB)]]) {
+    for (const retire of [false, true]) {
+      const org = randomUUID();
+      const subject = `bot-ci-${org}`;
+      await owner.query('begin');
+      try {
+        await owner.query('select uts.lock_subject($1)', [subject]);
+        const winner = first(org);
+        await blocked(owner, observer, 1);
+        const outcomes = Promise.all([winner, second(org)]);
+        await blocked(owner, observer, 2);
+        if (retire) {
+          await owner.query(`insert into uts.subject_tombstones (subject, operation, reason, source_version, operation_id)
+            values ($1, 'revoke', 'account_deleted', 1, gen_random_uuid())`, [subject]);
+        }
+        await owner.query('commit');
+        expect(await outcomes).toEqual([!retire, !retire]);
+      } finally {
+        await owner.query('rollback');
       }
-      await owner.query('commit');
-      expect(await outcomes).toEqual([!retire, !retire]);
-    } finally {
-      await owner.query('rollback');
+      expect((await owner.query(`select membership.status, membership.role, membership.event_version
+        from uts.accounts as account join uts.org_memberships as membership on membership.account_id = account.id
+        where account.id = $1`, [subject])).rows).toEqual(retire ? [] : [
+        { status: 'active', role: 'member', event_version: 0n },
+      ]);
     }
-    expect((await owner.query(`select membership.status, membership.role, membership.event_version
-      from uts.accounts as account join uts.org_memberships as membership on membership.account_id = account.id
-      where account.id = $1`, [subject])).rows).toEqual(retire ? [] : [
-      { status: 'active', role: 'member', event_version: 0n },
-    ]);
   }
 });
 
@@ -104,28 +110,41 @@ it('agrees on root creation, mixes assertion replay across writers, and never mi
     source: 'root' as const, principal: 'session' as const, subjectAudience: 'code-review', target,
     assertion: { jkt: randomBytes(32), jti: randomUUID(), expiresAt: new Date(Date.now() + 60_000) },
   };
-  const legacy = async () => {
+  const legacy = async (assertion: (typeof input)['assertion']) => {
     const { rows: [row] } = await app.query<{ outcome: string; grant_id: string | null }>(`select * from
       uts.create_work_source($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`, [
-      environment, handleHash, input.assertion.jkt, input.assertion.jti, input.assertion.expiresAt,
+      environment, handleHash, assertion.jkt, assertion.jti, assertion.expiresAt,
       purpose, input.requestingWorkload, input.scopes, null, input.source, input.subjectAudience, target, input.principal,
     ]);
     return { outcome: row.outcome, grantId: row.grant_id };
   };
-  const [old, current] = await Promise.all([legacy(), sources.create(input)]);
-  expect([old.outcome, current.outcome].sort()).toEqual(['assertion_replay', 'created']);
-  const grantId = current.outcome === 'created' ? current.grantId : old.grantId;
-  if (grantId === null) throw new Error('Missing grant');
-  const second = await sources.create({ ...input, assertion: { ...input.assertion, jti: randomUUID() } });
-  expect(second.outcome).toBe('created');
-  if (second.outcome !== 'created') throw new Error('Missing grant');
-  for (const id of [grantId, second.grantId]) {
-    expect(await grants.mint({ environment, workload: input.requestingWorkload, grantId: id,
-      purposes: [purpose], scope, lifetimeSeconds: 60 })).toEqual({ outcome: 'grant_inactive' });
-    expect((await app.query('select outcome from uts.mint_workflow_token($1,$2,$3,$4,$5,60)',
-      [environment, input.requestingWorkload, id, scope, [purpose]])).rows).toEqual([{ outcome: 'grant_inactive' }]);
-    expect((await owner.query(`select kind, audience, target, principal from uts.work_sources where grant_id=$1`, [id])).rows)
-      .toEqual([{ kind: 'root', audience: input.subjectAudience, target, principal: input.principal }]);
+  const observer = await db.connect();
+  for (const oldFirst of [true, false]) {
+    const assertion = { ...input.assertion, jti: randomUUID() };
+    const enrollOld = () => legacy(assertion);
+    const enrollNew = () => sources.create({ ...input, assertion });
+    await owner.query('begin');
+    try {
+      await owner.query('select uts.lock_subject($1)', [account]);
+      const first = oldFirst ? enrollOld() : enrollNew();
+      await blocked(owner, observer, 1);
+      const second = oldFirst ? enrollNew() : enrollOld();
+      await blocked(owner, observer, 2);
+      await owner.query('commit');
+      const [winner, replayed] = await Promise.all([first, second]);
+      expect(winner.outcome).toBe('created');
+      expect(replayed.outcome).toBe('assertion_replay');
+      if (!('grantId' in winner) || winner.grantId === null) throw new Error('Missing root grant');
+      const id = winner.grantId;
+      expect(await grants.mint({ environment, workload: input.requestingWorkload, grantId: id,
+        purposes: [purpose], scope, lifetimeSeconds: 60 })).toEqual({ outcome: 'grant_inactive' });
+      expect((await app.query('select outcome from uts.mint_workflow_token($1,$2,$3,$4,$5,60)',
+        [environment, input.requestingWorkload, id, scope, [purpose]])).rows).toEqual([{ outcome: 'grant_inactive' }]);
+      expect((await owner.query(`select kind, audience, target, principal from uts.work_sources where grant_id=$1`, [id])).rows)
+        .toEqual([{ kind: 'root', audience: input.subjectAudience, target, principal: input.principal }]);
+    } finally {
+      await owner.query('rollback');
+    }
   }
   expect((await owner.query('select event_type from uts.audit_events where account_id=$1 order by id', [account])).rows)
     .toEqual(Array.from({ length: 2 }, () => ({ event_type: 'ai.kilo.uts.workflow_grant.created' })));

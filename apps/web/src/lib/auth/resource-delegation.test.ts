@@ -26,6 +26,7 @@ jest.mock('@kilocode/web-shared/lib/user/kilo-api-uts-transport', () => ({
   verifyKiloApiUtsBearer: (...args: unknown[]) => mockVerifyUts(...args),
 }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
+  NEXTAUTH_URL: 'https://example.test',
   isResourceTokenIssuanceEnabled: jest.fn(() => shared.enabled),
 }));
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({

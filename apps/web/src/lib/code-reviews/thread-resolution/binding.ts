@@ -146,6 +146,10 @@ export async function buildThreadResolutionBinding(
         repo,
         prNumber: review.pr_number,
       });
+      if (!state.canResolveThreads) {
+        return logSkip(review, 'installation_cannot_resolve');
+      }
+
       const candidates = selectGitHubCandidates({
         state,
         currentHeadSha: review.head_sha,

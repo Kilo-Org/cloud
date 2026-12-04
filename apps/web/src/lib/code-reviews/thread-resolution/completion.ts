@@ -13,7 +13,10 @@ import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { getAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
 import { getOrCreateProjectAccessToken } from '@/lib/integrations/gitlab-service';
 import { fetchGitLabUser } from '@/lib/integrations/platforms/gitlab/adapter';
-import { getGitHubAppBotUserId } from '@/lib/integrations/platforms/github/adapter';
+import {
+  fetchGitHubInstallationDetails,
+  getGitHubAppBotUserId,
+} from '@/lib/integrations/platforms/github/adapter';
 import type { GitHubAppType } from '@/lib/integrations/platforms/github/app-selector';
 import {
   resolveReviewProviderIntegration,
@@ -137,7 +140,17 @@ async function resolveGitHubBatch(params: {
     return;
   }
 
-  const botUserId = await getGitHubAppBotUserId(installationId, appType);
+  const [botUserId, installation] = await Promise.all([
+    getGitHubAppBotUserId(installationId, appType),
+    fetchGitHubInstallationDetails(installationId, appType),
+  ]);
+  if (installation.permissions['pull_requests'] !== 'write') {
+    logExceptInTest(THREAD_RESOLUTION_EVENTS.integrationUnavailable, {
+      ...logBase(review, attemptId),
+      reason: 'installation_permission_missing',
+    });
+    return;
+  }
 
   // Each candidate's evidence is compared from the review head that created it,
   // so a finding that survived an intermediate push can still be checked.

@@ -26,6 +26,9 @@ jest.mock('@/lib/integrations/platforms/github/adapter', () => ({
     expires_at: '2099-01-01T00:00:00Z',
   }),
   getGitHubAppBotUserId: jest.fn().mockResolvedValue('4242'),
+  fetchGitHubInstallationDetails: jest.fn().mockResolvedValue({
+    permissions: { pull_requests: 'write' },
+  }),
 }));
 
 jest.mock('@/lib/integrations/platforms/github/app-selector', () => ({
@@ -46,6 +49,7 @@ import {
   resolveGitHubThread,
   selectGitHubCandidates,
 } from './github-thread-resolution';
+import { fetchGitHubInstallationDetails } from '@/lib/integrations/platforms/github/adapter';
 
 const PREVIOUS = 'a'.repeat(40);
 const INTERMEDIATE = 'c'.repeat(40);
@@ -55,7 +59,6 @@ function thread(overrides: Record<string, unknown> = {}) {
   return {
     id: 'THREAD_1',
     isResolved: false,
-    viewerCanResolve: true,
     comments: {
       totalCount: 1,
       nodes: [{ fullDatabaseId: '900' }],
@@ -218,9 +221,19 @@ describe('selectGitHubCandidates', () => {
     );
   });
 
+  it('selects nothing when the installation lacks pull-request write', async () => {
+    (fetchGitHubInstallationDetails as jest.Mock).mockResolvedValueOnce({
+      permissions: { pull_requests: 'read' },
+    });
+    const state = await readState();
+    expect(state.canResolveThreads).toBe(false);
+    expect(selectGitHubCandidates({ state, currentHeadSha: PINNED, maxCandidates: 10 })).toEqual(
+      []
+    );
+  });
+
   it.each([
     ['resolved', thread({ isResolved: true })],
-    ['not resolvable by this installation', thread({ viewerCanResolve: false })],
     [
       'has replies',
       thread({

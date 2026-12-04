@@ -145,12 +145,18 @@ function exchange(
 /** A signed-in account with one browser session that holds a BFF handle. */
 async function webSession() {
   const accountId = await insertAccount(owner);
-  const sessionId = await insertBrowserSession(owner, accountId);
+  const approvedSessionId = await insertBrowserSession(owner, accountId);
   const handle = token();
-  const code = await issueWebCode(accountId, sessionId);
+  const code = await issueWebCode(accountId, approvedSessionId);
   const issued = await exchange(code, handle);
-  expect(issued.outcome).toBe('issued');
-  return { accountId, sessionId, handle, code };
+  if (issued.outcome !== 'issued') throw new Error(`unexpected ${issued.outcome}`);
+  return {
+    accountId,
+    sessionId: issued.session.sessionId,
+    approvedSessionId,
+    handle,
+    code,
+  };
 }
 
 const handleInput = (handle: string) => ({
@@ -264,20 +270,21 @@ describe('kilo-web code exchange', () => {
     const freshAfter = new Date(Math.floor(Date.now() / 1000) * 1000 - 1_000 + 500);
     const after = new Date(freshAfter.getTime() + 1);
     const before = new Date(freshAfter.getTime() - 1);
+    const issuerSessionId = prior.approvedSessionId;
     const setSessionTime = (time: Date) =>
       owner.query('UPDATE uts.browser_sessions SET auth_time = $1 WHERE id = $2', [
         time,
-        prior.sessionId,
+        issuerSessionId,
       ]);
     await setSessionTime(after);
     const challenge = await browserRecoveryCodeChallenge('first-signed-request');
-    const pending = await issueWebCode(prior.accountId, prior.sessionId, {
+    const pending = await issueWebCode(prior.accountId, issuerSessionId, {
       authTime: after,
       codeChallenge: challenge,
     });
     const recovery = { subject: prior.accountId, freshAfter };
     const replacement = token();
-    const handleBefore = await sessionRow(prior.sessionId);
+    const handleBefore = await sessionRow(issuerSessionId);
     const issuanceBefore = (await auditRows(prior.accountId)).filter(
       row => row.type === 'ai.kilo.uts.token.issued'
     );
@@ -287,7 +294,7 @@ describe('kilo-web code exchange', () => {
         [sha256(candidate.code)]
       );
       expect(codeState.rows).toEqual([{ status: 'issued', consumed_at: null }]);
-      expect(await sessionRow(prior.sessionId)).toEqual(handleBefore);
+      expect(await sessionRow(issuerSessionId)).toEqual(handleBefore);
       expect(await sessions.read(handleInput(prior.handle))).toMatchObject({ outcome: 'active' });
       expect(
         (await auditRows(prior.accountId)).filter(row => row.type === 'ai.kilo.uts.token.issued')
@@ -315,7 +322,7 @@ describe('kilo-web code exchange', () => {
     await expectUnchanged(pending);
 
     await setSessionTime(before);
-    const stale = await issueWebCode(prior.accountId, prior.sessionId, {
+    const stale = await issueWebCode(prior.accountId, issuerSessionId, {
       authTime: before,
       codeChallenge: challenge,
     });
@@ -331,24 +338,31 @@ describe('kilo-web code exchange', () => {
     expect(await exchange(pending, replacement, { recovery })).toMatchObject({
       outcome: 'issued',
       subjectId: prior.accountId,
+      session: { sessionId: issuerSessionId },
     });
     expect(await sessions.read(handleInput(replacement))).toMatchObject({ outcome: 'active' });
+    expect(await sessions.read(handleInput(prior.handle))).toMatchObject({ outcome: 'active' });
   });
 
-  it('puts a handle on the browser session the code names and audits the tokens', async () => {
+  it('mints a new session for an ordinary exchange and leaves the approved row untouched', async () => {
     const accountId = await insertAccount(owner);
-    const sessionId = await insertBrowserSession(owner, accountId);
+    const approvedSessionId = await insertBrowserSession(owner, accountId);
+    const approved = await sessionRow(approvedSessionId);
     const handle = token();
-    const code = await issueWebCode(accountId, sessionId);
+    const code = await issueWebCode(accountId, approvedSessionId);
     const result = await exchange(code, handle);
+    if (result.outcome !== 'issued') throw new Error(`unexpected ${result.outcome}`);
+    const sessionId = result.session.sessionId;
+    expect(sessionId).not.toBe(approvedSessionId);
     expect(result).toMatchObject({
       outcome: 'issued',
       subjectId: accountId,
       orgId: null,
       scopes: [SCOPE],
       amr: ['oauth'],
-      session: { sessionId, subject: accountId, amr: ['oauth'], sso: null },
+      session: { subject: accountId, amr: ['oauth'], sso: null },
     });
+    expect(await sessionRow(approvedSessionId)).toEqual(approved);
     const row = await sessionRow(sessionId);
     expect(row.handle_hash).toEqual(sha256(handle));
     const audit = await auditRows(accountId);
@@ -356,7 +370,7 @@ describe('kilo-web code exchange', () => {
       type: 'ai.kilo.uts.token.issued',
       event: {
         data: {
-          attributes: { clientId: 'kilo-web', sessionId, rotation: 'session_handle' },
+          attributes: { clientId: 'kilo-web', sessionId, rotation: 'new_session' },
         },
       },
     });
@@ -369,14 +383,15 @@ describe('kilo-web code exchange', () => {
     const handle = token();
     const code = await issueWebCode(accountId, sessionId);
     const first = await exchange(code, handle);
-    const before = await sessionRow(sessionId);
-    const retry = await exchange(code, handle);
     expect(first.outcome).toBe('issued');
+    if (first.outcome !== 'issued') return;
+    const before = await sessionRow(first.session.sessionId);
+    const retry = await exchange(code, handle);
     expect(retry.outcome).toBe('issued');
-    if (first.outcome !== 'issued' || retry.outcome !== 'issued') return;
+    if (retry.outcome !== 'issued') return;
     expect(retry.session).toEqual(first.session);
     expect(retry.tokenIds).not.toEqual(first.tokenIds);
-    expect(await sessionRow(sessionId)).toEqual(before);
+    expect(await sessionRow(first.session.sessionId)).toEqual(before);
     expect((await auditRows(accountId)).at(-1)?.event.data.attributes).toMatchObject({
       rotation: 'code_retry',
     });
@@ -428,7 +443,7 @@ describe('kilo-web code exchange', () => {
     expect(stored.rows[0].status).toBe('issued');
   });
 
-  it('rotates the handle on a step-up: same session, old handle dead at once', async () => {
+  it('gives an ordinary step-up its own session and keeps the predecessor handle live', async () => {
     const { accountId, sessionId, handle } = await webSession();
     const before = await sessionRow(sessionId);
     // A passkey step-up of the session, then a new authorization in it.
@@ -447,23 +462,18 @@ describe('kilo-web code exchange', () => {
     );
     const oldCode = await issueWebCode(accountId, sessionId);
     const newHandle = token();
-    const rotated = await exchange(oldCode, newHandle);
-    expect(rotated).toMatchObject({
+    const issued = await exchange(oldCode, newHandle);
+    expect(issued).toMatchObject({
       outcome: 'issued',
-      session: { sessionId, amr: ['oauth', 'passkey'] },
+      session: { amr: ['oauth', 'passkey'] },
     });
-    if (rotated.outcome !== 'issued') return;
-    expect(rotated.session.authTime).toEqual(stepUp.rows[0].completed_at);
-    expect(rotated.session.issuedAt.getTime()).toBeGreaterThanOrEqual(
-      before.handle_issued_at.getTime()
-    );
-    for (const call of [
-      () => sessions.read({ handleHash: sha256(handle), assertion: assertion() }),
-      () => sessions.mint({ ...handleInput(handle), scope: SCOPE, stepUp: false, orgId: null }),
-      () => sessions.revokeDevice({ ...handleInput(handle), sid: randomUUID() }),
-    ]) {
-      expect((await call()).outcome).toBe('invalid_session');
-    }
+    if (issued.outcome !== 'issued') return;
+    expect(issued.session.sessionId).not.toBe(sessionId);
+    expect(issued.session.authTime).toEqual(stepUp.rows[0].completed_at);
+    expect(await sessionRow(sessionId)).toEqual(before);
+    expect(
+      (await sessions.read({ handleHash: sha256(handle), assertion: assertion() })).outcome
+    ).toBe('active');
     expect(
       (await sessions.read({ handleHash: sha256(newHandle), assertion: assertion() })).outcome
     ).toBe('active');
@@ -1052,22 +1062,24 @@ describe('end, end-all and device revoke', () => {
   });
 
   it('ends every browser session of the subject and keeps its CLI and mobile grants', async () => {
-    const { accountId, sessionId, handle } = await webSession();
+    const { accountId, sessionId, approvedSessionId, handle } = await webSession();
     const second = await insertBrowserSession(owner, accountId);
     const cli = await firstPartyGrant(accountId, 'desktop');
     const mobile = await firstPartyGrant(accountId, 'mobile');
     const bystander = await webSession();
 
     const ended = await sessions.endAll(handleInput(handle));
-    expect(ended).toMatchObject({ outcome: 'ended', ended: 2 });
+    expect(ended).toMatchObject({ outcome: 'ended', ended: 3 });
     if (ended.outcome !== 'ended') return;
     expect(ended.feedEntries.map(entry => [entry.kind, entry.id]).sort()).toEqual(
       [
+        ['session', approvedSessionId],
         ['session', sessionId],
         ['session', second],
       ].sort()
     );
-    for (const id of [sessionId, second]) expect((await sessionRow(id)).status).toBe('revoked');
+    for (const id of [approvedSessionId, sessionId, second])
+      expect((await sessionRow(id)).status).toBe('revoked');
     expect(await grantStatus(cli.grantId)).toBe('active');
     expect(await grantStatus(mobile.grantId)).toBe('active');
     expect((await sessionRow(bystander.sessionId)).status).toBe('active');
@@ -1081,7 +1093,9 @@ describe('end, end-all and device revoke', () => {
     const repeat = await sessions.endAll(handleInput(handle));
     expect(repeat).toMatchObject({ outcome: 'ended', ended: 0 });
     if (repeat.outcome !== 'ended') return;
-    expect(repeat.feedEntries.map(entry => entry.id).sort()).toEqual([sessionId, second].sort());
+    expect(repeat.feedEntries.map(entry => entry.id).sort()).toEqual(
+      [approvedSessionId, sessionId, second].sort()
+    );
     expect(await sessions.endAll(handleInput(token()))).toEqual({
       outcome: 'ended',
       ended: 0,
@@ -1174,24 +1188,6 @@ describe('end, end-all and device revoke', () => {
         ])
       )
     ).toBe('23514');
-  });
-});
-
-describe('a handle replaced by a step-up', () => {
-  it('cannot end the session, and the first code cannot bring it back, while the new handle lives', async () => {
-    const { accountId, sessionId, handle, code } = await webSession();
-    const newHandle = token();
-    expect((await exchange(await issueWebCode(accountId, sessionId), newHandle)).outcome).toBe(
-      'issued'
-    );
-    // A sign-out with the stale handle is not told the live session ended.
-    expect(await sessions.end(handleInput(handle))).toEqual({ outcome: 'invalid_session' });
-    // The first code with its own verifier no longer matches the session's handle.
-    expect((await exchange(code, handle)).outcome).toBe('invalid_grant');
-    expect((await sessionRow(sessionId)).status).toBe('active');
-    expect(
-      (await sessions.read({ handleHash: sha256(newHandle), assertion: assertion() })).outcome
-    ).toBe('active');
   });
 });
 

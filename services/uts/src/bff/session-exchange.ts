@@ -161,10 +161,6 @@ export async function exchangeWebCode(tx: UtsDb, input: WebCodeInput): Promise<W
   if (!session) return { outcome: 'invalid_grant' };
   let live = session;
   if (!retry) {
-    await tx
-      .update(authorizationCodes)
-      .set({ status: 'consumed', consumedAt: sql`now()`, grantId: session.id })
-      .where(match);
     const [step] = await tx
       .select({ at: sql<string | null>`max(${stepUps.completedAt})::text` })
       .from(stepUps)
@@ -176,20 +172,50 @@ export async function exchangeWebCode(tx: UtsDb, input: WebCodeInput): Promise<W
           lte(stepUps.completedAt, code.createdAt)
         )
       );
-    const [updated] = await tx
-      .update(browserSessions)
+    const handleAmr =
+      step.at !== null && !code.amr.includes('passkey') ? [...code.amr, 'passkey'] : code.amr;
+    if (prepared) {
+      const [rotated] = await tx
+        .update(browserSessions)
+        .set({
+          handleHash,
+          handleIssuedAt: sql`now()`,
+          handleAuthTime: sql`greatest(${code.authTime}::timestamptz, ${step.at}::timestamptz)`,
+          handleAmr,
+          lastSeenAt: sql`now()`,
+          idleExpiresAt: sql`least(${browserSessions.expiresAt}, now() + interval '14 days')`,
+        })
+        .where(eq(browserSessions.id, session.id))
+        .returning();
+      live = rotated;
+    } else {
+      const [created] = await tx
+        .insert(browserSessions)
+        .values({
+          accountId: session.accountId,
+          authTime: code.authTime,
+          amr: code.amr,
+          idleExpiresAt: sql`least(${session.expiresAt}::timestamptz, now() + interval '14 days')`,
+          expiresAt: session.expiresAt,
+          handleHash,
+          handleIssuedAt: sql`now()`,
+          handleAuthTime: sql`greatest(${code.authTime}::timestamptz, ${step.at}::timestamptz)`,
+          handleAmr,
+          ssoConnectionId: session.ssoConnectionId,
+          ssoOrganizationId: session.ssoOrganizationId,
+        })
+        .returning();
+      live = created;
+    }
+    await tx
+      .update(authorizationCodes)
       .set({
-        handleHash,
-        handleIssuedAt: sql`now()`,
-        handleAuthTime: sql`greatest(${code.authTime}::timestamptz, ${step.at}::timestamptz)`,
-        handleAmr:
-          step.at !== null && !code.amr.includes('passkey') ? [...code.amr, 'passkey'] : code.amr,
-        lastSeenAt: sql`now()`,
-        idleExpiresAt: sql`least(${browserSessions.expiresAt}, now() + interval '14 days')`,
+        status: 'consumed',
+        consumedAt: sql`now()`,
+        grantId: live.id,
+        ...(prepared ? {} : { browserSessionId: live.id }),
       })
-      .where(eq(browserSessions.id, session.id))
-      .returning();
-    live = updated;
+      .where(match);
   }
   const { attributes, minted } = await tokenDetails(tx, live, chosen.scopes);
   await writeSessionAudit(tx, {
@@ -203,7 +229,7 @@ export async function exchangeWebCode(tx: UtsDb, input: WebCodeInput): Promise<W
       clientId: code.clientId,
       clientKind: 'confidential_web',
       sessionId: live.id,
-      rotation: retry ? 'code_retry' : 'session_handle',
+      rotation: retry ? 'code_retry' : prepared ? 'session_handle' : 'new_session',
       codeRef: codeHash.toString('base64url').slice(0, 8),
       handleRef: handleHash.toString('base64url').slice(0, 8),
       org: code.orgId,

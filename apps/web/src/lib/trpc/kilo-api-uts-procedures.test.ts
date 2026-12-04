@@ -1,6 +1,7 @@
 import { describe, expect, test } from '@jest/globals';
 import {
   KILO_API_MCP_CALL_SCOPE,
+  KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_MCP_READ_SCOPE,
   MCP_INVOKE_PROCEDURES_V1,
   utsScopeEntry,
@@ -15,6 +16,7 @@ import { CATALOG_JSON_PATH, collectCatalogLeaves } from '@/scripts/mcp-catalog/c
 import { readFileSync } from 'node:fs';
 import {
   KILO_API_UTS_PROCEDURE_SCOPES,
+  ORG_PENDING_INTERACTIONS_PROCEDURE,
   kiloApiUtsProcedurePolicy,
 } from './kilo-api-uts-procedures';
 import jwt from 'jsonwebtoken';
@@ -211,6 +213,23 @@ describe('kiloApiUtsProcedurePolicy', () => {
   test('a path that only resembles an approved one is unlisted', () => {
     expect(kiloApiUtsProcedurePolicy(calls('query', 'toString'))).toBeUndefined();
     expect(kiloApiUtsProcedurePolicy(calls('query', 'user.getMe.extra'))).toBeUndefined();
+  });
+
+  test('the organization pending read is admitted only by its dedicated policy', () => {
+    const path = ORG_PENDING_INTERACTIONS_PROCEDURE;
+    expect(kiloApiUtsProcedurePolicy(calls('query', path))).toBeUndefined();
+    expect(
+      kiloApiUtsProcedurePolicy(
+        calls('query', path),
+        KILO_API_UTS_SCOPES.cloudAgentPendingInteractionsRead
+      )
+    ).toBeUndefined();
+    expect(
+      kiloApiUtsProcedurePolicy(calls('query', path), KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE)
+    ).toBeUndefined();
+    expect(kiloApiUtsProcedurePolicy(calls('query', path, 'user.getMe'))).toBe(
+      KILO_API_UTS_MIXED_SCOPES
+    );
   });
 
   test('a call token prefers its target even for a listed procedure', () => {
@@ -410,8 +429,7 @@ describe('utsSignedOrganizationId', () => {
     expect(KILO_API_UTS_PROCEDURE_SCOPES[path]).toBe(scope);
     expect(kiloApiUtsProcedurePolicy(calls(type, path))).toEqual({
       scope,
-      allowedClients:
-        scope === 'kilo-api:models.read' ? ['kilo-mobile'] : ['kilo-extension', 'kilo-mobile'],
+      allowedClients: ['kilo-extension', 'kilo-mobile'],
       requiresSession: true,
     });
   });

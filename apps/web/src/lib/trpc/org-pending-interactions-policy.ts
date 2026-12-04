@@ -10,9 +10,12 @@ import {
   KILO_API_UTS_MIXED_SCOPES,
   type KiloApiUtsPolicy,
 } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
-import { KILO_API_UTS_PROCEDURE_SCOPES } from './kilo-api-uts-procedures';
+import {
+  KILO_API_UTS_PROCEDURE_SCOPES,
+  ORG_PENDING_INTERACTIONS_PROCEDURE,
+} from './kilo-api-uts-procedures';
 
-const pendingPath = 'organizations.cloudAgentNext.getPendingInteractions';
+const pendingPath = ORG_PENDING_INTERACTIONS_PROCEDURE;
 
 export function orgPendingInteractionsUtsPolicy(
   request: Request,

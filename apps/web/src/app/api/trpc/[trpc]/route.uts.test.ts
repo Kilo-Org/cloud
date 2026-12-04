@@ -423,7 +423,9 @@ describe('organization pending interactions with a scoped bearer', () => {
     ['mobile user', mobile, 'true', 200],
     ['MCP delegate', mcp, 'true', 200],
     ['unrelated delegate', { ...mcp, act: { sub: 'other-workload' } }, 'true', 403],
-    ['disabled organization read', mobile, undefined, 403],
+    ['disabled organization read', mobile, undefined, 401],
+    ['mobile read without an organization', { ...mobile, org: undefined }, 'true', 401],
+    ['disabled read without an organization', { ...mobile, org: undefined }, undefined, 401],
   ] as const)(
     'admits only the exact organization pending read for %s',
     async (_label, claims, enabled, status) => {
@@ -445,9 +447,9 @@ describe('organization pending interactions with a scoped bearer', () => {
         };
         const now = Math.floor(Date.now() / 1000);
         const bearer = await fixture.token({
-          ...claims,
           sub: user.id,
           org: organization.id,
+          ...claims,
           sid: crypto.randomUUID(),
           iat: now,
           exp: now + 240,

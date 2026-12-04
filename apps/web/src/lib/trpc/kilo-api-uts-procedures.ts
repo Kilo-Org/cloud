@@ -43,6 +43,14 @@ export const KILO_API_UTS_PROCEDURE_SCOPES: Readonly<Partial<Record<string, Kilo
   );
 
 /**
+ * The organization pending-interactions read is admitted only by its dedicated, switch-gated
+ * policy (`org-pending-interactions-policy.ts`). This table never admits it, so with the switch
+ * off the request stays on the path it took before the procedure declared a scope.
+ */
+export const ORG_PENDING_INTERACTIONS_PROCEDURE =
+  'organizations.cloudAgentNext.getPendingInteractions';
+
+/**
  * The target-bound MCP call policy of one exact non-batched call whose presented token names the
  * exchange-only call scope. Null for any other request shape.
  */
@@ -112,9 +120,11 @@ export function kiloApiUtsProcedurePolicy(
   let scope: KiloApiUtsScope | undefined;
   let unlisted = false;
   for (const { path } of info?.calls ?? []) {
-    let next = Object.hasOwn(KILO_API_UTS_PROCEDURE_SCOPES, path)
-      ? KILO_API_UTS_PROCEDURE_SCOPES[path]
-      : undefined;
+    let next =
+      path !== ORG_PENDING_INTERACTIONS_PROCEDURE &&
+      Object.hasOwn(KILO_API_UTS_PROCEDURE_SCOPES, path)
+        ? KILO_API_UTS_PROCEDURE_SCOPES[path]
+        : undefined;
     if (next !== undefined) {
       const alternate = procedureMeta(path)?.utsAlternate;
       if (alternate !== undefined && alternate === presentedScope) next = alternate;

@@ -160,6 +160,7 @@ describe('the UTS scope registry', () => {
   );
 
   it.each([
+    ['kilo-api:models.read', ['kilo-extension', 'kilo-mobile']],
     ['kilo-api:model-preferences.write', ['kilo-extension', 'kilo-mobile']],
     ['kilo-api:exa.search', ['kilo-cli', 'kilo-mobile', 'kilo-extension']],
     ['kilo-api:cloud-agent.sessions.read', ['kilo-extension', 'kilo-mobile', 'kilo-cli']],
@@ -440,7 +441,7 @@ describe('the UTS scope registry', () => {
           scope === 'kilo-api:organizations.read'
             ? ['kilo-cli', 'kilo-mobile', 'kilo-extension', 'kilo-web']
             : scope === 'kilo-api:organizations.write'
-              ? ['kilo-cli', 'kilo-web', 'kilo-mobile']
+              ? ['kilo-mobile', 'kilo-web']
               : scope === 'kilo-api:permission-policy.read'
                 ? ['kilo-cli']
                 : ['kilo-cli', 'kilo-web'],

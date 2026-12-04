@@ -193,7 +193,10 @@ export const KILO_API_UTS_SCOPES = {
   deliveryManage: `${KILO_API_AUDIENCE}:delivery.manage`,
   /** `GET /api/organizations` and the organization settings reads under `/api/organizations/[id]`. */
   organizationsRead: `${KILO_API_AUDIENCE}:organizations.read`,
-  /** `POST /api/organizations/[id]/guardrails/mcp-connections`. */
+  /**
+   * Organization creation and the settings, modes, groups and guardrails writes, and
+   * `POST /api/organizations/[id]/guardrails/mcp-connections`.
+   */
   organizationsWrite: `${KILO_API_AUDIENCE}:organizations.write`,
   permissionPolicyRead: `${KILO_API_AUDIENCE}:permission-policy.read`,
   /** `GET /api/auto-routing/mode`. */
@@ -238,6 +241,7 @@ export const KILO_API_UTS_SCOPES = {
   codeReviewsRead: `${KILO_API_AUDIENCE}:code-reviews.read`,
   codeReviewsWrite: `${KILO_API_AUDIENCE}:code-reviews.write`,
   kiloChatUse: `${KILO_API_AUDIENCE}:kilo-chat.use`,
+  /** The model catalog and the caller's preferences: `modelPreferences.get`, `models.*`. */
   modelsRead: `${KILO_API_AUDIENCE}:models.read`,
   organizationsAuditRead: `${KILO_API_AUDIENCE}:organizations.audit.read`,
   organizationsBillingRead: `${KILO_API_AUDIENCE}:organizations.billing.read`,
@@ -515,7 +519,7 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   [KILO_API_UTS_SCOPES.codeReviewsRead]: kiloApiSessionScope(MOBILE),
   [KILO_API_UTS_SCOPES.codeReviewsWrite]: kiloApiSessionScope(MOBILE),
   [KILO_API_UTS_SCOPES.kiloChatUse]: kiloApiSessionScope(MOBILE),
-  [KILO_API_UTS_SCOPES.modelsRead]: kiloApiSessionScope(MOBILE),
+  [KILO_API_UTS_SCOPES.modelsRead]: kiloApiSessionScope(EXTENSION, MOBILE),
   [KILO_API_UTS_SCOPES.organizationsAuditRead]: kiloApiSessionScope(MOBILE),
   [KILO_API_UTS_SCOPES.organizationsBillingRead]: kiloApiSessionScope(MOBILE),
   [KILO_API_UTS_SCOPES.organizationsBillingWrite]: kiloApiSessionScope(MOBILE),
@@ -608,8 +612,9 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   [KILO_API_AUTO_ROUTING_READ_SCOPE]: firstPartyScope(KILO_API_AUDIENCE, [CLI, BFF], {
     requiresSession: false,
   }),
+  // The mobile app's organization writes and the web BFF's organization resource-token mint.
   // Account grants can create an organization; every organization write still checks its target.
-  'kilo-api:organizations.write': kiloApiSessionScope(CLI, BFF, MOBILE),
+  'kilo-api:organizations.write': kiloApiSessionScope(MOBILE, BFF),
   'kilo-api:auto-routing.write': firstPartyScope(KILO_API_AUDIENCE, [CLI, BFF], {
     requiresSession: true,
   }),

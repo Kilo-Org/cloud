@@ -502,7 +502,12 @@ export const FIRST_PARTY_UTS_PROCEDURES: Readonly<
       'organizations.cloudAgentNext.rejectQuestion',
       'organizations.cloudAgentNext.sendMessage',
     ],
-    'kilo-api:model-preferences.write': ['modelPreferences.setLastSelected'],
+    'kilo-api:model-preferences.write': [
+      'modelPreferences.addFavorite',
+      'modelPreferences.removeFavorite',
+      'modelPreferences.setLastSelected',
+    ],
+    'kilo-api:models.read': ['modelPreferences.get'],
   },
   'kilo-cli': {
     'kilo-api:billing.read': [

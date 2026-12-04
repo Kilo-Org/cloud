@@ -1660,7 +1660,9 @@ async function resolveKiloApiBearer(
   // or a raw actor value can never substitute one.
   if (
     mcpCall
-      ? typeof claims.target !== 'string' || uts.target === undefined || claims.target !== uts.target
+      ? typeof claims.target !== 'string' ||
+        uts.target === undefined ||
+        claims.target !== uts.target
       : uts.runtimeActor === undefined && claims.target !== undefined
   ) {
     return utsInsufficientScope('target_not_allowed', verifierState.resource, uts.scope);

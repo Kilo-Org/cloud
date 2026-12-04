@@ -69,7 +69,7 @@ jest.mock('@kilocode/web-shared/lib/organizations/organization-models', () => ({
 import { afterEach, beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
 import jwt from 'jsonwebtoken';
 import { NextRequest } from 'next/server';
-import { createRequire } from 'node:module';
+import { execFileSync } from 'node:child_process';
 import type { PatLookupBinding } from '@kilocode/uts-contracts';
 import { GET as models } from './models/route';
 import { GET as organizationModels } from './organizations/[id]/models/route';
@@ -614,35 +614,68 @@ describe('gateway models audience authentication', () => {
     const held = new Map<string, PatRecord>();
     mockPatLookup.mockImplementation(fixturePatLookup(held).lookup);
 
-    const { buildAiGatewayRewrites }: {
-      buildAiGatewayRewrites(env: Record<string, string>): { source: string; destination: string }[];
-    } = createRequire(__filename)('../../../../../web/ai-gateway-rewrites.mjs');
-    const webPath = '/api/openrouter/v1/models/validate';
-    const rewrite = buildAiGatewayRewrites({ AI_GATEWAY_URL: 'http://localhost:3010' }).find(
-      ({ source }) => source === '/api/openrouter/v1/:path*'
+    // Load the Web app's native ESM rewrite configuration outside the Jest transform.
+    const rewritten = execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `import { buildAiGatewayRewrites } from './ai-gateway-rewrites.mjs';
+          const rewrites = buildAiGatewayRewrites({ AI_GATEWAY_URL: 'http://localhost:3010' });
+          const rewrite = rewrites.find(({ source }) => source === '/api/openrouter/v1/:path*');
+          process.stdout.write(rewrite.destination.replace(':path*', 'models/validate'));`,
+      ],
+      { encoding: 'utf8' }
     );
-    const rewritten = rewrite?.destination.replace(':path*', webPath.slice('/api/openrouter/v1/'.length));
     expect(rewritten).toBe('http://localhost:3010/api/v1/models/validate');
-    if (!rewritten) throw new Error('missing Web validation rewrite');
 
     // Unsupported model choices stop inference after auth and before any upstream call.
     const privateModel = 'private-a1b2c3d4e5/test';
     // Load the route modules inside the isolate so they share a fresh Gateway verifier.
     await jest.isolateModulesAsync(async () => {
       const routes = [
-        ['http://localhost/api/v1/fim/completions', (await import('./fim/completions/route')).POST,
-          { model: 'not-a-fim-model', prompt: 'test' }, 400,
-          { error: 'not-a-fim-model is not a supported FIM model' }],
-        ['http://localhost/api/v1/embeddings', (await import('./embeddings/route')).POST,
-          { model: privateModel, input: 'test' }, 404, { error: 'Model not found' }],
-        ['http://localhost/api/v1/audio/transcriptions', (await import('./audio/transcriptions/route')).POST,
-          { model: privateModel, input_audio: { data: 'AA==', format: 'wav' } }, 404, { error: 'Model not found' }],
-        ['http://localhost/api/v1/models', (await import('./models/route')).GET,
-          undefined, 200, { data: [{ id: 'public/model' }, { id: 'private/byok' }] }],
-        ['http://localhost/api/v1/models/validate', (await import('./models/validate/route')).POST,
-          { modelId: 'private/byok' }, 200, { valid: true }],
-        [rewritten, (await import('./models/validate/route')).POST,
-          { modelId: 'private/byok' }, 200, { valid: true }],
+        [
+          'http://localhost/api/v1/fim/completions',
+          (await import('./fim/completions/route')).POST,
+          { model: 'not-a-fim-model', prompt: 'test' },
+          400,
+          { error: 'not-a-fim-model is not a supported FIM model' },
+        ],
+        [
+          'http://localhost/api/v1/embeddings',
+          (await import('./embeddings/route')).POST,
+          { model: privateModel, input: 'test' },
+          404,
+          { error: 'Model not found' },
+        ],
+        [
+          'http://localhost/api/v1/audio/transcriptions',
+          (await import('./audio/transcriptions/route')).POST,
+          { model: privateModel, input_audio: { data: 'AA==', format: 'wav' } },
+          404,
+          { error: 'Model not found' },
+        ],
+        [
+          'http://localhost/api/v1/models',
+          (await import('./models/route')).GET,
+          undefined,
+          200,
+          { data: [{ id: 'public/model' }, { id: 'private/byok' }] },
+        ],
+        [
+          'http://localhost/api/v1/models/validate',
+          (await import('./models/validate/route')).POST,
+          { modelId: 'private/byok' },
+          200,
+          { valid: true },
+        ],
+        [
+          rewritten,
+          (await import('./models/validate/route')).POST,
+          { modelId: 'private/byok' },
+          200,
+          { valid: true },
+        ],
       ] as const;
       for (const [url, handle, body, status, expected] of routes) {
         const { pat, hash } = await newFixturePat();
@@ -655,16 +688,17 @@ describe('gateway models audience authentication', () => {
           expiresAt: Math.floor(Date.now() / 1000) + 3600,
         });
         mockPatLookup.mockClear();
-        const request = (edge: boolean) => new NextRequest(url, {
-          method: body === undefined ? 'GET' : 'POST',
-          body: body === undefined ? undefined : JSON.stringify(body),
-          headers: {
-            authorization: `Bearer ${pat}`,
-            'content-type': 'application/json',
-            'x-forwarded-for': '198.51.100.27',
-            ...(edge && { 'x-real-ip': '203.0.113.7' }),
-          },
-        });
+        const request = (edge: boolean) =>
+          new NextRequest(url, {
+            method: body === undefined ? 'GET' : 'POST',
+            body: body === undefined ? undefined : JSON.stringify(body),
+            headers: {
+              authorization: `Bearer ${pat}`,
+              'content-type': 'application/json',
+              'x-forwarded-for': '198.51.100.27',
+              ...(edge && { 'x-real-ip': '203.0.113.7' }),
+            },
+          });
         const forwardedOnly = await handle(request(false));
         expect({ url, status: forwardedOnly.status }).toEqual({ url, status: 400 });
         expect(mockPatLookup).not.toHaveBeenCalled();

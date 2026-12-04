@@ -1455,13 +1455,16 @@ secrets: [APP_TWO_SECRET]
     }
   );
 
-  it.each(['staging', 'production'] as const)('grants PAT lookup only to Gateway in %s', environment => {
-    const granted = policyIndex.forEnvironment(environment).filter(policy =>
-      policy.scopes.includes('uts:pats.lookup')
-    );
-    expect(granted.map(policy => policy.workload)).toEqual(['ai-gateway']);
-    expect(granted[0]?.audiences).toContain('uts');
-  });
+  it.each(['staging', 'production'] as const)(
+    'grants PAT lookup only to Gateway in %s',
+    environment => {
+      const granted = policyIndex
+        .forEnvironment(environment)
+        .filter(policy => policy.scopes.includes('uts:pats.lookup'));
+      expect(granted.map(policy => policy.workload)).toEqual(['ai-gateway']);
+      expect(granted[0]?.audiences).toContain('uts');
+    }
+  );
 });
 
 describe('dual-accept grants of the shipped policies', () => {

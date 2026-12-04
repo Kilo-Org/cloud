@@ -36,11 +36,7 @@ import { handleRequest } from '../../src/http';
 import { hexOfHash } from '../../src/pat/format';
 import { handlePatLookup } from '../../src/pat/http';
 import { type PatRow, lookupPatHash } from '../../src/pat/lookup';
-import {
-  deployedStsCallers,
-  resetStsCallerVerifier,
-  STS_CALLER_WORKLOADS,
-} from '../../src/sts-callers';
+import { deployedStsCallers, resetStsCallerVerifier } from '../../src/sts-callers';
 import { env } from '../runtime/test-env';
 
 const { scope: UTS_PAT_LOOKUP_SCOPE } = STS_UTS_PAT_LOOKUP;
@@ -495,8 +491,14 @@ describe('the PAT lookup HTTP boundary', () => {
     const queries = [
       [null, 401],
       [await stsToken('ai-gateway', UTS_PAT_LOOKUP_SCOPE), 401],
-      [await stsToken('ai-gateway', UTS_PAT_LOOKUP_SCOPE, { ...production, audience: 'uts-feed' }), 403],
-      [await stsToken('ai-gateway', UTS_PAT_LOOKUP_SCOPE, { ...production, foreignKey: true }), 401],
+      [
+        await stsToken('ai-gateway', UTS_PAT_LOOKUP_SCOPE, { ...production, audience: 'uts-feed' }),
+        403,
+      ],
+      [
+        await stsToken('ai-gateway', UTS_PAT_LOOKUP_SCOPE, { ...production, foreignKey: true }),
+        401,
+      ],
       [await stsToken('ai-gateway', UTS_ACCOUNT_CHECK_SCOPE, production), 403],
       [await stsToken('web-preview', UTS_PAT_LOOKUP_SCOPE, production), 403],
       [await stsToken('constructor', UTS_PAT_LOOKUP_SCOPE, production), 403],
@@ -565,7 +567,9 @@ describe('the PAT lookup HTTP boundary', () => {
       vi.spyOn(console, level).mockImplementation(() => {})
     );
     try {
-      const token = await stsToken('ai-gateway', UTS_PAT_LOOKUP_SCOPE, { environment: 'production' });
+      const token = await stsToken('ai-gateway', UTS_PAT_LOOKUP_SCOPE, {
+        environment: 'production',
+      });
       const response = await handlePatLookup(request(token), {
         ...productionLookup(),
         lookup: key =>

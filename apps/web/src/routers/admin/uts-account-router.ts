@@ -105,7 +105,8 @@ export const adminUtsAccountRouter = createTRPCRouter({
       if (!UTS_CREATED_ACCOUNT_ID.test(input.userId)) {
         throw new TRPCError({
           code: 'BAD_REQUEST',
-          message: 'Only an account that UTS created (uts_ followed by 26 characters) can be retired.',
+          message:
+            'Only an account that UTS created (uts_ followed by 26 characters) can be retired.',
         });
       }
       setAdminAuditTarget({ type: 'user', id: input.userId });

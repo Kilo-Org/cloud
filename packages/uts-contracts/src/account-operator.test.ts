@@ -124,7 +124,9 @@ describe('account retirement', () => {
 
   function retiring(answer: (operationId: string) => Response) {
     const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async (_url, init) => {
-      const body = z.object({ operation_id: z.string() }).parse(JSON.parse(String(init?.body)));
+      const body = z
+        .object({ operation_id: z.string() })
+        .parse(JSON.parse(z.string().parse(init?.body)));
       return answer(body.operation_id);
     });
     const mint = vi.fn().mockResolvedValue('synthetic-token');
@@ -137,7 +139,7 @@ describe('account retirement', () => {
     expect(account.mint).toHaveBeenCalledWith({ audience: 'uts', scope: 'uts:subjects.revoke' });
     const [url, init] = account.fetchImpl.mock.calls[0];
     expect(url).toHaveProperty('href', 'http://127.0.0.1:5151/internal/subjects/revoke');
-    expect(JSON.parse(String(init?.body))).toMatchObject({
+    expect(JSON.parse(z.string().parse(init?.body))).toMatchObject({
       subject,
       reason: 'account_deleted',
       actor: 'admin:operator',

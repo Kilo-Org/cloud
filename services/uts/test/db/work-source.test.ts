@@ -8,6 +8,7 @@ import {
   UTS_WORK_GRANT_REVOKE_PATH,
   UTS_WORK_GRANT_REVOKE_SCOPE,
 } from '@kilocode/uts-contracts';
+import { StatementFeedEntriesSchema } from '../../src/revocation/entries';
 import { handleWorkSourceRevoke } from '../../src/workflow-grants/work-source';
 import { revokeGitForgeGrant, workSources } from '../../src/workflow-grants/work-source-store';
 
@@ -377,15 +378,15 @@ it('requires Web resolution of a Security organization principal and rechecks me
 it('allows only the enrolled producer and target to revoke, replaying the same feed entry', async () => {
   const { hash } = await browserAuthority(await insertAccount(owner));
   const grant = await enrolled(hash);
-  async function revoke(actor: string, target: string) {
-    const { rows } = await app.query('SELECT * FROM uts.revoke_work_source($1, $2, $3, $4)', [
-      environment,
-      actor,
-      grant,
-      target,
-    ]);
-    return rows[0];
+  const store = workSources(db.url('uts_app_a'), { waitUntil: () => undefined });
+  const revoke = (actor: string, target: string) => store.revoke({ environment, actor, grantId: grant, target });
+  async function legacyRevoke(actor: string, target: string) {
+    const { rows } = await app.query<{ outcome: string; feed_entries: unknown }>(
+      'SELECT * FROM uts.revoke_work_source($1, $2, $3, $4)', [environment, actor, grant, target]
+    );
+    return { outcome: rows[0].outcome, feed_entries: StatementFeedEntriesSchema.parse(rows[0].feed_entries) };
   }
+  expect(await revoke('web', review.target)).toEqual(await legacyRevoke('web', review.target));
   expect(await revoke('web', review.target)).toEqual({ outcome: 'not_found', feed_entries: [] });
   expect(await revoke(review.actor, 'installation/other')).toEqual({
     outcome: 'not_found',
@@ -394,8 +395,12 @@ it('allows only the enrolled producer and target to revoke, replaying the same f
   const first = await revoke(review.actor, review.target);
   expect(first).toMatchObject({
     outcome: 'revoked',
-    feed_entries: [{ kind: 'workflow_grant', id: grant }],
+    feed_entries: [{ kind: 'workflow_grant', id: grant, revokedBefore: null }],
   });
+  expect(first).toEqual(await legacyRevoke(review.actor, review.target));
+  const { rows } = await owner.query(`SELECT feed_expires_at - revoked_at = interval '20 minutes' AS lifetime
+    FROM uts.revocations WHERE kind = 'workflow_grant' AND subject_id = $1`, [grant]);
+  expect(rows).toEqual([{ lifetime: true }]);
   expect(await revoke(review.actor, review.target)).toEqual(first);
   expect(await exchange(grant)).toMatchObject({ outcome: 'invalid_grant', token_id: null });
 });

@@ -192,9 +192,11 @@ export async function revokeWorkflowGrant(tx: UtsDb, grantId: string, accountId?
       accountId === undefined ? undefined : eq(workflowGrants.accountId, accountId)))
     .returning({ id: workflowGrants.id });
   if (ended) {
-    await tx.insert(revocations).values({
-      kind: 'workflow_grant', subjectId: ended.id, feedExpiresAt: sql`now() + interval '20 minutes'`,
-    }).onConflictDoNothing({ target: [revocations.kind, revocations.subjectId] });
+    await tx.execute(sql`
+      insert into ${revocations} (kind, subject_id, feed_expires_at)
+      values ('workflow_grant', ${ended.id}, now() + interval '20 minutes')
+      on conflict (kind, subject_id) do nothing
+    `);
   }
   return ended;
 }

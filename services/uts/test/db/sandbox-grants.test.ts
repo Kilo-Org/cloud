@@ -8,6 +8,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { IdentityStore } from '../../src/db/client';
+import { StatementFeedEntriesSchema } from '../../src/revocation/entries';
 import { handleSandboxRequest } from '../../src/sandbox/routes';
 import {
   type SandboxGrantInput,
@@ -418,6 +419,12 @@ describe('uts.mint_sandbox_token', () => {
     const [first, retry] = await Promise.all([store.end(end), other.end(end)]);
     expect(first).toEqual([expect.objectContaining({ kind: 'sandbox_grant', id: issued.grantId })]);
     expect(retry).toEqual(first);
+    const legacy = await db.connect('uts_app_b');
+    const { rows: [old] } = await legacy.query<{ entries: unknown }>(
+      'SELECT uts.end_sandbox_grant($1, $2, $3, $4) AS entries',
+      [end.environment, end.sessionId, end.authorizationId, end.allocationId]
+    );
+    expect(first).toEqual(StatementFeedEntriesSchema.parse(old.entries));
     const { rows } = await owner.query(
       "SELECT event_id FROM uts.audit_events WHERE event_type = 'ai.kilo.uts.grant.revoked' AND event #>> '{data,attributes,grantId}' = $1",
       [issued.grantId]

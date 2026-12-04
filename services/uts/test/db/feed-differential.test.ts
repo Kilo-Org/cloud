@@ -257,6 +257,8 @@ it('matches audit envelope, transaction time, default provenance and byte-bound 
 it('matches the ordered per-transaction feed and tenant-scoped live credential reads', () =>
   isolated(async db => {
     const owner = await db.connectAsOwner();
+    await owner.query(`INSERT INTO uts.revocations (kind, subject_id, revoked_at, feed_expires_at)
+      VALUES ('pat', 'fixture-expired', now() - interval '20 minutes', now() - interval '5 minutes')`);
     const app = new IdentityStore(await db.connect('uts_app_a'));
     await app.transaction(async tx => {
       await tx.execute(sql`INSERT INTO uts.revocations (kind, subject_id, feed_expires_at)
@@ -266,8 +268,6 @@ it('matches the ordered per-transaction feed and tenant-scoped live credential r
       const now = StatementFeedEntriesSchema.parse(legacy.rows[0].entries);
       expect(now.map(row => row.id)).toEqual(['fixture-own', 'fixture-other']);
       expect(await feedEntriesOfTransaction(tx)).toEqual(now);
-      await tx.execute(sql`INSERT INTO uts.revocations (kind, subject_id, revoked_at, feed_expires_at)
-        VALUES ('pat', 'fixture-expired', now() - interval '20 minutes', now() - interval '5 minutes')`);
     });
     for (const id of ['fixture-own', 'fixture-missing', 'fixture-expired']) {
       const { rows } = await owner.query<{ entries: unknown }>(

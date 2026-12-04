@@ -15,8 +15,8 @@ import type { RevokeInput, RevokeResult, ThirdPartyRefreshInput, ThirdPartyRefre
 
 export async function selectedOrgMcpGrantIsCurrent(tx: UtsDb, accountId: string, grantId: string, clientId: string, orgId: string | null): Promise<boolean> {
   if (orgId === null) return false;
-  const family = thirdPartyGrantFamilies;
-  const client = thirdPartyClients;
+  const family = alias(thirdPartyGrantFamilies, 'family');
+  const client = alias(thirdPartyClients, 'client');
   const consent = thirdPartyConsents;
   const token = thirdPartyRefreshTokens;
   const scopes = [KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE];

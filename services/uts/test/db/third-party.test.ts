@@ -3,6 +3,7 @@ import { AuditEventSchema } from '@kilocode/sts-contracts';
 import {
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  type SelectedOrganizationMcpCurrentRequest,
   UTS_SCOPE_REGISTRY,
 } from '@kilocode/uts-contracts';
 import type pg from 'pg';
@@ -701,7 +702,7 @@ describe('selected organization MCP delegation', () => {
       scope,
     });
     const legacy = await db.connectAsOwner();
-    const request = { subject: accountId, grantId, clientId, organizationId: orgId, scope };
+    const request: SelectedOrganizationMcpCurrentRequest = { subject: accountId, grantId, clientId, organizationId: orgId, scope };
     const currentPort = selectedOrganizationMcpCurrent(
       { IDENTITY_STORE: { connectionString: db.url('uts_app_a') } },
       { waitUntil: () => undefined }

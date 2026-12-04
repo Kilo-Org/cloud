@@ -248,7 +248,7 @@ describe('uts.mint_session_ingest_runtime_token', () => {
       expect(await register(parent)).toBe(true);
       expect(await sqlStateOf(() => app.query(
         'UPDATE uts.session_ingest_runtime_parents SET id = id WHERE id = $1', [parent.id]
-      ))).toBe('23514');
+      ))).toBe('42501');
       const observer = await db.connectAsOwner();
       const legacy = await db.connect('uts_app_b');
       await owner.query('BEGIN');

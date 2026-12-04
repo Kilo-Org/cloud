@@ -54,7 +54,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const NOW = '2026-12-15T12:30:00.000Z';
 const BUILT_FROM = '2026-10-01T00:00:00.000Z';
 const BUILT_UNTIL = '2026-12-15T12:00:00.000Z';
-const LIVE_UNTIL = '2026-12-15T13:00:00.000Z';
+const LIVE_UNTIL = '2026-12-16T00:00:00.000Z';
 
 const ROUTER_ID = '0f3c2b1a-4d5e-4f60-8a9b-0c1d2e3f4a5b';
 const USER_POOL = benchmarkProjectId({ scope: 'user', slug: 'pool-user', routerId: ROUTER_ID });
@@ -906,38 +906,36 @@ describe('sales demo organizations', () => {
     await expect(timeseries()).resolves.toEqual(rollup.timeseries);
   });
 
-  test('include usage of the current hour, which is not built yet', async () => {
+  test('include all of today in day buckets, which the demo reset seeds at once', async () => {
     const demo = await createTestOrganization(
       'Demo now',
       user.id,
       0,
       demoOrganizationSettings(new Date())
     );
-    await insertRawUsage({
-      createdAt: '2026-12-15T12:10:00.000Z',
-      userId: user.id,
-      organizationId: demo.id,
-    });
-    await insertRawUsage({
-      createdAt: '2026-12-15T13:10:00.000Z',
-      userId: user.id,
-      organizationId: demo.id,
-    });
+    for (const createdAt of [
+      '2026-12-15T12:10:00.000Z',
+      '2026-12-15T13:10:00.000Z',
+      '2026-12-15T23:50:00.000Z',
+      '2026-12-16T00:10:00.000Z',
+    ]) {
+      await insertRawUsage({ createdAt, userId: user.id, organizationId: demo.id });
+    }
     const input = { organizationId: demo.id, viewAs: 'org-wide' };
 
     await expect(
       requestCount({
         ...input,
         startDate: '2026-12-15T00:00:00.000Z',
-        endDate: '2026-12-16T00:00:00.000Z',
+        endDate: '2026-12-17T00:00:00.000Z',
       })
-    ).resolves.toBe(1);
+    ).resolves.toBe(3);
     await expect(
       requestCount({
         ...input,
         granularity: 'hour',
-        startDate: '2026-12-15T12:00:00.000Z',
-        endDate: '2026-12-15T13:00:00.000Z',
+        startDate: '2026-12-15T00:00:00.000Z',
+        endDate: NOW,
       })
     ).resolves.toBe(1);
   });
@@ -1006,7 +1004,8 @@ describe('sales demo organizations', () => {
     const admin = await insertTestUser({ is_admin: true });
     const owner = await insertTestUser();
     const todayStart = Math.floor(REAL_NOW / DAY_MS) * DAY_MS;
-    jest.spyOn(Date, 'now').mockReturnValue(todayStart + DAY_MS - 1);
+    // Just after midnight, today's seeded usage is nearly all timestamped later today.
+    jest.spyOn(Date, 'now').mockReturnValue(todayStart + 30 * 60 * 1000);
     const demo = await db.transaction(txn =>
       createSalesDemoOrganization({ targetUser: owner, adminUser: admin, txn })
     );

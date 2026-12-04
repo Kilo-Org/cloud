@@ -90,13 +90,15 @@ function ceilUtcHourMs(ms: number): number {
 
 /**
  * The window a sales demo organization's live usage is read over: built history
- * starts at `USAGE_HOURLY_START`, and live usage has no build lag, so it ends
- * after the current hour.
+ * starts at `USAGE_HOURLY_START`, and it ends after the current UTC day. The
+ * demo reset seeds the whole of today at once, across all of its hours, and
+ * the demo's daily limits already count it, so day buckets show all of it. An
+ * hour read still ends at its own `endDate`.
  */
 export function liveUsageCoverage(nowMs: number): UsageCoverage {
   return {
     startDate: USAGE_HOURLY_START,
-    endDate: new Date(Math.floor(nowMs / HOUR_MS) * HOUR_MS + HOUR_MS).toISOString(),
+    endDate: new Date(floorUtcDayMs(nowMs) + DAY_MS).toISOString(),
   };
 }
 

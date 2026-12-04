@@ -179,7 +179,10 @@ async function seed(identity: Identity): Promise<string> {
 async function open(page: Page, identity: Identity) {
   selected = identity;
   const prior = tokenExchanges;
-  await page.goto(`${web}/users/sign_in?callbackPath=/profile`);
+  await page.goto(`${web}/users/sign_in?callbackPath=/profile`, {
+    waitUntil: 'domcontentloaded',
+    timeout: 60_000,
+  });
   const [callback] = await Promise.all([
     page.waitForResponse(response => {
       const url = new URL(response.url());
@@ -204,8 +207,9 @@ async function signedInAs(context: BrowserContext, id: string) {
 }
 
 async function openProtectedProfile(page: Page, context: BrowserContext, id: string) {
-  await page.waitForURL(url =>
-    url.origin === web && (url.pathname === '/users/continue' || url.pathname === '/profile')
+  await page.waitForURL(
+    url => url.origin === web && (url.pathname === '/users/continue' || url.pathname === '/profile'),
+    { waitUntil: 'commit', timeout: 60_000 }
   );
   await signedInAs(context, id);
   const profile = await page.goto(`${web}/profile`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
@@ -315,6 +319,12 @@ try {
     signal: AbortSignal.timeout(60_000),
   });
   assert.equal(resolver.status, 401, 'the local resolver refuses an unsigned request');
+  const start = await fetch(`${web}/api/auth/uts/start`, {
+    headers: { 'sec-fetch-site': 'cross-site' },
+    redirect: 'manual',
+    signal: AbortSignal.timeout(60_000),
+  });
+  assert.equal(start.status, 403, 'the local sign-in entry refuses an unapproved origin');
 
   const google = { provider: 'google', subject: randomUUID(), email: email('google') } as const;
   const googleId = await seed(google);
@@ -343,6 +353,9 @@ try {
         const path = new URL(response.url()).pathname;
         seen.add(path);
         responses.push(`${response.status()} ${path}`);
+      });
+      page.on('console', message => {
+        if (message.text().includes('form-action')) responses.push('form-action violation');
       });
       page.setDefaultTimeout(20_000);
       try {

@@ -1,7 +1,8 @@
 import { sql } from 'drizzle-orm';
+import { Buffer } from 'node:buffer';
 import type { UtsDb } from '../db/client';
 import { auditEvents } from '../db/schema';
-import { base64url } from '../token/credentials';
+import { base64url, sha256 } from '../token/credentials';
 
 type AuditWrite = {
   environment: string;
@@ -16,10 +17,8 @@ type AuditWrite = {
 };
 
 export async function auditClientId(clientId: string): Promise<string> {
-  const bytes = new TextEncoder().encode(clientId);
-  if (bytes.length <= 512) return clientId;
-  const digest = await crypto.subtle.digest('SHA-256', bytes);
-  return `sha256:${base64url(new Uint8Array(digest))}`;
+  if (Buffer.byteLength(clientId) <= 512) return clientId;
+  return `sha256:${base64url(await sha256(clientId))}`;
 }
 
 /** Inserts into the caller's transaction; the database supplies time, xid, identity and shard. */

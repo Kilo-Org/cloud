@@ -224,49 +224,62 @@ export function identityStoreNotices(store: IdentityStore): NoticeStore {
         const [claim] = await tx
           .select({ round: notices.rounds })
           .from(notices)
-          .where(and(eq(notices.id, noticeId), eq(notices.claimId, claimId), eq(notices.delivery, 'sending')))
+          .where(
+            and(
+              eq(notices.id, noticeId),
+              eq(notices.claimId, claimId),
+              eq(notices.delivery, 'sending')
+            )
+          )
           .for('update');
         if (!claim) return { outcome: 'stale_claim' };
 
         if (roundAttempts.length) {
-          await tx.insert(noticeAttempts).values(
-            roundAttempts.map(attempt => ({ ...attempt, round: claim.round }))
-          );
+          await tx
+            .insert(noticeAttempts)
+            .values(roundAttempts.map(attempt => ({ ...attempt, round: claim.round })));
         }
 
         const history = await tx
           .select({ channel: noticeAttempts.channel, outcome: noticeAttempts.outcome })
           .from(noticeAttempts)
           .where(eq(noticeAttempts.noticeId, noticeId));
-        const unsettled = planned.some(channel =>
-          !history.some(attempt => attempt.channel === channel && attempt.outcome !== 'retryable_failure')
+        const unsettled = planned.some(
+          channel =>
+            !history.some(
+              attempt => attempt.channel === channel && attempt.outcome !== 'retryable_failure'
+            )
         );
-        const delivery = unsettled && claim.round < 3
-          ? 'pending'
-          : history.some(attempt => attempt.outcome === 'sent') ? 'delivered' : 'failed';
+        const sent = history.some(attempt => attempt.outcome === 'sent');
+        const delivery = unsettled && claim.round < 3 ? 'pending' : sent ? 'delivered' : 'failed';
 
-        await tx.update(notices).set({
-          delivery,
-          claimId: null,
-          claimedAt: null,
-          ...(delivery === 'pending'
-            ? {
-                nextAttemptAt: claim.round === 1
-                  ? sql`now() + interval '1 minute'`
-                  : sql`now() + interval '5 minutes'`,
-              }
-            : {
-                recipientEmail: null,
-                oldEmail: null,
-                deliveredAt: delivery === 'delivered' ? sql`now()` : null,
-                failedAt: delivery === 'failed' ? sql`now()` : null,
-              }),
-        }).where(eq(notices.id, noticeId));
+        await tx
+          .update(notices)
+          .set({
+            delivery,
+            claimId: null,
+            claimedAt: null,
+            ...(delivery === 'pending'
+              ? {
+                  nextAttemptAt:
+                    claim.round === 1
+                      ? sql`now() + interval '1 minute'`
+                      : sql`now() + interval '5 minutes'`,
+                }
+              : {
+                  recipientEmail: null,
+                  oldEmail: null,
+                  deliveredAt: delivery === 'delivered' ? sql`now()` : null,
+                  failedAt: delivery === 'failed' ? sql`now()` : null,
+                }),
+          })
+          .where(eq(notices.id, noticeId));
         return { outcome: 'finished', delivery };
       });
     },
 
     async maintainNoticeRows(batch) {
+      // Retention owns the bounded deletes; the runtime login cannot delete notices or history.
       return await store.rows(
         { text: 'SELECT kind, deleted FROM uts.maintain_notice_rows($1)', values: [batch] },
         z.object({ kind: z.string(), deleted: z.number().int().nonnegative() })

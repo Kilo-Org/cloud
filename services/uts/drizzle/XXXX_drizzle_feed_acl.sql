@@ -10,6 +10,8 @@ GRANT UPDATE (delivery, claim_id, claimed_at, rounds, delivered_at, failed_at,
 GRANT INSERT (notice_id, round, position, channel, outcome, attempted_at)
   ON uts.notice_attempts TO uts_app;
 --> statement-breakpoint
+-- The old owner function already enforces this contract. The app's new direct
+-- write must enforce it independently, in the same row lock as the update.
 CREATE FUNCTION uts.guard_audit_watermark() RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = pg_catalog, pg_temp
@@ -57,6 +59,8 @@ EXECUTE FUNCTION uts.guard_audit_watermark();
 --> statement-breakpoint
 GRANT UPDATE (last_seq, last_txid, last_id) ON uts.audit_relay_watermarks TO uts_app;
 --> statement-breakpoint
+-- Delivery may clear saved addresses but must never redirect email or reopen
+-- a finished notice; abandoned claims can reopen only as a new round.
 CREATE FUNCTION uts.guard_notice_transition() RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = pg_catalog, pg_temp

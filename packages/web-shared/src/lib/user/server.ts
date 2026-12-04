@@ -136,6 +136,11 @@ import {
   prewarmsFeedToken,
 } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
 import type { KiloApiUtsRefusalCode } from '@kilocode/web-shared/lib/trpc/transport';
+import {
+  orgPendingInteractionsGrant,
+  utsScopeEntry,
+  type OrgPendingInteractionsGrant,
+} from '@kilocode/uts-contracts';
 
 // NextAuth calls a user-provided `debug` logger regardless of the `debug` option,
 // and its debug payloads contain sensitive data (tokens, secrets, provider config).
@@ -866,6 +871,7 @@ type GetAuthResponse =
        */
       utsBrowserRefusal?: true;
       userBearerFamily?: undefined;
+      orgPendingInteractionsGrant?: undefined;
       userBearerSid?: undefined;
       utsGrant?: undefined;
     }
@@ -919,6 +925,7 @@ type GetAuthResponse =
       utsBrowserRefusal?: undefined;
       /** `uts` only when a verified UTS user bearer authenticated the request. */
       userBearerFamily?: 'uts';
+      orgPendingInteractionsGrant?: OrgPendingInteractionsGrant & { environment: UtsEnvironment };
       /** That bearer's signed `sid` (its UTS grant), when it carries one. */
       userBearerSid?: string;
       /** The verified grant behind that UTS user bearer (`sid`, and its token's UTC seconds). */
@@ -1562,12 +1569,12 @@ type LegacyBearerPath = 'legacy-only' | 'legacy-and-uts';
  * bearer. It runs only for a request that carries an `Authorization` header. A bearer of a family
  * the mode refuses gets 401 on every opted-in request, so a request needing more than one scope
  * cannot pass a legacy bearer under `uts-only` or `disabled`. A UTS bearer reaches only the UTS
- * verifier, loaded on first use. Only the delegated Kilo MCP scopes (the read and the
- * target-bound call) admit an actor, and only Kilo MCP through the broker exchange. A UTS
- * request's only organization is the one the route names, except that a Kilo MCP read or call
- * carries its signed organization, whose membership is rechecked on the primary: a personal route
- * refuses a token bound to another organization and any other organization header. A database
- * failure while the account is read is a retryable 503 that carries no part of the failure.
+ * verifier, loaded on first use. Only the delegated Kilo MCP scopes admit an actor, and only
+ * Kilo MCP through the broker exchange. A UTS request's only organization is the one the route
+ * names, except that a Kilo MCP read carries its signed organization, whose membership is
+ * rechecked on the primary: a personal route refuses a token bound to another organization and
+ * any other organization header. A database failure while the account is read is a retryable
+ * 503 that carries no part of the failure.
  */
 async function resolveKiloApiBearer(
   opts: RequiredPermissions,
@@ -1618,7 +1625,7 @@ async function resolveKiloApiBearer(
   // spelling. The shared verifier compares the signed `org` with it exactly and UTS signs the
   // canonical spelling (a Postgres `uuid`), so a path naming the same organization in another
   // case is not refused.
-  const routeOrganizationId =
+  let routeOrganizationId =
     uts.organizationId === undefined ? null : canonicalOrganizationId(uts.organizationId);
   // Read the feed's workload token alongside verification, so a cold feed or bootstrap call does
   // not spend its deadline minting it. Scheduling only: the verifier below decides.
@@ -1651,7 +1658,8 @@ async function resolveKiloApiBearer(
   }
   const { subject, org, actor, sessionId } = verified.caller;
   const mcpCall = uts.scope === KILO_API_MCP_CALL_SCOPE;
-  const mcpDelegation = mcpCall || uts.scope === KILO_API_MCP_READ_SCOPE;
+  const mcpRead = uts.scope === KILO_API_MCP_READ_SCOPE;
+  const mcpDelegation = mcpCall || mcpRead;
   const actorAllowed =
     uts.runtimeActor !== undefined
       ? actor?.sub === uts.runtimeActor &&
@@ -1666,7 +1674,20 @@ async function resolveKiloApiBearer(
           actor.act === undefined &&
           verified.claims.req === UTS_TOKEN_EXCHANGE_ACTOR
         : actor === null;
-  if (!actorAllowed) {
+  let pendingGrant: (OrgPendingInteractionsGrant & { environment: UtsEnvironment }) | undefined;
+  if (uts.orgPendingInteractions === true) {
+    const grant = orgPendingInteractionsGrant(verified.claims);
+    const scope = utsScopeEntry(uts.scope);
+    if (
+      grant === null ||
+      scope === null ||
+      verified.claims.exp - verified.claims.iat > scope.maxLifetimeSeconds
+    ) {
+      return utsInsufficientScope('client_not_allowed', verifierState.resource, uts.scope);
+    }
+    routeOrganizationId = grant.organizationId;
+    pendingGrant = { ...grant, environment: verified.claims.env };
+  } else if (!actorAllowed) {
     return utsInsufficientScope('actor_not_allowed', verifierState.resource, uts.scope);
   }
   // A call token names exactly the one procedure the policy resolved from this request; any other
@@ -1694,10 +1715,10 @@ async function resolveKiloApiBearer(
   if (uts.allowedClients !== undefined && !uts.allowedClients.includes(verified.caller.clientId)) {
     return utsInsufficientScope('client_not_allowed', verifierState.resource, uts.scope);
   }
-  // A signed `org` must equal the request's organization, so an org-bound token never reaches a
-  // personal route, and an organization header may only repeat it, so a header never upgrades a
-  // personal route. A Kilo MCP read or call takes its organization from the signed tenant; a call
-  // also checks it against the tenant its one procedure selects. Refused before any database read.
+  // MCP delegates from the signed tenant and checks membership below. For all other scopes the
+  // route selects the tenant. A signed `org` must equal the request's organization, so an
+  // org-bound token never reaches a personal route, and an organization header may only repeat
+  // it, so a header never upgrades a personal route. Refused before any database read.
   const signedOrganizationId = org === null ? null : canonicalOrganizationId(org);
   const organizationId = mcpDelegation ? signedOrganizationId : routeOrganizationId;
   if (mcpCall && (await uts.acceptsOrganization?.(signedOrganizationId)) !== true) {
@@ -1774,6 +1795,7 @@ async function resolveKiloApiBearer(
       can_export_api_request_logs: false,
     },
     userBearerFamily: 'uts',
+    ...(pendingGrant !== undefined && { orgPendingInteractionsGrant: pendingGrant }),
     ...(sessionId !== null && { userBearerSid: sessionId }),
     ...(typeof verified.claims.sid === 'string' && {
       utsGrant: {

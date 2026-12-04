@@ -100,6 +100,7 @@ export type KiloApiUtsRoute = {
    * policy after verification, so a scope's registry clients do not bound every receiver.
    */
   allowedClients?: readonly string[];
+  orgPendingInteractions?: true;
   /**
    * The one workload whose delegated runtime token this route admits, and only that token: a
    * route that names it refuses a user's own token, and every other route refuses any actor.

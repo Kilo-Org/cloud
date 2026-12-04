@@ -1,11 +1,12 @@
 import {
+  KILO_API_MCP_CALL_SCOPE,
   BotRuntimeClaimFields,
   isPersonalRuntimeControlScope,
   isValidBotRuntimeBinding,
-  KILO_API_MCP_CALL_SCOPE,
   isValidSessionIngestRuntimeClaims,
   SessionIngestRootSessionIdSchema,
   UtsEnvironmentSchema,
+  UtsProcedureTargetSchema,
   UtsWorkGrantTargetSchema,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
@@ -91,7 +92,14 @@ export const SignableClaimsSchema = z
   .refine(
     claims =>
       claims.target === undefined ||
-      ((claims.workflow_grant === true || claims.scope === KILO_API_MCP_CALL_SCOPE) &&
+      (claims.scope === KILO_API_MCP_CALL_SCOPE &&
+        claims.workflow_grant === undefined &&
+        UtsProcedureTargetSchema.safeParse(claims.target).success &&
+        claims.act !== undefined &&
+        claims.act.act === undefined &&
+        claims.act.sub === claims.req &&
+        claims.exp - claims.iat <= 300) ||
+      (claims.workflow_grant === true &&
         claims.sid !== undefined &&
         claims.act !== undefined &&
         claims.act.act === undefined &&

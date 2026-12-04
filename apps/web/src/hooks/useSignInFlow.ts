@@ -13,6 +13,7 @@ import { orderNewAccountProviders, resolveSignInMethods } from '@/lib/auth/sign-
 import { UTS_GUIDED_WEB_PATH } from '@kilocode/uts-contracts';
 import { UtsSignInContext } from '@/lib/auth/browser-sign-out';
 import { startUtsBrowserSignIn } from '@/lib/auth/uts-browser-start';
+import { markChatGptSignIn } from '@/lib/auth/openai/plan-offer';
 
 export type FlowState = 'landing' | 'provider-select' | 'magic-link-sent' | 'redirecting';
 export type Tier = 'returning' | 'new' | 'invite';
@@ -145,6 +146,7 @@ export function useSignInFlow({
         return;
       }
       await prepareProof();
+      markChatGptSignIn(provider);
       const options = { callbackUrl: providerCallbackUrl ?? callbackUrl };
       if (organization) await signIn(provider, options, { organization });
       else await signIn(provider, options);

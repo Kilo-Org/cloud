@@ -129,6 +129,8 @@ export const PasskeyCredentialRowSchema = z.strictObject({
   gate_pass_action: z.enum(enums.GATED_ACTIONS),
   denied_audited_at: timestamp.nullable(),
   imported_at: timestamp.nullable(),
+  last_challenge_hash: sha256.nullable(),
+  registration_challenge_hash: sha256.nullable(),
 });
 
 export const BrowserSessionRowSchema = z.strictObject({
@@ -188,6 +190,7 @@ export const GatePassRowSchema = z.strictObject({
   expires_at: timestamp,
   status: z.enum(enums.GATE_PASS_STATUSES),
   consumed_at: timestamp.nullable(),
+  email_proof_id: uuid.nullable(),
 });
 
 export const StepUpRowSchema = z.strictObject({
@@ -201,6 +204,7 @@ export const StepUpRowSchema = z.strictObject({
   expires_at: timestamp,
   sso_auth_time: timestamp.nullable(),
   client_ip: z.string().nullable(),
+  challenge_hash: sha256.nullable(),
 });
 
 export const RefreshGrantRowSchema = z.strictObject({
@@ -339,6 +343,7 @@ export const DeviceCodeRowSchema = z.strictObject({
   grant_id: uuid.nullable(),
   dpop_jkt: sha256.nullable(),
   anonymous_writer: z.string().nullable(),
+  approval_source: z.string().nullable(),
 });
 
 export const EmailCodeRowSchema = z.strictObject({
@@ -739,6 +744,7 @@ export const AppAttestKeyRowSchema = z.strictObject({
   sign_count: z.bigint(),
   created_at: timestamp,
   last_used_at: timestamp,
+  last_code_hash: sha256.nullable(),
 });
 
 export const CodeAttestationRowSchema = z.strictObject({

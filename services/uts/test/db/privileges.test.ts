@@ -1023,8 +1023,8 @@ describe('relation privileges', () => {
         sign_in_methods: ['last_used_at'],
         webauthn_challenges: ['status', 'consumed_at'],
         gate_passes: ['status', 'consumed_at'],
-        passkey_credentials: ['sign_count', 'backed_up', 'last_used_at', 'denied_audited_at'],
-        app_attest_keys: ['sign_count', 'last_used_at'],
+        passkey_credentials: ['sign_count', 'backed_up', 'last_challenge_hash', 'denied_audited_at'],
+        app_attest_keys: ['sign_count', 'last_code_hash'],
         code_attestations: [
           'attestation_type',
           'key_id',
@@ -1039,6 +1039,7 @@ describe('relation privileges', () => {
           'account_id',
           'gate_pass_id',
           'approved_at',
+          'approval_source',
           'denied_at',
           'auth_time',
           'amr',
@@ -1095,6 +1096,7 @@ describe('relation privileges', () => {
           'satisfied_by',
           'expires_at',
           'status',
+          'email_proof_id',
           'consumed_at',
         ],
         step_ups: [
@@ -1102,6 +1104,7 @@ describe('relation privileges', () => {
           'browser_session_id',
           'purpose',
           'passkey_credential_id',
+          'challenge_hash',
           'expires_at',
         ],
         passkey_credentials: [
@@ -1117,10 +1120,11 @@ describe('relation privileges', () => {
           'name',
           'user_handle',
           'gate_pass_id',
+          'registration_challenge_hash',
           'added_at',
           'imported_at',
         ],
-        app_attest_keys: ['key_id', 'public_key', 'sign_count'],
+        app_attest_keys: ['key_id', 'public_key', 'sign_count', 'last_code_hash'],
         code_attestations: ['code_hash', 'attestation_type', 'key_id', 'claim_id'],
         sign_in_flows: [
           'state_hash',

@@ -1,4 +1,4 @@
-import { and, eq, exists, gt, sql } from 'drizzle-orm';
+import { and, eq, exists, gt, inArray, sql } from 'drizzle-orm';
 import { auditClientId } from '../audit/write';
 import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import type { UtsDb } from '../db/client';
@@ -6,6 +6,7 @@ import {
   accounts,
   browserSessions,
   deviceSessions,
+  emailCodes,
   gatePasses,
   passkeyCredentials,
   refreshGrants,
@@ -280,21 +281,15 @@ async function openTierA(tx: UtsDb, input: TierAInput, caller: GateCaller): Prom
   if (checks.method_added) return deny('cooling_off', 'method added in the last 24 hours');
 
   const changingEmail = action === 'email_change';
-  const oldOk = await useTierACode(
-    tx,
-    accountId,
-    'current',
-    input.emailHash,
-    input.codeHash,
-    false
-  );
-  const newOk =
-    !changingEmail ||
-    (await useTierACode(tx, accountId, 'new', input.newEmailHash, input.newCodeHash, false));
-  if (!oldOk || !newOk) return deny('code_invalid', 'email code invalid');
-  await useTierACode(tx, accountId, 'current', input.emailHash, input.codeHash, true);
-  if (changingEmail)
-    await useTierACode(tx, accountId, 'new', input.newEmailHash, input.newCodeHash, true);
+  const currentCode = await useTierACode(tx, accountId, 'current', input.emailHash, input.codeHash);
+  const newCode = changingEmail
+    ? await useTierACode(tx, accountId, 'new', input.newEmailHash, input.newCodeHash)
+    : null;
+  if (!currentCode || (changingEmail && !newCode)) return deny('code_invalid', 'email code invalid');
+  await tx
+    .update(emailCodes)
+    .set({ status: 'consumed', consumedAt: now })
+    .where(inArray(emailCodes.id, newCode ? [currentCode, newCode] : [currentCode]));
   const gateChecks = changingEmail
     ? ['recent_sign_in', 'email_code', 'email_code_new']
     : ['recent_sign_in', 'email_code'];
@@ -302,8 +297,9 @@ async function openTierA(tx: UtsDb, input: TierAInput, caller: GateCaller): Prom
   const {
     rows: [pass],
   } = await tx.execute<{ id: string; expires_at: string }>(sql`
-    insert into ${g} (${col(g.accountId)}, ${col(sessionColumn)}, ${col(g.tier)}, ${col(g.action)}, ${col(g.satisfiedBy)}, ${col(g.expiresAt)})
-    values (${accountId}, ${session.id}, 'a', ${action}, ${sql.param(gateChecks)}::uts.gate_check[], now() + interval '10 minutes')
+    insert into ${g} (${col(g.accountId)}, ${col(sessionColumn)}, ${col(g.tier)}, ${col(g.action)}, ${col(g.satisfiedBy)}, ${col(g.expiresAt)}, ${col(g.emailProofId)})
+    values (${accountId}, ${session.id}, 'a', ${action}, ${sql.param(gateChecks)}::uts.gate_check[], now() + interval '10 minutes',
+      ${action === 'passkey_add' ? currentCode : null})
     returning ${g.id}, ${g.expiresAt}
   `);
   await writeSignInAudit(

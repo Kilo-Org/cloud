@@ -260,6 +260,18 @@ export async function readAppliedPrefixLength(
   return appliedPrefixLength(migrations, await recordedChecksums(client));
 }
 
+async function assertOwnerFunctionDefaults(client: pg.Client, identityInstalled: boolean) {
+  const { rows } = await client.query<{ matches: boolean }>(`
+    SELECT defaclacl::text = '{uts_owner=X/uts_owner}' AS matches
+    FROM pg_catalog.pg_default_acl
+    WHERE defaclrole = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = 'uts_owner')
+      AND defaclnamespace = 0 AND defaclobjtype = 'f'
+  `);
+  if (rows[0]?.matches !== true && (identityInstalled || rows.length !== 0)) {
+    throw new MigrationStateError('UTS owner global function defaults differ from the baseline');
+  }
+}
+
 /**
  * Applies the pending migrations under the migration lock. With `lockDeadline` (epoch
  * milliseconds) it waits for the lock only until then. `approvePending` sees the pending names
@@ -279,6 +291,10 @@ export async function applyMigrations(
     const approved = !approvePending || (await approvePending(pending.map(({ name }) => name)));
     if (!approved || pending.length === 0) {
       return { alreadyApplied, applied: [] };
+    }
+
+    if (migrations.some(({ name }) => name.endsWith(BASELINE_MARKER))) {
+      await assertOwnerFunctionDefaults(client, alreadyApplied.includes('0001_identity.sql'));
     }
 
     await client.query('CREATE SCHEMA IF NOT EXISTS uts_migrations');

@@ -940,6 +940,57 @@ describe('email sign-in', () => {
     });
   }
 
+  it('preserves active email failure windows and mailbox stops until expiry', async () => {
+    const email = address();
+    const hash = keyed('kilo-uts-email', email);
+    await sendEmail(email);
+    await enter(email, '654321');
+    await enter(email, '654321');
+    await expect(app.query(
+      `UPDATE uts.network_email_code_failures SET failures = 1`
+    )).rejects.toMatchObject({ code: '23514', constraint: 'sign_in_failure_window' });
+    await expect(app.query(
+      `UPDATE uts.email_code_limits SET failures_in_day = 0 WHERE email_hash = $1`,
+      [hash]
+    )).rejects.toMatchObject({ code: '23514', constraint: 'mailbox_code_windows' });
+    await expect(app.query(
+      `UPDATE uts.email_code_limits SET sent_in_hour = 0 WHERE email_hash = $1`,
+      [hash]
+    )).rejects.toMatchObject({ code: '23514', constraint: 'mailbox_code_windows' });
+    await owner.query(
+      `UPDATE uts.email_code_limits SET status = 'stopped', stopped_until = now() + interval '1 hour'
+       WHERE email_hash = $1`,
+      [hash]
+    );
+    await expect(app.query(
+      `UPDATE uts.email_code_limits SET status = 'open', stopped_until = NULL WHERE email_hash = $1`,
+      [hash]
+    )).rejects.toMatchObject({ code: '23514', constraint: 'mailbox_code_stop' });
+    await expect(app.query(
+      `UPDATE uts.email_code_limits SET stopped_until = now() WHERE email_hash = $1`,
+      [hash]
+    )).rejects.toMatchObject({ code: '23514', constraint: 'mailbox_code_stop' });
+    expect((await sendEmail(email)).result).toMatchObject({ outcome: 'stored', withCode: false });
+
+    await owner.query(
+      `UPDATE uts.email_code_limits SET hour_started_at = now() - interval '2 hours',
+         day_started_at = now() - interval '2 days', stopped_until = now() - interval '1 second'
+       WHERE email_hash = $1`,
+      [hash]
+    );
+    await owner.query(
+      `UPDATE uts.network_email_code_failures SET window_started_at = now() - interval '2 hours'`
+    );
+    expect((await sendEmail(email)).result).toMatchObject({ outcome: 'stored', withCode: true });
+    expect((await enter(email, '654321')).result).toMatchObject({ outcome: 'invalid_code' });
+    expect((await owner.query(
+      `SELECT failures_in_day, sent_in_hour, status FROM uts.email_code_limits WHERE email_hash = $1`,
+      [hash]
+    )).rows).toEqual([{ failures_in_day: 1, sent_in_hour: 1, status: 'open' }]);
+    expect((await owner.query('SELECT failures FROM uts.network_email_code_failures')).rows)
+      .toEqual([{ failures: 1 }]);
+  });
+
   it('consumes valid codes and links without attaching an email method or creating a session', async () => {
     const email = address();
     const accountId = await accountWithEmail(email);

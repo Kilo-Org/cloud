@@ -1118,7 +1118,13 @@ export async function publishBrowserAuthority(
   if (firstPublication && parsed.credentials.size !== 0) return null;
   if (expected.state === 'live') {
     const observed = parsed.credentials.get(expected.generation);
-    if (observed === undefined || hash(observed) !== expected.credential_hash) return null;
+    if (observed === undefined) {
+      // The credential cookie is gone but the binding and the authority row remain. The exchange
+      // is the proof: publishing is safe only for the row's own account, never another subject.
+      if (expected.user_id === null || expected.user_id !== publication.userId) return null;
+    } else if (hash(observed) !== expected.credential_hash) {
+      return null;
+    }
   }
   const binding = firstPublication ? originalBinding : undefined;
   const bindingExpiry = new Date(

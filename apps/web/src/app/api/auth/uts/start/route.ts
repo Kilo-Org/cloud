@@ -15,9 +15,9 @@ import {
   hasVerifiedUtsBrowser,
   readBrowserSignInStage,
   startIsAdmitted,
-  utsStartLiveness,
   type BrowserSignInStage,
 } from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
+import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
 import { isSameOriginNavigation } from '@/lib/auth/same-origin';
 import { credentialSessionRef } from '@kilocode/web-shared/lib/uts-bff/credential-issuer';
 import {
@@ -198,15 +198,16 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
   const hint = requestedHint(params) ?? undefined;
   const secure = setup.appOrigin.startsWith('https://');
   const cookieHeader = request.headers.get('cookie');
-  // An ordinary start must not replace a live UTS session, and must not mint a transaction when
-  // its liveness cannot be checked. A missing credential or a dead handle starts fresh.
+  // An ordinary start must not replace a live session, and must not mint a transaction when
+  // liveness cannot be checked. The full server auth decides, so a NextAuth, Web-pepper or
+  // stage-internal session answers exactly as the app itself would.
   if (reauth.length === 0) {
-    const liveness = await utsStartLiveness(cookieHeader);
-    if (liveness === 'live') {
+    const state = await getBrowserSessionState();
+    if (state.status === 'signed_in') {
       const returnTo = safeReturnPath(single(params, 'callbackPath') ?? '') ?? '/';
       return browserSessionResponse({ status: 303, location: `${setup.appOrigin}${returnTo}` });
     }
-    if (liveness === 'unavailable') {
+    if (state.status === 'unavailable') {
       return browserSessionResponse({
         status: 503,
         text: 'Could not check your sign-in. Reload this page to try again.',

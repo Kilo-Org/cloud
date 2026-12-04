@@ -154,54 +154,14 @@ async function verifiedScopedUtsBrowser(cookieHeader: string | null): Promise<bo
 
 /**
  * Whether a bare `kilo-web-session` cookie names an existing UTS session. Presence alone is not a
- * binding: the same server read the app uses must find the handle. An active session or an ended
- * one with a well-formed handle (the row exists, UTS answers `invalid_session`) is bound; an
+ * binding: only a positive session read (the issuer holds a row for the handle) binds. An ended,
  * absent, malformed or unavailable read is not.
  */
 async function bareUtsSessionExists(cookieHeader: string | null): Promise<boolean> {
   const setup = browserSessionSetup();
   if (setup === null) return false;
   const read = await readBrowserSession(setup, cookieHeader);
-  return read.status === 'active' || (read.status === 'ended' && read.wellFormedHandle);
-}
-
-/**
- * What an ordinary (non-reauth) start may do with the browser's UTS session: `live` means the
- * session is real and the app should be shown instead of a new flow; `unavailable` means the read
- * failed and the start must not mint a transaction (a retry page, no cookie writes); `start`
- * covers an unbound browser and a bound-but-dead handle (rotating a dead handle is harmless).
- */
-export type UtsStartLiveness = 'start' | 'live' | 'unavailable';
-
-export async function utsStartLiveness(cookieHeader: string | null): Promise<UtsStartLiveness> {
-  const environment = utsBrowserSessionEnvironment();
-  if (environment === null) return 'start';
-  const setup = browserSessionSetup();
-  if (setup === null) return 'start';
-  const secure = environment !== 'development';
-  if (hasScopedUtsBrowserCookie(cookieHeader)) {
-    const selected = await readBrowserAuthority(cookieHeader, secure);
-    if (selected.kind === 'unavailable') return 'unavailable';
-    if (
-      selected.kind === 'unbound' ||
-      selected.kind === 'initial' ||
-      selected.kind === 'recoverable'
-    )
-      return 'start';
-    if (selected.authority.family !== 'uts') return 'start';
-    if (selected.kind === 'missing_credential' || selected.kind === 'ended') return 'start';
-    const read = await readBrowserSession(setup, `${setup.cookies.session}=${selected.credential}`);
-    if (read.status === 'active') return 'live';
-    if (read.status === 'ended') return 'start';
-    return 'unavailable';
-  }
-  if (hasUtsSessionCookie(cookieHeader)) {
-    const read = await readBrowserSession(setup, cookieHeader);
-    if (read.status === 'active') return 'live';
-    if (read.status === 'ended' || read.status === 'absent') return 'start';
-    return 'unavailable';
-  }
-  return 'start';
+  return read.status === 'active';
 }
 
 /**

@@ -2,11 +2,8 @@ import type { Metadata } from 'next';
 import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { allow_fake_login } from '@kilocode/web-shared/lib/constants';
-import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import {
-  hasNextAuthSessionCookie,
-  throwIfSessionCheckUnavailable,
-} from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
+import { hasNextAuthSessionCookie } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { SIGNIN_BUCKET_HEADER } from '@kilocode/web-shared/lib/uts-bff/browser-signin-bucket';
 import { signInRoutingHintFromSearch } from '@kilocode/web-shared/lib/uts-bff/browser-signin-hint';
 import { utsSignInEntry } from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
@@ -53,10 +50,8 @@ export default async function AppShellSignInPage({ searchParams }: PageProps) {
     );
   }
 
-  const auth = await getUserFromAuth({ adminOnly: false, DANGEROUS_allowBlockedUsers: true });
-  throwIfSessionCheckUnavailable(auth);
-  const { user } = auth;
-  if (user) redirect(callbackPath);
+  const state = await getBrowserSessionState();
+  if (state.status === 'signed_in') redirect(callbackPath);
 
   const headersList = await headers();
   const entry = await utsSignInEntry(

@@ -6,9 +6,11 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/browser-signin-ramp', () => {
     ...actual,
     readBrowserSignInStage: jest.fn(),
     hasVerifiedUtsBrowser: jest.fn(),
-    utsStartLiveness: jest.fn(),
   };
 });
+jest.mock('@kilocode/web-shared/lib/user/server', () => ({
+  getBrowserSessionState: jest.fn(),
+}));
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => {
   const actual = jest.requireActual<typeof AuthorityModule>(
     '@kilocode/web-shared/lib/uts-bff/web-browser-authority'
@@ -27,8 +29,8 @@ import { NextRequest } from 'next/server';
 import {
   hasVerifiedUtsBrowser,
   readBrowserSignInStage,
-  utsStartLiveness,
 } from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
+import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
 import { readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import type * as RampModule from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
 import type * as AuthorityModule from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
@@ -36,7 +38,7 @@ import { GET } from './route';
 
 const stage = jest.mocked(readBrowserSignInStage);
 const verified = jest.mocked(hasVerifiedUtsBrowser);
-const liveness = jest.mocked(utsStartLiveness);
+const state = jest.mocked(getBrowserSessionState);
 const authority = jest.mocked(readBrowserAuthority);
 const APP = 'http://localhost:3000';
 
@@ -68,8 +70,8 @@ afterAll(() => {
 beforeEach(() => {
   stage.mockReset();
   verified.mockReset();
-  liveness.mockReset();
-  liveness.mockResolvedValue('start');
+  state.mockReset();
+  state.mockResolvedValue({ status: 'signed_out' });
   authority.mockReset();
   authority.mockResolvedValue({ kind: 'unbound' });
 });
@@ -85,9 +87,14 @@ function start(path = '/api/auth/uts/start?callbackPath=%2Fprofile', cookie?: st
 }
 
 describe('ordinary start liveness', () => {
-  test('a live session redirects to the app without writes', async () => {
+  test('a signed-in browser redirects to the app without writes', async () => {
     stage.mockResolvedValue({ kind: 'complete' });
-    liveness.mockResolvedValue('live');
+    state.mockResolvedValue({
+      status: 'signed_in',
+      family: 'nextauth',
+      expires: new Date(Date.now() + 60_000).toISOString(),
+      isNewUser: false,
+    });
     const response = await GET(start('/api/auth/uts/start?callbackPath=%2Fprofile'));
     expect(response.status).toBe(303);
     expect(response.headers.get('location')).toBe(`${APP}/profile`);
@@ -96,16 +103,15 @@ describe('ordinary start liveness', () => {
 
   test('an unavailable read answers the retry page without writes', async () => {
     stage.mockResolvedValue({ kind: 'complete' });
-    liveness.mockResolvedValue('unavailable');
+    state.mockResolvedValue({ status: 'unavailable', retryAfterSeconds: null });
     const response = await GET(start());
     expect(response.status).toBe(503);
     expect(await response.text()).toContain('Could not check your sign-in');
     expect(response.headers.getSetCookie()).toEqual([]);
   });
 
-  test('a dead or unbound browser starts a flow', async () => {
+  test('a signed-out browser starts a flow', async () => {
     stage.mockResolvedValue({ kind: 'complete' });
-    liveness.mockResolvedValue('start');
     const response = await GET(start());
     expect(response.status).toBe(303);
     expect(response.headers.getSetCookie()).toHaveLength(1);
@@ -124,7 +130,6 @@ describe('start admission at an invalid stage', () => {
   test('admits a UTS-bound browser and starts its fresh sign-in', async () => {
     stage.mockResolvedValue({ kind: 'invalid' });
     verified.mockResolvedValue(true);
-    liveness.mockResolvedValue('start');
     const response = await GET(start());
     expect(response.status).toBe(303);
     expect(response.headers.get('location')).toBe(

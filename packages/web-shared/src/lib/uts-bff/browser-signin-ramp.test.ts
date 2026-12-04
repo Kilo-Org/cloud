@@ -36,7 +36,6 @@ import {
   utsCallbackMayPublish,
   utsPublicationAdmitsAccount,
   utsSignInEntry,
-  utsStartLiveness,
 } from './browser-signin-ramp';
 
 const flagValue = jest.mocked(readFeatureFlagValue);
@@ -495,52 +494,6 @@ describe('utsSignInEntry verified family', () => {
   });
 });
 
-describe('utsStartLiveness', () => {
-  const scoped =
-    'kilo-web-binding-4f0e0d0c-0000-4000-8000-000000000000=binding; ' +
-    'kilo-web-authority-0f0e0d0c-0000-4000-8000-000000000000=credential';
-
-  test('a scoped UTS authority reads live, dead or unavailable', async () => {
-    readAuthority.mockResolvedValue(authority('uts'));
-    readSession.mockResolvedValue({ status: 'active' } as BrowserSessionRead);
-    await expect(utsStartLiveness(scoped)).resolves.toBe('live');
-    readSession.mockResolvedValue({
-      status: 'ended',
-      wellFormedHandle: true,
-    } as BrowserSessionRead);
-    await expect(utsStartLiveness(scoped)).resolves.toBe('start');
-    readSession.mockResolvedValue({
-      status: 'unavailable',
-      reason: 'retryable',
-      retryAfterSeconds: null,
-    } as BrowserSessionRead);
-    await expect(utsStartLiveness(scoped)).resolves.toBe('unavailable');
-  });
-
-  test('a missing credential starts a fresh sign-in', async () => {
-    readAuthority.mockResolvedValue({
-      kind: 'missing_credential',
-      authority: { family: 'uts' },
-    } as unknown as BrowserAuthorityRead);
-    await expect(utsStartLiveness(scoped)).resolves.toBe('start');
-  });
-
-  test('an expired authority starts its recovery', async () => {
-    readAuthority.mockResolvedValue({
-      kind: 'recoverable',
-      authority: { family: 'uts' },
-      retirement: 'expired',
-    } as unknown as BrowserAuthorityRead);
-    await expect(utsStartLiveness(scoped)).resolves.toBe('start');
-  });
-
-  test('a legacy NextAuth family or no cookie starts normally', async () => {
-    readAuthority.mockResolvedValue(authority('nextauth'));
-    await expect(utsStartLiveness(scoped)).resolves.toBe('start');
-    await expect(utsStartLiveness(null)).resolves.toBe('start');
-  });
-});
-
 describe('a bare session cookie needs a real UTS handle', () => {
   const dummy = 'kilo-web-session=not-a-real-handle';
   const scoped =
@@ -554,23 +507,18 @@ describe('a bare session cookie needs a real UTS handle', () => {
     await expect(
       startIsAdmitted({ kind: 'off' }, { cookieHeader: dummy, optIn: false })
     ).resolves.toBe(false);
-    await expect(utsStartLiveness(dummy)).resolves.toBe('start');
   });
 
-  test('an ended but well-formed handle is still bound', async () => {
+  test('an ended handle has no row and is unbound at off', async () => {
     readSession.mockResolvedValue({
       status: 'ended',
       wellFormedHandle: true,
     } as BrowserSessionRead);
     flagValue.mockResolvedValue('off');
-    await expect(utsSignInEntry(dummy, false)).resolves.toEqual({
-      surface: 'uts',
-      internal: false,
-      alreadySignedIn: true,
-    });
+    await expect(utsSignInEntry(dummy, false)).resolves.toEqual({ surface: 'nextauth' });
     await expect(
       startIsAdmitted({ kind: 'off' }, { cookieHeader: dummy, optIn: false })
-    ).resolves.toBe(true);
+    ).resolves.toBe(false);
   });
 
   test('a malformed or unavailable read is unbound', async () => {

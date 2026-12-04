@@ -1,6 +1,6 @@
 import { and, eq, type SQL, sql } from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
-import { accounts, orgMemberships } from '../db/schema';
+import { accounts, orgMemberships, sessionIngestRuntimeParents } from '../db/schema';
 
 export function lockSubject(tx: UtsDb, subject: string) {
   return tx.execute(
@@ -31,10 +31,16 @@ export function lockSsoDomain(tx: UtsDb, domain: string, mode: 'shared' | 'exclu
 type RowLockMode = 'key share' | 'share' | 'no key update' | 'update';
 
 export function lockAccount(tx: UtsDb, id: string, mode: RowLockMode) {
-  return tx.select({ id: accounts.id }).from(accounts).where(eq(accounts.id, id)).for(mode);
+  return tx.select({ id: accounts.id, status: accounts.status }).from(accounts).where(eq(accounts.id, id)).for(mode);
 }
 
-export function lockMembership(tx: UtsDb, orgId: string, accountId: string, mode: RowLockMode) {
+export function lockMembership(tx: UtsDb, orgId: string, accountId: string, mode: RowLockMode, filter?: SQL) {
   return tx.select({ status: orgMemberships.status, role: orgMemberships.role }).from(orgMemberships)
-    .where(and(eq(orgMemberships.orgId, orgId), eq(orgMemberships.accountId, accountId))).for(mode);
+    .where(and(eq(orgMemberships.orgId, orgId), eq(orgMemberships.accountId, accountId), filter)).for(mode);
+}
+
+export function lockSessionIngestParent(tx: UtsDb, id: string, accountId: string) {
+  const parent = sessionIngestRuntimeParents;
+  return tx.select({ id: parent.id }).from(parent)
+    .where(and(eq(parent.id, id), eq(parent.accountId, accountId))).for('share');
 }

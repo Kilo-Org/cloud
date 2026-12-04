@@ -5,10 +5,10 @@ import { z } from 'zod';
 import { writeAuditEvent } from '../audit/write';
 import { type UtsDb, type WaitUntil, withIdentityStore } from '../db/client';
 import { accounts, orgMemberships, orgSsoPolicies, revocations, ssoConnections, workflowGrants, workSources as sources } from '../db/schema';
-import { type FeedEntry, StatementFeedEntriesSchema } from '../revocation/entries';
+import type { FeedEntry } from '../revocation/entries';
 import { liveFeedEntries } from '../revocation/store';
 import { organizationAuthorityUnheld } from '../subjects/selected-sso';
-import { createWorkflowGrant, lockWorkflowAuthorizer, readWorkflowAuthorizer, type CreateWorkflowGrantResult, type WorkflowGrantInput } from './store';
+import { createWorkflowGrant, lockWorkflowAuthorizer, readWorkflowAuthorizer, revokeWorkflowGrant, type CreateWorkflowGrantResult, type WorkflowGrantInput } from './store';
 
 type Source = Pick<WorkGrantExchangeRule, 'subjectAudience' | 'principal'> & {
   source: WorkGrantExchangeRule['source'] | 'root';
@@ -282,24 +282,20 @@ export function workSources(connectionString: string, context: WaitUntil): WorkS
               inArray(g.purpose, ['slack-bot', 'github-bot', 'discord-bot']))
             : undefined,
         ) : eq(g.requestingWorkload, actor);
-        const [source] = await tx.select({ accountId: g.accountId, status: g.status }).from(g)
+        const [source] = await tx.select({ id: g.id, accountId: g.accountId, status: g.status }).from(g)
           .innerJoin(s, eq(s.grantId, g.id))
           .where(and(eq(g.id, grantId), eq(s.target, target), eq(s.environment, environment), allowed))
           .for('update', { of: g });
         if (source === undefined) return { outcome: 'not_found', feed_entries: [] };
         if (source.status === 'active') {
-          await tx.update(workflowGrants).set({ status: 'revoked', revokedAt: sql`now()` })
-            .where(eq(workflowGrants.id, grantId));
+          await revokeWorkflowGrant(tx, source.id);
           await writeAuditEvent(tx, {
             environment, type: 'ai.kilo.uts.workflow_grant.revoked', classUid: 3002, activityId: 2,
             outcome: 'success', accountId: source.accountId,
-            attributes: { grantId, requestingWorkload: actor },
+            attributes: { grantId: source.id, requestingWorkload: actor },
           });
         }
-        const { rows: [feed] } = await tx.execute<{ entries: unknown }>(
-          sql`select uts.live_feed_entries('workflow_grant'::uts.revocation_kind, ${grantId}::uuid::text) as entries`
-        );
-        return { outcome: 'revoked', feed_entries: StatementFeedEntriesSchema.parse(feed.entries) };
+        return { outcome: 'revoked', feed_entries: await liveFeedEntries(tx, 'workflow_grant', source.id) };
       }));
     },
   };
@@ -328,7 +324,7 @@ export async function revokeGitForgeGrant(
       return { outcome: 'not_found' as const, feed_entries: [] };
     }
     if (grant?.status === 'active') {
-      await tx.update(workflowGrants).set({ status: 'revoked', revokedAt: sql`now()` }).where(where);
+      await revokeWorkflowGrant(tx, id);
       await writeAuditEvent(tx, {
         environment, type: 'ai.kilo.uts.workflow_grant.revoked', classUid: 3002, activityId: 2,
         outcome: 'success', accountId: grant.accountId, attributes: { grantId: id, requestingWorkload: 'web' },

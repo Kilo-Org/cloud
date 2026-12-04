@@ -73,7 +73,7 @@ async function capture(db: TestDatabase, arm: 'legacy' | 'drizzle', t: Date) {
       const result = await account.revokePat({ environment, accountId: subject, grantId, patId });
       return { outcome: result.outcome, ids: result.feedEntries.map(entry => entry.id) };
     }
-    const { rows } = await login.query<{ outcome: string; ids: string[] }>(`
+    const { rows } = await owner.query<{ outcome: string; ids: string[] }>(`
       SELECT outcome, ARRAY(SELECT entry ->> 'id'
         FROM jsonb_array_elements(CASE outcome WHEN 'revoked' THEN uts.feed_entries_of_statement()
          WHEN 'already_revoked' THEN uts.live_feed_entries('pat', $4::text) ELSE '[]'::jsonb END) AS entry) AS ids

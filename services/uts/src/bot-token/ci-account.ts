@@ -11,8 +11,9 @@ import { jsonResponse } from '../responses';
 import type { ServiceTokenVerifier } from '../subjects/service-tokens';
 import { writeAuditEvent } from '../audit/write';
 import { type UtsDb, type WaitUntil, withIdentityStore } from '../db/client';
-import { accounts, orgMemberships, revocations } from '../db/schema';
-import { lockAccount, lockMembership } from '../subjects/authority-locks';
+import { accounts, orgMemberships } from '../db/schema';
+import { lockAccount, lockMembership, lockSubject } from '../subjects/authority-locks';
+import { botAccountRevoked } from './revocation';
 
 async function admitWebBotProvision(request: Request, verify: ServiceTokenVerifier) {
   if (request.method !== 'POST') {
@@ -128,13 +129,10 @@ export function ensureInternalBotAccount(
 }
 
 async function provisionBot(tx: UtsDb, orgId: string, accountId: string, primaryEmail: string) {
-  await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('uts.subject:' || ${accountId}, 0))`);
-  const { rows: [state] } = await tx.execute<{ revoked: boolean }>(sql`
-    select uts.ensurable_bot_tombstoned(${accountId}) or exists (
-      select 1 from ${revocations}
-      where ${revocations.kind} = 'subject' and ${revocations.subjectId} = ${accountId}
-    ) as revoked
-  `);
+  await lockSubject(tx, accountId);
+  const { rows: [state] } = await tx.execute<{ revoked: boolean }>(
+    sql`select ${botAccountRevoked(tx, accountId)} as revoked`
+  );
   if (state.revoked) return { ensured: false, accountCreated: false, membershipCreated: false };
   const { rows: [created] } = await tx.execute(sql`
     insert into ${accounts} (id, primary_email) values (${accountId}, ${primaryEmail})

@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { type AuditEvent, OCSF_API_ACTIVITY, OCSF_CLASS } from '@kilocode/sts-contracts';
 import pg from 'pg';
-import { inject } from 'vitest';
+import { expect, inject, vi } from 'vitest';
 import { identityStoreTypes } from '../../src/db/client';
 import { type LoginRole, databaseUrl, withAdmin } from './connection';
 
@@ -62,6 +62,21 @@ export class TestDatabase {
     await waitForNoBackends(this.name);
     await dropDatabase(this.name);
   }
+}
+
+export async function waitForLockWaiters(observer: pg.Client, blockerPid: number, count: number) {
+  await vi.waitFor(async () => {
+    const { rows } = await observer.query<{ count: number }>(
+      `WITH RECURSIVE waiters(pid) AS (
+         SELECT $1::int
+         UNION
+         SELECT backend.pid FROM pg_stat_activity AS backend JOIN waiters
+           ON waiters.pid = ANY(pg_blocking_pids(backend.pid))
+         WHERE backend.datname = current_database() AND backend.wait_event_type = 'Lock'
+       ) SELECT (count(*) - 1)::int AS count FROM waiters`, [blockerPid]
+    );
+    expect(rows[0].count).toBe(count);
+  });
 }
 
 /** How many times a drop retries after a backend appears once the wait saw none. */

@@ -7,6 +7,8 @@ import { gatePasses, notices, orgBotKeys, orgMemberships, orgSsoPolicies, person
 import { StatementFeedEntriesSchema } from '../revocation/entries';
 import { liveFeedEntries } from '../revocation/store';
 import { tierBChecks } from '../signin/gates-store';
+import { lockAccount, lockMembership } from '../subjects/authority-locks';
+import { orgRequirementMet } from '../subjects/selected-sso';
 import { claimDeniedAudit } from '../token/denied-audit';
 import { accountSession, type CredentialHolder } from './credential-reads';
 import type { AccountSession, BotKeyActionInput, CreateBotKeyInput, CreateBotKeyResult, CreatePatInput, CreatePatResult, KeepBotKeyResult, RevokeBotKeyResult, RevokePatInput, RevokeResult } from './store';
@@ -28,22 +30,28 @@ function validateLifetime(days: number) {
   }
 }
 
-function membership(tx: UtsDb, accountId: string, orgId: string, holder: Holder, requireAdmin: boolean) {
-  return tx.select({ role: member.role }).from(member)
+const adminRoles = ['owner', 'admin'] as const;
+
+async function hasOrgRole(tx: UtsDb, accountId: string, orgId: string, holder: Holder, requireAdmin: boolean) {
+  const [membership] = await tx.select({
+    status: member.status, role: member.role, enforcement: rule.enforcement,
+  }).from(member)
     .leftJoin(rule, eq(rule.orgId, member.orgId))
-    .where(and(eq(member.orgId, orgId), eq(member.accountId, accountId), eq(member.status, 'active'),
-      requireAdmin ? inArray(member.role, ['owner', 'admin']) : undefined,
-      sql`(${rule.enforcement} IS DISTINCT FROM 'required' OR ${holder.amr?.includes('sso') === true})`));
+    .where(and(eq(member.orgId, orgId), eq(member.accountId, accountId)));
+  return membership !== undefined && (!requireAdmin || adminRoles.some(role => role === membership.role)) &&
+    orgRequirementMet(orgId, membership.status, membership.enforcement, holder.amr);
 }
 
 async function lockMember(
   tx: UtsDb, accountId: string, orgId: string, admin: boolean, holder?: Holder,
 ) {
-  const { rows } = await tx.execute(sql`
-    select uts.lock_credential_member(${orgId}, ${accountId}, ${admin},
-      ${holder !== undefined}, ${holder?.amr?.includes('sso') === true}) as allowed
-  `);
-  return z.object({ allowed: z.boolean() }).parse(rows[0]).allowed;
+  const [membership] = await lockMembership(tx, orgId, accountId, 'share', and(
+    eq(member.status, 'active'), admin ? inArray(member.role, adminRoles) : undefined,
+  ));
+  if (!membership || membership.status !== 'active' || (admin && !adminRoles.some(role => role === membership.role))) return false;
+  if (holder === undefined || holder.amr?.includes('sso')) return true;
+  const [policy] = await tx.select({ enforcement: rule.enforcement }).from(rule).where(eq(rule.orgId, orgId));
+  return orgRequirementMet(orgId, membership.status, policy?.enforcement ?? null, holder.amr);
 }
 
 async function auditGateRefusal(tx: UtsDb, input: Pick<CreatePatInput, 'environment' | keyof AccountSession>, holder: Holder, action: Action) {
@@ -95,10 +103,10 @@ export async function createPat(tx: UtsDb, input: CreatePatInput): Promise<Creat
   const { accountId, orgId, name, tokenHash, lastFour, scope, lifetimeDays } = input;
   const [holder] = await accountSession(tx, input).limit(1);
   if (!holder) return { outcome: 'invalid_session' };
-  if (orgId !== null && !(await membership(tx, accountId, orgId, holder, false)).length) return { outcome: 'org_denied' };
+  if (orgId !== null && !await hasOrgRole(tx, accountId, orgId, holder, false)) return { outcome: 'org_denied' };
   const checks = await tierBChecks(tx, accountId, holder.browserSessionId, holder.deviceSessionId);
   if (!checks) return { outcome: 'invalid_session' };
-  await tx.execute(sql`select uts.lock_credential_account(${accountId}, true)`);
+  await lockAccount(tx, accountId, 'no key update');
   if (orgId !== null && !await lockMember(tx, accountId, orgId, false)) return { outcome: 'org_denied' };
   if (checks.length === 0) {
     await auditGateRefusal(tx, input, holder, 'pat_create');
@@ -123,10 +131,10 @@ export async function createBotKey(tx: UtsDb, input: CreateBotKeyInput): Promise
   const { accountId, orgId, name, tokenHash, lastFour, scope, lifetimeDays } = input;
   const [holder] = await accountSession(tx, input).limit(1);
   if (!holder) return { outcome: 'invalid_session' };
-  if (!(await membership(tx, accountId, orgId, holder, true)).length) return { outcome: 'not_org_admin' };
+  if (!await hasOrgRole(tx, accountId, orgId, holder, true)) return { outcome: 'not_org_admin' };
   const checks = await tierBChecks(tx, accountId, holder.browserSessionId, holder.deviceSessionId);
   if (!checks) return { outcome: 'invalid_session' };
-  await tx.execute(sql`select uts.lock_credential_account(${accountId}, false)`);
+  await lockAccount(tx, accountId, 'key share');
   if (!await lockMember(tx, accountId, orgId, true)) return { outcome: 'not_org_admin' };
   if (checks.length === 0) {
     await auditGateRefusal(tx, input, holder, 'bot_key_create');
@@ -183,7 +191,7 @@ export async function revokePat(tx: UtsDb, input: RevokePatInput): Promise<Revok
 export async function revokeBotKey(tx: UtsDb, input: BotKeyActionInput): Promise<RevokeBotKeyResult> {
   const [holder] = await accountSession(tx, input).limit(1);
   if (!holder) return { outcome: 'invalid_session', feedEntries: [] };
-  if (!(await membership(tx, input.accountId, input.orgId, holder, true)).length) return { outcome: 'not_org_admin', feedEntries: [] };
+  if (!await hasOrgRole(tx, input.accountId, input.orgId, holder, true)) return { outcome: 'not_org_admin', feedEntries: [] };
   const owns = and(eq(keys.id, input.keyId), eq(keys.orgId, input.orgId));
   const [revoked] = await tx.update(keys).set({ status: 'revoked', revokedAt: now, revokedBy: input.accountId })
     .where(and(owns, ne(keys.status, 'revoked'))).returning({ hash: keys.tokenHash });
@@ -213,5 +221,13 @@ export async function keepBotKey(tx: UtsDb, input: BotKeyActionInput): Promise<K
   await writeAuditEvent(tx, { environment, type: 'ai.kilo.uts.bot_key.kept', classUid: 6003, activityId: 3,
     outcome: 'success', accountId, attributes: { botKeyId: keyId, botKeyRef: key.hash.toString('base64url', 0, 6),
       org: orgId, createdBy: key.createdBy, grantId, clientId: await auditClientId(holder.clientId), gateChecks: checks } });
+  // The key lock can wait while the keeper's session or organization policy changes.
+  const [current] = await accountSession(tx, input).limit(1);
+  if (!current || !await hasOrgRole(tx, accountId, orgId, current, true) ||
+      !(await tierBChecks(tx, accountId, current.browserSessionId, current.deviceSessionId))?.length) {
+    throw new IdentityStoreError('permanent', {
+      sqlState: '23514', table: undefined, constraint: undefined, systemCode: undefined,
+    });
+  }
   return 'kept';
 }

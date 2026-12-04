@@ -6,7 +6,8 @@ import { and, eq, sql } from 'drizzle-orm';
 import { writeAuditEvent } from '../audit/write';
 import { IdentityStoreError, type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
 import { accounts, orgMemberships, retiredSandboxSessions, sandboxGrants } from '../db/schema';
-import { type FeedEntry, StatementFeedEntriesSchema } from '../revocation/entries';
+import type { FeedEntry } from '../revocation/entries';
+import { liveFeedEntries } from '../revocation/store';
 import { lockMembership, lockSubject } from '../subjects/authority-locks';
 
 export type SandboxGrantInput = {
@@ -224,10 +225,7 @@ export function identityStoreSandboxGrants(store: IdentityStore): SandboxGrantSt
             });
           }
         }
-        const { rows: [feed] } = await tx.execute<{ entries: unknown }>(
-          sql`select uts.live_feed_entries('sandbox_grant'::uts.revocation_kind, ${grant.id}::text) as entries`
-        );
-        return StatementFeedEntriesSchema.parse(feed.entries);
+        return liveFeedEntries(tx, 'sandbox_grant', grant.id);
       });
     },
   };

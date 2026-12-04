@@ -185,6 +185,20 @@ export async function createWorkflowGrant(
   return { outcome: 'created', grantId };
 }
 
+/** Revoke and record the bearer feed entry together before the enclosing audit and commit. */
+export async function revokeWorkflowGrant(tx: UtsDb, grantId: string, accountId?: string) {
+  const [ended] = await tx.update(workflowGrants).set({ status: 'revoked', revokedAt: sql`now()` })
+    .where(and(eq(workflowGrants.id, grantId), eq(workflowGrants.status, 'active'),
+      accountId === undefined ? undefined : eq(workflowGrants.accountId, accountId)))
+    .returning({ id: workflowGrants.id });
+  if (ended) {
+    await tx.insert(revocations).values({
+      kind: 'workflow_grant', subjectId: ended.id, feedExpiresAt: sql`now() + interval '20 minutes'`,
+    }).onConflictDoNothing({ target: [revocations.kind, revocations.subjectId] });
+  }
+  return ended;
+}
+
 type BitbucketRevocation = { environment: UtsEnvironment; grantId: string; organizationId: string };
 
 async function revokeBitbucketGrant(tx: UtsDb, input: BitbucketRevocation, codeReview: boolean) {
@@ -201,7 +215,7 @@ async function revokeBitbucketGrant(tx: UtsDb, input: BitbucketRevocation, codeR
       eq(g.requestingWorkload, 'web'), sql`${g.allowedScopes} = ${sql.param(scopes)}::text[]`)).for('update');
   if (!grant) return [];
   if (grant.status === 'active') {
-    await tx.update(g).set({ status: 'revoked', revokedAt: sql`now()` }).where(eq(g.id, grantId));
+    await revokeWorkflowGrant(tx, grantId);
     await writeAuditEvent(tx, {
       environment: input.environment, type: 'ai.kilo.uts.workflow_grant.revoked', classUid: 3002,
       activityId: 2, outcome: 'success', outcomeDetail: codeReview ? 'web' : null, accountId: grant.accountId,

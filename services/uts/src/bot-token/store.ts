@@ -2,7 +2,9 @@ import { type UtsEnvironment, utsScopeEntry } from '@kilocode/uts-contracts';
 import { and, eq, sql } from 'drizzle-orm';
 import { writeAuditEvent } from '../audit/write';
 import { IdentityStoreError, type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
-import { accounts, orgMemberships, revocations } from '../db/schema';
+import { accounts, orgMemberships } from '../db/schema';
+import { lockSubject } from '../subjects/authority-locks';
+import { botAccountRevoked } from './revocation';
 
 export type BotTokenInput = {
   environment: UtsEnvironment;
@@ -37,17 +39,12 @@ export function identityStoreBotTokens(store: IdentityStore): BotTokenStore {
       });
       return store.transaction<BotTokenResult>(async tx => {
         const ciBot = input.accountId.startsWith('bot-ci-');
-        if (ciBot) {
-          await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('uts.subject:' || ${input.accountId}, 0))`);
-        }
+        if (ciBot) await lockSubject(tx, input.accountId);
         const [state] = await tx.select({
           accountStatus: accounts.status,
           membershipStatus: orgMemberships.status,
           role: orgMemberships.role,
-          ciRevoked: ciBot ? sql<boolean>`uts.ensurable_bot_tombstoned(${input.accountId}) or exists (
-            select 1 from ${revocations}
-            where ${revocations.kind} = 'subject' and ${revocations.subjectId} = ${input.accountId}
-          )` : sql<boolean>`false`,
+          ciRevoked: ciBot ? botAccountRevoked(tx, input.accountId) : sql<boolean>`false`,
         }).from(accounts).leftJoin(orgMemberships, and(
           eq(orgMemberships.orgId, input.orgId), eq(orgMemberships.accountId, accounts.id)
         )).where(eq(accounts.id, input.accountId));

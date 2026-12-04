@@ -15,6 +15,7 @@ import {
   identityStoreGrants,
 } from '../../src/grants/store';
 import { refreshThirdParty } from '../../src/grants/third-party-refresh';
+import { selectedOrganizationMcpCurrent } from '../../src/subjects/selected-organization-mcp';
 import { type ThirdPartyStore, identityStoreThirdParty } from '../../src/third-party/store';
 import { TestDatabase, insertAccount, insertGatePass } from './harness';
 
@@ -699,16 +700,40 @@ describe('selected organization MCP delegation', () => {
       subjectKid: `uts-token-04-${randomBytes(32).toString('base64url')}`,
       scope,
     });
+    const legacy = await db.connectAsOwner();
+    const request = { subject: accountId, grantId, clientId, organizationId: orgId, scope };
+    const currentPort = selectedOrganizationMcpCurrent(
+      { IDENTITY_STORE: { connectionString: db.url('uts_app_a') } },
+      { waitUntil: () => undefined }
+    );
+    if (!currentPort) throw new Error('Missing selected MCP current store');
+    const legacyCurrent = () => legacy.query<{ current: boolean }>(
+      'SELECT uts.selected_org_mcp_grant_is_current($1, $2, $3, $4, $5) AS current',
+      [accountId, grantId, clientId, orgId, scope]
+    );
     const current = async () => {
-      const row = await app.query<{ current: boolean }>(
-        'SELECT uts.selected_org_mcp_grant_is_current($1, $2, $3, $4, $5) AS current',
-        [accountId, grantId, clientId, orgId, scope]
-      );
-      return row.rows[0]?.current;
+      const result = await currentPort(request);
+      const row = await legacyCurrent();
+      expect(result).toEqual(row.rows[0]);
+      return result.current;
     };
     const exchange = (overrides: Partial<DelegatedExchangeInput> = {}) =>
       grants.exchangeDelegated({ ...input, ...overrides });
     await expect(current()).resolves.toBe(true);
+    for (const [lock, values, code] of [
+      ['SELECT 1 FROM uts.browser_sessions WHERE id = $1 FOR UPDATE', [browserSessionId], '55P03'],
+      ['SELECT 1 FROM uts.org_memberships WHERE account_id = $1 AND org_id = $2 FOR UPDATE', [accountId, orgId], '55P03'],
+      ["SELECT pg_advisory_xact_lock(hashtextextended('uts.subject:' || $1, 0))", [accountId], '40001'],
+    ] as const) {
+      await owner.query('BEGIN');
+      try {
+        await owner.query(lock, [...values]);
+        await expect(legacyCurrent()).rejects.toMatchObject({ code });
+        await expect(currentPort(request)).rejects.toMatchObject({ sqlState: code });
+      } finally {
+        await owner.query('ROLLBACK');
+      }
+    }
     await expect(exchange()).resolves.toMatchObject({ outcome: 'issued' });
     for (const overrides of [
       { orgId: randomUUID() },

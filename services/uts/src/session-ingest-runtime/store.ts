@@ -7,6 +7,7 @@ import {
   withIdentityStore,
 } from '../db/client';
 import { accounts, revocations, sessionIngestRuntimeParents } from '../db/schema';
+import { lockAccount, lockMembership, lockSessionIngestParent } from '../subjects/authority-locks';
 
 const parents = sessionIngestRuntimeParents;
 
@@ -49,10 +50,11 @@ export function identityStoreRuntimeTokens(store: IdentityStore): RuntimeTokenSt
         });
       }
 
-      const { rows: [lock] } = await tx.execute<{ account_status: string | null }>(
-        sql`select uts.lock_session_ingest_mint_parent(${input.parentId}::uuid) as account_status`
-      );
-      if (lock?.account_status == null) return { outcome: 'unknown_parent' };
+      const [located] = await tx.select({ accountId: parents.accountId }).from(parents).where(eq(parents.id, input.parentId));
+      if (!located) return { outcome: 'unknown_parent' };
+      const [account] = await lockAccount(tx, located.accountId, 'share');
+      const [locked] = await lockSessionIngestParent(tx, input.parentId, located.accountId);
+      if (!locked) return { outcome: 'unknown_parent' };
 
       const [parent] = await tx.select({
         accountId: parents.accountId,
@@ -79,12 +81,10 @@ export function identityStoreRuntimeTokens(store: IdentityStore): RuntimeTokenSt
         parent.rootSessionId !== input.rootSessionId ||
         parent.orgId !== (input.orgId?.toLowerCase() ?? null)
       ) return { outcome: 'binding_mismatch' };
-      if (lock.account_status !== 'active' || parent.revoked) return { outcome: 'account_inactive' };
+      if (account?.status !== 'active' || parent.revoked) return { outcome: 'account_inactive' };
 
       if (parent.orgId !== null) {
-        const { rows: [membership] } = await tx.execute<{ status: string | null }>(
-          sql`select uts.lock_session_ingest_mint_membership(${input.parentId}::uuid) as status`
-        );
+        const [membership] = await lockMembership(tx, parent.orgId, parent.accountId, 'share');
         if (membership?.status !== 'active') return { outcome: 'membership_denied' };
       }
 

@@ -3,6 +3,7 @@ import type { UtsDb } from '../db/client';
 import { browserSessions, refreshGrants, revocations, workflowGrants } from '../db/schema';
 import { endGrant } from '../grants/end';
 import { feedEntriesOfTransaction, liveFeedEntries } from '../revocation/store';
+import { revokeWorkflowGrant } from '../workflow-grants/store';
 import { writeSessionAudit } from './session-audit';
 import { acceptClientAssertion, byteaParameter, liveWebSession } from './session-queries';
 import type { DeviceRevokeResult, EndAllResult, EndResult, HandleInput } from './store';
@@ -84,8 +85,7 @@ export async function revokeWebDevice(tx: UtsDb, input: HandleInput & { sid: str
   });
   const workflowMatch = and(eq(workflowGrants.accountId, caller.accountId), eq(workflowGrants.id, sid));
   const [namedWorkflow] = await tx.select({ id: workflowGrants.id }).from(workflowGrants).where(workflowMatch);
-  const [endedWorkflow] = await tx.update(workflowGrants).set({ status: 'revoked', revokedAt: sql`now()` })
-    .where(and(workflowMatch, eq(workflowGrants.status, 'active'))).returning({ id: workflowGrants.id });
+  const endedWorkflow = await revokeWorkflowGrant(tx, sid, caller.accountId);
   if (endedWorkflow) {
     await writeSessionAudit(tx, {
       environment, type: 'ai.kilo.uts.workflow_grant.revoked', classUid: 3002, activity: 2, accountId: caller.accountId,

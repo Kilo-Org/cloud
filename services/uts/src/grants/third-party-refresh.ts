@@ -1,7 +1,6 @@
 import { KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE } from '@kilocode/uts-contracts';
 import { and, eq, gt, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
-import { z } from 'zod';
 import { auditClientId, writeAuditEvent } from '../audit/write';
 import type { UtsDb } from '../db/client';
 import { refreshGrants, thirdPartyClients, thirdPartyConsents, thirdPartyGrantFamilies, thirdPartyRefreshTokens, thirdPartyRotatedTokens } from '../db/schema';
@@ -14,38 +13,36 @@ import { endGrant } from './end';
 import { readThirdPartyRefresh, selectTokenScopes } from './refresh-queries';
 import type { RevokeInput, RevokeResult, ThirdPartyRefreshInput, ThirdPartyRefreshResult } from './store';
 
-const selectedSource = z.object({
-  browser_id: z.string().nullable(),
-  connection: z.string().nullable(),
-  organization: z.string().nullable(),
-  activation: z.string().nullable(),
-  auth_time: z.string(),
-});
-
 export async function selectedOrgMcpGrantIsCurrent(tx: UtsDb, accountId: string, grantId: string, clientId: string, orgId: string | null): Promise<boolean> {
   if (orgId === null) return false;
-  const { rows } = await tx.execute(sql`
-    SELECT family.selected_sso_browser_session_id AS browser_id,
-      family.selected_sso_connection AS connection, family.selected_sso_organization AS organization,
-      consent.selected_sso_activation AS activation, date_trunc('milliseconds', family.auth_time)::text AS auth_time
-    FROM ${thirdPartyGrantFamilies} AS family
-    JOIN ${thirdPartyClients} AS client ON client.client_id = family.client_id
-    JOIN ${thirdPartyConsents} AS consent ON consent.id = family.consent_id
-    JOIN ${thirdPartyRefreshTokens} AS token ON token.family_id = family.id
-    WHERE family.id = ${grantId} AND family.account_id = ${accountId}
-      AND family.client_id = ${clientId} AND family.org_id = ${orgId}
-      AND family.scopes = ARRAY[${KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE}]::text[] AND family.status = 'active'
-      AND now() < least(family.expires_at, token.idle_expires_at) AND client.status = 'active'
-      AND consent.status = 'active' AND consent.account_id = ${accountId}
-      AND consent.client_id = ${clientId} AND consent.org_id = ${orgId}
-      AND consent.scopes = ARRAY[${KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE}]::text[]
-    FOR SHARE OF family, client
-  `);
-  if (rows.length === 0) return false;
-  const source = selectedSource.parse(rows[0]);
-  if (source.browser_id === null) return false;
-  const browser = await selectedOrgSsoFromBrowser(tx, source.browser_id, accountId, orgId, source.auth_time);
-  return browser !== null && browser.connection === source.connection && browser.organization === source.organization && browser.activation === source.activation;
+  const family = thirdPartyGrantFamilies;
+  const client = thirdPartyClients;
+  const consent = thirdPartyConsents;
+  const token = thirdPartyRefreshTokens;
+  const scopes = [KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE];
+  const [source] = await tx.select({
+    browserId: family.selectedSsoBrowserSessionId,
+    connection: family.selectedSsoConnection,
+    organization: family.selectedSsoOrganization,
+    activation: consent.selectedSsoActivation,
+    authTime: sql<string>`date_trunc('milliseconds', ${family.authTime})::text`,
+  }).from(family)
+    .innerJoin(client, eq(client.clientId, family.clientId))
+    .innerJoin(consent, eq(consent.id, family.consentId))
+    .innerJoin(token, eq(token.familyId, family.id))
+    .where(and(
+      eq(family.id, grantId), eq(family.accountId, accountId),
+      eq(family.clientId, clientId), eq(family.orgId, orgId),
+      eq(family.scopes, scopes), eq(family.status, 'active'),
+      sql`now() < least(${family.expiresAt}, ${token.idleExpiresAt})`, eq(client.status, 'active'),
+      eq(consent.status, 'active'), eq(consent.accountId, accountId),
+      eq(consent.clientId, clientId), eq(consent.orgId, orgId), eq(consent.scopes, scopes),
+    ))
+    .for('share', { of: [family, client] });
+  if (!source || source.browserId === null) return false;
+  const browser = await selectedOrgSsoFromBrowser(tx, source.browserId, accountId, orgId, source.authTime);
+  return browser !== null && browser.connection === source.connection &&
+    browser.organization === source.organization && browser.activation === source.activation;
 }
 
 async function rotatedFamily(tx: UtsDb, tokenHash: Uint8Array, lock: boolean) {

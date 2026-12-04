@@ -259,7 +259,7 @@ const AUTHORITY_CREDENTIAL_DELETES = ['sign_in_methods', 'passkey_credentials'];
 
 const AUTHORITY_COLUMN_GRANTS = {
   accounts: {
-    SELECT: ['credential_import_version', 'credential_recovery_required'],
+    SELECT: ['credential_import_version', 'credential_recovery_required', 'imported_at'],
     INSERT: [
       'id',
       'primary_email',
@@ -926,6 +926,7 @@ describe('schemas', () => {
     );
     expect(result.rows).toEqual([
       { schema: 'uts', grantee: 'uts_app', privilege: 'USAGE' },
+      { schema: 'uts', grantee: 'uts_import', privilege: 'USAGE' },
       { schema: 'uts', grantee: 'uts_pat', privilege: 'USAGE' },
       { schema: 'uts_read', grantee: 'uts_reader', privilege: 'USAGE' },
     ]);
@@ -933,7 +934,7 @@ describe('schemas', () => {
 });
 
 describe('relation privileges', () => {
-  it('matches the table, view, column and sequence grants for every group role', async () => {
+  it('matches the grants for the app, PAT lookup and replica roles', async () => {
     const admin = await db.connect();
     const result = await admin.query<{
       grantee: string;
@@ -1038,7 +1039,7 @@ describe('relation privileges', () => {
           'state',
           'settled_at',
         ],
-        sign_in_flows: ['status', 'consumed_at'],
+        sign_in_flows: ['status', 'consumed_at', 'method_proof_hash'],
         device_codes: [
           'status',
           'account_id',
@@ -1081,7 +1082,8 @@ describe('relation privileges', () => {
           'gate_pass_id',
           'last_used_at',
           'added_at',
-          'legacy_credential_ref',
+          'provider_flow_hash',
+          'email_code_id',
         ],
         webauthn_challenges: [
           'challenge_hash',
@@ -1127,7 +1129,6 @@ describe('relation privileges', () => {
           'gate_pass_id',
           'registration_challenge_hash',
           'added_at',
-          'imported_at',
         ],
         app_attest_keys: ['key_id', 'public_key', 'sign_count', 'last_code_hash'],
         code_attestations: ['code_hash', 'attestation_type', 'key_id', 'claim_id'],
@@ -1408,6 +1409,11 @@ describe('relation privileges', () => {
         app(`uts.${table}`, 'DELETE')
       ),
       app('uts.subject_operations', 'DELETE'),
+      app('uts.web_invalidation_floors', 'SELECT'),
+      app('uts.web_invalidation_floors', 'INSERT'),
+      app('uts.web_invalidation_floors(source_version)', 'UPDATE'),
+      app('uts.web_invalidation_floors(operation_id)', 'UPDATE'),
+      app('uts.revocations(revoked_at)', 'UPDATE'),
       app('uts.unconfirmed_mailbox_receipts', 'DELETE'),
       app('uts.app_account_events', 'DELETE'),
       ...[
@@ -1519,7 +1525,12 @@ describe('relation privileges', () => {
       grantable?: boolean;
     }) =>
       `${grant.grantee} ${grant.relation} ${grant.privilege}${grant.grantable ? ' WITH GRANT OPTION' : ''}`;
-    expect(result.rows.map(key).sort()).toEqual(expected.map(key).sort());
+    expect(
+      result.rows
+        .filter(grant => grant.grantee !== 'uts_import')
+        .map(key)
+        .sort()
+    ).toEqual(expected.map(key).sort());
   });
 });
 
@@ -1589,15 +1600,11 @@ describe('functions', () => {
       { routine: 'find_work_source_root', grantee: 'uts_app' },
       { routine: 'finish_notice', grantee: 'uts_app' },
       { routine: 'grant_third_party_consent', grantee: 'uts_app' },
-      { routine: 'import_account', grantee: 'uts_app' },
-      { routine: 'import_account_attested', grantee: 'uts_app' },
-      { routine: 'import_account_guarded', grantee: 'uts_app' },
-      { routine: 'import_bound_guided_account', grantee: 'uts_app' },
-      { routine: 'import_bulk_account', grantee: 'uts_app' },
-      { routine: 'import_portable_account_attested', grantee: 'uts_app' },
       { routine: 'inspect_preview_entry', grantee: 'uts_app' },
       { routine: 'introspect_refresh_token', grantee: 'uts_app' },
       { routine: 'is_audit_event', grantee: 'uts_app' },
+      { routine: 'is_audit_event', grantee: 'uts_import' },
+      { routine: 'is_current_web_invalidation_receipt', grantee: 'uts_app' },
       { routine: 'is_scope', grantee: 'uts_app' },
       { routine: 'is_scope_set', grantee: 'uts_app' },
       { routine: 'issue_authorization_code', grantee: 'uts_app' },

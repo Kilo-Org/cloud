@@ -58,7 +58,7 @@ export type ChallengeResult =
       /** A registration's passkeys to exclude, or a step-up's passkeys to allow. */
       passkeys: PasskeyDescriptor[];
     }
-  | { outcome: 'no_session' | 'no_passkey' | 'limit_reached' };
+  | { outcome: 'no_session' | 'no_passkey' | 'limit_reached' | 'account_managed_by_web' };
 
 export type AssertionInput = {
   ceremony: 'sign_in' | 'step_up';
@@ -127,6 +127,7 @@ export type RegistrationResult =
   | {
       outcome:
         | 'no_session'
+        | 'account_managed_by_web'
         | 'challenge_used'
         | 'gate_required'
         | 'already_registered'

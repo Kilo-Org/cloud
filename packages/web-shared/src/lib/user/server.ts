@@ -77,10 +77,6 @@ import type {
   AdminNetworkRefusal,
 } from '@kilocode/web-shared/lib/admin/admin-network';
 import { z } from 'zod';
-import {
-  guidedWorkosBinding,
-  type GuidedWorkosBinding,
-} from '@kilocode/web-shared/lib/uts-bff/guided-method-key';
 import { v5 as uuidv5 } from 'uuid';
 import {
   isWebSessionCurrent,
@@ -516,8 +512,6 @@ type ScopedBrowserSession = {
   handle: string | null;
   ended?: 'none' | 'pending' | null;
   authProvider?: string;
-  guidedMethodKey?: string;
-  guidedWorkos?: GuidedWorkosBinding;
 };
 
 const ScopedLegacyClaims = z.strictObject({
@@ -527,12 +521,18 @@ const ScopedLegacyClaims = z.strictObject({
   authenticatedAt: z.int().nonnegative(),
   isNewUser: z.boolean(),
   authProvider: z.string(),
+  ssoSourceOrganizationId: z.string().optional(),
+  // Previously issued cookies may carry these claims; they no longer grant any authority.
   guidedMethodKey: z
     .string()
     .regex(/^[a-f0-9]{64}$/)
     .optional(),
-  guidedWorkos: guidedWorkosBinding.optional(),
-  ssoSourceOrganizationId: z.string().optional(),
+  guidedWorkos: z
+    .strictObject({
+      appOrganizationId: z.uuid(),
+      workosOrganizationId: z.string().min(1).max(255),
+    })
+    .optional(),
   iat: z.int(),
   exp: z.int(),
   jti: z.string(),
@@ -624,8 +624,6 @@ async function resolveScopedBrowserSession(
     expires: new Date(current.expires_at).toISOString(),
     handle: null,
     authProvider: token.data.authProvider,
-    guidedMethodKey: token.data.guidedMethodKey,
-    guidedWorkos: token.data.guidedWorkos,
   };
 }
 
@@ -1113,26 +1111,6 @@ export async function getUserFromSessionForCredentialIssuance(options?: {
   includeVerifiedExpiry: true;
 }): Promise<GetAuthResponse & { verifiedExpiresAt?: string }> {
   return resolveSessionOnly({ adminOnly: false }, options?.includeVerifiedExpiry);
-}
-
-/** The login time and method come from the same live legacy browser credential. */
-export async function readLegacyMigrationSession() {
-  const requestHeaders = await headers();
-  if (authViaTokenFromHeaders(requestHeaders)) return null;
-  const scoped = await resolveScopedBrowserSession(
-    { adminOnly: false },
-    db,
-    requestHeaders.get('cookie')
-  );
-  if (scoped === null) return null;
-  throwIfSessionCheckUnavailable(scoped.auth);
-  if (scoped.family !== 'nextauth' || !scoped.auth.user) return null;
-  return {
-    auth: scoped.auth,
-    provider: scoped.authProvider,
-    methodKey: scoped.guidedMethodKey,
-    workos: scoped.guidedWorkos,
-  };
 }
 
 /**

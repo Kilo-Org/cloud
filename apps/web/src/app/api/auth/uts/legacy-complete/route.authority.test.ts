@@ -342,6 +342,32 @@ test('a parked guided proof is refused, not settled as a sign-in, once the move 
   }
 });
 
+test('create-only signup returns to UTS sign-in without publishing a legacy session', async () => {
+  const signupProof = {
+    ...proof,
+    user_id: null,
+    facts: {
+      ...proof.facts,
+      signup: true,
+      returnPath: '/users/after-sign-in?signup=true&callbackPath=%2Fprofile',
+    },
+  };
+  jest.mocked(readBrowserContinuation).mockResolvedValue(signupProof);
+  jest.mocked(consumeBrowserContinuation).mockResolvedValue(signupProof);
+  jest.mocked(findUserIdByAuthProvider).mockResolvedValue(null);
+  jest.mocked(createOrUpdateUser).mockResolvedValue({ success: true, user: account, isNew: true });
+
+  const response = await complete();
+  expect(response.status).toBe(201);
+  expect(await response.json()).toEqual({
+    outcome: 'account_created',
+    location: '/users/sign_in?callbackPath=%2Fprofile',
+  });
+  expect(response.headers.getSetCookie()).toEqual([]);
+  expect(releaseBrowserAuthority).toHaveBeenCalledWith(authority, receipt);
+  expect(publishBrowserAuthority).not.toHaveBeenCalled();
+});
+
 test('post-publication audit and posture errors cannot discard the committed cookies', async () => {
   jest.mocked(recordAuthEvent).mockRejectedValue(new Error('fixture audit outage'));
   jest.mocked(scheduleNewSignInCheck).mockRejectedValue(new Error('fixture notice outage'));

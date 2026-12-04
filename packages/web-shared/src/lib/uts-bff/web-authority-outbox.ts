@@ -6,74 +6,31 @@ import {
   uts_web_authority_outbox,
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
-import {
-  CredentialRemovalRequestSchema,
-  EmailSyncRequestSchema,
-  MembershipSyncRequestSchema,
-  type OrgRoleSchema,
-  OperationActorSchema,
-  SsoOrganizationSyncRequestSchema,
-  SubjectOperationRequestSchema,
-  UTS_SUBJECT_OPERATIONS,
-  type SubjectOperation,
-} from '@kilocode/uts-contracts';
+import type { OrgRoleSchema } from '@kilocode/uts-contracts';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address';
-import { z } from 'zod';
+import type { z } from 'zod';
+import { webAccountCopyEnabled } from './account-import-config';
+import { markUtsAccountCopy, webCopySubject } from './account-import-marker';
+import { pushCommittedWebAuthority } from './web-authority-drain';
+import {
+  invalidatesWebAccountCopy,
+  legacyWebAuthorityEnabled,
+  type ssoAuthorityIntentSchema,
+  webAuthorityEnabled,
+  type WebAuthorityEvent,
+} from './web-authority-events';
 
-const common = { operation_id: true, subject: true, source_version: true } as const;
+export { webAuthorityEnabled } from './web-authority-events';
 
-export const ssoAuthorityIntentSchema = z.strictObject({
-  actor: OperationActorSchema,
-  domain: z.string().nullable(),
-  released: z.boolean(),
-  organizationDeleted: z.literal(true).optional(),
-  workosOrganizationId: z.string().optional(),
-});
-
-export const webAuthorityPayloads = {
-  revoke: SubjectOperationRequestSchema.omit(common).extend({
-    reason: z.enum(UTS_SUBJECT_OPERATIONS.revoke.reasons),
-  }),
-  unblock: SubjectOperationRequestSchema.omit(common).extend({
-    reason: z.enum(UTS_SUBJECT_OPERATIONS.unblock.reasons),
-  }),
-  'end-browser-sessions': SubjectOperationRequestSchema.omit(common).extend({
-    reason: z.enum(UTS_SUBJECT_OPERATIONS['end-browser-sessions'].reasons),
-  }),
-  'end-device-sessions': SubjectOperationRequestSchema.omit(common).extend({
-    reason: z.enum(UTS_SUBJECT_OPERATIONS['end-device-sessions'].reasons),
-  }),
-  'revoke-api-credentials': SubjectOperationRequestSchema.omit(common).extend({
-    reason: z.enum(UTS_SUBJECT_OPERATIONS['revoke-api-credentials'].reasons),
-  }),
-  email: EmailSyncRequestSchema.omit(common),
-  membership: MembershipSyncRequestSchema.omit(common),
-  'credential-removal': CredentialRemovalRequestSchema.omit(common),
-  'sso-organization': z.union([
-    SsoOrganizationSyncRequestSchema.omit({
-      operation_id: true,
-      source_version: true,
-      app_organization_id: true,
-    }),
-    ssoAuthorityIntentSchema,
-  ]),
+export type UserAuthorityEvent = Exclude<WebAuthorityEvent, { kind: 'sso-organization' }> & {
+  invalidates?: boolean;
 };
-
-type WebAuthorityKind = keyof typeof webAuthorityPayloads;
-type WebAuthorityEvent = {
-  [Kind in WebAuthorityKind]: { kind: Kind; body: z.input<(typeof webAuthorityPayloads)[Kind]> };
-}[WebAuthorityKind];
-export type UserAuthorityEvent = Exclude<WebAuthorityEvent, { kind: 'sso-organization' }>;
 type OrganizationAuthorityEvent = Extract<WebAuthorityEvent, { kind: 'sso-organization' }>;
 type UserAuthorityInput = UserAuthorityEvent & { subject: string };
-type AuthorityInput = WebAuthorityEvent & { subject: string };
+type AuthorityInput = UserAuthorityInput | (OrganizationAuthorityEvent & { subject: string });
 
-export function webAuthorityEnabled(): boolean {
-  return (
-    process.env.UTS_WEB_AUTHORITY_SCRUB === 'on' && process.env.UTS_WEB_AUTHORITY_OUTBOX === 'on'
-  );
-}
+const copySubject = webCopySubject(sql`u.id`, sql`u.is_bot`);
 
 /**
  * The sender generation shared by the heartbeat renewal, the outbox enqueue and
@@ -99,6 +56,8 @@ async function writerFenceWaitMs(tx: DrizzleTransaction): Promise<number> {
   return rows[0].wait_ms;
 }
 
+const committedEffects = new WeakMap<DrizzleTransaction, string[]>();
+
 /**
  * An active lease ends the transaction before waiting. Start the entire writer
  * on a new transaction only once the shared fence opens, never replay its work.
@@ -107,18 +66,27 @@ export async function withWebAuthorityWriter<T>(
   work: (tx: DrizzleTransaction) => Promise<T>,
   { signal, database = db }: { signal?: AbortSignal; database?: typeof db } = {}
 ): Promise<T> {
-  if (!webAuthorityEnabled()) return database.transaction(work);
+  const legacy = legacyWebAuthorityEnabled();
+  const copy = webAccountCopyEnabled();
+  if (!legacy && !copy) return database.transaction(work);
   const deadline = signal ?? AbortSignal.timeout(30_000);
   for (;;) {
     deadline.throwIfAborted();
     const attempt = await database.transaction(async tx => {
-      const waitMs = await writerFenceWaitMs(tx);
-      if (waitMs > 0) return { kind: 'wait' as const, waitMs };
-      deadline.throwIfAborted();
-      fencedWriters.add(tx);
-      return { kind: 'written' as const, value: await work(tx) };
+      if (legacy) {
+        const waitMs = await writerFenceWaitMs(tx);
+        if (waitMs > 0) return { kind: 'wait' as const, waitMs };
+        deadline.throwIfAborted();
+        fencedWriters.add(tx);
+      }
+      const operations: string[] = [];
+      if (copy) committedEffects.set(tx, operations);
+      return { kind: 'written' as const, value: await work(tx), operations };
     });
-    if (attempt.kind === 'written') return attempt.value;
+    if (attempt.kind === 'written') {
+      await pushCommittedWebAuthority(attempt.operations);
+      return attempt.value;
+    }
     await sleep(attempt.waitMs, undefined, { signal: deadline });
   }
 }
@@ -266,20 +234,64 @@ export async function enqueueOrganizationAuthority(
   await enqueue(tx, 'organization', [{ subject, ...event }]);
 }
 
-export async function advanceUserAuthorityVersion(tx: DrizzleTransaction, subject: string) {
+export async function advanceUserAuthorityVersion(
+  tx: DrizzleTransaction,
+  subject: string,
+  { invalidates = false }: { invalidates?: boolean } = {}
+) {
   if (!webAuthorityEnabled()) return;
-  requireWebAuthorityWriter(tx);
-  const updated = await tx.execute(sql`
-    INSERT INTO ${uts_web_authority_versions} AS v (stream, subject, source_version)
-    SELECT 'user', u.id, 1 + greatest(floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint,
-      floor(extract(epoch FROM u.updated_at) * 1000)::bigint)
-    FROM ${kilocode_users} u WHERE u.id = ${subject}
-    ON CONFLICT (stream, subject) DO UPDATE
-      SET source_version = greatest(v.source_version + 1, excluded.source_version)
-      WHERE NOT v.deleted AND NOT v.hold_required
-    RETURNING subject
+  const legacy = legacyWebAuthorityEnabled();
+  if (legacy) requireWebAuthorityWriter(tx);
+  const copy = webAccountCopyEnabled();
+  const updated = await tx.execute<{
+    subject: string;
+    source_version: number;
+    deleted: boolean;
+    copy_subject: boolean;
+  }>(sql`
+    WITH source AS (
+      SELECT u.id, 1 + greatest(floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint,
+        floor(extract(epoch FROM u.updated_at) * 1000)::bigint) AS version,
+        (${copySubject}) AS copy_subject
+      FROM ${kilocode_users} u WHERE u.id = ${subject}
+        AND (${legacy || !copy} OR (${copySubject}))
+    ), versions AS (
+      INSERT INTO ${uts_web_authority_versions} AS v
+        (stream, subject, source_version, last_invalidating_version)
+      SELECT 'user', id, version, CASE WHEN ${invalidates} AND copy_subject THEN version END FROM source
+      ON CONFLICT (stream, subject) DO UPDATE
+        SET source_version = greatest(v.source_version + 1, excluded.source_version),
+          last_invalidating_version = CASE WHEN excluded.last_invalidating_version IS NOT NULL
+            THEN greatest(v.source_version + 1, excluded.source_version)
+            ELSE v.last_invalidating_version END
+        WHERE NOT v.deleted AND NOT v.hold_required
+      RETURNING subject, source_version, deleted
+    )
+    SELECT subject, source_version::float8 AS source_version, deleted, copy_subject
+    FROM versions JOIN source ON source.id = versions.subject
   `);
-  if (updated.rowCount !== 1) throw new Error('Enrolled authority mutation has no prepared hold');
+  if (updated.rowCount !== 1 && (legacy || (await holdsWebAuthority(tx, subject)))) {
+    throw new Error('Enrolled authority mutation has no prepared hold');
+  }
+  if (copy)
+    await markUtsAccountCopy(
+      tx,
+      updated.rows.filter(row => row.copy_subject)
+    );
+}
+
+async function holdsWebAuthority(tx: DrizzleTransaction, subject: string) {
+  const [version] = await tx
+    .select({ held: uts_web_authority_versions.hold_required })
+    .from(uts_web_authority_versions)
+    .where(
+      and(
+        eq(uts_web_authority_versions.stream, 'user'),
+        eq(uts_web_authority_versions.subject, subject),
+        eq(uts_web_authority_versions.deleted, false)
+      )
+    );
+  return version?.held === true;
 }
 
 export async function captureDeletedUserAuthority(
@@ -320,9 +332,12 @@ async function enqueue(
     stream === 'organization'
       ? input.map(event => ({ ...event, subject: event.subject.toLowerCase() }))
       : input;
-  if (webAuthorityEnabled()) requireWebAuthorityWriter(tx);
+  const legacy = legacyWebAuthorityEnabled();
+  if (legacy) requireWebAuthorityWriter(tx);
+  const copy = webAccountCopyEnabled() && stream === 'user';
   const rows = events.map(event => ({
     ...event,
+    invalidates: copy && invalidatesWebAccountCopy(event),
     terminal:
       (event.kind === 'revoke' && event.body.reason === 'account_deleted') ||
       (event.kind === 'sso-organization' &&
@@ -331,36 +346,95 @@ async function enqueue(
   }));
   // One ordered upsert serializes the committed versions even for same-millisecond writers.
   // The initial floor must exceed snapshots taken by deployments that used updated_at alone.
-  await tx.execute(sql`
+  const written = await tx.execute<{
+    operation_id: string;
+    kind: string;
+    subject: string;
+    source_version: number;
+    deleted: boolean;
+    copy_subject: boolean;
+  }>(sql`
     WITH input AS (
       SELECT e->>'subject' AS subject, e->>'kind' AS kind, e->'body' AS body,
-        (e->>'terminal')::boolean AS terminal, ordinal
+        CASE WHEN e->>'kind' = 'email'
+          THEN coalesce(e->'body'->'move'->>'kind' = 'unconfirmed', false) END AS mailbox_unconfirmed,
+        (e->>'terminal')::boolean AS terminal, (e->>'invalidates')::boolean AS invalidates, ordinal
       FROM jsonb_array_elements(${JSON.stringify(rows)}::jsonb) WITH ORDINALITY AS data(e, ordinal)
     ), batch AS (
-      SELECT subject, count(*) AS size, bool_or(terminal) AS terminal FROM input GROUP BY subject
-    ), versions AS (
-      INSERT INTO ${uts_web_authority_versions} AS v (stream, subject, source_version, deleted)
-      SELECT ${stream}, batch.subject, batch.size + greatest(
+      SELECT subject, count(*) AS size, bool_or(terminal) AS terminal,
+        bool_or(invalidates) AS invalidates FROM input GROUP BY subject
+    ), mailbox AS (
+      SELECT DISTINCT ON (subject) subject, mailbox_unconfirmed FROM input
+      WHERE mailbox_unconfirmed IS NOT NULL ORDER BY subject, ordinal DESC
+    ), seed AS (
+      SELECT batch.*, mailbox.mailbox_unconfirmed, batch.size + greatest(
         floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint,
         coalesce(floor(extract(epoch FROM u.updated_at) * 1000)::bigint, 0)
-      ), batch.terminal FROM batch
+      ) AS source_version, (${copySubject}) AS copy_subject FROM batch
+      LEFT JOIN mailbox ON mailbox.subject = batch.subject
       LEFT JOIN ${kilocode_users} AS u ON ${stream} = 'user' AND u.id = batch.subject
-      ORDER BY batch.subject
+      WHERE ${legacy || !copy} OR (${copySubject})
+    ), versions AS (
+      INSERT INTO ${uts_web_authority_versions} AS v
+        (stream, subject, source_version, deleted, last_invalidating_version, mailbox_unconfirmed)
+      SELECT ${stream}, seed.subject, seed.source_version, seed.terminal,
+        CASE WHEN seed.invalidates AND seed.copy_subject THEN seed.source_version END,
+        coalesce(seed.mailbox_unconfirmed, false)
+      FROM seed
+      ORDER BY seed.subject
       ON CONFLICT (stream, subject) DO UPDATE SET
-        source_version = greatest(v.source_version + (SELECT size FROM batch WHERE batch.subject = excluded.subject), excluded.source_version),
-        deleted = excluded.deleted
+        source_version = greatest(v.source_version + (SELECT size FROM seed WHERE seed.subject = excluded.subject), excluded.source_version),
+        deleted = excluded.deleted,
+        mailbox_unconfirmed = coalesce((SELECT s.mailbox_unconfirmed FROM seed s WHERE s.subject = excluded.subject), v.mailbox_unconfirmed),
+        last_invalidating_version = CASE WHEN excluded.last_invalidating_version IS NOT NULL
+          THEN greatest(v.source_version + (SELECT size FROM seed WHERE seed.subject = excluded.subject), excluded.source_version)
+          ELSE v.last_invalidating_version END
       WHERE NOT v.deleted AND NOT v.hold_required
-      RETURNING subject, source_version
+      RETURNING subject, source_version, deleted
     ), ordered AS (
       SELECT *, row_number() OVER (PARTITION BY subject ORDER BY ordinal) AS item FROM input
+    ), operations AS (
+      INSERT INTO ${uts_web_authority_outbox} (operation_id, stream, subject, source_version, kind, body)
+      SELECT gen_random_uuid(), ${stream}, ordered.subject,
+        CASE WHEN ordered.terminal THEN versions.source_version ELSE versions.source_version - batch.size + ordered.item END,
+        ordered.kind, ordered.body
+      FROM ordered JOIN versions USING (subject) JOIN batch USING (subject)
+      WHERE NOT batch.terminal OR ordered.terminal
+      RETURNING operation_id, subject, kind
     )
-    INSERT INTO ${uts_web_authority_outbox} (operation_id, stream, subject, source_version, kind, body)
-    SELECT gen_random_uuid(), ${stream}, ordered.subject,
-      CASE WHEN ordered.terminal THEN versions.source_version ELSE versions.source_version - batch.size + ordered.item END,
-      ordered.kind, ordered.body
-    FROM ordered JOIN versions USING (subject) JOIN batch USING (subject)
-    WHERE NOT batch.terminal OR ordered.terminal
+    SELECT operations.operation_id, operations.kind, versions.subject,
+      versions.source_version::float8 AS source_version, versions.deleted, seed.copy_subject
+    FROM operations JOIN versions USING (subject) JOIN seed USING (subject)
   `);
+  if (copy) {
+    const copied = written.rows.filter(row => row.copy_subject);
+    await markUtsAccountCopy(tx, [...new Map(copied.map(row => [row.subject, row])).values()]);
+    const operations = committedEffects.get(tx);
+    for (const row of copied) {
+      if (row.kind !== 'membership') operations?.push(row.operation_id);
+    }
+    if (rows.some(row => row.kind === 'membership' && row.body.role === null)) {
+      // An absent subject acknowledges a membership operation without applying it.
+      // Supersede only never-sent additions; do not make a removal wait for the copy.
+      const membershipIds = copied
+        .filter(row => row.kind === 'membership')
+        .map(row => row.operation_id);
+      if (membershipIds.length > 0) {
+        await tx.execute(sql`
+          DELETE FROM ${uts_web_authority_outbox} earlier USING ${uts_web_authority_outbox} removed
+          WHERE removed.operation_id IN (${sql.join(
+            membershipIds.map(id => sql`${id}::uuid`),
+            sql`, `
+          )})
+            AND removed.body @> '{"role":null}'::jsonb
+            AND earlier.stream = 'user' AND earlier.subject = removed.subject AND earlier.kind = 'membership'
+            AND earlier.source_version < removed.source_version AND earlier.attempts = 0
+            AND earlier.body->>'role' IS NOT NULL
+            AND earlier.body->>'app_organization_id' = removed.body->>'app_organization_id'
+        `);
+      }
+    }
+  }
   const [held] = await tx
     .select({ subject: uts_web_authority_versions.subject })
     .from(uts_web_authority_versions)
@@ -429,6 +503,8 @@ export async function readUserAuthorityVersion(tx: DrizzleTransaction, subject: 
     .select({
       deleted: uts_web_authority_versions.deleted,
       version: uts_web_authority_versions.source_version,
+      lastInvalidatingVersion: uts_web_authority_versions.last_invalidating_version,
+      mailboxUnconfirmed: uts_web_authority_versions.mailbox_unconfirmed,
     })
     .from(uts_web_authority_versions)
     .where(
@@ -438,8 +514,4 @@ export async function readUserAuthorityVersion(tx: DrizzleTransaction, subject: 
       )
     );
   return version;
-}
-
-export function isSubjectOperation(kind: WebAuthorityKind): kind is SubjectOperation {
-  return Object.hasOwn(UTS_SUBJECT_OPERATIONS, kind);
 }

@@ -40,10 +40,10 @@ async function capture(arm: 'old' | 'new') {
       const store = new IdentityStore(login);
       await store.transaction(tx => recordOperation(tx, live, 'revoke', 'fixture', 2, [feed]));
       await expect(
-        store.drizzle(tx => repeatedOperation(tx, live, 'revoke', 'fixture'))
+        store.drizzle(tx => repeatedOperation(tx, live, 'revoke', 'fixture', 2))
       ).resolves.toEqual([feed]);
       await expect(
-        store.drizzle(tx => repeatedOperation(tx, live, 'revoke', 'other'))
+        store.drizzle(tx => repeatedOperation(tx, live, 'revoke', 'other', 2))
       ).rejects.toMatchObject({
         sqlState: '22023',
       });

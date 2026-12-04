@@ -112,19 +112,25 @@ async function prepare(
     .where(and(eq(h.subject, subject), eq(h.state, 'committed')))
     .orderBy(desc(h.lastVersion))
     .limit(1);
-  if (committed && BigInt(committed.lastVersion) !== BigInt(predecessor))
-    return refuse('version_conflict');
   const a = accounts;
-  const [accountVersionConflict] = await tx
-    .select({ id: a.id })
+  const predecessorVersion = String(predecessor);
+  const [account] = await tx
+    .select({
+      copyVersion: a.credentialImportVersion,
+      versionConflict: sql<boolean>`greatest(${a.statusVersion}, ${a.emailVersion}, ${a.credentialImportVersion}) > ${predecessorVersion}::bigint`,
+    })
     .from(a)
-    .where(
-      and(
-        eq(a.id, subject),
-        sql`greatest(${a.statusVersion}, ${a.emailVersion}, ${a.credentialImportVersion}) > ${String(predecessor)}::bigint`
-      )
-    );
-  if (accountVersionConflict) return refuse('version_conflict');
+    .where(eq(a.id, subject));
+  if (account?.versionConflict) return refuse('version_conflict');
+  // A reconciled snapshot may advance the subject past its last held effect.
+  if (
+    committed &&
+    committed.lastVersion !== predecessorVersion &&
+    (BigInt(committed.lastVersion) > BigInt(predecessorVersion) ||
+      account?.copyVersion !== predecessorVersion)
+  ) {
+    return refuse('version_conflict');
+  }
   const orgIds = effects.flatMap(effect =>
     effect.kind === 'membership' ? [effect.body.app_organization_id] : []
   );

@@ -1085,20 +1085,6 @@ describe('Sign-in verification address', () => {
     });
   }
 
-  test('returns a guided refusal before proof creation to the move-account page with its flow', async () => {
-    delete process.env.VERCEL_TARGET_ENV;
-    const flow = crypto.randomUUID();
-    const callbackUrlCookie = `/users/after-sign-in?callbackPath=${encodeURIComponent(`/users/move-account?flow=${flow}`)}`;
-
-    const result = await signInWithTurnstile(
-      '203.0.113.7',
-      new Headers({ 'x-forwarded-for': '198.51.100.5, 10.0.0.1' }),
-      { callbackUrlCookie }
-    );
-
-    expect(result).toBe(`/users/move-account?result=failed&flow=${flow}`);
-  });
-
   test('accepts a forwarded chain whose client hop is the recorded address', async () => {
     await expect(
       signInWithTurnstile(

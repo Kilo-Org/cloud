@@ -35,6 +35,8 @@ beforeAll(async () => {
   app = await db.connect('uts_app_a');
   const store = new IdentityStore(app);
   subjects = identityStoreSubjects(store);
+  const importer = identityStoreSubjects(new IdentityStore(await db.connect('uts_import')));
+  subjects.importAccount = importer.importAccount;
   signIn = identityStoreSignIn(store);
   grants = identityStoreGrants(store);
 });
@@ -332,7 +334,7 @@ describe('credential removal authority', () => {
     ).toEqual({ outcome: 'refused', error: 'stale' });
   });
 
-  it('removes only the rebound import, revokes live credentials and refuses mailbox reattachment', async () => {
+  it('removes the rebound import and its native exact overlap but not unrelated accounts', async () => {
     const legacy = identity('linkedin');
     const rebound = identity('linkedin');
     const retained = identity('google', legacy.provider_subject);
@@ -387,7 +389,6 @@ describe('credential removal authority', () => {
     );
     expect(rows.rows).toEqual([
       { provider_subject: retained.provider_subject, added_at: new Date('2025-01-02T03:04:05Z') },
-      { provider_subject: legacy.provider_subject, added_at: expect.any(Date) },
     ]);
     const other = await owner.query('SELECT 1 FROM uts.sign_in_methods WHERE account_id = $1', [
       unrelated.app_user_id,
@@ -515,7 +516,7 @@ describe('credential removal authority', () => {
     ).toEqual([{ source_version: 2n, legacy_class: 'passkey' }]);
   });
 
-  it('does not let an old passkey removal delete a newer import or a UTS-added key', async () => {
+  it('orders exact passkey removal for imported and native credentials', async () => {
     const key = passkey();
     const request = importRequest({ source_version: 9, passkeys: [key] });
     const id = request.app_user_id;
@@ -534,24 +535,21 @@ describe('credential removal authority', () => {
         [id, Buffer.from(key.credential_id, 'base64url')]
       )
     ).rejects.toMatchObject({ code: '23514' });
-    expect(
-      (
-        await login.query(
-          'DELETE FROM uts.passkey_credentials WHERE account_id = $1 AND credential_id = $2',
-          [id, native]
-        )
-      ).rowCount
-    ).toBe(0);
+    await expect(
+      login.query(
+        'DELETE FROM uts.passkey_credentials WHERE account_id = $1 AND credential_id = $2',
+        [id, native]
+      )
+    ).rejects.toMatchObject({ code: '23514' });
     const importedKey = { kind: 'passkey', credential_id: key.credential_id } as const;
+    const nativeKey = { kind: 'passkey', credential_id: native.toString('base64url') } as const;
     expect(await removal(id, importedKey, 8)).toMatchObject({ outcome: 'already_applied' });
-    expect(
-      await removal(id, { kind: 'passkey', credential_id: native.toString('base64url') }, 10)
-    ).toMatchObject({ outcome: 'already_applied' });
+    expect(await removal(id, nativeKey, 8)).toMatchObject({ outcome: 'already_applied' });
     expect(
       (await owner.query('SELECT 1 FROM uts.passkey_credentials WHERE account_id = $1', [id]))
         .rowCount
     ).toBe(2);
-    expect(await removal(id, importedKey, 11)).toMatchObject({ outcome: 'applied' });
+    expect(await removal(id, nativeKey, 10)).toMatchObject({ outcome: 'applied' });
     expect(
       (
         await owner.query(
@@ -559,7 +557,7 @@ describe('credential removal authority', () => {
           [id]
         )
       ).rows
-    ).toEqual([{ credential_id: native }]);
+    ).toEqual([{ credential_id: Buffer.from(key.credential_id, 'base64url') }]);
   });
 
   it.each([8, 9])(
@@ -1206,7 +1204,7 @@ describe('credential removal authority', () => {
     });
   });
 
-  it('does not infer provenance on an older import', async () => {
+  it('removes the exact credential and contains recovery on an older import', async () => {
     const method = identity('google');
     const request = importRequest({ verified_identities: [imported(method)] });
     const id = request.app_user_id;
@@ -1232,7 +1230,7 @@ describe('credential removal authority', () => {
           [id]
         )
       ).rows
-    ).toEqual([{ provider_subject: method.provider_subject }]);
+    ).toEqual([]);
   });
 
   it('serializes import behind a removal that has acquired the subject lock but not committed', async () => {

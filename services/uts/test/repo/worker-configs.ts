@@ -14,6 +14,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { FEED_DEPLOYMENTS } from '../../src/env';
+import { IMPORT_HYPERDRIVE_CONFIG_IDS } from '../../src/rotation/config';
 
 export const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..');
 
@@ -120,9 +121,8 @@ const UTS_AUDIT_QUEUES: Readonly<Record<UtsEnvironment, string>> = {
 };
 
 /**
- * The identity store's three Hyperdrive configs in each deployed environment (README "Deploys"):
- * the primary, the PAT lookup config and the read replica. A deployed block binds exactly these,
- * never a local connection string.
+ * The identity store's deployed Hyperdrive configs (README "Deploys"). Each deployed block binds
+ * exactly these, never a local connection string.
  */
 export const IDENTITY_STORE_HYPERDRIVE: Readonly<
   Record<'production' | 'staging', Readonly<Record<string, string>>>
@@ -130,11 +130,13 @@ export const IDENTITY_STORE_HYPERDRIVE: Readonly<
   production: {
     IDENTITY_STORE: '314ea5eee7314e09b59728ff5453e9d9',
     IDENTITY_STORE_PAT: 'f041609cd77043d7b81bdd9265f46cec',
+    IDENTITY_STORE_IMPORT: IMPORT_HYPERDRIVE_CONFIG_IDS.production,
     IDENTITY_STORE_REPLICA: '4194e3ece2b442e381ec6d82f9bc0dcf',
   },
   staging: {
     IDENTITY_STORE: '5dd523ea0fa447ebaf442a0300d8f848',
     IDENTITY_STORE_PAT: '48227f1c669742618bb7bc6adf9a416c',
+    IDENTITY_STORE_IMPORT: IMPORT_HYPERDRIVE_CONFIG_IDS.staging,
     IDENTITY_STORE_REPLICA: '5fa4d303a52e4274a9750b20e2f507f0',
   },
 };

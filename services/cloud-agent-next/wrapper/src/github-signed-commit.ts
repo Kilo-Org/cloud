@@ -27,12 +27,13 @@ const GITHUB_API_VERSION = '2022-11-28';
 const GITHUB_API_TIMEOUT_MS = 20_000;
 const GITHUB_LOCAL_TIMEOUT_MS = 30_000;
 const GITHUB_NETWORK_TIMEOUT_MS = 60_000;
-// One request carries every added file as base64. These bounds keep that
-// request small enough to be reliable; a larger change set is not infeasible
-// in principle, only beyond what one signed-commit request should carry.
-const MAX_SIGNED_COMMIT_FILES = 1_000;
-const MAX_SIGNED_COMMIT_FILE_BYTES = 10 * 1024 * 1024;
-const MAX_SIGNED_COMMIT_TOTAL_BYTES = 8 * 1024 * 1024;
+// One request carries every added file as base64 through the SCM broker's 6 MiB
+// GraphQL inspection cap. 4 MiB raw files base64-encode to ~5.33 MiB, leaving
+// headroom for up to 1,000 file paths, the 64 KiB commit message, and JSON framing.
+export const MAX_SIGNED_COMMIT_FILES = 1_000;
+export const MAX_SIGNED_COMMIT_FILE_BYTES = 4 * 1024 * 1024;
+export const MAX_SIGNED_COMMIT_TOTAL_BYTES = 4 * 1024 * 1024;
+export const MAX_SIGNED_COMMIT_GRAPHQL_BYTES = 6 * 1024 * 1024;
 const MAX_SIGNED_COMMIT_MESSAGE_BYTES = 64 * 1024;
 const MAX_DIFF_BYTES = 8 * 1024 * 1024;
 const MAX_ERROR_DETAIL_CHARS = 300;
@@ -624,6 +625,32 @@ export async function publishSignedCommit(
     if (separator < 0) return unavailable('the commit message could not be read');
     const message = parseCommitMessage(messageResult.stdoutBytes.subarray(separator + 2));
     if (message === null) return unavailable('the commit message is empty');
+    const buildMutationPayload = (headOid: string) => ({
+      query: COMMIT_MUTATION,
+      variables: {
+        input: {
+          branch: {
+            repositoryNameWithOwner: `${repository.owner}/${repository.repo}`,
+            branchName: branch,
+          },
+          expectedHeadOid: headOid,
+          message: {
+            headline: message.headline,
+            ...(message.body === undefined ? {} : { body: message.body }),
+          },
+          fileChanges: {
+            additions: collected.additions,
+            deletions: collected.deletions,
+          },
+        },
+      },
+    });
+    if (
+      Buffer.byteLength(JSON.stringify(buildMutationPayload(expectedHeadOid)), 'utf8') >
+      MAX_SIGNED_COMMIT_GRAPHQL_BYTES
+    ) {
+      return unavailable('the signed commit request exceeds the 6 MiB API payload limit');
+    }
 
     if (createBranch) {
       const created = await requestGitHub({
@@ -657,26 +684,7 @@ export async function publishSignedCommit(
     const mutation = await requestGitHub({
       path: '/graphql',
       token,
-      body: {
-        query: COMMIT_MUTATION,
-        variables: {
-          input: {
-            branch: {
-              repositoryNameWithOwner: `${repository.owner}/${repository.repo}`,
-              branchName: branch,
-            },
-            expectedHeadOid,
-            message: {
-              headline: message.headline,
-              ...(message.body === undefined ? {} : { body: message.body }),
-            },
-            fileChanges: {
-              additions: collected.additions,
-              deletions: collected.deletions,
-            },
-          },
-        },
-      },
+      body: buildMutationPayload(expectedHeadOid),
       ...(signal === undefined ? {} : { signal }),
       fetchImpl,
     });

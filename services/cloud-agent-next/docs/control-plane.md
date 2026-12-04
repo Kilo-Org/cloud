@@ -1819,10 +1819,14 @@ or disabled. The wrapper receives only a session-bound runtime credential proxy 
 legacy Kilo broker capability and direct-token execution paths are retired. Git credential
 containment and managed SCM direct-token paths keep their existing behavior.
 
-Managed SCM request-body inspection uses a growable buffer capped by each caller's byte limit
-and a 30-second total read deadline. GitHub git replay is capped at 1 MiB; bootstrap JSON
-inspection is capped at 16,000 bytes. An unavailable replay body keeps the single-forward path.
-The reader inspects a clone and preserves the original request body for forwarding.
+Managed SCM request-body inspection pre-checks `Content-Length` (rejecting oversized bodies before
+allocating, capping initial allocation at 64 KiB, growing only as bytes arrive, and rejecting
+mismatched declared lengths on EOF), trims buffers to exact length, recomputes `Content-Length`
+when forwarding buffered bodies, and applies each caller's byte limit and a 30-second total read
+deadline. GitHub git replay is capped at 1 MiB; bootstrap JSON inspection is capped at 16,000
+bytes; `kgh2` GraphQL JSON body forwarding is capped at 6 MiB. An unavailable replay body keeps the
+single-forward path. The reader inspects a clone and preserves the original request body for
+forwarding.
 
 ### Managed SCM containment inventory
 
@@ -1844,7 +1848,7 @@ remain decisive. No inspected validator enforces task-branch names or parses rec
 
 | Case | Current authority and transport |
 |---|---|
-| GitHub `kgh2` | HTTPS on `api.github.com`, `github.com`, `uploads.github.com`, and `npm.pkg.github.com`; default port only. No broker method, repository-path, or body restriction. |
+| GitHub `kgh2` | HTTPS on `api.github.com`, `github.com`, `uploads.github.com`, and `npm.pkg.github.com`; default port only. For `POST https://api.github.com/graphql`, the broker forwards JSON bodies up to 6 MiB (`MAX_GITHUB_LEGACY_GRAPHQL_BYTES`) to `git-token-service`; other routes keep streaming bodies. |
 | GitHub operations | REST/PR, GraphQL, identity, upload/npm, Git read/write, LFS, archive requests, and runner operations pass destination validation. Redirects still need separate admission. |
 | GitHub credential selection | Native installation and selected-user sources retain their current identity pins and renewal checks. User-source failure never falls back to installation authority. Installation tokens select repository names but do not narrow App permissions, including organization-level permissions. Selected-user tokens have no broker-side cross-repository path fence. |
 | Legacy GitHub `kgh1` | Legacy unbound capabilities no longer redeem; the credential broker accepts only container-bound `kgh2` values. |

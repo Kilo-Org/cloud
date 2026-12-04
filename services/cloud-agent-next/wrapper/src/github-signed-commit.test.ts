@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 import {
+  MAX_SIGNED_COMMIT_TOTAL_BYTES,
   collectFileChanges,
   githubTokenFromCredentialRecords,
   parseGitHubRepository,
@@ -184,5 +185,51 @@ describe('collectFileChanges', () => {
       readBlob: async () => contents,
     });
     expect(modeChange.kind).toBe('unavailable');
+  });
+
+  it('returns unavailable (never unsigned fallback) when total bytes exceed the 4 MiB signed-commit cap', async () => {
+    const oversized = await collectFileChanges({
+      changes: [
+        {
+          oldMode: '000000',
+          newMode: '100644',
+          newSha: '8'.repeat(40),
+          status: 'A',
+          path: 'large.bin',
+        },
+      ],
+      readSize: async () => MAX_SIGNED_COMMIT_TOTAL_BYTES + 1,
+      readBlob: async () => Buffer.alloc(0),
+    });
+    expect(oversized).toEqual({
+      kind: 'unavailable',
+      reason: 'a changed file is too large for one signed commit request',
+    });
+
+    const halfPlusOne = Math.floor(MAX_SIGNED_COMMIT_TOTAL_BYTES / 2) + 1;
+    const multiFileOversized = await collectFileChanges({
+      changes: [
+        {
+          oldMode: '000000',
+          newMode: '100644',
+          newSha: '9'.repeat(40),
+          status: 'A',
+          path: 'part1.bin',
+        },
+        {
+          oldMode: '000000',
+          newMode: '100644',
+          newSha: 'a'.repeat(40),
+          status: 'A',
+          path: 'part2.bin',
+        },
+      ],
+      readSize: async () => halfPlusOne,
+      readBlob: async (_sha, size) => Buffer.alloc(size),
+    });
+    expect(multiFileOversized).toEqual({
+      kind: 'unavailable',
+      reason: 'the change set is too large for one signed commit request',
+    });
   });
 });

@@ -2366,6 +2366,72 @@ describe('User', () => {
       );
     });
 
+    it('ignores non-HTTPS incoming image URLs and backfills blank or email-shaped names on WorkOS relink', async () => {
+      const existingUser = await insertTestUserAndGoogleAuth({
+        google_user_email: 'workos-backfill@example.com',
+        google_user_name: 'workos-backfill@example.com',
+        google_user_image_url: 'https://lh3.googleusercontent.com/a/good-photo',
+      });
+
+      const result = await createOrUpdateUser(
+        {
+          google_user_email: existingUser.google_user_email,
+          google_user_name: '  Greg Jennings  ',
+          google_user_image_url: 'http://insecure.example.com/pixel.png',
+          hosted_domain: 'example.com',
+          provider: 'workos',
+          provider_account_id: 'workos-backfill-id',
+        },
+        undefined,
+        true
+      );
+
+      expect(result.success).toBe(true);
+      if (!result.success) return;
+      expect(result.user.google_user_name).toBe('Greg Jennings');
+      expect(result.user.google_user_image_url).toBe(
+        'https://lh3.googleusercontent.com/a/good-photo'
+      );
+
+      // A subsequent sign-in on an account that already has a searchable name preserves it
+      // and ignores invalid image URLs.
+      const second = await findAndSyncExistingUser({
+        google_user_email: existingUser.google_user_email,
+        google_user_name: 'Different Name',
+        google_user_image_url: 'javascript:alert(1)',
+        hosted_domain: 'example.com',
+        provider: 'workos',
+        provider_account_id: 'workos-backfill-id',
+      });
+      expect(second?.google_user_name).toBe('Greg Jennings');
+      expect(second?.google_user_image_url).toBe('https://lh3.googleusercontent.com/a/good-photo');
+    });
+
+    it('backfills blank google_user_name on existing-user sign-in without clobbering real names', async () => {
+      const existingUser = await insertTestUserAndGoogleAuth({
+        google_user_email: 'blank-name-sync@example.com',
+        google_user_name: '   ',
+        google_user_image_url: '',
+      });
+
+      const synced = await findAndSyncExistingUser({
+        google_user_email: existingUser.google_user_email,
+        google_user_name: 'Martin Chilvers',
+        google_user_image_url: 'https://lh3.googleusercontent.com/a/martin',
+        hosted_domain: existingUser.hosted_domain,
+        provider: 'google',
+        provider_account_id: `google-${existingUser.id}`,
+      });
+
+      expect(synced?.google_user_name).toBe('Martin Chilvers');
+      expect(synced?.google_user_image_url).toBe('https://lh3.googleusercontent.com/a/martin');
+      const fromDb = await db.query.kilocode_users.findFirst({
+        where: eq(kilocode_users.id, existingUser.id),
+      });
+      expect(fromDb?.google_user_name).toBe('Martin Chilvers');
+      expect(fromDb?.google_user_image_url).toBe('https://lh3.googleusercontent.com/a/martin');
+    });
+
     it('returns deferredSignInEvent when deferSignInAnalytics is true and user is existing', async () => {
       const user = await insertTestUserAndGoogleAuth({
         google_user_email: 'existing-defer@example.com',

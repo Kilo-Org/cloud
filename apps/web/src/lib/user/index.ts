@@ -21,6 +21,7 @@ import {
   WebAuthorityHoldUnavailable,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
+import { backfillSearchableDisplayName, validHttpsImageUrl } from './profile-image-url';
 import {
   isUtsAccountImportScrubEnabled,
   webAccountCopyEnabled,
@@ -397,15 +398,20 @@ export async function findAndSyncExistingUser(args: CreateOrUpdateUserArgs) {
   assert(existingUser, `User not found for kiloUserId: ${existing_kilo_user_id}`);
 
   const hostedDomainChanged = existingUser.hosted_domain !== args.hosted_domain;
+  const validatedImageUrl = validHttpsImageUrl(args.google_user_image_url);
   const imageUrlChanged =
-    Boolean(args.google_user_image_url) &&
-    existingUser.google_user_image_url !== args.google_user_image_url;
-  if (hostedDomainChanged || imageUrlChanged) {
+    validatedImageUrl !== null && existingUser.google_user_image_url !== validatedImageUrl;
+  const backfilledName = backfillSearchableDisplayName(
+    existingUser.google_user_name,
+    args.google_user_name
+  );
+  if (hostedDomainChanged || imageUrlChanged || backfilledName !== null) {
     await db
       .update(kilocode_users)
       .set({
         ...(hostedDomainChanged ? { hosted_domain: args.hosted_domain } : {}),
-        ...(imageUrlChanged ? { google_user_image_url: args.google_user_image_url } : {}),
+        ...(imageUrlChanged ? { google_user_image_url: validatedImageUrl } : {}),
+        ...(backfilledName !== null ? { google_user_name: backfilledName } : {}),
       })
       .where(eq(kilocode_users.id, existingUser.id));
     if (hostedDomainChanged) {
@@ -416,17 +422,20 @@ export async function findAndSyncExistingUser(args: CreateOrUpdateUserArgs) {
       existingUser.hosted_domain = args.hosted_domain;
     }
     if (imageUrlChanged) {
-      existingUser.google_user_image_url = args.google_user_image_url;
+      existingUser.google_user_image_url = validatedImageUrl;
+    }
+    if (backfilledName !== null) {
+      existingUser.google_user_name = backfilledName;
     }
   }
 
-  // Sync display_name and avatar_url from OAuth on every sign-in
-  if (args.display_name || args.google_user_image_url) {
+  // Sync display_name and validated avatar_url from OAuth on every sign-in
+  if (args.display_name || validatedImageUrl !== null) {
     await db
       .update(user_auth_provider)
       .set({
         ...(args.display_name ? { display_name: args.display_name } : {}),
-        ...(args.google_user_image_url ? { avatar_url: args.google_user_image_url } : {}),
+        ...(validatedImageUrl !== null ? { avatar_url: validatedImageUrl } : {}),
       })
       .where(
         and(
@@ -711,6 +720,11 @@ export async function createOrUpdateUser(
               provider: user_auth_provider.provider,
               provider_account_id: user_auth_provider.provider_account_id,
             });
+          const validatedImageUrl = validHttpsImageUrl(args.google_user_image_url);
+          const backfilledName = backfillSearchableDisplayName(
+            userByEmail.google_user_name,
+            args.google_user_name
+          );
           const [linked] = await tx
             .insert(user_auth_provider)
             .values({
@@ -718,7 +732,7 @@ export async function createOrUpdateUser(
               provider: args.provider,
               provider_account_id: args.provider_account_id,
               email: args.google_user_email,
-              avatar_url: args.google_user_image_url,
+              avatar_url: validatedImageUrl ?? '',
               display_name: args.display_name ?? null,
               hosted_domain: args.hosted_domain,
             })
@@ -727,9 +741,8 @@ export async function createOrUpdateUser(
             .update(kilocode_users)
             .set({
               web_session_pepper: randomUUID(),
-              ...(args.google_user_image_url
-                ? { google_user_image_url: args.google_user_image_url }
-                : {}),
+              ...(validatedImageUrl !== null ? { google_user_image_url: validatedImageUrl } : {}),
+              ...(backfilledName !== null ? { google_user_name: backfilledName } : {}),
             })
             .where(eq(kilocode_users.id, userByEmail.id))
             .returning();

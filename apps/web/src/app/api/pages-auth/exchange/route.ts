@@ -4,6 +4,7 @@ import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 import { getProfileOrganizations } from '@kilocode/web-shared/lib/organizations/organizations';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
+import { validHttpsImageUrl } from '@/lib/user/profile-image-url';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
@@ -86,23 +87,6 @@ async function userIdFromPagesToken(token: string, audience: string): Promise<st
       return null;
     }
     return verified.userId;
-  } catch {
-    return null;
-  }
-}
-
-const MAX_IMAGE_URL_LENGTH = 2048;
-
-function validHttpsImageUrl(raw: string | null | undefined): string | null {
-  if (!raw) return null;
-  const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > MAX_IMAGE_URL_LENGTH) return null;
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol !== 'https:' || parsed.username !== '' || parsed.password !== '') {
-      return null;
-    }
-    return trimmed;
   } catch {
     return null;
   }

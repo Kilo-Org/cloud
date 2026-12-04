@@ -143,12 +143,15 @@ export async function exchangeWebCode(tx: UtsDb, input: WebCodeInput): Promise<W
     return { outcome: 'invalid_grant' };
   }
   if (!roleAllowsScopes(chosen.scopes, authority.role)) return { outcome: 'invalid_scope' };
+  // A retry reissues for the session the first exchange created (grant_id), not the approved
+  // predecessor an ordinary exchange leaves untouched.
+  const targetSessionId = retry ? (code.grantId ?? code.browserSessionId) : code.browserSessionId;
   const [session] = await tx
     .select()
     .from(browserSessions)
     .where(
       and(
-        eq(browserSessions.id, code.browserSessionId),
+        eq(browserSessions.id, targetSessionId),
         eq(browserSessions.accountId, code.accountId),
         eq(browserSessions.status, 'active'),
         gt(browserSessions.idleExpiresAt, sql`now()`),
@@ -213,7 +216,6 @@ export async function exchangeWebCode(tx: UtsDb, input: WebCodeInput): Promise<W
         status: 'consumed',
         consumedAt: sql`now()`,
         grantId: live.id,
-        ...(prepared ? {} : { browserSessionId: live.id }),
       })
       .where(match);
   }

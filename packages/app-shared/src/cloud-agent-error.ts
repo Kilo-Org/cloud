@@ -35,6 +35,23 @@ export function isUnconfirmedInitialAdmission(code: string | undefined, message:
   return code === 'SERVICE_UNAVAILABLE' && message === UNCONFIRMED_INITIAL_ADMISSION_MESSAGE;
 }
 
+export const SESSION_READ_UNAVAILABLE_MESSAGES = {
+  getMetadata: 'Session metadata is temporarily unavailable',
+  getSessionMetadataSummary: 'Session summary is temporarily unavailable',
+  getSession: 'Session state is temporarily unavailable',
+  getMessageResult: 'Message result is temporarily unavailable',
+  getPreparationAttempts: 'Preparation attempts are temporarily unavailable',
+  getLatestPreparationAttempt: 'Latest preparation attempt is temporarily unavailable',
+} as const;
+
+export function sessionReadUnavailableMessage(error: unknown): string | undefined {
+  if (!(error instanceof Error) || readCloudAgentErrorFields(error).code !== 'SERVICE_UNAVAILABLE')
+    return undefined;
+  const message = error.message;
+  const messages: readonly string[] = Object.values(SESSION_READ_UNAVAILABLE_MESSAGES);
+  return messages.includes(message) ? message : undefined;
+}
+
 type ErrorField = 'data' | 'shape' | 'code' | 'httpStatus';
 
 /** One field of a value that may be any error shape; `unknown` when absent. */

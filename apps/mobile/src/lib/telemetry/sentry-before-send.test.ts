@@ -195,4 +195,113 @@ describe('beforeSendScrubbedEvent', () => {
     expect(result?.breadcrumbs[0]?.data).not.toHaveProperty('http.fragment');
     expect(JSON.stringify(result)).not.toContain(fakeSignature);
   });
+
+  describe('roster refresh storm', () => {
+    /**
+     * What the SDK hands `beforeSend` for the storm message once it has applied
+     * the scope: the app's identity, global tags, breadcrumbs, the device
+     * contexts and the network reporter's request data.
+     */
+    function sdkPreparedEvent() {
+      return {
+        event_id: 'event-2',
+        timestamp: 1_700_000_001,
+        platform: 'javascript',
+        level: 'warning',
+        release: '1.0.16 (823)',
+        dist: '823',
+        environment: 'production',
+        sdk: { name: 'sentry.javascript.react-native', version: '8.34.0' },
+        message: 'Active sessions refresh storm',
+        fingerprint: ['active-sessions-refresh-storm'],
+        tags: {
+          'app.auth_state': 'signed_in',
+          'app.telemetry_mode': 'mandatory',
+        },
+        user: { id: 'user-1', email: 'person@example.com', ip_address: '203.0.113.9' },
+        request: {
+          url: 'https://api.kilo.ai/api/trpc/activeSessions.list',
+          headers: { authorization: 'Bearer token-value' },
+        },
+        breadcrumbs: [{ category: 'http', message: 'POST activeSessions.list' }],
+        contexts: {
+          device: { model: 'iPhone16,1', name: 'iPhone' },
+          app: { app_version: '1.0.16', build: '823' },
+        },
+        extra: {
+          triggers: 150,
+          coalesced: 149,
+          replacements: 1,
+          'app.telemetry_mode': 'mandatory',
+          reasons: {
+            enrichment: 0,
+            'cli-connected': 30,
+            'cli-disconnected': 30,
+            reconnect: 30,
+            manual: 30,
+            foreground: 30,
+            reconcile: 0,
+          },
+        },
+      };
+    }
+
+    it('projects the SDK-prepared event to its allowlisted fields', () => {
+      const result = beforeSendScrubbedEvent(sdkPreparedEvent());
+
+      expect(result).toEqual({
+        event_id: 'event-2',
+        timestamp: 1_700_000_001,
+        platform: 'javascript',
+        level: 'warning',
+        release: '1.0.16 (823)',
+        dist: '823',
+        environment: 'production',
+        sdk: { name: 'sentry.javascript.react-native', version: '8.34.0' },
+        message: 'Active sessions refresh storm',
+        fingerprint: ['active-sessions-refresh-storm'],
+        extra: {
+          triggers: 150,
+          coalesced: 149,
+          replacements: 1,
+          reasons: {
+            enrichment: 0,
+            'cli-connected': 30,
+            'cli-disconnected': 30,
+            reconnect: 30,
+            manual: 30,
+            foreground: 30,
+            reconcile: 0,
+          },
+        },
+      });
+    });
+
+    it('cannot forward scope identity, tags, contexts, breadcrumbs or request data', () => {
+      const result = beforeSendScrubbedEvent(sdkPreparedEvent());
+      const text = JSON.stringify(result);
+
+      for (const forbidden of [
+        'person@example.com',
+        'user-1',
+        '203.0.113.9',
+        'token-value',
+        'iPhone16,1',
+        'activeSessions.list',
+        'signed_in',
+        'mandatory',
+      ]) {
+        expect(text).not.toContain(forbidden);
+      }
+    });
+
+    it('drops the event when its counts are not a producer shape', () => {
+      const event = {
+        message: 'Active sessions refresh storm',
+        extra: { triggers: 150, coalesced: 149, replacements: 1, reasons: { foreground: 150 } },
+      };
+
+      expect(beforeSendScrubbedEvent(event)).toBeNull();
+    });
+  });
 });

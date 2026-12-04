@@ -23,9 +23,20 @@ import { getEffectiveProviderPrivacy } from '@kilocode/web-shared/lib/ai-gateway
 import { getDataCollectionRequiredModelIds } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
 import { isDataCollectionExplicitlyDisallowed } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import {
+  getIgnoredProviders,
+  remainingOnlyProviders,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic';
+import { withoutVirtualProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/virtual-models';
+import {
+  isKeyPlanStep,
+  planRoutes,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/route-plan';
+import {
   allowsInferenceProviderUserByok,
   getEffectiveModelDecision,
+  isModelAllowedForProviderKey,
   resolveOrganizationMemberModelPolicy,
+  type EffectiveModelDecision,
   type EffectiveOrganizationModelPolicy,
 } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
 import {
@@ -80,6 +91,65 @@ export async function collectDeniedAutoRoutingModelIds(
   );
 }
 
+/**
+ * Whether the providers the policy lets serve a model are all providers Kilo does not route that
+ * model to on its own accounts (see `getIgnoredProviders`), so only one of the caller's keys can
+ * serve it. Whether the organization is a non-trial enterprise is read only when that decides it.
+ */
+function kiloRoutesExhaustedFor(organizationId: string) {
+  let isNonTrialEnterprise: Promise<boolean> | undefined;
+  return async (modelId: string, decision: EffectiveModelDecision): Promise<boolean> => {
+    if (!decision.eligibleProviderRoutes) return false;
+    const only = withoutVirtualProvider([...decision.eligibleProviderRoutes]);
+    const exhaustedBy = (nonTrialEnterprise: boolean) =>
+      remainingOnlyProviders(only, getIgnoredProviders(modelId, nonTrialEnterprise))?.length === 0;
+    // A non-trial enterprise has the fewest ignored providers.
+    if (exhaustedBy(true)) return true;
+    if (!exhaustedBy(false)) return false;
+    isNonTrialEnterprise ??= isNonTrialEnterpriseOrganization(organizationId, readDb);
+    return !(await isNonTrialEnterprise);
+  };
+}
+
+/**
+ * Whether one of the organization's keys serves an allowed model under the policy's provider
+ * routes, as `getProvider` would route it. The keys are read once, and only when asked. Without the
+ * request's API, a key that serves the model over any API counts.
+ */
+function organizationKeyServing(policy: EffectiveOrganizationModelPolicy, organizationId: string) {
+  let storedKeys: Promise<StoredByokKeys> | undefined;
+  return async (modelId: string, decision: EffectiveModelDecision): Promise<boolean> => {
+    const eligibleProviderRoutes = decision.eligibleProviderRoutes;
+    const plan = await planRoutes({
+      requestedModel: modelId,
+      apiKind: 'chat_completions',
+      loadKeys: async () =>
+        (
+          await (storedKeys ??= getStoredByokKeys(readDb, {
+            type: 'organization',
+            id: organizationId,
+          }))
+        ).keys,
+      // As in `resolveProviderAndPolicy`: provider allow-lists cannot name a private provider.
+      isDirectByokProviderAllowed: async target =>
+        target.kind === 'provider'
+          ? await isModelAllowedForProviderKey(policy, modelId, target.providerSlug)
+          : true,
+      getAllowedProviders: async () => eligibleProviderRoutes,
+      getRoutingProviderConfig: async () =>
+        eligibleProviderRoutes
+          ? { only: withoutVirtualProvider([...eligibleProviderRoutes]) }
+          : undefined,
+      requestIgnoredProviders: new Set(),
+    });
+    return plan.some(
+      step =>
+        isKeyPlanStep(step) &&
+        (step.decision === 'serves' || step.decision === 'unsupported-api-kind')
+    );
+  };
+}
+
 export async function deniedAutoRoutingCandidates(
   policy: EffectiveOrganizationModelPolicy,
   candidateIds: ReadonlyArray<string>
@@ -92,11 +162,21 @@ export async function deniedAutoRoutingCandidates(
   const allowed = new Set<string>();
   const denied: string[] = [];
   const allowedForInferenceProviderUserByok: string[] = [];
+  const organizationId = policy.customLlmGrantee.organizationId;
+  const kiloRoutesExhausted = kiloRoutesExhaustedFor(organizationId);
+  const keyServing = organizationKeyServing(policy, organizationId);
   await Promise.all(
     uniqueCandidates.map(async modelId => {
       const decision = await getEffectiveModelDecision(policy, modelId);
       if (decision.allowed) {
-        allowed.add(modelId);
+        if (
+          !(await kiloRoutesExhausted(modelId, decision)) ||
+          (await keyServing(modelId, decision))
+        ) {
+          allowed.add(modelId);
+        } else {
+          denied.push(modelId);
+        }
         return;
       }
       denied.push(modelId);

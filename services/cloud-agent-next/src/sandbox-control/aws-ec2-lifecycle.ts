@@ -1,12 +1,14 @@
 import { z } from 'zod';
 import { AwsRequestError } from '@kilocode/worker-utils/aws-client';
 import {
+  AWS_EC2_INSTANCE_TYPE,
   AWS_EC2_TAGS,
   awsEc2ByocConfigurationSchema,
   awsEc2ImageIdSchema,
   awsEc2InstanceIdSchema,
   awsEc2VolumeIdSchema,
   type AwsEc2ByocConfiguration,
+  type AwsEc2InstanceType,
 } from '@kilocode/worker-utils/aws-ec2';
 import {
   assertAwsEc2Instance,
@@ -76,7 +78,12 @@ type LifecycleEc2Client = Pick<
   | 'stop'
   | 'terminate'
 >;
-type Runtime = { ec2: LifecycleEc2Client; objects: AwsEc2ObjectStore };
+type Runtime = {
+  ec2: LifecycleEc2Client;
+  objects: AwsEc2ObjectStore;
+  /** Fail before RunInstances when the stack's permissions do not cover this size. */
+  assertTierSupport(instanceType: AwsEc2InstanceType, deadlineAt: number): Promise<void>;
+};
 type Readiness = 'ready' | 'pending';
 
 /** The stack proxy's egress grant for one allocation, keyed by the VM's private address. */
@@ -106,12 +113,15 @@ export function createAwsEc2Lifecycle(deps: {
   storage: AwsEc2WorkspaceStorage;
   configuration(): Promise<AwsEc2ByocConfiguration>;
   runtime(config: AwsEc2ByocConfiguration): Promise<Runtime>;
+  /** The pinned sandbox size. Omitted keeps the launch template default. */
+  instanceType?: AwsEc2InstanceType;
   egress: AwsEc2Egress;
   assertLaunchActive?(): void;
   serialize?<T>(run: () => Promise<T>): Promise<T>;
   now?: () => number;
 }) {
   const now = deps.now ?? Date.now;
+  const instanceType = deps.instanceType ?? AWS_EC2_INSTANCE_TYPE;
   let pending = Promise.resolve();
   function serialized<T>(run: () => Promise<T>): Promise<T> {
     if (deps.serialize) return deps.serialize(run);
@@ -205,7 +215,8 @@ export function createAwsEc2Lifecycle(deps: {
         allocation: { ...workspace.allocation, deadlineAt },
       });
     }
-    const { ec2, objects } = await deps.runtime(workspace.config);
+    const runtime = await deps.runtime(workspace.config);
+    const { ec2, objects } = runtime;
     let vm = await findVm(workspace, ec2);
     if (!vm) {
       if (workspace.instanceId || !startup) return undefined;
@@ -215,15 +226,31 @@ export function createAwsEc2Lifecycle(deps: {
       )
         throw new ProviderCreationError('cleanup_required');
       deps.assertLaunchActive?.();
-      if (workspace.submittedAt === undefined)
+      if (workspace.submittedAt === undefined) {
+        // An older stack allows only the template's size. Check its declared tiers
+        // before RunInstances so the failure names the stack update, not an AWS denial.
+        if (instanceType !== AWS_EC2_INSTANCE_TYPE)
+          await runtime.assertTierSupport(instanceType, deadlineAt);
         workspace = await write({ ...workspace, submittedAt: now() });
-      vm = await ec2.runInstance(workspace.config, workspace.generation, workspace.imageId);
+      }
+      vm = await ec2.runInstance(
+        workspace.config,
+        workspace.generation,
+        workspace.imageId,
+        instanceType
+      );
     }
     if (workspace.instanceId === undefined)
       workspace = await write({ ...workspace, instanceId: vm.id });
     if (vm.state === 'terminated' || vm.state === 'shutting-down') throw new ProviderStoppedError();
     if (vm.state !== 'running' && vm.state !== 'stopped') return undefined;
-    assertAwsEc2Instance(vm, workspace.config, workspace.generation, workspace.imageId);
+    assertAwsEc2Instance(
+      vm,
+      workspace.config,
+      workspace.generation,
+      workspace.imageId,
+      instanceType
+    );
     const rootVolume = await checkedRoot(workspace, vm, ec2);
     if (!rootVolume || !vm.privateIp || deadlineAt <= now()) return undefined;
     if (workspace.privateIp && workspace.privateIp !== vm.privateIp)
@@ -389,7 +416,13 @@ export function createAwsEc2Lifecycle(deps: {
         const { ec2 } = await deps.runtime(workspace.config);
         const vm = await findVm(workspace, ec2);
         if (vm?.state !== 'stopped' || !(await checkedRoot(workspace, vm, ec2))) return undefined;
-        assertAwsEc2Instance(vm, workspace.config, workspace.generation, workspace.imageId);
+        assertAwsEc2Instance(
+          vm,
+          workspace.config,
+          workspace.generation,
+          workspace.imageId,
+          instanceType
+        );
         return capture(workspace);
       });
     },
@@ -432,7 +465,13 @@ export function createAwsEc2Lifecycle(deps: {
           throw new ProviderCreationError('stopping');
         }
         if (vm.state !== 'stopped') throw new ProviderCreationError('stopping');
-        assertAwsEc2Instance(vm, workspace.config, workspace.generation, workspace.imageId);
+        assertAwsEc2Instance(
+          vm,
+          workspace.config,
+          workspace.generation,
+          workspace.imageId,
+          instanceType
+        );
         if (!(await checkedRoot(workspace, vm, ec2))) throw new ProviderCreationError('stopping');
         return true;
       });
@@ -503,7 +542,13 @@ export function createAwsEc2Lifecycle(deps: {
       const vm = await findVm(workspace, (await deps.runtime(workspace.config)).ec2);
       if (!vm || vm.state !== 'running' || !workspace.allocation.granted)
         throw new ProviderStoppedError();
-      assertAwsEc2Instance(vm, workspace.config, workspace.generation, workspace.imageId);
+      assertAwsEc2Instance(
+        vm,
+        workspace.config,
+        workspace.generation,
+        workspace.imageId,
+        instanceType
+      );
       const latest = await forRef(ref);
       if (latest.phase !== 'active') throw new ProviderStoppedError();
     },

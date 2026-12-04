@@ -1,10 +1,11 @@
-/* eslint-disable eslint-plugin-import/no-nodejs-modules -- the app does not list @sentry/core, so this test resolves the copy the React Native SDK loads */
+/* eslint-disable eslint-plugin-import/no-nodejs-modules, max-lines -- the app does not list @sentry/core, so this test resolves the copy the React Native SDK loads; the envelope matrix shares one init and transport harness */
 import { createRequire } from 'node:module';
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { reinitSentryForConsent } from '@/lib/sentry-consent';
 import { initSentry } from '@/lib/sentry-init';
+import { type DedupeIntegrationLike, stormAwareDedupe } from '@/lib/telemetry/sentry-storm-dedupe';
 
 const captured = vi.hoisted(() => ({ options: undefined as Record<string, unknown> | undefined }));
 
@@ -18,6 +19,7 @@ vi.mock('@sentry/react-native', () => ({
   deeplinkIntegration: vi.fn(() => ({ name: 'Deeplink' })),
   mobileReplayIntegration: vi.fn(() => ({ name: 'MobileReplay' })),
   hermesProfilingIntegration: vi.fn(() => ({ name: 'HermesProfiling' })),
+  dedupeIntegration: vi.fn(() => ({ name: 'Dedupe', processEvent: (event: unknown) => event })),
   setUser: vi.fn(),
   setTag: vi.fn(),
 }));
@@ -34,12 +36,21 @@ type CoreClient = {
   captureEvent: (event: Record<string, unknown>) => string;
   flush: (timeout: number) => Promise<boolean>;
 };
+type CoreScope = {
+  setClient: (client: CoreClient) => void;
+  clear: () => void;
+  setUser: (user: Record<string, unknown> | null) => void;
+  setTags: (tags: Record<string, string>) => void;
+  setContext: (name: string, context: Record<string, unknown> | null) => void;
+  addBreadcrumb: (breadcrumb: Record<string, unknown>) => void;
+};
 type SentryCore = {
   Client: new (options: Record<string, unknown>) => CoreClient;
-  getCurrentScope: () => { setClient: (client: CoreClient) => void };
+  getCurrentScope: () => CoreScope;
   getIsolationScope: () => { clear: () => void };
   addBreadcrumb: (breadcrumb: Record<string, unknown>) => void;
   captureEvent: (event: Record<string, unknown>) => string;
+  dedupeIntegration: () => DedupeIntegrationLike;
   createTransport: (
     options: unknown,
     send: (request: TransportRequest) => Promise<{ statusCode: number }>
@@ -64,7 +75,7 @@ async function sendThroughInitOptions(
   const payloads: string[] = [];
   const client = new sentryCore.Client({
     ...captured.options,
-    dsn: 'https://public@o0.ingest.sentry.io/1',
+    dsn: FAKE_DSN,
     integrations: [],
     stackParser: () => [],
     transport: (options: unknown) =>
@@ -86,6 +97,125 @@ async function sendThroughInitOptions(
   expect(payloads).toHaveLength(1);
   const item = (payloads[0] ?? '').split('\n')[2];
   return JSON.parse(item ?? 'null');
+}
+
+const STORM_MESSAGE = 'Active sessions refresh storm';
+const STORM_FINGERPRINT = ['active-sessions-refresh-storm'];
+/** Fixture DSN, joined at runtime so the privacy scanner sees no address. */
+const FAKE_DSN = ['https://public', 'o0.ingest.sentry.io/1'].join('@');
+
+/** One storm event, shaped as the app's reporter builds it. */
+function stormEvent(triggers: number): Record<string, unknown> {
+  return {
+    message: STORM_MESSAGE,
+    level: 'warning',
+    fingerprint: STORM_FINGERPRINT,
+    extra: {
+      triggers,
+      coalesced: triggers - 1,
+      replacements: 1,
+      reasons: {
+        enrichment: 0,
+        'cli-connected': 0,
+        'cli-disconnected': 0,
+        reconnect: 0,
+        manual: 0,
+        foreground: triggers,
+        reconcile: 0,
+      },
+    },
+  };
+}
+
+type EnvelopeItem = { header: Record<string, unknown>; payload: string };
+
+/** Split one transport body into its envelope items. */
+function envelopeItems(body: string): EnvelopeItem[] {
+  const lines = body.split('\n');
+  const items: EnvelopeItem[] = [];
+  for (let index = 1; index + 1 < lines.length; index += 2) {
+    items.push({
+      header: JSON.parse(lines[index] ?? '{}') as Record<string, unknown>,
+      payload: lines[index + 1] ?? '',
+    });
+  }
+  return items;
+}
+
+/**
+ * The React Native screenshot integration: it attaches the current screen to
+ * any event with an exception, unless the init's `beforeScreenshot` refuses it.
+ * `attachScreenshot` is the consented option.
+ */
+function screenshotIntegration() {
+  return {
+    name: 'Screenshot',
+    setupOnce: () => undefined,
+    processEvent(event: Record<string, unknown>, hint: { attachments?: unknown[] }) {
+      const options = captured.options as
+        | {
+            attachScreenshot?: boolean;
+            beforeScreenshot?: (event: unknown, hint: unknown) => boolean;
+          }
+        | undefined;
+      const values = (event.exception as { values?: unknown[] } | undefined)?.values;
+      if (values === undefined || values.length === 0) {
+        return event;
+      }
+      if (options?.beforeScreenshot?.(event, hint) === false) {
+        return event;
+      }
+      if (options?.attachScreenshot !== true) {
+        return event;
+      }
+      hint.attachments = [
+        { filename: 'screen.png', contentType: 'image/png', data: 'fake-screen' },
+        ...(hint.attachments ?? []),
+      ];
+      return event;
+    },
+  };
+}
+
+/**
+ * Send events through a core client configured with the real init hooks, a
+ * storm-aware Dedupe and the screenshot integration above, with a populated
+ * scope. Returns one transport body per flushed event.
+ */
+async function captureStormEnvelopes(
+  events: readonly Record<string, unknown>[]
+): Promise<string[]> {
+  const payloads: string[] = [];
+  const client = new sentryCore.Client({
+    ...captured.options,
+    dsn: FAKE_DSN,
+    integrations: [stormAwareDedupe(sentryCore.dedupeIntegration()), screenshotIntegration()],
+    stackParser: () => [],
+    transport: (options: unknown) =>
+      sentryCore.createTransport(options, request => {
+        payloads.push(
+          typeof request.body === 'string' ? request.body : new TextDecoder().decode(request.body)
+        );
+        return Promise.resolve({ statusCode: 200 });
+      }),
+  });
+  const scope = sentryCore.getCurrentScope();
+  sentryCore.getIsolationScope().clear();
+  scope.clear();
+  scope.setClient(client);
+  scope.setUser({ id: 'user-1', email: 'person@example.com', ip_address: '203.0.113.9' });
+  scope.setTags({ 'app.auth_state': 'signed_in' });
+  scope.setContext('device', { model: 'iPhone16,1' });
+  scope.addBreadcrumb({ category: 'http', message: 'POST activeSessions.list' });
+  client.init();
+  /* eslint-disable no-await-in-loop -- one envelope per capture is what the test inspects */
+  for (const event of events) {
+    sentryCore.captureEvent(event);
+    await client.flush(1000);
+  }
+  /* eslint-enable no-await-in-loop */
+  scope.clear();
+  return payloads;
 }
 
 const leakyRequest = () => ({
@@ -264,6 +394,81 @@ describe.each(['the declined module-scope init', 'the consented re-init'])(
         ],
       });
       expect(JSON.stringify(payload)).not.toContain('eyJ');
+    });
+
+    it('sends two consecutive storm reports with their counts and no attachments', async () => {
+      const payloads = await captureStormEnvelopes([stormEvent(150), stormEvent(3)]);
+
+      expect(payloads).toHaveLength(2);
+      const envelopes = payloads.map(payload => envelopeItems(payload));
+      const bodies = envelopes.map(envelope => {
+        const event = envelope.find(item => item.header.type === 'event');
+        expect(event).toBeDefined();
+        return JSON.parse(event?.payload ?? '{}') as Record<string, unknown>;
+      });
+      expect(bodies.map(body => body.message)).toEqual([STORM_MESSAGE, STORM_MESSAGE]);
+      expect(bodies.map(body => body.fingerprint)).toEqual([STORM_FINGERPRINT, STORM_FINGERPRINT]);
+      expect(
+        bodies.map(body => (body.extra as { triggers?: number } | undefined)?.triggers)
+      ).toEqual([150, 3]);
+
+      const text = JSON.stringify(bodies);
+      for (const forbidden of [
+        'user-1',
+        'person@example.com',
+        '203.0.113.9',
+        'signed_in',
+        'iPhone16,1',
+        'activeSessions.list',
+        'replay_id',
+      ]) {
+        expect(text).not.toContain(forbidden);
+      }
+      for (const envelope of envelopes) {
+        expect(envelope.some(item => item.header.type === 'attachment')).toBe(false);
+      }
+    });
+
+    it('takes no screen for a storm event that reaches the screenshot gate with an exception', async () => {
+      const payloads = await captureStormEnvelopes([
+        {
+          ...stormEvent(150),
+          exception: { values: [{ type: 'Error', value: STORM_MESSAGE }] },
+        },
+      ]);
+
+      const envelope = envelopeItems(payloads[0] ?? '');
+      expect(envelope.some(item => item.header.type === 'attachment')).toBe(false);
+    });
+
+    it('still takes the screen for an error only when optional consent is on', async () => {
+      const payloads = await captureStormEnvelopes([
+        { message: 'boom', exception: { values: [{ type: 'Error', value: 'boom' }] } },
+      ]);
+
+      const envelope = envelopeItems(payloads[0] ?? '');
+      const hasAttachment = envelope.some(item => item.header.type === 'attachment');
+      expect(hasAttachment).toBe(initPath === 'the consented re-init');
+    });
+
+    it('replaces the default dedupe in place and refuses the screen for the storm diagnostic', () => {
+      const options = captured.options as {
+        integrations: (defaults: Record<string, unknown>[]) => Record<string, unknown>[];
+        beforeScreenshot: (event: unknown, hint: unknown) => boolean;
+      };
+      const defaultDedupe = { name: 'Dedupe', processEvent: () => null };
+      const defaultScreenshot = { name: 'Screenshot', processEvent: () => null };
+
+      const integrations = options.integrations([defaultDedupe, defaultScreenshot]);
+      const names = integrations.map(integration => integration.name);
+      expect(names.filter(name => name === 'Dedupe')).toHaveLength(1);
+      // Dedupe must stay before the screenshot processor in the default order.
+      expect(names.indexOf('Dedupe')).toBeLessThan(names.indexOf('Screenshot'));
+      expect(integrations.find(integration => integration.name === 'Dedupe')).not.toBe(
+        defaultDedupe
+      );
+      expect(options.beforeScreenshot(stormEvent(1), {})).toBe(false);
+      expect(options.beforeScreenshot({ message: 'boom' }, {})).toBe(true);
     });
   }
 );

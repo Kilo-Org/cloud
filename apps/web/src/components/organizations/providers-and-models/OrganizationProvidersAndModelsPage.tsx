@@ -40,6 +40,10 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/model-data-policy';
 import { getOfferingPricing } from '@/components/organizations/providers-and-models/offeringPricing';
 import { normalizeProviderIconUrl } from '@/components/organizations/providers-and-models/providerIconUrl';
+import {
+  isKiloByokOnlyOffering,
+  KILO_BYOK_ONLY_OFFERING_DESCRIPTION,
+} from '@/components/organizations/providers-and-models/kilo-byok-only-offerings';
 import { canManageOrganization } from '@kilocode/app-shared/organizations';
 import { useQuery } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
@@ -292,13 +296,17 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
       );
       if (!model || !model.endpoint) continue;
 
+      const providerSlug = normalizeInferenceProviderId(provider.slug);
+      const kiloByokOnly =
+        !provider.byokOnly && isKiloByokOnlyOffering(infoModel.modelId, providerSlug);
       offerings.push({
-        providerSlug: normalizeInferenceProviderId(provider.slug),
+        providerSlug,
         providerDisplayName: provider.displayName,
         providerIconUrl: normalizeProviderIconUrl(provider.icon?.url),
         trains: modelTrains(model, provider.dataPolicy.training),
         retainsPrompts: modelRetainsPrompts(model, provider.dataPolicy.retainsPrompts),
-        byokOnly: provider.byokOnly,
+        byokOnly: provider.byokOnly || kiloByokOnly,
+        ...(kiloByokOnly && { byokOnlyDescription: KILO_BYOK_ONLY_OFFERING_DESCRIPTION }),
         vercelInferenceRegions: model.endpoint.vercel_inference_regions ?? [],
         ...getOfferingPricing(model.endpoint.pricing),
       });

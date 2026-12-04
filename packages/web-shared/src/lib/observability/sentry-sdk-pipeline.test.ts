@@ -14,9 +14,12 @@ import {
   withScope,
 } from '@sentry/nextjs';
 import { initTRPC, TRPCError } from '@trpc/server';
+import type * as TRPCServer from '@trpc/server';
 import { DrizzleQueryError } from 'drizzle-orm';
 import { z } from 'zod';
 import { initServerSentry } from '@kilocode/web-shared/lib/observability/sentry-server';
+import { ServiceFetchTimeoutError } from '@kilocode/web-shared/lib/service-fetch-timeout';
+import type * as ServiceFetchTimeout from '@kilocode/web-shared/lib/service-fetch-timeout';
 import {
   captureUtsOrgMembershipDenial,
   getUtsOrgMembershipDenialTags,
@@ -429,6 +432,65 @@ describe('initServerSentry through the real SDK pipeline', () => {
       });
     });
     expect((await sentEventFor(message))?.fingerprint).toEqual(['existing-group']);
+  });
+
+  test('filters only the typed session messages page timeout across server bundles', async () => {
+    const t = initTRPC.create();
+    const procedure = t.procedure.use(trpcMiddleware({ attachRpcInput: false }));
+    const routeErrors: Error[] = [];
+    jest.isolateModules(() => {
+      const { TRPCError: RouteTRPCError } = jest.requireActual<typeof TRPCServer>('@trpc/server');
+      const { ServiceFetchTimeoutError: RouteTimeout } = jest.requireActual<
+        typeof ServiceFetchTimeout
+      >('@kilocode/web-shared/lib/service-fetch-timeout');
+      const unavailable = (cause: Error) =>
+        new RouteTRPCError({ code: 'SERVICE_UNAVAILABLE', cause });
+      const timeout = () => new RouteTimeout(8_000, 8_000, 'response_body');
+      routeErrors.push(
+        unavailable(timeout()),
+        unavailable(
+          Object.assign(new Error('Unexpected transcript failure'), {
+            name: 'ServiceFetchTimeoutError',
+          })
+        ),
+        unavailable(timeout())
+      );
+    });
+    const [pageTimeout, pageUnavailable, otherTimeout] = routeErrors;
+    expect(pageTimeout).toBeInstanceOf(Error);
+    expect(pageTimeout).not.toBeInstanceOf(TRPCError);
+    expect(pageTimeout.cause).toMatchObject({ name: 'ServiceFetchTimeoutError' });
+    expect(pageTimeout.cause).not.toBeInstanceOf(ServiceFetchTimeoutError);
+    let pageError = pageTimeout;
+    const caller = t
+      .router({
+        cliSessionsV2: t.router({
+          getSessionMessagesPage: procedure.query(() => {
+            throw pageError;
+          }),
+          getSessionMessages: procedure.query(() => {
+            throw otherTimeout;
+          }),
+        }),
+      })
+      .createCaller({});
+
+    await expect(caller.cliSessionsV2.getSessionMessagesPage()).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+    });
+    expect(await sentEvents()).toHaveLength(0);
+
+    pageError = pageUnavailable;
+    await expect(caller.cliSessionsV2.getSessionMessagesPage()).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+    });
+    await expect(caller.cliSessionsV2.getSessionMessages()).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+    });
+    expect((await sentEvents()).map(event => event.contexts?.trpc?.procedure_path).sort()).toEqual([
+      'cliSessionsV2.getSessionMessages',
+      'cliSessionsV2.getSessionMessagesPage',
+    ]);
   });
 
   test('removes bound values from formatted query errors in event text', async () => {

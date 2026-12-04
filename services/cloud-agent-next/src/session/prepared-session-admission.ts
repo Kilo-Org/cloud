@@ -3,6 +3,7 @@ import type { Env } from '../types.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import type { SessionId } from '../types/ids.js';
 import { withDORetry } from '../utils/do-retry.js';
+import type { DOReplayBudget } from '../utils/do-replay-budget.js';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
 import {
   buildControlPlaneMessagePayload,
@@ -15,10 +16,12 @@ import type {
   SandboxSessionV2,
 } from '../control-plane/session/session-do.js';
 import type { MessageResultRPCResponse } from './message-result.js';
+import { readSessionDO } from './session-read-rpc.js';
 import {
   pendingQueueFullAdmissionFailure,
   projectAdmissionToPublicAck,
   throwAdmissionError,
+  type QueueMessageContext,
 } from './queue-message.js';
 
 export type PreparedInitialAdmissionInput = {
@@ -27,16 +30,19 @@ export type PreparedInitialAdmissionInput = {
 
 export async function replayPreparedInitialMessageIfAlreadyAdmitted(
   input: PreparedInitialAdmissionInput,
-  ctx: { env: Env; userId: string; botId?: string; executionCtx?: SecretsExecutionContext }
+  ctx: Pick<QueueMessageContext, 'env' | 'userId'> & { replayBudget: DOReplayBudget }
 ): Promise<QueueAckResponse | undefined> {
   const sessionId = input.cloudAgentSessionId as SessionId;
-  const metadata = await fetchSessionMetadata(ctx.env, ctx.userId, sessionId);
+  const metadata = await fetchSessionMetadata(ctx.env, ctx.userId, sessionId, ctx.replayBudget);
   const messageId = metadata?.initialMessage?.id;
   if (!messageId) return undefined;
-  const result = await withDORetry<DurableObjectStub<SandboxSessionV2>, MessageResultRPCResponse>(
-    () => getSandboxSessionStub(ctx.env, ctx.userId, sessionId),
-    stub => stub.getMessageResult(messageId),
-    'getMessageResult'
+  const result = await readSessionDO(
+    ctx.env,
+    ctx.userId,
+    sessionId,
+    'getMessageResult',
+    async (stub): Promise<MessageResultRPCResponse> => stub.getMessageResult(messageId),
+    ctx.replayBudget
   );
   if (result.type !== 'found') return undefined;
   const outcome = classifyStoredInitialTurn(result.result);

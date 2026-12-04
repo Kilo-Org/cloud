@@ -299,6 +299,24 @@ beforeEach(() => {
 });
 
 describe('server /stream', () => {
+  it('reports and logs a non-JWT ticket as malformed', async () => {
+    const env = createEnv();
+    const request = new Request(
+      `http://worker.test/stream?cloudAgentSessionId=workspace_aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa&ticket=abc`,
+      { headers: { Upgrade: 'websocket' } }
+    );
+
+    const response = await fetchWorker(request, env);
+
+    expect(response.status).toBe(401);
+    await expect(response.text()).resolves.toBe('Ticket malformed');
+    expect(loggerWithFieldsMock).toHaveBeenCalledWith({
+      cloudAgentSessionId: 'workspace_aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
+      error: 'Ticket malformed',
+    });
+    expect(loggerWarnMock).toHaveBeenCalledWith('/stream: Ticket validation failed');
+  });
+
   it('returns Ticket expired before Durable Object lookup for expired tickets', async () => {
     const ticket = jwt.sign(
       {
@@ -610,7 +628,12 @@ describe('server /terminal', () => {
     const response = await fetchWorker(request, env);
 
     expect(response.status).toBe(401);
-    await expect(response.text()).resolves.toBe('Invalid ticket signature');
+    await expect(response.text()).resolves.toBe('Ticket malformed');
+    expect(loggerWithFieldsMock).toHaveBeenCalledWith({
+      cloudAgentSessionId: sessionId,
+      error: 'Ticket malformed',
+    });
+    expect(loggerWarnMock).toHaveBeenCalledWith('/terminal: Ticket validation failed');
     expect(requireCurrentSessionAccessMock).not.toHaveBeenCalled();
     expect(env.STREAM_TICKET_NONCE_DO.idFromName).not.toHaveBeenCalled();
     expect(env.SANDBOX_SESSION.idFromName).not.toHaveBeenCalled();

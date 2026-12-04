@@ -11,7 +11,10 @@
  * 2. Project an App Attest diagnostic to its allowlisted fields (see
  *    lib/telemetry/app-attest-events). That event reports a native proof
  *    failure and must not inherit scope identity, breadcrumbs or contexts.
- * 3. Scrub every other event (token redaction, query-string stripping).
+ * 3. Project a roster refresh-storm summary the same way (see
+ *    lib/telemetry/active-sessions-storm): it is counts only, and the scope's
+ *    user, tags, contexts and breadcrumbs must not ride along.
+ * 4. Scrub every other event (token redaction, query-string stripping).
  *
  * Kept SDK-free and total so it is unit-testable under node vitest, where the
  * React Native Sentry SDK does not parse.
@@ -19,6 +22,10 @@
 
 import * as z from 'zod';
 
+import {
+  isActiveSessionsStormEvent,
+  projectActiveSessionsStormEvent,
+} from '@/lib/telemetry/active-sessions-storm';
 import { ProtectedDataUnavailableError } from '@/lib/protected-data';
 import {
   isAppAttestFailureEvent,
@@ -88,6 +95,9 @@ export function beforeSendScrubbedEvent<T>(event: T, hint?: BeforeSendHint): T |
   try {
     if (isAppAttestFailureEvent(event)) {
       return projectAppAttestFailureEvent(event);
+    }
+    if (isActiveSessionsStormEvent(event)) {
+      return projectActiveSessionsStormEvent(event);
     }
     scrubMergedBreadcrumbs(event);
     return scrubEvent(event);

@@ -7,6 +7,7 @@ import type { CloudAgentSessionState, PersistenceEnv } from '../persistence/type
 import { fetchSessionMetadata } from './metadata.js';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
 import { withDORetry } from '../utils/do-retry.js';
+import type { DOReplayBudget } from '../utils/do-replay-budget.js';
 import { hasModernRuntimeAuthorization } from './runtime-authorization-persistence.js';
 import { retiredRuntimeMessage } from '../persistence/session-metadata.js';
 
@@ -17,6 +18,7 @@ type StoredSessionPreflightInput = {
   userId: string;
   cloudAgentSessionId: string;
   procedure: string;
+  replayBudget?: DOReplayBudget;
 };
 
 type ExistingPromptModelPreflightInput = StoredSessionPreflightInput & {
@@ -26,7 +28,12 @@ type ExistingPromptModelPreflightInput = StoredSessionPreflightInput & {
 async function requireSessionMetadata(
   input: StoredSessionPreflightInput
 ): Promise<CloudAgentSessionState> {
-  const metadata = await fetchSessionMetadata(input.env, input.userId, input.cloudAgentSessionId);
+  const metadata = await fetchSessionMetadata(
+    input.env,
+    input.userId,
+    input.cloudAgentSessionId,
+    input.replayBudget
+  );
   if (!metadata) {
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
   }

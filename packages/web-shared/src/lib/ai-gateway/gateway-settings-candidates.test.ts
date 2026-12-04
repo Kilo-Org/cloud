@@ -355,16 +355,15 @@ describe('gatewaySettingsIneligibleCandidates', () => {
         await expect(ineligible([CLAUDE])).resolves.toEqual([]);
       });
 
-      it('leaves an Amazon Bedrock endpoint of an OpenAI model out of the region for a non-trial-enterprise organization', async () => {
-        isNonTrialEnterprise.mockResolvedValue(false);
+      it.each([false, true])(
+        'leaves an Amazon Bedrock endpoint of an OpenAI model out of the region (non-trial enterprise: %s)',
+        async nonTrialEnterprise => {
+          isNonTrialEnterprise.mockResolvedValue(nonTrialEnterprise);
 
-        await expect(ineligible([GPT_BEDROCK_EU_ONLY])).resolves.toEqual([GPT_BEDROCK_EU_ONLY]);
-        await expect(ineligible([GPT])).resolves.toEqual([]);
-      });
-
-      it('keeps it for a non-trial enterprise organization', async () => {
-        await expect(ineligible([GPT_BEDROCK_EU_ONLY])).resolves.toEqual([]);
-      });
+          await expect(ineligible([GPT_BEDROCK_EU_ONLY])).resolves.toEqual([GPT_BEDROCK_EU_ONLY]);
+          await expect(ineligible([GPT])).resolves.toEqual([]);
+        }
+      );
 
       it('does not apply to other models', async () => {
         isNonTrialEnterprise.mockResolvedValue(false);
@@ -649,9 +648,7 @@ describe('gatewaySettingsIneligibleCandidates', () => {
     });
 
     it('keeps a model Vercel serves, whatever regions it can be pinned to', async () => {
-      await expect(
-        offIneligible([IN_REGION, US_ONLY, GPT_US_ONLY, GPT_BEDROCK_EU_ONLY])
-      ).resolves.toEqual([]);
+      await expect(offIneligible([IN_REGION, US_ONLY, GPT, GPT_US_ONLY])).resolves.toEqual([]);
       expect(getCachedVercelInferenceRegionsForModel).not.toHaveBeenCalled();
     });
 
@@ -675,10 +672,18 @@ describe('gatewaySettingsIneligibleCandidates', () => {
 
     describe('under the provider routing settings', () => {
       it.each([
-        ['names a provider that serves the model', { only: ['amazon-bedrock'] }, []],
+        [
+          'names only a provider Kilo does not route the model to',
+          { only: ['amazon-bedrock'] },
+          [GPT],
+        ],
         ['names the provider that serves the model', { only: ['openai'] }, []],
         ['names only a provider that does not serve the model', { only: ['anthropic'] }, [GPT]],
-        ['ignores one provider that serves the model', { ignore: ['openai'] }, []],
+        [
+          'ignores the provider that serves the model, leaving one Kilo does not route it to',
+          { ignore: ['openai'] },
+          [GPT],
+        ],
         [
           'ignores every provider that serves the model',
           { ignore: ['openai', 'amazon-bedrock'] },
@@ -725,10 +730,12 @@ describe('gatewaySettingsIneligibleCandidates', () => {
         await expect(offIneligible([CLAUDE, GPT])).resolves.toEqual([]);
       });
 
-      it('keeps them for a non-trial enterprise organization', async () => {
+      it('keeps Anthropic but not Amazon Bedrock for OpenAI models for a non-trial enterprise organization', async () => {
         isNonTrialEnterprise.mockResolvedValue(true);
 
-        await expect(offIneligible([CLAUDE_US_ONLY, GPT_BEDROCK_EU_ONLY])).resolves.toEqual([]);
+        await expect(offIneligible([CLAUDE_US_ONLY, GPT_BEDROCK_EU_ONLY])).resolves.toEqual([
+          GPT_BEDROCK_EU_ONLY,
+        ]);
       });
     });
 

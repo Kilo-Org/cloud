@@ -7,6 +7,11 @@ import { httpIntegration, init } from '@sentry/nextjs';
 import type { Event } from '@sentry/nextjs';
 import { TRPC_ERROR_CODES_BY_KEY } from '@trpc/server/rpc';
 import { RESTRICTED_DATA_COLLECTION } from '@kilocode/web-shared/lib/observability/sentry-data-collection';
+import { isAnswerBudgetError } from '@kilocode/web-shared/lib/observability/answer-budget-error';
+import {
+  SESSION_MESSAGES_PAGE_PROCEDURE,
+  isSessionMessagesPageTimeout,
+} from '@kilocode/web-shared/lib/trpc/session-messages-page-timeout';
 import {
   dropTraceTransactionName,
   scrubSentryBreadcrumb,
@@ -184,7 +189,19 @@ export function initServerSentry(): void {
     ],
 
     beforeSend(event, hint) {
-      if (isTRPC4xxError(hint.originalException)) {
+      // An answer-budget expiry is a retryable overload signal, not a defect:
+      // the phase that raised it reported it in its own structured Axiom event.
+      // Capturing it here turns one slow read into an unhandled issue per
+      // request during a burst. Every other failure keeps its own report.
+      if (isAnswerBudgetError(hint.originalException)) {
+        return null;
+      }
+
+      if (
+        isTRPC4xxError(hint.originalException) ||
+        (event.contexts?.trpc?.procedure_path === SESSION_MESSAGES_PAGE_PROCEDURE &&
+          isSessionMessagesPageTimeout(hint.originalException))
+      ) {
         return null;
       }
 

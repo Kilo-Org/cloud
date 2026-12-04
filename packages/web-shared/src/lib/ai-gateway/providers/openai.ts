@@ -3,16 +3,10 @@ import { normalizeToolCallIds } from '@kilocode/web-shared/lib/ai-gateway/tool-c
 
 const OPENAI_MAX_TOOL_CALL_ID_LENGTH = 64;
 
-export function isOpenAiModel(requestedModel: string) {
-  return (
-    (requestedModel.includes('openai') || requestedModel.includes('gpt')) &&
-    !isGptOssModel(requestedModel)
-  );
-}
-
-export function isGptOssModel(requestedModel: string) {
-  return requestedModel.includes('gpt-oss');
-}
+export {
+  isGptOssModel,
+  isOpenAiModel,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/openai-model';
 
 export function applyOpenAiModelSettings(requestToMutate: GatewayRequest) {
   // OpenAI rejects tool call ids longer than 64 characters with string_above_max_length

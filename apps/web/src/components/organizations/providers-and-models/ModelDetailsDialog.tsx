@@ -158,7 +158,10 @@ export function ModelDetailsDialog({
                           ) : null}
                         </div>
                         <span>{offering.providerDisplayName}</span>
-                        <ByokOnlyTag value={offering.byokOnly} />
+                        <ByokOnlyTag
+                          value={offering.byokOnly}
+                          description={offering.byokOnlyDescription}
+                        />
                       </div>
                     </TableCell>
                     {offering.byokOnly ? (

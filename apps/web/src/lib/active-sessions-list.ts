@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { timestampToIso } from '@kilocode/app-shared/utils';
 import { SESSION_INGEST_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
 import { ACTIVE_SESSIONS_REFUSAL_ID_HEADER } from '@kilocode/session-ingest-contracts';
+import { ANSWER_BUDGET_ERROR_NAME } from '@kilocode/web-shared/lib/observability/answer-budget-error';
 import { ActiveSessionsReadError } from '@/lib/active-sessions-read-error';
 import {
   ServiceFetchTimeoutError,
@@ -385,11 +386,21 @@ const ACTIVE_SESSIONS_LIST_BUDGET_MS = 7_000;
 const SESSION_INGEST_READ_BUDGET_MS = 4_500;
 const REFUSAL_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
-/** Raised when a merge phase runs out of the answer's budget. */
+/** The merge phase that ran out of the answer's budget. */
+type ActiveSessionsBudgetPhase = 'enrichment' | 'cloud_candidates';
+
+/**
+ * Raised when a merge phase runs out of the answer's budget. Its name is the
+ * shared answer-budget contract, which is what keeps this retryable expiry out
+ * of Sentry and counted in Axiom instead.
+ */
 class ActiveSessionsBudgetError extends Error {
-  constructor(label: string) {
+  constructor(
+    label: string,
+    readonly phase: ActiveSessionsBudgetPhase
+  ) {
     super(`${label} exceeded the active-sessions budget`);
-    this.name = 'ActiveSessionsBudgetError';
+    this.name = ANSWER_BUDGET_ERROR_NAME;
   }
 }
 
@@ -405,10 +416,11 @@ class ActiveSessionsBudgetError extends Error {
 async function withinRemainingBudget<T>(
   work: () => PromiseLike<T>,
   deadlineAt: number,
-  label: string
+  label: string,
+  phase: ActiveSessionsBudgetPhase
 ): Promise<T> {
   const budgetMs = deadlineAt - Date.now();
-  const budgetError = new ActiveSessionsBudgetError(label);
+  const budgetError = new ActiveSessionsBudgetError(label, phase);
   if (budgetMs <= 0) throw budgetError;
   const expired = Promise.withResolvers<never>();
   const timer = setTimeout(() => expired.reject(budgetError), budgetMs);
@@ -431,10 +443,11 @@ type PhaseOutcome<T> = { ok: true; rows: T } | { ok: false; error: unknown };
 async function startPhase<T>(
   work: () => PromiseLike<T>,
   deadlineAt: number,
-  label: string
+  label: string,
+  phase: ActiveSessionsBudgetPhase
 ): Promise<PhaseOutcome<T>> {
   try {
-    return { ok: true, rows: await withinRemainingBudget(work, deadlineAt, label) };
+    return { ok: true, rows: await withinRemainingBudget(work, deadlineAt, label, phase) };
   } catch (error) {
     return { ok: false, error };
   }
@@ -443,8 +456,19 @@ async function startPhase<T>(
 function throwOrgContextFailure(error: unknown): never {
   // A phase that ran out of the answer's budget has not answered at all, so it
   // is retried rather than reported as a defect this control plane is unsure
-  // about.
+  // about. The structured event is the countable record (Sentry drops this
+  // class through the shared answer-budget contract); the phase says which read
+  // spent the budget.
   if (error instanceof ActiveSessionsBudgetError) {
+    // One JSON line: Axiom indexes it without matching free text, and it is the
+    // only count of this expiry because Sentry drops the class.
+    console.warn(
+      JSON.stringify({
+        event: 'active_sessions_list_budget_exhausted',
+        phase: error.phase,
+        budget: 'active_sessions_list',
+      })
+    );
     throw new TRPCError({
       code: 'SERVICE_UNAVAILABLE',
       message: 'Active sessions took too long to resolve',
@@ -695,7 +719,8 @@ export async function listActiveSessions({
                 )
               ),
           mergeDeadlineAt,
-          'active-session enrichment'
+          'active-session enrichment',
+          'enrichment'
         )
       : undefined;
 
@@ -796,7 +821,8 @@ export async function listActiveSessions({
           .orderBy(desc(cli_sessions_v2.created_at))
           .limit(CLOUD_AGENT_CANDIDATE_LIMIT),
       mergeDeadlineAt,
-      'live cloud-agent candidates'
+      'live cloud-agent candidates',
+      'cloud_candidates'
     );
   }
 

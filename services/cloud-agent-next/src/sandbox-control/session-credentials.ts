@@ -1193,6 +1193,10 @@ function preparedPayload(input: {
     const gitlab = grant.scm.gitlab;
     if (!gitlab) invalidCredentials();
     env.GITLAB_TOKEN ??= scmToken;
+    // glab posts one usage event per command to the instance-level
+    // `/api/v4/usage_data` endpoint. The capability is bound to one project, so
+    // the redemption policy refuses that request; stop glab from sending it.
+    env.GLAB_SEND_TELEMETRY = 'false';
     if (env.GITLAB_TOKEN === scmToken) {
       env.GLAB_IS_OAUTH2 = gitlab.glabIsOAuth2 ? 'true' : 'false';
       env.GITLAB_HOST = gitlab.instanceHost;

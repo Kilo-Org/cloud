@@ -295,7 +295,7 @@ describe('UTS stream and terminal entry tickets', () => {
     const { env, redeemer, doFetch } = createEnv(null);
     const response = await fetchWorker(streamRequest(redeemer.mint(streamTarget)), env);
     expect(response.status).toBe(401);
-    expect(await response.text()).toBe('Invalid ticket signature');
+    expect(await response.text()).toBe('Ticket malformed');
     expect(redeemer.redeem).not.toHaveBeenCalled();
     expect(doFetch).not.toHaveBeenCalled();
   });

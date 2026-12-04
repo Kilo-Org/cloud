@@ -49,7 +49,11 @@ import {
 import { deleteScopedSoleWorktree } from '@/lib/cloud-agent-next/scoped-sole-worktree-delete';
 import { createControlTokenForRequest } from '@/lib/auth/resource-delegation';
 import { sessionIngestUserCredential } from '@/lib/auth/interactive-session-ingest';
-import { CONTROL_PLANE_UPSTREAM_BUDGET_MS, withinBudget } from '@/lib/bounded-service-fetch';
+import {
+  CONTROL_PLANE_UPSTREAM_BUDGET_MS,
+  ServiceFetchTimeoutError,
+  withinBudget,
+} from '@/lib/bounded-service-fetch';
 import {
   readFirstPageStreamState,
   type FirstPageStreamState,
@@ -2189,13 +2193,15 @@ export const cliSessionsV2Router = createTRPCRouter({
       // serialized would each get a fresh one and break the live CLI's 15s
       // replay deadline. The stream-state read above is independent and starts
       // beside them, not after the mint.
-      const fetchDeadlineAt = Date.now() + CONTROL_PLANE_UPSTREAM_BUDGET_MS;
+      const fetchStartedAt = Date.now();
+      const fetchDeadlineAt = fetchStartedAt + CONTROL_PLANE_UPSTREAM_BUDGET_MS;
 
       const pagePromise = (async () => {
         try {
           const credential = await withinBudget(
             sessionIngestUserCredential(ctx, session.organization_id, 'read'),
-            fetchDeadlineAt - Date.now()
+            fetchDeadlineAt - Date.now(),
+            'credential'
           );
           return await fetchSessionMessagesPage(input.session_id, credential, {
             limit: input.limit,
@@ -2213,10 +2219,23 @@ export const cliSessionsV2Router = createTRPCRouter({
           // retryable `SERVICE_UNAVAILABLE`, a worker 401 as `UNAUTHORIZED`,
           // anything else as `INTERNAL_SERVER_ERROR`. The client already calls
           // `captureException`; we do not double-capture here.
-          console.error(
-            `Failed to fetch session messages page for session ${input.session_id}:`,
-            error instanceof Error ? error.message : error
-          );
+          if (error instanceof ServiceFetchTimeoutError) {
+            console.log(
+              JSON.stringify({
+                type: 'session_ingest_timeout',
+                route: '/api/session/:sessionId/messages',
+                stage: error.stage,
+                budget: 'control_plane_upstream',
+                durationMs: Date.now() - fetchStartedAt,
+                outcome: 'timeout',
+              })
+            );
+          } else {
+            console.error(
+              `Failed to fetch session messages page for session ${input.session_id}:`,
+              error instanceof Error ? error.message : error
+            );
+          }
           throw sessionIngestTrpcError('Failed to fetch session messages page', error);
         } finally {
           if (ctx.controlPlaneProgress) ctx.controlPlaneProgress.pendingPhase = undefined;

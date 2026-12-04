@@ -15,6 +15,14 @@ const DELETE_WHEN_UNOWNED_ENV_KEYS: readonly string[] = [
   ...RESERVED_ENV_VARS,
 ];
 
+/**
+ * Values the grant projects that a profile secret must not displace, beside the
+ * credential names. The GitLab grant decides whether the CLI sends telemetry,
+ * because the project-scoped capability cannot redeem the instance-level
+ * endpoint that the CLI would call.
+ */
+const RESTORED_GRANT_ENV_KEYS: readonly string[] = ['GLAB_SEND_TELEMETRY'];
+
 export type FrameEnvInput = {
   /** The grant-projected route spec env, before the secret overlay. */
   specEnv: Record<string, string> | undefined;
@@ -52,7 +60,7 @@ export function buildFrameEnv(input: FrameEnvInput): FrameEnvResult {
   const networkKeys = Object.keys(preOverlay).filter(
     key => parseControlPlaneCredential(preOverlay[key])?.purpose === 'secret'
   );
-  for (const key of [...ISSUED_CREDENTIAL_ENV_KEYS, ...networkKeys]) {
+  for (const key of [...RESTORED_GRANT_ENV_KEYS, ...ISSUED_CREDENTIAL_ENV_KEYS, ...networkKeys]) {
     if (Object.hasOwn(preOverlay, key)) {
       merged[key] = preOverlay[key];
       restored.add(key);

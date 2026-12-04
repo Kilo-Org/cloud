@@ -1109,14 +1109,16 @@ describe('the UTS configs themselves', () => {
 
   it('attests the four shared registrations for account copy, each at its evidence digest', async () => {
     const vars = Object.fromEntries(
-      Object.entries(z.record(z.string(), z.unknown()).parse(configAt(MINT_CONFIG).config.vars)).filter(
-        (entry): entry is [string, string] => typeof entry[1] === 'string'
-      )
+      Object.entries(
+        z.record(z.string(), z.unknown()).parse(configAt(MINT_CONFIG).config.vars)
+      ).filter((entry): entry is [string, string] => typeof entry[1] === 'string')
     );
     const evidence = z
       .record(z.string(), z.unknown())
       .parse(
-        JSON.parse(readFileSync(join(repoRoot, 'services/uts/import-continuity-evidence.json'), 'utf8'))
+        JSON.parse(
+          readFileSync(join(repoRoot, 'services/uts/import-continuity-evidence.json'), 'utf8')
+        )
       );
     const continuity = importContinuityFor(
       vars,

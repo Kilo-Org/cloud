@@ -23,9 +23,7 @@ jest.mock('next/navigation', () => ({
 }));
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => {
-  const actual = jest.requireActual<typeof DrizzleModule>(
-    '@kilocode/web-shared/lib/drizzle'
-  );
+  const actual = jest.requireActual<typeof DrizzleModule>('@kilocode/web-shared/lib/drizzle');
   return { ...actual, readDb: new Proxy(actual.readDb, {}) };
 });
 jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => {

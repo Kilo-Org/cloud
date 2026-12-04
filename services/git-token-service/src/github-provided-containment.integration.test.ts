@@ -7,6 +7,7 @@ import { and, eq } from 'drizzle-orm';
 import { encryptKeyedEnvelope } from '@kilocode/encryption';
 import { MAX_GITHUB_TASK_JSON_BYTES } from '@kilocode/worker-utils/scm-capability-contract';
 import { GitHubUserAuthorizationService } from './github-user-authorization-service.js';
+import type * as GitHubTokenServiceModule from './github-token-service.js';
 
 const mocks = vi.hoisted(() => ({
   installation: vi.fn(),
@@ -25,16 +26,20 @@ vi.mock('./installation-lookup-service.js', () => ({
     findManagedInstallationForRepo = mocks.installation;
   },
 }));
-vi.mock('./github-token-service.js', () => ({
-  GitHubTokenService: class {
-    async getTokenForRepo() {
-      return 'synthetic-installation-token';
-    }
-    async getRepositoryOnlyToken() {
-      return 'synthetic-installation-token';
-    }
-  },
-}));
+vi.mock('./github-token-service.js', async importOriginal => {
+  const actual = await importOriginal<typeof GitHubTokenServiceModule>();
+  return {
+    ...actual,
+    GitHubTokenService: class extends actual.GitHubTokenService {
+      override async getTokenForRepo() {
+        return 'synthetic-installation-token';
+      }
+      override async getRepositoryOnlyToken() {
+        return 'synthetic-installation-token';
+      }
+    },
+  };
+});
 vi.mock('@cloudflare/sandbox', () => ({ Sandbox: class {}, ContainerProxy: class {} }));
 vi.mock('../../cloud-agent-next/node_modules/@cloudflare/sandbox/dist/index.js', () => ({
   Sandbox: class {},

@@ -1,7 +1,6 @@
 import { GITHUB_LFS_CONTENT_TYPE } from '@kilocode/worker-utils/github-task-lfs';
 import {
   GITHUB_TASK_CAPABILITY_PREFIX,
-  MAX_GITHUB_LEGACY_GRAPHQL_BYTES,
   MAX_GITHUB_TASK_JSON_BYTES,
 } from '@kilocode/worker-utils/scm-capability-contract';
 import {
@@ -305,16 +304,6 @@ async function logGitHubRateLimit(
   );
 }
 
-function isGitHubGraphqlPost(request: Request): boolean {
-  if (request.method !== 'POST') return false;
-  try {
-    const url = new URL(request.url);
-    return url.hostname === 'api.github.com' && url.pathname === '/graphql';
-  } catch {
-    return false;
-  }
-}
-
 /** The caller must admit the provider identity and resolve any alias before calling this entry. */
 export async function forwardResolvedScmCapability(
   request: Request,
@@ -333,25 +322,16 @@ export async function forwardResolvedScmCapability(
     capabilityVersion: getCapabilityVersion(capability.capability),
     outboundContainerId,
   };
-  const isTaskCapability =
-    capability.provider === 'github' &&
-    capability.capability.startsWith(GITHUB_TASK_CAPABILITY_PREFIX);
-  const isLegacyGraphql =
-    capability.provider === 'github' && !isTaskCapability && isGitHubGraphqlPost(request);
   const requestContentType =
-    isTaskCapability || isLegacyGraphql
+    capability.provider === 'github' &&
+    capability.capability.startsWith(GITHUB_TASK_CAPABILITY_PREFIX)
       ? (request.headers.get('Content-Type') ?? undefined)
       : undefined;
   const mediaType = requestContentType?.split(';', 1)[0].trim().toLowerCase();
   let requestBody: Uint8Array | undefined;
-  // The policy inspects JSON payloads (and kgh3 LFS JSON); Git packs and uploads stay streaming.
-  if (
-    request.body &&
-    (mediaType === 'application/json' ||
-      (isTaskCapability && mediaType === GITHUB_LFS_CONTENT_TYPE))
-  ) {
-    const limit = isLegacyGraphql ? MAX_GITHUB_LEGACY_GRAPHQL_BYTES : MAX_GITHUB_TASK_JSON_BYTES;
-    requestBody = await consumeBoundedRequestBodyBytes(request, limit);
+  // The policy inspects JSON payloads; Git packs and LFS object transfers stay streaming.
+  if (request.body && (mediaType === 'application/json' || mediaType === GITHUB_LFS_CONTENT_TYPE)) {
+    requestBody = await consumeBoundedRequestBodyBytes(request, MAX_GITHUB_TASK_JSON_BYTES);
     if (requestBody === undefined) {
       logDiagnostic(
         'warn',

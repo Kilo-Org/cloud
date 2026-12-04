@@ -245,6 +245,17 @@ describe('kgh2 user-source scoping, GraphQL filtering, and repository-only insta
       access_token: 'synthetic-unscoped-user-token',
       target: 'acme',
       repository_ids: [101],
+      permissions: {
+        actions: 'read',
+        checks: 'read',
+        contents: 'write',
+        issues: 'write',
+        metadata: 'read',
+        packages: 'read',
+        pull_requests: 'write',
+        statuses: 'read',
+        workflows: 'write',
+      },
     });
   });
 
@@ -449,5 +460,69 @@ describe('kgh2 user-source scoping, GraphQL filtering, and repository-only insta
     expect(granted).not.toHaveProperty('pages');
     expect(granted).not.toHaveProperty('security_events');
     expect(granted).not.toHaveProperty('vulnerability_alerts');
+  });
+
+  it('(f) closes nested org/team GraphQL disclosure, missing body, search bypasses, and past expires_at caching', async () => {
+    const service = createService();
+    const issued = await service.issueGitHubSessionCapability({
+      githubRepo: 'acme/repo',
+      userId: 'user_1',
+      outboundContainerId: OUTBOUND_CONTAINER_ID,
+      allowUserAuthorization: true,
+    });
+    if (!issued.success) throw new Error('Expected capability');
+
+    // Missing body fails closed with explicit missing_graphql_body reason.
+    await expect(
+      service.redeemGitHubSessionCapability({
+        capability: issued.capability,
+        outboundContainerId: OUTBOUND_CONTAINER_ID,
+        requestMethod: 'POST',
+        requestUrl: 'https://api.github.com/graphql',
+      })
+    ).resolves.toEqual({ success: false, reason: 'missing_graphql_body' });
+
+    // Nested org member/team disclosure via repository.owner, node(id:), and organization.teams denied.
+    for (const query of [
+      'query { repository(owner: "acme", name: "repo") { owner { ... on Organization { membersWithRole(first: 10) { nodes { login } } } } } }',
+      'query { node(id: "O_1") { ... on Organization { membersWithRole(first: 10) { nodes { login } } } } }',
+      'query { organization(login: "acme") { teams(first: 10) { nodes { name members(first: 10) { nodes { login } } } } } }',
+      'query { repositoryOwner(login: "acme") { ... on User { starredRepositories(first: 10) { nodes { name } } } } }',
+    ]) {
+      await expect(
+        service.redeemGitHubSessionCapability({
+          capability: issued.capability,
+          outboundContainerId: OUTBOUND_CONTAINER_ID,
+          requestMethod: 'POST',
+          requestUrl: 'https://api.github.com/graphql',
+          ...graphqlBody({ query }),
+        })
+      ).resolves.toEqual({ success: false, reason: 'operation_not_allowed' });
+    }
+
+    // Search quotes/parens/NOT/OR and non-ISSUE type denied.
+    await expect(
+      service.redeemGitHubSessionCapability({
+        capability: issued.capability,
+        outboundContainerId: OUTBOUND_CONTAINER_ID,
+        requestMethod: 'POST',
+        requestUrl: 'https://api.github.com/graphql',
+        ...graphqlBody({
+          query:
+            'query { search(query: "(repo:acme/repo)OR(repo:other/secret)", type: ISSUE, first: 5) { issueCount } }',
+        }),
+      })
+    ).resolves.toEqual({ success: false, reason: 'repository_mismatch' });
+    await expect(
+      service.redeemGitHubSessionCapability({
+        capability: issued.capability,
+        outboundContainerId: OUTBOUND_CONTAINER_ID,
+        requestMethod: 'POST',
+        requestUrl: 'https://api.github.com/graphql',
+        ...graphqlBody({
+          query: 'query { search(query: "repo:acme/repo", type: USER, first: 5) { issueCount } }',
+        }),
+      })
+    ).resolves.toEqual({ success: false, reason: 'operation_not_allowed' });
   });
 });

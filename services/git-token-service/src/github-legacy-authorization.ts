@@ -71,10 +71,12 @@ type ScopeLegacyUserTokenParams = {
   token: string;
   owner: string;
   repo: string;
+  installationId: string;
+  appType: 'standard' | 'lite';
+  installationPermissions?: Record<string, unknown> | null;
   expectedRepositoryId?: number;
   expectedRepositoryNodeIds?: readonly string[];
 };
-
 type LegacyAuthorizationDeps = {
   resolveAuth: (params: GetCloudAgentAuthForRepoParams) => Promise<GetCloudAgentAuthForRepoResult>;
   resolveUserAuth: (
@@ -199,10 +201,15 @@ export async function redeemLegacyGitHubCapability(
   }
 
   if (source === 'user' && credentialSource !== 'provided_token') {
+    const installationPermissions =
+      'installationPermissions' in auth ? auth.installationPermissions : undefined;
     const scoped = await deps.scopeUserToken({
       token,
       owner: claims.owner,
       repo: claims.repo,
+      installationId: auth.installationId,
+      appType: auth.appType,
+      ...(installationPermissions !== undefined ? { installationPermissions } : {}),
       ...(upstream.repositoryId !== undefined
         ? { expectedRepositoryId: upstream.repositoryId }
         : {}),

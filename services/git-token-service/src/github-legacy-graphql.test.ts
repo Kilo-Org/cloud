@@ -123,37 +123,84 @@ describe('legacy kgh2 repository-binding GraphQL filter', () => {
     ).toEqual({ allowed: false, reason: 'operation_not_allowed' });
   });
 
-  it('denies organization member enumeration and foreign organization queries', () => {
-    expect(
-      graphql({
-        query:
-          'query { organization(login: "acme") { membersWithRole(first: 10) { nodes { login } } } }',
-      })
-    ).toEqual({ allowed: false, reason: 'operation_not_allowed' });
+  it('denies organization member/team enumeration at every depth and foreign organization queries', () => {
+    for (const query of [
+      'query { organization(login: "acme") { membersWithRole(first: 10) { nodes { login } } } }',
+      'query { organization(login: "acme") { teams(first: 10) { nodes { name members(first: 10) { nodes { login } } } } } }',
+      'query { organization(login: "acme") { team(slug: "eng") { members(first: 10) { nodes { login } } } } }',
+      'query { repository(owner: "acme", name: "repo") { owner { ... on Organization { membersWithRole(first: 10) { nodes { login } } } } } }',
+      'query { repository(owner: "acme", name: "repo") { owner { ... on Organization { teams(first: 10) { nodes { name } } } } } }',
+      'query { node(id: "O_1") { ... on Organization { membersWithRole(first: 10) { nodes { login } } } } }',
+      'query { nodes(ids: ["O_1"]) { ... on Organization { teams(first: 10) { nodes { name } } } } }',
+    ]) {
+      expect(graphql({ query })).toEqual({ allowed: false, reason: 'operation_not_allowed' });
+    }
     expect(graphql({ query: 'query { organization(login: "other") { id } }' })).toEqual({
       allowed: false,
       reason: 'repository_mismatch',
     });
+    expect(
+      graphql({
+        query:
+          'query { node(id: "N_1") { ... on Query { organization(login: "other") { id } } } }',
+      })
+    ).toEqual({ allowed: false, reason: 'repository_mismatch' });
   });
 
-  it('enforces repository binding on search, resource, and fragment spreads', () => {
+  it('restricts repositoryOwner to scalar identity fields and the single session repository', () => {
+    expect(
+      graphql({
+        query:
+          'query { repositoryOwner(login: "acme") { id login repository(name: "repo") { id } } }',
+      })
+    ).toEqual({ allowed: true, repositoryNodeIds: [] });
+    expect(
+      graphql({
+        query: 'query { repositoryOwner(login: "acme") { repository(name: "other") { id } } }',
+      })
+    ).toEqual({ allowed: false, reason: 'repository_mismatch' });
+    for (const query of [
+      'query { repositoryOwner(login: "acme") { ... on User { starredRepositories(first: 10) { nodes { name } } } } }',
+      'query { repositoryOwner(login: "acme") { ... on User { topRepositories(first: 10) { nodes { name } } } } }',
+      'query { repositoryOwner(login: "acme") { ... on User { organizations(first: 10) { nodes { login } } } } }',
+      'query { repositoryOwner(login: "acme") { ... on User { gists(first: 10) { nodes { name } } } } }',
+      'query { repositoryOwner(login: "acme") { ... on Organization { membersWithRole(first: 10) { nodes { login } } } } }',
+    ]) {
+      expect(graphql({ query })).toEqual({ allowed: false, reason: 'operation_not_allowed' });
+    }
+  });
+
+  it('enforces strict search qualifier, type, resource, and fragment checks', () => {
     expect(
       graphql({
         query:
           'query { search(query: "repo:acme/repo is:pr", type: ISSUE, first: 5) { issueCount } }',
       })
     ).toEqual({ allowed: true, repositoryNodeIds: [] });
-    expect(
-      graphql({
-        query:
-          'query { search(query: "repo:acme/repo OR repo:other/secret", type: ISSUE, first: 5) { issueCount } }',
-      })
-    ).toEqual({ allowed: false, reason: 'repository_mismatch' });
-    expect(
-      graphql({
-        query: 'query { search(query: "org:acme is:pr", type: ISSUE, first: 5) { issueCount } }',
-      })
-    ).toEqual({ allowed: false, reason: 'repository_mismatch' });
+    for (const searchQuery of [
+      'repo:acme/repo OR repo:other/secret',
+      'NOT repo:acme/repo',
+      '"a repo:acme/repo b" is:issue',
+      '(repo:acme/repo)OR(repo:other/secret)',
+      'repo:acme/repo (org:other)',
+      'org:acme is:pr',
+      '-repo:acme/repo is:pr',
+    ]) {
+      expect(
+        graphql({
+          query:
+            'query($q: String!) { search(query: $q, type: ISSUE, first: 5) { issueCount } }',
+          variables: { q: searchQuery },
+        })
+      ).toEqual({ allowed: false, reason: 'repository_mismatch' });
+    }
+    for (const type of ['USER', 'REPOSITORY', 'DISCUSSION']) {
+      expect(
+        graphql({
+          query: `query { search(query: "repo:acme/repo", type: ${type}, first: 5) { issueCount } }`,
+        })
+      ).toEqual({ allowed: false, reason: 'operation_not_allowed' });
+    }
     expect(
       graphql({ query: 'query { resource(url: "https://github.com/acme/repo/pull/1") { url } }' })
     ).toEqual({ allowed: true, repositoryNodeIds: [] });
@@ -168,11 +215,23 @@ describe('legacy kgh2 repository-binding GraphQL filter', () => {
     ).toEqual({ allowed: false, reason: 'repository_mismatch' });
   });
 
-  it('fails closed on missing body, non-JSON content type, malformed JSON, and subscriptions', () => {
+  it('fails closed on missing body, oversized body, excessive mutation variable nodes, non-JSON, and subscriptions', () => {
     expect(authorizeLegacyGitHubGraphql({ contentType: 'application/json' }, repository)).toEqual({
       allowed: false,
-      reason: 'invalid_upstream_request',
+      reason: 'missing_graphql_body',
     });
+    expect(
+      authorizeLegacyGitHubGraphql(
+        { contentType: 'application/json', body: new Uint8Array(3 * 1024 * 1024 + 1) },
+        repository
+      )
+    ).toEqual({ allowed: false, reason: 'invalid_upstream_request' });
+    expect(
+      graphql({
+        query: 'mutation($input: AddCommentInput!) { addComment(input: $input) { __typename } }',
+        variables: { input: { subjectId: 'PR_1', body: 'ok', extra: new Array(5000).fill(0) } },
+      })
+    ).toEqual({ allowed: false, reason: 'invalid_upstream_request' });
     expect(graphql({ query: '{ viewer { login } }' }, repository, 'text/plain')).toEqual({
       allowed: false,
       reason: 'invalid_upstream_request',

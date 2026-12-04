@@ -80,12 +80,6 @@ describe('forwardResolvedScmCapability', () => {
         outboundContainerId: 'trusted-admitted-container',
         requestMethod: 'POST',
         requestUrl: url,
-        ...(provider === 'github'
-          ? {
-              requestContentType: 'application/json',
-              requestBody: new TextEncoder().encode('{"synthetic":"body"}'),
-            }
-          : {}),
       });
       expect(forward).toHaveBeenCalledOnce();
       const forwarded = forward.mock.calls[0]?.[0];
@@ -174,50 +168,5 @@ describe('forwardResolvedScmCapability', () => {
     expect(response.status).toBe(502);
     expect(redeem).toHaveBeenCalledOnce();
     expect(forward).not.toHaveBeenCalled();
-  });
-
-  it('forwards kgh2 GraphQL createCommitOnBranch bodies larger than the 256 KiB task JSON limit', async () => {
-    const largePayload = JSON.stringify({
-      query: 'mutation { createCommitOnBranch(input: $input) { commit { oid } } }',
-      variables: {
-        input: {
-          branch: { repositoryNameWithOwner: 'acme/repo', branchName: 'main' },
-          fileChanges: { additions: [{ path: 'big.txt', contents: 'A'.repeat(300 * 1024) }] },
-        },
-      },
-    });
-    const redeem = vi.fn().mockResolvedValue({
-      success: true,
-      authorization: 'Bearer synthetic-scoped-token',
-    });
-    const forward = vi.fn(async (request: Request) =>
-      Response.json({ size: (await request.text()).length })
-    );
-    vi.stubGlobal('fetch', forward);
-
-    const response = await forwardResolvedScmCapability(
-      new Request('https://api.github.com/graphql', {
-        method: 'POST',
-        headers: {
-          Authorization: 'Bearer kgh2.resolved',
-          'Content-Type': 'application/json',
-        },
-        body: largePayload,
-      }),
-      { redeemGitHubSessionCapability: redeem },
-      { provider: 'github', capability: 'kgh2.resolved' },
-      'trusted-container'
-    );
-
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ size: largePayload.length });
-    expect(redeem).toHaveBeenCalledExactlyOnceWith({
-      capability: 'kgh2.resolved',
-      outboundContainerId: 'trusted-container',
-      requestMethod: 'POST',
-      requestUrl: 'https://api.github.com/graphql',
-      requestContentType: 'application/json',
-      requestBody: new TextEncoder().encode(largePayload),
-    });
   });
 });

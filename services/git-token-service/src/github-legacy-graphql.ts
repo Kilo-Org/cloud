@@ -11,10 +11,10 @@ import {
   type ValueNode,
 } from 'graphql';
 import { z } from 'zod';
-import { MAX_GITHUB_LEGACY_GRAPHQL_BYTES } from '@kilocode/worker-utils/scm-capability-contract';
 import { decodePathnameIteratively } from './github-legacy-policy.js';
 
 export type LegacyGitHubGraphqlFailureReason =
+  | 'missing_graphql_body'
   | 'invalid_upstream_request'
   | 'repository_mismatch'
   | 'operation_not_allowed';
@@ -23,11 +23,14 @@ export type LegacyGitHubGraphqlDecision =
   | { allowed: true; repositoryNodeIds: string[] }
   | { allowed: false; reason: LegacyGitHubGraphqlFailureReason };
 
+/** Matches MAX_GITHUB_LEGACY_GRAPHQL_BYTES in @kilocode/worker-utils/scm-capability-contract. */
+export const MAX_LEGACY_GRAPHQL_BODY_BYTES = 3 * 1024 * 1024;
 const MAX_GRAPHQL_QUERY_CHARS = 65_536;
 const MAX_GRAPHQL_TOKENS = 4096;
 const MAX_SELECTION_DEPTH = 32;
 const MAX_SELECTION_FIELDS = 512;
 const MAX_INPUT_INSPECTION_DEPTH = 16;
+export const MAX_INPUT_INSPECTION_NODES = 4096;
 
 const requestSchema = z
   .object({
@@ -50,8 +53,13 @@ const FORBIDDEN_ORGANIZATION_FIELDS: Record<string, true> = {
   projectsV2: true,
   repositories: true,
   samlIdentityProvider: true,
+  team: true,
+  teams: true,
 };
-const inputObjectSchema = z.record(z.string(), z.unknown());
+const ALLOWED_SEARCH_TYPES: Record<string, true> = {
+  ISSUE: true,
+  ISSUE_ADVANCED: true,
+};
 const createCommitBranchSchema = z.object({
   branch: z.object({
     repositoryNameWithOwner: z.unknown().optional(),
@@ -67,19 +75,26 @@ function deny(reason: LegacyGitHubGraphqlFailureReason): LegacyGitHubGraphqlDeci
   return { allowed: false, reason };
 }
 
-function parseJsonBody(contentType: string | undefined, body: Uint8Array | undefined): unknown {
+function parseJsonBody(
+  contentType: string | undefined,
+  body: Uint8Array | undefined
+): { ok: true; value: unknown } | { ok: false; reason: 'missing_graphql_body' | 'invalid_upstream_request' } {
+  if (!body || body.byteLength === 0) {
+    return { ok: false, reason: 'missing_graphql_body' };
+  }
   if (
     contentType?.split(';', 1)[0].trim().toLowerCase() !== 'application/json' ||
-    !body ||
-    body.byteLength === 0 ||
-    body.byteLength > MAX_GITHUB_LEGACY_GRAPHQL_BYTES
+    body.byteLength > MAX_LEGACY_GRAPHQL_BODY_BYTES
   ) {
-    return undefined;
+    return { ok: false, reason: 'invalid_upstream_request' };
   }
   try {
-    return JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(body));
+    return {
+      ok: true,
+      value: JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(body)),
+    };
   } catch {
-    return undefined;
+    return { ok: false, reason: 'invalid_upstream_request' };
   }
 }
 
@@ -124,22 +139,17 @@ function isRepositoryBoundSearchQuery(
   repository: { owner: string; repo: string }
 ): boolean {
   if (typeof value !== 'string') return false;
+  // Reject quotes and parentheses so qualifiers cannot be smuggled inside phrases or grouped boolean clauses.
+  if (/["'()]/.test(value)) return false;
   const expected = `repo:${repository.owner}/${repository.repo}`;
   let hasExpectedRepo = false;
   for (const rawToken of value.trim().split(/\s+/)) {
     if (!rawToken) continue;
     const token = rawToken.toLowerCase();
-    if (token === 'or') return false;
-    if (token.startsWith('-repo:') || token.startsWith('-org:') || token.startsWith('-user:')) {
-      return false;
-    }
-    if (token.startsWith('repo:')) {
+    if (token === 'or' || token === 'not') return false;
+    if (/(?:repo|org|user|owner):/.test(token)) {
       if (token !== expected) return false;
       hasExpectedRepo = true;
-      continue;
-    }
-    if (token.startsWith('org:') || token.startsWith('user:') || token.startsWith('owner:')) {
-      return false;
     }
   }
   return hasExpectedRepo;
@@ -168,57 +178,77 @@ function isRepositoryResourceUrl(
 }
 
 /**
- * Inspects mutation arguments and input objects for repository-binding fields.
- * Does not filter by mutation name so gh, gh-stack, and wrapper mutations
- * (including createCommitOnBranch) keep working when bound to the session repo.
+ * Inspects mutation arguments and input objects for repository-binding fields
+ * under a strict depth and node-visit budget. Does not filter by mutation name
+ * so gh, gh-stack, and wrapper mutations (including createCommitOnBranch) keep
+ * working when bound to the session repository.
  */
 function inspectMutationInput(
   value: unknown,
   repository: { owner: string; repo: string },
   repositoryNodeIds: Set<string>,
+  budget: { visited: number },
   depth = 0
 ): LegacyGitHubGraphqlFailureReason | null {
-  if (depth > MAX_INPUT_INSPECTION_DEPTH) return 'invalid_upstream_request';
+  if (++budget.visited > MAX_INPUT_INSPECTION_NODES || depth > MAX_INPUT_INSPECTION_DEPTH) {
+    return 'invalid_upstream_request';
+  }
+  if (typeof value !== 'object' || value === null) return null;
   if (Array.isArray(value)) {
     for (const item of value) {
-      const failure = inspectMutationInput(item, repository, repositoryNodeIds, depth + 1);
+      const failure = inspectMutationInput(item, repository, repositoryNodeIds, budget, depth + 1);
       if (failure !== null) return failure;
     }
     return null;
   }
-  const parsedObject = inputObjectSchema.safeParse(value);
-  if (!parsedObject.success) return null;
-  const record = parsedObject.data;
 
-  if (Object.hasOwn(record, 'organizationId') || Object.hasOwn(record, 'enterpriseId')) {
-    return 'operation_not_allowed';
-  }
-  if (Object.hasOwn(record, 'repositoryNameWithOwner')) {
-    if (!isMatchingNameWithOwner(record.repositoryNameWithOwner, repository)) {
-      return 'repository_mismatch';
-    }
-  }
-  if (Object.hasOwn(record, 'repositoryId')) {
-    const id = record.repositoryId;
-    if (typeof id !== 'string' || id.length === 0) return 'invalid_upstream_request';
-    repositoryNodeIds.add(id);
-  }
-  if (Object.hasOwn(record, 'owner') && Object.hasOwn(record, 'name')) {
-    if (!isMatchingRepositoryPair(record.owner, record.name, repository)) {
-      return 'repository_mismatch';
-    }
-  }
-  if (Object.hasOwn(record, 'repositoryOwner') && Object.hasOwn(record, 'repositoryName')) {
-    if (!isMatchingRepositoryPair(record.repositoryOwner, record.repositoryName, repository)) {
-      return 'repository_mismatch';
-    }
-  }
+  let hasOwner = false;
+  let ownerValue: unknown;
+  let hasName = false;
+  let nameValue: unknown;
+  let hasRepositoryOwner = false;
+  let repositoryOwnerValue: unknown;
+  let hasRepositoryName = false;
+  let repositoryNameValue: unknown;
 
-  for (const child of Object.values(record)) {
-    if (typeof child === 'object' && child !== null) {
-      const failure = inspectMutationInput(child, repository, repositoryNodeIds, depth + 1);
+  for (const [key, entry] of Object.entries(value)) {
+    if (++budget.visited > MAX_INPUT_INSPECTION_NODES) return 'invalid_upstream_request';
+    if (key === 'organizationId' || key === 'enterpriseId') {
+      return 'operation_not_allowed';
+    }
+    if (key === 'repositoryNameWithOwner') {
+      if (!isMatchingNameWithOwner(entry, repository)) return 'repository_mismatch';
+    } else if (key === 'repositoryId') {
+      if (typeof entry !== 'string' || entry.length === 0) return 'invalid_upstream_request';
+      repositoryNodeIds.add(entry);
+    } else if (key === 'owner') {
+      hasOwner = true;
+      ownerValue = entry;
+    } else if (key === 'name') {
+      hasName = true;
+      nameValue = entry;
+    } else if (key === 'repositoryOwner') {
+      hasRepositoryOwner = true;
+      repositoryOwnerValue = entry;
+    } else if (key === 'repositoryName') {
+      hasRepositoryName = true;
+      repositoryNameValue = entry;
+    }
+    if (typeof entry === 'object' && entry !== null) {
+      const failure = inspectMutationInput(entry, repository, repositoryNodeIds, budget, depth + 1);
       if (failure !== null) return failure;
     }
+  }
+
+  if (hasOwner && hasName && !isMatchingRepositoryPair(ownerValue, nameValue, repository)) {
+    return 'repository_mismatch';
+  }
+  if (
+    hasRepositoryOwner &&
+    hasRepositoryName &&
+    !isMatchingRepositoryPair(repositoryOwnerValue, repositoryNameValue, repository)
+  ) {
+    return 'repository_mismatch';
   }
   return null;
 }
@@ -230,14 +260,15 @@ function inspectMutationInput(
  * operation or mutation names because gh, gh-stack, and wrapper callers send
  * varied operations (including createCommitOnBranch). Instead, it enforces
  * session-repository binding on every repository selector and mutation input
- * and blocks cross-repository or organization-member traversal.
+ * and blocks cross-repository or organization-member/team traversal at every depth.
  */
 export function authorizeLegacyGitHubGraphql(
   input: { contentType?: string; body?: Uint8Array },
   repository: { owner: string; repo: string }
 ): LegacyGitHubGraphqlDecision {
-  const rawBody = parseJsonBody(input.contentType, input.body);
-  const request = requestSchema.safeParse(rawBody);
+  const parsedBody = parseJsonBody(input.contentType, input.body);
+  if (!parsedBody.ok) return deny(parsedBody.reason);
+  const request = requestSchema.safeParse(parsedBody.value);
   if (!request.success) return deny('invalid_upstream_request');
 
   try {
@@ -299,6 +330,7 @@ export function authorizeLegacyGitHubGraphql(
 
     let fieldCount = 0;
     const repositoryNodeIds = new Set<string>();
+    const inputBudget = { visited: 0 };
 
     const walkSelection = (
       selectionSet: SelectionSetNode,
@@ -347,6 +379,38 @@ export function authorizeLegacyGitHubGraphql(
       );
     };
 
+    /**
+     * RepositoryOwner is a union interface of User | Organization. Allow only scalar identity
+     * fields and the single session repository(name: <repo>), so neither personal User accounts
+     * (starredRepositories, topRepositories, gists, organizations, issues, pullRequests) nor
+     * Organization accounts (membersWithRole, teams, repositories, etc.) can traverse elsewhere.
+     */
+    const checkRepositoryOwnerSelection = (
+      selectionSet: SelectionSetNode | undefined,
+      depth: number,
+      activeFragments: Set<string>
+    ): LegacyGitHubGraphqlFailureReason | null => {
+      if (!selectionSet) return null;
+      return walkSelection(selectionSet, depth, activeFragments, field => {
+        const name = field.name.value;
+        if (Object.hasOwn(FORBIDDEN_ORGANIZATION_FIELDS, name)) return 'operation_not_allowed';
+        if (name === 'repository') {
+          const args = readArguments(field.arguments);
+          if (
+            typeof args.name !== 'string' ||
+            !REPO_SEGMENT.test(args.name) ||
+            args.name.toLowerCase() !== repository.repo
+          ) {
+            return 'repository_mismatch';
+          }
+          if (args.followRenames === true) return 'operation_not_allowed';
+          return checkNestedSelection(field.selectionSet, depth + 1, activeFragments);
+        }
+        if (field.selectionSet) return 'operation_not_allowed';
+        return null;
+      });
+    };
+
     const checkOrganizationSelection = (
       selectionSet: SelectionSetNode | undefined,
       depth: number,
@@ -379,6 +443,9 @@ export function authorizeLegacyGitHubGraphql(
       if (!selectionSet) return null;
       return walkSelection(selectionSet, depth, activeFragments, field => {
         const name = field.name.value;
+        // Enforce forbidden organization/member/team fields at every depth (including
+        // repository.owner ... on Organization, node(id:) ... on Organization, and fragments).
+        if (Object.hasOwn(FORBIDDEN_ORGANIZATION_FIELDS, name)) return 'operation_not_allowed';
         if (name === 'repository' && field.arguments && field.arguments.length > 0) {
           const args = readArguments(field.arguments);
           if (Object.hasOwn(args, 'owner') || Object.hasOwn(args, 'name')) {
@@ -396,8 +463,26 @@ export function authorizeLegacyGitHubGraphql(
           }
           if (args.followRenames === true) return 'operation_not_allowed';
         }
-        if (name === 'organization' || name === 'repositoryOwner') {
+        if (name === 'organization') {
+          if (field.arguments && field.arguments.length > 0) {
+            const args = readArguments(field.arguments);
+            if (typeof args.login !== 'string' || args.login.toLowerCase() !== repository.owner) {
+              return 'repository_mismatch';
+            }
+          }
           return checkOrganizationSelection(field.selectionSet, depth + 1, activeFragments);
+        }
+        if (name === 'repositoryOwner') {
+          if (field.arguments && field.arguments.length > 0) {
+            const args = readArguments(field.arguments);
+            if (typeof args.login !== 'string' || args.login.toLowerCase() !== repository.owner) {
+              return 'repository_mismatch';
+            }
+          }
+          return checkRepositoryOwnerSelection(field.selectionSet, depth + 1, activeFragments);
+        }
+        if (name === 'owner') {
+          return checkRepositoryOwnerSelection(field.selectionSet, depth + 1, activeFragments);
         }
         return checkNestedSelection(field.selectionSet, depth + 1, activeFragments);
       });
@@ -420,13 +505,22 @@ export function authorizeLegacyGitHubGraphql(
         if (args.followRenames === true) return 'operation_not_allowed';
         return checkNestedSelection(field.selectionSet, 1, new Set());
       }
-      if (name === 'organization' || name === 'repositoryOwner') {
+      if (name === 'organization') {
         if (typeof args.login !== 'string' || args.login.toLowerCase() !== repository.owner) {
           return 'repository_mismatch';
         }
         return checkOrganizationSelection(field.selectionSet, 1, new Set());
       }
+      if (name === 'repositoryOwner') {
+        if (typeof args.login !== 'string' || args.login.toLowerCase() !== repository.owner) {
+          return 'repository_mismatch';
+        }
+        return checkRepositoryOwnerSelection(field.selectionSet, 1, new Set());
+      }
       if (name === 'search') {
+        if (typeof args.type !== 'string' || !Object.hasOwn(ALLOWED_SEARCH_TYPES, args.type)) {
+          return 'operation_not_allowed';
+        }
         if (!isRepositoryBoundSearchQuery(args.query, repository)) {
           return 'repository_mismatch';
         }
@@ -464,7 +558,7 @@ export function authorizeLegacyGitHubGraphql(
           return 'invalid_upstream_request';
         }
       }
-      const inputFailure = inspectMutationInput(args, repository, repositoryNodeIds);
+      const inputFailure = inspectMutationInput(args, repository, repositoryNodeIds, inputBudget);
       if (inputFailure !== null) return inputFailure;
       return checkNestedSelection(field.selectionSet, 1, new Set());
     };

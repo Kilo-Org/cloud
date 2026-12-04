@@ -62,7 +62,7 @@ const sessionRepositoryPermissionInputSchema = z.object({
   workflows: z.literal('write').optional(),
 });
 
-type RepositoryPermissions = {
+export type SessionRepositoryPermissions = {
   actions?: 'read';
   checks?: 'read';
   contents?: 'read' | 'write';
@@ -73,14 +73,15 @@ type RepositoryPermissions = {
   statuses?: 'read';
   workflows?: 'write';
 };
+type RepositoryPermissions = SessionRepositoryPermissions;
 
-function narrowSessionRepositoryPermissions(
+export function narrowSessionRepositoryPermissions(
   installationPermissions: Record<string, unknown> | null
-): RepositoryPermissions | null {
+): SessionRepositoryPermissions | null {
   const parsed = sessionRepositoryPermissionInputSchema.safeParse(installationPermissions);
   if (!parsed.success) return null;
   const granted = parsed.data;
-  const narrowed: RepositoryPermissions = {};
+  const narrowed: SessionRepositoryPermissions = {};
   if (granted.actions !== undefined)
     narrowed.actions = SESSION_REPOSITORY_PERMISSION_CEILING.actions;
   if (granted.checks !== undefined) narrowed.checks = SESSION_REPOSITORY_PERMISSION_CEILING.checks;
@@ -245,13 +246,11 @@ export class GitHubTokenService {
     );
   }
 
-  private async getRepositoryOnlyTokenForSelection(
+  async resolveSessionRepositoryPermissions(
     installationId: string,
     appType: GitHubAppType,
-    installationPermissions: Record<string, unknown> | null,
-    selection: { repositoryNames: string[] } | { repositoryIds: number[] },
-    selectionKey: string
-  ): Promise<string> {
+    installationPermissions: Record<string, unknown> | null
+  ): Promise<SessionRepositoryPermissions> {
     const numericId = this.validateInstallationId(installationId);
     if (installationPermissions === null || Object.keys(installationPermissions).length === 0) {
       try {
@@ -269,6 +268,22 @@ export class GitHubTokenService {
     if (!permissions) {
       throw new GitHubRepositoryPermissionsUnavailableError();
     }
+    return permissions;
+  }
+
+  private async getRepositoryOnlyTokenForSelection(
+    installationId: string,
+    appType: GitHubAppType,
+    installationPermissions: Record<string, unknown> | null,
+    selection: { repositoryNames: string[] } | { repositoryIds: number[] },
+    selectionKey: string
+  ): Promise<string> {
+    const numericId = this.validateInstallationId(installationId);
+    const permissions = await this.resolveSessionRepositoryPermissions(
+      installationId,
+      appType,
+      installationPermissions
+    );
     const permissionKey = createHash('sha256').update(JSON.stringify(permissions)).digest('hex');
     const cacheKey = `${installationId}:${appType}:${selectionKey}:repository-only:v2:${permissionKey}`;
     const cached = await this.getCachedToken(cacheKey);

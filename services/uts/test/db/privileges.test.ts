@@ -131,6 +131,21 @@ const UPDATE_COLUMN: Partial<Record<string, string>> = {
   workflow_grants: 'purpose',
 };
 
+const SSO_COLUMN_GRANTS = {
+  accounts: { UPDATE: ['id'] },
+  sso_connections: {
+    INSERT: ['org_id', 'workos_connection_id', 'workos_organization_id'],
+    UPDATE: ['org_id', 'workos_organization_id', 'status', 'updated_at'],
+  },
+  sso_domains: { INSERT: ['org_id', 'domain', 'status', 'verified_at'] },
+  org_sso_policies: {
+    INSERT: ['org_id', 'enforcement', 'event_version', 'updated_at'],
+    UPDATE: ['enforcement', 'event_version', 'updated_at'],
+  },
+  org_memberships: { UPDATE: ['account_id'] },
+  web_organization_authority_holds: { UPDATE: ['state', 'effect'] },
+};
+
 let db: TestDatabase;
 let todayPartition: string;
 
@@ -443,7 +458,7 @@ describe.each(['uts_app_a', 'uts_app_b'] as const)('app login %s', login => {
     );
   });
 
-  it.each(FUNCTION_WRITTEN_TABLES)(
+  it.each(FUNCTION_WRITTEN_TABLES.filter(table => !(table in SSO_COLUMN_GRANTS)))(
     'cannot insert, update or delete uts.%s directly, only read it',
     async table => {
       const app = await db.connect(login);
@@ -704,6 +719,14 @@ describe('table privileges', () => {
         'sso_organization_id', 'parent_grant_id', 'derivation_scope'].map(column =>
           app(`uts.work_sources(${column})`, 'INSERT')
       ),
+      ...Object.entries(SSO_COLUMN_GRANTS).flatMap(([table, grants]) =>
+        Object.entries(grants).flatMap(([privilege, columns]) =>
+          columns.map(column => app(`uts.${table}(${column})`, privilege))
+        )
+      ),
+      app('uts.sso_domains', 'DELETE'),
+      ...['SELECT', 'INSERT'].map(privilege => app('uts.web_organization_authority_holds', privilege)),
+      ...['SELECT', 'INSERT', 'DELETE'].map(privilege => app('uts.web_organization_authority_domains', privilege)),
       ...views.rows.map(view => ({
         grantee: 'uts_reader',
         relation: `uts_read.${view.relname}`,

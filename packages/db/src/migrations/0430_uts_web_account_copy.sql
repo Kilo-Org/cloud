@@ -10,7 +10,7 @@ WITH email_effects AS (
   UNION ALL
   SELECT intent.subject, (effect->'body'->>'source_version')::bigint, effect->'body'
   FROM web_uts_authority.uts_web_authority_intents AS intent
-  CROSS JOIN LATERAL jsonb_array_elements(intent.request->'prepare'->'effects') AS effect
+  CROSS JOIN LATERAL jsonb_array_elements(coalesce(intent.request->'prepare', intent.request)->'effects') AS effect
   WHERE intent.phase = 'committed' AND effect->>'kind' = 'email'
 ), latest AS (
   SELECT DISTINCT ON (subject) subject, body

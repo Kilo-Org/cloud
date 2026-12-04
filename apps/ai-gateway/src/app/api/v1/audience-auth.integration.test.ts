@@ -280,7 +280,13 @@ describe('gateway models audience authentication', () => {
       const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
       mockUtsTransport.mockReturnValue({
         status: 'configured',
-        transport: fixture.transport({ list: emptyRevocationList(), available: true }),
+        transport: {
+          ...fixture.transport({ list: emptyRevocationList(), available: true }),
+          scopeRegistry: (audience, scope) =>
+            audience === KILO_GATEWAY_AUDIENCE && scope === INFERENCE_SCOPE
+              ? { requiresSession: false, patEligible: true }
+              : null,
+        },
       });
       const claims = { sub: user.id, aud: KILO_GATEWAY_AUDIENCE, scope: INFERENCE_SCOPE };
       const tokenCases = [

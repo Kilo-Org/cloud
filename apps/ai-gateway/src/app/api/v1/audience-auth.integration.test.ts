@@ -2,7 +2,7 @@ let currentHeaders = new Headers();
 const mockHeaders = jest.fn(() => currentHeaders);
 const mockGetServerSession = jest.fn();
 const mockUtsTransport = jest.fn<UtsEnvironmentTransportConfig, []>();
-const mockPatLookup = jest.fn<PatLookupBinding['lookup']>();
+const mockPatLookup = jest.fn<Promise<unknown>, Parameters<PatLookupBinding['lookup']>>();
 let mockReplicaSelectOverride: (() => never) | undefined;
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => {

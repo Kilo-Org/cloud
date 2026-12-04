@@ -16,6 +16,13 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   logExceptInTest: (...args: unknown[]) => mockLogExceptInTest(...args),
 }));
 
+jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => {
+  const actual = jest.requireActual<typeof browserSessions>(
+    '@kilocode/web-shared/lib/uts-bff/browser-session'
+  );
+  return { ...actual, browserSessionSetup: jest.fn(actual.browserSessionSetup) };
+});
+
 jest.mock('@/lib/code-reviews/client/code-review-worker-client', () => ({
   codeReviewWorkerClient: {
     cancelReview: (...args: unknown[]) => mockCancelReview(...args),
@@ -69,6 +76,7 @@ jest.mock('@/lib/bot-users/bot-user-service', () => {
 jest.mock('@/lib/integrations/gitlab-service', () => ({
   getValidGitLabToken: (...args: unknown[]) => mockGetValidGitLabToken(...args),
   isGitLabCredentialConnected: (...args: unknown[]) => mockIsGitLabCredentialConnected(...args),
+  enrollSelectedGitLabProjects: jest.fn(),
 }));
 
 jest.mock('@/lib/r2/cli-sessions', () => ({
@@ -95,6 +103,7 @@ jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => ({
 }));
 
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import * as browserSessions from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { verifyOrgOwnsSessionV2ByCloudAgentId } from '@/lib/cloud-agent/session-ownership';
 import type { SessionSnapshot } from '@/lib/session-ingest-client';
 import type { SuccessResult } from '@kilocode/web-shared/lib/maybe-result';
@@ -124,6 +133,7 @@ import {
   organizations,
   platform_access_token_credentials,
   platform_integrations,
+  work_grant_root_retirements,
   type Organization,
   type User,
 } from '@kilocode/db/schema';
@@ -2565,6 +2575,105 @@ describe('review agent config REVIEW.md setting', () => {
       'https://gitlab.com'
     );
     expect(result.webhookSync).toEqual({ created: 0, updated: 0, deleted: 0, errors: [] });
+  });
+
+  it('saves ordinary settings without resuming an enabled reviewer whose grant is missing', async () => {
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      CODE_REVIEW_WORK_GRANT_ISSUER: 'uts',
+    });
+    const seed = {
+      owned_by_user_id: testUser.id,
+      platform: 'gitlab',
+      integration_type: 'oauth',
+      integration_status: 'active',
+      repositories_synced_at: new Date().toISOString(),
+      repositories: [{ id: 101, name: 'first', full_name: 'fixture/first', private: true }],
+    } as const;
+    try {
+      await db
+        .insert(platform_integrations)
+        .values({ ...seed, repositories: [...seed.repositories] });
+      const [config] = await db
+        .insert(agent_configs)
+        .values({
+          agent_type: 'code_review',
+          platform: 'gitlab',
+          owned_by_user_id: testUser.id,
+          is_enabled: true,
+          created_by: testUser.id,
+          config: { repository_selection_mode: 'selected', selected_repository_ids: [101] },
+        })
+        .returning();
+      const caller = await createCallerForUser(testUser.id);
+      await caller.personalReviewAgent.patchReviewConfig({
+        platform: 'gitlab',
+        customInstructions: 'Check tests',
+      });
+      const saved = await db.query.agent_configs.findFirst({
+        where: eq(agent_configs.id, config.id),
+      });
+      expect(saved?.config).toMatchObject({
+        custom_instructions: 'Check tests',
+        selected_repository_ids: [101],
+      });
+      expect(saved?.runtime_state?.uts_work_grants).toBeUndefined();
+    } finally {
+      env.restore();
+    }
+  });
+
+  it('still removes the GitLab project webhook after immediate root publication fails', async () => {
+    const deployment = jest.mocked(browserSessions.browserSessionSetup).mockReturnValueOnce(null);
+    const [integration] = await db
+      .insert(platform_integrations)
+      .values({
+        owned_by_user_id: testUser.id,
+        platform: 'gitlab',
+        integration_type: 'oauth',
+        integration_status: 'active',
+        metadata: { webhook_secret: 'fixture-webhook' },
+      })
+      .returning();
+    const grant = crypto.randomUUID();
+    const target = `review-installation:${integration.id}`;
+    await db.insert(agent_configs).values({
+      agent_type: 'code_review',
+      platform: 'gitlab',
+      owned_by_user_id: testUser.id,
+      is_enabled: true,
+      created_by: testUser.id,
+      config: { repository_selection_mode: 'selected', selected_repository_ids: [101, 202] },
+      runtime_state: {
+        uts_work_grants: { [target]: grant },
+        uts_work_grant_integrations: { [target]: integration.id },
+      },
+    });
+    const retirement = eq(work_grant_root_retirements.grant_id, grant);
+    try {
+      const caller = await createCallerForUser(testUser.id);
+      await caller.personalReviewAgent.saveReviewConfig({
+        platform: 'gitlab',
+        reviewStyle: 'balanced',
+        focusAreas: [],
+        modelSlug: 'test-model',
+        selectedRepositoryIds: [101],
+      });
+      expect(mockSyncWebhooksForRepositories).toHaveBeenLastCalledWith(
+        'gitlab-token',
+        { secret: 'fixture-webhook', integrationId: integration.id },
+        [101],
+        [101, 202],
+        {},
+        'https://gitlab.com'
+      );
+      const queued = await db.query.work_grant_root_retirements.findFirst({ where: retirement });
+      expect(queued).toMatchObject({ grant_id: grant, target });
+      expect(Date.parse(queued?.due_at ?? '')).toBeGreaterThan(Date.now());
+    } finally {
+      deployment.mockClear();
+      await db.delete(work_grant_root_retirements).where(retirement);
+    }
   });
 });
 

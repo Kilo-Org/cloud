@@ -40,6 +40,7 @@ import type {
 } from '../../control-plane/session/session-do.js';
 import type { MessageResultRPCResponse } from '../../session/message-result.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
+import { authorizeBotExecution } from './session-execution.js';
 import { getPgDb } from '../../db/pg.js';
 import { cli_sessions_v2, organization_memberships, organizations } from '@kilocode/db/schema';
 import {
@@ -787,6 +788,7 @@ export function createSessionManagementHandlers() {
             kiloUserId: userId,
             cloudAgentSessionId: sessionId,
           });
+          await authorizeBotExecution(ctx, sessionId, 'health');
 
           const getStub = () => getSandboxSessionStub(env, userId, sessionId);
 

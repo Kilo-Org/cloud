@@ -67,3 +67,38 @@ it('terminates a hung exchange at its deadline without another request and ignor
     vi.useRealTimers();
   }
 });
+
+it('keys each invoke target separately and passes it to the exchange', async () => {
+  const subject = {
+    subjectToken: 'subject',
+    tokenId: 'token',
+    sid: 'sid',
+    expiresAt: Date.now() / 1000 + 600,
+  };
+  const authorizer = createKiloApiAuthorizer();
+  const delegation = vi.fn(
+    async (request: KiloApiDelegationRequest): Promise<KiloApiDelegationResult> => ({
+      status: 'issued',
+      accessToken: request.target ?? 'read',
+      expiresInSeconds: 300,
+    })
+  );
+
+  await expect(authorizer.authorization(subject, delegation, 'models.list')).resolves.toBe(
+    'Bearer models.list'
+  );
+  await expect(authorizer.authorization(subject, delegation, 'models.list')).resolves.toBe(
+    'Bearer models.list'
+  );
+  await expect(authorizer.authorization(subject, delegation, 'user.getMe')).resolves.toBe(
+    'Bearer user.getMe'
+  );
+  await expect(authorizer.authorization(subject, delegation)).resolves.toBe('Bearer read');
+
+  expect(delegation).toHaveBeenCalledTimes(3);
+  expect(delegation.mock.calls.map(call => call[0].target)).toEqual([
+    'models.list',
+    'user.getMe',
+    undefined,
+  ]);
+});

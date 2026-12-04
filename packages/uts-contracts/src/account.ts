@@ -2,19 +2,15 @@ import { z } from 'zod';
 import { UtsAudienceSchema, UtsScopeSchema } from './token';
 
 /**
- * The UTS account API for personal access tokens and org bot keys (design 5.3, 5.5, 5.8), the PAT
- * probe route, and the PAT lookup that verifiers call (design 7). Every route is on the issuer
- * origin. The account API takes a UTS access token for the `uts` audience that names its grant
- * (`sid`); a PAT is refused there, because a PAT names no session.
+ * The UTS account API manages personal access tokens and org bot keys. It requires a session-bound
+ * UTS access token; a PAT is not accepted. The Gateway uses the separate hash-only lookup.
  */
 
-/** RFC 9728 protected-resource metadata of the account API and the probe route. */
+/** RFC 9728 protected-resource metadata of the account API. */
 export const UTS_PROTECTED_RESOURCE_METADATA_PATH = '/.well-known/oauth-protected-resource';
 export const UTS_PATS_PATH = '/account/pats';
 /** `/account/orgs/<org id>/bot-keys`, and `/<key id>` and `/<key id>/keep` below it. */
 export const UTS_ORGS_PATH = '/account/orgs';
-/** Answers who the PAT in `Authorization: Bearer` belongs to; the PAT needs `uts:probe.read`. */
-export const UTS_PAT_PROBE_PATH = '/probe/pat';
 
 /** Design 5.3: a PAT and an org bot key live 90 days unless the request asks for less or more. */
 export const UTS_CREDENTIAL_DEFAULT_LIFETIME_DAYS = 90;
@@ -117,16 +113,6 @@ export type BotKeySummary = z.infer<typeof BotKeySummarySchema>;
 export const BotKeyListSchema = z.strictObject({ bot_keys: z.array(BotKeySummarySchema) });
 export type BotKeyList = z.infer<typeof BotKeyListSchema>;
 
-/** The probe route's answer for a live PAT. */
-export const PatProbeResponseSchema = z.strictObject({
-  sub: z.string().min(1),
-  pat_id: z.uuid(),
-  audience: UtsAudienceSchema,
-  scope: UtsScopeSchema,
-  org: z.uuid().nullable(),
-});
-export type PatProbeResponse = z.infer<typeof PatProbeResponseSchema>;
-
 /**
  * The PAT lookup (design 7). A Worker verifier calls the mint Worker's named entrypoint
  * `UTS_PAT_LOOKUP_ENTRYPOINT` through a service binding whose `props.caller` names it; the mint
@@ -136,7 +122,12 @@ export type PatProbeResponse = z.infer<typeof PatProbeResponseSchema>;
  */
 export const UTS_PAT_LOOKUP_ENTRYPOINT = 'PatLookup';
 
+/** HTTPS lookup for verifiers that cannot use the Worker binding. */
+export const UTS_PAT_LOOKUP_PATH = '/internal/pats/lookup';
+
 export const PatHashSchema = z.string().regex(/^[0-9a-f]{64}$/);
+
+export const PatLookupRequestSchema = z.strictObject({ hash: PatHashSchema });
 
 /** What UTS holds for a live PAT: one audience and one scope; `expiresAt` in seconds. */
 export const UtsPatRecordSchema = z.strictObject({
@@ -166,5 +157,8 @@ export type UtsPatLookupResult = z.infer<typeof UtsPatLookupResultSchema>;
 /**
  * The `PatLookup` entrypoint as a verifier's binding exposes it. The result crosses a deploy
  * boundary, so the caller validates it with `UtsPatLookupResultSchema` and then disposes it.
+ * `signal` is the verifier's own lookup deadline: a binding that talks over HTTPS passes it into
+ * its fetch, its body read and its credential wait, and a Worker entrypoint ignores it and answers
+ * over its hash-only RPC.
  */
-export type PatLookupBinding = { lookup(hash: string): Promise<unknown> };
+export type PatLookupBinding = { lookup(hash: string, signal?: AbortSignal): Promise<unknown> };

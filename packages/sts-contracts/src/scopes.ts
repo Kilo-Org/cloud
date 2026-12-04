@@ -507,9 +507,9 @@ export const STS_NOTIFICATIONS_INTERNAL_CALL = {
  * `packages/web-shared/src/lib/ai-gateway/enkrypt-guardrail/usage.ts`) calls it through
  * `sendOrganizationLowBalanceAlert` in
  * `packages/web-shared/src/lib/organizations/organization-usage.ts` when an organization crosses its
- * minimum balance. At cutover the receiver must accept it for kind `low_balance` only; today the
- * route checks only `X-Internal-Secret`. The web app's own low-balance dispatches stay under
- * `notifications:internal.call`.
+ * minimum balance. The receiver admits it on its own STS-only contract, for kind `low_balance`
+ * only, with exactly the `ai-gateway` workload. The web app's own low-balance dispatches stay
+ * under `notifications:internal.call`.
  */
 export const STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH = {
   audience: 'notifications',
@@ -609,12 +609,8 @@ export const STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE = {
 
 /**
  * Prepares a Cloud Agent session through the internal `prepareSession` tRPC procedure
- * (`services/cloud-agent-next/src/router/handlers/session-prepare.ts`). Only the `web` and
- * `kilo-code-review-worker` workloads may send it: the web app's `CloudAgentNextClient`
- * (`apps/web/src/lib/cloud-agent-next/cloud-agent-client.ts`) and the Code Review Worker's
- * `CodeReviewOrchestrator` (`services/code-review-infra/src/code-review-orchestrator.ts`).
- * Security Auto Analysis and Webhook Agent Ingest reach the procedure over a service binding,
- * outside STS.
+ * (`services/cloud-agent-next/src/router/handlers/session-prepare.ts`). The receiver admits web,
+ * Code Review, and Webhook Agent Ingest. Security Auto Analysis still uses its existing path.
  */
 export const STS_CLOUD_AGENT_NEXT_SESSION_PREPARE = {
   audience: 'cloud-agent-next',
@@ -651,9 +647,8 @@ export const STS_CLOUD_AGENT_NEXT_SESSION_CLEANUP = {
  * Skips Cloud Agent's balance check (`x-skip-balance-check`). The caller asserts that the session
  * does not bill the Kilo balance, an authority separate from the action's own. The scope is not
  * tied to a session or an owner: it names only the calling workload. STS policy decides which
- * workloads can mint it; today `web` and `kilo-code-review-worker`. Under STS (decisions M243 and
- * M246), the token grants no new authority: it only replaces the legacy internal key as the proof
- * where a bypass exists today.
+ * workloads can mint it. The token grants no new authority: it replaces the legacy internal key
+ * as the proof where the legacy path permits a bypass.
  * - (1) In a request with an STS action token, which today means only `session.prepare` through
  *   the authority preflight, the bypass token's workload must equal the action token's workload.
  *   `updateSession` never reads `x-skip-balance-check`, so a bypass sent with `session.update`
@@ -673,7 +668,8 @@ export const STS_CLOUD_AGENT_NEXT_SESSION_CLEANUP = {
  *   `router/handlers/session-creation-preflight.ts`. The two public Kilo prompt mutations in
  *   `kilo-facade/user-kilo-facade.ts` always refuse `x-skip-balance-check` with a 400 (M246), for
  *   every caller, a valid bypass token included; they are not token-check points.
- * Webhook Agent Ingest sends the bypass over a service binding, outside STS.
+ * Webhook Agent Ingest's token is accepted only for a single, non-batched
+ * `initiateFromKilocodeSessionV2` with customer authorization.
  */
 export const STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS = {
   audience: 'cloud-agent-next',
@@ -763,6 +759,11 @@ export const STS_CLOUD_AGENT_NEXT_WIDGET_APPROVAL_KEY_READ = {
   scope: 'cloud-agent-next:widget-approval-key.read',
 } as const;
 
+export const STS_CLOUD_AGENT_NEXT_ORG_PENDING_INTERACTIONS_FORWARD = {
+  audience: 'cloud-agent-next',
+  scope: 'cloud-agent-next:org-pending-interactions.forward',
+} as const;
+
 /**
  * A GitHub Actions job asks the web app to mint the one-hour catalog API token
  * (`POST /api/internal/mcp-catalog/token`): the MCP catalog dump and the kilo-app changelog jobs.
@@ -844,6 +845,14 @@ export const STS_UTS_ACCOUNTS_GUIDED_RESUME = {
   scope: 'uts:accounts.guided.resume',
 } as const;
 
+/** Hash-only PAT lookup on the UTS issuer; workload grants are separate. */
+export const STS_UTS_PAT_LOOKUP = { audience: 'uts', scope: 'uts:pats.lookup' } as const;
+
+export const STS_UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT = {
+  audience: 'uts',
+  scope: 'uts:selected-organization-grants.current',
+} as const;
+
 /**
  * The Cloud Agent workload issues one sandbox grant at launch
  * (`POST /internal/sandbox-grants`, `packages/uts-contracts` `UTS_SANDBOX_GRANT_ISSUE_SCOPE`).
@@ -908,8 +917,8 @@ export const STS_UTS_PREVIEW_SESSION_VERIFY = {
  * the AI gateway's low-balance dispatch to the Notifications Worker
  * (`STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH`) and the web app's post-as-user call to Kilo Chat
  * (`STS_KILO_CHAT_MESSAGES_POST_AS_USER`).
- * The Cloud Agent scopes (`STS_CLOUD_AGENT_NEXT_*`) are the web app's and the Code Review
- * Worker's calls to Cloud Agent's internal routes and procedures, one scope per action.
+ * The Cloud Agent scopes (`STS_CLOUD_AGENT_NEXT_*`) are calls to Cloud Agent's internal routes
+ * and procedures, one scope per action.
  * STS mints each one only where a policy grants it (default deny).
  */
 export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
@@ -938,6 +947,7 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_WEB_SECURITY_ANALYSIS_CALLBACK.scope,
       'web:security-analysis.principal.resolve',
       'web:work-grant-link.validate',
+      'web:cloud-agent-automation.authorize',
       'web:bot-link.validate',
       STS_WEB_CODE_REVIEW_AGENT_CALLBACK.scope,
       STS_WEB_CODE_REVIEW_STATUS_CALLBACK.scope,
@@ -978,6 +988,8 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_UTS_RUNTIME_HANDLE_VERIFY.scope,
       STS_UTS_PREVIEW_SESSION_ISSUE.scope,
       STS_UTS_PREVIEW_SESSION_VERIFY.scope,
+      STS_UTS_PAT_LOOKUP.scope,
+      STS_UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT.scope,
     ],
   },
   [STS_SECURE_PROXY_FORWARD.audience]: { scopes: [STS_SECURE_PROXY_FORWARD.scope] },
@@ -1091,6 +1103,7 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_CLOUD_AGENT_NEXT_BYOC_SNAPSHOT_BUILD_CLEANUP.scope,
       STS_CLOUD_AGENT_NEXT_STREAMS_CLOSE.scope,
       STS_CLOUD_AGENT_NEXT_WIDGET_APPROVAL_KEY_READ.scope,
+      STS_CLOUD_AGENT_NEXT_ORG_PENDING_INTERACTIONS_FORWARD.scope,
     ],
   },
   'community-contributions-dashboard': {

@@ -1,10 +1,13 @@
 import { randomUUID } from 'node:crypto';
+import type * as Crypto from 'node:crypto';
 import { afterAll, beforeAll, expect, it, jest } from '@jest/globals';
 import { exportJWK, generateKeyPair, SignJWT, type CryptoKey } from 'jose';
-import { eq, sql } from 'drizzle-orm';
-import { getGitLabReviewProjectConfig } from '@/lib/agent-config/db/agent-configs';
+import { eq, inArray, sql } from 'drizzle-orm';
+import type { getGitLabReviewProjectConfig as GetGitLabReviewProjectConfig } from '@/lib/agent-config/db/agent-configs';
+import type * as WorkGrants from '@/lib/agent-config/db/unattended-work-grants';
 import { MergeRequestPayloadSchema } from '@/lib/integrations/platforms/gitlab/webhook-schemas';
 import { buildGitLabPlatformRepositoryId } from '@/lib/integrations/platforms/gitlab/instance-url';
+import { softDeleteUser } from '@/lib/user';
 import {
   agent_configs,
   cloud_agent_code_review_attempts as attempts,
@@ -12,12 +15,24 @@ import {
   github_app_installations as installations,
   organizations,
   platform_integrations as integrations,
+  uts_web_authority_outbox,
+  uts_web_authority_versions,
   work_grant_root_retirements,
 } from '@kilocode/db/schema';
 import { JWKS_PATH, LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import type * as StsContracts from '@kilocode/sts-contracts';
-import { UTS_WORK_GRANT_LINK_PATH, UTS_WORK_GRANT_LINK_SCOPE } from '@kilocode/uts-contracts';
+import {
+  SubjectOperationRequestSchema,
+  UTS_SUBJECT_OPERATIONS_PATH_PREFIX,
+  UTS_WORK_GRANT_LINK_PATH,
+  UTS_WORK_GRANT_LINK_SCOPE,
+  UTS_WORK_GRANT_REVOKE_PATH,
+} from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import {
+  createWebAuthoritySender,
+  drainWebAuthority,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-drain';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import type { verifyGitHubInstallationRepository as VerifyGitHubRepository } from '@/lib/integrations/platforms/github/adapter';
 import type * as GitLabAdapter from '@/lib/integrations/platforms/gitlab/adapter';
@@ -60,10 +75,46 @@ jest.mock('@/lib/internal-api-auth', () => ({
   }),
 }));
 
+jest.mock('@kilocode/web-shared/lib/config.server', () => {
+  const { generateKeyPairSync } = jest.requireActual<typeof Crypto>('node:crypto');
+  const { publicKey } = generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+    privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+  });
+  return {
+    ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/config.server'),
+    BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID: 'work-grant-link-test',
+    BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY: Buffer.from(publicKey).toString('base64'),
+  };
+});
+
+jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
+  browserSessionSetup: () => ({ environment: 'staging', issuer: 'http://127.0.0.1:9417' }),
+}));
+jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
+  stsServiceToken: () => Promise.resolve('fixture-service-token'),
+  stsServiceTokenFrom: () => Promise.resolve('fixture-service-token'),
+}));
+
+const realFetch = globalThis.fetch;
+const issuer = 'http://127.0.0.1:9417';
+const liveIssuer = process.env.CONSENT_LOOPBACK_UTS === 'on';
+
+async function seedIssuerRoot(subject: string, root: { grant_id: string; target: string }) {
+  if (!liveIssuer) return;
+  const response = await realFetch(`${issuer}/fixture/root`, {
+    method: 'POST',
+    body: JSON.stringify({ subject, ...root }),
+  });
+  expect(response.status).toBe(204);
+}
+
 const START = 'cloud-agent-next:review-session.start';
 const RESUME = 'cloud-agent-next:review-session.resume';
 const installationId = '4242424242';
 const gitlabProject = 987654321;
+const otherProject = gitlabProject + 1;
 const gitlabInstance = 'https://gitlab.example.test/company';
 const gitlabRepositoryId = buildGitLabPlatformRepositoryId({
   instanceUrl: gitlabInstance,
@@ -85,7 +136,7 @@ const githubIntegrationId = randomUUID();
 const githubInstallationId = randomUUID();
 const orgIntegrationId = randomUUID();
 const nullRepositoryId = randomUUID();
-const gitlabRoot = `review-installation:${gitlabIntegrationId}`;
+const gitlabRoot: `review-installation:${string}` = `review-installation:${gitlabIntegrationId}`;
 const githubRoot = `review-installation:${githubIntegrationId}`;
 const orgRoot = `review-installation:${orgIntegrationId}`;
 const gitlabGrant = randomUUID();
@@ -113,8 +164,12 @@ const orgId = randomUUID();
 type ReviewInsert = typeof reviews.$inferInsert;
 type AttemptInsert = typeof attempts.$inferInsert;
 
+let drainPendingWorkGrantRevocations: typeof WorkGrants.drainPendingWorkGrantRevocations;
+let reconcileWorkGrants: typeof WorkGrants.reconcileWorkGrants;
+let revokePendingWorkGrants: typeof WorkGrants.revokePendingWorkGrants;
 let key: CryptoKey;
 let POST: typeof LinkPost;
+let getGitLabReviewProjectConfig: typeof GetGitLabReviewProjectConfig;
 let userId = '';
 let reviewSequence = 0;
 
@@ -241,7 +296,10 @@ beforeAll(async () => {
     throw new Error('Unexpected network request in work grant link test');
   });
   // Load the route after Jest has installed the loopback deployment fixture.
+  ({ drainPendingWorkGrantRevocations, reconcileWorkGrants, revokePendingWorkGrants } =
+    await import('@/lib/agent-config/db/unattended-work-grants'));
   POST = (await import('./route')).POST;
+  ({ getGitLabReviewProjectConfig } = await import('@/lib/agent-config/db/agent-configs'));
   const { verifyGitHubInstallationRepository } =
     await import('@/lib/integrations/platforms/github/adapter');
   githubAccess = jest.mocked(verifyGitHubInstallationRepository);
@@ -371,7 +429,11 @@ beforeAll(async () => {
     await import('@/lib/integrations/platforms/gitlab/adapter');
   projectAccess = jest.mocked(fetchGitLabProjectAccessLevel);
   projectAccess.mockImplementation(async (_token, project, instance) => {
-    if (project === String(gitlabProject) && instance === gitlabInstance) return 30;
+    if (
+      instance === gitlabInstance &&
+      (project === String(gitlabProject) || project === String(otherProject))
+    )
+      return 30;
     if (project === String(orgProject) && instance === undefined) return 30;
     return null;
   });
@@ -379,6 +441,7 @@ beforeAll(async () => {
     await import('@/lib/integrations/platforms/gitlab/webhook-handlers/merge-request-handler');
   jest.mocked(fetchGitLabMergeRequest).mockResolvedValue({
     ...mr,
+    state: 'opened',
     id: 4100,
     title: 'Fixture review',
     description: null,
@@ -386,6 +449,7 @@ beforeAll(async () => {
     sha: 'fixture-sha-gitlab-ingress',
     web_url: url,
   });
+  const authorizedInstallation = { ...gitlabIntegration, webhook_secret: 'fixture-webhook-secret' };
   const response = await handleMergeRequestCodeReview(
     MergeRequestPayloadSchema.parse({
       object_kind: 'merge_request',
@@ -411,9 +475,9 @@ beforeAll(async () => {
         last_commit: { id: 'fixture-sha-gitlab-ingress', message: 'Fixture' },
       },
     }),
-    { ...gitlabIntegration, webhook_secret: 'fixture-only' },
+    authorizedInstallation,
     {
-      integration: gitlabIntegration,
+      integration: authorizedInstallation,
       instanceUrl: gitlabInstance,
       projectId: gitlabProject,
       claimDelivery: async () => true,
@@ -601,6 +665,169 @@ it('refuses a GitLab integration reconnected to another instance with the same p
   }
 });
 
+it('refuses every GitLab credential retirement target', async () => {
+  const integration = eq(integrations.id, gitlabIntegrationId);
+  const grant = randomUUID();
+  try {
+    await db
+      .update(integrations)
+      .set({
+        metadata: { gitlab_instance_url: gitlabInstance, uts_forge_grant: { grant_id: grant } },
+      })
+      .where(integration);
+    await expectNotFound({ grant_id: grant, target: `gitlab-credential:${gitlabIntegrationId}` });
+    await expectNotFound({
+      grant_id: randomUUID(),
+      target: `gitlab-credential:${gitlabIntegrationId}`,
+    });
+  } finally {
+    await db
+      .update(integrations)
+      .set({ metadata: { gitlab_instance_url: gitlabInstance } })
+      .where(integration);
+  }
+});
+
+it('denies a removed and re-added GitLab project under old consent without fencing other projects', async () => {
+  // Load the OAuth writer after Jest installs the test credential encryption key.
+  const { storeGitLabOAuthIntegration } =
+    await import('@/lib/integrations/platforms/gitlab/oauth-integration-writer');
+  const otherReview = randomUUID();
+  const otherAttempt = randomUUID();
+  const otherLink = { ...gitlabQueued, target: `review-attempt:${otherAttempt}` };
+  const config = eq(agent_configs.id, gitlabConfigId);
+  const initialRuntime = {
+    uts_work_grants: { [gitlabRoot]: gitlabGrant },
+    uts_work_grant_integrations: { [gitlabRoot]: gitlabIntegrationId },
+  };
+  const reconnect = {
+    owner: { type: 'user' as const, id: userId },
+    authorizedByUserId: userId,
+    providerBaseUrl: gitlabInstance,
+    providerUser: { id: '42', login: 'fixture' },
+    accessToken: 'fixture-access',
+    refreshToken: 'fixture-refresh',
+    accessTokenExpiresAt: '2030-01-01T00:00:00.000Z',
+    oauthClientId: null,
+    oauthClientSecret: null,
+    scopes: ['api'],
+  };
+  const repositories = [repository(gitlabProject), repository(otherProject)];
+  await db
+    .insert(reviews)
+    .values(
+      reviewRow(
+        otherReview,
+        'gitlab',
+        gitlabIntegrationId,
+        buildGitLabPlatformRepositoryId({ instanceUrl: gitlabInstance, projectId: otherProject }),
+        { platform_project_id: otherProject, status: 'queued', dispatch_reservation_id: 'fixture' }
+      )
+    );
+  await db.insert(attempts).values(attemptRow(otherAttempt, otherReview, 1));
+  await storeGitLabOAuthIntegration({ ...reconnect, repositories });
+  await db
+    .update(agent_configs)
+    .set({
+      config: { selected_repository_ids: [gitlabProject, otherProject] },
+      runtime_state: initialRuntime,
+    })
+    .where(config);
+  try {
+    await expectValid(gitlabQueued);
+    await expectValid(otherLink);
+    await storeGitLabOAuthIntegration({ ...reconnect, repositories: null });
+    await storeGitLabOAuthIntegration({ ...reconnect, repositories: [repository(otherProject)] });
+    await expectNotFound(gitlabQueued);
+    await storeGitLabOAuthIntegration({ ...reconnect, repositories });
+    await expectNotFound(gitlabQueued);
+    await expectValid(otherLink);
+    await expectValid(orgQueued);
+
+    const newGrant = randomUUID();
+    await db.transaction(tx =>
+      reconcileWorkGrants(
+        tx,
+        gitlabConfigId,
+        'review-installation:',
+        [{ target: gitlabRoot, integrationId: gitlabIntegrationId, authorize: true }],
+        async () => ({ id: newGrant, authorizer: userId })
+      )
+    );
+    await expectValid({ ...gitlabQueued, grant_id: newGrant });
+    await expectNotFound(gitlabQueued);
+    await expectValid({ grant_id: gitlabGrant, target: gitlabRoot });
+  } finally {
+    await db
+      .delete(work_grant_root_retirements)
+      .where(eq(work_grant_root_retirements.grant_id, gitlabGrant));
+    await db
+      .update(agent_configs)
+      .set({ config: { selected_repository_ids: [gitlabProject] }, runtime_state: initialRuntime })
+      .where(config);
+  }
+});
+
+it('retries signed root retirement after both the installation and its config have been deleted', async () => {
+  const { deleteIntegrationForOwner } = await import('@/lib/integrations/db/platform-integrations');
+  const user = await insertTestUser();
+  const integrationId = randomUUID();
+  const configId = randomUUID();
+  const root = `review-installation:${integrationId}`;
+  const retirement = { grant_id: randomUUID(), target: root };
+  const pending = eq(work_grant_root_retirements.grant_id, retirement.grant_id);
+  const pendingQuery = db.select().from(work_grant_root_retirements).where(pending);
+  await db.insert(integrations).values({
+    id: integrationId,
+    owned_by_user_id: user.id,
+    platform: 'gitlab',
+    integration_type: 'oauth',
+    integration_status: 'active',
+  });
+  await db.insert(agent_configs).values({
+    id: configId,
+    owned_by_user_id: user.id,
+    agent_type: 'code_review',
+    platform: 'gitlab',
+    is_enabled: true,
+    created_by: user.id,
+    runtime_state: {
+      uts_work_grants: { [root]: retirement.grant_id },
+      uts_work_grant_integrations: { [root]: integrationId },
+    },
+  });
+  try {
+    await expectNotFound(retirement);
+    await deleteIntegrationForOwner({ type: 'user', id: user.id }, 'gitlab');
+    await db.delete(agent_configs).where(eq(agent_configs.id, configId));
+    await expectValid(retirement);
+    await expectNotFound({ ...retirement, target: gitlabRoot });
+
+    let acknowledged = false;
+    for (const status of [503, 404, 204, 404]) {
+      jest.mocked(fetch).mockImplementationOnce(async (resource, init) => {
+        expect(resource).toBe('http://127.0.0.1:9417/internal/work-grants/revoke');
+        expect(init?.body).toBe(JSON.stringify(retirement));
+        if (acknowledged) await expectNotFound(retirement);
+        else await expectValid(retirement);
+        return new Response(null, { status });
+      });
+      const publish = revokePendingWorkGrants([retirement]);
+      if (!acknowledged && status !== 204) {
+        await expect(publish).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+        expect(await pendingQuery).toEqual([expect.objectContaining(retirement)]);
+      } else {
+        await publish;
+        acknowledged = true;
+        expect(await pendingQuery).toEqual([]);
+      }
+    }
+    await expectNotFound(retirement);
+  } finally {
+    await db.delete(work_grant_root_retirements).where(pending);
+  }
+});
+
 it('preserves an installation root while excluding one repository and allows only the persisted pending retirement', async () => {
   const config = eq(agent_configs.id, githubConfigId);
   const runtime = { uts_work_grants: { [githubRoot]: githubGrant } };
@@ -626,6 +853,202 @@ it('preserves an installation root while excluding one repository and allows onl
       .delete(work_grant_root_retirements)
       .where(eq(work_grant_root_retirements.grant_id, githubGrant));
     await db.update(agent_configs).set({ runtime_state: runtime }).where(config);
+  }
+});
+
+it('completes an exact retirement after its account deletion is acknowledged, then drains an unrelated root', async () => {
+  const env = jest.replaceProperty(process, 'env', {
+    ...process.env,
+    UTS_WEB_AUTHORITY_SCRUB: 'on',
+    UTS_WEB_AUTHORITY_OUTBOX: 'on',
+  });
+  const user = await insertTestUser();
+  const integrationId = randomUUID();
+  const configId = randomUUID();
+  const reviewId = randomUUID();
+  const attemptId = randomUUID();
+  const root = `review-installation:${integrationId}`;
+  const retirement = { grant_id: randomUUID(), target: root };
+  const unrelated = { grant_id: randomUUID(), target: `review-installation:${randomUUID()}` };
+  const link = {
+    grant_id: retirement.grant_id,
+    root,
+    org: null,
+    target: `review-attempt:${attemptId}`,
+    scope: START,
+  };
+  await db.insert(integrations).values({
+    id: integrationId,
+    owned_by_user_id: user.id,
+    platform: 'gitlab',
+    integration_type: 'oauth',
+    integration_status: 'active',
+    metadata: { gitlab_instance_url: gitlabInstance },
+    repositories: [repository(gitlabProject)],
+  });
+  await db.insert(agent_configs).values({
+    id: configId,
+    owned_by_user_id: user.id,
+    agent_type: 'code_review',
+    platform: 'gitlab',
+    is_enabled: true,
+    created_by: user.id,
+    config: { selected_repository_ids: [gitlabProject] },
+    runtime_state: {
+      uts_work_grants: { [root]: retirement.grant_id },
+      uts_work_grant_integrations: { [root]: integrationId },
+      uts_work_grant_authorizers: { [root]: user.id },
+    },
+  });
+  await db.insert(reviews).values(
+    reviewRow(reviewId, 'gitlab', integrationId, gitlabRepositoryId, {
+      owned_by_user_id: user.id,
+      platform_project_id: gitlabProject,
+      status: 'queued',
+      dispatch_reservation_id: 'fixture-account-deletion',
+    })
+  );
+  await db.insert(attempts).values(attemptRow(attemptId, reviewId, 1));
+  try {
+    await expectValid(link);
+    await expectNotFound(retirement);
+
+    await seedIssuerRoot(user.id, retirement);
+    await softDeleteUser(user.id);
+
+    const configs = await db.select().from(agent_configs).where(eq(agent_configs.id, configId));
+    expect(configs).toEqual([]);
+    await expectValid(retirement);
+    await expectNotFound(link);
+    await expectValid(gitlabQueued);
+
+    await jest.mocked(fetch).withImplementation(
+      async () => new Response(null, { status: 404 }),
+      async () =>
+        expect(revokePendingWorkGrants([retirement])).rejects.toMatchObject({
+          code: 'SERVICE_UNAVAILABLE',
+        })
+    );
+    await expectValid(retirement);
+    expect(
+      await db.query.uts_web_authority_outbox.findFirst({
+        where: eq(uts_web_authority_outbox.subject, user.id),
+      })
+    ).toMatchObject({ kind: 'revoke', body: { reason: 'account_deleted' } });
+
+    const send = createWebAuthoritySender({ issuer, mint: async () => 'fixture-service-token' });
+    let outbound: string | undefined;
+    let sent: unknown;
+    const revokeSubjectUrl = `${issuer}${UTS_SUBJECT_OPERATIONS_PATH_PREFIX}revoke`;
+    await jest.mocked(fetch).withImplementation(
+      async (resource, init) => {
+        outbound = String(resource);
+        sent = JSON.parse(String(init?.body));
+        if (liveIssuer) return realFetch(revokeSubjectUrl, init);
+        const { operation_id } = SubjectOperationRequestSchema.parse(sent);
+        return Response.json({ outcome: 'applied', operation_id });
+      },
+      async () => {
+        const result = await drainWebAuthority({ lookupSso: async () => null, send });
+        expect(outbound).toBe(revokeSubjectUrl);
+        expect(SubjectOperationRequestSchema.parse(sent)).toMatchObject({
+          subject: user.id,
+          reason: 'account_deleted',
+        });
+        expect(result).toEqual({
+          enabled: true,
+          claimed: 1,
+          done: 1,
+          dead: 0,
+          retry: 0,
+          expired: 0,
+        });
+      }
+    );
+
+    for (const item of [retirement, unrelated]) {
+      if (item === unrelated) {
+        await seedIssuerRoot(userId, unrelated);
+        await db
+          .insert(work_grant_root_retirements)
+          .values({ ...unrelated, authorizer_id: userId });
+      }
+      jest.mocked(fetch).mockImplementationOnce(async (resource, init) => {
+        expect(init?.body).toBe(JSON.stringify(item));
+        await expectValid(item);
+        const expected = item === retirement ? 404 : 204;
+        expect(String(resource)).toBe(`${issuer}${UTS_WORK_GRANT_REVOKE_PATH}`);
+        const response = liveIssuer
+          ? await realFetch(`${issuer}${UTS_WORK_GRANT_REVOKE_PATH}`, init)
+          : new Response(null, { status: expected });
+        expect(response.status).toBe(expected);
+        return response;
+      });
+      await expect(drainPendingWorkGrantRevocations()).resolves.toEqual({
+        pendingGrants: 1,
+        failedGrants: 0,
+      });
+      await expectNotFound(item);
+    }
+  } finally {
+    env.restore();
+    await db
+      .delete(work_grant_root_retirements)
+      .where(
+        inArray(work_grant_root_retirements.grant_id, [retirement.grant_id, unrelated.grant_id])
+      );
+    await db.delete(uts_web_authority_outbox).where(eq(uts_web_authority_outbox.subject, user.id));
+    await db
+      .delete(uts_web_authority_versions)
+      .where(eq(uts_web_authority_versions.subject, user.id));
+  }
+});
+
+it('backs off a full batch of unconfirmed 404s so a later retirement can complete', async () => {
+  const grant = () => ({ grant_id: randomUUID(), target: `review-installation:${randomUUID()}` });
+  const old = Array.from({ length: 12 }, grant);
+  const later = grant();
+  const oldestRows = inArray(
+    work_grant_root_retirements.grant_id,
+    old.map(item => item.grant_id)
+  );
+  await db.insert(work_grant_root_retirements).values(old);
+  try {
+    await jest.mocked(fetch).withImplementation(
+      async () => new Response(null, { status: 404 }),
+      async () =>
+        expect(await drainPendingWorkGrantRevocations()).toEqual({
+          pendingGrants: 12,
+          failedGrants: 12,
+        })
+    );
+    const pending = await db
+      .select({ id: work_grant_root_retirements.grant_id })
+      .from(work_grant_root_retirements)
+      .where(oldestRows);
+    expect(new Set(pending.map(row => row.id))).toEqual(new Set(old.map(row => row.grant_id)));
+    await db.insert(work_grant_root_retirements).values(later);
+    await jest.mocked(fetch).withImplementation(
+      async (_resource, init) => {
+        expect(init?.body).toBe(JSON.stringify(later));
+        return new Response(null, { status: 204 });
+      },
+      async () =>
+        expect(await drainPendingWorkGrantRevocations()).toEqual({
+          pendingGrants: 1,
+          failedGrants: 0,
+        })
+    );
+    await expectNotFound(later);
+  } finally {
+    await db
+      .delete(work_grant_root_retirements)
+      .where(
+        inArray(work_grant_root_retirements.grant_id, [
+          ...old.map(row => row.grant_id),
+          later.grant_id,
+        ])
+      );
   }
 });
 

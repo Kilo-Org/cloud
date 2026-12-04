@@ -79,6 +79,7 @@ import {
   workerPreviewOptionsSchema,
 } from '@/routers/cloud-agent-next-schemas';
 import {
+  SANDBOX_STATUS_DETAIL_MESSAGES,
   SandboxStatusSnapshotSchema,
   type SandboxStatusSnapshot,
 } from '@cloud-agent-shared/sandbox-status';
@@ -854,6 +855,11 @@ export type CloudAgentNextClientOptions = {
   delegatedAuthority?: boolean;
   forwardedUtsBearer?: boolean;
   sidebarParentAdmission?: { origin: string; token: string };
+  /**
+   * The organization a UTS-scoped worktree chat create names. Sent only on `createWorktreeChat`,
+   * as the header the Worker's admission reads, so the token's organization must equal it.
+   */
+  worktreeChatOrganizationId?: string;
 };
 
 /**
@@ -890,6 +896,9 @@ export class CloudAgentNextClient {
             ...(typeof op.context?.organizationId === 'string'
               ? { 'x-kilocode-organizationid': op.context.organizationId }
               : {}),
+            ...(op.path === 'createWorktreeChat' && options.worktreeChatOrganizationId !== undefined
+              ? { 'x-kilocode-organizationid': options.worktreeChatOrganizationId }
+              : {}),
             ...(op.path === 'prepareSession' && admission !== undefined
               ? { [SIDEBAR_PARENT_ADMISSION_HEADER]: admission.token }
               : {}),
@@ -923,10 +932,19 @@ export class CloudAgentNextClient {
     try {
       return await operation();
     } catch (error) {
-      captureException(error, {
-        tags: { source: 'cloud-agent-next-client', endpoint },
-        ...(extra === undefined ? {} : { extra }),
-      });
+      const expectedTerminalSleep =
+        (endpoint === 'createTerminal' ||
+          endpoint === 'resizeTerminal' ||
+          endpoint === 'closeTerminal') &&
+        error instanceof TRPCClientError &&
+        readCloudAgentErrorFields(error).code === 'PRECONDITION_FAILED' &&
+        error.message === SANDBOX_STATUS_DETAIL_MESSAGES.sandbox_stopped;
+      if (!expectedTerminalSleep) {
+        captureException(error, {
+          tags: { source: 'cloud-agent-next-client', endpoint },
+          ...(extra === undefined ? {} : { extra }),
+        });
+      }
       throw error;
     }
   }

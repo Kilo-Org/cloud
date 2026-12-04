@@ -68,17 +68,31 @@ const VerifiedAccessTokenClaimsSchema = AccessTokenClaimsSchema.extend({
   env: AcceptedEnvironmentSchema,
   workflow_grant: z.literal(true).optional(),
   workflow_root: z.uuid().optional(),
+  automation_runtime: z.literal(true).optional(),
   bot_purpose: z.string().optional(),
   bot_provider: z.string().optional(),
+  workflow_source: z.uuid().optional(),
   sandbox_grant: z.literal(true).optional(),
   target: z.string().min(1).max(512).optional(),
-}).refine(
-  claims =>
-    claims.workflow_root === undefined ||
-    (claims.workflow_grant === true &&
-      claims.sid !== undefined &&
-      claims.sid !== claims.workflow_root)
-);
+})
+  .refine(
+    claims =>
+      claims.workflow_root === undefined ||
+      (claims.workflow_grant === true &&
+        claims.sid !== undefined &&
+        claims.sid !== claims.workflow_root)
+  )
+  .refine(
+    claims =>
+      claims.workflow_source === undefined ||
+      (claims.workflow_root !== undefined &&
+        claims.workflow_source !== claims.workflow_root &&
+        claims.workflow_source !== claims.sid &&
+        claims.aud === 'kilo-gateway' &&
+        claims.scope === 'kilo-gateway:inference' &&
+        claims.act?.sub === 'cloud-agent-next' &&
+        claims.req === 'cloud-agent-next')
+  );
 export type VerifiedAccessTokenClaims = z.infer<typeof VerifiedAccessTokenClaimsSchema>;
 
 /** What the UTS scope registry says about one scope of one audience (phase 3 supplies it). */
@@ -151,6 +165,15 @@ export type Route = {
   org?: string;
   /** The route needs a live session (`sid`), whatever its scope's registry entry says; UTS only. */
   requiresSession?: boolean;
+  /**
+   * Refetch the revocation feed before deciding, and refuse when no fresh head counts instead
+   * of serving the held list; UTS only. A refetch can still return the head that was current
+   * when a revocation committed (a feed object dates a changed list from its next backfill), so
+   * a token revoked in that interval passes until the newer dated head is served — normally
+   * about a second, and never past the 30 s a fetched head may be old
+   * (`FEED_MAX_FETCHED_HEAD_AGE_MS`), after which this mode answers unavailable.
+   */
+  feed?: 'refresh';
 };
 
 /**
@@ -543,6 +566,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     issuer: UtsIssuer,
     scope: CallScope
   ): Promise<VerifyResult> {
+    const refreshFeed = route.feed === 'refresh' && !issuer.feed.cold();
     const cold = await utsLoaded(issuer, scope);
     if (cold !== null) return cold;
     const signed = await verifySignedToken(source, issuer, sts?.issuer ?? null, scope);
@@ -574,7 +598,8 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
       claims.workflow_grant || claims.sandbox_grant
         ? Math.min(lifetimeHeadAge, FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS)
         : lifetimeHeadAge,
-      scope
+      scope,
+      refreshFeed
     );
     if (read.status === 'unavailable') {
       return failures.unavailable('feed_unavailable', read.retryAfterSeconds);
@@ -586,7 +611,8 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     }
     if (
       (claims.sid !== undefined && list.revokedSids.has(claims.sid)) ||
-      (claims.workflow_root !== undefined && list.revokedSids.has(claims.workflow_root))
+      (claims.workflow_root !== undefined && list.revokedSids.has(claims.workflow_root)) ||
+      (claims.workflow_source !== undefined && list.revokedSids.has(claims.workflow_source))
     ) {
       return failures.invalidToken('revoked_session');
     }

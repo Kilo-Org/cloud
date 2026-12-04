@@ -2,12 +2,7 @@ import { renderTemplate, subjects } from '@kilocode/web-shared/lib/email';
 import { securityFindingTemplateVars } from '@/lib/security-notification-email-vars';
 
 jest.mock('@kilocode/web-shared/lib/email-mailgun', () => ({
-  getEmailVerificationRecipient: (email: string) => email,
   sendViaMailgun: jest.fn(),
-}));
-
-jest.mock('@kilocode/web-shared/lib/email-neverbounce', () => ({
-  verifyEmail: jest.fn(),
 }));
 
 describe('Security Agent notification emails', () => {

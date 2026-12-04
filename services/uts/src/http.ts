@@ -1,17 +1,22 @@
 import {
+  KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   SESSION_INGEST_RUNTIME_TOKEN_PATH,
   UTS_ACCOUNT_IMPORT_PATH,
   UTS_AUTHORIZATION_SERVER_METADATA_PATH,
+  UTS_BITBUCKET_CODE_REVIEW_GRANT_REVOKE_PATH,
   UTS_BOT_RUNTIME_ISSUE_PATH,
   UTS_BOT_TOKEN_PATH,
+  UTS_BITBUCKET_WORKSPACE_ACCESS_TOKEN_GRANT_REVOKE_PATH,
   UTS_CI_BOT_ACCOUNT_PATH,
-  UTS_PAT_PROBE_PATH,
+  UTS_PAT_LOOKUP_PATH,
   UTS_ORGANIZATION_AUTHORITY_HOLD_PATH,
   UTS_RUNTIME_DELEGATION_PATHS,
   UTS_PREVIEW_SESSION_PATH,
   UTS_PREVIEW_SESSION_VERIFY_PATH,
   UTS_PROTECTED_RESOURCE_METADATA_PATH,
+  UTS_SELECTED_ORGANIZATION_MCP_CURRENT_PATH,
   UTS_SELECTED_ORGANIZATION_MOBILE_CURRENT_PATH,
   UTS_WORK_GRANT_DERIVE_PATH,
   UTS_WORK_GRANT_REVOKE_PATH,
@@ -33,15 +38,25 @@ import { webClientUnavailable } from './bff/responses';
 import { type AccountDeps, handleAccountRequest } from './account/routes';
 import { identityStoreAccount } from './account/store';
 import { withIdentityStore } from './db/client';
-import { patLookupsInFlight, readConfig, type Env, type UtsConfig } from './env';
+import {
+  patLookupsInFlight,
+  readConfig,
+  runtimeDelegationSurface,
+  type Env,
+  type UtsConfig,
+} from './env';
 import { identityStoreBinding } from './grants/binding';
 import { authorizationServerMetadata } from './metadata/authorization-server';
 import { protectedResourceMetadata } from './metadata/protected-resource';
 import { type HandoffChoice, handleOAuthRequest, oauthService } from './oauth/routes';
 import type { RecordMintCompletion } from './oauth/token-endpoint';
-import type { AddressWindows } from './pat/address-limit';
-import { identityStorePatLookup, lookupPatHash, patStoreBinding } from './pat/lookup';
-import { type PatProbeDeps, handlePatProbe } from './pat/probe';
+import { handlePatLookup } from './pat/http';
+import {
+  UNSERVED_RETRY_SECONDS,
+  identityStorePatLookup,
+  lookupPatHash,
+  patStoreBinding,
+} from './pat/lookup';
 import { jsonResponse } from './responses';
 import { feedPublisher } from './revocation/publish';
 import type { ScopeRegistry } from './scopes/policy';
@@ -61,6 +76,7 @@ import { subjectDeps } from './subjects/deps';
 import { organizationAuthorityHold } from './subjects/organization-authority-hold';
 import { importContinuityFor } from './subjects/import-continuity';
 import { handleInternalRequest } from './subjects/routes';
+import { selectedOrganizationMcpCurrent } from './subjects/selected-organization-mcp';
 import { selectedOrganizationMobileCurrent } from './subjects/selected-organization';
 import type { ServiceTokenVerifier } from './subjects/service-tokens';
 import type { MetadataFetcher } from './third-party/metadata';
@@ -89,14 +105,17 @@ import { workflowTokenPolicies } from './workflow-grants/policy';
 import {
   type WorkflowGrantDeps,
   type WorkflowTokenDeps,
+  handleBitbucketWorkspaceAccessTokenGrantRevoke,
+  handleBitbucketCodeReviewGrantRevoke,
   handleWorkflowGrantRequest,
   handleWorkflowTokenRequest,
 } from './workflow-grants/routes';
 import { workflowGrantAccess } from './workflow-grants/store';
 import { handleWorkSourceDerive, handleWorkSourceRevoke } from './workflow-grants/work-source';
-import { workSources } from './workflow-grants/work-source-store';
+import { revokeGitForgeGrant, workSources } from './workflow-grants/work-source-store';
 import {
   botRuntimeLinkValidator,
+  automationRuntimeLinkValidator,
   workGrantLinkValidator,
 } from './workflow-grants/security-principal';
 import { handleRuntimeHandleRequest } from './local-credentials/runtime-handles';
@@ -150,9 +169,6 @@ export function deployedScopeRegistry(env: Env): ScopeRegistry {
   if (env.UTS_HISTORY_HYDRATE_ISSUANCE === 'true') return utsScopeEntry;
   return scope => (scope === HISTORY_HYDRATE_SCOPE ? null : utsScopeEntry(scope));
 }
-
-/** The probe route's per-address lookup windows, per isolate (src/pat/address-limit.ts). */
-const probeWindows: AddressWindows = new Map();
 
 const delegationWindows = {
   issue: newExchangeWindows(),
@@ -326,38 +342,6 @@ function accountDeps(
   };
 }
 
-/** The PAT probe route is served once the PAT lookup config is bound. */
-function probeDeps(env: Env, ctx: ExecutionContext, config: UtsConfig): PatProbeDeps | null {
-  const binding = patStoreBinding(env);
-  if (binding.kind === 'unprovisioned') return null;
-  const store = identityStorePatLookup(binding.connectionString, ctx);
-  const inFlightCap = patLookupsInFlight(env);
-  return {
-    config,
-    lookup: hash => lookupPatHash(hash, store, inFlightCap),
-    windows: probeWindows,
-    now: Date.now,
-  };
-}
-
-/**
- * Which Cloud Agent runtime surfaces a request may reach. `runtime` is the delegation itself
- * (`UTS_RUNTIME_DELEGATION_MODE`). `botStore` lets renew and revoke reach bot workspace leases
- * (`UTS_BOT_RUNTIME_DELEGATIONS`), so an ordinary revoke never reaches bot SQL while it is off;
- * a lease stays revocable with work-source issuance off. `botIssue` needs all three selectors.
- */
-export function runtimeDelegationSurface(
-  env: Pick<
-    Env,
-    'UTS_RUNTIME_DELEGATION_MODE' | 'UTS_BOT_RUNTIME_DELEGATIONS' | 'UTS_WORK_SOURCES'
-  >,
-  environment: UtsConfig['environment']
-): { runtime: boolean; botStore: boolean; botIssue: boolean } {
-  const runtime = env.UTS_RUNTIME_DELEGATION_MODE === 'on';
-  const botStore = env.UTS_BOT_RUNTIME_DELEGATIONS === 'on' && environment !== 'staging';
-  return { runtime, botStore, botIssue: botStore && runtime && env.UTS_WORK_SOURCES === 'on' };
-}
-
 /**
  * The mint Worker's fetch handler. Placement runs it next to the identity store's primary, which
  * applies to fetch handlers only, not to RPC methods or named entrypoints (design 5.2). It serves
@@ -365,11 +349,9 @@ export function runtimeDelegationSurface(
  * once the identity store is bound (src/oauth/routes.ts); the `/internal/` routes of the web app's
  * outbox (src/subjects/routes.ts), which answer 503 until the identity store exists; the bot-token
  * mint (src/bot-token/route.ts), off unless `BOT_TOKEN_POLICIES` lists policies; and the
- * account API (src/account/routes.ts) and the PAT probe route
- * (src/pat/probe.ts) once their identity-store configs are bound. Signer keys are served by the
- * `SignerKeys` entrypoint (src/signer-keys.ts), PAT lookups for verifiers by the `PatLookup`
- * entrypoint (src/pat/entrypoint.ts) and Worker subject operations by the `SubjectRevocation`
- * entrypoint (src/subjects/entrypoint.ts), never by this handler.
+ * account API once its identity-store config is bound. The Gateway uses the scoped HTTPS PAT
+ * lookup; local Worker verifiers use the `PatLookup` entrypoint.
+ * `SignerKeys` and `SubjectRevocation` are available only as Worker entrypoints.
  */
 export async function handleRequest(
   request: Request,
@@ -379,6 +361,23 @@ export async function handleRequest(
 ): Promise<Response> {
   const config = readConfig(env);
   const { pathname } = new URL(request.url);
+  if (pathname === UTS_PAT_LOOKUP_PATH) {
+    return await handlePatLookup(request, {
+      environment: config.environment,
+      callers: deployedStsCallers(config, ctx).patLookupCallers,
+      lookup: async (hash, target) => {
+        const binding = patStoreBinding(env);
+        if (binding.kind === 'unprovisioned') {
+          return { status: 'unavailable', retryAfterSeconds: UNSERVED_RETRY_SECONDS };
+        }
+        return await lookupPatHash(
+          hash,
+          identityStorePatLookup(binding.connectionString, ctx, target),
+          patLookupsInFlight(env)
+        );
+      },
+    });
+  }
   const mint = options ?? {
     ...DEPLOYED,
     scopes: deployedScopeRegistry(env),
@@ -398,16 +397,26 @@ export async function handleRequest(
   }
   const secrets = requestSecrets(env, config, ctx);
   const mobileOrgPendingEnabled = env.UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE === 'on';
+  const mcpOrgPendingEnabled = env.UTS_MCP_ORG_PENDING_INTERACTIONS_MODE === 'on';
   const oauth = oauthService(
     env,
     ctx,
     config,
     {
       ...mint,
-      scopes: scope =>
-        scope === KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE && !mobileOrgPendingEnabled
-          ? null
-          : mint.scopes(scope),
+      scopes(scope) {
+        if (scope === KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE && !mobileOrgPendingEnabled) {
+          return null;
+        }
+        if (
+          (scope === KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE ||
+            scope === KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE) &&
+          !mcpOrgPendingEnabled
+        ) {
+          return null;
+        }
+        return mint.scopes(scope);
+      },
     },
     secrets
   );
@@ -420,22 +429,45 @@ export async function handleRequest(
   const botIssue = pathname === UTS_BOT_RUNTIME_ISSUE_PATH;
   if (botIssue || delegationOperation !== null) {
     const surface = runtimeDelegationSurface(env, config.environment);
-    if (botIssue ? !surface.botIssue : !surface.runtime && !surface.botStore) {
+    const botEnabled = surface.botIssue;
+    const automationEnabled =
+      surface.runtime &&
+      env.UTS_WORK_SOURCES === 'on' &&
+      env.UTS_AUTOMATION_RUNTIME_DELEGATIONS === 'on' &&
+      config.environment !== 'staging';
+    const workspaceRuntimeEnabled = botEnabled || automationEnabled;
+    if (botIssue ? !workspaceRuntimeEnabled : !surface.runtime && !surface.botStore) {
       return jsonResponse({ error: 'not_found' }, 404);
     }
     if (oauth.kind !== 'ready') return temporarilyUnavailable();
-    const binding = surface.botStore ? identityStoreBinding(env) : null;
+    const needsBotStore =
+      surface.botStore ||
+      automationEnabled ||
+      (delegationOperation === 'revoke' && surface.workspaceRevoke);
+    const binding = needsBotStore ? identityStoreBinding(env) : null;
     const botRuntime =
       binding?.kind === 'ready'
         ? {
             config,
-            store: botRuntimeDelegations(binding.connectionString, ctx),
-            validateLink: botRuntimeLinkValidator(env.STS, config, ctx),
+            store: botRuntimeDelegations(binding.connectionString, ctx, automationEnabled),
+            validateLink: botEnabled
+              ? botRuntimeLinkValidator(env.STS, config, ctx)
+              : async () => 'invalid' as const,
+            ...(automationEnabled
+              ? {
+                  validateAutomation: automationRuntimeLinkValidator(
+                    env.STS,
+                    config,
+                    ctx,
+                    env.WEBHOOK_RUNTIME_ADMISSION
+                  ),
+                }
+              : {}),
             publish: feedPublisher(env, config, ctx),
             sign: oauth.deps.sign,
           }
         : undefined;
-    if (surface.botStore && botRuntime === undefined) return temporarilyUnavailable();
+    if (needsBotStore && botRuntime === undefined) return temporarilyUnavailable();
     const runtime = oauth.deps.exchange?.runtime;
     if (botIssue) {
       const keys = oauth.deps.exchange?.keys;
@@ -444,6 +476,7 @@ export async function handleRequest(
       return await issueBotRuntime(request, botRuntime, {
         callers: mint.serviceTokens,
         keys,
+        allowBot: botEnabled,
         pepper: runtime.pepper,
         now: Date.now,
         windows: delegationWindows.issue,
@@ -455,7 +488,7 @@ export async function handleRequest(
         callers: mint.runtimeDelegationCallers,
         runtime,
         ...(botRuntime === undefined ? {} : { botRuntime }),
-        botRenewalEnabled: surface.botIssue,
+        botRenewalEnabled: workspaceRuntimeEnabled,
         sign: oauth.deps.sign,
         now: Date.now,
         windows: delegationWindows[delegationOperation],
@@ -499,16 +532,13 @@ export async function handleRequest(
     );
   }
   const account = accountDeps(env, ctx, config, secrets);
-  const probe = probeDeps(env, ctx, config);
-  if (pathname === UTS_PROTECTED_RESOURCE_METADATA_PATH && (account !== null || probe !== null)) {
+  if (pathname === UTS_PROTECTED_RESOURCE_METADATA_PATH && account !== null) {
     if (request.method !== 'GET') {
       return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'GET' });
     }
-    return jsonResponse(
-      protectedResourceMetadata(config, { account: account !== null, probe: probe !== null }),
-      200,
-      { 'Cache-Control': 'public, max-age=300' }
-    );
+    return jsonResponse(protectedResourceMetadata(config), 200, {
+      'Cache-Control': 'public, max-age=300',
+    });
   }
   if (oauth.kind === 'ready') {
     const response = await handleOAuthRequest(request, pathname, oauth.deps);
@@ -542,6 +572,10 @@ export async function handleRequest(
     organizationHold:
       pathname === UTS_ORGANIZATION_AUTHORITY_HOLD_PATH
         ? organizationAuthorityHold(env, ctx, config)
+        : undefined,
+    selectedOrganizationMcpCurrent:
+      mcpOrgPendingEnabled && pathname === UTS_SELECTED_ORGANIZATION_MCP_CURRENT_PATH
+        ? selectedOrganizationMcpCurrent(env, ctx)
         : undefined,
     selectedOrganizationMobileCurrent:
       mobileOrgPendingEnabled && pathname === UTS_SELECTED_ORGANIZATION_MOBILE_CURRENT_PATH
@@ -583,7 +617,7 @@ export async function handleRequest(
     const binding = identityStoreBinding(env);
     return await handleCiBotAccount(
       request,
-      [env.CI_BOT_PAYER_ORGANIZATION_ID, env.RELEASE_SMOKE_PAYER_ORGANIZATION_ID],
+      env.CI_BOT_PAYER_ORGANIZATION_ID,
       mint.serviceTokens,
       binding.kind === 'ready'
         ? organizationId => ensureCiBotAccount(binding.connectionString, ctx, organizationId)
@@ -631,6 +665,18 @@ export async function handleRequest(
   if (pathname === UTS_WORKFLOW_TOKENS_PATH) {
     return await handleWorkflowTokenRequest(request, workflowTokenDeps(env, ctx, config, mint));
   }
+  if (pathname === UTS_BITBUCKET_WORKSPACE_ACCESS_TOKEN_GRANT_REVOKE_PATH) {
+    return await handleBitbucketWorkspaceAccessTokenGrantRevoke(request, {
+      ...workflowTokenDeps(env, ctx, config, mint),
+      publish: feedPublisher(env, config, ctx),
+    });
+  }
+  if (pathname === UTS_BITBUCKET_CODE_REVIEW_GRANT_REVOKE_PATH) {
+    return await handleBitbucketCodeReviewGrantRevoke(request, {
+      ...workflowTokenDeps(env, ctx, config, mint),
+      publish: feedPublisher(env, config, ctx),
+    });
+  }
   if (pathname === UTS_WORK_GRANT_DERIVE_PATH && env.UTS_WORK_SOURCES === 'on') {
     const binding = identityStoreBinding(env);
     if (binding.kind !== 'ready') return temporarilyUnavailable();
@@ -651,14 +697,13 @@ export async function handleRequest(
       store: workSources(binding.connectionString, ctx),
       publish: feedPublisher(env, config, ctx),
       validateWebRevocation: workGrantLinkValidator(env.STS, config, ctx),
+      revokeGitForgeGrant: (grantId: string, scope: string) =>
+        revokeGitForgeGrant(binding.connectionString, ctx, config.environment, grantId, scope),
     });
   }
   if (account !== null) {
     const response = await handleAccountRequest(request, pathname, account);
     if (response !== null) return response;
-  }
-  if (probe !== null && pathname === UTS_PAT_PROBE_PATH) {
-    return await handlePatProbe(request, probe);
   }
   return jsonResponse({ error: 'not_found' }, 404);
 }

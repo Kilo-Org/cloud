@@ -1,0 +1,23 @@
+[Unit]
+Description=Kilo stack egress proxy
+ConditionPathExists=/etc/kilo/proxy.env
+Wants=network-online.target
+Requires=kilo-role.service kilo-proxy-resolver.service
+After=network-online.target kilo-role.service kilo-proxy-resolver.service
+
+[Service]
+EnvironmentFile=/etc/kilo/proxy.env
+ExecStart=/usr/local/bin/node /opt/kilo/proxy/stack-proxy.mjs
+Restart=always
+RestartSec=2
+UMask=0077
+RuntimeDirectory=kilo-proxy
+RuntimeDirectoryMode=0700
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

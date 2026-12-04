@@ -14,7 +14,7 @@ import {
  * `services/uts` checks every entry against the rules below.
  */
 
-/** The audience of the UTS account API and the PAT probe route, both on the issuer origin. */
+/** The audience of the UTS account API, on the issuer origin. */
 export const UTS_ACCOUNT_AUDIENCE = 'uts';
 
 /** The audience of the Kilo API, the web app's own routes. The STS service audience is `web`. */
@@ -118,8 +118,6 @@ const SHORT_LIFETIME_SECONDS = 300;
 export const UTS_PATS_MANAGE_SCOPE = 'uts:pats.manage';
 /** The scope the account API needs to manage an organization's bot keys. */
 export const UTS_BOT_KEYS_MANAGE_SCOPE = 'uts:bot-keys.manage';
-/** The scope of the PAT probe route, which answers who a PAT belongs to and nothing else. */
-export const UTS_PROBE_READ_SCOPE = 'uts:probe.read';
 /**
  * Read the caller's own profile, balance and usage on the Kilo API (`GET /api/profile`,
  * `/api/profile/balance`, `/api/profile/usage`, and the `user.getMe` and `user.getBalance` tRPC
@@ -158,8 +156,144 @@ export const KILO_MCP_CATALOG_READ_SCOPE = 'kilo-mcp:catalog.read';
  * or billing data. Minted only by the broker exchange, with `act` naming Kilo MCP.
  */
 export const KILO_API_MCP_READ_SCOPE = 'kilo-api:mcp.read';
+/** The fixed v1 catalog permissions that can be delegated after third-party consent. */
+export const KILO_MCP_CATALOG_INVOKE_SCOPE = 'kilo-mcp:catalog.invoke';
+/**
+ * The Kilo API call a `kilo-mcp:catalog.invoke` consent delegates to. One token names one exact
+ * procedure path in its signed `target`, with no user, organization, usage or billing data beyond
+ * what that procedure itself reads.
+ */
+export const KILO_API_MCP_CALL_SCOPE = 'kilo-api:mcp.call';
 export const KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE =
   'kilo-api:cloud-agent.pending-interactions.read';
+export const KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE =
+  'kilo-mcp:cloud-agent.pending-interactions.read';
+export const KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE =
+  'kilo-api:mcp.cloud-agent.pending-interactions.read';
+
+/**
+ * The UTS scope each opted-in Kilo API route requires. A route names one of these in code; no
+ * request value selects it. Every scope is registered in `UTS_SCOPE_REGISTRY` before UTS mints it.
+ */
+export const KILO_API_UTS_SCOPES = {
+  /** `GET /api/profile`, `/api/profile/balance`, `/api/profile/usage`. */
+  profileRead: `${KILO_API_AUDIENCE}:profile.read`,
+  /** `GET /api/users/notifications`. */
+  notificationsRead: `${KILO_API_AUDIENCE}:notifications.read`,
+  /** This mobile session's push and Live Activity registrations. */
+  deliveryManage: `${KILO_API_AUDIENCE}:delivery.manage`,
+  /** `GET /api/organizations` and the organization settings reads under `/api/organizations/[id]`. */
+  organizationsRead: `${KILO_API_AUDIENCE}:organizations.read`,
+  /** `POST /api/organizations/[id]/guardrails/mcp-connections`. */
+  organizationsWrite: `${KILO_API_AUDIENCE}:organizations.write`,
+  permissionPolicyRead: `${KILO_API_AUDIENCE}:permission-policy.read`,
+  /** `GET /api/auto-routing/mode`. */
+  autoRoutingRead: `${KILO_API_AUDIENCE}:auto-routing.read`,
+  /** `PUT /api/auto-routing/mode`. */
+  autoRoutingWrite: `${KILO_API_AUDIENCE}:auto-routing.write`,
+  /** `POST /api/upload-cli-session-blob-v2`. */
+  sessionsWrite: `${KILO_API_AUDIENCE}:sessions.write`,
+  /** `POST /api/shell-security/analyze`. */
+  shellSecurityAnalyze: `${KILO_API_AUDIENCE}:shell-security.analyze`,
+  /** `POST /feedback`. */
+  feedbackWrite: `${KILO_API_AUDIENCE}:feedback.write`,
+  /** `POST /api/profile/redeem-promocode`; the route also requires a UTS session, so no PAT. */
+  creditsRedeem: `${KILO_API_AUDIENCE}:credits.redeem`,
+  /**
+   * The Cloud Agent session reads: the active-session list and instances, the CLI session lists
+   * and transcripts, the Cloud Agent session reads and the worktree-change reads, and the stream
+   * ticket, plus the mobile app's personal history. The extension and mobile hold it; a request
+   * mints its Worker control token from it.
+   */
+  cloudAgentSessionsRead: `${KILO_API_AUDIENCE}:cloud-agent.sessions.read`,
+  /**
+   * The Cloud Agent session actions: prepare, initiate, send a message, answer a question or a
+   * permission, interrupt, reject. The extension holds it.
+   */
+  cloudAgentSessionsWrite: `${KILO_API_AUDIENCE}:cloud-agent.sessions.write`,
+  /** `modelPreferences.get`. */
+  modelPreferencesRead: `${KILO_API_AUDIENCE}:model-preferences.read`,
+  /** `modelPreferences.setLastSelected`, `clearLastSelected`, `addFavorite`, `removeFavorite`, `setFavorites`. */
+  modelPreferencesWrite: `${KILO_API_AUDIENCE}:model-preferences.write`,
+  /** `POST /api/exa/[...path]`, the Web app's Exa proxy. */
+  exaSearch: `${KILO_API_AUDIENCE}:exa.search`,
+  hostedRepositoriesRead: `${KILO_API_AUDIENCE}:cloud-agent.repositories.read`,
+  /** The mobile app's personal Cloud Agent history hydration (effectful first page). */
+  cloudAgentSessionHistoryHydrate: `${KILO_API_AUDIENCE}:cloud-agent.session-history.hydrate`,
+} as const;
+export type KiloApiUtsScope =
+  | (typeof KILO_API_UTS_SCOPES)[keyof typeof KILO_API_UTS_SCOPES]
+  | typeof KILO_API_MCP_READ_SCOPE
+  | typeof KILO_API_MCP_CALL_SCOPE
+  | typeof KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE
+  | typeof KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE
+  | typeof KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE;
+
+/**
+ * The `/api/trpc` procedures that accept a UTS token, each with the one scope it needs. First-party
+ * scopes are for ordinary self-scoped procedures whose scope is already registered: never an admin,
+ * step-up, test, debug, Cloud Agent, KiloClaw, credential, session, cross-resource or
+ * cost-incurring procedure — except the Cloud Agent and session reads that appear only where the
+ * registry entry itself admits the mobile client, and those routes stay personal. The delegated
+ * Kilo MCP read scope covers only the two global model queries its consent names; the
+ * exchange-only call scope is the target-bound invoke, never a listed path. Every other
+ * procedure takes the legacy bearer only.
+ *
+ * Both the Web receiver and the mobile client read this one table: a path a client routes must be
+ * listed here, and the Web refuses a path that is not.
+ */
+export const KILO_API_UTS_PROCEDURE_SCOPES: Readonly<Record<string, KiloApiUtsScope>> = {
+  'user.getMe': KILO_API_UTS_SCOPES.profileRead,
+  'user.getBalance': KILO_API_UTS_SCOPES.profileRead,
+  'organizations.list': KILO_API_UTS_SCOPES.organizationsRead,
+  'user.lookupDeliveryRegistrations': KILO_API_UTS_SCOPES.deliveryManage,
+  'user.registerActivityToken': KILO_API_UTS_SCOPES.deliveryManage,
+  'user.unregisterActivityToken': KILO_API_UTS_SCOPES.deliveryManage,
+  'user.getMyPushTokens': KILO_API_UTS_SCOPES.deliveryManage,
+  'user.registerPushToken': KILO_API_UTS_SCOPES.deliveryManage,
+  'user.unregisterPushToken': KILO_API_UTS_SCOPES.deliveryManage,
+  'feedback.submit': KILO_API_UTS_SCOPES.feedbackWrite,
+  'models.preferred': KILO_API_MCP_READ_SCOPE,
+  'models.providerNames': KILO_API_MCP_READ_SCOPE,
+
+  'activeSessions.list': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'activeSessions.listInstances': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'cliSessionsV2.list': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'cliSessionsV2.search': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'cliSessionsV2.get': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'cliSessionsV2.getWithRuntimeState': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'cliSessionsV2.getSessionMessages': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'cliSessionsV2.getSessionMessagesPage': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'cloudAgentNext.getSession': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'cloudAgentNext.getSessionMessagesPage': KILO_API_UTS_SCOPES.cloudAgentSessionHistoryHydrate,
+  'organizations.cloudAgentNext.getSession': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'cloudAgentNext.listGitHubRepositories': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'organizations.cloudAgentNext.listGitHubRepositories': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+
+  'activeSessions.createWebTicket': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  'cloudAgentNext.prepareSession': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  'cloudAgentNext.initiateFromPreparedSession': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  'cloudAgentNext.sendMessage': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  'cloudAgentNext.answerQuestion': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  'cloudAgentNext.answerPermission': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  'cloudAgentNext.interruptSession': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  'cloudAgentNext.rejectQuestion': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  'organizations.cloudAgentNext.initiateFromPreparedSession':
+    KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  'organizations.cloudAgentNext.prepareSession': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  'organizations.cloudAgentNext.sendMessage': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  'organizations.cloudAgentNext.answerQuestion': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  'organizations.cloudAgentNext.answerPermission': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  'organizations.cloudAgentNext.interruptSession': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  'organizations.cloudAgentNext.rejectQuestion': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  'modelPreferences.get': KILO_API_UTS_SCOPES.modelPreferencesRead,
+  'modelPreferences.setLastSelected': KILO_API_UTS_SCOPES.modelPreferencesWrite,
+  'modelPreferences.clearLastSelected': KILO_API_UTS_SCOPES.modelPreferencesWrite,
+  'modelPreferences.addFavorite': KILO_API_UTS_SCOPES.modelPreferencesWrite,
+  'modelPreferences.removeFavorite': KILO_API_UTS_SCOPES.modelPreferencesWrite,
+  'modelPreferences.setFavorites': KILO_API_UTS_SCOPES.modelPreferencesWrite,
+};
+
 /**
  * The web app's Kilo Chat credential: the browser session mints it for the Kilo Chat service
  * origin, and that service takes it on every chat read and write.
@@ -173,6 +307,9 @@ export const PAGES_DEV_TOOLS_USE_SCOPE = 'pages-dev:tools.use';
  */
 export const KILO_MCP_CATALOG_CONSENT_TEXT =
   "Read your Kilo tool catalog and Kilo's global preferred models and model provider names through Kilo MCP";
+/** Consent for the fixed v1 invoke list, distinct from the read-only grant. */
+export const KILO_MCP_CATALOG_INVOKE_CONSENT_TEXT =
+  'Let this app read Kilo account, usage, model, and agent profile data and change your profile, agent profiles, and model preferences through Kilo MCP. Admin and debug actions are excluded.';
 
 /** The audience of the AI gateway (`apps/ai-gateway`), the one gateway user resource. */
 export const KILO_GATEWAY_AUDIENCE = 'kilo-gateway';
@@ -208,6 +345,18 @@ export const KILO_API_AUTO_ROUTING_READ_SCOPE = 'kilo-api:auto-routing.read';
  * account revokes it.
  */
 export const SESSION_INGEST_INSTANCES_READ_SCOPE = 'session-ingest:instances.read';
+
+/**
+ * The Bitbucket Code Reviewer's git-token-service operations, one scope each. Only the
+ * organization's Code Reviewer workflow grant (purpose `git-forge`) holds them: an owner, admin or
+ * billing manager gives it when enabling Code Reviewer, and the Worker accepts a token only for
+ * the grant stored on the live integration.
+ */
+export const BITBUCKET_CODE_REVIEW_SCOPES = {
+  pullRequest: 'git-token-service:bitbucket.code-review.pull-request',
+  webhookEnsure: 'git-token-service:bitbucket.code-review.webhooks.ensure',
+  webhookDelete: 'git-token-service:bitbucket.code-review.webhooks.delete',
+} as const;
 
 /**
  * One exact tenant's live session roster for the Web picker: the caller's
@@ -299,6 +448,15 @@ function botCatalogScope(audience: string): UtsScopeEntry {
   };
 }
 
+/** A Bitbucket Code Reviewer operation: minted from its workflow grant, 5 minutes. */
+function bitbucketCodeReviewScope(): UtsScopeEntry {
+  return firstPartyScope('git-token-service', [BFF], {
+    requiresSession: false,
+    lifetimeSeconds: SHORT_LIFETIME_SECONDS,
+    orgRoles: ['owner', 'admin', 'billing_manager'],
+  });
+}
+
 function workGrantScope(scope: string, orgRequired = false): UtsScopeEntry {
   return {
     ...firstPartyScope(audienceOfScope(scope), [BFF], {
@@ -344,13 +502,6 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   [UTS_PATS_MANAGE_SCOPE]: ACCOUNT_API,
   // The routes check that the caller is an owner or admin of the organization in the path.
   [UTS_BOT_KEYS_MANAGE_SCOPE]: ACCOUNT_API,
-  // A PAT carries it; of the grant clients, only the CLI may hold it.
-  [UTS_PROBE_READ_SCOPE]: {
-    ...ACCOUNT_API,
-    allowedClients: [CLI],
-    patEligible: true,
-    requiresSession: false,
-  },
   [UTS_SECURITY_READ_SCOPE]: firstPartyScope(UTS_ACCOUNT_AUDIENCE, [BFF], {
     requiresSession: true,
   }),
@@ -364,7 +515,7 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     subjects: { kind: 'any_user' },
     thirdPartySafe: false,
     stepUp: false,
-    patEligible: true,
+    patEligible: false,
     privileged: false,
     requiresSession: false,
     requiresOrgClaim: false,
@@ -623,10 +774,36 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     [BFF],
     { requiresSession: true, lifetimeSeconds: SHORT_LIFETIME_SECONDS }
   ),
+  // The web app's release of the user's own GitHub user credential (fetch, rotate, report a
+  // rejected version) from the `git-forge` workflow grant the user gave when connecting GitHub.
+  // Account-only: the connection belongs to the user alone.
+  'git-token-service:github-user-authorizations.read': firstPartyScope('git-token-service', [BFF], {
+    requiresSession: true,
+    lifetimeSeconds: SHORT_LIFETIME_SECONDS,
+    accountOnly: true,
+  }),
   'git-token-service:bitbucket.repositories.read': firstPartyScope('git-token-service', [BFF], {
     requiresSession: true,
     orgRoles: 'any',
   }),
+  // The Bitbucket workspace access-token release, held only by the durable `git-forge` workflow
+  // grant the connecting member gives when connecting the organization's workspace. The
+  // git-token-service admits it only with the grant stored on that live integration row.
+  'git-token-service:bitbucket.workspace-access-token': firstPartyScope(
+    'git-token-service',
+    [BFF],
+    { requiresSession: false, lifetimeSeconds: SHORT_LIFETIME_SECONDS, orgRoles: 'any' }
+  ),
+  // One GitLab project-exact credential read for an integration's unattended review work, minted
+  // only from the `git-forge` workflow grant its user gave while enabling GitLab projects. The
+  // token service rechecks the integration's stored grant, tenant, GitLab account and project.
+  'git-token-service:gitlab.credentials.read': firstPartyScope('git-token-service', [BFF], {
+    requiresSession: true,
+    lifetimeSeconds: SHORT_LIFETIME_SECONDS,
+  }),
+  [BITBUCKET_CODE_REVIEW_SCOPES.pullRequest]: bitbucketCodeReviewScope(),
+  [BITBUCKET_CODE_REVIEW_SCOPES.webhookEnsure]: bitbucketCodeReviewScope(),
+  [BITBUCKET_CODE_REVIEW_SCOPES.webhookDelete]: bitbucketCodeReviewScope(),
   // Phase 4 Batch A (2026-11-26). The attribution Worker rechecks the exact role itself.
   'ai-attribution:identity.read': firstPartyScope('ai-attribution', [CLI], {
     requiresSession: true,
@@ -719,6 +896,61 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     delegatesTo: [],
     consentText: null,
   },
+  // The ordinary catalog calls. A separate consent from the two model reads above, so its
+  // already-issued consent is never read as covering changes.
+  [KILO_MCP_CATALOG_INVOKE_SCOPE]: {
+    audience: KILO_MCP_AUDIENCE,
+    maxLifetimeSeconds: UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
+    allowedClients: [THIRD_PARTY_CLIENTS],
+    subjects: { kind: 'any_user' },
+    thirdPartySafe: true,
+    stepUp: false,
+    patEligible: false,
+    privileged: false,
+    requiresSession: false,
+    requiresOrgClaim: false,
+    delegable: false,
+    issuance: 'grant',
+    delegatesTo: [KILO_API_MCP_CALL_SCOPE],
+    consentText: KILO_MCP_CATALOG_INVOKE_CONSENT_TEXT,
+  },
+  // Only the broker exchange mints it, from a `kilo-mcp:catalog.invoke` token of the same client,
+  // and only with one exact procedure target.
+  [KILO_API_MCP_CALL_SCOPE]: {
+    audience: KILO_API_AUDIENCE,
+    maxLifetimeSeconds: SHORT_LIFETIME_SECONDS,
+    allowedClients: [THIRD_PARTY_CLIENTS],
+    subjects: { kind: 'any_user' },
+    thirdPartySafe: true,
+    stepUp: false,
+    patEligible: false,
+    privileged: false,
+    requiresSession: false,
+    requiresOrgClaim: false,
+    delegable: true,
+    issuance: 'token_exchange',
+    delegatesTo: [],
+    consentText: null,
+  },
+  [KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE]: {
+    ...firstPartyScope(KILO_MCP_AUDIENCE, [THIRD_PARTY_CLIENTS], {
+      requiresSession: false,
+      orgRoles: 'any',
+    }),
+    thirdPartySafe: true,
+    delegatesTo: [KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE],
+    consentText: 'Read pending Cloud Agent interactions in the selected organization',
+  },
+  [KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE]: {
+    ...firstPartyScope(KILO_API_AUDIENCE, [THIRD_PARTY_CLIENTS], {
+      requiresSession: false,
+      lifetimeSeconds: SHORT_LIFETIME_SECONDS,
+      orgRoles: 'any',
+    }),
+    thirdPartySafe: true,
+    delegable: true,
+    issuance: 'token_exchange',
+  },
   'cloud-agent-next:review-session.start': workGrantScope('cloud-agent-next:review-session.start'),
   'cloud-agent-next:review-session.resume': workGrantScope(
     'cloud-agent-next:review-session.resume'
@@ -801,6 +1033,20 @@ export const UTS_EXCHANGE_POLICY: Readonly<Partial<Record<string, readonly Excha
       source: 'access_token',
       subjectAudience: KILO_MCP_AUDIENCE,
       targetScope: KILO_API_MCP_READ_SCOPE,
+      renewable: false,
+      environments: ['production', 'staging', 'development'],
+    },
+    {
+      source: 'access_token',
+      subjectAudience: KILO_MCP_AUDIENCE,
+      targetScope: KILO_API_MCP_CALL_SCOPE,
+      renewable: false,
+      environments: ['production', 'staging', 'development'],
+    },
+    {
+      source: 'access_token',
+      subjectAudience: KILO_MCP_AUDIENCE,
+      targetScope: KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
       renewable: false,
       environments: ['production', 'staging', 'development'],
     },

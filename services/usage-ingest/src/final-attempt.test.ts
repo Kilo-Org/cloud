@@ -5,11 +5,12 @@ import { unstable_readConfig } from 'wrangler';
 import worker from './index';
 import type { Env } from './publish-usage';
 import { usage } from './usage.test-fixture';
+import { WRITER_TEST_TOKEN, writerTokenBinding } from './writer-credential.test-fixture';
 
 const EVENT = 'usage_ingest_final_attempt_failed';
 const env = {
+  STS: writerTokenBinding(),
   USAGE_WRITER_URL: 'https://writer.test/api/internal/usage/record',
-  USAGE_WRITER_SECRET: 'synthetic-writer-secret',
   USAGE_WRITER_PROTECTION_BYPASS: 'synthetic-bypass',
 } as Env;
 const enkryptRecord = {
@@ -99,7 +100,7 @@ describe('final delivery attempt', () => {
       delivery_attempts: 21,
       reason: 'http_error',
     });
-    for (const value of [usage.core.kilo_user_id, usage.metadata.message_id, 'synthetic-writer']) {
+    for (const value of [usage.core.kilo_user_id, usage.metadata.message_id, WRITER_TEST_TOKEN]) {
       expect(lines()[0]).not.toContain(value);
     }
   });

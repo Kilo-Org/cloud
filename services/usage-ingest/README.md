@@ -27,12 +27,12 @@ web-shared or database modules in its bundle.
 
 Send an STS service token
 ([STS service tokens for publish and write](#sts-service-tokens-for-publish-and-write));
-production accepts only that token. Elsewhere `USAGE_INGEST_PUBLISH_AUTH` selects the
-credential, and absent or `legacy` keeps the shared Bearer secret.
-Authentication runs before body reads; under the default a missing/empty configured
-secret returns 503, and missing/wrong
-auth returns 401. Invalid JSON/schema returns 400, requests or serialized events
-over 120,000 bytes return 413, and enqueue failure returns a generic 503.
+production accepts only that token. In staging, `USAGE_INGEST_PUBLISH_AUTH` selects
+the credential, and absent or `legacy` keeps the shared Bearer secret.
+Authentication runs before body reads. Missing or invalid production tokens receive a 401
+with an STS challenge. Staging legacy mode returns 503 for a missing configured secret
+or 401 for a missing or wrong presented secret. Invalid JSON/schema returns 400, requests
+or serialized events over 120,000 bytes return 413, and enqueue failure returns a generic 503.
 Unrelated paths return 404; other methods on `/usage` return 405.
 
 Authenticated `POST /enkrypt-usage` accepts one bare Enkrypt usage record that
@@ -163,17 +163,20 @@ settings, comparable aggregates and read-only database snapshots.
 |---|---|
 | `USAGE_INGEST_PARALLELISM` | `2` for two processing slots; all other or absent values use one |
 | `USAGE_WRITER_URL` | Full Frankfurt writer URL ending in `/api/internal/usage/record` |
-| `USAGE_WRITER_SECRET` | Writer's existing `INTERNAL_API_SECRET`, sent as `x-internal-api-key` |
-| `USAGE_WRITER_AUTH` | Absent or `legacy` sends the secret; `sts` sends only an STS token ([STS service tokens](#sts-service-tokens-for-publish-and-write)) |
 | `USAGE_WRITER_PROTECTION_BYPASS` | Optional Vercel automation bypass secret |
 
-At activation, commit `USAGE_WRITER_URL` in the target environment’s `vars` or store
-it as a Worker secret; store the writer credential and bypass as Worker secrets.
+Every write carries one credential: an STS `web:usage.record` token minted over the `STS` binding
+([STS service tokens](#sts-service-tokens-for-publish-and-write)). There is no shared-secret writer
+credential and no selector.
 
-The writer secret is separate from `USAGE_INGEST_PUBLISH_SECRET`. Configure writer
-secrets with `wrangler secret put <name>` (add `--env staging` for staging), or use
-the service's ignored `.dev.vars` locally. Writer credentials are required for
-successful processing; missing configuration retries instead of discarding usage.
+At activation, commit `USAGE_WRITER_URL` in the target environment’s `vars` or store
+it as a Worker secret; store the bypass as a Worker secret when the target needs it.
+
+The writer token needs the `STS` service binding and an STS policy grant for the
+`usage-ingest` workload; there is no separate writer secret. Configure the bypass
+with `wrangler secret put USAGE_WRITER_PROTECTION_BYPASS` (add `--env staging` for
+staging), or use the service's ignored `.dev.vars` locally. A missing URL or token
+retries instead of discarding usage.
 
 The shared helper makes one attempt with a 160-second timeout. HTTP 200
 `not_recorded`, malformed or mismatched acknowledgements, redirects, and transport
@@ -985,8 +988,8 @@ holds or encrypted shared entries (design 4.4) come first.
 ## STS service tokens for publish and write
 
 Design section 6.5 replaces `USAGE_INGEST_PUBLISH_SECRET` and `USAGE_WRITER_SECRET` with STS
-service tokens. The production publish receiver accepts only the STS token; the production
-queue writer selects `sts`. The scopes come from `@kilocode/sts-contracts`; the canary scopes are
+service tokens. The production publish receiver accepts only the STS token; the queue writer uses
+only STS in production and staging. The scopes come from `@kilocode/sts-contracts`; the canary scopes are
 not reused.
 
 | Leg | Caller (STS workload) | Receiver | Scope (audience) |
@@ -1000,7 +1003,7 @@ caller gets a denial and the receiver refuses every token for the scope. The pub
 also pin the workload per path (`PUBLISH_WORKLOADS` in `src/publish-auth.ts`): a valid token of
 any other workload gets 403 `{"error":"insufficient_scope"}` before the body is read.
 
-### `USAGE_INGEST_PUBLISH_AUTH` (receiver)
+### Staging `USAGE_INGEST_PUBLISH_AUTH` (receiver)
 
 - Absent or `legacy`: only the publish secret. STS is never called, and the
   `usage_ingest_enqueue_start` line keeps its shape.
@@ -1011,9 +1014,9 @@ any other workload gets 403 `{"error":"insufficient_scope"}` before the body is 
 - `sts`: only an STS token. The secret gets the verifier's 401.
 - Any other value: 503 for every publish, logged as `usage_ingest_publish_auth_misconfigured`.
 
-The production block selects `sts`; the named staging block leaves the setting absent and keeps
-`legacy`. Each setting is a deployment-time choice, and only `dual` or `sts` serves the protected
-resource metadata below.
+The selector is only read in staging. Production always requires STS and serves
+protected-resource metadata when the issuer configuration is valid. The named staging
+configuration leaves the selector absent and keeps `legacy`.
 
 Under `dual` and `sts` the `usage_ingest_enqueue_start` line adds `auth` (`legacy` or `sts`) and,
 for STS, `auth_caller` (the workload). That counts the publishes the secret still
@@ -1036,49 +1039,27 @@ metadata only while the switch is `dual` or `sts` and the issuer and environment
 `usage-ingest:usage.publish`, `bearer_methods_supported` `["header"]`. Otherwise it is the
 ordinary 404, with no I/O; other methods on it get 405 while it is served.
 
-### `USAGE_WRITER_AUTH` (sender)
+### Writer credential (sender)
 
-Each write carries exactly one credential.
-
-- Absent or `legacy`: only `x-internal-api-key: <USAGE_WRITER_SECRET>`, as before.
-- `sts`: only a `web:usage.record` token (the writer client's `serviceToken`), minted over the
-  `STS` binding by this sender's own per-isolate token client; never the secret. The token comes
-  first; when the mint used up the invocation's launch budget, no write starts
-  (`invocation_budget`). Without a token (denied, STS unavailable, no binding) nothing is sent
-  and the delivery retries under the normal policy with reason `writer_token_unavailable`;
-  `usage_ingest_writer_credential_unavailable` logs why, once per batch. A read with no token
-  held waits for one binding attempt; renewals run under `waitUntil`, and a warm read makes no
-  call.
-- Any other value: nothing is sent and the delivery retries (`writer_auth_misconfigured`).
+Each write carries exactly one credential: a `web:usage.record` token (the writer client's
+`serviceToken`), minted over the `STS` binding by this sender's own per-isolate token client;
+never a shared secret. The token comes first; when the mint used up the invocation's launch
+budget, no write starts (`invocation_budget`). Without a token (denied, STS unavailable, no
+binding) nothing is sent and the delivery retries under the normal policy with reason
+`writer_token_unavailable`; `usage_ingest_writer_credential_unavailable` logs why, once per
+batch. A read with no token held waits for one binding attempt; renewals run under `waitUntil`,
+and a warm read makes no call.
 
 `x-usage-write-source: queue`, the message kinds and the bypass header do not change, so the
 writer's admission and route provenance stay the same.
 
 ### Rollout and rollback
 
-1. Verify the production broker serves the existing publish and record grants. Take a 15-minute
-   baseline and pin the current serving versions and legacy settings before each change.
-2. Deploy the Worker with `USAGE_INGEST_PUBLISH_AUTH=dual` and its writer on `legacy`, and the Web
-   app with `USAGE_RECORD_AUTH=dual`. The Web receiver must be dual on all serving production
-   versions before the writer changes. Both expose their protected-resource metadata in dual mode;
-   the setting readback distinguishes dual from STS-only.
-3. Set `USAGE_PUBLISHER_AUTH=sts` separately on the Gateway for LLM and Enkrypt and on Web for Exa.
-   The destination must match the production Usage Ingest endpoint exactly. This revision's deploy
-   selects `USAGE_WRITER_AUTH=sts` after the Web receiver is dual. Verify the serving version and
-   compare 15 minutes of publish and record failures and STS refusals against the baseline after
-   each sender change. Use organic traffic; do not send test usage to production.
-4. Retain the legacy credentials until the rollback window ends. Before rolling back a publish
-   sender, restore `USAGE_INGEST_PUBLISH_AUTH=dual` through the normal Usage Ingest deployment
-   and verify it is serving. Only then restore the sender's legacy setting or known-good version.
-   Returning the Web publisher to legacy restores direct Exa recording when no publish secret is
-   configured. For a writer rollback, first verify the Web record receiver is dual. Do not move
-   either receiver to legacy while it still has STS senders, or move the Web record receiver to
-   STS-only until its other writers are accounted for.
-
-Production has completed the publish leg: the Gateway publishers send STS tokens and the
-production block admits only those, so the shared publish secret is refused there. The Web app's
-Exa publisher is unconfigured until its deployment selects `sts`; enabling it sends only STS
-tokens.
+In production the AI Gateway sends STS for LLM and Enkrypt usage, and Web sends STS
+for Exa fallback usage. If a rollback requires restoring legacy publishers, restore
+and verify a receiver deployment that admits both credentials before changing either
+sender. A writer rollback redeploys the previous Worker; it keeps minting the same STS token.
+Use organic traffic for production checks rather than publishing test usage.
 
 ## Deploy
 

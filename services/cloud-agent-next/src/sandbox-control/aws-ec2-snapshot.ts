@@ -3,10 +3,10 @@ import { AwsRequestError } from '@kilocode/worker-utils/aws-client';
 import {
   AWS_EC2_TAGS,
   awsEc2ByocConfigurationSchema,
-  awsEc2SnapshotIdSchema,
-  awsEc2VolumeIdSchema,
+  awsEc2ImageIdSchema,
+  awsEc2InstanceIdSchema,
 } from '@kilocode/worker-utils/aws-ec2';
-import type { AwsEc2Client, AwsEc2Snapshot } from '@kilocode/worker-utils/aws-ec2-client';
+import type { AwsEc2Client, AwsEc2Image } from '@kilocode/worker-utils/aws-ec2-client';
 import type { SnapshotCaptureResult } from './snapshots.js';
 
 const CAPTURE_SETTLE_MS = 5 * 60_000;
@@ -14,7 +14,7 @@ const CAPTURE_SETTLE_MS = 5 * 60_000;
 const sourceSchema = z.object({
   config: awsEc2ByocConfigurationSchema,
   generation: z.uuid(),
-  volumeId: awsEc2VolumeIdSchema,
+  instanceId: awsEc2InstanceIdSchema,
   baseImage: z.string().min(1),
 });
 export type AwsEc2SnapshotSource = z.infer<typeof sourceSchema>;
@@ -22,7 +22,7 @@ export type AwsEc2SnapshotSource = z.infer<typeof sourceSchema>;
 export const awsEc2SnapshotOperationSchema = z.object({
   source: sourceSchema,
   requestedAt: z.number().int().nonnegative(),
-  snapshotId: awsEc2SnapshotIdSchema.optional(),
+  imageId: awsEc2ImageIdSchema.optional(),
 });
 export type AwsEc2SnapshotOperation = z.infer<typeof awsEc2SnapshotOperationSchema>;
 
@@ -33,12 +33,15 @@ export type AwsEc2SnapshotStorage = {
   delete(captureId: string): Promise<void>;
 };
 
-type SnapshotClient = Pick<AwsEc2Client, 'createSnapshot' | 'findSnapshot' | 'deleteSnapshot'>;
+type ImageClient = Pick<AwsEc2Client, 'createImage' | 'findImage' | 'deregisterImage'>;
 
-/** AWS supplies no CreateSnapshot idempotency token. Poll the capture tag after an uncertain call. */
+/**
+ * An environment snapshot is an image of a stopped sandbox's single disk, so a later sandbox boots
+ * from it. AWS gives CreateImage no idempotency token; after an uncertain call, find it by tag.
+ */
 export function createAwsEc2SnapshotCapture(deps: {
   storage: AwsEc2SnapshotStorage;
-  client(config: AwsEc2SnapshotSource['config']): Promise<SnapshotClient>;
+  client(config: AwsEc2SnapshotSource['config']): Promise<ImageClient>;
   now?: () => number;
 }) {
   const now = deps.now ?? Date.now;
@@ -47,37 +50,36 @@ export function createAwsEc2SnapshotCapture(deps: {
       .optional()
       .parse(await deps.storage.get(z.uuid().parse(captureId)));
   }
-  async function accepted(captureId: string, snapshotId: string) {
+  async function accepted(captureId: string, imageId: string) {
     await deps.storage.update(captureId, raw => {
       const operation = awsEc2SnapshotOperationSchema.parse(raw);
-      if (operation.snapshotId && operation.snapshotId !== snapshotId)
-        throw new AwsRequestError(422, 'Ec2SnapshotIdentityMismatch');
-      return { ...operation, snapshotId };
+      if (operation.imageId && operation.imageId !== imageId)
+        throw new AwsRequestError(422, 'Ec2ImageIdentityMismatch');
+      return { ...operation, imageId };
     });
   }
   async function find(captureId: string, operation: AwsEc2SnapshotOperation) {
     const ec2 = await deps.client(operation.source.config);
-    const found = await ec2.findSnapshot(
+    const found = await ec2.findImage(
       operation.source.config,
-      operation.snapshotId ? { id: operation.snapshotId } : { captureId }
+      operation.imageId ? { id: operation.imageId } : { captureId }
     );
     if (
       found &&
-      (found.volumeId !== operation.source.volumeId ||
-        found.tags.get(AWS_EC2_TAGS.generation) !== operation.source.generation ||
+      (found.tags.get(AWS_EC2_TAGS.generation) !== operation.source.generation ||
         found.tags.get(AWS_EC2_TAGS.capture) !== captureId)
     )
-      throw new AwsRequestError(422, 'Ec2SnapshotIdentityMismatch');
+      throw new AwsRequestError(422, 'Ec2ImageIdentityMismatch');
     return { ec2, found };
   }
-  function result(
-    operation: AwsEc2SnapshotOperation,
-    found: AwsEc2Snapshot
-  ): SnapshotCaptureResult {
-    if (found.state === 'error' || found.state === 'recoverable')
+  function result(operation: AwsEc2SnapshotOperation, found: AwsEc2Image): SnapshotCaptureResult {
+    if (found.state === 'pending') return { status: 'in_progress' };
+    if (
+      found.state !== 'available' ||
+      found.snapshots.length !== 1 ||
+      !found.snapshots[0].encrypted
+    )
       return { status: 'failed', reason: 'snapshot_failed' };
-    if (found.state !== 'completed') return { status: 'in_progress' };
-    if (found.encrypted !== true) return { status: 'failed', reason: 'snapshot_failed' };
     return {
       status: 'stored',
       snapshotId: found.id,
@@ -87,7 +89,7 @@ export function createAwsEc2SnapshotCapture(deps: {
     };
   }
   return {
-    /** Call while holding the source stopped. `accepted` durably records AWS's point-in-time capture. */
+    /** Call while holding the source stopped. `accepted` durably records AWS's capture request. */
     async start(
       captureId: string,
       source: AwsEc2SnapshotSource
@@ -103,26 +105,26 @@ export function createAwsEc2SnapshotCapture(deps: {
         reserved = previous === undefined;
         if (!previous) return operation;
         if (JSON.stringify(previous.source) !== JSON.stringify(checked))
-          throw new AwsRequestError(422, 'Ec2SnapshotIdentityMismatch');
+          throw new AwsRequestError(422, 'Ec2ImageIdentityMismatch');
         return previous;
       });
       if (!reserved) {
         const current = await read(captureId);
-        if (!current) throw new AwsRequestError(422, 'Ec2SnapshotIdentityMismatch');
-        if (current.snapshotId) return 'accepted';
+        if (!current) throw new AwsRequestError(422, 'Ec2ImageIdentityMismatch');
+        if (current.imageId) return 'accepted';
         const { found } = await find(captureId, current);
         if (!found) return 'uncertain';
         await accepted(captureId, found.id);
         return 'accepted';
       }
       try {
-        const snapshot = await ec2.createSnapshot(
+        const imageId = await ec2.createImage(
           checked.config,
-          checked.volumeId,
+          checked.instanceId,
           checked.generation,
           captureId
         );
-        await accepted(captureId, snapshot.id);
+        await accepted(captureId, imageId);
         return 'accepted';
       } catch (error) {
         if (!(error instanceof AwsRequestError) || error.status === 0 || error.status >= 500)
@@ -135,24 +137,25 @@ export function createAwsEc2SnapshotCapture(deps: {
       if (!operation) return { status: 'failed', reason: 'abandoned' };
       const { found } = await find(captureId, operation);
       if (found) {
-        if (!operation.snapshotId) await accepted(captureId, found.id);
+        if (!operation.imageId) await accepted(captureId, found.id);
         return result(operation, found);
       }
       return now() - operation.requestedAt >= CAPTURE_SETTLE_MS
         ? { status: 'failed', reason: 'uncertain' }
         : { status: 'in_progress' };
     },
+    /** Deregisters the image with its snapshot. A pending image cannot be deregistered yet. */
     async discard(captureId: string): Promise<'done' | 'pending'> {
       const operation = await read(captureId);
       if (!operation) return 'done';
       const { ec2, found } = await find(captureId, operation);
-      if (!found) {
-        if (now() - operation.requestedAt < CAPTURE_SETTLE_MS) return 'pending';
+      if (!found || found.state === 'deregistered') {
+        if (!found && now() - operation.requestedAt < CAPTURE_SETTLE_MS) return 'pending';
         await deps.storage.delete(captureId);
         return 'done';
       }
-      if (found.state === 'pending' || found.state === 'recovering') return 'pending';
-      await ec2.deleteSnapshot(found.id);
+      if (found.state === 'pending' || found.state === 'transient') return 'pending';
+      await ec2.deregisterImage(found.id);
       return 'pending';
     },
   };

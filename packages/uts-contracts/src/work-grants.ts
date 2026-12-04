@@ -30,6 +30,7 @@ export const BotRuntimeIssueSchema = z.strictObject({
   launch_token: z.string().min(1).max(4096),
   session_id: BotRuntimeSessionIdSchema.refine(id => id === id.toLowerCase()),
   session_deadline: z.number().int().positive().max(253402300799),
+  request_id: z.uuid().optional(),
 });
 export const BOT_LAUNCH_PURPOSES = {
   'cloud-agent-next:slack.session.launch': 'slack-bot',
@@ -114,8 +115,14 @@ export const WorkGrantRevokeSchema = z.strictObject({
 export const WorkGrantRootRevokeSchema = WorkGrantRevokeSchema.extend({
   target: UtsWorkGrantRootTargetSchema,
 });
+export const UtsGitHubForgeRetirementTargetSchema = z.templateLiteral([
+  'github-user-authorization:',
+  z.uuid(),
+]);
 export const WebWorkGrantRevokeSchema = WorkGrantRevokeSchema.extend({
-  target: UtsWorkGrantRootTargetSchema.or(UtsInstallationTargetSchema),
+  target: UtsWorkGrantRootTargetSchema.or(UtsInstallationTargetSchema).or(
+    UtsGitHubForgeRetirementTargetSchema
+  ),
 });
 
 export const SecurityPrincipalRequestSchema = z.strictObject({

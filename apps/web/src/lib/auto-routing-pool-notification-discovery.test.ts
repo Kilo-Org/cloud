@@ -26,11 +26,7 @@ import {
 
 const captureMail = jest.mocked(sendViaMailgun);
 jest.mock('@kilocode/web-shared/lib/email-mailgun', () => ({
-  getEmailVerificationRecipient: (to: string) => to,
   sendViaMailgun: jest.fn(async () => true),
-}));
-jest.mock('@kilocode/web-shared/lib/email-neverbounce', () => ({
-  verifyEmail: jest.fn(async () => true),
 }));
 
 const userIds: string[] = [];

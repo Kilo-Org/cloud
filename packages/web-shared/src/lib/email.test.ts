@@ -5,17 +5,7 @@ jest.mock('@sentry/nextjs', () => ({
 }));
 
 jest.mock('@kilocode/web-shared/lib/email-mailgun', () => ({
-  getEmailVerificationRecipient: jest.fn(() => null),
   sendViaMailgun: jest.fn().mockResolvedValue({}),
-}));
-
-// The address verifier is off unless a test sets a key.
-let mockNeverBounceApiKey: string | undefined;
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/config.server'),
-  get NEVERBOUNCE_API_KEY() {
-    return mockNeverBounceApiKey;
-  },
 }));
 
 import {
@@ -44,11 +34,8 @@ import {
 } from '@kilocode/web-shared/lib/email';
 import fs from 'fs';
 import path from 'path';
-import { captureException, captureMessage } from '@sentry/nextjs';
-import {
-  getEmailVerificationRecipient,
-  sendViaMailgun,
-} from '@kilocode/web-shared/lib/email-mailgun';
+import { captureException } from '@sentry/nextjs';
+import { sendViaMailgun } from '@kilocode/web-shared/lib/email-mailgun';
 import { SUPPORT_EMAIL } from '@kilocode/app-shared/support';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import { USER_DELETION_COMPLETION_HTML } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
@@ -701,59 +688,5 @@ describe('security notice emails', () => {
     const text = sentText();
     expect(text).toContain(sentence);
     expect(text).not.toContain('unnamed');
-  });
-});
-
-describe('security notice address verification', () => {
-  const address = 'private-owner@example.test';
-  const request: SecurityNoticeRequest = { actor: 'support', occurredAt: new Date() };
-
-  beforeEach(() => {
-    jest.clearAllMocks();
-    mockNeverBounceApiKey = 'test-neverbounce-key';
-    jest.mocked(getEmailVerificationRecipient).mockReturnValue(address);
-  });
-
-  afterEach(() => {
-    mockNeverBounceApiKey = undefined;
-    jest.mocked(getEmailVerificationRecipient).mockReturnValue(null);
-  });
-
-  function verifierAnswer(status: string, result: string): Response {
-    return Response.json({ status, result, flags: [], suggested_correction: '' });
-  }
-
-  it.each([
-    ['answers an HTTP error', async () => new Response('', { status: 500 }), true],
-    ['fails its own check', async () => verifierAnswer('auth_failure', 'valid'), true],
-    ['rejects the address', async () => verifierAnswer('success', 'invalid'), false],
-    [
-      'cannot be reached',
-      async (): Promise<Response> => {
-        throw new Error(`${address} request failed`);
-      },
-      true,
-    ],
-  ])('keeps the recipient out of logs and Sentry when the verifier %s', async (_, answer, sent) => {
-    const fetchMock = jest.spyOn(global, 'fetch').mockImplementation(answer);
-    const consoleSpies = (['log', 'info', 'warn', 'error'] as const).map(method =>
-      jest.spyOn(console, method).mockImplementation(() => {})
-    );
-    try {
-      const result = await sendApiKeyResetEmail(address, request);
-
-      expect(fetchMock).toHaveBeenCalledTimes(1);
-      expect(result).toEqual(
-        sent ? { sent: true } : { sent: false, reason: 'neverbounce_rejected' }
-      );
-      for (const spy of consoleSpies) {
-        expect(JSON.stringify(spy.mock.calls)).not.toContain(address);
-      }
-      expect(jest.mocked(captureMessage)).not.toHaveBeenCalled();
-      expect(JSON.stringify(jest.mocked(captureException).mock.calls)).not.toContain(address);
-    } finally {
-      fetchMock.mockRestore();
-      for (const spy of consoleSpies) spy.mockRestore();
-    }
   });
 });

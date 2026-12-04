@@ -7,14 +7,14 @@ import {
   awsStackIdSchema,
 } from './aws-byoc';
 
-export const AWS_EC2_DATA_DEVICE = '/dev/sdf';
 export const AWS_EC2_INSTANCE_TYPE = 'm7i.large';
+/** The template's one encrypted sandbox disk. It keeps the workspace across stop and start. */
+export const AWS_EC2_ROOT_VOLUME_GIB = 32;
 export const AWS_EC2_STACK_VERSION = 1;
 export const AWS_EC2_BYOC_ENVELOPE_SCHEME = 'byoc-aws-ec2-configuration-rsa-aes-256-gcm';
 export const AWS_EC2_TAGS = {
   installation: 'KiloInstallation',
   generation: 'KiloSandboxGeneration',
-  allocation: 'KiloAllocation',
   capture: 'KiloSnapshotCapture',
 } as const;
 
@@ -45,7 +45,6 @@ export const awsEc2ByocConfigurationSchema = z
     subnetId: awsEc2SubnetIdSchema,
     securityGroupId: awsEc2SecurityGroupIdSchema,
     imageId: awsEc2ImageIdSchema,
-    instanceProfileArn: awsEc2InstanceProfileArnSchema,
     launchTemplateId: awsEc2LaunchTemplateIdSchema,
     launchTemplateVersion: z.number().int().positive(),
     installation: z.uuid(),
@@ -54,10 +53,7 @@ export const awsEc2ByocConfigurationSchema = z
   .refine(
     config => {
       const account = config.roleArn.split(':')[4];
-      return (
-        config.stackId.split(':')[4] === account &&
-        config.instanceProfileArn.split(':')[4] === account
-      );
+      return config.stackId.split(':')[4] === account;
     },
     { message: 'EC2 resources must belong to the customer account' }
   );

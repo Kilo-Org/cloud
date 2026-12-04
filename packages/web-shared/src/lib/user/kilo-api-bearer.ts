@@ -1,8 +1,10 @@
 import 'server-only';
-import type { KILO_API_MCP_READ_SCOPE } from '@kilocode/uts-contracts';
-import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
-import type { KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE } from '@kilocode/uts-contracts';
+import { KILO_API_UTS_SCOPES, type KiloApiUtsScope } from '@kilocode/uts-contracts';
 import type { UtsEnvironmentTransport } from '@kilocode/web-shared/lib/user/uts-environment-transport';
+
+/** The scope table is shared with the mobile client (`packages/uts-contracts/src/scopes.ts`). */
+export { KILO_API_UTS_SCOPES };
+export type { KiloApiUtsScope };
 
 /**
  * The bearer policy of the `kilo-api` routes that opted in to UTS (design 9.1, 9.5). It loads no
@@ -63,61 +65,6 @@ export function kiloApiBearerAcceptance(
 }
 
 /**
- * The UTS scope each opted-in route requires. A route names one of these in code; no request
- * value selects it. Phase 3 registers each scope in `UTS_SCOPE_REGISTRY` before UTS mints it.
- */
-export const KILO_API_UTS_SCOPES = {
-  /** `GET /api/profile`, `/api/profile/balance`, `/api/profile/usage`. */
-  profileRead: `${KILO_API_AUDIENCE}:profile.read`,
-  /** `GET /api/users/notifications`. */
-  notificationsRead: `${KILO_API_AUDIENCE}:notifications.read`,
-  /** This mobile session's push and Live Activity registrations. */
-  deliveryManage: `${KILO_API_AUDIENCE}:delivery.manage`,
-  /** `GET /api/organizations` and the organization settings reads under `/api/organizations/[id]`. */
-  organizationsRead: `${KILO_API_AUDIENCE}:organizations.read`,
-  /** `POST /api/organizations/[id]/guardrails/mcp-connections`. */
-  organizationsWrite: `${KILO_API_AUDIENCE}:organizations.write`,
-  permissionPolicyRead: `${KILO_API_AUDIENCE}:permission-policy.read`,
-  /** `GET /api/auto-routing/mode`. */
-  autoRoutingRead: `${KILO_API_AUDIENCE}:auto-routing.read`,
-  /** `PUT /api/auto-routing/mode`. */
-  autoRoutingWrite: `${KILO_API_AUDIENCE}:auto-routing.write`,
-  /** `POST /api/upload-cli-session-blob-v2`. */
-  sessionsWrite: `${KILO_API_AUDIENCE}:sessions.write`,
-  /** `POST /api/shell-security/analyze`. */
-  shellSecurityAnalyze: `${KILO_API_AUDIENCE}:shell-security.analyze`,
-  /** `POST /feedback`. */
-  feedbackWrite: `${KILO_API_AUDIENCE}:feedback.write`,
-  /** `POST /api/profile/redeem-promocode`; the route also requires a UTS session, so no PAT. */
-  creditsRedeem: `${KILO_API_AUDIENCE}:credits.redeem`,
-  /**
-   * The Cloud Agent session reads: the active-session list and instances, the CLI session lists
-   * and transcripts, the Cloud Agent session reads and the worktree-change reads, and the stream
-   * ticket, plus the mobile app's personal history. The extension and mobile hold it; a request
-   * mints its Worker control token from it.
-   */
-  cloudAgentSessionsRead: `${KILO_API_AUDIENCE}:cloud-agent.sessions.read`,
-  /**
-   * The Cloud Agent session actions: prepare, initiate, send a message, answer a question or a
-   * permission, interrupt, reject. The extension holds it.
-   */
-  cloudAgentSessionsWrite: `${KILO_API_AUDIENCE}:cloud-agent.sessions.write`,
-  /** `modelPreferences.get`. */
-  modelPreferencesRead: `${KILO_API_AUDIENCE}:model-preferences.read`,
-  /** `modelPreferences.setLastSelected`, `clearLastSelected`, `addFavorite`, `removeFavorite`, `setFavorites`. */
-  modelPreferencesWrite: `${KILO_API_AUDIENCE}:model-preferences.write`,
-  /** `POST /api/exa/[...path]`, the Web app's Exa proxy. */
-  exaSearch: `${KILO_API_AUDIENCE}:exa.search`,
-  hostedRepositoriesRead: `${KILO_API_AUDIENCE}:cloud-agent.repositories.read`,
-  /** The mobile app's personal Cloud Agent history hydration (effectful first page). */
-  cloudAgentSessionHistoryHydrate: `${KILO_API_AUDIENCE}:cloud-agent.session-history.hydrate`,
-} as const;
-export type KiloApiUtsScope =
-  | (typeof KILO_API_UTS_SCOPES)[keyof typeof KILO_API_UTS_SCOPES]
-  | typeof KILO_API_MCP_READ_SCOPE
-  | typeof KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE;
-
-/**
  * The environment transport plus this app's RFC 9728 resource: the exact origin UTS maps to
  * `kilo-api` in this environment. Its metadata lives at `KILO_API_RESOURCE_METADATA_PATH` on that
  * origin.
@@ -133,6 +80,7 @@ export type KiloApiUtsRoute = {
    * The organization the route acts in, read by route code from its own path or query. It is the
    * only organization context of a UTS request: without it the route is personal, and neither a
    * signed `org` claim nor the organization header selects one.
+   * A Kilo MCP call instead acts in its signed org, checked by `acceptsOrganization`.
    */
   organizationId?: string;
   /** The route needs a live UTS session (`sid`); a PAT never has one. */
@@ -140,11 +88,19 @@ export type KiloApiUtsRoute = {
   /** Add only the dedicated benchmark grant; leave legacy and session admission unchanged. */
   benchmarkBotOnly?: true;
   /**
+   * The one procedure path a target-bound MCP call token must name. Present only for the
+   * exchange-only call scope; the resolver refuses a token whose signed `target` differs.
+   */
+  target?: string;
+  /** Whether the verified MCP call token matches the procedure's actual tenant selection. */
+  acceptsOrganization?: (signedOrganizationId: string | null) => boolean | Promise<boolean>;
+  /**
    * The client ids this receiver admits, enforced here after the UTS verification. The shared
    * verifier must not enforce a registry client list itself: the Gateway applies its own CI
    * policy after verification, so a scope's registry clients do not bound every receiver.
    */
   allowedClients?: readonly string[];
+  orgPendingInteractions?: true;
   /**
    * The one workload whose delegated runtime token this route admits, and only that token: a
    * route that names it refuses a user's own token, and every other route refuses any actor.

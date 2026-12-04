@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { z } from 'zod';
 import { rootRouter } from '@/routers/root-router';
+import { isDenylistedPath } from '@/lib/trpc/mcp-catalog-policy';
 import {
   CATALOG_JSON_DISPLAY_PATH,
   CATALOG_JSON_PATH,
@@ -19,7 +20,6 @@ import {
   buildCatalogRows,
   collectCatalogLeaves,
   generateMissingSummaries,
-  isDenylistedPath,
   parseKiloCompletion,
   procedureRequiresAdmin,
   readCommittedSummaries,
@@ -154,6 +154,7 @@ describe('mcp-catalog catalog', () => {
       expect(isDenylistedPath('cloudAgentNext.getWorkspaceSnapshotRecovery')).toBe(false);
       expect(isDenylistedPath('cloudAgentNext.deleteWorkspaceArtifact')).toBe(true);
       expect(isDenylistedPath('organizations.cloudAgentNext.deleteWorkspaceArtifact')).toBe(true);
+      expect(isDenylistedPath('cloudAgentNext.reportTerminalClientFailure')).toBe(true);
       expect(isDenylistedPath('cloudAgentNext.listWorkspaceArtifacts')).toBe(false);
       expect(isDenylistedPath('cloudAgentNext.getWorkspaceArtifactDownloadUrl')).toBe(false);
       expect(isDenylistedPath('organizations.cloudAgentNext.listWorkspaceArtifacts')).toBe(false);

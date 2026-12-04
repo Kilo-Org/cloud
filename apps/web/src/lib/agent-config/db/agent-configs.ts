@@ -11,6 +11,9 @@ import {
   repositoryModeForPlatform,
   withPlatformRepositoryMode,
 } from '@/lib/code-reviews/core/repository-mode';
+import type { ReviewWorkGrantConsent } from '@/lib/code-reviews/work-grant-consent';
+import { publishWorkGrantRetirements, reconcileWorkGrants } from './unattended-work-grants';
+import type { WorkGrantRetirement } from '@kilocode/db/unattended-work-grants';
 
 export type AgentConfigOwner = { type: 'org'; id: string } | { type: 'user'; id: string };
 
@@ -64,6 +67,8 @@ export async function assertAgentConfigCanBeEnabled(input: {
 
 type AgentConfigUpsertOptions = {
   preserveCodeReviewFeatureSettings?: boolean;
+  preserveCodeReviewRepositorySelection?: boolean;
+  workGrantConsent?: ReviewWorkGrantConsent;
 };
 
 /**
@@ -77,16 +82,23 @@ type AgentConfigUpsertOptions = {
  */
 function configForAtomicUpdate(
   config: CodeReviewAgentConfig | Record<string, unknown>,
-  options: AgentConfigUpsertOptions & { agentType: string }
+  options: AgentConfigUpsertOptions & { platform: string; agentType: string }
 ) {
   const serializedConfig = JSON.stringify(config);
   if (serializedConfig === undefined) {
     throw new Error('Agent config must be JSON serializable');
   }
 
-  const newConfig = sql<
-    CodeReviewAgentConfig | Record<string, unknown>
-  >`${serializedConfig}::jsonb`;
+  let newConfig = sql<CodeReviewAgentConfig | Record<string, unknown>>`${serializedConfig}::jsonb`;
+  if (options.preserveCodeReviewRepositorySelection) {
+    const fixedMode = options.platform === 'gitlab' || options.platform === 'bitbucket';
+    const preserved = fixedMode
+      ? sql`ARRAY['selected_repository_ids', 'manually_added_repositories']`
+      : sql`ARRAY['repository_selection_mode', 'selected_repository_ids', 'manually_added_repositories']`;
+    newConfig = sql<
+      CodeReviewAgentConfig | Record<string, unknown>
+    >`coalesce(${agent_configs.config}, '{}'::jsonb) || (${newConfig} - ${preserved})`;
+  }
 
   const withFeatureSettings = options.preserveCodeReviewFeatureSettings
     ? sql<CodeReviewAgentConfig | Record<string, unknown>>`jsonb_set(
@@ -201,13 +213,15 @@ export async function setAgentEnabled(
   organizationId: string,
   agentType: string,
   platform: string,
-  isEnabled: boolean
+  isEnabled: boolean,
+  workGrantConsent?: ReviewWorkGrantConsent
 ) {
   return setAgentEnabledForOwner(
     { type: 'org', id: organizationId },
     agentType,
     platform,
-    isEnabled
+    isEnabled,
+    workGrantConsent
   );
 }
 
@@ -227,6 +241,19 @@ export async function getAgentConfigForOwner(
     .limit(1);
 
   return config || null;
+}
+
+async function completeReviewConfigWrite(
+  tx: DrizzleTransaction,
+  row: AgentConfigRow | undefined,
+  apply?: (row: AgentConfigRow, previous?: AgentConfigRow) => Promise<WorkGrantRetirement[]>,
+  previous?: AgentConfigRow
+): Promise<WorkGrantRetirement[]> {
+  if (!row || row.agent_type !== 'code_review') return [];
+  if (apply) return apply(row, previous);
+  return row.runtime_state?.uts_work_grants
+    ? reconcileWorkGrants(tx, row.id, 'review-installation:', [])
+    : [];
 }
 
 export function gitLabReviewProjectSelected(projectId: number | SQLWrapper) {
@@ -272,10 +299,26 @@ export async function upsertAgentConfigForOwner(
     data.agentType === 'code_review'
       ? withPlatformRepositoryMode(data.platform, data.config)
       : data.config;
+  // The revision must follow the config that is actually persisted. `EXCLUDED.config` holds the
+  // request config, which still carries the selection of the caller's earlier read when the write
+  // preserves the stored selection; comparing against it bumps the revision without re-enrolling
+  // and strands the enrollment that the newer selector already committed.
+  const nextConfig = configForAtomicUpdate(config, data);
   const updateSet = {
-    config: configForAtomicUpdate(config, data),
+    config: nextConfig,
     updated_at: new Date().toISOString(),
     ...(data.isEnabled !== undefined ? { is_enabled: data.isEnabled } : {}),
+    ...(data.platform === 'gitlab' && data.agentType === 'code_review'
+      ? {
+          config_revision: sql`${agent_configs.config_revision} + CASE WHEN
+            (${agent_configs.config}->'selected_repository_ids') IS DISTINCT FROM
+              (${nextConfig}->'selected_repository_ids')
+            OR (${agent_configs.config}->'repository_selection_mode') IS DISTINCT FROM
+              (${nextConfig}->'repository_selection_mode')
+            ${data.isEnabled === undefined ? sql`` : sql`OR ${agent_configs.is_enabled} IS DISTINCT FROM EXCLUDED.is_enabled`}
+            THEN 1 ELSE 0 END`,
+        }
+      : {}),
   };
 
   const values = {
@@ -287,21 +330,33 @@ export async function upsertAgentConfigForOwner(
     created_by: data.createdBy,
   };
 
-  await db.transaction(async tx => {
+  const retirements = await db.transaction(async tx => {
     await assertAgentConfigCanBeEnabled({
       owner: data.owner,
       platform: data.platform,
       enabled: data.isEnabled === true,
       executor: tx,
     });
-    await tx
+    const apply = await data.workGrantConsent?.(tx);
+    const [previous] = apply
+      ? await tx
+          .select()
+          .from(agent_configs)
+          .where(and(...agentConfigOwnerConditions(data.owner, data.agentType, data.platform)))
+          .for('update')
+      : [];
+    const [row] = await tx
       .insert(agent_configs)
       .values(values)
       .onConflictDoUpdate({
         target: agentConfigConflictTarget(data.owner),
         set: updateSet,
-      });
+      })
+      .returning();
+    if (row?.is_enabled && data.preserveCodeReviewRepositorySelection) return [];
+    return completeReviewConfigWrite(tx, row, apply, previous);
   });
+  await publishWorkGrantRetirements(retirements);
 
   await ensureCodeReviewBotUser(data.owner, data.agentType);
 }
@@ -319,20 +374,22 @@ export async function createOrEnableAgentConfigForOwner(data: {
   platform: string;
   config: CodeReviewAgentConfig | Record<string, unknown>;
   createdBy: string;
+  workGrantConsent?: ReviewWorkGrantConsent;
 }) {
   const config =
     data.agentType === 'code_review'
       ? withPlatformRepositoryMode(data.platform, data.config)
       : data.config;
 
-  await db.transaction(async tx => {
+  const retirements = await db.transaction(async tx => {
     await assertAgentConfigCanBeEnabled({
       owner: data.owner,
       platform: data.platform,
       enabled: true,
       executor: tx,
     });
-    await tx
+    const apply = await data.workGrantConsent?.(tx);
+    const [row] = await tx
       .insert(agent_configs)
       .values({
         ...agentConfigOwnerValues(data.owner),
@@ -346,10 +403,18 @@ export async function createOrEnableAgentConfigForOwner(data: {
         target: agentConfigConflictTarget(data.owner),
         set: {
           is_enabled: true,
+          ...(data.platform === 'gitlab' && data.agentType === 'code_review'
+            ? {
+                config_revision: sql`${agent_configs.config_revision} + CASE WHEN ${agent_configs.is_enabled} THEN 0 ELSE 1 END`,
+              }
+            : {}),
           updated_at: new Date().toISOString(),
         },
-      });
+      })
+      .returning();
+    return completeReviewConfigWrite(tx, row, apply);
   });
+  await publishWorkGrantRetirements(retirements);
 
   await ensureCodeReviewBotUser(data.owner, data.agentType);
 }
@@ -381,23 +446,33 @@ export async function setAgentEnabledForOwner(
   owner: AgentConfigOwner,
   agentType: string,
   platform: string,
-  isEnabled: boolean
+  isEnabled: boolean,
+  workGrantConsent?: ReviewWorkGrantConsent
 ) {
-  await db.transaction(async tx => {
+  const retirements = await db.transaction(async tx => {
     await assertAgentConfigCanBeEnabled({
       owner,
       platform,
       enabled: isEnabled,
       executor: tx,
     });
-    await tx
+    const apply = await workGrantConsent?.(tx);
+    const [row] = await tx
       .update(agent_configs)
       .set({
         is_enabled: isEnabled,
+        ...(platform === 'gitlab' && agentType === 'code_review'
+          ? {
+              config_revision: sql`${agent_configs.config_revision} + CASE WHEN ${agent_configs.is_enabled} = ${isEnabled} THEN 0 ELSE 1 END`,
+            }
+          : {}),
         updated_at: new Date().toISOString(),
       })
-      .where(and(...agentConfigOwnerConditions(owner, agentType, platform)));
+      .where(and(...agentConfigOwnerConditions(owner, agentType, platform)))
+      .returning();
+    return completeReviewConfigWrite(tx, row, apply);
   });
+  await publishWorkGrantRetirements(retirements);
 }
 
 /**
@@ -413,24 +488,31 @@ export async function resetCodeReviewConfigForOwner(
   owner: AgentConfigOwner,
   platform: string
 ): Promise<boolean> {
-  const [updated] = await db
-    .update(agent_configs)
-    .set({
-      config: configForAtomicMerge({
-        selected_repository_ids: [],
-        manually_added_repositories: [],
-        // repositoryModeForPlatform owns the GitLab-only mode rule.
-        repository_selection_mode: repositoryModeForPlatform(platform, 'all'),
-      }),
-      is_enabled: false,
-      updated_at: new Date().toISOString(),
-    })
-    .where(and(...agentConfigOwnerConditions(owner, 'code_review', platform)))
-    .returning({ id: agent_configs.id });
+  const updated = await db.transaction(async tx => {
+    const [row] = await tx
+      .update(agent_configs)
+      .set({
+        config: configForAtomicMerge({
+          selected_repository_ids: [],
+          manually_added_repositories: [],
+          // repositoryModeForPlatform owns the GitLab-only mode rule.
+          repository_selection_mode: repositoryModeForPlatform(platform, 'all'),
+        }),
+        is_enabled: false,
+        ...(platform === 'gitlab'
+          ? { config_revision: sql`${agent_configs.config_revision} + 1` }
+          : {}),
+        updated_at: new Date().toISOString(),
+      })
+      .where(and(...agentConfigOwnerConditions(owner, 'code_review', platform)))
+      .returning();
+    return row ? completeReviewConfigWrite(tx, row) : null;
+  });
 
   if (!updated) {
     return false;
   }
+  await publishWorkGrantRetirements(updated);
 
   await ensureCodeReviewBotUser(owner, 'code_review');
 

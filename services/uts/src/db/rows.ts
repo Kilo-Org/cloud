@@ -254,6 +254,7 @@ export const ThirdPartyConsentRowSchema = z.strictObject({
   granted_at: timestamp,
   status: z.enum(enums.CREDENTIAL_STATUSES),
   revoked_at: timestamp.nullable(),
+  selected_sso_activation: uuid.nullable(),
 });
 
 export const ThirdPartyGrantFamilyRowSchema = z.strictObject({
@@ -271,6 +272,9 @@ export const ThirdPartyGrantFamilyRowSchema = z.strictObject({
   revoked_at: timestamp.nullable(),
   revoke_reason: z.enum(enums.REVOKE_REASONS).nullable(),
   denied_audited_at: timestamp.nullable(),
+  selected_sso_browser_session_id: uuid.nullable(),
+  selected_sso_connection: z.string().nullable(),
+  selected_sso_organization: z.string().nullable(),
 });
 
 export const ThirdPartyRefreshTokenRowSchema = z.strictObject({
@@ -776,6 +780,7 @@ export const IDENTITY_STORE_TABLES = {
     pepper_generation: z.number().int().positive(),
     pepper_tag: sha256,
     revoked_at: timestamp.nullable(),
+    automation_source: jsonObject.nullable(),
   }),
   bot_runtime_stops: z.strictObject({
     environment: z.enum(['production', 'development']),

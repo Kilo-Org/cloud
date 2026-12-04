@@ -12,6 +12,12 @@ import {
   selectBitbucketOAuthWorkspace,
 } from '@/lib/integrations/platforms/bitbucket/oauth-integration';
 import {
+  BitbucketWorkspaceGrantRetirementError,
+  createGitForgeGrant,
+  gitForgeIssuer,
+  retireBitbucketWorkspaceAccessTokenGrant,
+} from '@/lib/integrations/platforms/git-forge-grants';
+import {
   BitbucketWorkspaceAccessTokenRepositoryCacheAuthorizationError,
   getBitbucketWorkspaceAccessTokenStatus,
   refreshBitbucketWorkspaceAccessTokenRepositories,
@@ -126,6 +132,13 @@ async function findOrganizationBitbucketIntegration(input: {
 }
 
 function rethrowBitbucketMutationError(error: unknown): never {
+  if (error instanceof BitbucketWorkspaceGrantRetirementError) {
+    throw new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Retiring the Bitbucket authorization failed. Try again.',
+    });
+  }
+
   if (error instanceof BitbucketWorkspaceAccessTokenRepositoryCacheAuthorizationError) {
     throw new TRPCError({ code: 'UNAUTHORIZED', message: error.message });
   }
@@ -195,6 +208,30 @@ export const organizationBitbucketRouter = createTRPCRouter({
           organizationId: input.organizationId,
           actorUserId: ctx.user.id,
           accessToken: input.accessToken,
+          ...(gitForgeIssuer('BITBUCKET_WORKSPACE_TOKEN_ISSUER') === 'legacy'
+            ? {}
+            : {
+                createWorkflowGrant: async organizationId => {
+                  if (!ctx.headersList) throw new TRPCError({ code: 'FORBIDDEN' });
+                  const grant = await createGitForgeGrant(ctx.headersList, ctx.user.id, {
+                    scopes: ['git-token-service:bitbucket.workspace-access-token'],
+                    org: organizationId,
+                  });
+                  if (grant.kind === 'created') return grant.grantId;
+                  if (grant.kind === 'denied') {
+                    throw new TRPCError({
+                      code: 'FORBIDDEN',
+                      message: 'Sign in again to connect Bitbucket.',
+                    });
+                  }
+                  throw new TRPCError({
+                    code: 'SERVICE_UNAVAILABLE',
+                    message: 'Connecting Bitbucket is temporarily unavailable. Try again.',
+                  });
+                },
+                retireWorkflowGrant: (grantId: string) =>
+                  retireBitbucketWorkspaceAccessTokenGrant(grantId, input.organizationId),
+              }),
         });
       } catch (error) {
         rethrowBitbucketMutationError(error);
@@ -218,8 +255,19 @@ export const organizationBitbucketRouter = createTRPCRouter({
 
   selectWorkspace: organizationBillingProcedure
     .input(SelectWorkspaceInputSchema)
-    .mutation(({ ctx, input }) =>
-      runBitbucketWrite(
+    .mutation(({ ctx, input }) => {
+      // Only a browser request through a UTS session carries the mint context.
+      const mint =
+        ctx.scopedUtsBrowserSession === true && ctx.headersList
+          ? {
+              userId: ctx.user.id,
+              headersList: ctx.headersList,
+              scopedUtsBrowserSession: true,
+              webSessionId: ctx.webSessionId,
+              webSessionPepper: ctx.webSessionPepper,
+            }
+          : undefined;
+      return runBitbucketWrite(
         ctx,
         input.organizationId,
         'select_workspace',
@@ -230,20 +278,33 @@ export const organizationBitbucketRouter = createTRPCRouter({
             kiloUserId: ctx.user.id,
             workspaceUuid: input.workspaceUuid,
             workspaceSlug: input.workspaceSlug,
+            ...(mint === undefined ? {} : { mint }),
           })
-      )
-    ),
+      );
+    }),
 
   refreshRepositories: organizationBillingProcedure
     .input(ExistingIntegrationInputSchema)
     .mutation(async ({ ctx, input }) => {
       try {
+        // Only a browser request through a UTS session carries the mint context.
+        const mint =
+          ctx.scopedUtsBrowserSession === true && ctx.headersList
+            ? {
+                userId: ctx.user.id,
+                headersList: ctx.headersList,
+                scopedUtsBrowserSession: true,
+                webSessionId: ctx.webSessionId,
+                webSessionPepper: ctx.webSessionPepper,
+              }
+            : undefined;
         const integration = await findOrganizationBitbucketIntegration(input);
         if (integration.integrationType === 'oauth') {
           return await refreshBitbucketOAuthRepositories({
             owner: { type: 'org', id: input.organizationId },
             kiloUserId: ctx.user.id,
             expectedIntegrationId: input.integrationId,
+            ...(mint === undefined ? {} : { mint }),
           });
         }
 
@@ -253,6 +314,7 @@ export const organizationBitbucketRouter = createTRPCRouter({
           kiloUserId: ctx.user.id,
           expectedIntegrationId: input.integrationId,
           authority: ctx.organizationAccess.kind === 'member' ? 'member' : 'staff',
+          ...(mint === undefined ? {} : { mint }),
         });
       } catch (error) {
         rethrowBitbucketMutationError(error);
@@ -292,6 +354,12 @@ export const organizationBitbucketRouter = createTRPCRouter({
                   integrationId: input.integrationId,
                   workspace: integration.workspace,
                 }),
+              ...(gitForgeIssuer('BITBUCKET_WORKSPACE_TOKEN_ISSUER') === 'legacy'
+                ? {}
+                : {
+                    retireWorkflowGrant: (grantId: string) =>
+                      retireBitbucketWorkspaceAccessTokenGrant(grantId, input.organizationId),
+                  }),
             });
           } catch (error) {
             rethrowBitbucketMutationError(error);

@@ -658,7 +658,7 @@ not deploy, so the binding goes in an `env.local` block named `kilo-mcp-local`, 
 These grants each serve one receiver that accepts the scope from exactly these workloads:
 `web:usage.record` from `usage-ingest` (the web app's
 `USAGE_RECORD_AUTH`), `usage-ingest:usage.publish` from `ai-gateway` on `/usage` and
-`/enkrypt-usage` and from `web` on `/exa-usage` (usage-ingest's `USAGE_INGEST_PUBLISH_AUTH`),
+`/enkrypt-usage` and from `web` on `/exa-usage` (production Usage Ingest requires STS),
 `o11y:api-metrics.write` from `ai-gateway` and `web` and both alerting scopes from `web` (o11y's
 STS service-token receiver), and `ai-gateway-secure-proxy:request.forward` from `ai-gateway` (the
 Secure Proxy accepts only STS). Each receiver repeats the
@@ -781,7 +781,7 @@ no token, lease or deploy token; their bundles are `/ci/<workload>`, read with
 | `ci-kilo-app-release` | production | `release` | `kilo-app-release.yml` | `push`, `schedule`, `workflow_dispatch` | `EXPO_TOKEN`, `KILOCODE_MAINTAINER_APP_KEY` |
 | `ci-kilo-app-release-preflight` | production | `release-expo-preflight` | `kilo-app-release.yml` | `push`, `schedule`, `workflow_dispatch` | `EXPO_TOKEN` |
 | `ci-kilo-mcp-release` | production | `release-kilo-mcp` | `kilo-mcp-release.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `KILOCODE_MAINTAINER_APP_KEY` |
-| `ci-uts-migrate` | production | `uts-production-migrations` | `uts-production-migrations.yml` | `workflow_dispatch` | `UTS_MIGRATION_DB_PASSWORD` (local-only) |
+| `ci-uts-migrate` | production | `uts-production-migrations` | `uts-production-migrations.yml` | `push`, `workflow_dispatch` | `UTS_MIGRATION_DB_PASSWORD` (local-only) |
 
 The stage job runs in one GitHub environment per Vercel environment and project, and each of those
 environments has its own policy holding that project's token alone: every caller of the file
@@ -1171,9 +1171,11 @@ minutes, or 2,880 a day in production.
 
 ## Migration run attestation
 
-The migration proxy (`services/migration-proxy`, design Q64a) applies production database
-migrations for the deploy workflows' `db-gate` job, which no longer holds a database credential.
-The job sends its GitHub OIDC token, requested with the proxy's own audience
+The migration proxy (`services/migration-proxy`, design Q64a) applies database migrations for a
+GitHub `db-gate` job that holds no database credential. No deploy workflow uses it today: both
+`db-gate` jobs hold the direct credential (Exception #12), and this section describes the
+attestation path the proxy keeps. The job sends its GitHub OIDC token, requested with the proxy's
+own audience
 (`MIGRATION_PROXY_AUDIENCE`: `https://migration-proxy.kiloapps.io`, staging
 `https://migration-proxy-staging.kiloapps.io`), to the proxy; the proxy passes the raw token to
 `SecretsBroker.attestGithubRun({ token })` over its STS binding, and STS answers
@@ -1196,9 +1198,10 @@ policy's `migration-run` grant. The audiences never swap: every other route veri
 token for STS starts no run. A policy holding `migration-run` is left out of every other route's
 verifier, so its job's token opens nothing there even with the STS audience.
 
-**Trigger-only policies.** `ci-db-migrate` (production, `deploy-production.yml`) and
-`ci-db-migrate-staging` (staging, `deploy-staging.yml`) hold the dynamic grant
-`{ grant: migration-run }` and nothing else. The loader requires: a `github-oidc` identity with an
+**Trigger-only policies.** No shipped policy holds `{ grant: migration-run }`: both deploy gates
+use the direct credential, and the policies that named `deploy-production.yml` and
+`deploy-staging.yml` were removed with their proxy arms. The loader still accepts the shape and
+requires: a `github-oidc` identity with an
 `environment` (production also only `refs/heads/main`); no secret, audience, scope, other dynamic
 grant or environment grant; and no other policy, in any environment, naming one of its workflow
 files (on top of the rule that two policies may not share a repository, environment and workflow

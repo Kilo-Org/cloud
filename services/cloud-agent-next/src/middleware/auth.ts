@@ -5,7 +5,14 @@ import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
 import { extractBearerToken } from '@kilocode/worker-utils';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
+import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
+import {
+  KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+  orgPendingInteractionsGrant,
+} from '@kilocode/uts-contracts';
 import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify';
+import { UTS_AUTOMATION_REQUEST_HEADER } from '@kilocode/uts-contracts';
 import {
   createUtsUserGate,
   userBearerAcceptance,
@@ -18,15 +25,26 @@ import { readCloudAgentNextSecret } from '../secrets.js';
 import { requestContext } from '../request-context.js';
 import { validateKiloToken } from '../validate-kilo-token.js';
 import { logger } from '../logger.js';
+import {
+  INTERNAL_API_KEY_HEADER,
+  ORG_PENDING_INTERACTIONS_FORWARD,
+  verifyServiceToken,
+} from '../internal-service-auth.js';
 import { buildTrpcErrorResponse } from '../trpc-error.js';
 import { extractProcedureName } from '../balance-validation.js';
 import { isCloudAgentManagementPath } from '../cloud-agent-child-management.js';
-import { verifyBotWorkGrant, type BotWorkGrant } from '../bot-work-grant.js';
+import {
+  verifyAutomationWorkGrant,
+  verifyBotWorkGrant,
+  type BotWorkGrant,
+} from '../bot-work-grant.js';
 import {
   PERSONAL_ENVIRONMENT_BUILD_READ_PATHS,
   PERSONAL_ENVIRONMENT_BUILD_READ_SCOPE,
 } from '../environment-build/personal-read.js';
 import { kiloApiWriteSessionKey } from '../uts-write-procedures.js';
+import { WORKTREE_CHAT_SCOPE } from '@kilocode/worker-utils/worktree-runtime-grant';
+import { createWorktreeChatAdmission } from '../worktree-chat-admission.js';
 import {
   admitPersonalRuntimeControl,
   personalRuntimeControlRoutes,
@@ -95,6 +113,20 @@ const kiloApiOperationRoutes = {
 const kiloApiOperationGate = createUtsUserGate({
   audience: 'kilo-api',
   routes: kiloApiOperationRoutes,
+});
+
+const orgPendingInteractionsGate = createUtsUserGate({
+  audience: 'kilo-api',
+  routes: {
+    mobile: {
+      ...operationRoute(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE, 'required'),
+      authorizeCaller: claims => orgPendingInteractionsGrant(claims) !== null,
+    },
+    mcp: {
+      ...operationRoute(KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE, 'required'),
+      authorizeCaller: claims => orgPendingInteractionsGrant(claims) !== null,
+    },
+  },
 });
 
 const routingClaims = z.object({
@@ -258,6 +290,29 @@ const soleWorktreeDeleteReaderGate = createUtsUserGate({
   routes: { deleteWorktree: soleWorktreeDelete },
 });
 
+/**
+ * A worktree chat create is a browser launch: the Web BFF mints this one exact scope for the
+ * current browser session, personal or bound to the source session's organization. The Worker
+ * admits it under `UTS_WORKTREE_CHAT_ACCEPT` and seals the destination runtime authority from
+ * the verified caller, so the browser admission never becomes a Kilo credential.
+ */
+const worktreeChatCreateRoutes = {
+  personal: {
+    scope: WORKTREE_CHAT_SCOPE,
+    requiresSession: true,
+    org: 'forbidden',
+  },
+  organization: {
+    scope: WORKTREE_CHAT_SCOPE,
+    requiresSession: true,
+    org: 'required',
+  },
+} as const satisfies Record<string, UtsUserRoute>;
+const worktreeChatCreateGate = createUtsUserGate({
+  audience: 'cloud-agent-next',
+  routes: worktreeChatCreateRoutes,
+});
+
 function acceptsSoleWorktreeDelete(env: HonoContext['Bindings']): boolean {
   return (
     env.UTS_SOLE_WORKTREE_DELETE_ACCEPT === 'true' && env.USER_BEARER_ACCEPT === 'legacy-and-uts'
@@ -293,6 +348,10 @@ function readerMetadataGate(env: HonoContext['Bindings']) {
   }
   if (acceptsSoleWorktreeDelete(env)) {
     routes.deleteWorktree = soleWorktreeDelete;
+  }
+  if (env.UTS_WORKTREE_CHAT_ACCEPT === 'true') {
+    routes.worktreeChatCreatePersonal = worktreeChatCreateRoutes.personal;
+    routes.worktreeChatCreateOrganization = worktreeChatCreateRoutes.organization;
   }
   if (env.UTS_PERSONAL_RUNTIME_CONTROL_ACCEPT === 'true') {
     Object.assign(routes, personalRuntimeControlRoutes);
@@ -337,6 +396,52 @@ export const authMiddleware = createMiddleware<HonoContext>(
     const url = new URL(c.req.url);
     const { pathname } = url;
     const procedureName = extractProcedureName(pathname);
+    const bearer = extractBearerToken(authHeader ?? null);
+    if (
+      c.env.UTS_AUTOMATION_WORK_GRANT_ACCEPT === 'true' &&
+      bearer &&
+      userBearerFamily(bearer) === 'uts'
+    ) {
+      const phase =
+        c.req.method === 'GET' &&
+        !url.searchParams.has('batch') &&
+        pathname === '/trpc/getAnalysisCreditAdmission'
+          ? 'credit'
+          : c.req.method === 'POST' && url.search === ''
+            ? pathname === '/trpc/prepareSession'
+              ? 'prepare'
+              : pathname === '/trpc/initiateFromKilocodeSessionV2'
+                ? 'initiate'
+                : pathname === '/trpc/sendMessageV2' || pathname === '/trpc/updateSession'
+                  ? 'continue'
+                  : pathname === '/trpc/getSessionHealth'
+                    ? 'health'
+                    : null
+            : null;
+      if (phase !== null) {
+        try {
+          const grant = await verifyAutomationWorkGrant(
+            c.env,
+            bearer,
+            phase,
+            c.req.header(UTS_AUTOMATION_REQUEST_HEADER),
+            executionCtx
+          );
+          if (grant) {
+            c.set('userId', grant.binding.subject);
+            c.set('botWorkGrant', grant);
+            return next();
+          }
+        } catch (error) {
+          const denied = error instanceof TRPCError && error.code === 'FORBIDDEN';
+          return buildTrpcErrorResponse(
+            denied ? 403 : 503,
+            denied ? 'Work grant denied' : 'Work grant authorization unavailable',
+            procedureName ?? undefined
+          );
+        }
+      }
+    }
     const botOperation =
       pathname === '/trpc/sendMessageV2'
         ? 'session.continue'
@@ -426,10 +531,134 @@ export const authMiddleware = createMiddleware<HonoContext>(
           return next();
         }
       }
+      const worktreeChatCreate =
+        c.env.UTS_WORKTREE_CHAT_ACCEPT === 'true' &&
+        family === 'uts' &&
+        token !== null &&
+        c.req.method === 'POST' &&
+        pathname === '/trpc/createWorktreeChat' &&
+        url.search === '';
+      if (worktreeChatCreate) {
+        const decision = await worktreeChatCreateGate.decide(
+          token,
+          sessionReaderEnv(c.env),
+          requestOrg === undefined ? 'personal' : 'organization',
+          promise => executionCtx?.waitUntil(promise),
+          requestOrg ?? undefined
+        );
+        if (decision.kind === 'refused') {
+          logger.withFields({ reason: decision.reason }).warn('Worktree chat admission refused');
+          return sessionReaderRefusal(decision.response, procedureName ?? undefined);
+        }
+        if (decision.kind !== 'uts') {
+          return buildTrpcErrorResponse(
+            401,
+            'Invalid or expired token',
+            procedureName ?? undefined
+          );
+        }
+        // The shared verifier tolerates a 60 s clock skew, so refuse an already-expired token
+        // here: a worktree create must not run on a credential past its own `exp`.
+        if (decision.claims.exp <= Math.floor(Date.now() / 1000)) {
+          return buildTrpcErrorResponse(
+            401,
+            'Invalid or expired token',
+            procedureName ?? undefined
+          );
+        }
+        const { userId, org } = decision.caller;
+        const account = await findKiloUserPepper(c.env.HYPERDRIVE.connectionString, userId);
+        // A null pepper cannot seal the destination authority; refuse it before the handler so no
+        // session or ownership row is written first.
+        if (!account || account.blocked || account.pepper === null) {
+          return buildTrpcErrorResponse(
+            401,
+            'Invalid or expired token',
+            procedureName ?? undefined
+          );
+        }
+        // The verified account, its pepper and the proved organization travel only as this
+        // in-process admission. No bearer exists for another procedure to accept, and the handler
+        // seals the destination runtime authority from the admission directly.
+        c.set('userId', userId);
+        c.set(
+          'worktreeChatAdmission',
+          createWorktreeChatAdmission({
+            userId,
+            pepper: account.pepper,
+            organizationId: org ?? null,
+          })
+        );
+        return next();
+      }
       const readRoute = readRouteOf(pathname, c.env, requestOrg ?? undefined);
       const pendingInteractionsReadRoute =
         pathname === '/trpc/getPendingInteractions' &&
         c.env.UTS_PENDING_INTERACTIONS_READ_ACCEPT === 'true';
+      if (
+        c.env.UTS_ORG_PENDING_INTERACTIONS_READ_ACCEPT === 'true' &&
+        pathname === '/trpc/getPendingInteractions' &&
+        family === 'uts' &&
+        token !== null
+      ) {
+        const routing = readRoutingClaims(token);
+        if (routing?.audienceHint === 'kilo-api') {
+          if (c.req.method !== 'GET' || url.searchParams.has('batch')) {
+            return buildTrpcErrorResponse(400, 'Expected one query', 'getPendingInteractions');
+          }
+          const route =
+            routing.claims?.scope === KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE
+              ? 'mobile'
+              : routing.claims?.scope === KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE
+                ? 'mcp'
+                : null;
+          if (route === null || requestOrg === undefined || requestOrg === null) {
+            return buildTrpcErrorResponse(403, 'Session access denied', 'getPendingInteractions');
+          }
+          const decision = await orgPendingInteractionsGate.decide(
+            token,
+            sessionReaderEnv(c.env),
+            route,
+            promise => executionCtx?.waitUntil(promise),
+            requestOrg
+          );
+          if (decision.kind !== 'uts') {
+            return decision.kind === 'refused'
+              ? sessionReaderRefusal(decision.response, 'getPendingInteractions')
+              : buildTrpcErrorResponse(401, 'Invalid or expired token', 'getPendingInteractions');
+          }
+          const serviceAuthorization = c.req.header(INTERNAL_SERVICE_AUTHORIZATION_HEADER);
+          if (!serviceAuthorization || c.req.raw.headers.has(INTERNAL_API_KEY_HEADER)) {
+            return buildTrpcErrorResponse(
+              401,
+              'Web service proof required',
+              'getPendingInteractions'
+            );
+          }
+          const service = await verifyServiceToken(
+            c.env,
+            serviceAuthorization,
+            ORG_PENDING_INTERACTIONS_FORWARD,
+            executionCtx
+          );
+          if (!service.ok) {
+            return sessionReaderRefusal(service.response, 'getPendingInteractions');
+          }
+          const { userId } = decision.caller;
+          const account = await findKiloUserPepper(c.env.HYPERDRIVE.connectionString, userId);
+          if (!account || account.blocked) {
+            return buildTrpcErrorResponse(
+              401,
+              'Invalid or expired token',
+              'getPendingInteractions'
+            );
+          }
+          c.set('userId', userId);
+          c.set('utsSessionReaderUserId', userId);
+          c.set('utsOrgPendingInteractionsOrganizationId', requestOrg);
+          return next();
+        }
+      }
       const previewOptionsReadRoute =
         pathname === '/trpc/getPreviewOptions' && c.env.UTS_PREVIEW_OPTIONS_READ_ACCEPT === 'true';
       const messageResultReadRoute =

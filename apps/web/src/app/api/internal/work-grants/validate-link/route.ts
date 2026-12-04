@@ -1,8 +1,13 @@
 import { gitLabReviewProjectSelected } from '@/lib/agent-config/db/agent-configs';
 import { getBotUserId } from '@/lib/bot-users/bot-user-service';
 import { getPostgresErrorCode } from '@/lib/db-errors';
+import {
+  activeCanonicalGitHubInstallation,
+  reviewWorkflowGitHubConnection,
+} from '@/lib/integrations/db/predicates';
 import { getValidGitLabToken } from '@/lib/integrations/gitlab-service';
 import { verifyGitHubInstallationRepository } from '@/lib/integrations/platforms/github/adapter';
+import { githubForgeGrantRetirementPending } from '@/lib/integrations/platforms/github/forge-grant';
 import {
   fetchGitLabProjectAccessLevel,
   GITLAB_ACCESS_LEVELS,
@@ -32,6 +37,7 @@ import {
 import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import {
   UTS_WORK_GRANT_LINK_SCOPE,
+  UtsGitHubForgeRetirementTargetSchema,
   WorkGrantLinkSchema,
   WebWorkGrantRevokeSchema,
 } from '@kilocode/uts-contracts';
@@ -60,6 +66,14 @@ const knownInstallation = alias(installations, 'known_installation');
 
 type WorkGrantLink = z.infer<typeof WorkGrantLinkSchema>;
 const LinkRequest = WorkGrantLinkSchema.or(WebWorkGrantRevokeSchema);
+/**
+ * A retirement target this app has removed. Its shape is still a syntactically valid revoke, so it
+ * reads as a miss (404) rather than a malformed request; any other unretirable target is invalid.
+ */
+const RemovedWorkGrantRevokeSchema = z.strictObject({
+  grant_id: z.uuid(),
+  target: z.templateLiteral(['gitlab-credential:', z.uuid()]),
+});
 
 function reviewIntegrationId(root: string) {
   return root.slice('review-installation:'.length);
@@ -75,6 +89,21 @@ async function pendingWebRevocation(
   input: z.infer<typeof WebWorkGrantRevokeSchema>,
   deployment: WebStsDeployment
 ) {
+  if (UtsGitHubForgeRetirementTargetSchema.safeParse(input.target).success) {
+    const environment = utsBrowserSessionServingEnvironment();
+    if (
+      environment === null ||
+      (environment === 'development'
+        ? deployment.issuer !== LOCAL_STS_ISSUER
+        : deployment.environment !== environment)
+    )
+      return false;
+    return githubForgeGrantRetirementPending({
+      grantId: input.grant_id,
+      generation: input.target.slice('github-user-authorization:'.length),
+      environment,
+    });
+  }
   if (input.target.startsWith('installation:')) {
     const environment = utsBrowserSessionServingEnvironment();
     if (
@@ -106,20 +135,6 @@ async function pendingWebRevocation(
     .where(and(eq(retirements.grant_id, input.grant_id), eq(retirements.target, input.target)))
     .limit(1);
   return match !== undefined;
-}
-
-function activeGitHubInstallation() {
-  return and(
-    eq(integrations.integration_type, 'app'),
-    isNull(integrations.suspended_at),
-    isNull(integrations.github_disconnected_at),
-    eq(installations.installation_id, integrations.platform_installation_id),
-    sql`${installations.github_app_type} = COALESCE(${integrations.github_app_type}, 'standard')`,
-    eq(installations.lifecycle_state, 'active'),
-    isNull(installations.suspended_at),
-    isNull(installations.auth_invalid_at),
-    isNull(installations.deleted_at)
-  );
 }
 
 async function activeFinding(input: WorkGrantLink): Promise<boolean> {
@@ -172,7 +187,7 @@ async function activeFinding(input: WorkGrantLink): Promise<boolean> {
         sql`${queue.owned_by_organization_id} IS NOT DISTINCT FROM ${findings.owned_by_organization_id}`,
         sql`${queue.owned_by_user_id} IS NOT DISTINCT FROM ${findings.owned_by_user_id}`,
         or(
-          activeGitHubInstallation(),
+          activeCanonicalGitHubInstallation(),
           and(
             eq(integrations.integration_type, 'app'),
             isNull(integrations.github_installation_id),
@@ -242,8 +257,7 @@ function reviewRepositoryAccess() {
     ),
     and(
       eq(integrations.platform, 'github'),
-      activeGitHubInstallation(),
-      eq(integrations.github_connection_role, 'workflow'),
+      reviewWorkflowGitHubConnection(),
       sql`${numericId} IS NOT NULL`,
       sql`(${installations.repositories} @> jsonb_build_array(jsonb_build_object('id', ${numericId}))
         OR ${installations.repositories} @> jsonb_build_array(jsonb_build_object('id', ${id})))`,
@@ -404,9 +418,16 @@ export async function POST(request: Request): Promise<Response> {
   );
   if (!authorization.ok) return authorization.response;
 
-  const input = LinkRequest.safeParse(await request.json().catch(() => null));
+  const body: unknown = await request.json().catch(() => null);
+  const input = LinkRequest.safeParse(body);
   if (!input.success) {
-    return Response.json({ error: 'invalid_request' }, { status: 400, headers: NO_STORE });
+    // A revoke for a target the web app no longer retires is a miss, not a malformed request.
+    const revoke =
+      WebWorkGrantRevokeSchema.safeParse(body).success ||
+      RemovedWorkGrantRevokeSchema.safeParse(body).success;
+    return revoke
+      ? Response.json({ error: 'not_found' }, { status: 404, headers: NO_STORE })
+      : Response.json({ error: 'invalid_request' }, { status: 400, headers: NO_STORE });
   }
   const valid = !('scope' in input.data)
     ? await pendingWebRevocation(input.data, deployment)

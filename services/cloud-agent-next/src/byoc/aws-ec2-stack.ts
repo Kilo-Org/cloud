@@ -17,6 +17,28 @@ export function awsEc2StackSupportsTiers(stack: AwsStack): boolean {
   return stack.outputs[AWS_EC2_TIER_SUPPORT_OUTPUT] === AWS_EC2_TIER_SUPPORT_VERSION;
 }
 
+const READY_STACK_STATUSES = [
+  'CREATE_COMPLETE',
+  'UPDATE_COMPLETE',
+  'UPDATE_ROLLBACK_COMPLETE',
+] as const;
+
+/** A stack with a settled state, so its outputs are authoritative. */
+export function isAwsEc2StackReady(stack: AwsStack): boolean {
+  return (READY_STACK_STATUSES as readonly string[]).includes(stack.status);
+}
+
+export type AwsEc2TierSupport = 'supported' | 'update_required' | 'unavailable';
+
+/**
+ * The tier gate decision for a stack. An in-progress or failed stack can omit
+ * outputs, so it is not evidence that the stack is old: report it as unavailable.
+ */
+export function awsEc2TierSupport(stack: AwsStack): AwsEc2TierSupport {
+  if (!isAwsEc2StackReady(stack)) return 'unavailable';
+  return awsEc2StackSupportsTiers(stack) ? 'supported' : 'update_required';
+}
+
 export function assertAwsEc2Stack(stack: AwsStack, config: AwsEc2ByocConfiguration) {
   if (stack.status.endsWith('_IN_PROGRESS'))
     throw new ByocAwsProviderError('byoc_aws_stack_unavailable');

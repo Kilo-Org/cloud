@@ -83,13 +83,15 @@ describe('EC2 sandbox query client', () => {
       MinCount: '1',
       MaxCount: '1',
       ImageId: imageId,
-      InstanceType: 'm7i.large',
       'LaunchTemplate.Version': '4',
       'LaunchTemplate.LaunchTemplateId': config.launchTemplateId,
       'TagSpecification.1.ResourceType': 'instance',
       'TagSpecification.2.ResourceType': 'volume',
       'TagSpecification.2.Tag.2.Value': generation,
     });
+    // The legacy request omits the launch template default, so a retried launch
+    // of an old request keeps the same ClientToken parameters.
+    expect(requests[0].has('InstanceType')).toBe(false);
     expect(requests[0].has('UserData')).toBe(false);
     expect([...requests[0].keys()].some(key => key.startsWith('BlockDeviceMapping'))).toBe(false);
   });
@@ -103,6 +105,12 @@ describe('EC2 sandbox query client', () => {
     const observed = await client.runInstance(config, generation, undefined, 'c7i.xlarge');
     expect(observed.type).toBe('c7i.xlarge');
     expect(requests[0].get('InstanceType')).toBe('c7i.xlarge');
+  });
+
+  it('keeps the legacy request shape when the size is the template default', async () => {
+    const { client, requests } = fixture(() => reservation(vm));
+    await client.runInstance(config, generation, undefined, 'm7i.large');
+    expect(requests[0].has('InstanceType')).toBe(false);
   });
 
   it('rejects a VM whose instance type differs from the allocation', async () => {

@@ -5,6 +5,7 @@ import { AwsRequestError } from '@kilocode/worker-utils/aws-client';
 import {
   assertAwsEc2Stack,
   awsEc2StackSupportsTiers,
+  awsEc2TierSupport,
   readAwsEc2StackForTiers,
 } from './aws-ec2-stack.js';
 
@@ -54,6 +55,23 @@ describe('AWS EC2 sandbox stack contract', () => {
   it('reports size tier support only for the current marker', () => {
     expect(awsEc2StackSupportsTiers(stack({ [AWS_EC2_TIER_SUPPORT_OUTPUT]: '1' }))).toBe(true);
     expect(awsEc2StackSupportsTiers(stack({ [AWS_EC2_TIER_SUPPORT_OUTPUT]: '2' }))).toBe(false);
+  });
+
+  it('reports an updating stack as unavailable instead of outdated', () => {
+    expect(awsEc2TierSupport({ ...stack({}), status: 'UPDATE_IN_PROGRESS' })).toBe('unavailable');
+    expect(awsEc2TierSupport({ ...stack({}), status: 'ROLLBACK_IN_PROGRESS' })).toBe('unavailable');
+    expect(awsEc2TierSupport({ ...stack({}), status: 'ROLLBACK_COMPLETE' })).toBe('unavailable');
+  });
+
+  it('reports an old settled stack as needing the update', () => {
+    expect(awsEc2TierSupport(stack({}))).toBe('update_required');
+    expect(awsEc2TierSupport(stack({ [AWS_EC2_TIER_SUPPORT_OUTPUT]: '2' }))).toBe(
+      'update_required'
+    );
+  });
+
+  it('reports a supported settled stack', () => {
+    expect(awsEc2TierSupport(stack({ [AWS_EC2_TIER_SUPPORT_OUTPUT]: '1' }))).toBe('supported');
   });
 
   it('rejects a stack whose launch template differs from the stored configuration', () => {

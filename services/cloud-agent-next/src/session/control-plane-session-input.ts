@@ -14,6 +14,7 @@ import {
   getSandboxAllocationInstance,
   getSandboxAllocationResources,
 } from '@kilocode/worker-utils/sandbox-allocation';
+import { AWS_EC2_INSTANCE_TYPE } from '@kilocode/worker-utils/aws-ec2';
 import type { ControlPlanePromptPayload } from '../shared/control-plane-protocol.js';
 import type { ControlPlaneSandboxSelection } from '../control-plane/session/sandbox-selection.js';
 import type {
@@ -218,9 +219,14 @@ export function buildControlPlaneSandboxSelection(
   if (provider === 'aws-ec2') {
     if (!byoc) throw new ControlPlaneRegistrationError('AWS requires a customer connection');
     const instanceType = getAwsEc2AllocationInstanceType(allocation);
+    // The legacy size is the launch template default. Omitting it keeps a stored
+    // selection and a retry after a rolling deploy on the same registration intent.
     return {
       provider,
-      configuration: instanceType === undefined ? { provider } : { provider, instanceType },
+      configuration:
+        instanceType === undefined || instanceType === AWS_EC2_INSTANCE_TYPE
+          ? { provider }
+          : { provider, instanceType },
       byoc,
       ...(sandboxKind ? { sandboxKind } : {}),
       ...egress,

@@ -8,7 +8,7 @@ import type { Env } from '../types.js';
 import { logger } from '../logger.js';
 import { awsAccountAccess } from './aws-account-access.js';
 import {
-  awsEc2StackSupportsTiers,
+  awsEc2TierSupport,
   readAwsEc2StackForTiers,
   validateAwsEc2Stack,
 } from './aws-ec2-stack.js';
@@ -43,7 +43,15 @@ export function createAwsEc2RuntimeAccess(env: Env) {
         if (read.kind === 'forbidden') throw new ProviderLifecycleError('byoc_aws_forbidden');
         if (read.kind === 'unavailable')
           throw new ProviderLifecycleError('byoc_aws_stack_unavailable');
-        if (awsEc2StackSupportsTiers(read.stack)) return;
+        const support = awsEc2TierSupport(read.stack);
+        if (support === 'supported') return;
+        if (support === 'unavailable') {
+          logger
+            .withTags({ logTag: 'aws_ec2_stack_unavailable_for_tier_check' })
+            .withFields({ provider: 'aws-ec2', instanceType, status: read.stack.status })
+            .warn('AWS stack is not in a stable state for the sandbox size tier check');
+          throw new ProviderLifecycleError('byoc_aws_stack_unavailable');
+        }
         logger
           .withTags({ logTag: 'aws_ec2_stack_update_required' })
           .withFields({ provider: 'aws-ec2', instanceType })

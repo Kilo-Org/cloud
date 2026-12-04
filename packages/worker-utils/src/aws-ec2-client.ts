@@ -352,7 +352,7 @@ export function createAwsEc2Client(
         MinCount: '1',
         MaxCount: '1',
         ClientToken: generation,
-        InstanceType: instanceType,
+        ...(instanceType === AWS_EC2_INSTANCE_TYPE ? {} : { InstanceType: instanceType }),
         'LaunchTemplate.LaunchTemplateId': config.launchTemplateId,
         'LaunchTemplate.Version': String(config.launchTemplateVersion),
         ...tagSpecification('instance', 1, ownership),

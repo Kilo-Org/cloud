@@ -5,10 +5,30 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as SessionAccess from '../../session-access.js';
 import type * as QueueMessage from '../../session/queue-message.js';
 import type * as BalanceValidation from '../../balance-validation.js';
+import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import { createMessageId } from '../../shared/message-id.js';
 import { createUtsFixture } from '@kilocode/worker-uts-auth/testing';
 import type { HonoContext } from '../../hono-context.js';
 import type { Env } from '../../types.js';
+
+type LogEntry = {
+  event?: string;
+  reason?: string;
+  tags?: Record<string, unknown>;
+  [key: string]: unknown;
+};
+
+async function captureLogs<T>(run: () => Promise<T>): Promise<{ result: T; logs: LogEntry[] }> {
+  const logs: LogEntry[] = [];
+  const spy = vi.spyOn(console, 'log').mockImplementation((entry: unknown) => {
+    logs.push(entry as LogEntry);
+  });
+  try {
+    return { result: await run(), logs };
+  } finally {
+    spy.mockRestore();
+  }
+}
 
 const { sessionAccess, queuePrompt, resolveRoot, getTurnResult, validateBalance } = vi.hoisted(
   () => ({
@@ -254,6 +274,44 @@ describe('hosted CLI send', () => {
     }
     expect(queuePrompt).not.toHaveBeenCalled();
   });
+
+  it('logs the handler refusal before adding request identifiers', async () => {
+    sessionAccess
+      .mockResolvedValueOnce({ kiloSessionId: personalKiloSessionId, organizationId: null })
+      .mockRejectedValueOnce(
+        new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' })
+      );
+    const token = await mint('write');
+    const { result: response, logs } = await captureLogs(() => sendTurn(token, personalSessionId));
+    expect(response.status).toBe(403);
+    expect(queuePrompt).not.toHaveBeenCalled();
+    const refusal = logs.find(entry => entry.event === 'cloud_agent_next_hosted_cli_send_refused');
+    expect(refusal).toMatchObject({ reason: 'session_access_denied' });
+    expect(refusal?.tags).toMatchObject({ source: 'send' });
+    expect(refusal?.tags?.userId).toBeUndefined();
+    expect(refusal?.tags?.sessionId).toBeUndefined();
+    const serialized = JSON.stringify(refusal);
+    expect(serialized).not.toContain(userId);
+    expect(serialized).not.toContain(personalSessionId);
+    expect(serialized).not.toContain(personalKiloSessionId);
+  });
+
+  it('counts a hosted queue refusal without request identifiers', async () => {
+    queuePrompt.mockRejectedValueOnce(
+      new TRPCError({ code: 'TOO_MANY_REQUESTS', message: 'Queue full' })
+    );
+    const token = await mint('write');
+    const { result: response, logs } = await captureLogs(() => sendTurn(token, personalSessionId));
+    expect(response.status).toBe(429);
+    const refusal = logs.find(
+      entry =>
+        entry.event === 'cloud_agent_next_hosted_cli_send_refused' &&
+        entry.reason === 'queue_admission_refused'
+    );
+    expect(refusal).toBeDefined();
+    expect(JSON.stringify(refusal)).not.toContain(userId);
+    expect(JSON.stringify(refusal)).not.toContain(personalSessionId);
+  });
 });
 
 describe('hosted turn result', () => {
@@ -352,5 +410,36 @@ describe('hosted turn result', () => {
       messageId: exactMessageId,
     });
     expect(response.status).toBe(404);
+  });
+
+  it('counts a durable object read failure without request identifiers', async () => {
+    getTurnResult.mockRejectedValueOnce(new Error('durable object unavailable'));
+    const token = await mint('read');
+    const { result: response, logs } = await captureLogs(() =>
+      getTurn(token, { sessionId: personalSessionId })
+    );
+    expect(response.status).toBe(500);
+    const failed = logs.find(
+      entry =>
+        entry.event === 'cloud_agent_next_hosted_turn_result_failed' &&
+        entry.reason === 'session_read_failed'
+    );
+    expect(failed).toBeDefined();
+    expect(JSON.stringify(failed)).not.toContain(personalSessionId);
+  });
+
+  it('counts a hosted authentication outage without a raw path', async () => {
+    vi.mocked(findKiloUserPepper).mockRejectedValueOnce(new Error('database unavailable'));
+    const token = await mint('read');
+    const { result: response, logs } = await captureLogs(() =>
+      getTurn(token, { sessionId: personalSessionId })
+    );
+    expect(response.status).toBe(503);
+    const failed = logs.find(entry => entry.event === 'cloud_agent_next_hosted_cli_auth_failed');
+    expect(failed).toMatchObject({
+      reason: 'credential_exchange_failed',
+      tags: { path: 'GET /trpc/getHostedTurnResult' },
+    });
+    expect(JSON.stringify(failed)).not.toContain(personalSessionId);
   });
 });

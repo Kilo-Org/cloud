@@ -116,14 +116,26 @@ export const getHostedTurnResult = protectedProcedure
         throw error;
       }
 
-      const response = await readSessionDO(
-        ctx.env,
-        ctx.userId,
-        cloudAgentSessionId,
-        'getTurnResult',
-        async (stub): Promise<TurnResultRPCResponse> => stub.getTurnResult(input.messageId),
-        createDOReplayBudget(signal)
-      );
+      let response: TurnResultRPCResponse;
+      try {
+        response = await readSessionDO(
+          ctx.env,
+          ctx.userId,
+          cloudAgentSessionId,
+          'getTurnResult',
+          async (stub): Promise<TurnResultRPCResponse> => stub.getTurnResult(input.messageId),
+          createDOReplayBudget(signal)
+        );
+      } catch (error) {
+        const unavailable = error instanceof TRPCError && error.code === 'SERVICE_UNAVAILABLE';
+        logger
+          .withFields({
+            event: FAILED_EVENT,
+            reason: unavailable ? 'session_read_unavailable' : 'session_read_failed',
+          })
+          .warn('Hosted turn result could not read its session');
+        throw error;
+      }
       if (response.type === 'session-not-found') {
         logRefusal('session_not_found');
         throw new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });

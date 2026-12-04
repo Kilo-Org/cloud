@@ -43,14 +43,32 @@ function logHostedSendNotAdmitted(error: unknown): void {
     .warn('Hosted CLI send was not admitted');
 }
 
+const UNAVAILABLE_ADMISSION_CODES = new Set([
+  'INTERNAL_SERVER_ERROR',
+  'SERVICE_UNAVAILABLE',
+  'TIMEOUT',
+]);
+
+/** A queue admission refusal or outage after the session access check, without identifiers. */
+function logHostedSendAdmission(error: unknown): void {
+  const code = error instanceof TRPCError ? error.code : undefined;
+  const unavailable = code === undefined || UNAVAILABLE_ADMISSION_CODES.has(code);
+  logger
+    .withFields({
+      event: unavailable
+        ? 'cloud_agent_next_hosted_cli_send_failed'
+        : 'cloud_agent_next_hosted_cli_send_refused',
+      reason: unavailable ? 'queue_admission_unavailable' : 'queue_admission_refused',
+    })
+    .warn('Hosted CLI send admission did not complete');
+}
+
 const sendMessageHandler = protectedProcedure
   .input(SendMessageInput)
   .output(ExecutionResponse)
   .mutation(async ({ input, ctx, signal }) => {
     return withLogTags({ source: 'send' }, async () => {
       const sessionId = input.cloudAgentSessionId as SessionId;
-      logger.setTags({ userId: ctx.userId, sessionId });
-      logger.info('Sending message via unified send endpoint');
       try {
         const session = await requireCurrentSessionAccess({
           env: ctx.env,
@@ -65,6 +83,9 @@ const sendMessageHandler = protectedProcedure
         if (ctx.hostedTenant !== undefined) logHostedSendNotAdmitted(error);
         throw error;
       }
+      // A hosted admission event must not inherit identifiers; legacy logging keeps them.
+      if (ctx.hostedTenant === undefined) logger.setTags({ userId: ctx.userId, sessionId });
+      logger.info('Sending message via unified send endpoint');
       const queuedMessage = {
         cloudAgentSessionId: input.cloudAgentSessionId,
         turn: {
@@ -83,6 +104,11 @@ const sendMessageHandler = protectedProcedure
         botId: ctx.botId,
         authToken: ctx.authToken,
       };
-      return preflightAndQueuePromptMessage(queuedMessage, admissionContext, 'send');
+      try {
+        return await preflightAndQueuePromptMessage(queuedMessage, admissionContext, 'send');
+      } catch (error) {
+        if (ctx.hostedTenant !== undefined) logHostedSendAdmission(error);
+        throw error;
+      }
     });
   });

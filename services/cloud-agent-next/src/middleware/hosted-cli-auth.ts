@@ -291,6 +291,13 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
         ),
     };
   } catch {
+    logger
+      .withTags({ path: route.label })
+      .withFields({
+        event: 'cloud_agent_next_hosted_cli_auth_failed',
+        reason: 'credential_exchange_failed',
+      })
+      .warn('Hosted CLI authentication failed');
     return refusal(503, 'Hosted authentication is temporarily unavailable; retry the operation');
   }
 }

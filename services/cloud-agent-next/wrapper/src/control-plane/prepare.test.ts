@@ -1988,26 +1988,39 @@ describe('createPreparationManager', () => {
     });
   });
 
-  it('names the inactivity timeout class on the failure line for a silent git process', async () => {
+  it('names the inactivity timeout class on the failure line for a silent review-ref fetch', async () => {
     const harness = createHarness();
-    harness.setClone({
-      stdout: '',
-      stderr: '',
-      exitCode: 124,
-      terminationReason: 'inactivity_timeout',
+    const fetchOptions: ProcessOptions[] = [];
+    harness.setGit((args, options) => {
+      if (args[0] === 'config') return { ...result(0), stdout: 'true\n' };
+      if (args[0] === 'fetch') {
+        fetchOptions.push(options ?? {});
+        return { stdout: '', stderr: '', exitCode: 124, terminationReason: 'inactivity_timeout' };
+      }
+      return result(0);
     });
-    const spec = routeSpec({ git: { url: 'https://github.com/acme/repo.git' } });
+    const spec = routeSpec({
+      createdOnPlatform: 'code-review',
+      git: { url: 'https://github.com/acme/repo.git', platform: 'github', token: 'git-1' },
+      branch: 'refs/pull/12/head',
+    });
 
     await harness.manager.prepare(spec);
 
+    // A review-ref fetch is the git call that runs under the inactivity timer;
+    // a plain clone only has the preparation deadline.
+    expect(fetchOptions[0]).toMatchObject({
+      inactivityTimeoutMs: 120_000,
+      hardTimeoutMs: 300_000,
+    });
     const failureLog = harness.logs.find(line => line.includes('control-plane prepare failed'));
     expect(failureLog).toContain(
-      'matcher=timeout http=none operation=clone route=direct termination=inactivity_timeout'
+      'matcher=timeout http=none operation=checkout route=managed termination=inactivity_timeout'
     );
     expect(lastFrame(harness.frames)).toMatchObject({
       type: 'session.failed',
-      step: 'clone',
-      subtype: 'git_clone_timeout',
+      step: 'checkout',
+      subtype: 'git_checkout_timeout',
     });
   });
 

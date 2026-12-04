@@ -867,13 +867,16 @@ describe('selected organization MCP delegation', () => {
         [environment, freshBrowserToken, freshConsent.consentId]
       );
       void withdrawing.catch(() => undefined);
-      await vi.waitFor(async () => {
-        const blocked = await owner.query('SELECT $2 = ANY(pg_blocking_pids($1)) AS blocked', [
-          withdrawerPid,
-          refresherPid,
-        ]);
-        expect(blocked.rows).toEqual([{ blocked: true }]);
-      }, { timeout: 1_000, interval: 10 });
+      await vi.waitFor(
+        async () => {
+          const blocked = await owner.query('SELECT $2 = ANY(pg_blocking_pids($1)) AS blocked', [
+            withdrawerPid,
+            refresherPid,
+          ]);
+          expect(blocked.rows).toEqual([{ blocked: true }]);
+        },
+        { timeout: 1_000, interval: 10 }
+      );
       await refresher.query('COMMIT');
       expect((await withdrawing).rows).toEqual([{ outcome: 'withdrawn', ended_families: 1 }]);
       await withdrawer.query('COMMIT');

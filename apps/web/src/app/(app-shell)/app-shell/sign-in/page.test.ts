@@ -22,6 +22,7 @@ jest.mock('@/components/auth/SignInForm', () => ({ SignInForm: () => null }));
 jest.mock('@/components/auth/UtsSignInButton', () => ({ UtsSignInButton: () => null }));
 jest.mock('../components/shell-outcome', () => ({ ShellOutcome: () => null }));
 
+import React from 'react';
 import { getBrowserSessionState, getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import {
   readBrowserSignInStage,
@@ -29,6 +30,9 @@ import {
   utsSignInEntry,
 } from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
 import AppShellSignInPage from './page';
+
+// The page's JSX compiles with the classic runtime under Jest, which needs a React global.
+(globalThis as { React?: typeof React }).React = React;
 
 const state = jest.mocked(getBrowserSessionState);
 const auth = jest.mocked(getUserFromAuth);

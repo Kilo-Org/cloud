@@ -398,6 +398,83 @@ describe('organization review agent router: patchReviewConfig', () => {
     );
   });
 
+  it('updates per-repository settings without changing the review scope', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    await seedOrgGithubConfig(organization, owner);
+    const caller = await createCallerForUser(owner.id);
+
+    await caller.organizations.reviewAgent.patchReviewConfig({
+      organizationId: organization.id,
+      platform: 'github',
+      repositoryModelOverrides: [
+        {
+          repositoryId: 202,
+          repoFullName: 'acme/web',
+          modelSlug: 'openai/gpt-5',
+          thinkingEffort: 'high',
+        },
+      ],
+      repositoryExcludedBaseBranches: [
+        { repositoryId: 202, repoFullName: 'acme/web', branches: ['release'] },
+      ],
+    });
+
+    const stored = await getAgentConfig(organization.id, 'code_review', 'github');
+    expect(stored?.config).toEqual(
+      expect.objectContaining({
+        repository_selection_mode: 'all',
+        selected_repository_ids: [101, 202],
+        manually_added_repositories: [
+          { id: 9, name: 'manual', full_name: 'manual/repo', private: true },
+        ],
+        repository_model_overrides: [
+          {
+            repository_id: 202,
+            repo_full_name: 'acme/web',
+            model_slug: 'openai/gpt-5',
+            thinking_effort: 'high',
+          },
+        ],
+        repository_excluded_base_branches: [
+          { repository_id: 202, repo_full_name: 'acme/web', branches: ['release'] },
+        ],
+        council_enabled_repository_ids: [101, 202],
+      })
+    );
+  });
+
+  it('keeps saved per-repository settings when the review scope changes', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    await seedOrgGithubConfig(organization, owner);
+    const caller = await createCallerForUser(owner.id);
+
+    await caller.organizations.reviewAgent.patchReviewConfig({
+      organizationId: organization.id,
+      platform: 'github',
+      repositorySelectionMode: 'selected',
+      selectedRepositoryIds: [101],
+    });
+
+    const stored = await getAgentConfig(organization.id, 'code_review', 'github');
+    expect(stored?.config).toEqual(
+      expect.objectContaining({
+        repository_selection_mode: 'selected',
+        selected_repository_ids: [101],
+        repository_model_overrides: [
+          {
+            repository_id: 101,
+            repo_full_name: 'acme/api',
+            model_slug: 'openai/gpt-5',
+            thinking_effort: 'high',
+          },
+        ],
+        // The other repository left the review scope but its council opt-in
+        // is preserved, so the setting applies again if it returns.
+        council_enabled_repository_ids: [101, 202],
+      })
+    );
+  });
+
   it('preserves council when the patch edits an unrelated field (entitlement gate NOT triggered)', async () => {
     // The fixture org is entitled, but the assertion here is behavioral:
     // an unrelated field edit (reviewStyle) must NOT re-evaluate the
@@ -716,6 +793,303 @@ describe('organization review agent router: patchReviewConfig', () => {
       {},
       'https://gitlab.example.com'
     );
+  });
+
+  // A webhook sync can fail after the selection is already stored. The form
+  // retries by re-sending the stored selection unchanged, so a patch that
+  // repeats the stored ids must still run the sync and report its errors.
+  it('re-runs GitLab webhook sync for a patch that repeats the stored selection', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    await db.insert(agent_configs).values({
+      owned_by_organization_id: organization.id,
+      agent_type: 'code_review',
+      platform: 'gitlab',
+      config: {
+        review_style: 'balanced',
+        focus_areas: [],
+        model_slug: 'test-model',
+        repository_selection_mode: 'selected',
+        selected_repository_ids: [101, 202],
+        review_memory_enabled: true,
+        review_analytics_enabled: true,
+      },
+      is_enabled: false,
+      created_by: owner.id,
+    });
+    await db.insert(platform_integrations).values({
+      owned_by_organization_id: organization.id,
+      platform: 'gitlab',
+      integration_type: 'oauth',
+      integration_status: 'active',
+      metadata: {
+        webhook_secret: 'webhook-secret',
+        gitlab_instance_url: 'https://gitlab.example.com',
+        configured_webhooks: {},
+      },
+    });
+    mockGetValidGitLabToken.mockResolvedValue('gitlab-token');
+    mockSyncWebhooksForRepositories.mockResolvedValue({
+      result: {
+        created: [],
+        updated: [],
+        deleted: [],
+        errors: [{ projectId: 202, error: 'Permission denied', operation: 'create' }],
+      },
+      updatedWebhooks: {},
+    });
+    const caller = await createCallerForUser(owner.id);
+
+    const result = await caller.organizations.reviewAgent.patchReviewConfig({
+      organizationId: organization.id,
+      platform: 'gitlab',
+      selectedRepositoryIds: [101, 202],
+      autoConfigureWebhooks: true,
+    });
+
+    expect(mockSyncWebhooksForRepositories).toHaveBeenCalledWith(
+      'gitlab-token',
+      { secret: 'webhook-secret', integrationId: expect.any(String) },
+      [101, 202],
+      [101, 202],
+      {},
+      'https://gitlab.example.com'
+    );
+    expect(result.webhookSync?.errors).toEqual([
+      { projectId: 202, error: 'Permission denied', operation: 'create' },
+    ]);
+  });
+
+  it('sets up GitLab webhooks from the stored selection and leaves the config unchanged', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    await db.insert(agent_configs).values({
+      owned_by_organization_id: organization.id,
+      agent_type: 'code_review',
+      platform: 'gitlab',
+      config: {
+        review_style: 'balanced',
+        focus_areas: [],
+        model_slug: 'test-model',
+        repository_selection_mode: 'selected',
+        selected_repository_ids: [101, 202],
+      },
+      is_enabled: false,
+      created_by: owner.id,
+    });
+    await db.insert(platform_integrations).values({
+      owned_by_organization_id: organization.id,
+      platform: 'gitlab',
+      integration_type: 'oauth',
+      integration_status: 'active',
+      metadata: {
+        webhook_secret: 'webhook-secret',
+        gitlab_instance_url: 'https://gitlab.example.com',
+        configured_webhooks: {},
+      },
+    });
+    mockGetValidGitLabToken.mockResolvedValue('gitlab-token');
+    mockSyncWebhooksForRepositories.mockResolvedValue({
+      result: {
+        created: [{ projectId: 101, hookId: 1 }],
+        updated: [],
+        deleted: [],
+        errors: [],
+      },
+      updatedWebhooks: { 101: { hook_id: 1, created_at: '2026-01-01T00:00:00.000Z' } },
+    });
+    const before = await getAgentConfig(organization.id, 'code_review', 'gitlab');
+    const caller = await createCallerForUser(owner.id);
+
+    const result = await caller.organizations.reviewAgent.reconcileGitLabWebhooks({
+      organizationId: organization.id,
+    });
+
+    expect(mockSyncWebhooksForRepositories).toHaveBeenCalledWith(
+      'gitlab-token',
+      { secret: 'webhook-secret', integrationId: expect.any(String) },
+      [101, 202],
+      [],
+      {},
+      'https://gitlab.example.com'
+    );
+    expect(result.webhookSync).toEqual({ created: 1, updated: 0, deleted: 0, errors: [] });
+    const after = await getAgentConfig(organization.id, 'code_review', 'gitlab');
+    expect(after?.config).toEqual(before?.config);
+  });
+
+  it('reconciles the newer stored selection after another save changed it', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    await db.insert(agent_configs).values({
+      owned_by_organization_id: organization.id,
+      agent_type: 'code_review',
+      platform: 'gitlab',
+      config: {
+        review_style: 'balanced',
+        focus_areas: [],
+        model_slug: 'test-model',
+        repository_selection_mode: 'selected',
+        selected_repository_ids: [101],
+      },
+      is_enabled: false,
+      created_by: owner.id,
+    });
+    // A newer save from another page replaces the stored scope.
+    await db
+      .update(agent_configs)
+      .set({
+        config: {
+          review_style: 'balanced',
+          focus_areas: [],
+          model_slug: 'test-model',
+          repository_selection_mode: 'selected',
+          selected_repository_ids: [202],
+        },
+      })
+      .where(
+        and(
+          eq(agent_configs.owned_by_organization_id, organization.id),
+          eq(agent_configs.agent_type, 'code_review'),
+          eq(agent_configs.platform, 'gitlab')
+        )
+      );
+    await db.insert(platform_integrations).values({
+      owned_by_organization_id: organization.id,
+      platform: 'gitlab',
+      integration_type: 'oauth',
+      integration_status: 'active',
+      metadata: {
+        webhook_secret: 'webhook-secret',
+        gitlab_instance_url: 'https://gitlab.example.com',
+        configured_webhooks: {},
+      },
+    });
+    mockGetValidGitLabToken.mockResolvedValue('gitlab-token');
+    mockSyncWebhooksForRepositories.mockResolvedValue({
+      result: { created: [], updated: [], deleted: [], errors: [] },
+      updatedWebhooks: {},
+    });
+    const caller = await createCallerForUser(owner.id);
+
+    await caller.organizations.reviewAgent.reconcileGitLabWebhooks({
+      organizationId: organization.id,
+    });
+
+    expect(mockSyncWebhooksForRepositories).toHaveBeenCalledWith(
+      'gitlab-token',
+      { secret: 'webhook-secret', integrationId: expect.any(String) },
+      [202],
+      [],
+      {},
+      'https://gitlab.example.com'
+    );
+  });
+
+  it('sets up from a legacy GitLab row stored as all without rewriting it', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    await db.insert(agent_configs).values({
+      owned_by_organization_id: organization.id,
+      agent_type: 'code_review',
+      platform: 'gitlab',
+      config: {
+        review_style: 'balanced',
+        focus_areas: [],
+        model_slug: 'test-model',
+        repository_selection_mode: 'all',
+        selected_repository_ids: [101],
+      },
+      is_enabled: false,
+      created_by: owner.id,
+    });
+    await db.insert(platform_integrations).values({
+      owned_by_organization_id: organization.id,
+      platform: 'gitlab',
+      integration_type: 'oauth',
+      integration_status: 'active',
+      metadata: {
+        webhook_secret: 'webhook-secret',
+        gitlab_instance_url: 'https://gitlab.example.com',
+        configured_webhooks: {},
+      },
+    });
+    mockGetValidGitLabToken.mockResolvedValue('gitlab-token');
+    mockSyncWebhooksForRepositories.mockResolvedValue({
+      result: { created: [], updated: [], deleted: [], errors: [] },
+      updatedWebhooks: {},
+    });
+    const before = await getAgentConfig(organization.id, 'code_review', 'gitlab');
+    const caller = await createCallerForUser(owner.id);
+
+    const result = await caller.organizations.reviewAgent.reconcileGitLabWebhooks({
+      organizationId: organization.id,
+    });
+
+    // GitLab reads clamp a legacy `all` row to `selected`.
+    expect(mockSyncWebhooksForRepositories).toHaveBeenCalledWith(
+      'gitlab-token',
+      { secret: 'webhook-secret', integrationId: expect.any(String) },
+      [101],
+      [],
+      {},
+      'https://gitlab.example.com'
+    );
+    expect(result.webhookSync).toEqual({ created: 0, updated: 0, deleted: 0, errors: [] });
+    const after = await getAgentConfig(organization.id, 'code_review', 'gitlab');
+    expect(after?.config).toEqual(before?.config);
+  });
+
+  it('removes tracked hooks when the saved scope is empty', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    await db.insert(agent_configs).values({
+      owned_by_organization_id: organization.id,
+      agent_type: 'code_review',
+      platform: 'gitlab',
+      config: {
+        review_style: 'balanced',
+        focus_areas: [],
+        model_slug: 'test-model',
+        repository_selection_mode: 'selected',
+        selected_repository_ids: [],
+      },
+      is_enabled: false,
+      created_by: owner.id,
+    });
+    await db.insert(platform_integrations).values({
+      owned_by_organization_id: organization.id,
+      platform: 'gitlab',
+      integration_type: 'oauth',
+      integration_status: 'active',
+      metadata: {
+        webhook_secret: 'webhook-secret',
+        gitlab_instance_url: 'https://gitlab.example.com',
+        configured_webhooks: {
+          '101': { hook_id: 7, created_at: '2026-01-01T00:00:00.000Z' },
+        },
+      },
+    });
+    mockGetValidGitLabToken.mockResolvedValue('gitlab-token');
+    mockSyncWebhooksForRepositories.mockResolvedValue({
+      result: {
+        created: [],
+        updated: [],
+        deleted: [{ projectId: 101, hookId: 7 }],
+        errors: [],
+      },
+      updatedWebhooks: {},
+    });
+    const caller = await createCallerForUser(owner.id);
+
+    const result = await caller.organizations.reviewAgent.reconcileGitLabWebhooks({
+      organizationId: organization.id,
+    });
+
+    expect(mockSyncWebhooksForRepositories).toHaveBeenCalledWith(
+      'gitlab-token',
+      { secret: 'webhook-secret', integrationId: expect.any(String) },
+      [],
+      [],
+      { '101': { hook_id: 7, created_at: '2026-01-01T00:00:00.000Z' } },
+      'https://gitlab.example.com'
+    );
+    expect(result.webhookSync).toEqual({ created: 0, updated: 0, deleted: 1, errors: [] });
   });
 
   afterAll(async () => {

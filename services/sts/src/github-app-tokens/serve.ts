@@ -4,7 +4,10 @@ import {
   type GithubAppPermissionLevel,
 } from '@kilocode/sts-contracts';
 import { recordDenial, type GithubAppTokenDenialReason } from '../audit/denials';
-import { GITHUB_APP_TOKEN_OBJECT_DEADLINE_MS, GITHUB_APP_TOKEN_RETRY_AFTER_SECONDS } from '../constants';
+import {
+  GITHUB_APP_TOKEN_OBJECT_DEADLINE_MS,
+  GITHUB_APP_TOKEN_RETRY_AFTER_SECONDS,
+} from '../constants';
 import { getGithubAppTokenStub } from '../dos/stubs';
 import type { Env, StsConfig } from '../env';
 import type { GithubRun } from '../identity/verify';
@@ -57,9 +60,7 @@ export function recordGithubAppTokenDenial(
 function narrowGrant(
   grant: GithubAppTokenGrant,
   request: { repositories?: string[]; permissions?: Record<string, GithubAppPermissionLevel> }
-):
-  | { repositories: string[]; permissions: Record<string, GithubAppPermissionLevel> }
-  | null {
+): { repositories: string[]; permissions: Record<string, GithubAppPermissionLevel> } | null {
   const listed = new Map(grant.repositories.map(name => [name.toLowerCase(), name]));
   const repositories: string[] = [];
   for (const name of request.repositories ?? grant.repositories) {

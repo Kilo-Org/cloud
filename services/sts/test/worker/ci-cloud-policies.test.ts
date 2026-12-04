@@ -274,9 +274,8 @@ const pinned = (file: string, ref = MAIN) => `${WORKFLOWS}/${file}@${ref}`;
  */
 function callerFor(environment: string | undefined, file: string): string {
   return (
-    EXPECTED.find(
-      policy => policy.workflow === file && policy.environment === environment
-    )?.callers?.[0] ?? file
+    EXPECTED.find(policy => policy.workflow === file && policy.environment === environment)
+      ?.callers?.[0] ?? file
   );
 }
 
@@ -472,7 +471,12 @@ describe('shipped Kilo-Org/cloud CI bundle policies', () => {
     const { verify } = await fixture('production');
     for (const [workload, file, event, environment] of [
       ['ci-vercel-promote', 'promote-vercel-deployment.yml', 'workflow_run', 'production'],
-      ['ci-vercel-decision', 'decide-vercel-apps.yml', 'workflow_run', 'production-vercel-decision'],
+      [
+        'ci-vercel-decision',
+        'decide-vercel-apps.yml',
+        'workflow_run',
+        'production-vercel-decision',
+      ],
     ] as const) {
       const base = claims(environment, file, event);
       expect(base.workflow_ref).not.toBe(pinned(file));

@@ -18,11 +18,7 @@ export async function importAppPrivateKey(pem: string): Promise<CryptoKey | null
 }
 
 /** Signs the RS256 App JWT GitHub's installation endpoints take; `iss` is the App's client id. */
-export async function signAppJwt(
-  key: CryptoKey,
-  clientId: string,
-  now: number
-): Promise<string> {
+export async function signAppJwt(key: CryptoKey, clientId: string, now: number): Promise<string> {
   const issuedAt = Math.floor(now / 1000) - BACKDATE_SECONDS;
   return await new SignJWT({})
     .setProtectedHeader({ alg: 'RS256', typ: 'JWT' })

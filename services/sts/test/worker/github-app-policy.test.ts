@@ -1,10 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { loadPolicies } from '../../src/policy/load';
-import {
-  GITHUB_APP_TOKEN_GRANT,
-  policyFileProblems,
-  PolicySchema,
-} from '../../src/policy/schema';
+import { GITHUB_APP_TOKEN_GRANT, policyFileProblems, PolicySchema } from '../../src/policy/schema';
 import { parse } from 'yaml';
 
 const WORKFLOW = 'acme/maintainer/.github/workflows/publish.yml@refs/heads/main';
@@ -59,26 +55,24 @@ function schemaFails(fields: string): boolean {
 describe('github-app-token grant schema', () => {
   it('loads an explicit repository and permission list on a main-only production job', () => {
     expect(schemaFails(validFields)).toBe(false);
-    expect(loadPolicies({ 'ci-app-token.yaml': policy(validGrant) }).get('production', 'ci-app-token'))
-      .toMatchObject({
-        dynamic: [
-          {
-            grant: GITHUB_APP_TOKEN_GRANT,
-            installation: 'kilo-maintainer',
-            repositories: ['acme/widgets', 'acme/docs'],
-            permissions: { contents: 'write', pull_requests: 'write', issues: 'read' },
-            maxPerHour: 4,
-          },
-        ],
-      });
+    expect(
+      loadPolicies({ 'ci-app-token.yaml': policy(validGrant) }).get('production', 'ci-app-token')
+    ).toMatchObject({
+      dynamic: [
+        {
+          grant: GITHUB_APP_TOKEN_GRANT,
+          installation: 'kilo-maintainer',
+          repositories: ['acme/widgets', 'acme/docs'],
+          permissions: { contents: 'write', pull_requests: 'write', issues: 'read' },
+          maxPerHour: 4,
+        },
+      ],
+    });
   });
 
   it.each([
     ['a wildcard repository', '    repositories: ["*"]\n    permissions: { contents: read }'],
-    [
-      'a wildcard permission',
-      '    repositories: [acme/widgets]\n    permissions: { "*": read }',
-    ],
+    ['a wildcard permission', '    repositories: [acme/widgets]\n    permissions: { "*": read }'],
     [
       'an unknown permission',
       '    repositories: [acme/widgets]\n    permissions: { contntz: write }',
@@ -87,10 +81,7 @@ describe('github-app-token grant schema', () => {
       'a permission level GitHub does not have',
       '    repositories: [acme/widgets]\n    permissions: { contents: admin }',
     ],
-    [
-      'metadata write',
-      '    repositories: [acme/widgets]\n    permissions: { metadata: write }',
-    ],
+    ['metadata write', '    repositories: [acme/widgets]\n    permissions: { metadata: write }'],
     ['no repository', '    repositories: []\n    permissions: { contents: read }'],
     ['no permission', '    repositories: [acme/widgets]\n    permissions: {}'],
     [
@@ -134,7 +125,9 @@ describe('github-app-token grant schema', () => {
     maxPerHour: 4`)
           )
         )
-      ).toContain(`dynamic ${GITHUB_APP_TOKEN_GRANT}: permission ${name} at write can outlive the token`);
+      ).toContain(
+        `dynamic ${GITHUB_APP_TOKEN_GRANT}: permission ${name} at write can outlive the token`
+      );
     }
   );
 
@@ -143,8 +136,10 @@ describe('github-app-token grant schema', () => {
     expect(problems(withoutEnvironment)).toContain(
       `a github-oidc policy with dynamic ${GITHUB_APP_TOKEN_GRANT} must bind identity.environment`
     );
-    const otherRef = policy(validGrant)
-      .replace('refs: [refs/heads/main]', 'refs: [refs/heads/main, refs/heads/v2]');
+    const otherRef = policy(validGrant).replace(
+      'refs: [refs/heads/main]',
+      'refs: [refs/heads/main, refs/heads/v2]'
+    );
     expect(problems(otherRef)).toContain(
       `a github-oidc policy with dynamic ${GITHUB_APP_TOKEN_GRANT} accepts only refs/heads/main`
     );
@@ -188,9 +183,7 @@ secrets: []
 `;
 
   it('loads a caller pin and includes it in the policy identity', () => {
-    const source = pinned(
-      '[acme/maintainer/.github/workflows/deploy.yml@refs/heads/main]'
-    );
+    const source = pinned('[acme/maintainer/.github/workflows/deploy.yml@refs/heads/main]');
     const index = loadPolicies({ 'ci-app-token.yaml': source });
     expect(index.get('production', 'ci-app-token')?.identity).toMatchObject({
       callerWorkflowRefs: ['acme/maintainer/.github/workflows/deploy.yml@refs/heads/main'],
@@ -218,9 +211,10 @@ secrets: []
   });
 
   it('refuses a pin combined with directWorkflow', () => {
-    const source = pinned(
-      '[acme/maintainer/.github/workflows/deploy.yml@refs/heads/main]'
-    ).replace('  callerWorkflowRefs:', '  directWorkflow: true\n  callerWorkflowRefs:');
+    const source = pinned('[acme/maintainer/.github/workflows/deploy.yml@refs/heads/main]').replace(
+      '  callerWorkflowRefs:',
+      '  directWorkflow: true\n  callerWorkflowRefs:'
+    );
     expect(problems(source)).toContain(
       'identity.callerWorkflowRefs cannot be combined with repoContextRef or directWorkflow'
     );
@@ -229,7 +223,7 @@ secrets: []
   it('refuses a wildcard caller', () => {
     expect(
       PolicySchema.safeParse(
-        parse(pinned("[acme/maintainer/.github/workflows/*.yml@refs/heads/main]"))
+        parse(pinned('[acme/maintainer/.github/workflows/*.yml@refs/heads/main]'))
       ).success
     ).toBe(false);
   });

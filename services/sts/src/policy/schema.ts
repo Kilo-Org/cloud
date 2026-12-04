@@ -1096,10 +1096,7 @@ function githubProblems(policy: Policy, identity: GithubIdentity): string[] {
   if (hasDuplicates(identity.jobWorkflowRefs)) {
     problems.push('identity.jobWorkflowRefs contains a duplicate');
   }
-  if (
-    identity.callerWorkflowRefs !== undefined &&
-    hasDuplicates(identity.callerWorkflowRefs)
-  ) {
+  if (identity.callerWorkflowRefs !== undefined && hasDuplicates(identity.callerWorkflowRefs)) {
     problems.push('identity.callerWorkflowRefs contains a duplicate');
   }
   if (hasDuplicates(identity.events)) problems.push('identity.events contains a duplicate');

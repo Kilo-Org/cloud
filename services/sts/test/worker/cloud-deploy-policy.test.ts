@@ -360,10 +360,7 @@ describe('deploy-workers.yml caller pins', () => {
   ] as const)(
     'admits only the pinned callers of %s, and refuses any other workflow',
     async (workload, stsEnvironment, githubEnvironment, callers) => {
-      expect(
-        policyIndex.get(stsEnvironment, workload)?.identity,
-        workload
-      ).toMatchObject({
+      expect(policyIndex.get(stsEnvironment, workload)?.identity, workload).toMatchObject({
         callerWorkflowRefs: callers.map(caller => `${WORKFLOWS}/${caller}.yml@refs/heads/main`),
       });
       const github = await createProvider(GITHUB_ISSUER, STS_ISSUER);
@@ -389,7 +386,10 @@ describe('deploy-workers.yml caller pins', () => {
           subject: { actor: workload, claims: { caller_workflow: 'mismatch' } },
         });
       }
-      const { workflow_ref: _missing, ...withoutCaller } = claims(githubEnvironment, 'deploy-workers');
+      const { workflow_ref: _missing, ...withoutCaller } = claims(
+        githubEnvironment,
+        'deploy-workers'
+      );
       expect(await verifier.verify(await signToken(github, withoutCaller))).toMatchObject({
         status: 'denied',
         reason: 'identity_rejected',

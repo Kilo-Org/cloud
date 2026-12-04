@@ -24,7 +24,6 @@ import {
   GITHUB_APP_TOKEN_RETRY_AFTER_SECONDS,
   GITHUB_APP_TOKEN_ROW_RETENTION_MS,
   MINTING_CREDENTIAL_CACHE_MS,
-  MINTING_FOLDER,
   RELAY_DELAY_MS,
   RELAY_RETRY_MS,
   type GithubAppInstallationConfig,
@@ -36,10 +35,7 @@ import { GithubAppTokens } from '../github/app-tokens';
 import { GithubRunSchema } from '../identity/verify';
 import { InfisicalClient } from '../infisical/client';
 import { signManagerAssertion } from '../infisical/sign-manager-assertion';
-import {
-  GithubAppTokenGrantSchema,
-  type GithubAppTokenGrant,
-} from '../policy/schema';
+import { GithubAppTokenGrantSchema, type GithubAppTokenGrant } from '../policy/schema';
 import { mintingLogin } from './DeployTokenDO';
 
 type GithubAppTokenDatabase = DrizzleSqliteDODatabase<typeof schema>;
@@ -429,7 +425,11 @@ export class GithubAppTokenDO extends DurableObject<Env> {
     | { status: 'unavailable'; retryAfterMs: number | null }
   > {
     const cached = this.#installation;
-    if (cached !== null && cached.name === name && Date.now() - cached.readAt < MINTING_CREDENTIAL_CACHE_MS) {
+    if (
+      cached !== null &&
+      cached.name === name &&
+      Date.now() - cached.readAt < MINTING_CREDENTIAL_CACHE_MS
+    ) {
       return { status: 'ok', installationId: cached.id };
     }
     const lookup = await this.#github.installation(

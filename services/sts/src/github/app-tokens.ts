@@ -159,11 +159,10 @@ export class GithubAppTokens {
   ): Promise<GithubTokenCreation> {
     let response: Response;
     try {
-      response = await this.#request(
-        jwt,
-        `/app/installations/${installationId}/access_tokens`,
-        { method: 'POST', body: { repositories, permissions } }
-      );
+      response = await this.#request(jwt, `/app/installations/${installationId}/access_tokens`, {
+        method: 'POST',
+        body: { repositories, permissions },
+      });
     } catch (error) {
       if (error instanceof GithubTransportError) {
         return { status: 'unavailable', retryAfterMs: null };
@@ -195,7 +194,12 @@ export class GithubAppTokens {
     const parsed = AccessTokenSchema.safeParse(body);
     if (!parsed.success) {
       // A token named by an answer STS cannot read still exists: revoke it before refusing.
-      if (typeof body === 'object' && body !== null && 'token' in body && typeof body.token === 'string') {
+      if (
+        typeof body === 'object' &&
+        body !== null &&
+        'token' in body &&
+        typeof body.token === 'string'
+      ) {
         await this.revokeInstallationToken(body.token);
       }
       return { status: 'invalid_response', problem: 'the answer is not an installation token' };

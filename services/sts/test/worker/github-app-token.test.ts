@@ -1,19 +1,7 @@
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
-import {
-  GithubAppTokenResultSchema,
-  type GithubAppTokenResult,
-} from '@kilocode/sts-contracts';
+import { GithubAppTokenResultSchema, type GithubAppTokenResult } from '@kilocode/sts-contracts';
 import { decodeJwt, exportPKCS8, generateKeyPair, jwtVerify } from 'jose';
-import {
-  afterEach,
-  beforeAll,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  vi,
-  type MockInstance,
-} from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearDenialBuffers } from '../../src/audit/denials';
 import {
   GITHUB_APP_PRIVATE_KEY_SECRET,
@@ -322,9 +310,7 @@ async function mint(
   return { status: response.status, result, response };
 }
 
-function issued(
-  result: GithubAppTokenResult
-): Extract<GithubAppTokenResult, { status: 'ok' }> {
+function issued(result: GithubAppTokenResult): Extract<GithubAppTokenResult, { status: 'ok' }> {
   if (result.status !== 'ok') throw new Error(`expected a token, got ${JSON.stringify(result)}`);
   return result;
 }
@@ -452,9 +438,9 @@ describe('mint', () => {
     expect(result).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
     expect(installed.calls.filter(call => call.method === 'POST')).toEqual([]);
     const denied = await flushedDenials();
-    expect(denied.filter(event => event.type === 'ai.kilo.sts.github_app_token.denied')).toHaveLength(
-      1
-    );
+    expect(
+      denied.filter(event => event.type === 'ai.kilo.sts.github_app_token.denied')
+    ).toHaveLength(1);
   });
 
   it('refuses a permission outside the grant and a raised level', async () => {
@@ -568,7 +554,11 @@ describe('mint', () => {
     expect(status).toBe(503);
     expect(result).toMatchObject({ status: 'unavailable' });
     const token = `ghs_synthetic-app-token-1`;
-    expect(installed.calls.filter(call => call.method === 'DELETE' && call.path === '/installation/token')).toHaveLength(1);
+    expect(
+      installed.calls.filter(
+        call => call.method === 'DELETE' && call.path === '/installation/token'
+      )
+    ).toHaveLength(1);
     const [row] = await objectEvents();
     expect(row.type).toBe('ai.kilo.sts.github_app_token.mint_failed');
     expect(JSON.stringify(row)).not.toContain(token);
@@ -581,7 +571,12 @@ describe('mint', () => {
     if (grant === undefined) throw new Error('no grant');
     const request: GithubAppTokenMintRequest = {
       environment: config.environment,
-      caller: { workload: 'ci-app-token', identity: 'github', channel: 'http', run: { jobWorkflowRef: WORKFLOW, runId: '1' } },
+      caller: {
+        workload: 'ci-app-token',
+        identity: 'github',
+        channel: 'http',
+        run: { jobWorkflowRef: WORKFLOW, runId: '1' },
+      },
       grant,
       repositories: grant.repositories,
       permissions: grant.permissions,

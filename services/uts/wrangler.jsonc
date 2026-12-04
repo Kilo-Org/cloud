@@ -44,10 +44,7 @@
     "WEBAUTHN_ORIGINS": "https://uts.kiloapps.io",
     // Login rotation remains off until its STS bundle is provisioned and the origins are pinned.
     "LOGIN_ROTATION": "off",
-    // The authority gate of the single-account canary: until it is on, the import and authority
-    // routes answer 503 (src/subjects/routes.ts). The import stays pinned to the separate
-    // production UTS_ACCOUNT_IMPORT_CANARY_ID pin, unset here, so this admits at most that one
-    // account (README, "Single-account canary"). Staging sets no mode.
+    // Keep Web lifecycle changes flowing to UTS during account copy.
     "UTS_AUTHORITY_SYNC_MODE": "on",
     // The D206 readiness arm's removal and hold legs, each independently revertible. Credential
     // removals and durable subject authority holds stay paused unless their gate is on, and the arm
@@ -59,8 +56,9 @@
     // src/http.ts). Exact STS scopes and allowed reasons still bind every call. Enable only after
     // the D206 readiness arm is live and reports fresh; absent is off in staging and development.
     "UTS_WEB_AUTHORITY_CALLERS": "on",
-    // Serves the kilo-web authorization. Web reads the same switch name.
-    "UTS_BROWSER_SESSIONS": "off",
+    // Web owns browser exposure and starts sending only after these receivers are deployed.
+    "UTS_BROWSER_SESSIONS": "on",
+    "UTS_ACCOUNT_IMPORT_BULK_RECEIVER": "on",
     // The bot-token mint (src/bot-token/policy.ts) admits each caller only for its pinned bot
     // account and organization. The benchmark Worker gets the four destination scopes its split
     // debug CLI and catalog reads need. Bouncer Watch gets Gateway inference and its own
@@ -77,6 +75,7 @@
     "SIGNIN_GITLAB_CLIENT_ID": "1d7b8acf64d4298f8438f0d7019e91c17c205832c19151f73460fc224e1d3f56",
     "SIGNIN_DISCORD_CLIENT_ID": "1576007028156006440",
     "SIGNIN_LINKEDIN_CLIENT_ID": "78ip501sirfk5q",
+    "SIGNIN_WORKOS_CLIENT_ID": "client_01K1V7KF5MXBPGS665QA5JRXSX",
     "SIGNIN_APPLE_ENABLED": "false",
     "SIGNIN_APPLE_CLIENT_ID": "ai.kilo.web",
     "SIGNIN_APPLE_TEAM_ID": "X96D76J65Z",
@@ -90,11 +89,9 @@
     // bundle. Each environment has its own key pair; test/repo refuses one key in two environments
     // (README, "Provisioning per environment").
     "KILO_WEB_CLIENT_JWKS": "{\"keys\":[{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"alg\":\"EdDSA\",\"use\":\"sig\",\"kid\":\"kilo-web-VxOQKGx5ma7ih9e_ATbc8U1rHgqroo8pdJfmPzdPrUA\",\"x\":\"sGtfyyVQeLYMFxvC-UIVXEicNMX8wwYUXdvpV-IxpbA\"}]}",
-    // Email sign-in and the notice email stay off until UTS_MAILGUN_DOMAIN, UTS_MAIL_FROM and
-    // UTS_TURNSTILE_SITE_KEY are added here, after the secrets SIGNIN_EMAIL_HASH_KEY,
-    // UTS_MAILGUN_SENDING_KEY and UTS_TURNSTILE_SECRET_KEY are set in the environment's
-    // /workloads/uts bundle. Staging also needs UTS_MAIL_ALLOWED_RECIPIENTS; production must not
-    // set it (README, "Configuration").
+    "UTS_MAILGUN_DOMAIN": "app.kilocode.ai",
+    "UTS_MAIL_FROM": "Kilo Code <hi@app.kilocode.ai>",
+    "UTS_TURNSTILE_SITE_KEY": "0x4AAAAAAGf6ms6rusQO-TwK",
   },
   "durable_objects": {
     "bindings": [

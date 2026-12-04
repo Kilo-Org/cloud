@@ -372,6 +372,57 @@ describe('UTS session-reader admission', () => {
     expect(validateKiloToken).not.toHaveBeenCalled();
   });
 
+  it('admits hosted personal send and turn result only under their own scope', async () => {
+    const read = await mint({ client_id: 'kilo-cli' });
+    const write = await mint({ client_id: 'kilo-cli', scope: 'cloud-agent-next:sessions.write' });
+    const boundWrite = await mint({
+      client_id: 'kilo-cli',
+      scope: 'cloud-agent-next:sessions.write',
+      org: '11111111-1111-4111-8111-111111111111',
+    });
+    for (const [token, path, method, status] of [
+      [write, '/trpc/send', 'POST', 200],
+      [read, '/trpc/send', 'POST', 403],
+      [boundWrite, '/trpc/send', 'POST', 403],
+      [read, '/trpc/getHostedTurnResult?input=%7B%7D', 'GET', 200],
+      [write, '/trpc/getHostedTurnResult?input=%7B%7D', 'GET', 403],
+      [boundWrite, '/trpc/getHostedTurnResult?input=%7B%7D', 'GET', 403],
+    ] as const) {
+      const { response, internalToken } = await request(token, { path, method });
+      expect(response.status, `${method} ${path}`).toBe(status);
+      if (status === 200) expect(internalToken).toBeDefined();
+      else expect(internalToken).toBeUndefined();
+    }
+  });
+
+  it('refuses an organization request on the personal send and turn-result routes', async () => {
+    const organization = '11111111-1111-4111-8111-111111111111';
+    const personalWrite = await mint({
+      client_id: 'kilo-cli',
+      scope: 'cloud-agent-next:sessions.write',
+    });
+    const boundWrite = await mint({
+      client_id: 'kilo-cli',
+      scope: 'cloud-agent-next:sessions.write',
+      org: organization,
+    });
+    for (const [token, path, method] of [
+      [personalWrite, '/trpc/send', 'POST'],
+      [personalWrite, '/trpc/getHostedTurnResult?input=%7B%7D', 'GET'],
+      [boundWrite, '/trpc/send', 'POST'],
+      [boundWrite, '/trpc/getHostedTurnResult?input=%7B%7D', 'GET'],
+    ] as const) {
+      const { response, internalToken } = await request(token, {
+        path,
+        method,
+        headers: { 'x-kilocode-organizationid': organization },
+      });
+      expect(response.status, `${method} ${path}`).toBe(403);
+      expect(internalToken).toBeUndefined();
+    }
+    expect(findKiloUserPepper).not.toHaveBeenCalled();
+  });
+
   it('keeps a lookup outage retryable and admits the next request without changing credentials', async () => {
     const token = await mint({ client_id: 'kilo-cli', scope: 'cloud-agent-next:sessions.write' });
     vi.mocked(findKiloUserPepper).mockRejectedValueOnce(new Error('synthetic database outage'));

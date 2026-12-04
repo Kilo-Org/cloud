@@ -9,12 +9,14 @@
  *
  * Auth: user-protected (same as `sendMessageV2`).
  */
+import { TRPCError } from '@trpc/server';
 import { protectedProcedure } from '../auth.js';
 import { logger, withLogTags } from '../../logger.js';
 import { SendMessageInput, ExecutionResponse } from '../schemas.js';
 import { preflightAndQueuePromptMessage } from '../../session/queue-message.js';
 import type { SessionId } from '../../types/ids.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
+import { assertHostedTenant } from '../../hosted-tenant.js';
 import { createDOReplayBudget } from '../../utils/do-replay-budget.js';
 
 type SessionSendHandlers = {
@@ -25,6 +27,22 @@ export function createSessionSendHandlers(): SessionSendHandlers {
   return { send: sendMessageHandler };
 }
 
+/**
+ * A hosted CLI send is a personal write. Its refusal or lookup failure is counted in
+ * Axiom, and the event names no user, session or organization.
+ */
+function logHostedSendNotAdmitted(error: unknown): void {
+  const refused = error instanceof TRPCError && error.code === 'FORBIDDEN';
+  logger
+    .withFields({
+      event: refused
+        ? 'cloud_agent_next_hosted_cli_send_refused'
+        : 'cloud_agent_next_hosted_cli_send_failed',
+      reason: refused ? 'session_access_denied' : 'session_access_unavailable',
+    })
+    .warn('Hosted CLI send was not admitted');
+}
+
 const sendMessageHandler = protectedProcedure
   .input(SendMessageInput)
   .output(ExecutionResponse)
@@ -33,12 +51,20 @@ const sendMessageHandler = protectedProcedure
       const sessionId = input.cloudAgentSessionId as SessionId;
       logger.setTags({ userId: ctx.userId, sessionId });
       logger.info('Sending message via unified send endpoint');
-      await requireCurrentSessionAccess({
-        env: ctx.env,
-        kiloUserId: ctx.userId,
-        cloudAgentSessionId: input.cloudAgentSessionId,
-        validatedSessionAccess: ctx.validatedSessionAccess,
-      });
+      try {
+        const session = await requireCurrentSessionAccess({
+          env: ctx.env,
+          kiloUserId: ctx.userId,
+          cloudAgentSessionId: input.cloudAgentSessionId,
+          validatedSessionAccess: ctx.validatedSessionAccess,
+        });
+        // Personal hosted CLI write: another owner or a same-owner organization session is
+        // refused before any preflight or queue admission.
+        assertHostedTenant(ctx.hostedTenant, session.organizationId);
+      } catch (error) {
+        if (ctx.hostedTenant !== undefined) logHostedSendNotAdmitted(error);
+        throw error;
+      }
       const queuedMessage = {
         cloudAgentSessionId: input.cloudAgentSessionId,
         turn: {

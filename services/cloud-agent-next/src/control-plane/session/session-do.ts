@@ -154,7 +154,11 @@ import {
 import { handleCommandsAvailable } from '../../session/ingest-handlers/commands-available.js';
 import { createMessageId } from '../../session/message-id.js';
 import { generateSessionTitle } from '../../session/generate-session-title.js';
-import type { MessageResultRPCResponse } from '../../session/message-result.js';
+import type {
+  MessageResultRPCResponse,
+  TurnResultRPCResponse,
+} from '../../session/message-result.js';
+import { selectTurnMessage } from '../../session/message-result.js';
 import { createSessionEventQueries, type SessionEventQueries } from './event-queries.js';
 import { createPreparationProgressRecorder } from '../../session/preparation-progress.js';
 import { isControlSession, sessionIdFromDoName } from '../../session-identity.js';
@@ -4329,6 +4333,19 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       },
     });
     return { type: 'found', result };
+  }
+
+  /**
+   * The hosted status/result read: the exact submitted message when one is
+   * named, otherwise the latest durably submitted turn. It reuses
+   * `getMessageResult` so the projection has one owner.
+   */
+  async getTurnResult(messageId?: string): Promise<TurnResultRPCResponse> {
+    await this.initialized;
+    if (this.registration === null) return { type: 'session-not-found' };
+    const selection = selectTurnMessage(this.messages, messageId);
+    if (selection.type !== 'selected') return selection;
+    return this.getMessageResult(selection.message.messageId);
   }
 
   /**

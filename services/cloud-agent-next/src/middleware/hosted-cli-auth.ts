@@ -14,6 +14,7 @@ import {
 } from '@kilocode/worker-uts-auth';
 import type { HonoContext } from '../hono-context.js';
 import type { HostedTenant } from '../hosted-tenant.js';
+import { logger } from '../logger.js';
 import { requestContext } from '../request-context.js';
 import { readCloudAgentNextSecret } from '../secrets.js';
 
@@ -28,7 +29,9 @@ const procedures: Readonly<Record<string, 'read' | 'write' | 'delete'>> = {
   'GET /trpc/getHostedWorkspacePullRequest': 'read',
   'GET /trpc/getHostedWorkspacePullRequestFile': 'read',
   'GET /trpc/listHostedWorkspaceProfiles': 'read',
+  'GET /trpc/getHostedTurnResult': 'read',
   'POST /trpc/start': 'write',
+  'POST /trpc/send': 'write',
   'POST /trpc/createHostedWorkspace': 'write',
   'POST /trpc/createHostedWorkspaceSession': 'write',
   'POST /trpc/continueHostedWorkspace': 'write',
@@ -38,6 +41,14 @@ const procedures: Readonly<Record<string, 'read' | 'write' | 'delete'>> = {
   'POST /trpc/clearHostedWorkspacePersonalDefaultProfile': 'write',
   'POST /trpc/deleteWorktree': 'delete',
 };
+
+// These act for the caller's personal sessions only. An organization header is refused here,
+// before any session read or queue write; without one, the `org: 'forbidden'` route contract
+// already refuses a credential that carries an organization claim.
+const personalOnlyOperations: ReadonlySet<string> = new Set([
+  'GET /trpc/getHostedTurnResult',
+  'POST /trpc/send',
+]);
 
 const scopes = {
   read: 'cloud-agent-next:sessions.read',
@@ -105,13 +116,33 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
   const token = extractBearerToken(authorization);
   if (!token || !isHostedCliToken(token)) return;
 
+  const operationKey = `${c.req.method} ${url.pathname}`;
   const route = operation(c.req.method, url);
-  if (!route) return refusal(403, 'Credential does not permit this hosted operation');
+  if (!route) {
+    logger
+      .withFields({
+        event: 'cloud_agent_next_hosted_cli_refused',
+        operation: operationKey,
+        reason: 'operation_not_permitted',
+      })
+      .warn('Hosted CLI operation refused');
+    return refusal(403, 'Credential does not permit this hosted operation');
+  }
   const rawOrg = c.req.header('x-kilocode-organizationid');
   const requestOrg =
     rawOrg === undefined ? undefined : organization.safeParse(rawOrg.toLowerCase()).data;
   if (rawOrg !== undefined && requestOrg === undefined) {
     return refusal(400, 'Invalid organization id');
+  }
+  if (rawOrg !== undefined && personalOnlyOperations.has(operationKey)) {
+    logger
+      .withFields({
+        event: 'cloud_agent_next_hosted_cli_refused',
+        operation: operationKey,
+        reason: 'organization_not_permitted',
+      })
+      .warn('Hosted CLI operation refused');
+    return refusal(403, 'Credential does not permit this hosted operation');
   }
   const ctx = requestContext(c);
   try {
@@ -121,7 +152,16 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
       requestOrg === undefined
         ? await gate.decide(token, feedEnv, route, waitUntil)
         : await gate.decide(token, feedEnv, `${route}.org`, waitUntil, requestOrg);
-    if (decision.kind === 'refused') return decision.response;
+    if (decision.kind === 'refused') {
+      logger
+        .withFields({
+          event: 'cloud_agent_next_hosted_cli_refused',
+          operation: operationKey,
+          reason: decision.reason,
+        })
+        .warn('Hosted CLI operation refused');
+      return decision.response;
+    }
     if (decision.kind !== 'uts' || decision.caller.clientId !== CLI_CLIENT) {
       return refusal(403, 'Credential does not permit this hosted operation');
     }

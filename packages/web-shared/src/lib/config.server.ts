@@ -40,7 +40,6 @@ export const PAID_CREDIT_EXPIRATION_EFFECTIVE_AT =
   getEnvVariable('PAID_CREDIT_EXPIRATION_EFFECTIVE_AT') || null;
 export const NEXTAUTH_URL = APP_URL;
 export const MAILGUN_DOMAIN = getEnvVariable('MAILGUN_DOMAIN');
-export const NEVERBOUNCE_API_KEY = getEnvVariable('NEVERBOUNCE_API_KEY');
 export const WORKOS_CLIENT_ID = getEnvVariable('WORKOS_CLIENT_ID');
 export const GOOGLE_CLIENT_ID = getEnvVariable('GOOGLE_CLIENT_ID');
 export const ANACONDA_CLIENT_ID = getEnvVariable('ANACONDA_CLIENT_ID');
@@ -70,7 +69,6 @@ export const BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY = getEnvVariable(
 export const BITBUCKET_CODE_REVIEW_WEBHOOK_BASE_URL =
   getEnvVariable('BITBUCKET_CODE_REVIEW_WEBHOOK_BASE_URL') || '';
 export const LINKEDIN_CLIENT_ID = getEnvVariable('LINKEDIN_CLIENT_ID');
-export const PAGES_AUTH_SECRET = getEnvVariable('PAGES_AUTH_SECRET');
 export const USAGE_INGEST_URL = getEnvVariable('USAGE_INGEST_URL');
 // The STS issuer of this deployment's environment (https://sts.kiloapps.io, staging
 // https://sts-staging.kiloapps.io): the STS canary route verifies tokens it issued, for the

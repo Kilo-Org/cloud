@@ -1,17 +1,8 @@
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import { renderTemplate, type SendResult } from '@kilocode/web-shared/lib/email';
-import {
-  getEmailVerificationRecipient,
-  sendViaMailgun,
-} from '@kilocode/web-shared/lib/email-mailgun';
-import { verifyEmail } from '@kilocode/web-shared/lib/email-neverbounce';
+import { sendViaMailgun } from '@kilocode/web-shared/lib/email-mailgun';
 
 export async function sendStoreCreditWebTipEmail(to: string): Promise<SendResult> {
-  const verificationRecipient = getEmailVerificationRecipient(to);
-  if (verificationRecipient && !(await verifyEmail(verificationRecipient))) {
-    return { sent: false, reason: 'neverbounce_rejected' };
-  }
-
   const html = renderTemplate(
     'storeCreditWebTip',
     { credits_url: `${NEXTAUTH_URL}/credits`, year: String(new Date().getFullYear()) },

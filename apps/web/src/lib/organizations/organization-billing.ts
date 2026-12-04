@@ -267,22 +267,6 @@ export async function maybeSendOrganizationTopUpConfirmationEmail(params: {
 
       if (sendResult.sent) {
         sentEmails += 1;
-      } else if (sendResult.reason === 'neverbounce_rejected') {
-        captureMessage('Organization top-up confirmation email recipient rejected', {
-          level: 'warning',
-          tags: {
-            source: 'organization_credits_topup_email',
-            reason: sendResult.reason,
-          },
-          extra: {
-            user_id: userId,
-            organization_id: organization.id,
-            stripeChargeOrInvoiceId,
-            isAutoTopUp,
-            recipient_index: recipientIndex + 1,
-            recipient_total: recipients.length,
-          },
-        });
       } else {
         knownSafeFailures += 1;
         captureMessage('Organization top-up confirmation email send failed', {

@@ -125,10 +125,7 @@ export const handleCompletionEmail: DeletionHandler = async ({ request, step, co
 
     return {
       kind: 'needs_attention',
-      errorCode:
-        result.reason === 'neverbounce_rejected'
-          ? 'completion_email_rejected'
-          : 'completion_email_unavailable',
+      errorCode: 'completion_email_unavailable',
       progress: withState(sendingProgress, UserDeletionCompletionEmailState.NotSent),
     };
   } catch {

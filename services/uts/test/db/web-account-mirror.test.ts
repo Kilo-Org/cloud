@@ -104,3 +104,34 @@ it('orders block/unblock and does not restore an erased subject', async () => {
     .toEqual([{ reason: 'account_deleted' }]);
   expect((await owner.query('select id from uts.accounts where id=$1', [id])).rowCount).toBe(0);
 });
+
+it('binds a WorkOS subject to the matching verified domain, connection and membership', async () => {
+  const org = randomUUID();
+  const externalOrg = `org_${randomUUID()}`;
+  const connection = `conn_${randomUUID()}`;
+  const { rows: [bound] } = await owner.query<{ id: string }>(
+    'insert into uts.sso_connections (org_id, workos_organization_id, workos_connection_id) values ($1,$2,$3) returning id',
+    [org, externalOrg, connection]
+  );
+  await owner.query(`insert into uts.org_sso_policies (org_id, enforcement, event_version) values ($1,'required',1)`, [org]);
+  await owner.query(`insert into uts.sso_domains (org_id, domain, status, verified_at)
+    values ($1,'company.example.test','verified',now())`, [org]);
+  const subject = randomUUID();
+  const snapshot: Snapshot = {
+    ...account(),
+    primary_email: 'member@company.example.test',
+    sso_authority: {
+      app_organization_id: org, workos_connection_id: connection, workos_organization_id: externalOrg, role: 'member',
+    },
+    verified_identities: [{ provider: 'workos', provider_subject: subject, linked_at: linkedAt,
+      verified_email: null, workos_connection_id: connection }],
+  };
+  expect(await write({ ...snapshot, sso_authority: {
+    app_organization_id: org, workos_connection_id: connection, workos_organization_id: 'org_wrong', role: 'member',
+  } })).toEqual({ outcome: 'refused', error: 'sso_authority_mismatch' });
+  expect(await write(snapshot)).toMatchObject({ outcome: 'imported' });
+  expect((await owner.query(`select m.sso_connection_id, o.org_id, o.status, o.role
+      from uts.sign_in_methods m join uts.org_memberships o on o.account_id=m.account_id
+      where m.account_id=$1 and m.provider_subject=$2`, [snapshot.app_user_id, subject])).rows)
+    .toEqual([{ sso_connection_id: bound.id, org_id: org, status: 'active', role: 'member' }]);
+});

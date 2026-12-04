@@ -275,12 +275,16 @@ export const accounts = uts.table(
 );
 
 export const webAccountMirrors = uts.table('web_account_mirrors', {
-  subject: accountId('subject').primaryKey(),
+  subject: text().primaryKey(),
   sourceVersion: bigintString('source_version').notNull(),
-  snapshotHash: sha256('snapshot_hash').notNull(),
+  snapshotHash: bytea('snapshot_hash').notNull(),
   deleted: boolean().notNull(),
   feedEntries: jsonb('feed_entries').$type<FeedEntry[]>().notNull().default(sql`'[]'::jsonb`),
-});
+}, table => [
+  check('web_account_mirrors_subject_check', sql`length(${table.subject}) BETWEEN 1 AND 255`),
+  check('web_account_mirrors_version_check', sql`${table.sourceVersion} BETWEEN 0 AND 9007199254740991`),
+  check('web_account_mirrors_hash_check', sql`octet_length(${table.snapshotHash}) = 32`),
+]);
 
 export const ssoDomains = uts.table(
   'sso_domains',

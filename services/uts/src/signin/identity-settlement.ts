@@ -5,9 +5,11 @@ import {
   accounts,
   browserSessions,
   credentialRemovalFences,
+  orgMemberships,
   orgSsoPolicies,
   pendingMailboxMoves,
   signInMethods,
+  ssoConnections,
   ssoDomains,
 } from '../db/schema';
 import { recordBrowserSignIn } from '../notices/sign-in';
@@ -340,6 +342,17 @@ export async function signInWithMethod(
     if (known.status !== 'active') {
       await accountSignInDenied(tx, environment, located.accountId, 'account_blocked', attributes);
       return { outcome: 'account_blocked' };
+    }
+    if (expectedAccount !== undefined && identity.provider === 'workos' &&
+      !located.accountId.startsWith('uts_')) {
+      const membership = orgMemberships;
+      const connection = ssoConnections;
+      const [current] = await tx.select({ orgId: membership.orgId }).from(membership)
+        .innerJoin(connection, eq(membership.orgId, connection.orgId))
+        .where(and(eq(membership.accountId, located.accountId), eq(membership.status, 'active'),
+          eq(connection.id, sql`${identity.connectionId}`), eq(connection.status, 'active')));
+      if (!current || ssoDomain(known.email) !== ssoDomain(identity.email))
+        return { outcome: 'sso_required' };
     }
     if (identity.provider !== 'workos' && (await ssoRequired(tx, known.email))) {
       await accountSignInDenied(tx, environment, located.accountId, 'sso_required', attributes);

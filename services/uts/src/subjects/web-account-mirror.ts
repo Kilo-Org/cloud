@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { AccountImportAnswer, UtsEnvironment, WebMirrorImportRequest } from '@kilocode/uts-contracts';
-import { and, desc, eq, inArray, or, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, ne, or, sql } from 'drizzle-orm';
 import { writeAuditEvent } from '../audit/write';
 import type { UtsDb } from '../db/client';
 import {
@@ -39,11 +39,11 @@ function methodKey(provider: string, subject: string) {
 }
 
 function snapshotHash(request: WebMirrorImportRequest) {
-  // Counters and backup state advance during authentication without a source revision.
+  // Assertion state and display names change outside the Web credential revision.
   const state = request.status === 'deleted' ? [request.status] : [
-    request.status, request.primary_email, request.rp_id, request.sso_authority,
+    request.status, request.primary_email, request.passkeys.length === 0 ? null : request.rp_id, request.sso_authority,
     request.verified_identities.map(({ continuity: _proof, ...identity }) => JSON.stringify(identity)).sort(),
-    request.passkeys.map(({ sign_count: _counter, backed_up: _backup, ...key }) => JSON.stringify(key)).sort(),
+    request.passkeys.map(({ sign_count: _counter, backed_up: _backup, name: _name, ...key }) => JSON.stringify(key)).sort(),
   ];
   return createHash('sha256').update(JSON.stringify(state)).digest();
 }
@@ -67,7 +67,6 @@ async function lockMirrorAuthority(tx: UtsDb, subject: string, request: LiveSnap
     .where(and(eq(h.subject, subject), eq(h.state, 'prepared'))).limit(1);
   if (held) rejectAuthorityEffect('40001');
   await lockMailboxes(tx, request.primary_email);
-  return domain;
 }
 
 export async function reconcileWebAccount(
@@ -93,6 +92,7 @@ export async function reconcileWebAccount(
   const absentPermanently = tombstones.some(row => row.reason === 'account_deleted');
   if (absentPermanently && request.status !== 'deleted') return deleted;
   if (tombstones[0] && BigInt(tombstones[0].sourceVersion) > BigInt(version)) return stale;
+  if (request.status !== 'deleted') await lockMirrorAuthority(tx, subject, request);
   const [account] = await tx.select().from(a).where(eq(a.id, subject)).for('update');
   if (account && (BigInt(account.statusVersion) > BigInt(version) ||
     BigInt(account.emailVersion) > BigInt(version) ||
@@ -116,13 +116,14 @@ export async function reconcileWebAccount(
   if (request.passkeys.length !== 0 && request.rp_id !== rpId) return conflict;
 
   const { primary_email: email, sso_authority: sso, verified_identities: identities, passkeys } = request;
-  const domain = await lockMirrorAuthority(tx, subject, request);
+  const domain = mailboxDomain(email);
   const p = pendingMailboxMoves;
   const pending = await tx.select().from(p).where(or(eq(p.subject, subject), eq(p.primaryEmail, email)));
   if (pending.some(row => row.subject !== subject)) return refuse('email_taken');
   if (pending.length !== 0) return refuse('credential_recovery_required');
-  const [holder] = await tx.select({ id: a.id }).from(a).where(eq(a.primaryEmail, email));
-  if (holder && holder.id !== subject) return refuse('email_taken');
+  const [holder] = await tx.select({ id: a.id }).from(a)
+    .where(and(eq(a.primaryEmail, email), ne(a.id, subject))).limit(1);
+  if (holder) return refuse('email_taken');
 
   const required = await requiredSsoOrganization(tx, email);
   const orgId = sso?.app_organization_id.toLowerCase();

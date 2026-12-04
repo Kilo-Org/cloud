@@ -158,11 +158,6 @@
       "props": { "caller": "cloud-agent-next" },
     },
     {
-      "binding": "WEBHOOK_AGENT_INGEST",
-      "service": "cloudflare-webhook-agent-ingest",
-      "props": { "caller": "cloud-agent-next" },
-    },
-    {
       "binding": "WEBHOOK_RUNTIME_ADMISSION",
       "service": "cloudflare-webhook-agent-ingest",
       "entrypoint": "WebhookRuntimeAdmission",

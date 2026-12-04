@@ -140,6 +140,33 @@ describe('callbackAuth', () => {
     expect(STS.mintTokens).not.toHaveBeenCalled();
   });
 
+  it.each([undefined, '', 'legacy'])(
+    'delivers the webhook callback over HTTP when its switch is %j',
+    async CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST => {
+      const STS = mintBinding();
+      const fetch = vi.fn(async (_url: string, _init: RequestInit) => new Response(null));
+      vi.stubGlobal('fetch', fetch);
+      const target = {
+        url: WEBHOOK_URL,
+        headers: { 'X-Callback-Token': 'derived', 'x-webhook-request-id': 'request-1' },
+      };
+
+      expect(
+        await deliverCallbackJob(target, payload, 1, {
+          env: { STS, CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST },
+        })
+      ).toEqual({ type: 'success' });
+      expect(STS.mintTokens).not.toHaveBeenCalled();
+      expect(fetch).toHaveBeenCalledWith(WEBHOOK_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...target.headers },
+        body: JSON.stringify(payload),
+        signal: expect.any(AbortSignal),
+        redirect: 'manual',
+      });
+    }
+  );
+
   it('sends the STS bearer and preserves the webhook execution capability', async () => {
     const STS = mintBinding();
     const target = {

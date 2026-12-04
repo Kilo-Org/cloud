@@ -849,12 +849,7 @@
                       "aws:RequestTag/KiloInstallation": {
                         "Ref": "InstallationId"
                       },
-                      "ec2:InstanceType": [
-                        "m7i.large",
-                        "c7i.large",
-                        "c7i.xlarge",
-                        "m7i.xlarge"
-                      ],
+                      "ec2:InstanceType": ["m7i.large", "c7i.large", "c7i.xlarge", "m7i.xlarge"],
                       "ec2:MetadataHttpTokens": "required"
                     },
                     "Null": {

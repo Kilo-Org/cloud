@@ -1245,6 +1245,14 @@ export class SandboxControlV2 extends DurableObject<Env> {
     waitUntil: work => this.ctx.waitUntil(work),
     diagnostic: loss =>
       logger.withFields({ sandboxId: this.sandboxId, ...loss }).warn('Sandbox notification loss'),
+    retry: sample =>
+      logger
+        .withFields({
+          sandboxId: this.sandboxId,
+          event: 'sandbox_notification_retry',
+          ...sample,
+        })
+        .warn('Sandbox notification retry'),
   });
 
   constructor(ctx: DurableObjectState, env: Env) {

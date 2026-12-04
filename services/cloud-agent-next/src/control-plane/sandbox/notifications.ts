@@ -30,7 +30,7 @@ export type SandboxNotification =
   | { kind: 'worktree_changes'; payload: WorktreeChangesReady }
   | { kind: 'workspace_artifacts'; payload: WorkspaceArtifactsChanged };
 
-type DropCause = 'capacity' | 'expired' | 'failed' | 'retired' | 'wrapper';
+type DropCause = 'capacity' | 'expired' | 'failed' | 'retired' | 'wrapper' | 'yielded';
 type ExpiryPhase = 'queue_expiry' | 'send_deadline';
 type ExpirySample = {
   phase: ExpiryPhase;
@@ -62,8 +62,22 @@ export type NotificationLoss = {
   attempts: number;
   droppedBytes: number;
   maxQueueAgeMs: number;
+  /**
+   * A send-deadline drop is ambiguous: the aborted RPC may have reached the
+   * receiver. A queue drop was never sent, so remote loss is confirmed absent.
+   */
+  remote?: 'not_attempted' | 'ambiguous';
   sessionId?: string;
   expiry?: Partial<Record<ExpiryPhase, ExpiryTotals>>;
+};
+/** One transcript batch that expired and is being sent again inside its grace. */
+export type NotificationRetry = {
+  phase: ExpiryPhase;
+  kind: SandboxNotification['kind'];
+  attempt: number;
+  queueWaitMs: number;
+  sendDurationMs?: number;
+  sessionId?: string;
 };
 type Entry = {
   sessionId: string;
@@ -74,7 +88,11 @@ type Entry = {
   enqueuedAt: number;
   deadlineAt: number;
   attempts: number;
+  graceRetried: boolean;
 };
+type Active = { entry: Entry; controller: AbortController; yielded: boolean };
+
+const SAFE_SESSION = /^workspace_[a-f0-9-]{36}$/;
 
 export function createSandboxNotificationDispatcher(options: {
   budgetMs: () => number;
@@ -86,10 +104,11 @@ export function createSandboxNotificationDispatcher(options: {
   ) => Promise<void>;
   waitUntil: (work: Promise<void>) => void;
   diagnostic: (loss: NotificationLoss) => void;
+  retry: (retry: NotificationRetry) => void;
 }) {
   const pending: Entry[] = [];
   const ready: string[] = [];
-  const active = new Map<string, { entry: Entry; controller: AbortController }>();
+  const active = new Map<string, Active>();
   const losses = new Map<DropCause, NotificationLoss>();
   let bytes = 0;
   let pumpScheduled = false;
@@ -100,8 +119,15 @@ export function createSandboxNotificationDispatcher(options: {
     new TextEncoder().encode(JSON.stringify({ sessionId, ...notification })).byteLength;
   const add = (a: number, b: number) => Math.min(Number.MAX_SAFE_INTEGER, a + b);
   const graceUntil = (entry: Entry) => entry.enqueuedAt + SANDBOX_NOTIFICATION_GRACE_MS;
+  const isCritical = (notification: SandboxNotification) =>
+    notification.kind === 'route' || notification.kind === 'outcome';
 
-  function recordLoss(cause: DropCause, dropped: LossStats, expiry?: ExpirySample) {
+  function recordLoss(
+    cause: DropCause,
+    dropped: LossStats,
+    expiry?: ExpirySample,
+    remote?: 'not_attempted' | 'ambiguous'
+  ) {
     const previous = losses.get(cause);
     const loss: NotificationLoss = {
       cause,
@@ -110,13 +136,14 @@ export function createSandboxNotificationDispatcher(options: {
       attempts: Math.max(previous?.attempts ?? 0, dropped.attempts),
       droppedBytes: add(previous?.droppedBytes ?? 0, dropped.bytes),
       maxQueueAgeMs: Math.max(previous?.maxQueueAgeMs ?? 0, dropped.age),
-      ...(dropped.sessionId !== undefined && /^workspace_[a-f0-9-]{36}$/.test(dropped.sessionId)
+      ...(dropped.sessionId !== undefined && SAFE_SESSION.test(dropped.sessionId)
         ? { sessionId: dropped.sessionId }
         : {}),
     };
     if (expiry !== undefined) {
       const { phase, kind, queueWaitMs, sendDurationMs } = expiry;
       const totals = previous?.expiry?.[phase];
+      loss.remote = phase === 'send_deadline' ? 'ambiguous' : 'not_attempted';
       loss.expiry = {
         ...previous?.expiry,
         [phase]: {
@@ -133,16 +160,20 @@ export function createSandboxNotificationDispatcher(options: {
         },
       };
     }
+    if (remote !== undefined)
+      loss.remote =
+        previous?.remote === 'ambiguous' || remote === 'ambiguous' ? 'ambiguous' : remote;
     losses.set(cause, loss);
     reportAt ??= Date.now() + options.budgetMs();
     arm();
   }
 
   function recordEntryLoss(
-    cause: 'capacity' | 'expired' | 'failed' | 'retired',
+    cause: 'capacity' | 'expired' | 'failed' | 'retired' | 'yielded',
     entry: Entry,
     age: number,
-    expiry?: ExpirySample
+    expiry?: ExpirySample,
+    remote?: 'not_attempted' | 'ambiguous'
   ) {
     recordLoss(
       cause,
@@ -154,8 +185,25 @@ export function createSandboxNotificationDispatcher(options: {
         attempts: entry.attempts,
         sessionId: entry.sessionId,
       },
-      expiry
+      expiry,
+      remote
     );
+  }
+
+  function recordRetry(
+    phase: ExpiryPhase,
+    entry: Entry,
+    queueWaitMs: number,
+    sendDurationMs?: number
+  ) {
+    options.retry({
+      phase,
+      kind: entry.notification.kind,
+      attempt: entry.attempts,
+      queueWaitMs: Math.max(0, queueWaitMs),
+      ...(sendDurationMs === undefined ? {} : { sendDurationMs: Math.max(0, sendDurationMs) }),
+      ...(SAFE_SESSION.test(entry.sessionId) ? { sessionId: entry.sessionId } : {}),
+    });
   }
 
   function remove(index: number): Entry {
@@ -169,7 +217,7 @@ export function createSandboxNotificationDispatcher(options: {
     return entry;
   }
 
-  function drop(index: number, cause: 'capacity' | 'expired' | 'retired') {
+  function drop(index: number, cause: 'capacity' | 'expired' | 'retired' | 'yielded') {
     const entry = remove(index);
     const queueWaitMs = Math.max(0, Date.now() - entry.enqueuedAt);
     recordEntryLoss(
@@ -178,19 +226,27 @@ export function createSandboxNotificationDispatcher(options: {
       queueWaitMs,
       cause === 'expired'
         ? { phase: 'queue_expiry', kind: entry.notification.kind, queueWaitMs }
-        : undefined
+        : undefined,
+      cause === 'expired' || cause === 'yielded' ? 'not_attempted' : undefined
     );
+  }
+
+  /** A route or outcome notification waits for this session's lane. */
+  function criticalQueued(sessionId: string): boolean {
+    return pending.some(item => item.sessionId === sessionId && isCritical(item.notification));
   }
 
   /**
    * Re-admits an expired transcript batch inside its fixed total-age grace.
-   * Route, outcome and other notifications keep their single attempt.
+   * Route, outcome and other notifications keep their single attempt. Callers
+   * check `criticalQueued` first, because grace yields to critical traffic.
    */
   function retryWithinGrace(entry: Entry, now: number): boolean {
     if (entry.notification.kind !== 'events') return false;
     const until = graceUntil(entry);
     if (now >= until) return false;
     entry.deadlineAt = Math.min(now + options.budgetMs(), until);
+    entry.graceRetried = true;
     return true;
   }
 
@@ -199,7 +255,16 @@ export function createSandboxNotificationDispatcher(options: {
     for (let index = pending.length - 1; index >= 0; index--) {
       const entry = pending[index];
       if (entry === undefined || entry.deadlineAt > now) continue;
-      if (retryWithinGrace(entry, now)) continue;
+      if (entry.notification.kind === 'events') {
+        if (criticalQueued(entry.sessionId)) {
+          drop(index, 'yielded');
+          continue;
+        }
+        if (retryWithinGrace(entry, now)) {
+          recordRetry('queue_expiry', entry, now - entry.enqueuedAt);
+          continue;
+        }
+      }
       drop(index, 'expired');
     }
   }
@@ -228,6 +293,21 @@ export function createSandboxNotificationDispatcher(options: {
     options.waitUntil(work);
   }
 
+  /**
+   * A grace retry must not take a lane ahead of any other waiting session, so
+   * retried heads are selected only when no other lane is ready.
+   */
+  function nextLane(): number {
+    let retried = -1;
+    for (let index = 0; index < ready.length; index++) {
+      const sessionId = ready[index];
+      if (sessionId === undefined || active.has(sessionId)) continue;
+      if (pending.find(item => item.sessionId === sessionId)?.graceRetried !== true) return index;
+      if (retried < 0) retried = index;
+    }
+    return retried;
+  }
+
   function schedulePump() {
     if (pumpScheduled) return;
     pumpScheduled = true;
@@ -236,7 +316,7 @@ export function createSandboxNotificationDispatcher(options: {
         pumpScheduled = false;
         expire();
         while (active.size < SANDBOX_NOTIFICATION_LIMITS.activeLanes) {
-          const laneIndex = ready.findIndex(sessionId => !active.has(sessionId));
+          const laneIndex = nextLane();
           if (laneIndex < 0) break;
           const sessionId = ready[laneIndex];
           if (sessionId === undefined) break;
@@ -244,23 +324,11 @@ export function createSandboxNotificationDispatcher(options: {
           const index = pending.findIndex(entry => entry.sessionId === sessionId);
           const entry = remove(index);
           if (pending.some(item => item.sessionId === sessionId)) ready.push(sessionId);
-          if (
-            entry.notification.kind === 'events' &&
-            entry.notification.payload.delivery === undefined
-          ) {
-            entry.notification = {
-              kind: 'events',
-              payload: {
-                events: entry.notification.payload.events,
-                delivery: { id: crypto.randomUUID(), expiresAt: entry.deadlineAt },
-              },
-            };
-            entry.bytes = size(sessionId, entry.notification);
-          }
           entry.attempts = add(entry.attempts, 1);
           bytes += entry.bytes;
           const controller = new AbortController();
-          active.set(sessionId, { entry, controller });
+          const running: Active = { entry, controller, yielded: false };
+          active.set(sessionId, running);
           options.waitUntil(
             (async () => {
               const sendStartedAt = Date.now();
@@ -273,10 +341,26 @@ export function createSandboxNotificationDispatcher(options: {
                   controller.signal
                 );
               } catch {
-                if (!controller.signal.aborted) {
-                  const now = Date.now();
+                const now = Date.now();
+                if (running.yielded) {
+                  recordEntryLoss('yielded', entry, now - entry.enqueuedAt, undefined, 'ambiguous');
+                } else if (!controller.signal.aborted) {
                   const expired = now >= entry.deadlineAt;
-                  if (expired && retryWithinGrace(entry, now)) {
+                  if (expired && criticalQueued(sessionId)) {
+                    recordEntryLoss(
+                      'yielded',
+                      entry,
+                      now - entry.enqueuedAt,
+                      undefined,
+                      'ambiguous'
+                    );
+                  } else if (expired && retryWithinGrace(entry, now)) {
+                    recordRetry(
+                      'send_deadline',
+                      entry,
+                      sendStartedAt - entry.enqueuedAt,
+                      now - sendStartedAt
+                    );
                     const queued = pending.some(item => item.sessionId === sessionId);
                     const queuedAt = pending.findIndex(item => item.sessionId === sessionId);
                     if (queuedAt < 0) pending.push(entry);
@@ -295,7 +379,8 @@ export function createSandboxNotificationDispatcher(options: {
                             queueWaitMs: Math.max(0, sendStartedAt - entry.enqueuedAt),
                             sendDurationMs: Math.max(0, now - sendStartedAt),
                           }
-                        : undefined
+                        : undefined,
+                      expired ? 'ambiguous' : undefined
                     );
                   }
                 }
@@ -318,66 +403,93 @@ export function createSandboxNotificationDispatcher(options: {
     );
   }
 
+  /** Grace yields: drop queued retries and abort an in-flight retry for this session. */
+  function yieldToCritical(sessionId: string) {
+    for (let index = pending.length - 1; index >= 0; index--) {
+      const entry = pending[index];
+      if (entry?.sessionId === sessionId && entry.graceRetried) drop(index, 'yielded');
+    }
+    const running = active.get(sessionId);
+    if (running?.entry.graceRetried === true) {
+      running.yielded = true;
+      running.controller.abort();
+    }
+  }
+
   return {
     enqueue(sessionId: string, notification: SandboxNotification) {
       expire();
+      if (isCritical(notification)) yieldToCritical(sessionId);
       const now = Date.now();
+      const deadlineAt = now + options.budgetMs();
+      // Pin the delivery identity at admission, so it covers the immutable
+      // payload of every attempt and its bytes are part of the byte budget.
+      const queued: SandboxNotification =
+        notification.kind === 'events'
+          ? {
+              kind: 'events',
+              payload: {
+                events: notification.payload.events.slice(),
+                delivery: { id: crypto.randomUUID(), expiresAt: deadlineAt },
+              },
+            }
+          : notification;
       const entry: Entry = {
         sessionId,
-        notification,
-        bytes: size(sessionId, notification),
+        notification: queued,
+        bytes: size(sessionId, queued),
         count: 1,
         eventCount: notification.kind === 'events' ? notification.payload.events.length : 0,
         enqueuedAt: now,
-        deadlineAt: now + options.budgetMs(),
+        deadlineAt,
         attempts: 0,
+        graceRetried: false,
       };
       if (entry.bytes > SANDBOX_NOTIFICATION_LIMITS.bytes) {
         recordEntryLoss('capacity', entry, 0);
         return;
       }
       const adjacent = pending.findLast(item => item.sessionId === sessionId);
-      const combinedBytes =
-        adjacent === undefined
-          ? 0
-          : adjacent.bytes +
-            entry.bytes -
-            size(sessionId, { kind: 'events', payload: { events: [] } }) +
-            1;
       if (
-        adjacent?.notification.kind === 'events' &&
-        adjacent.notification.payload.delivery === undefined &&
-        notification.kind === 'events' &&
-        bytes - adjacent.bytes + combinedBytes <= SANDBOX_NOTIFICATION_LIMITS.bytes
+        adjacent !== undefined &&
+        adjacent.attempts === 0 &&
+        adjacent.notification.kind === 'events' &&
+        notification.kind === 'events'
       ) {
-        bytes += combinedBytes - adjacent.bytes;
-        adjacent.bytes = combinedBytes;
-        adjacent.eventCount = add(adjacent.eventCount, notification.payload.events.length);
-        for (const event of notification.payload.events)
-          adjacent.notification.payload.events.push(event);
-        adjacent.count = add(adjacent.count, 1);
-      } else {
-        while (
-          pending.length + active.size >= SANDBOX_NOTIFICATION_LIMITS.count ||
-          bytes + entry.bytes > SANDBOX_NOTIFICATION_LIMITS.bytes
-        ) {
-          const index = pending.findIndex(item => item.notification.kind === 'events');
-          if (index < 0) {
-            recordEntryLoss('capacity', entry, 0);
-            return;
-          }
-          drop(index, 'capacity');
-        }
-        if (!pending.some(item => item.sessionId === sessionId)) ready.push(sessionId);
-        if (notification.kind === 'events') {
-          entry.notification = {
+        const combinedBytes =
+          adjacent.bytes +
+          entry.bytes -
+          size(sessionId, {
             kind: 'events',
-            payload: { events: notification.payload.events.slice() },
-          };
+            payload: { events: [], delivery: adjacent.notification.payload.delivery },
+          }) +
+          1;
+        if (bytes - adjacent.bytes + combinedBytes <= SANDBOX_NOTIFICATION_LIMITS.bytes) {
+          bytes += combinedBytes - adjacent.bytes;
+          adjacent.bytes = combinedBytes;
+          adjacent.eventCount = add(adjacent.eventCount, notification.payload.events.length);
+          for (const event of notification.payload.events)
+            adjacent.notification.payload.events.push(event);
+          adjacent.count = add(adjacent.count, 1);
+          schedulePump();
+          arm();
+          return;
         }
-        pending.push(entry);
-        bytes += entry.bytes;
       }
+      while (
+        pending.length + active.size >= SANDBOX_NOTIFICATION_LIMITS.count ||
+        bytes + entry.bytes > SANDBOX_NOTIFICATION_LIMITS.bytes
+      ) {
+        const index = pending.findIndex(item => item.notification.kind === 'events');
+        if (index < 0) {
+          recordEntryLoss('capacity', entry, 0);
+          return;
+        }
+        drop(index, 'capacity');
+      }
+      if (!pending.some(item => item.sessionId === sessionId)) ready.push(sessionId);
+      pending.push(entry);
+      bytes += entry.bytes;
       schedulePump();
       arm();
     },

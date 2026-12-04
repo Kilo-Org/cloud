@@ -5,6 +5,7 @@ import {
   SANDBOX_NOTIFICATION_GRACE_MS,
   SANDBOX_NOTIFICATION_LIMITS,
   type NotificationLoss,
+  type NotificationRetry,
   type SandboxNotification,
 } from './notifications.js';
 
@@ -30,6 +31,7 @@ function harness(hold = true) {
   const calls: { sessionId: string; notification: SandboxNotification; deadlineAt: number }[] = [];
   const releases: (() => void)[] = [];
   const diagnostics: NotificationLoss[] = [];
+  const retries: NotificationRetry[] = [];
   let live = 0;
   let peak = 0;
   const liveSessions = new Map<string, number>();
@@ -37,6 +39,7 @@ function harness(hold = true) {
   const dispatcher = createSandboxNotificationDispatcher({
     budgetMs: () => 2_000,
     diagnostic: loss => diagnostics.push(loss),
+    retry: sample => retries.push(sample),
     waitUntil: work => {
       void work.catch(error => {
         throw error;
@@ -63,6 +66,7 @@ function harness(hold = true) {
     calls,
     releases,
     diagnostics,
+    retries,
     peak: () => peak,
     peakPerSession: () => peakPerSession,
   };
@@ -231,19 +235,53 @@ describe('Sandbox notification buffering', () => {
   });
 
   it('accounts coalesced UTF-8 bytes exactly without changing incoming batches', async () => {
-    const { dispatcher } = harness();
+    const { dispatcher, calls } = harness();
     const batch = event('é');
     dispatcher.enqueue(SESSION, batch);
     dispatcher.enqueue(SESSION, batch);
-    const combined = {
-      kind: 'events',
-      payload: { events: [...batch.payload.events, ...batch.payload.events] },
-    };
     expect(batch.payload.events).toHaveLength(1);
-    expect(dispatcher.snapshot().bytes).toBe(
-      new TextEncoder().encode(JSON.stringify({ sessionId: SESSION, ...combined })).byteLength
+    const accounted = dispatcher.snapshot().bytes;
+    await pump();
+    const delivered = calls[0]?.notification;
+    if (delivered === undefined) throw new Error('Missing delivery');
+    expect(accounted).toBe(
+      new TextEncoder().encode(JSON.stringify({ sessionId: SESSION, ...delivered })).byteLength
     );
     await vi.advanceTimersByTimeAsync(2_000);
+  });
+
+  it('counts the pinned delivery identity at admission, send and retry', async () => {
+    const encoded = (text: string) =>
+      new TextEncoder().encode(JSON.stringify({ sessionId: SESSION, ...event(text) })).byteLength;
+    const measure = harness(false);
+    measure.dispatcher.enqueue(SESSION, event('probe'));
+    const overhead = measure.dispatcher.snapshot().bytes - encoded('probe');
+    expect(overhead).toBeGreaterThan(0);
+
+    const rejected = harness(false);
+    const over = SANDBOX_NOTIFICATION_LIMITS.bytes + 1 - overhead - encoded('');
+    rejected.dispatcher.enqueue(SESSION, event('x'.repeat(over)));
+    expect(rejected.dispatcher.snapshot()).toMatchObject({ retained: 0, bytes: 0 });
+    expect(rejected.dispatcher.snapshot().losses).toContainEqual(
+      expect.objectContaining({ cause: 'capacity', droppedCount: 1 })
+    );
+
+    const boundary = harness();
+    const exact = SANDBOX_NOTIFICATION_LIMITS.bytes - overhead - encoded('');
+    boundary.dispatcher.enqueue(SESSION, event('x'.repeat(exact)));
+    expect(boundary.dispatcher.snapshot().bytes).toBe(SANDBOX_NOTIFICATION_LIMITS.bytes);
+    await pump();
+    expect(boundary.calls).toHaveLength(1);
+    expect(boundary.dispatcher.snapshot().bytes).toBe(SANDBOX_NOTIFICATION_LIMITS.bytes);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(boundary.calls).toHaveLength(2);
+    expect(boundary.retries).toHaveLength(1);
+    expect(boundary.dispatcher.snapshot().bytes).toBeLessThanOrEqual(
+      SANDBOX_NOTIFICATION_LIMITS.bytes
+    );
+    boundary.releases[1]?.();
+    await pump();
+    expect(boundary.dispatcher.snapshot()).toMatchObject({ retained: 0, bytes: 0 });
   });
 
   it('starts at most four independent lanes and never overlaps one session', async () => {
@@ -321,29 +359,23 @@ describe('Sandbox notification buffering', () => {
     await vi.advanceTimersByTimeAsync(2_000);
   });
 
-  it('delivers a transcript batch after the held sends ahead of it expire at their deadline', async () => {
+  it('delivers a transcript batch after a held send in its own lane expires', async () => {
     const { dispatcher, calls, releases, diagnostics } = harness();
-    for (let index = 0; index < 4; index++) dispatcher.enqueue(`lane-${index}`, route('held'));
+    dispatcher.enqueue(SESSION, route('held'));
     await pump();
-    dispatcher.enqueue('sibling', event('late'));
+    dispatcher.enqueue(SESSION, event('late'));
     await pump();
-    expect(dispatcher.snapshot()).toMatchObject({ pending: 1, active: 4 });
+    expect(dispatcher.snapshot()).toMatchObject({ pending: 1, active: 1 });
 
     await vi.advanceTimersByTimeAsync(2_000);
-    expect(calls.map(call => call.notification.kind)).toEqual([
-      'route',
-      'route',
-      'route',
-      'route',
-      'events',
-    ]);
-    const delivered = calls[4];
+    expect(calls.map(call => call.notification.kind)).toEqual(['route', 'events']);
+    const delivered = calls[1];
     expect(delivered?.notification.kind).toBe('events');
     expect(
       delivered?.notification.kind === 'events' ? delivered.notification.payload : undefined
-    ).toMatchObject({ delivery: { id: expect.any(String), expiresAt: 4_000 } });
+    ).toMatchObject({ delivery: { id: expect.any(String), expiresAt: 2_000 } });
 
-    releases[4]?.();
+    releases[1]?.();
     await pump();
     expect(dispatcher.snapshot()).toMatchObject({ retained: 0, bytes: 0, active: 0, lanes: 0 });
     await vi.advanceTimersByTimeAsync(2_000);
@@ -351,13 +383,23 @@ describe('Sandbox notification buffering', () => {
   });
 
   it('retries an expired transcript send with the same immutable payload and delivery identity', async () => {
-    const { dispatcher, calls, releases, diagnostics } = harness();
+    const { dispatcher, calls, releases, diagnostics, retries } = harness();
     dispatcher.enqueue(SESSION, event('again'));
     await pump();
     await vi.advanceTimersByTimeAsync(2_000);
     expect(calls).toHaveLength(2);
     expect(calls[1]?.notification).toBe(calls[0]?.notification);
     expect(calls[1]?.deadlineAt).toBe(4_000);
+    expect(retries).toEqual([
+      {
+        phase: 'send_deadline',
+        kind: 'events',
+        attempt: 1,
+        queueWaitMs: 0,
+        sendDurationMs: 2_000,
+        sessionId: SESSION,
+      },
+    ]);
     releases[1]?.();
     await pump();
     expect(dispatcher.snapshot()).toMatchObject({ retained: 0, bytes: 0, active: 0, lanes: 0 });
@@ -365,12 +407,100 @@ describe('Sandbox notification buffering', () => {
     expect(diagnostics).toEqual([]);
   });
 
+  it('yields a queued transcript retry to an outcome waiting in the same lane', async () => {
+    const { dispatcher, calls, releases, diagnostics, retries } = harness();
+    dispatcher.enqueue(SESSION, event('held'));
+    await pump();
+    await vi.advanceTimersByTimeAsync(1_000);
+    dispatcher.enqueue(SESSION, outcome(SESSION));
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    expect(retries).toEqual([]);
+    expect(calls.map(call => call.notification.kind)).toEqual(['events', 'outcome']);
+    expect(calls[1]?.deadlineAt).toBe(3_000);
+    releases[1]?.();
+    await pump();
+    expect(dispatcher.snapshot()).toMatchObject({ retained: 0, bytes: 0, active: 0, lanes: 0 });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(diagnostics).toEqual([
+      {
+        cause: 'yielded',
+        droppedCount: 1,
+        eventCount: 1,
+        attempts: 1,
+        droppedBytes: expect.any(Number),
+        maxQueueAgeMs: 2_000,
+        remote: 'ambiguous',
+        sessionId: SESSION,
+      },
+    ]);
+  });
+
+  it('aborts an in-flight transcript retry when an outcome arrives for the same session', async () => {
+    const { dispatcher, calls, releases, diagnostics } = harness();
+    dispatcher.enqueue(SESSION, event('held'));
+    await pump();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(calls).toHaveLength(2);
+    dispatcher.enqueue(SESSION, outcome(SESSION));
+    await pump();
+    expect(calls.map(call => call.notification.kind)).toEqual(['events', 'events', 'outcome']);
+
+    releases[2]?.();
+    await pump();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(diagnostics).toEqual([
+      {
+        cause: 'yielded',
+        droppedCount: 1,
+        eventCount: 1,
+        attempts: 2,
+        droppedBytes: expect.any(Number),
+        maxQueueAgeMs: 2_000,
+        remote: 'ambiguous',
+        sessionId: SESSION,
+      },
+    ]);
+    expect(dispatcher.snapshot()).toMatchObject({ retained: 0, bytes: 0, active: 0, lanes: 0 });
+  });
+
+  it('does not let transcript retries take lanes ahead of another session outcome', async () => {
+    const { dispatcher, calls, releases, diagnostics } = harness();
+    for (let index = 0; index < 4; index++) dispatcher.enqueue(`lane-${index}`, event('held'));
+    await pump();
+    await vi.advanceTimersByTimeAsync(500);
+    dispatcher.enqueue('critical', outcome('critical'));
+    await vi.advanceTimersByTimeAsync(1_500);
+
+    expect(calls.slice(0, 5).map(call => call.notification.kind)).toEqual([
+      'events',
+      'events',
+      'events',
+      'events',
+      'outcome',
+    ]);
+    expect(calls[4]?.sessionId).toBe('critical');
+    expect(calls[4]?.deadlineAt).toBe(2_500);
+    expect(calls.filter(call => call.sessionId === 'critical')).toHaveLength(1);
+    releases[4]?.();
+    await pump();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(
+      diagnostics.some(
+        loss =>
+          (loss.expiry?.queue_expiry?.kindCounts.outcome ??
+            loss.expiry?.send_deadline?.kindCounts.outcome) !== undefined
+      )
+    ).toBe(false);
+  });
+
   it('records one expiry with attempts and event count when the receiver stays slow past the grace', async () => {
-    const { dispatcher, calls, diagnostics } = harness();
+    const { dispatcher, calls, diagnostics, retries } = harness();
     dispatcher.enqueue(SESSION, event('stalled'));
     await pump();
     await vi.advanceTimersByTimeAsync(SANDBOX_NOTIFICATION_GRACE_MS + 2_000);
     expect(calls).toHaveLength(5);
+    expect(retries.map(sample => sample.attempt)).toEqual([1, 2, 3, 4]);
     expect(dispatcher.snapshot()).toMatchObject({ retained: 0, bytes: 0, active: 0, lanes: 0 });
     expect(diagnostics).toEqual([
       {
@@ -380,6 +510,7 @@ describe('Sandbox notification buffering', () => {
         attempts: 5,
         droppedBytes: expect.any(Number),
         maxQueueAgeMs: SANDBOX_NOTIFICATION_GRACE_MS,
+        remote: 'ambiguous',
         sessionId: SESSION,
         expiry: {
           send_deadline: {
@@ -420,6 +551,7 @@ describe('Sandbox notification buffering', () => {
         attempts: 1,
         droppedBytes: expect.any(Number),
         maxQueueAgeMs: 2_000,
+        remote: 'ambiguous',
         sessionId: SESSION,
         expiry: {
           queue_expiry: {
@@ -487,6 +619,7 @@ describe('Sandbox notification buffering', () => {
         void work;
       },
       diagnostic: loss => diagnostics.push(loss),
+      retry: () => undefined,
       send: async (_sessionId, notification) => {
         calls.push(notification.kind);
         if (notification.kind === 'events') throw new Error('sensitive-error-content');

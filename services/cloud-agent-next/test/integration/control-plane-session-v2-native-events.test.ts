@@ -268,6 +268,42 @@ describe('native event delivery', () => {
     });
   });
 
+  it('applies a transcript delta once when a grace retry follows a lost response', async () => {
+    const { stub, sessionId, delta } = await fixture();
+    const sandbox = sandboxes.getByName(`native-events-${crypto.randomUUID()}`);
+    const attempts: ControlPlaneEventsNotification[] = [];
+    await runInDurableObject(sandbox, async instance => {
+      await instance.getAllocationState();
+      const target = instance.env.SANDBOX_SESSION.getByName(sessionId);
+      vi.spyOn(instance, 'requireOwner').mockResolvedValue('native-events-user');
+      vi.spyOn(instance, 'sessionPeerFor').mockReturnValue({
+        async onEvents(notification: ControlPlaneEventsNotification) {
+          attempts.push(notification);
+          // Apply the batch, then withhold the response past the attempt
+          // deadline: the dispatcher sees a timeout, and its grace retry must
+          // replay the same delivery identity past the receipt.
+          await target.onEvents(notification);
+          if (attempts.length === 1) await new Promise(resolve => setTimeout(resolve, 2_200));
+        },
+      } as never);
+      instance.notifications.enqueue(sessionId, {
+        kind: 'events',
+        payload: { events: [delta('once')] },
+      });
+    });
+
+    await vi.waitFor(() => expect(attempts.length).toBeGreaterThanOrEqual(2), { timeout: 6_000 });
+    expect(attempts[1]?.delivery).toEqual(attempts[0]?.delivery);
+    await stub.getSession();
+    await runInDurableObject(stub, (_instance, state) => {
+      const queries = createSessionEventQueries(drizzle(state.storage), state.storage);
+      const row = queries.findByEntityId('part/msg_text/prt_text');
+      expect(readNativeEventPayload(row?.payload ?? '')?.properties.part).toMatchObject({
+        text: 'once',
+      });
+    });
+  });
+
   it('retries only the unapplied suffix after partial batch failure and keeps live deltas', async () => {
     const { stub, delta } = await fixture();
     await runInDurableObject(stub, async (instance, state) => {

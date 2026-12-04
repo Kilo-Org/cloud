@@ -540,19 +540,20 @@ preparation that continued while the wrapper was disconnected.
 - The dispatcher retains at most 1,000 entries and 8 MiB of serialized UTF-8 notification envelopes,
   including routing identity and active entries. At most four session lanes run concurrently, with one active notification
   per session. Eligible session heads are selected round-robin, not by draining one session first.
-- The dispatcher pins an immutable delivery identity on each transcript batch at its first send: one
-  UUID and `expiresAt` that stay with the batch for every attempt. The Session DO receipt deduplicates
-  a replayed identity, so a retry after an ambiguous timeout persists each event delta once.
+- The dispatcher pins an immutable delivery identity on each transcript batch when it is admitted:
+  one UUID and `expiresAt` that stay with the batch for every attempt, and whose bytes are part of
+  the byte budget. The Session DO receipt deduplicates a replayed identity, so a retry after an
+  ambiguous timeout persists each event delta once.
 - The existing two-second notification deadline starts at enqueue, including queue wait and all
   retry attempts. A selected entry uses only the remaining budget. Deadline/retirement
   cancellation bounds local transport work, not proof that an already-started remote RPC was cancelled.
-- A transcript batch that expires in the queue or on a send is retried instead of being dropped while
-  its age is below a fixed 10-second grace cap. Each retry gets a fresh two-second attempt deadline,
-  capped by the remaining grace. The retry keeps its place at the head of that session's lane, so
-  per-session order is unchanged. Route, outcome and other notifications keep one attempt, because
-  their consumers have a backstop. A retried batch competes for a lane like any other queued entry and
-  does not extend another notification's deadline; four saturated lanes can still exhaust the grace.
-  When the grace ends, the batch is dropped once and recorded as expiry.
+- A transcript batch that expires in the queue or on a send is retried while its age is below a fixed
+  10-second grace cap. Each retry gets a fresh two-second attempt deadline, capped by the remaining
+  grace. Grace yields to critical traffic without changing its deadlines: a batch is not retried
+  while a route or outcome notification waits for the same session, a queued retry is dropped and an
+  in-flight retry is aborted when one arrives, and a retried head never takes a lane ahead of another
+  waiting session. Route, outcome and other notifications keep one attempt, because their consumers
+  have a backstop. When the grace ends or the batch yields, it is dropped once and recorded.
 - Compatible adjacent pending event batches for the same session coalesce in event order, retaining
   the oldest enqueue time/deadline. Coalescing never crosses a route transition or outcome. Retained
   earlier events precede that session's outcome; transitions from different attempts remain distinct.
@@ -560,12 +561,17 @@ preparation that continued while the wrapper was disconnected.
   Active work is not evicted. If only critical work remains, drop the newest incoming notification
   rather than overwrite a retained transition. Critical work has the same finite capacity and age
   budget. Four slow lanes can exhaust a fifth session's budget: fairness is not guaranteed delivery.
-- Loss is an internal bounded aggregate by cause (capacity, expiry, failure, retirement, wrapper),
-  with dropped count/bytes, the transcript event count, the largest number of sends one dropped batch
-  reached, maximum queue age and at most one safe session-identity sample per cause. Counters saturate
-  and diagnostics flush at most once per two-second window, retaining no payload or per-session loss
-  history. `events_dropped` is internal wrapper-loss evidence only, not a Session notification or a
-  public stream marker; unknown wrapper-loss bytes/age are recorded as zero.
+- Loss is an internal bounded aggregate by cause (capacity, expiry, failure, retirement, wrapper,
+  yield), with dropped count/bytes, the transcript event count, the largest number of sends one
+  dropped batch reached, maximum queue age and at most one safe session-identity sample per cause. A
+  drop states `remote: ambiguous` when an aborted send may have reached the receiver, or
+  `not_attempted` when the batch never left the queue, so a terminal count is not reported as
+  confirmed remote loss. Counters saturate and diagnostics flush at most once per two-second window,
+  retaining no payload or per-session loss history. A recovered timeout is logged separately as one
+  `Sandbox notification retry` warning with `event: sandbox_notification_retry`, its expiry phase,
+  attempt number and queue-wait/send durations; it is not a loss. `events_dropped` is internal
+  wrapper-loss evidence only, not a Session notification or a public stream marker; unknown
+  wrapper-loss bytes/age are recorded as zero.
 - Notification work stays outside the Sandbox operation queue and never gates heartbeat processing,
   allocation alarms, provider stop or socket reconnect. Completion, dropping and session/worktree
   release retire queued references; retirement aborts any remaining local retry budget for that lane.

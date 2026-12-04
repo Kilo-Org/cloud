@@ -205,6 +205,61 @@ describe('Session DO chain timing', () => {
     expect(() => timing.record('alarm', 0, 2_000)).not.toThrow();
   });
 
+  it('keeps pending counts when an emit throws and reports them on the next permitted line', () => {
+    let now = 10_000;
+    const reports: SessionChainTimingReport[] = [];
+    const failures: unknown[] = [];
+    let throwNext = true;
+    const timing = createSessionChainTiming({
+      now: () => now,
+      emit: report => {
+        if (throwNext) {
+          throwNext = false;
+          throw new Error('log sink unavailable');
+        }
+        reports.push(report);
+      },
+      emitFailure: error => {
+        failures.push(error);
+      },
+    });
+
+    timing.record('alarm', 0, 2_000);
+    expect(failures).toHaveLength(1);
+    expect(reports).toHaveLength(0);
+
+    // The failed attempt consumed the window: the cap still holds.
+    now += 9_000;
+    timing.record('send', 0, 0);
+    expect(reports).toHaveLength(0);
+
+    // The first line the cap permits carries the earlier slow counts.
+    now += 1_000;
+    timing.record('onRoute', 0, 0);
+    expect(reports).toHaveLength(1);
+    expect(reports[0]).toMatchObject({ operation: 'alarm', taskMs: 2_000 });
+    expect(operationTotals(reports[0]!, 'alarm')).toMatchObject({
+      count: 1,
+      slowHolds: 1,
+      maxTaskMs: 2_000,
+    });
+    expect(operationTotals(reports[0]!, 'send')).toMatchObject({ count: 1 });
+    expect(operationTotals(reports[0]!, 'onRoute')).toMatchObject({ count: 1 });
+  });
+
+  it('starts the first window at the first call, not at its completion', () => {
+    const reports: SessionChainTimingReport[] = [];
+    const timing = createSessionChainTiming({
+      now: () => 5_000,
+      emit: report => reports.push(report),
+    });
+
+    timing.record('alarm', 800, 2_400);
+
+    expect(reports).toHaveLength(1);
+    expect(reports[0]).toMatchObject({ windowMs: 3_200 });
+  });
+
   it('counts alarm finalization in the hold time', async () => {
     const reports: SessionChainTimingReport[] = [];
     const session = chainUnit(reports, async () => {
@@ -218,6 +273,8 @@ describe('Session DO chain timing', () => {
       operation: 'onEvents',
       queueWaitMs: 0,
       taskMs: 1_200,
+      // The first window covers the measured work.
+      windowMs: 1_200,
     });
   });
 

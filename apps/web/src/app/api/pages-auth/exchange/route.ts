@@ -105,11 +105,11 @@ async function userIdFromPagesToken(token: string, audience: string): Promise<st
  *
  * The answer is identity only, and no Kilo token is issued:
  *
- *     { "user": { "id", "name", "verified_email"?, "image_url"? }, "organizations": [...],
+ *     { "user": { "id", "name", "verified_email"?, "image_url" }, "organizations": [...],
  *       "directory": { "capabilities": [...] }, "member_search_proof"? }
  *
- * `image_url` is present only when the account has a valid HTTPS profile
- * picture URL (without embedded credentials); otherwise the key is absent.
+ * `image_url` is a validated HTTPS profile picture URL (credential-free, public
+ * host), or `null` when the account has none or the stored value is invalid.
  *
  * `directory.capabilities` names what Pages may ask Kilo about people
  * (`pagesDirectoryCapabilities`). `member_search_proof` is present only when
@@ -208,7 +208,7 @@ export const POST = withRestTiming('/api/pages-auth/exchange', async (request: R
         id: user.id,
         name: user.google_user_name,
         ...(verified ? { verified_email: user.google_user_email } : {}),
-        ...(imageUrl ? { image_url: imageUrl } : {}),
+        image_url: imageUrl,
       },
       organizations,
       directory: { capabilities },

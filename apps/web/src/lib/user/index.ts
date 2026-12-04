@@ -374,14 +374,12 @@ export type DeferredSignInEvent = {
   properties: Record<string, unknown>;
 };
 
-export async function findAndSyncExistingUser(args: CreateOrUpdateUserArgs) {
-  const timer = createTimer();
-
+export async function findExistingUserByAuthProvider(
+  args: Pick<CreateOrUpdateUserArgs, 'provider' | 'provider_account_id'>
+): Promise<User | null> {
   // A passkey never owns a `user_auth_provider` row: the credential is bound to
   // the Kilo user id in `passkey_credentials`, and the redeemed sign-in ticket
   // already proved that id, so the provider account id *is* the user id.
-  // Resolve it directly and leave the account's hosted domain and display name
-  // untouched — the passkey path settles no user-account changes.
   if (args.provider === 'passkey') {
     return (await findUserById(args.provider_account_id)) ?? null;
   }
@@ -396,15 +394,37 @@ export async function findAndSyncExistingUser(args: CreateOrUpdateUserArgs) {
 
   const existingUser = await findUserById(existing_kilo_user_id);
   assert(existingUser, `User not found for kiloUserId: ${existing_kilo_user_id}`);
+  return existingUser;
+}
+
+export async function findAndSyncExistingUser(args: CreateOrUpdateUserArgs) {
+  const timer = createTimer();
+
+  const existingUser = await findExistingUserByAuthProvider(args);
+  if (!existingUser || args.provider === 'passkey') {
+    return existingUser;
+  }
 
   const hostedDomainChanged = existingUser.hosted_domain !== args.hosted_domain;
   const validatedImageUrl = validHttpsImageUrl(args.google_user_image_url);
   const imageUrlChanged =
     validatedImageUrl !== null && existingUser.google_user_image_url !== validatedImageUrl;
-  const backfilledName = backfillSearchableDisplayName(
+  const backfilledFromPrimary = backfillSearchableDisplayName(
     existingUser.google_user_name,
-    args.google_user_name
+    args.google_user_name,
+    existingUser.google_user_email
   );
+  const backfilledName =
+    backfilledFromPrimary !== null &&
+    args.google_user_email &&
+    args.google_user_email.trim().toLowerCase() !==
+      existingUser.google_user_email.trim().toLowerCase()
+      ? backfillSearchableDisplayName(
+          existingUser.google_user_name,
+          backfilledFromPrimary,
+          args.google_user_email
+        )
+      : backfilledFromPrimary;
   if (hostedDomainChanged || imageUrlChanged || backfilledName !== null) {
     await db
       .update(kilocode_users)
@@ -723,7 +743,8 @@ export async function createOrUpdateUser(
           const validatedImageUrl = validHttpsImageUrl(args.google_user_image_url);
           const backfilledName = backfillSearchableDisplayName(
             userByEmail.google_user_name,
-            args.google_user_name
+            args.google_user_name,
+            userByEmail.google_user_email
           );
           const [linked] = await tx
             .insert(user_auth_provider)
@@ -989,11 +1010,12 @@ export async function createOrUpdateUser(
     throw error;
   });
 
+  const validatedImageUrl = validHttpsImageUrl(args.google_user_image_url) ?? '';
   const newUser = {
     id: newUserId,
     google_user_email: args.google_user_email,
     google_user_name: args.google_user_name,
-    google_user_image_url: args.google_user_image_url,
+    google_user_image_url: validatedImageUrl,
     hosted_domain: args.hosted_domain,
     is_admin: shouldAutoProvisionPlatformAdmin(
       args.google_user_email,
@@ -1047,7 +1069,7 @@ export async function createOrUpdateUser(
         kilo_user_id: inserted.id,
         provider: args.provider,
         provider_account_id: args.provider_account_id,
-        avatar_url: args.google_user_image_url,
+        avatar_url: validatedImageUrl,
         email: args.google_user_email,
         display_name: args.display_name ?? null,
         hosted_domain: args.hosted_domain,
@@ -1166,7 +1188,7 @@ export async function linkAccountToExistingUser(
     provider: authProviderData.provider,
     provider_account_id: authProviderData.provider_account_id,
     email: authProviderData.google_user_email,
-    avatar_url: authProviderData.google_user_image_url,
+    avatar_url: validHttpsImageUrl(authProviderData.google_user_image_url) ?? '',
     display_name: authProviderData.display_name ?? null,
     hosted_domain: authProviderData.hosted_domain,
   });
@@ -2875,8 +2897,12 @@ export async function linkAuthProviderToUser(
   }
   if (await requiresWebAuthorityHold(kiloUserId)) throw new WebAuthorityHoldUnavailable();
 
+  const sanitizedAuthProviderData = {
+    ...authProviderData,
+    avatar_url: validHttpsImageUrl(authProviderData.avatar_url) ?? '',
+  };
   const insert = (executor: typeof db | DrizzleTransaction) =>
-    executor.insert(user_auth_provider).values(authProviderData).returning();
+    executor.insert(user_auth_provider).values(sanitizedAuthProviderData).returning();
   const [newAuthProvider] = webAuthorityEnabled()
     ? await withWebAuthorityWriter(async tx => {
         const rows = await insert(tx);

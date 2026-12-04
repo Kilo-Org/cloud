@@ -185,6 +185,7 @@ import {
   assertUserCanBeSoftDeleted,
   SoftDeletePreconditionError,
   findUsersByIds,
+  findExistingUserByAuthProvider,
   findAndSyncExistingUser,
   createOrUpdateUser,
   getAllUserProviders,
@@ -1095,6 +1096,62 @@ describe('User', () => {
       });
       expect(providerRow?.avatar_url).toBe('https://lh3.googleusercontent.com/a/updated');
       expect(providerRow?.display_name).toBe('Existing Display');
+    });
+
+    it('rejects email local-part fallbacks and placeholder names when backfilling display name', async () => {
+      const existingUser = await insertTestUserAndGoogleAuth({
+        google_user_email: 'localpart.test@example.com',
+        google_user_name: '',
+        google_user_image_url: '',
+      });
+
+      const localPartSync = await findAndSyncExistingUser({
+        google_user_email: existingUser.google_user_email,
+        google_user_name: 'localpart.test',
+        google_user_image_url: '',
+        hosted_domain: existingUser.hosted_domain,
+        provider: 'google',
+        provider_account_id: `google-${existingUser.id}`,
+      });
+      expect(localPartSync?.google_user_name).toBe('');
+
+      const placeholderSync = await findAndSyncExistingUser({
+        google_user_email: existingUser.google_user_email,
+        google_user_name: 'undefined undefined',
+        google_user_image_url: '',
+        hosted_domain: existingUser.hosted_domain,
+        provider: 'google',
+        provider_account_id: `google-${existingUser.id}`,
+      });
+      expect(placeholderSync?.google_user_name).toBe('');
+
+      const persistedUser = await db.query.kilocode_users.findFirst({
+        where: eq(kilocode_users.id, existingUser.id),
+      });
+      expect(persistedUser?.google_user_name).toBe('');
+    });
+
+    it('findExistingUserByAuthProvider reads the user without mutating profile fields', async () => {
+      const existingUser = await insertTestUserAndGoogleAuth({
+        google_user_email: 'readonly-lookup@example.com',
+        google_user_name: '',
+        google_user_image_url: 'https://lh3.googleusercontent.com/a/original',
+        hosted_domain: 'example.com',
+      });
+
+      const found = await findExistingUserByAuthProvider({
+        provider: 'google',
+        provider_account_id: `google-${existingUser.id}`,
+      });
+
+      expect(found?.id).toBe(existingUser.id);
+      const persistedUser = await db.query.kilocode_users.findFirst({
+        where: eq(kilocode_users.id, existingUser.id),
+      });
+      expect(persistedUser?.google_user_name).toBe('');
+      expect(persistedUser?.google_user_image_url).toBe(
+        'https://lh3.googleusercontent.com/a/original'
+      );
     });
   });
 
@@ -2430,6 +2487,49 @@ describe('User', () => {
       });
       expect(fromDb?.google_user_name).toBe('Martin Chilvers');
       expect(fromDb?.google_user_image_url).toBe('https://lh3.googleusercontent.com/a/martin');
+    });
+
+    it('sanitizes non-HTTPS and local image URLs on new-user insert and provider link', async () => {
+      const email = `sanitize-new-user-${randomUUID()}@example.com`;
+      const created = await createOrUpdateUser(
+        {
+          google_user_email: email,
+          google_user_name: 'Sanitized User',
+          google_user_image_url: 'http://insecure.example.com/avatar.png',
+          hosted_domain: null,
+          provider: 'google',
+          provider_account_id: `google-sanitize-${randomUUID()}`,
+        },
+        undefined,
+        false,
+        new Headers({ 'x-forwarded-for': '203.0.113.99' })
+      );
+      expect(created.success).toBe(true);
+      if (!created.success) return;
+      expect(created.user.google_user_image_url).toBe('');
+
+      const initialProvider = await db.query.user_auth_provider.findFirst({
+        where: eq(user_auth_provider.kilo_user_id, created.user.id),
+      });
+      expect(initialProvider?.avatar_url).toBe('');
+
+      const linkResult = await linkAuthProviderToUser({
+        kilo_user_id: created.user.id,
+        provider: 'github',
+        provider_account_id: `github-sanitize-${randomUUID()}`,
+        email,
+        avatar_url: 'https://127.0.0.1/internal.png',
+        display_name: 'Sanitized User',
+        hosted_domain: null,
+      });
+      expect(linkResult.success).toBe(true);
+      const githubProvider = await db.query.user_auth_provider.findFirst({
+        where: and(
+          eq(user_auth_provider.kilo_user_id, created.user.id),
+          eq(user_auth_provider.provider, 'github')
+        ),
+      });
+      expect(githubProvider?.avatar_url).toBe('');
     });
 
     it('returns deferredSignInEvent when deferSignInAnalytics is true and user is existing', async () => {

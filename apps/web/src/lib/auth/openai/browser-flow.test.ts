@@ -83,6 +83,7 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => {
 jest.mock('@/lib/user', () => ({
   createOrUpdateUser: jest.fn(),
   findAndSyncExistingUser: jest.fn(),
+  findExistingUserByAuthProvider: jest.fn(),
   findUserIdByAuthProvider: jest.fn(),
   findUserByEmail: jest.fn(),
   getUserAuthProviders: jest.fn(),
@@ -272,6 +273,7 @@ beforeEach(() => {
   });
   findUserById.mockResolvedValue(user);
   accounts.findAndSyncExistingUser.mockResolvedValue(user);
+  accounts.findExistingUserByAuthProvider.mockResolvedValue(user);
   accounts.findUserIdByAuthProvider.mockResolvedValue(null);
   accounts.getUserAuthProviders.mockResolvedValue([]);
   accounts.linkAccountToExistingUser.mockResolvedValue({ success: true, user });
@@ -752,6 +754,7 @@ test.each([
     expect(intents.has(intentId)).toBe(true);
   }
   expect(accounts.findAndSyncExistingUser).not.toHaveBeenCalled();
+  expect(accounts.findExistingUserByAuthProvider).not.toHaveBeenCalled();
   if (fault === 'changed linking cookie')
     expect(cookieStore.has('account-linking-session')).toBe(true);
   assertNoConnectionEffects();
@@ -816,6 +819,7 @@ test.each(['browser end', 'legacy session expiry'] as const)(
     }
     expect(accounts.linkAccountToExistingUser).not.toHaveBeenCalled();
     expect(accounts.findAndSyncExistingUser).not.toHaveBeenCalled();
+    expect(accounts.findExistingUserByAuthProvider).not.toHaveBeenCalled();
     assertNoConnectionEffects();
   }
 );
@@ -890,6 +894,7 @@ test('an OpenAI JWT issuance is rejected outright on the scoped arm', async () =
     authOptions.callbacks?.jwt?.({ ...callbackArgs, trigger: 'signIn', token: {} })
   ).rejects.toThrow('scoped browser handoff');
   expect(accounts.findAndSyncExistingUser).not.toHaveBeenCalled();
+  expect(accounts.findExistingUserByAuthProvider).not.toHaveBeenCalled();
   assertNoConnectionEffects();
 });
 

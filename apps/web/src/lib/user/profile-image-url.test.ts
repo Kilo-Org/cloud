@@ -1,0 +1,196 @@
+import {
+  backfillSearchableDisplayName,
+  isSearchableDisplayName,
+  validHttpsImageUrl,
+} from './profile-image-url';
+
+describe('validHttpsImageUrl', () => {
+  test.each([
+    [
+      'a normal HTTPS URL',
+      'https://lh3.googleusercontent.com/a/ada=s96-c',
+      'https://lh3.googleusercontent.com/a/ada=s96-c',
+    ],
+    [
+      'surrounding whitespace and uppercase host',
+      '  https://Example.COM/avatars/ada.png?s=96  ',
+      'https://example.com/avatars/ada.png?s=96',
+    ],
+    [
+      'a URL of exactly 2048 characters',
+      `https://example.com/${'a'.repeat(2028)}`,
+      `https://example.com/${'a'.repeat(2028)}`,
+    ],
+    ['a public IPv4 literal', 'https://8.8.8.8/avatar.png', 'https://8.8.8.8/avatar.png'],
+    [
+      'boundary public IPv4 literals',
+      'https://172.15.255.255/a.png',
+      'https://172.15.255.255/a.png',
+    ],
+    ['upper boundary public IPv4 literal', 'https://172.32.0.1/a.png', 'https://172.32.0.1/a.png'],
+    [
+      'boundary outside CGNAT lower',
+      'https://100.63.255.255/a.png',
+      'https://100.63.255.255/a.png',
+    ],
+    ['boundary outside CGNAT upper', 'https://100.128.0.1/a.png', 'https://100.128.0.1/a.png'],
+    [
+      'a public IPv6 literal',
+      'https://[2606:4700:4700::1111]/avatar.png',
+      'https://[2606:4700:4700::1111]/avatar.png',
+    ],
+  ])('accepts %s', (_label, input, expected) => {
+    expect(validHttpsImageUrl(input)).toBe(expected);
+  });
+
+  test.each([
+    ['null', null],
+    ['undefined', undefined],
+    ['a number', 12345],
+    ['a boolean', true],
+    ['an object', { url: 'https://example.com/a.png' }],
+    ['an array', ['https://example.com/a.png']],
+    ['an empty string', ''],
+    ['whitespace only', '   '],
+    ['an unparseable string', 'not a url'],
+    ['http scheme', 'http://example.com/avatar.png'],
+    ['javascript scheme', 'javascript:alert(1)'],
+    ['data scheme', 'data:image/png;base64,iVBORw0KGgo='],
+    ['file scheme', 'file:///etc/passwd'],
+    ['embedded user and password', 'https://u:p@example.com/avatar.png'],
+    ['embedded user only', 'https://u@example.com/avatar.png'],
+    ['embedded password only', 'https://:p@example.com/avatar.png'],
+    ['URL longer than 2048 characters', `https://example.com/${'a'.repeat(2029)}`],
+    ['normalized URL longer than 2048 characters', `https://example.com/${' '.repeat(700)}a`],
+  ])('rejects %s', (_label, input) => {
+    expect(validHttpsImageUrl(input)).toBeNull();
+  });
+
+  test.each([
+    ['localhost', 'https://localhost/avatar.png'],
+    ['uppercase LOCALHOST', 'https://LOCALHOST:8443/avatar.png'],
+    ['localhost with trailing dot', 'https://localhost./avatar.png'],
+    ['subdomain of localhost', 'https://app.localhost/avatar.png'],
+    ['subdomain of localhost with trailing dot', 'https://app.localhost./avatar.png'],
+    ['.local hostname', 'https://printer.local/avatar.png'],
+    ['.local hostname with trailing dot', 'https://printer.local./avatar.png'],
+    ['.internal hostname', 'https://metadata.google.internal/avatar.png'],
+    ['.internal hostname with trailing dot', 'https://service.internal./avatar.png'],
+    ['0.0.0.0', 'https://0.0.0.0/avatar.png'],
+    ['0.x.x.x', 'https://0.1.2.3/avatar.png'],
+    ['10.0.0.1 private', 'https://10.0.0.1/avatar.png'],
+    ['127.0.0.1 loopback', 'https://127.0.0.1/avatar.png'],
+    ['127.1 shorthand loopback', 'https://127.1/avatar.png'],
+    ['decimal loopback', 'https://2130706433/avatar.png'],
+    ['hex loopback', 'https://0x7f000001/avatar.png'],
+    ['169.254.169.254 link-local', 'https://169.254.169.254/latest/meta-data/'],
+    ['172.16.0.1 private start', 'https://172.16.0.1/avatar.png'],
+    ['172.31.255.255 private end', 'https://172.31.255.255/avatar.png'],
+    ['192.168.1.1 private', 'https://192.168.1.1/avatar.png'],
+    ['100.64.0.1 CGNAT start', 'https://100.64.0.1/avatar.png'],
+    ['100.127.255.255 CGNAT end', 'https://100.127.255.255/avatar.png'],
+    ['IPv6 loopback [::1]', 'https://[::1]/avatar.png'],
+    ['expanded IPv6 loopback', 'https://[0:0:0:0:0:0:0:1]/avatar.png'],
+    ['IPv6 unspecified [::]', 'https://[::]/avatar.png'],
+    ['IPv6 link-local [fe80::1]', 'https://[fe80::1]/avatar.png'],
+    ['IPv6 link-local upper [febf::1]', 'https://[febf::1]/avatar.png'],
+    ['IPv6 ULA [fc00::1]', 'https://[fc00::1]/avatar.png'],
+    ['IPv6 ULA [fd12:3456::1]', 'https://[fd12:3456::1]/avatar.png'],
+    ['IPv4-mapped IPv6 loopback', 'https://[::ffff:127.0.0.1]/avatar.png'],
+    ['IPv4-mapped IPv6 private', 'https://[::ffff:10.0.0.1]/avatar.png'],
+    ['IPv4-mapped IPv6 hex form', 'https://[::ffff:7f00:1]/avatar.png'],
+  ])('rejects local/private/link-local host: %s', (_label, input) => {
+    expect(validHttpsImageUrl(input)).toBeNull();
+  });
+});
+
+describe('isSearchableDisplayName', () => {
+  test.each([
+    'Ada Lovelace',
+    '  Ada Lovelace  ',
+    "O'Brien",
+    'José García',
+    'Nullsmith',
+    'Undefined User',
+    'a',
+    'a'.repeat(200),
+    `  ${'a'.repeat(200)}  `,
+  ])('accepts valid display name %j', name => {
+    expect(isSearchableDisplayName(name)).toBe(true);
+  });
+
+  test.each([
+    ['null', null],
+    ['undefined', undefined],
+    ['a number', 42],
+    ['an object', { name: 'Ada' }],
+    ['empty string', ''],
+    ['whitespace only', '   '],
+    ['over 200 characters', 'a'.repeat(201)],
+    ['ASCII email', 'ada@example.com'],
+    ['full-width @ email', 'ada＠example.com'],
+    ['NUL control char', 'Ada\u0000Lovelace'],
+    ['newline control char', 'Ada\nLovelace'],
+    ['tab control char', 'Ada\tLovelace'],
+    ['DEL control char', 'Ada\u007fLovelace'],
+    ['zero-width space format char', 'Ada\u200bLovelace'],
+    ['bidi override format char', 'Ada\u202eLovelace'],
+    ['BOM format char', 'Ada\ufeffLovelace'],
+    ['WorkOS placeholder "undefined"', 'undefined'],
+    ['WorkOS placeholder "null"', 'null'],
+    ['WorkOS placeholder "undefined undefined"', 'undefined undefined'],
+    ['WorkOS placeholder "null null"', 'null null'],
+    ['WorkOS placeholder "undefined null"', 'undefined null'],
+    ['WorkOS placeholder "null undefined"', 'null undefined'],
+    ['case-insensitive spaced placeholder', '  NULL   Undefined  '],
+  ])('rejects %s', (_label, name) => {
+    expect(isSearchableDisplayName(name)).toBe(false);
+  });
+});
+
+describe('backfillSearchableDisplayName', () => {
+  test('returns trimmed incoming name when existing name is blank, email, or placeholder', () => {
+    expect(backfillSearchableDisplayName('', '  Ada Lovelace  ', 'ada@example.com')).toBe(
+      'Ada Lovelace'
+    );
+    expect(
+      backfillSearchableDisplayName('ada@example.com', 'Ada Lovelace', 'ada@example.com')
+    ).toBe('Ada Lovelace');
+    expect(
+      backfillSearchableDisplayName('undefined undefined', 'Ada Lovelace', 'ada@example.com')
+    ).toBe('Ada Lovelace');
+    expect(backfillSearchableDisplayName('a'.repeat(201), 'Ada Lovelace', 'ada@example.com')).toBe(
+      'Ada Lovelace'
+    );
+  });
+
+  test('never overwrites an already-searchable display name', () => {
+    expect(
+      backfillSearchableDisplayName('Ada Lovelace', 'Grace Hopper', 'ada@example.com')
+    ).toBeNull();
+  });
+
+  test('rejects unsearchable incoming names', () => {
+    expect(backfillSearchableDisplayName('', 'undefined undefined', 'ada@example.com')).toBeNull();
+    expect(backfillSearchableDisplayName('', 'null null', 'ada@example.com')).toBeNull();
+    expect(backfillSearchableDisplayName('', 'ada@example.com', 'ada@example.com')).toBeNull();
+    expect(backfillSearchableDisplayName('', 'Ada\u200bLovelace', 'ada@example.com')).toBeNull();
+    expect(backfillSearchableDisplayName('', 'a'.repeat(201), 'ada@example.com')).toBeNull();
+    expect(backfillSearchableDisplayName('', 123 as unknown, 'ada@example.com')).toBeNull();
+  });
+
+  test('rejects an incoming name that matches the email local-part fallback', () => {
+    expect(backfillSearchableDisplayName('', 'ada', 'ada@example.com')).toBeNull();
+    expect(backfillSearchableDisplayName('', '  ADA  ', '  Ada@Example.com  ')).toBeNull();
+    expect(
+      backfillSearchableDisplayName('ada@example.com', 'ada.lovelace', 'ada.lovelace@example.com')
+    ).toBeNull();
+  });
+
+  test('allows incoming name when email is absent or has a different local part', () => {
+    expect(backfillSearchableDisplayName('', 'ada')).toBe('ada');
+    expect(backfillSearchableDisplayName('', 'Ada Lovelace', 'ada@example.com')).toBe(
+      'Ada Lovelace'
+    );
+  });
+});

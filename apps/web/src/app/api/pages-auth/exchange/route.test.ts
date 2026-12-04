@@ -152,7 +152,12 @@ describe('POST /api/pages-auth/exchange', () => {
     expect(response.status).toBe(200);
     expect(response.headers.get('cache-control')).toBe('no-store');
     expect(await response.json()).toEqual({
-      user: { id: 'user-1', name: 'Ada Lovelace', verified_email: 'ada@kilo.test' },
+      user: {
+        id: 'user-1',
+        name: 'Ada Lovelace',
+        verified_email: 'ada@kilo.test',
+        image_url: null,
+      },
       organizations,
       directory: { capabilities: ['member_search'] },
       member_search_proof: expect.any(String),
@@ -255,6 +260,7 @@ describe('POST /api/pages-auth/exchange', () => {
           id: 'user-1',
           name: 'Ada Lovelace',
           verified_email: 'ada@kilo.test',
+          image_url: null,
         });
       });
 
@@ -293,7 +299,7 @@ describe('POST /api/pages-auth/exchange', () => {
 
         expect(response.status).toBe(200);
         const { user } = await response.json();
-        expect(user).toEqual({ id: 'user-1', name: 'Ada Lovelace' });
+        expect(user).toEqual({ id: 'user-1', name: 'Ada Lovelace', image_url: null });
         expect('verified_email' in user).toBe(false);
       });
     });
@@ -338,9 +344,11 @@ describe('POST /api/pages-auth/exchange', () => {
         ['a credentialed URL with user and password', 'https://u:p@example.com/avatar.png'],
         ['a credentialed URL with user only', 'https://u@example.com/avatar.png'],
         ['a credentialed URL with password only', 'https://:p@example.com/avatar.png'],
+        ['a localhost URL', 'https://localhost/avatar.png'],
+        ['a loopback IP URL', 'https://127.0.0.1/avatar.png'],
         ['an unparseable string', 'not a url'],
         ['a URL longer than 2048 characters', `https://example.com/${'a'.repeat(2029)}`],
-      ])('omits image_url for %s', async (_name, rawImageUrl) => {
+      ])('emits image_url: null for %s', async (_name, rawImageUrl) => {
         mockedFindUserById.mockResolvedValueOnce({
           id: 'user-1',
           google_user_name: 'Ada Lovelace',
@@ -357,8 +365,8 @@ describe('POST /api/pages-auth/exchange', () => {
           id: 'user-1',
           name: 'Ada Lovelace',
           verified_email: 'ada@kilo.test',
+          image_url: null,
         });
-        expect('image_url' in user).toBe(false);
       });
     });
   });
@@ -549,7 +557,12 @@ describe('POST /api/pages-auth/exchange', () => {
       expect(response.status).toBe(200);
       expect(response.headers.get('cache-control')).toBe('no-store');
       expect(await response.json()).toEqual({
-        user: { id: 'user-1', name: 'Ada Lovelace', verified_email: 'ada@kilo.test' },
+        user: {
+          id: 'user-1',
+          name: 'Ada Lovelace',
+          verified_email: 'ada@kilo.test',
+          image_url: null,
+        },
         organizations,
         directory: { capabilities: ['member_search'] },
         member_search_proof: expect.any(String),
@@ -782,7 +795,12 @@ describe('POST /api/pages-auth/exchange', () => {
       expect(response.status).toBe(200);
       expect(response.headers.get('cache-control')).toBe('no-store');
       expect(await response.json()).toEqual({
-        user: { id: 'user-1', name: 'Ada Lovelace', verified_email: 'ada@kilo.test' },
+        user: {
+          id: 'user-1',
+          name: 'Ada Lovelace',
+          verified_email: 'ada@kilo.test',
+          image_url: null,
+        },
         organizations,
         directory: { capabilities: ['member_search'] },
         member_search_proof: expect.any(String),

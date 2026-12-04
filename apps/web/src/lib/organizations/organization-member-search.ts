@@ -8,6 +8,7 @@ import {
   directOrganizationMembershipCondition,
 } from '@kilocode/worker-utils/organization-membership';
 import { escapeLikePattern } from '@/lib/sql-like';
+import { validHttpsImageUrl } from '@/lib/user/profile-image-url';
 
 export const ORGANIZATION_MEMBER_SEARCH_LIMIT = 10;
 
@@ -116,5 +117,5 @@ export async function findOrganizationMembers(
     .orderBy(asc(kilocode_users.google_user_name), asc(kilocode_users.id))
     .limit(ORGANIZATION_MEMBER_SEARCH_LIMIT);
 
-  return rows.map(row => ({ ...row, image_url: row.image_url === '' ? null : row.image_url }));
+  return rows.map(row => ({ ...row, image_url: validHttpsImageUrl(row.image_url) }));
 }

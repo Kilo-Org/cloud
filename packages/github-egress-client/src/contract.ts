@@ -37,7 +37,10 @@ export const GITHUB_EGRESS_AUTHORIZATION_HEADER = 'kilo-egress-authorization';
  * does not bind the STS token to the organization yet, so a v1 egress must not refuse on it.
  */
 export const GITHUB_EGRESS_ORGANIZATION_HEADER = 'x-kilo-org';
-/** The caller-generated id that correlates the caller's log line with the egress log line. */
+/**
+ * The caller-generated id that correlates the caller's log line with the egress log line; the
+ * egress echoes this value on every response.
+ */
 export const GITHUB_EGRESS_REQUEST_ID_HEADER = 'kilo-egress-request-id';
 /** Set by the egress on a refusal, never on a forwarded GitHub response. */
 export const GITHUB_EGRESS_REFUSAL_HEADER = 'kilo-egress-refusal';

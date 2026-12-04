@@ -76,9 +76,20 @@ type ClientFailureFields = {
 };
 
 /**
+ * Calls the caller's log sink. Logging is best effort: a sink failure never changes the request
+ * result, skips cleanup or replaces the error that caused the line.
+ */
+function logSafely(log: (line: GitHubEgressLogLine) => void, line: GitHubEgressLogLine): void {
+  try {
+    log(line);
+  } catch {
+    // The request result is the result.
+  }
+}
+
+/**
  * Logs a local failure before an egress response exists. The line carries only stable codes and
- * validated fields, never input, a cause or a token. A logger failure never replaces the error the
- * line describes.
+ * validated fields, never input, a cause or a token.
  */
 function emitClientFailure(
   log: (line: GitHubEgressLogLine) => void,
@@ -94,11 +105,38 @@ function emitClientFailure(
   if (fields.host !== undefined) line.host = fields.host;
   if (fields.method !== undefined) line.method = fields.method;
   if (fields.egress_request_id !== undefined) line.egress_request_id = fields.egress_request_id;
-  try {
-    log(line);
-  } catch {
-    // The local failure is the result the caller must see.
-  }
+  logSafely(log, line);
+}
+
+/** The caller's abort reason, with a fallback for a runtime that leaves it unset. */
+function abortReason(signal: AbortSignal): unknown {
+  return signal.reason ?? new DOMException('The caller aborted the request', 'AbortError');
+}
+
+/**
+ * Settles with `promise`, or rejects with the caller's abort reason. The promise itself is never
+ * cancelled: a shared token read keeps running for the next caller. The abort listener is removed
+ * on every settlement.
+ */
+function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(abortReason(signal));
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      signal.removeEventListener('abort', onAbort);
+      reject(abortReason(signal));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      value => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      error => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      }
+    );
+  });
 }
 
 /** The egress origin without a trailing slash, or a TypeError at construction. */
@@ -216,7 +254,7 @@ export function createGitHubEgressFetch(options: GitHubEgressClientOptions): Git
       durationMs: number,
       cause?: unknown
     ): GitHubEgressError => {
-      log({
+      logSafely(log, {
         event: GITHUB_EGRESS_DENIED_EVENT,
         egress_request_id: egressRequestId,
         caller: options.caller,
@@ -236,13 +274,20 @@ export function createGitHubEgressFetch(options: GitHubEgressClientOptions): Git
       throw deny('egress_host_denied', null, Math.max(0, now() - startedAt));
     }
 
+    const callerSignal = request.signal;
+    if (callerSignal.aborted) throw abortReason(callerSignal);
+
     let token: string;
     try {
-      token = await options.serviceTokens.get(
-        { audience, scope: `${audience}:${options.caller}` },
-        waitUntil === undefined ? undefined : { waitUntil }
+      token = await untilAborted(
+        options.serviceTokens.get(
+          { audience, scope: `${audience}:${options.caller}` },
+          waitUntil === undefined ? undefined : { waitUntil }
+        ),
+        callerSignal
       );
     } catch (error) {
+      if (callerSignal.aborted) throw abortReason(callerSignal);
       emitClientFailure(log, 'egress_token_unavailable', {
         caller: options.caller,
         host,
@@ -265,7 +310,6 @@ export function createGitHubEgressFetch(options: GitHubEgressClientOptions): Git
       timedOut = true;
       controller.abort();
     }, timeoutMs);
-    const callerSignal = request.signal;
     const onCallerAbort = () => controller.abort(callerSignal.reason);
     const releaseCallerSignal = () => callerSignal.removeEventListener('abort', onCallerAbort);
     if (callerSignal.aborted) onCallerAbort();
@@ -277,7 +321,7 @@ export function createGitHubEgressFetch(options: GitHubEgressClientOptions): Git
     } catch (error) {
       releaseCallerSignal();
       clearTimeout(timer);
-      if (callerSignal.aborted) throw callerSignal.reason ?? error;
+      if (callerSignal.aborted) throw abortReason(callerSignal);
       throw deny(
         timedOut ? 'egress_timeout' : 'egress_unavailable',
         null,
@@ -288,7 +332,7 @@ export function createGitHubEgressFetch(options: GitHubEgressClientOptions): Git
     clearTimeout(timer);
 
     const durationMs = Math.max(0, now() - startedAt);
-    log({
+    logSafely(log, {
       event: GITHUB_EGRESS_REQUEST_EVENT,
       egress_request_id: egressRequestId,
       caller: options.caller,
@@ -309,11 +353,12 @@ export function createGitHubEgressFetch(options: GitHubEgressClientOptions): Git
       );
     }
 
-    // The service echoes the request id on every response. A 502, 503 or 504 without it is the
-    // load balancer or a dead service, not GitHub: a forwarded GitHub 5xx carries the echo.
-    const answeredByEgress = response.headers.has(GITHUB_EGRESS_REQUEST_ID_HEADER);
+    // The service echoes this call's request id on every response. A 502, 503 or 504 without that
+    // exact echo is the load balancer or a dead service, not GitHub: a forwarded GitHub 5xx
+    // carries the same id.
+    const echoedRequestId = response.headers.get(GITHUB_EGRESS_REQUEST_ID_HEADER);
     if (
-      !answeredByEgress &&
+      echoedRequestId !== egressRequestId &&
       (response.status === 502 || response.status === 503 || response.status === 504)
     ) {
       releaseCallerSignal();

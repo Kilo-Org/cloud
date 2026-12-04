@@ -248,6 +248,42 @@ describe('audience mapping', () => {
   });
 });
 
+describe('token acquisition', () => {
+  it('throws the caller reason before reading a token when the signal is already aborted', async () => {
+    const controller = new AbortController();
+    const reason = new Error('already cancelled');
+    controller.abort(reason);
+    const { client, calls, lines, serviceTokens } = setup(() => egressResponse(200));
+
+    await expect(client(REST_PATH, { signal: controller.signal })).rejects.toBe(reason);
+
+    expect(serviceTokens.requests).toEqual([]);
+    expect(calls).toEqual([]);
+    expect(lines).toEqual([]);
+  });
+
+  it('ends the caller wait on abort without cancelling the shared token read', async () => {
+    const controller = new AbortController();
+    const reason = new Error('cancelled during token');
+    const tokenRead = Promise.withResolvers<string>();
+    const serviceTokens: ServiceTokens = { get: vi.fn(() => tokenRead.promise) };
+    const { client, calls, lines } = setup(() => egressResponse(200), { serviceTokens });
+
+    const pending = client(REST_PATH, { signal: controller.signal });
+    const assertion = expect(pending).rejects.toBe(reason);
+    controller.abort(reason);
+    await assertion;
+
+    expect(serviceTokens.get).toHaveBeenCalledTimes(1);
+    expect(calls).toEqual([]);
+    expect(lines).toEqual([]);
+
+    // The shared read still settles for the next caller; the cancelled caller is unaffected.
+    tokenRead.resolve(STS_TOKEN);
+    await tokenRead.promise;
+  });
+});
+
 describe('refusals', () => {
   it.each(GITHUB_EGRESS_REASONS)('maps the egress refusal %s to that reason', async reason => {
     const { client, lines } = setup(() => refusal(reason));
@@ -377,6 +413,21 @@ describe('refusals', () => {
     const response = await client(REST_PATH);
 
     expect(response.status).toBe(503);
+  });
+
+  it('maps a 503 with a different request id echo to egress_unavailable', async () => {
+    const { client } = setup(
+      () =>
+        new Response('bad gateway', {
+          status: 503,
+          headers: { [GITHUB_EGRESS_REQUEST_ID_HEADER]: 'another-request' },
+        })
+    );
+
+    await expect(client(REST_PATH)).rejects.toMatchObject({
+      reason: 'egress_unavailable',
+      status: 503,
+    });
   });
 });
 
@@ -595,6 +646,58 @@ describe('logs', () => {
     const serialized = JSON.stringify(lines);
     expect(serialized).not.toContain(STS_TOKEN);
     expect(serialized).not.toContain('ghs_example_installation_token');
+  });
+
+  it('still returns a successful response when the log sink throws', async () => {
+    const { client } = setup(() => egressResponse(200), {
+      log: () => {
+        throw new Error('sink failed');
+      },
+    });
+
+    const response = await client(REST_PATH);
+
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe('{}');
+  });
+
+  it('still throws the typed refusal when the log sink throws', async () => {
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const { client } = setup(
+      () =>
+        new Response(body, {
+          status: 403,
+          headers: { [GITHUB_EGRESS_REFUSAL_HEADER]: 'egress_org_mismatch' },
+        }),
+      {
+        log: () => {
+          throw new Error('sink failed');
+        },
+      }
+    );
+
+    const error = await client(REST_PATH).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(GitHubEgressError);
+    expect(error).toMatchObject({ reason: 'egress_org_mismatch' });
+    expect(cancelled).toBe(true);
+  });
+
+  it('still rethrows the STS failure when the log sink throws', async () => {
+    const stsError = new Error('STS is unavailable');
+    const { client } = setup(() => egressResponse(200), {
+      serviceTokens: fakeServiceTokens(stsError),
+      log: () => {
+        throw new Error('sink failed');
+      },
+    });
+
+    await expect(client(REST_PATH)).rejects.toBe(stsError);
   });
 });
 

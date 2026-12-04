@@ -65,14 +65,14 @@ so a cancel also stops a streamed transfer.
 ## Refusals and reasons
 
 The egress puts `Kilo-Egress-Refusal: <reason>` on a refusal it produces, and echoes
-`Kilo-Egress-Request-Id` on every response, a forwarded GitHub response included. The client
-throws `GitHubEgressError` with one of these reasons:
+`Kilo-Egress-Request-Id` with this call's id on every response, a forwarded GitHub response
+included. The client throws `GitHubEgressError` with one of these reasons:
 
 | Reason | Meaning |
 |:---|:---|
 | `egress_auth_rejected` | the egress rejected the STS token |
 | `egress_host_denied` | the destination host is not allowed (also a local host check) |
-| `egress_unavailable` | no response, or a load-balancer 502/503 without the request id echo |
+| `egress_unavailable` | no response, or a load-balancer 502/503 without this call's request id echo |
 | `egress_timeout` | no response headers before `timeoutMs`, or a load-balancer 504 |
 | `egress_tls_failed` | the egress could not verify TLS with GitHub |
 | `egress_response_too_large` | the streamed response exceeded the egress limit |
@@ -96,7 +96,7 @@ The client writes these stable events:
 The client-failure codes are `egress_invalid_configuration`, `egress_invalid_request` and
 `egress_token_unavailable`. A line never carries a header, token, path, query, body, cause or raw
 input. The shared `egress_request_id` correlates the caller's line with the egress service's log
-line.
+line. Logging is best effort: a throwing sink never changes the request result.
 
 An STS failure rethrows the original `ServiceTokenError` and writes one
 `github_egress_client_failed` line with code `egress_token_unavailable`; the service-token client

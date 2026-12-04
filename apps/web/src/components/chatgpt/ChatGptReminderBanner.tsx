@@ -19,9 +19,9 @@ import {
 import {
   CHATGPT_REMINDER_COPY,
   chatGptReminderCase,
-  isChatGptReminderPath,
   type ChatGptReminderCase,
-} from './chatgpt-reminder';
+} from '@/lib/chatgpt-reminder';
+import { isChatGptReminderPath } from './chatgpt-reminder';
 
 const DISMISSED_KEY = 'chatgpt-reminder-dismissed';
 const CONNECTING_LABEL = 'Redirecting to ChatGPT...';

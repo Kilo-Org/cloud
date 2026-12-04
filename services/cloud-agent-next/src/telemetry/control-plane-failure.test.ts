@@ -126,6 +126,8 @@ const cases: ReadonlyArray<
     'pre_dispatch',
     'workspace_setup_failed',
   ],
+  ['github_ip_allow_list', 'pre_dispatch', 'failed', 'pre_dispatch', 'workspace_setup_failed'],
+  ['github_ip_allow_list', 'accepted', 'failed', 'pre_dispatch', 'workspace_setup_failed'],
   ['billing_blocked', 'pre_dispatch', 'failed', 'pre_dispatch', 'payment_required'],
   ['billing_blocked', 'accepted', 'failed', 'pre_dispatch', 'payment_required'],
   ['container_limit_reached', 'pre_dispatch', 'failed', 'pre_dispatch', 'container_limit_reached'],

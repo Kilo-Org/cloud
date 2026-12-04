@@ -262,7 +262,8 @@ type IssueGitHubSessionCapabilityResult =
         | GitHubRepositoryAuthorizationFailureReason
         | 'capability_configuration_error'
         | 'repository_permissions_unavailable'
-        | 'github_installation_token_rejected';
+        | 'github_installation_token_rejected'
+        | 'github_ip_allow_list';
     };
 
 type RedeemGitHubSessionCapabilityResult =

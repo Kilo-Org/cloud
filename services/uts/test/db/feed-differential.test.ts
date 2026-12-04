@@ -264,6 +264,12 @@ it('records the same browser and device history with either triggers or explicit
   const capture = (legacy: boolean) => isolated(async db => {
     const owner = await db.connectAsOwner();
     await owner.query(`INSERT INTO uts.accounts (id, primary_email) VALUES ($1, 'feed@example.test')`, [accountId]);
+    await owner.query(`GRANT INSERT (account_id, token_hash, device_key_hash, amr, user_agent,
+        client_ip, auth_time, idle_expires_at, expires_at) ON uts.browser_sessions TO uts_app;
+      GRANT INSERT (account_id, client_class, device_label, platform, auth_time, amr, client_ip)
+        ON uts.device_sessions TO uts_app;
+      GRANT INSERT (account_id, device_session_id, client_id, client_class, token_hash, dpop_jkt,
+        allowed_scopes, idle_expires_at, expires_at) ON uts.refresh_grants TO uts_app`);
     if (!legacy) {
       await owner.query('DROP TRIGGER browser_sessions_record_sign_in ON uts.browser_sessions');
       await owner.query('DROP TRIGGER refresh_grants_record_sign_in ON uts.refresh_grants');
@@ -329,3 +335,29 @@ it('records the same browser and device history with either triggers or explicit
   expect(await capture(true)).toEqual(expected);
   expect(await capture(false)).toEqual(expected);
 });
+
+it('keeps live revocations monotonic and requires a covering unblock before shortening a block', () =>
+  isolated(async db => {
+    const owner = await db.connectAsOwner();
+    await owner.query(`INSERT INTO uts.accounts (id, primary_email) VALUES ($1, 'feed@example.test')`, [accountId]);
+    const app = await db.connect('uts_app_a');
+    await app.query(`INSERT INTO uts.revocations (kind, subject_id, revoked_before, feed_expires_at)
+      VALUES ('subject', $1, now(), now() + interval '1 hour'),
+        ('blocked_account', $1, NULL, now() + interval '1 hour')`, [accountId]);
+    expect(await sqlStateOf(() => app.query('DELETE FROM uts.revocations'))).toBe('23514');
+    expect(await sqlStateOf(() => app.query(`UPDATE uts.revocations
+      SET revoked_before = revoked_before - interval '1 minute' WHERE kind = 'subject'`))).toBe('23514');
+    const shorten = sql`UPDATE uts.revocations SET feed_expires_at = now() + interval '10 minutes'
+      WHERE kind = 'blocked_account' AND subject_id = ${accountId}`;
+    await expect(new IdentityStore(app).transaction(tx => tx.execute(shorten)))
+      .rejects.toMatchObject({ sqlState: '23514' });
+    await new IdentityStore(app).transaction(async tx => {
+      await tx.execute(sql`INSERT INTO uts.revocations (kind, subject_id, feed_expires_at)
+        VALUES ('unblocked_account', ${accountId}, now() + interval '20 minutes')`);
+      const result = await tx.execute(shorten);
+      expect(result.rowCount).toBe(1);
+      const entries = await feedEntriesOfTransaction(tx);
+      expect(entries.map(entry => entry.kind)).toEqual(['blocked_account', 'unblocked_account']);
+      expect(entries[1].expiresAt - entries[0].expiresAt).toBe(600_000);
+    });
+  }));

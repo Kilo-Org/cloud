@@ -712,8 +712,11 @@ describe('table privileges', () => {
       ...['account_id', 'kind', 'details', 'audit_event_id'].map(column =>
         app(`uts.notices(${column})`, 'INSERT')
       ),
-      ...['kind', 'subject_id', 'feed_expires_at'].map(column =>
+      ...['kind', 'subject_id', 'revoked_before', 'feed_expires_at'].map(column =>
         app(`uts.revocations(${column})`, 'INSERT')
+      ),
+      ...['revoked_before', 'feed_expires_at'].map(column =>
+        app(`uts.revocations(${column})`, 'UPDATE')
       ),
       ...RETENTION_TABLES.map(table => app(`uts.${table}`, 'DELETE')),
       ...[

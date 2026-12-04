@@ -2,7 +2,8 @@ SET LOCAL ROLE uts_owner;
 --> statement-breakpoint
 GRANT INSERT (account_id, kind, details, audit_event_id) ON uts.notices TO uts_app;
 --> statement-breakpoint
-GRANT INSERT (kind, subject_id, feed_expires_at) ON uts.revocations TO uts_app;
+GRANT INSERT (kind, subject_id, revoked_before, feed_expires_at),
+  UPDATE (revoked_before, feed_expires_at) ON uts.revocations TO uts_app;
 --> statement-breakpoint
 GRANT UPDATE (delivery, claim_id, claimed_at, rounds, delivered_at, failed_at,
   recipient_email, old_email, next_attempt_at) ON uts.notices TO uts_app;
@@ -191,3 +192,40 @@ CREATE TRIGGER sign_ins_guard_retention
 BEFORE DELETE ON uts.sign_ins FOR EACH ROW
 WHEN (current_user <> 'uts_owner')
 EXECUTE FUNCTION uts.guard_sign_in_retention();
+--> statement-breakpoint
+CREATE FUNCTION uts.guard_revocation_progress() RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF NEW.kind = 'unblocked_account' AND NOT EXISTS (
+    SELECT 1 FROM uts.accounts
+    WHERE id = NEW.subject_id AND status = 'active'
+    FOR SHARE NOWAIT
+  ) THEN
+    RAISE EXCEPTION 'cannot publish an unblock for an inactive account' USING ERRCODE = '23514';
+  END IF;
+  IF TG_OP = 'UPDATE' AND (
+    NEW.revoked_before < OLD.revoked_before OR (
+      NEW.feed_expires_at < OLD.feed_expires_at AND NOT (
+        NEW.kind = 'blocked_account'
+        AND NEW.feed_expires_at = now() + interval '10 minutes'
+        AND EXISTS (
+          SELECT 1 FROM uts.revocations AS unblock
+          WHERE unblock.kind = 'unblocked_account' AND unblock.subject_id = OLD.subject_id
+            AND unblock.revoked_at = now() AND unblock.feed_expires_at > NEW.feed_expires_at
+        )
+      )
+    )
+  ) THEN
+    RAISE EXCEPTION 'revocation cutoff and expiry must not regress' USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END
+$$;
+--> statement-breakpoint
+CREATE TRIGGER revocations_validate_progress
+BEFORE INSERT OR UPDATE ON uts.revocations FOR EACH ROW
+WHEN (current_user <> 'uts_owner')
+EXECUTE FUNCTION uts.guard_revocation_progress();

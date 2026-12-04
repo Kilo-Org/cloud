@@ -70,9 +70,12 @@ The scoped rename user bearer must authorize the target session; the service tok
 for it. Both STS-capable receivers (`legacy-and-sts` and `sts-only`) admit and advertise the scoped
 arm; `legacy-only`, unset, `disabled` or an invalid mode refuse it.
 
-To roll back the shared web routes, restore the dual receiver first, then the previous Web sender
-and user issuer settings, and only then `SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT=legacy-only`.
-If scoped rename was enabled, restore its previous receiver setting as well.
+To roll back this change, restore `SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT=legacy-and-sts`: the
+receiver admits the route-scoped STS bearer again beside the shared secret the previous sender
+sends. Rolling all the way back to `legacy-only` also needs the previous Web sender and user issuer
+settings, and, if scoped rename was enabled, restore its receiver selector
+(`SESSION_INGEST_UTS_RENAME_NOTIFY`) before switching to `legacy-only`: under `legacy-only`
+`renameArm` returns `refuse` and the rename POST answers 401.
 
 ## Cloud Agent Next caller credentials
 

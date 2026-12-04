@@ -1,5 +1,5 @@
 {
-  "id": "98c5fe44-b105-417f-9001-0756216b684a",
+  "id": "7ca66fe0-fed4-444c-86c1-6507944e2622",
   "prevId": "fe89403f-895a-45a6-bc6f-41ec3496a93c",
   "version": "7",
   "dialect": "postgresql",
@@ -5629,6 +5629,10 @@
       },
       "policies": {},
       "checkConstraints": {
+        "revocations_not_in_future": {
+          "name": "revocations_not_in_future",
+          "value": "\"uts\".\"revocations\".\"revoked_at\" <= now()"
+        },
         "revocations_subject_id_check": {
           "name": "revocations_subject_id_check",
           "value": "((length(subject_id) >= 1) AND (length(subject_id) <= 255))"

@@ -32,7 +32,7 @@ import {
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { shardAccessTokenKeys } from './account/bearer';
-import { handleAccountCheckRequest, replicaAccountCheck } from './account/check';
+import { handleAccountCheckRequest, primaryAccountEmailCheck, replicaAccountCheck } from './account/check';
 import { handleGrantsLiveRequest, identityStoreGrantsLive } from './grants/live';
 import { isBrowserSessionPath } from './bff/routes';
 import { webClientKeys } from './bff/client-auth';
@@ -622,6 +622,9 @@ export async function handleRequest(
     serviceTokens: mint.serviceTokens,
     canary,
     check: replica === undefined ? null : replicaAccountCheck(replica.connectionString, ctx),
+    emailExists: config.webBrowserSignIn && env.IDENTITY_STORE
+      ? primaryAccountEmailCheck(env.IDENTITY_STORE.connectionString, ctx)
+      : undefined,
   });
   if (accountCheck !== null) return accountCheck;
   const grantsLive = await handleGrantsLiveRequest(request, pathname, {

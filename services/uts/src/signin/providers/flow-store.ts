@@ -96,7 +96,10 @@ export async function readFlow(
   provider: CompleteFlowInput['provider']
 ) {
   const [flow] = await db
-    .select({ intent: f.intent, returnTo: f.returnTo, connection: ssoConnections.workosConnectionId })
+    .select({
+      intent: f.intent, returnTo: f.returnTo, connection: ssoConnections.workosConnectionId,
+      organization: ssoConnections.workosOrganizationId, appOrganizationId: ssoConnections.orgId,
+    })
     .from(f)
     .leftJoin(ssoConnections, and(eq(ssoConnections.id, f.ssoConnectionId), eq(ssoConnections.status, 'active')))
     .where(and(

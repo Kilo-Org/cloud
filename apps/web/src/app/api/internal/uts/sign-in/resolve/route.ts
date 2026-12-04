@@ -1,4 +1,5 @@
-import { verifyServiceToken, webStsDeployment } from '@/lib/internal-api-auth';
+import { verifyServiceToken, webStsDeployment, type WebStsDeployment } from '@/lib/internal-api-auth';
+import { createOrUpdateUser } from '@/lib/user';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
 import {
   kilocode_users as users, passkey_credentials as passkeys, user_auth_provider as methods,
@@ -18,10 +19,10 @@ import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { getWebCopyRpId, webAccountCopyEnabled } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
 import { webCopySubject } from '@kilocode/web-shared/lib/uts-bff/account-import-marker';
 import { webMirrorAccountOperator } from '@kilocode/web-shared/lib/uts-bff/account-operator';
+import { utsAuthMethodProofSchema } from '@kilocode/web-shared/lib/uts-bff/auth-method-proof';
 import { loadWebAccountMirror } from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
 import {
-  advanceUserAuthorityVersion, credentialRemovalAuthorityEvent, enqueueUserAuthority,
-  readUserAuthorityVersion, withWebAuthorityWriter,
+  advanceUserAuthorityVersion, readUserAuthorityVersion, withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { and, eq, ne, or, sql } from 'drizzle-orm';
 
@@ -63,88 +64,90 @@ async function pendingAuthority(tx: DrizzleTransaction, subject: string) {
   return pending !== undefined;
 }
 
-class MailboxImportRollback extends Error {
-  constructor(readonly result: typeof refused | typeof retry) {
-    super(result.outcome);
-  }
-}
-
-async function enrollMailbox(email: string): Promise<UtsSignInResolveResponse> {
-  const operator = webMirrorAccountOperator();
-  if (!operator) return retry;
-  let attempted: { subject: string; version: number } | undefined;
-  try {
-    return await withWebAuthorityWriter(async tx => {
-      const candidates = await tx.select({ id: users.id, email: users.google_user_email })
-        .from(users).where(primaryMailboxIndex(email)).orderBy(users.id).limit(2).for('update');
-      if (candidates.length === 0) return missing;
-      if (candidates.length !== 1 || getDeliveredEmailAddress(candidates[0].email) !== email) return refused;
-      const subject = candidates[0].id;
-      const user = await tx.query.kilocode_users.findFirst({
-        where: and(eq(users.id, subject), webCopySubject(users.id, users.is_bot)),
-        columns: { blocked_at: true, blocked_reason: true, account_deletion_requested_at: true },
-      });
-      if (!user || isBlockedAccount(user) || user.account_deletion_requested_at) return refused;
-      const version = await readUserAuthorityVersion(tx, subject);
-      if (version?.deleted || version?.mailboxUnconfirmed) return refused;
-      if (await pendingAuthority(tx, subject)) return retry;
-      const correction = await tx.query.uts_mailbox_proof_corrections.findFirst({
-        where: eq(uts_mailbox_proof_corrections.user_id, subject), columns: { id: true },
-      });
-      const domain = getLowerDomainFromEmail(email);
-      if (correction || !domain || (await resolveSsoAuthorityForDomain(domain, tx)).status !== 'not_required')
-        return refused;
-      const inserted = await tx.insert(methods).values({
-        provider: 'email', provider_account_id: email, kilo_user_id: subject, email, avatar_url: '',
-      }).onConflictDoNothing().returning({ owner: methods.kilo_user_id });
-      if (inserted.length === 0) {
-        const existing = await tx.query.user_auth_provider.findFirst({
-          where: and(eq(methods.provider, 'email'), eq(methods.provider_account_id, email)),
-          columns: { kilo_user_id: true, email: true },
-        });
-        if (existing?.kilo_user_id !== subject || getDeliveredEmailAddress(existing.email) !== email)
-          return refused;
-      } else {
-        await advanceUserAuthorityVersion(tx, subject);
-      }
-      const source = await loadWebAccountMirror(subject, undefined, tx);
-      if (source.outcome !== 'snapshot' || source.snapshot.status !== 'active' ||
-        !source.snapshot.verified_identities.some(row => row.provider === 'email' && row.provider_subject === email))
-        throw new MailboxImportRollback(source.outcome === 'temporarily_unavailable' ? retry : refused);
-      if (inserted.length !== 0) attempted = { subject, version: source.snapshot.source_version };
-      const { result } = await operator.deliverAccountImport(source.snapshot);
-      if (result.outcome === 'imported' || result.outcome === 'already_imported')
-        return { outcome: 'ready', accountId: subject };
-      if (result.outcome === 'unavailable') throw new MailboxImportRollback(retry);
-      attempted = undefined;
-      throw new MailboxImportRollback(result.outcome === 'retry_later' ||
-        (result.outcome === 'refused' && result.error === 'stale') ? retry : refused);
+async function enrollMailbox(email: string): Promise<{ id: string } | typeof missing | typeof refused | typeof retry> {
+  return withWebAuthorityWriter(async tx => {
+    const candidates = await tx.select({ id: users.id, email: users.google_user_email })
+      .from(users).where(primaryMailboxIndex(email)).orderBy(users.id).limit(2).for('update');
+    if (candidates.length === 0) return missing;
+    if (candidates.length !== 1 || getDeliveredEmailAddress(candidates[0].email) !== email) return refused;
+    const { id } = candidates[0];
+    const user = await tx.query.kilocode_users.findFirst({
+      where: and(eq(users.id, id), webCopySubject(users.id, users.is_bot)),
+      columns: { blocked_at: true, blocked_reason: true, account_deletion_requested_at: true },
     });
-  } catch (error) {
-    if (attempted) {
-      const { subject, version } = attempted;
-      await withWebAuthorityWriter(async tx => {
-        await tx.select({ id: users.id }).from(users).where(eq(users.id, subject)).for('update');
-        const [live] = await tx.select({ id: methods.kilo_user_id }).from(methods).where(and(
-          eq(methods.kilo_user_id, subject), eq(methods.provider, 'email'), eq(methods.provider_account_id, email)
-        ));
-        await advanceUserAuthorityVersion(tx, subject, { newerThan: version });
-        if (!live) {
-          await enqueueUserAuthority(tx, subject, credentialRemovalAuthorityEvent(
-            { kind: 'identity', provider: 'email', provider_subject: email }, 'system:mailbox-copy'
-          ));
-        }
-      });
+    if (!user || isBlockedAccount(user) || user.account_deletion_requested_at) return refused;
+    const version = await readUserAuthorityVersion(tx, id);
+    if (version?.deleted || version?.mailboxUnconfirmed) return refused;
+    if (await pendingAuthority(tx, id)) return retry;
+    const correction = await tx.query.uts_mailbox_proof_corrections.findFirst({
+      where: eq(uts_mailbox_proof_corrections.user_id, id), columns: { id: true },
+    });
+    const domain = getLowerDomainFromEmail(email);
+    if (correction || !domain || (await resolveSsoAuthorityForDomain(domain, tx)).status !== 'not_required')
+      return refused;
+    const inserted = await tx.insert(methods).values({
+      provider: 'email', provider_account_id: email, kilo_user_id: id, email, avatar_url: '',
+    }).onConflictDoNothing().returning({ owner: methods.kilo_user_id });
+    if (inserted.length !== 0) {
+      await advanceUserAuthorityVersion(tx, id);
+      return { id };
     }
-    if (error instanceof MailboxImportRollback) return error.result;
-    throw error;
-  }
+    const existing = await tx.query.user_auth_provider.findFirst({
+      where: and(eq(methods.provider, 'email'), eq(methods.provider_account_id, email)),
+      columns: { kilo_user_id: true, email: true },
+    });
+    return existing?.kilo_user_id === id && getDeliveredEmailAddress(existing.email) === email ? { id } : refused;
+  });
 }
 
-async function resolve(input: UtsSignInResolveRequest): Promise<UtsSignInResolveResponse> {
-  if (input.provider === 'email') return enrollMailbox(getDeliveredEmailAddress(input.subject));
+type WorkosSignup = Extract<UtsSignInResolveRequest, { provider: 'workos' }>;
+
+async function provisionWorkos(input: WorkosSignup, environment: WebStsDeployment['environment']) {
+  const email = getDeliveredEmailAddress(input.email);
+  if (getLowerDomainFromEmail(email) !== input.domain) return refused;
+  const policy = await resolveSsoAuthorityForDomain(input.domain);
+  if (policy.status !== 'required' || policy.sourceOrganizationId !== input.appOrganizationId) return refused;
+  const proof = utsAuthMethodProofSchema.parse({
+    provider: 'workos',
+    providerAccountId: input.subject,
+    subject: input.subject,
+    issuer: 'https://api.workos.com/',
+    clientId: input.clientId,
+    verifiedEmail: null,
+    workosConnectionId: input.connection,
+    workosOrganizationId: input.organization,
+    observedAt: new Date().toISOString(),
+    sourceEnvironment: environment,
+  });
+  const result = await createOrUpdateUser({
+    provider: 'workos',
+    provider_account_id: input.subject,
+    google_user_email: email,
+    google_user_name: '',
+    google_user_image_url: '',
+    hosted_domain: input.domain,
+  }, undefined, false, input.clientIp ? new Headers({ 'x-forwarded-for': input.clientIp }) : undefined,
+  undefined, undefined, undefined, undefined, {
+    newAccountOnly: true,
+    ssoSignup: { organizationId: input.appOrganizationId, domain: input.domain, proof },
+  });
+  if (result.success) return { id: result.user.id };
+  if (result.error === 'EMAIL-ALREADY-USED') {
+    const raced = await db.query.user_auth_provider.findFirst({
+      where: exactKey(input), columns: { kilo_user_id: true },
+    });
+    return raced ? { id: raced.kilo_user_id } : emailInUse;
+  }
+  return result.error === 'SIGNUP-UNAVAILABLE' ? retry : refused;
+}
+
+async function resolve(input: UtsSignInResolveRequest, environment: WebStsDeployment['environment']): Promise<UtsSignInResolveResponse> {
   let id: string | undefined;
-  if (input.provider === 'passkey') {
+  if (input.provider === 'email') {
+    const enrolled = await enrollMailbox(getDeliveredEmailAddress(input.subject));
+    if ('outcome' in enrolled) return enrolled;
+    id = enrolled.id;
+  } else if (input.provider === 'passkey') {
     if (input.rpId !== getWebCopyRpId()) return refused;
     const key = await db.query.passkey_credentials.findFirst({
       where: eq(passkeys.credential_id, input.subject), columns: { kilo_user_id: true },
@@ -160,6 +163,11 @@ async function resolve(input: UtsSignInResolveRequest): Promise<UtsSignInResolve
     }
     if (input.provider === 'linkedin' && method) return refused;
     id = method?.kilo_user_id;
+    if (id === undefined && input.provider === 'workos') {
+      const provisioned = await provisionWorkos(input, environment);
+      if ('outcome' in provisioned) return provisioned;
+      id = provisioned.id;
+    }
   }
   if (id === undefined) return missing;
   const subject = id;
@@ -176,11 +184,11 @@ async function resolve(input: UtsSignInResolveRequest): Promise<UtsSignInResolve
     };
   } else {
     const exact = snapshot.verified_identities.some(row => row.provider === input.provider &&
-      row.provider_subject === input.subject);
+      row.provider_subject === (input.provider === 'email' ? getDeliveredEmailAddress(input.subject) : input.subject));
     if (!exact) return refused;
     const sso = snapshot.sso_authority;
     if (input.provider === 'workos') {
-      if (sso === null || sso.workos_connection_id !== input.connection ||
+      if (sso === null || sso.app_organization_id !== input.appOrganizationId || sso.workos_connection_id !== input.connection ||
         sso.workos_organization_id !== input.organization || getLowerDomainFromEmail(snapshot.primary_email) !== input.domain) return refused;
     } else if (sso !== null) return refused;
   }
@@ -227,7 +235,7 @@ export async function POST(request: Request): Promise<Response> {
   if (!parsed.success) return Response.json({ error: 'invalid_request' }, { status: 400, headers });
   if (!webAccountCopyEnabled()) return new Response(null, { status: 404, headers });
   try {
-    return Response.json(await resolve(parsed.data), { headers });
+    return Response.json(await resolve(parsed.data, deployment.environment), { headers });
   } catch {
     return Response.json(retry, { status: 503, headers });
   }

@@ -69,6 +69,10 @@ export const UtsSignInResolveRequestSchema = z.union([
     connection: ExactSubject,
     organization: ExactSubject,
     domain: z.string().min(1).max(253),
+    email: z.email().max(254),
+    appOrganizationId: z.uuid(),
+    clientId: ExactSubject,
+    clientIp: z.union([z.ipv4(), z.ipv6()]).optional(),
   }),
   z.strictObject({
     provider: z.literal('passkey'),

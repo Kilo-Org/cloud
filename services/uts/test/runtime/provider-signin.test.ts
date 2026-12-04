@@ -292,8 +292,9 @@ describe('provider routes', () => {
     const email = 'matched-user@example.test';
     const connection = provider === 'workos' ? 'conn_test' : null;
     const organization = provider === 'workos' ? 'org_test' : null;
+    const appOrganizationId = provider === 'workos' ? crypto.randomUUID() : null;
     const { methods, calls } = methodsWith({
-      readFlow: async () => ({ intent: 'sign_in', returnTo: webReturnTo(), connection }),
+      readFlow: async () => ({ intent: 'sign_in', returnTo: webReturnTo(), connection, organization, appOrganizationId }),
       localSignInOwner: async () => undefined,
     });
     const resolve = vi.fn(async () => ({ outcome: 'email_in_use' as const }));
@@ -313,7 +314,8 @@ describe('provider routes', () => {
     expect(html).not.toContain(email);
     expect(calls).toEqual([]);
     expect(resolve).toHaveBeenCalledExactlyOnceWith(provider === 'workos'
-      ? { provider, subject: 'unknown-subject', connection, organization, domain: 'example.test' }
+      ? { provider, subject: 'unknown-subject', connection, organization, domain: 'example.test', email,
+          appOrganizationId, clientId: 'client_workos', clientIp: undefined }
       : { provider, subject: 'unknown-subject', emailHint: email });
   });
 

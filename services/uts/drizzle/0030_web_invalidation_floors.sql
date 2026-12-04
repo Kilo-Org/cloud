@@ -5,6 +5,8 @@ CREATE TABLE "uts"."web_invalidation_floors" (
 	CONSTRAINT "web_invalidation_floors_version_check" CHECK ("uts"."web_invalidation_floors"."source_version" BETWEEN 0 AND 9007199254740991)
 );
 --> statement-breakpoint
+ALTER TABLE "uts"."revocations" ADD CONSTRAINT "revocations_not_in_future" CHECK ("uts"."revocations"."revoked_at" <= now());
+--> statement-breakpoint
 GRANT SELECT, INSERT, UPDATE(source_version, operation_id) ON uts.web_invalidation_floors TO uts_app;
 --> statement-breakpoint
 GRANT SELECT ON uts.web_invalidation_floors TO uts_import;
@@ -86,3 +88,78 @@ CREATE POLICY web_managed_passkeys ON uts.passkey_credentials
 AS RESTRICTIVE FOR INSERT TO uts_app WITH CHECK (EXISTS (
   SELECT 1 FROM uts.accounts AS account WHERE account.id = account_id AND account.imported_at IS NULL
 ));
+--> statement-breakpoint
+ALTER POLICY sign_in_methods_authority_remove ON uts.sign_in_methods USING (
+  provider = 'email' OR legacy_credential_ref IS NOT NULL OR EXISTS (
+    SELECT 1 FROM uts.accounts AS account WHERE account.id = account_id AND account.imported_at IS NOT NULL
+  )
+);
+--> statement-breakpoint
+ALTER POLICY passkey_credentials_authority_remove ON uts.passkey_credentials USING (
+  imported_at IS NOT NULL OR EXISTS (
+    SELECT 1 FROM uts.accounts AS account WHERE account.id = account_id AND account.imported_at IS NOT NULL
+  )
+);
+--> statement-breakpoint
+CREATE OR REPLACE FUNCTION uts.guard_authority_credential_delete() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  authority_ref bytea;
+  removed_mailbox text;
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM uts.accounts WHERE id = OLD.account_id) THEN
+    RETURN NULL;
+  END IF;
+  IF TG_TABLE_NAME = 'passkey_credentials' THEN
+    authority_ref := sha256('passkey:'::bytea || OLD.credential_id);
+  ELSE
+    authority_ref := coalesce(OLD.legacy_credential_ref,
+      sha256(convert_to('identity:' || OLD.provider::text || ':' || OLD.provider_subject, 'UTF8')));
+    IF OLD.provider = 'email' THEN
+      removed_mailbox := OLD.provider_subject;
+    END IF;
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM uts.subject_operations AS receipt
+    JOIN uts.credential_removal_fences AS fence ON fence.subject = receipt.target
+      AND fence.target_ref = receipt.credential_target_ref AND fence.source_version >= receipt.source_version
+    JOIN uts.revocations AS feed ON feed.kind = 'subject' AND feed.subject_id = receipt.target
+      AND feed.revoked_at = now()
+    JOIN uts.audit_events AS event ON event.account_id = receipt.target AND event.created_at = now()
+      AND event.txid = pg_current_xact_id() AND event.event_type = 'ai.kilo.uts.credential_removal.synced'
+      AND event.event #>> '{data,attributes,operationId}' = receipt.operation_id::text
+    WHERE receipt.target = OLD.account_id AND receipt.operation = 'credential_removal_sync'
+      AND receipt.created_at = now()
+      AND (receipt.credential_target_ref = authority_ref OR fence.effective_ref = authority_ref)
+  ) THEN
+    RETURN NULL;
+  END IF;
+
+  IF removed_mailbox IS NOT NULL AND EXISTS (
+    SELECT 1 FROM uts.subject_operations AS receipt
+    JOIN uts.accounts AS account ON account.id = receipt.target AND account.email_version = receipt.source_version
+    WHERE receipt.target = OLD.account_id AND receipt.operation = 'email_sync' AND receipt.created_at = now()
+      AND ((account.primary_email <> removed_mailbox AND EXISTS (
+        SELECT 1 FROM uts.audit_events AS event
+        WHERE event.account_id = account.id AND event.created_at = now() AND event.txid = pg_current_xact_id()
+          AND event.event_type = 'ai.kilo.uts.primary_email.synced'
+          AND event.event #>> '{data,attributes,operationId}' = receipt.operation_id::text
+      )) OR (account.primary_email = removed_mailbox AND EXISTS (
+        SELECT 1 FROM uts.pending_mailbox_moves AS pending
+        WHERE pending.subject = account.id AND pending.primary_email = removed_mailbox
+          AND pending.source_version = receipt.source_version
+      ) AND (EXISTS (
+        SELECT 1 FROM uts.unconfirmed_mailbox_receipts AS mailbox
+        WHERE mailbox.operation_id = receipt.operation_id AND mailbox.subject = account.id
+      ) OR EXISTS (
+        SELECT 1 FROM uts.authority_hold_effects AS effect JOIN uts.authority_holds AS hold USING (intent_id)
+        WHERE effect.operation_id = receipt.operation_id AND effect.effect_kind = 'email'
+          AND effect.settled_result IS NOT NULL AND hold.subject = account.id
+      ))))
+  ) THEN
+    RETURN NULL;
+  END IF;
+  RAISE EXCEPTION 'credential deletion requires the matching authority operation' USING ERRCODE = '23514';
+END
+$$;

@@ -156,6 +156,9 @@ it('publishes the new block and unblock feed entries across repeated cycles', as
   }
   await expect(sqlStateOf(() => owner.query(`update uts.revocations set revoked_at = revoked_at - interval '1 second'
     where subject_id = $1 and kind = 'unblocked_account'`, [id]))).resolves.toBe('40001');
+  await expect(sqlStateOf(() => owner.query(`insert into uts.revocations (kind, subject_id, revoked_at, feed_expires_at)
+    values ('blocked_account',$1,now() + interval '1 minute',now() + interval '20 minutes')`,
+  [`future-${id}`]))).resolves.toBe('23514');
 });
 
 it('binds a WorkOS subject to the matching verified domain, connection and membership', async () => {
@@ -308,6 +311,36 @@ it('refuses UTS-native passkey enrollment on an imported account', async () => {
     credentialId: randomBytes(32), publicKey: Buffer.from([1, 2, 3]), signCount: 0n,
     aaguid: null, transports: ['internal'], backupEligible: false, backedUp: false, name: 'New key',
   }))).toEqual({ outcome: 'account_managed_by_web' });
+});
+
+it('removes a native exact overlap after Web unlink even if the link was never copied', async () => {
+  const first = account();
+  const subject = first.app_user_id;
+  const key = randomUUID();
+  expect(await write(first)).toMatchObject({ outcome: 'imported' });
+  await owner.query(`insert into uts.sign_in_methods (account_id, provider, provider_subject)
+    values ($1,'github',$2)`, [subject, key]);
+  const appStore = new IdentityStore(await db.connect('uts_app_a'));
+  const methods = identityStoreProviderSignIn(appStore);
+  expect(await methods.localSignInOwner('github', key)).toBe(subject);
+  expect(await identityStoreSubjects(appStore).syncCredentialRemoval({
+    workload: 'web', environment: 'development', request: {
+      operation_id: randomUUID(), subject, actor: 'system:web', source_version: 101,
+      credential: { kind: 'identity', provider: 'github', provider_subject: key },
+      assurance: { kind: 'not_attested' },
+    },
+  })).toMatchObject({ outcome: 'applied', feedEntries: expect.arrayContaining([expect.objectContaining({ kind: 'subject', id: subject })]) });
+  expect(await methods.localSignInOwner('github', key)).toBeUndefined();
+  const stateHash = randomBytes(32);
+  const binderHash = randomBytes(32);
+  await expect(methods.startFlow({ environment: 'development', provider: 'github', stateHash,
+    binderHash, intent: { kind: 'sign_in' }, ssoDomain: null, returnTo: '/signin/done' }))
+    .resolves.toMatchObject({ outcome: 'started' });
+  await expect(methods.completeFlow({ environment: 'development', provider: 'github', stateHash, binderHash,
+    identity: { subject: key, email: first.primary_email, emailProven: true,
+      workosConnectionId: null, workosOrganizationId: null }, sessionTokenHash: randomBytes(32),
+    network: { userAgent: null, clientIp: null, asn: null, country: null, city: null },
+  })).resolves.toMatchObject({ outcome: 'account_missing' });
 });
 
 it('adopts an exact overlapping method and republishes subject revocation for each Web removal', async () => {

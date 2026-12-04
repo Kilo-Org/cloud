@@ -167,7 +167,10 @@ export type ProviderSignInStore = {
     stateHash: Uint8Array,
     binderHash: Uint8Array,
     provider: FlowProvider
-  ): Promise<{ intent: 'sign_in' | 'link'; returnTo: string; connection: string | null } | null>;
+  ): Promise<{
+    intent: 'sign_in' | 'link'; returnTo: string; connection: string | null;
+    organization: string | null; appOrganizationId: string | null;
+  } | null>;
   completeFlow(input: CompleteFlowInput): Promise<CompleteFlowResult>;
   localSignInOwner(provider: FlowProvider | 'email', subject: string): Promise<string | undefined>;
   startEmail(input: StartEmailInput): Promise<StartEmailResult>;

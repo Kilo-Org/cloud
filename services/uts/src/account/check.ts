@@ -1,7 +1,9 @@
 import {
   AccountCheckAnswerSchema,
   AccountCheckRequestSchema,
+  AccountEmailExistsRequestSchema,
   UTS_ACCOUNT_CHECK_PATH,
+  UTS_ACCOUNT_EMAIL_EXISTS_PATH,
   UTS_ACCOUNT_CHECK_SCOPE,
   UTS_INTERNAL_WORKLOADS,
   type AccountCheckAnswer,
@@ -54,12 +56,25 @@ export function replicaAccountCheck(
     });
 }
 
+export function primaryAccountEmailCheck(connectionString: string, context: WaitUntil): AccountCheckRead {
+  return email => withIdentityStore(connectionString, context, async store => {
+    const row = await store.maybeOne({
+      text: `SELECT EXISTS (SELECT 1 FROM uts.accounts
+        WHERE status IN ('active', 'blocked') AND lower(btrim(primary_email)) = $1) AS exists`,
+      values: [email],
+    }, ExistsRowSchema);
+    if (row === null) throw new Error('the account check returned no row');
+    return row.exists;
+  });
+}
+
 export type AccountCheckDeps = {
   serviceTokens: ServiceTokenVerifier;
   /** The production canary: whether the one configured app user id is the only one admitted. */
   canary: AccountCanary;
   /** Null until the environment binds the read-replica config. */
   check: AccountCheckRead | null;
+  emailExists?: AccountCheckRead;
 };
 
 function unavailable(retryAfterSeconds: number): Response {
@@ -78,7 +93,8 @@ export async function handleAccountCheckRequest(
   pathname: string,
   deps: AccountCheckDeps
 ): Promise<Response | null> {
-  if (pathname !== UTS_ACCOUNT_CHECK_PATH) return null;
+  const byEmail = pathname === UTS_ACCOUNT_EMAIL_EXISTS_PATH;
+  if (!byEmail && pathname !== UTS_ACCOUNT_CHECK_PATH) return null;
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
   }
@@ -112,17 +128,26 @@ export async function handleAccountCheckRequest(
     );
     return refused();
   }
-  if (deps.check === null) return unavailable(NO_VERIFIER_RETRY_SECONDS);
+  const read = byEmail ? deps.emailExists : deps.check;
+  if (!read) return unavailable(NO_VERIFIER_RETRY_SECONDS);
   const body: unknown = await request.json().catch(() => undefined);
-  const parsed = AccountCheckRequestSchema.safeParse(body);
-  if (!parsed.success) return jsonResponse({ error: 'invalid_request' }, 400);
-  if (!accountCanaryAdmits(deps.canary, parsed.data.app_user_id)) {
-    logAccountCanaryRefused(UTS_ACCOUNT_CHECK_SCOPE);
-    return accountCanaryRefused();
+  let key: string;
+  if (byEmail) {
+    const parsed = AccountEmailExistsRequestSchema.safeParse(body);
+    if (!parsed.success) return jsonResponse({ error: 'invalid_request' }, 400);
+    key = parsed.data.email;
+  } else {
+    const parsed = AccountCheckRequestSchema.safeParse(body);
+    if (!parsed.success) return jsonResponse({ error: 'invalid_request' }, 400);
+    key = parsed.data.app_user_id;
+    if (!accountCanaryAdmits(deps.canary, key)) {
+      logAccountCanaryRefused(UTS_ACCOUNT_CHECK_SCOPE);
+      return accountCanaryRefused();
+    }
   }
   let exists: boolean;
   try {
-    exists = await deps.check(parsed.data.app_user_id);
+    exists = await read(key);
   } catch (error) {
     if (!(error instanceof IdentityStoreError)) throw error;
     // The log names the failure kind and the SQLSTATE, never the id or any row value.
@@ -138,5 +163,5 @@ export async function handleAccountCheckRequest(
       : jsonResponse({ error: 'server_error' }, 500);
   }
   const answer: AccountCheckAnswer = { exists };
-  return jsonResponse(AccountCheckAnswerSchema.parse(answer), 200);
+  return jsonResponse(AccountCheckAnswerSchema.parse(answer), 200, { 'Cache-Control': 'no-store' });
 }

@@ -232,6 +232,12 @@ import type * as PostHogModule from '@kilocode/web-shared/lib/posthog';
 import type * as BouncerClient from '@kilocode/web-shared/lib/bouncer/client';
 import type * as EmailModule from '@kilocode/web-shared/lib/email';
 
+const mockUtsEmailExists = jest.fn<Promise<boolean | null>, [string]>();
+jest.mock('@kilocode/web-shared/lib/uts-bff/account-operator', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/account-operator'),
+  webMirrorAccountOperator: () => ({ emailExists: mockUtsEmailExists }),
+}));
+
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/config.server'),
   BOUNCER_URL: 'https://bouncer.example.com',
@@ -978,6 +984,7 @@ describe('User', () => {
     beforeEach(() => {
       mockRecordAffiliateAttributionAndQueueParentEvent.mockResolvedValue(null);
       mockSignupDecide.mockReset().mockResolvedValue({ enforced: false, flags: [] });
+      mockUtsEmailExists.mockReset().mockResolvedValue(false);
       jest.mocked(createStripeCustomer).mockClear();
       jest.mocked(deleteStripeCustomer).mockClear();
     });
@@ -987,7 +994,9 @@ describe('User', () => {
     });
 
     it('commits the first-link copy marker without calling an unavailable UTS', async () => {
-      jest.replaceProperty(process, 'env', { ...process.env, UTS_WEB_ACCOUNT_COPY: 'on' });
+      jest.replaceProperty(process, 'env', {
+        ...process.env, UTS_WEB_ACCOUNT_COPY: 'on', UTS_BROWSER_SESSIONS: 'off',
+      });
       const fetch = jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('offline'));
       const email = 'copy-new-account@example.test';
       const created = await createOrUpdateUser(
@@ -1015,9 +1024,32 @@ describe('User', () => {
         expect(link?.provider_account_id).toBe(email);
         expect(marker).toMatchObject({ status: 'pending', source_version: expect.any(Number) });
         expect(fetch).not.toHaveBeenCalled();
+        expect(mockUtsEmailExists).not.toHaveBeenCalled();
       } finally {
         await clearUtsCopyFixtures([created.user.id]);
       }
+    });
+
+    it.each([
+      [true, 'EMAIL-ALREADY-USED'],
+      [null, 'SIGNUP-UNAVAILABLE'],
+    ] as const)('does not create an account when the issuer email lookup returns %p', async (exists, error) => {
+      jest.replaceProperty(process, 'env', { ...process.env, UTS_BROWSER_SESSIONS: 'on' });
+      mockUtsEmailExists.mockResolvedValue(exists);
+      const email = `copy-conflict-${exists}@example.test`;
+      const result = await createOrUpdateUser({
+        google_user_email: email.toUpperCase(),
+        google_user_name: 'Copy Fixture',
+        google_user_image_url: '',
+        hosted_domain: null,
+        provider: 'email',
+        provider_account_id: email,
+      }, undefined, true, new Headers({ 'x-forwarded-for': '203.0.113.91' }));
+      expect(result).toEqual({ success: false, error });
+      expect(mockUtsEmailExists).toHaveBeenCalledWith(email);
+      expect(createStripeCustomer).not.toHaveBeenCalled();
+      expect(await db.query.kilocode_users.findFirst({ where: eq(kilocode_users.normalized_email, email) }))
+        .toBeUndefined();
     });
 
     it('refuses a native signup without verified admission before creating a Stripe customer or user', async () => {

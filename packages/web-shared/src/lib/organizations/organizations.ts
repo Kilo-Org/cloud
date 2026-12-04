@@ -528,7 +528,7 @@ export async function lockOrganizationMembershipMutation(
 export async function addSsoUserToOrganization(
   organizationId: Organization['id'],
   userId: User['id'],
-  options?: { isNewUser?: boolean; invitationToken?: string }
+  options?: { isNewUser?: boolean; invitationToken?: string; tx?: DrizzleTransaction }
 ): Promise<boolean> {
   const canJoin = async (tx: DrizzleTransaction) => {
     await lockOrganizationMembershipMutation(tx, organizationId, userId);
@@ -622,6 +622,7 @@ export async function addSsoUserToOrganization(
     return added;
   };
 
+  if (options?.tx) return join(options.tx);
   if (!webAuthorityEnabled()) return db.transaction(join);
   // Avoid waiting on the authority fence for no-op sign-ins. Recheck under the
   // membership lock after admission because membership or eligibility can change.

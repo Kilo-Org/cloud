@@ -1216,6 +1216,7 @@ export const revocations = uts.table(
     index('revocations_feed_expires_idx').using('btree', table.feedExpiresAt),
     index('revocations_revoked_at_idx').using('btree', table.revokedAt),
     unique('revocations_kind_subject_key').on(table.kind, table.subjectId),
+    check('revocations_not_in_future', sql`${table.revokedAt} <= now()`),
     check(
       'revocations_subject_id_check',
       sql`((length(subject_id) >= 1) AND (length(subject_id) <= 255))`

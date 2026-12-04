@@ -25,6 +25,11 @@ import {
   isUtsAccountImportScrubEnabled,
   webAccountCopyEnabled,
 } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
+import { webMirrorAccountOperator } from '@kilocode/web-shared/lib/uts-bff/account-operator';
+import { utsBrowserSessionEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { addSsoUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
+import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import type { UtsAuthMethodObservation } from '@kilocode/web-shared/lib/uts-bff/auth-method-proof';
 import { scrubUtsAccountImport } from '@kilocode/web-shared/lib/uts-bff/account-import-outbox';
 import { removeUserClaudeBillingGrants } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
 import { clearOpenAiChatGptConnection } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
@@ -321,6 +326,7 @@ export type CreateOrUpdateUserOptions = {
    */
   resolveEmailProof?: () => Promise<boolean>;
   newAccountOnly?: true;
+  ssoSignup?: { organizationId: string; domain: string; proof: UtsAuthMethodObservation };
 };
 
 /**
@@ -927,6 +933,11 @@ export async function createOrUpdateUser(
       method: args.provider,
     });
   }
+  if (utsBrowserSessionEnvironment() !== null) {
+    const exists = await webMirrorAccountOperator()?.emailExists(getDeliveredEmailAddress(args.google_user_email));
+    if (exists === true) return failureResult('EMAIL-ALREADY-USED');
+    if (exists !== false) return failureResult('SIGNUP-UNAVAILABLE');
+  }
   const newUserId = turnstile_guid ?? randomUUID();
 
   // New user creation path — Stripe customer is created before the DB
@@ -972,6 +983,12 @@ export async function createOrUpdateUser(
   let caughtError: unknown;
   try {
     const writeSignup = async (tx: DrizzleTransaction): Promise<TxResult> => {
+      const sso = options.ssoSignup;
+      if (sso) {
+        const authority = await resolveSsoAuthorityForDomain(sso.domain, tx);
+        if (authority.status !== 'required' || authority.sourceOrganizationId !== sso.organizationId)
+          return failureResult('SYSTEM_ERROR');
+      }
       const dedupResult = await checkNormalizedEmailUnique(
         args.google_user_email,
         newUser.normalized_email,
@@ -999,7 +1016,10 @@ export async function createOrUpdateUser(
         email: args.google_user_email,
         display_name: args.display_name ?? null,
         hosted_domain: args.hosted_domain,
+        ...(sso ? { uts_import_proof: sso.proof } : {}),
       });
+      if (sso && !(await addSsoUserToOrganization(sso.organizationId, inserted.id, { isNewUser: true, tx })))
+        tx.rollback();
 
       if (webAccountCopyEnabled() && args.provider !== 'fake-login') {
         await advanceUserAuthorityVersion(tx, inserted.id);

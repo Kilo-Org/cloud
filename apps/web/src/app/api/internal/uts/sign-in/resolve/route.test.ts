@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { eq, inArray } from 'drizzle-orm';
-import { kilocode_users, user_auth_provider, uts_web_authority_outbox, uts_web_authority_versions } from '@kilocode/db/schema';
+import { kilocode_users, organizations, organization_memberships, user_auth_provider,
+  uts_account_import_outbox, uts_web_authority_outbox, uts_web_authority_versions } from '@kilocode/db/schema';
 import type { AccountImportDelivery, WebMirrorImportRequest } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { defineTestUserInsert } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -15,10 +16,15 @@ jest.mock('@/lib/internal-api-auth', () => ({
 const mockSend = jest.fn<Promise<AccountImportDelivery>, [WebMirrorImportRequest]>();
 jest.mock('@kilocode/web-shared/lib/uts-bff/account-operator', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/account-operator'),
-  webMirrorAccountOperator: () => ({ deliverAccountImport: mockSend }),
+  webMirrorAccountOperator: () => ({ deliverAccountImport: mockSend, emailExists: async () => false }),
+}));
+jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
+  createStripeCustomer: async () => ({ id: 'cus_resolver_fixture' }),
+  deleteStripeCustomer: async () => {},
 }));
 
 const users: string[] = [];
+const organizationIds: string[] = [];
 const initialSwitch = process.env.UTS_WEB_ACCOUNT_COPY;
 const initialBrowser = process.env.UTS_BROWSER_SESSIONS;
 const grant = { workload: 'uts', caller: 'uts', scope: 'web:uts-sign-in.resolve' };
@@ -38,6 +44,11 @@ afterEach(async () => {
   else process.env.UTS_WEB_ACCOUNT_COPY = initialSwitch;
   if (initialBrowser === undefined) delete process.env.UTS_BROWSER_SESSIONS;
   else process.env.UTS_BROWSER_SESSIONS = initialBrowser;
+  if (organizationIds.length > 0) {
+    await db.delete(organization_memberships).where(inArray(organization_memberships.organization_id, organizationIds));
+    await db.delete(organizations).where(inArray(organizations.id, organizationIds));
+    organizationIds.length = 0;
+  }
   if (users.length === 0) return;
   await clearUtsCopyFixtures(users);
   await db.delete(user_auth_provider).where(inArray(user_auth_provider.kilo_user_id, users));
@@ -92,38 +103,47 @@ it('does not enroll an unconfirmed primary, even when the proof address matches 
   expect(methods).toEqual([{ provider: 'linkedin' }]);
 });
 
-it('rolls back the Web method if the issuer rejects the snapshot containing it', async () => {
+it('commits Web proof and a pending copy before calling UTS, and leaves them on transport failure', async () => {
   const fixture = await seed('linkedin');
-  mockSend.mockResolvedValue({ status: 409, retryAfterMs: 0,
-    result: { outcome: 'refused', error: 'credential_recovery_required' } });
-  expect(await (await call({ provider: 'email', subject: fixture.email })).json()).toEqual({ outcome: 'refused' });
-  expect(mockSend).toHaveBeenCalledWith(expect.objectContaining({ verified_identities: [
-    expect.objectContaining({ provider: 'email', provider_subject: fixture.email }),
-  ] }));
-  const methods = await db.select({ provider: user_auth_provider.provider }).from(user_auth_provider)
-    .where(eq(user_auth_provider.kilo_user_id, fixture.id));
-  expect(methods).toEqual([{ provider: 'linkedin' }]);
+  mockSend.mockImplementationOnce(async snapshot => {
+    const [existing] = await db.select({ id: user_auth_provider.kilo_user_id }).from(user_auth_provider)
+      .where(eq(user_auth_provider.provider_account_id, fixture.email));
+    expect(existing?.id).toBe(fixture.id);
+    const marker = await db.query.uts_account_import_outbox.findFirst({
+      where: eq(uts_account_import_outbox.user_id, fixture.id),
+    });
+    expect(marker).toMatchObject({ status: 'pending', source_version: snapshot.source_version });
+    return { status: 503, retryAfterMs: 2000, result: { outcome: 'unavailable' } };
+  });
+  expect(await (await call({ provider: 'email', subject: fixture.email })).json()).toEqual({ outcome: 'retry' });
+  expect(await db.query.uts_web_authority_outbox.findFirst({
+    where: eq(uts_web_authority_outbox.subject, fixture.id),
+  })).toBeUndefined();
+  expect(await (await call({ provider: 'email', subject: fixture.email })).json())
+    .toEqual({ outcome: 'ready', accountId: fixture.id });
 });
 
-it('queues an exact removal even when a newer snapshot cannot prove a portable primary mailbox', async () => {
-  const fixture = await seed('linkedin');
-  mockSend.mockResolvedValue({ status: 503, retryAfterMs: 2000, result: { outcome: 'unavailable' } });
-  expect(await (await call({ provider: 'email', subject: fixture.email })).json()).toEqual({ outcome: 'retry' });
-  const [attempted] = mockSend.mock.calls[0];
-  const authority = await db.query.uts_web_authority_versions.findFirst({
-    where: eq(uts_web_authority_versions.subject, fixture.id), columns: { source_version: true },
-  });
-  expect(authority?.source_version).toBeGreaterThan(attempted.source_version);
-  const removal = await db.query.uts_web_authority_outbox.findFirst({
-    where: eq(uts_web_authority_outbox.subject, fixture.id), columns: { kind: true, source_version: true, body: true },
-  });
-  expect(removal).toMatchObject({ kind: 'credential-removal', body: {
-    credential: { kind: 'identity', provider: 'email', provider_subject: fixture.email },
-  } });
-  expect(removal?.source_version).toBeGreaterThan(attempted.source_version);
-  const methods = await db.select({ provider: user_auth_provider.provider }).from(user_auth_provider)
-    .where(eq(user_auth_provider.kilo_user_id, fixture.id));
-  expect(methods).toEqual([{ provider: 'linkedin' }]);
+it('provisions an exact first-time WorkOS user and membership before importing, without creating another user on retry', async () => {
+  const id = randomUUID();
+  const domain = `${id}.example.test`;
+  organizationIds.push(id);
+  await db.insert(organizations).values({ id, name: 'SSO Fixture', sso_domain: domain, require_seats: false });
+  const input = {
+    provider: 'workos', subject: randomUUID(), connection: 'conn_test', organization: 'org_test',
+    domain, email: `member@${domain}`, appOrganizationId: id, clientId: 'client_test',
+  };
+  const response = await (await call(input)).json();
+  expect(response).toEqual({ outcome: 'ready', accountId: expect.any(String) });
+  users.push(response.accountId);
+  expect(mockSend).toHaveBeenCalledWith(expect.objectContaining({
+    app_user_id: response.accountId, primary_email: input.email,
+    sso_authority: { app_organization_id: id, role: 'member',
+      workos_connection_id: input.connection, workos_organization_id: input.organization },
+  }));
+  expect(await db.query.kilocode_users.findFirst({
+    where: eq(kilocode_users.id, response.accountId), columns: { personal_account_disabled: true },
+  })).toEqual({ personal_account_disabled: true });
+  expect(await (await call(input)).json()).toEqual(response);
 });
 
 it('finds and enrolls a mixed-case primary with no normalized email', async () => {

@@ -237,7 +237,7 @@ export async function enqueueOrganizationAuthority(
 export async function advanceUserAuthorityVersion(
   tx: DrizzleTransaction,
   subject: string,
-  { invalidates = false, newerThan = 0 }: { invalidates?: boolean; newerThan?: number } = {}
+  { invalidates = false }: { invalidates?: boolean } = {}
 ) {
   if (!webAuthorityEnabled()) return;
   const legacy = legacyWebAuthorityEnabled();
@@ -251,7 +251,7 @@ export async function advanceUserAuthorityVersion(
   }>(sql`
     WITH source AS (
       SELECT u.id, 1 + greatest(floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint,
-        floor(extract(epoch FROM u.updated_at) * 1000)::bigint, ${newerThan}::bigint) AS version,
+        floor(extract(epoch FROM u.updated_at) * 1000)::bigint) AS version,
         (${copySubject}) AS copy_subject
       FROM ${kilocode_users} u WHERE u.id = ${subject}
         AND (${legacy || !copy} OR (${copySubject}))

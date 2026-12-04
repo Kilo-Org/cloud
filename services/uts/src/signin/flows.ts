@@ -541,9 +541,11 @@ export async function finishFlow(
       if (expectedAccount === undefined) {
         let result;
         if (provider === 'workos') {
+          const workos = methods.settings.sso;
           const domain = proved.email?.split('@')[1];
-          if (!domain || !proved.workosConnectionId || !proved.workosOrganizationId ||
-            flow.connection !== proved.workosConnectionId) {
+          if (workos.status !== 'on' || !domain || !proved.email || !proved.workosConnectionId ||
+            !proved.workosOrganizationId || !flow.appOrganizationId ||
+            flow.connection !== proved.workosConnectionId || flow.organization !== proved.workosOrganizationId) {
             return withCleared(refusalPage('sso_refused', plainReturnPath(flow.returnTo)));
           }
           result = await resolve({
@@ -552,6 +554,10 @@ export async function finishFlow(
             connection: proved.workosConnectionId,
             organization: proved.workosOrganizationId,
             domain,
+            email: proved.email,
+            appOrganizationId: flow.appOrganizationId,
+            clientId: workos.clientId,
+            clientIp: requestNetwork(request).clientIp ?? undefined,
           });
         } else {
           result = await resolve({ provider, subject: proved.subject, emailHint: email });

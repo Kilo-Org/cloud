@@ -371,10 +371,12 @@ export const UTS_APP_EVENTS_SCOPE = 'uts:app-events.read';
  * answering `exists: false`.
  */
 export const UTS_ACCOUNT_CHECK_PATH = '/internal/accounts/check';
+export const UTS_ACCOUNT_EMAIL_EXISTS_PATH = '/internal/accounts/email-exists';
 export const UTS_ACCOUNT_CHECK_SCOPE = 'uts:accounts.read';
 
 export const AccountCheckRequestSchema = z.strictObject({ app_user_id: SubjectSchema });
 export type AccountCheckRequest = z.infer<typeof AccountCheckRequestSchema>;
+export const AccountEmailExistsRequestSchema = z.strictObject({ email: EmailSchema });
 
 /** The one boolean the route answers: the id is never echoed. */
 export const AccountCheckAnswerSchema = z.strictObject({ exists: z.boolean() });

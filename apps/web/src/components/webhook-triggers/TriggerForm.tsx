@@ -57,7 +57,10 @@ import {
   CREATOR_WEBHOOK_SECRET_LENGTH_MESSAGE,
   webhookTriggerModeSchema,
 } from '@/lib/webhook-trigger-validation';
-import { triggerChatIdSchema } from '@kilocode/worker-utils/webhook-trigger-target';
+import {
+  supportsSkipIfRunning,
+  triggerChatIdSchema,
+} from '@kilocode/worker-utils/webhook-trigger-target';
 import { ExistingChatField } from './ExistingChatField';
 import { TimezoneSelector } from './TimezoneSelector';
 import { ScheduleBuilder } from './ScheduleBuilder';
@@ -101,6 +104,7 @@ export type TriggerFormData = {
   bodySchema?: WebhookBodySchema | null;
   autoCommit?: boolean;
   condenseOnComplete?: boolean;
+  skipIfRunning?: boolean;
   isActive?: boolean;
   webhookAuth: {
     enabled: boolean;
@@ -131,6 +135,7 @@ export type TriggerFormProps = {
     bodySchema?: WebhookBodySchema | null;
     autoCommit?: boolean;
     condenseOnComplete?: boolean;
+    skipIfRunning?: boolean;
     isActive?: boolean;
     webhookAuthHeader?: string;
     webhookAuthConfigured?: boolean;
@@ -200,6 +205,7 @@ export function TriggerForm({
     initialData?.cloudAgentSessionId ?? ''
   );
   const isExistingChat = targetType === 'cloud_agent_chat';
+  const canSkipIfRunning = supportsSkipIfRunning(targetType);
   const [runAsCreator, setRunAsCreator] = useState(!!initialData?.executionUserId);
   const isOtherCreator =
     isEditMode && !!initialData?.executionUserId && initialData.executionUserId !== viewer.id;
@@ -308,6 +314,7 @@ export function TriggerForm({
   const [condenseOnComplete, setCondenseOnComplete] = useState(
     initialData?.condenseOnComplete ?? false
   );
+  const [skipIfRunning, setSkipIfRunning] = useState(initialData?.skipIfRunning ?? false);
   const [isActive, setIsActive] = useState(initialData?.isActive ?? true);
   const initialWebhookAuthConfigured = initialData?.webhookAuthConfigured ?? false;
   const [webhookAuthEnabled, setWebhookAuthEnabled] = useState(initialWebhookAuthConfigured);
@@ -344,6 +351,7 @@ export function TriggerForm({
       setBodySchemaValid(true);
       setAutoCommit(initialData.autoCommit ?? false);
       setCondenseOnComplete(initialData.condenseOnComplete ?? false);
+      setSkipIfRunning(initialData.skipIfRunning ?? false);
       setIsActive(initialData.isActive ?? true);
       setWebhookAuthEnabled(initialData.webhookAuthConfigured ?? false);
       setWebhookAuthHeader(initialData.webhookAuthHeader ?? '');
@@ -589,6 +597,7 @@ export function TriggerForm({
       ...(!isScheduled ? { bodySchema } : {}),
       autoCommit,
       condenseOnComplete,
+      skipIfRunning: canSkipIfRunning ? skipIfRunning : undefined,
       isActive: isEditMode ? isActive : undefined,
       webhookAuth: webhookAuthData,
     };
@@ -620,6 +629,8 @@ export function TriggerForm({
     promptTemplate,
     autoCommit,
     condenseOnComplete,
+    skipIfRunning,
+    canSkipIfRunning,
     isEditMode,
     isActive,
     webhookAuthEnabled,
@@ -1302,6 +1313,29 @@ export function TriggerForm({
                   Condense context on completion
                 </Label>
               </div>
+
+              {canSkipIfRunning && (
+                <div className="flex items-start gap-3">
+                  <Checkbox
+                    id="skipIfRunning"
+                    checked={skipIfRunning}
+                    onCheckedChange={checked => setSkipIfRunning(checked === true)}
+                    disabled={isLoading}
+                    className="mt-0.5"
+                    aria-describedby="skipIfRunningDescription"
+                  />
+                  <div className="space-y-1">
+                    <Label htmlFor="skipIfRunning" className="cursor-pointer font-normal">
+                      Skip if a previous run is still in progress
+                    </Label>
+                    <p id="skipIfRunningDescription" className="text-muted-foreground text-xs">
+                      {isScheduled
+                        ? 'Scheduled runs are skipped until the current run finishes.'
+                        : 'Webhook requests are acknowledged and skipped while a run is in progress.'}
+                    </p>
+                  </div>
+                </div>
+              )}
 
               {/* Active Toggle (edit mode only) */}
               {isEditMode && (

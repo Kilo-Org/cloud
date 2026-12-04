@@ -21,7 +21,13 @@ export default defineConfig({
         bindings: {
           PUSH_SINK_MODE: '',
           WORKER_ENV: 'development',
+          // Production requires STS without a selector; the unit suite exercises the staging
+          // profile, where these switches still admit the shared secret.
+          STS_ENVIRONMENT: 'staging',
           INTERNAL_CREDENTIAL_ACCEPT: 'legacy-only',
+          // The Gateway low-balance contract is STS-only and off in the unit profile; the
+          // production value is `sts-only` (asserted in src/wrangler-config.node.test.ts).
+          LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT: 'disabled',
           USER_BEARER_ACCEPT: 'legacy-only',
         },
         // Worker unit tests resolve the STS binding to a local stub, never the
@@ -60,6 +66,17 @@ export default defineConfig({
               export class SecretsBroker extends WorkerEntrypoint {
                 async getBundle() {
                   return { status: 'denied', reason: 'unknown_workload' };
+                }
+                async mintTokens(request) {
+                  return {
+                    status: 'ok',
+                    tokens: request.tokens.map(({ audience, scope }) => ({
+                      status: 'denied',
+                      audience,
+                      scope,
+                      reason: 'unknown_scope',
+                    })),
+                  };
                 }
               }
             `,

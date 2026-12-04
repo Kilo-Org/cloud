@@ -6,6 +6,7 @@ import { z } from 'zod';
 import {
   KILO_API_AUDIENCE,
   KILO_API_BENCHMARK_CATALOG_SCOPE,
+  KILO_API_WATCH_CATALOG_SCOPE,
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
 } from '@kilocode/uts-contracts';
@@ -81,6 +82,58 @@ function input(accountId: string, overrides: Partial<BotTokenInput> = {}): BotTo
 }
 
 describe('uts.mint_bot_token', () => {
+  it('ensures one direct CI membership and refuses a blocked account or changed role', async () => {
+    const org = randomUUID();
+    const id = `bot-ci-${org}`;
+    const app = await db.connect('uts_app_a');
+    const ensure = async () => {
+      const result = await app.query<{ ensured: boolean }>(
+        'SELECT uts.ensure_ci_bot_account($1) AS ensured',
+        [org]
+      );
+      return result.rows[0]?.ensured;
+    };
+    expect(await ensure()).toBe(true);
+    expect(await ensure()).toBe(true);
+    const ciInput = input(id, {
+      orgId: org,
+      workload: 'ci-kilocode-docs-sync',
+      lifetimeSeconds: 600,
+    });
+    expect((await store.mint(ciInput)).outcome).toBe('issued');
+    await owner.query('UPDATE uts.org_memberships SET role = $1 WHERE account_id = $2', [
+      'owner',
+      id,
+    ]);
+    expect(await ensure()).toBe(false);
+    expect((await store.mint(ciInput)).outcome).toBe('membership_denied');
+    await owner.query('UPDATE uts.org_memberships SET role = $1 WHERE account_id = $2', [
+      'member',
+      id,
+    ]);
+    await owner.query(
+      "UPDATE uts.accounts SET status = 'blocked', blocked_at = now() WHERE id = $1",
+      [id]
+    );
+    expect(await ensure()).toBe(false);
+    expect((await store.mint(ciInput)).outcome).toBe('account_inactive');
+  });
+
+  it('does not create an account that has a deletion tombstone', async () => {
+    const org = randomUUID();
+    const id = `bot-ci-${org}`;
+    await owner.query(
+      `INSERT INTO uts.subject_tombstones (subject, operation, reason, source_version, operation_id)
+       VALUES ($1, 'revoke', 'account_deleted', 1, $2)`,
+      [id, randomUUID()]
+    );
+    const app = await db.connect('uts_app_a');
+    expect(
+      (await app.query('SELECT uts.ensure_ci_bot_account($1) AS ensured', [org])).rows
+    ).toEqual([{ ensured: false }]);
+    expect((await owner.query('SELECT id FROM uts.accounts WHERE id = $1', [id])).rows).toEqual([]);
+  });
+
   it('issues for an active owner or member and writes bot_token.issued with the workload as actor', async () => {
     for (const role of ['member', 'owner']) {
       const accountId = await insertBot(role);
@@ -109,15 +162,16 @@ describe('uts.mint_bot_token', () => {
   });
 
   it.each([
-    [KILO_GATEWAY_AUDIENCE, KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE],
-    [KILO_API_AUDIENCE, KILO_API_BENCHMARK_CATALOG_SCOPE],
+    ['auto-routing-benchmark', KILO_GATEWAY_AUDIENCE, KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE],
+    ['auto-routing-benchmark', KILO_API_AUDIENCE, KILO_API_BENCHMARK_CATALOG_SCOPE],
+    ['bouncer-watch', KILO_API_AUDIENCE, KILO_API_WATCH_CATALOG_SCOPE],
   ])(
-    'mints the %s benchmark catalog scope only for owners and members',
-    async (audience, scope) => {
+    'mints the %s catalog scope only for owners and members',
+    async (workload, audience, scope) => {
       for (const role of ['owner', 'member', 'admin', 'billing_manager']) {
         const accountId = await insertBot(role);
         const result = await store.mint(
-          input(accountId, { workload: 'auto-routing-benchmark', scope, lifetimeSeconds: 600 })
+          input(accountId, { workload, scope, lifetimeSeconds: 600 })
         );
         if (role === 'owner' || role === 'member') {
           expect(result.outcome).toBe('issued');

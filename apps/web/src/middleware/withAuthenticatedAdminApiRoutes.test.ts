@@ -127,6 +127,16 @@ const MIDDLEWARE_CHECKED_PATHS = [
   '/admin/api/abuse/blacklisted-domains',
 ];
 
+// The NextAuth claim layer serves only where `UTS_BROWSER_SESSIONS` does not select UTS.
+const savedSwitch = process.env.UTS_BROWSER_SESSIONS;
+beforeEach(() => {
+  delete process.env.UTS_BROWSER_SESSIONS;
+});
+afterEach(() => {
+  if (savedSwitch === undefined) delete process.env.UTS_BROWSER_SESSIONS;
+  else process.env.UTS_BROWSER_SESSIONS = savedSwitch;
+});
+
 test('uses NextAuth’s legacy AUTH_SECRET fallback without a selected reader', async () => {
   const env = jest.replaceProperty(process, 'env', {
     ...process.env,
@@ -292,6 +302,19 @@ describe('withAuthenticatedAdminApiRoutes', () => {
     expect(await admin.result.text()).toBe(NEXT_MIDDLEWARE_BODY);
     expect(admin.nextMiddleware).toHaveBeenCalledTimes(1);
   });
+
+  it.each(MIDDLEWARE_CHECKED_PATHS)(
+    'leaves %s to the handler’s staff admission where UTS is selected',
+    async pathname => {
+      process.env.UTS_BROWSER_SESSIONS = 'on';
+      // A UTS staff browser carries no NextAuth claim; the handler admits staff for either family.
+      for (const session of ['anonymous', 'non-admin', 'admin'] as const) {
+        const { result, nextMiddleware } = await callMiddleware(pathname, session);
+        expect(result.status).toBe(200);
+        expect(nextMiddleware).toHaveBeenCalledTimes(1);
+      }
+    }
+  );
 
   it('leaves paths outside the admin API alone', async () => {
     const { result, nextMiddleware } = await callMiddleware('/admin/users', 'anonymous');

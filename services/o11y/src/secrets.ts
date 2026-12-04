@@ -5,9 +5,12 @@ import {
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
 
-/** Names read from the STS bundle, including the local analytics name. */
+/**
+ * Names read from the STS bundle. `O11Y_KILO_GATEWAY_CLIENT_SECRET` is not one of them: the admin
+ * routes became STS-only (#13678), so the policy keeps that grant for the previous deployment's
+ * rollback while nothing here asks STS for it.
+ */
 export type O11ySecretName =
-  | 'O11Y_KILO_GATEWAY_CLIENT_SECRET'
   | 'CF_ANALYTICS_ENGINE_TOKEN'
   | 'O11Y_CF_AE_API_TOKEN'
   | 'O11Y_SLACK_WEBHOOK_PAGE'
@@ -17,12 +20,11 @@ export type O11ySecretName =
 /**
  * Every read goes through the STS bundle over the service binding: production binds `sts`, and
  * `wrangler dev --env local` binds `sts-local`, so a local run reads the local broker and never the
- * production one. Keep the production selector set to `sts`; a safe rollback version uses that
- * same selector and the canonical analytics name (see `wrangler.jsonc`).
+ * production one.
  */
 export type O11ySecretsEnv = {
   STS: BundleBinding;
-  SECRETS_SOURCE?: 'legacy' | 'sts';
+  O11Y_ENVIRONMENT?: 'local';
 };
 
 /** One client per binding keeps one bundle per isolate across requests. */
@@ -58,7 +60,7 @@ export function readO11yAnalyticsToken(
 ): Promise<string> {
   return readO11ySecret(
     env,
-    env.SECRETS_SOURCE === 'sts' ? 'CF_ANALYTICS_ENGINE_TOKEN' : 'O11Y_CF_AE_API_TOKEN',
+    env.O11Y_ENVIRONMENT === 'local' ? 'O11Y_CF_AE_API_TOKEN' : 'CF_ANALYTICS_ENGINE_TOKEN',
     ctx
   );
 }

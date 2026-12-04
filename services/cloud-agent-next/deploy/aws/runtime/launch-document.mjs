@@ -1,7 +1,44 @@
-import { createHash } from 'node:crypto';
+import { createHash, X509Certificate } from 'node:crypto';
+import { chmod, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { spawn } from 'node:child_process';
 
 const MAX_DOCUMENT_BYTES = 262_144;
+
+export function parseLaunchDocument(bytes, expectedDeadlineAt, now = Date.now()) {
+  if (bytes.byteLength > MAX_DOCUMENT_BYTES) throw new Error('AWS launch document is too large');
+  let input;
+  try {
+    input = JSON.parse(Buffer.from(bytes).toString('utf8'));
+  } catch {
+    throw new Error('Invalid AWS launch document');
+  }
+  if (
+    !input ||
+    input.format !== 1 ||
+    !Number.isSafeInteger(input.deadlineAt) ||
+    (expectedDeadlineAt !== undefined && input.deadlineAt !== expectedDeadlineAt) ||
+    input.deadlineAt <= now ||
+    input.deadlineAt > now + 15 * 60_000 ||
+    !Array.isArray(input.argv) ||
+    input.argv.length < 1 ||
+    input.argv.length > 64 ||
+    !input.argv[0] ||
+    input.argv.some(value => typeof value !== 'string' || value.includes('\0')) ||
+    !input.env ||
+    typeof input.env !== 'object' ||
+    Array.isArray(input.env) ||
+    Object.keys(input.env).length > 1024 ||
+    Object.entries(input.env).some(
+      ([name, value]) =>
+        !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) || typeof value !== 'string' || value.includes('\0')
+    )
+  ) {
+    throw new Error('Invalid AWS launch document');
+  }
+  return { argv: input.argv, env: input.env };
+}
 
 export function parseLaunchEnvelope(input) {
   if (
@@ -73,44 +110,169 @@ export async function readLaunchDocument(envelope, fetcher = fetch) {
   const bytes = Buffer.concat(chunks, size);
   if (createHash('sha256').update(bytes).digest('hex') !== envelope.sha256)
     throw new Error('AWS launch integrity check failed');
-  let input;
-  try {
-    input = JSON.parse(bytes.toString('utf8'));
-  } catch {
-    throw new Error('Invalid AWS launch document');
-  }
-  if (
-    !input ||
-    input.format !== 1 ||
-    input.deadlineAt !== envelope.deadlineAt ||
-    Date.now() >= input.deadlineAt ||
-    !Array.isArray(input.argv) ||
-    input.argv.length < 1 ||
-    input.argv.length > 64 ||
-    !input.argv[0] ||
-    input.argv.some(value => typeof value !== 'string' || value.includes('\0')) ||
-    !input.env ||
-    typeof input.env !== 'object' ||
-    Array.isArray(input.env) ||
-    Object.keys(input.env).length > 1024 ||
-    Object.entries(input.env).some(
-      ([name, value]) =>
-        !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) || typeof value !== 'string' || value.includes('\0')
-    )
-  )
-    throw new Error('Invalid AWS launch document');
-  return { argv: input.argv, env: input.env };
+  return parseLaunchDocument(bytes, envelope.deadlineAt);
+}
+
+/** The public proxy CA extends public roots. It never replaces the ordinary HTTPS trust store. */
+export async function installProxyTrust(env, options = {}) {
+  const pem = env.KILO_AWS_EGRESS_CA_CERTIFICATE;
+  if (pem === undefined) return env;
+  if (typeof pem !== 'string' || pem.length > 16_384 || !new X509Certificate(pem).ca)
+    throw new Error('Invalid AWS proxy CA');
+  const publicRoots = await readFile(
+    options.publicRootsPath ?? '/etc/ssl/certs/ca-certificates.crt',
+    'utf8'
+  );
+  if (!publicRoots.includes('-----BEGIN CERTIFICATE-----'))
+    throw new Error('AWS public trust store unavailable');
+  const directory = await mkdtemp(join(options.tempRoot ?? tmpdir(), 'kilo-aws-trust-'));
+  // These files contain public certificates. The runtime workload can use them after dropping root.
+  await chmod(directory, 0o755);
+  const extra = join(directory, 'proxy-ca.pem');
+  const combined = join(directory, 'public-and-proxy.pem');
+  await writeFile(extra, pem, { mode: 0o644 });
+  await writeFile(combined, publicRoots + '\n' + pem, { mode: 0o644 });
+  const { KILO_AWS_EGRESS_CA_CERTIFICATE: _publicCertificate, ...rest } = env;
+  return {
+    ...rest,
+    NODE_EXTRA_CA_CERTS: extra,
+    SSL_CERT_FILE: combined,
+    GIT_SSL_CAINFO: combined,
+    CURL_CA_BUNDLE: combined,
+  };
 }
 
 export async function startLaunchDocument(input) {
   const envelope = parseLaunchEnvelope(input);
-  const document = await readLaunchDocument(envelope);
+  await startRuntime(await readLaunchDocument(envelope), 'inherit');
+}
+
+async function startRuntime(document, stdin, trust) {
   // Supply the complete environment explicitly. Image-build or platform credentials cannot be inherited.
   const child = spawn(document.argv[0], document.argv.slice(1), {
-    env: document.env,
-    stdio: 'inherit',
+    env: await installProxyTrust(document.env, trust),
+    stdio: [stdin, 'inherit', 'inherit'],
   });
   process.on('SIGTERM', () => child.kill('SIGTERM'));
   child.on('error', () => process.exit(1));
   child.on('exit', code => process.exit(code ?? 1));
+}
+
+const STACK_PROXY_PORT = 3129;
+const POLL_MS = 1_000;
+
+/** The stack's DHCP options name the proxy as the only DNS server, so its address is the VM's DNS. */
+export async function stackProxyAddress(path = '/run/systemd/resolve/resolv.conf') {
+  const match = /^nameserver\s+(10\.\d{1,3}\.\d{1,3}\.\d{1,3})\s*$/m.exec(
+    await readFile(path, 'utf8')
+  );
+  if (!match) throw new Error('AWS stack proxy address unavailable');
+  return match[1];
+}
+
+async function readBounded(response) {
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  if (bytes.byteLength > MAX_DOCUMENT_BYTES) throw new Error('AWS launch document is too large');
+  return bytes;
+}
+
+/**
+ * Reads the CA and this VM's launch document from the stack proxy, then runs the workload. The
+ * proxy selects the document by this VM's source address. A 403 or 404 means the Worker has not
+ * granted this start yet, so the VM keeps polling; the Worker's startup deadline bounds the wait.
+ */
+export async function loadLaunchFromProxy(input = {}) {
+  const fetcher = input.fetch ?? fetch;
+  const pause = input.wait ?? (ms => new Promise(resolve => setTimeout(resolve, ms)));
+  const now = input.now ?? Date.now;
+  for (;;) {
+    try {
+      const base = `http://${await (input.address ?? stackProxyAddress)()}:${STACK_PROXY_PORT}`;
+      const get = path =>
+        fetcher(base + path, { redirect: 'error', signal: AbortSignal.timeout(10_000) });
+      const authority = await get('/ca.pem');
+      if (!authority.ok) throw new Error('AWS stack proxy CA unavailable');
+      const certificate = new TextDecoder().decode(await readBounded(authority));
+      const launch = await get('/launch');
+      if (launch.status === 200) {
+        // An expired or malformed document is final: polling again returns the same document.
+        const document = parseLaunchDocument(await readBounded(launch), undefined, now());
+        return {
+          base,
+          document: {
+            ...document,
+            env: { ...document.env, KILO_AWS_EGRESS_CA_CERTIFICATE: certificate },
+          },
+        };
+      }
+      await launch.body?.cancel();
+    } catch (error) {
+      if (error instanceof Error && error.message === 'Invalid AWS launch document') throw error;
+    }
+    await pause(POLL_MS);
+  }
+}
+
+/** Waits until this process is the last one in its systemd unit, sending SIGTERM to the others. */
+export async function drainUnitProcesses(input = {}) {
+  const procRoot = input.procRoot ?? '/proc';
+  const cgroupRoot = input.cgroupRoot ?? '/sys/fs/cgroup';
+  const self = input.pid ?? process.pid;
+  const kill = input.kill ?? ((pid, signal) => process.kill(pid, signal));
+  const pause = input.wait ?? (ms => new Promise(resolve => setTimeout(resolve, ms)));
+  const entry = (await readFile(`${procRoot}/self/cgroup`, 'utf8'))
+    .split('\n')
+    .find(line => line.startsWith('0::/'));
+  if (!entry) throw new Error('Unit cgroup unavailable');
+  const signalled = new Set();
+  for (;;) {
+    const others = (await readFile(`${cgroupRoot}${entry.slice(3)}/cgroup.procs`, 'utf8'))
+      .split('\n')
+      .filter(Boolean)
+      .map(Number)
+      .filter(pid => pid !== self);
+    if (others.length === 0) return;
+    for (const pid of others) {
+      if (signalled.has(pid)) continue;
+      signalled.add(pid);
+      try {
+        kill(pid, 'SIGTERM');
+      } catch {}
+    }
+    await pause(200);
+  }
+}
+
+/** The sandbox VM unit. A stop forwards SIGTERM, and a clean exit after it records a clean stop. */
+export async function startLaunchFromProxy(input = {}) {
+  const fetcher = input.fetch ?? fetch;
+  const { base, document } = await loadLaunchFromProxy(input);
+  const child = spawn(document.argv[0], document.argv.slice(1), {
+    env: await installProxyTrust(document.env, { tempRoot: input.tempRoot ?? '/run/kilo-boot' }),
+    stdio: ['ignore', 'inherit', 'inherit'],
+  });
+  let stopping = false;
+  process.on('SIGTERM', () => {
+    stopping = true;
+    child.kill('SIGTERM');
+  });
+  const code = await new Promise(resolve => {
+    child.on('error', () => resolve(1));
+    child.on('exit', exitCode => resolve(exitCode));
+  });
+  if (!stopping) process.exit(code ?? 1);
+  // A clean stop means every workload process exited before systemd's kill timeout. Processes
+  // that outlived the runtime get SIGTERM too; if they do not exit, systemd kills the unit and no
+  // marker is written. Flush the workspace first: the Worker captures images only after a clean stop.
+  await (input.drain ?? drainUnitProcesses)();
+  await new Promise(resolve =>
+    spawn('sync', { stdio: 'ignore' }).on('close', resolve).on('error', resolve)
+  );
+  const response = await fetcher(base + '/stopped', {
+    method: 'POST',
+    redirect: 'error',
+    signal: AbortSignal.timeout(10_000),
+  }).catch(() => undefined);
+  await response?.body?.cancel();
+  process.exit(0);
 }

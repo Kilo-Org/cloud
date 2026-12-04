@@ -12,6 +12,7 @@ import {
   getGitHubAppWebhookSecret,
 } from './app-selector';
 import { isGitHubOwnerName, isGitHubRepositoryName } from './repository-coordinates';
+import { isGitHubIpAllowListDenial } from './ip-allow-list';
 import { lastLinkedPage } from './link-header';
 import {
   checkGitHubPaginationBounds,
@@ -131,10 +132,25 @@ export async function generateGitHubInstallationToken(
   return await generateGitHubInstallationTokenForMaintenance(installationId, appType, signal);
 }
 
+/**
+ * Installation token restricted to one repository identified by its immutable GitHub ID.
+ */
+export async function generateGitHubRepositoryInstallationToken(
+  installationId: string,
+  repositoryId: number,
+  appType: GitHubAppType = 'standard'
+): Promise<InstallationToken> {
+  await assertGitHubInstallationRuntimeAuthorized(installationId, appType, undefined, 'workflow');
+  return await generateGitHubInstallationTokenForMaintenance(installationId, appType, undefined, [
+    repositoryId,
+  ]);
+}
+
 export async function generateGitHubInstallationTokenForMaintenance(
   installationId: string,
   appType: GitHubAppType = 'standard',
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  repositoryIds?: number[]
 ): Promise<InstallationToken> {
   signal?.throwIfAborted();
   const credentials = await getGitHubAppCredentials(appType);
@@ -150,12 +166,54 @@ export async function generateGitHubInstallationTokenForMaintenance(
     ...(signal ? { request: new Octokit({ request: { signal } }).request } : {}),
   });
 
-  const authResult = await auth({ type: 'installation' });
+  const authResult = await auth({
+    type: 'installation',
+    ...(repositoryIds ? { repositoryIds } : {}),
+  });
 
   return {
     token: authResult.token,
     expires_at: authResult.expiresAt,
   };
+}
+
+export async function verifyGitHubInstallationRepository(params: {
+  installationId: string;
+  integrationId: string;
+  appType: GitHubAppType;
+  repositoryId: number;
+  repositoryFullName: string;
+}) {
+  const { installationId, integrationId, appType, repositoryId, repositoryFullName } = params;
+  const [owner, repo, extra] = repositoryFullName.split('/');
+  if (!owner || !repo || extra !== undefined) return false;
+  const signal = AbortSignal.timeout(4000);
+  try {
+    await assertGitHubInstallationRuntimeAuthorized(
+      installationId,
+      appType,
+      integrationId,
+      'workflow'
+    );
+    const { token } = await generateGitHubInstallationTokenForMaintenance(
+      installationId,
+      appType,
+      signal,
+      [repositoryId]
+    );
+    const { data } = await new Octokit({ auth: token }).repos.get({
+      owner,
+      repo,
+      request: { signal },
+    });
+    return data.id === repositoryId && data.full_name === repositoryFullName;
+  } catch (error) {
+    if (error instanceof GitHubRuntimeAuthorizationError) return false;
+    const rateLimit = toGitHubRateLimitError(error);
+    if (rateLimit) throw rateLimit;
+    if (isHttpError(error) && [401, 403, 404, 422].includes(error.status)) return false;
+    throw error;
+  }
 }
 
 export async function deleteGitHubInstallation(
@@ -1978,6 +2036,7 @@ export async function fetchBatchedReviewDecisions(args: {
     if (isHttpError(error)) {
       throw Object.assign(new GitHubGraphQlError(`${message} (${error.status})`), {
         status: error.status,
+        ...(isGitHubIpAllowListDenial(error) && { ipAllowListDenied: true }),
       });
     }
     throw new GitHubGraphQlError(message);

@@ -1,13 +1,21 @@
 import { createHmac, timingSafeEqual } from 'crypto';
 import { NextResponse, type NextRequest } from 'next/server';
 import { TRPCError } from '@trpc/server';
+import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 
+import { kilocode_users } from '@kilocode/db/schema';
+import { db } from '@kilocode/web-shared/lib/drizzle';
 import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
+import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { callerLabel, observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
 import { buildGlanceableDeliveryForUser } from '@/lib/glanceable-agents-snapshot-server';
 import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import { authorizeInternalServiceRequest } from '@/lib/internal-api-auth';
+import {
+  ActiveSessionsReadError,
+  type ActiveSessionsReadFailure,
+} from '@/lib/active-sessions-read-error';
 
 const SECRET_COMPARE_HMAC_KEY = Buffer.from('glanceable-agents-snapshot-secret-compare');
 
@@ -41,13 +49,53 @@ async function authorizeLegacy(req: NextRequest): Promise<NextResponse | null> {
   return null;
 }
 
+type AccountBlockLookupFailure = 'account_block_lookup_failed';
+
+type SnapshotOutcome = { status: number } & (
+  | (ActiveSessionsReadFailure & {
+      classification?: 'account_blocked';
+      failureCode?: AccountBlockLookupFailure;
+    })
+  | {
+      stage: 'authorization';
+      reason: 'authorization_failed' | 'scope_denied' | 'scope_check_failed';
+    }
+  | { stage: 'request_body'; reason: 'invalid_request' }
+  | { stage: 'snapshot'; reason: 'complete' | 'unexpected_failure' }
+);
+
+function logOutcome(outcome: SnapshotOutcome): void {
+  const line = JSON.stringify({ event: 'glanceable_agents_snapshot_outcome', ...outcome });
+  if (
+    outcome.status >= 500 &&
+    outcome.reason !== 'read_deadline' &&
+    !('classification' in outcome && outcome.classification === 'account_blocked')
+  )
+    console.error(line);
+  else if (outcome.status >= 400) console.warn(line);
+  else console.info(line);
+}
+
+async function readSnapshotAccountBlockStatus(
+  userId: string
+): Promise<'blocked' | 'not_blocked' | AccountBlockLookupFailure> {
+  try {
+    const user = await db.query.kilocode_users.findFirst({
+      columns: { blocked_at: true, blocked_reason: true },
+      where: eq(kilocode_users.id, userId),
+    });
+    return user !== undefined && isBlockedAccount(user) ? 'blocked' : 'not_blocked';
+  } catch {
+    return 'account_block_lookup_failed';
+  }
+}
+
 /**
  * Internal server-to-server snapshot builder for background glanceable
  * delivery. The notifications worker is the only caller; mobile never calls
- * this route. Requires the internal secret or, under
- * `GLANCEABLE_SNAPSHOT_RECEIVER_AUTH`, the notifications workload's STS token,
- * and — whichever authenticated — when `organizationId` is a string re-checks
- * that `userId` is a member of that organization with the same helper the
+ * this route. Production requires the notifications workload's STS token.
+ * When `organizationId` is a string, the route also re-checks that `userId`
+ * is a member of that organization with the same helper the
  * active-sessions router uses, so a compromised worker cannot read another
  * user's org snapshot.
  */
@@ -57,12 +105,19 @@ export async function POST(req: NextRequest) {
     'glanceable_snapshot',
     'glanceable_agents_snapshot',
     () => authorizeLegacy(req)
-  );
-  if (auth instanceof Response) return auth;
+  ).catch((error: unknown) => {
+    logOutcome({ reason: 'authorization_failed', stage: 'authorization', status: 500 });
+    throw error;
+  });
+  if (auth instanceof Response) {
+    logOutcome({ reason: 'authorization_failed', stage: 'authorization', status: auth.status });
+    return auth;
+  }
 
   const rawBody: unknown = await req.json().catch(() => null);
   const parsedBody = BodySchema.safeParse(rawBody);
   if (!parsedBody.success) {
+    logOutcome({ reason: 'invalid_request', stage: 'request_body', status: 400 });
     return NextResponse.json({ error: 'Invalid body' }, { status: 400 });
   }
 
@@ -79,27 +134,55 @@ export async function POST(req: NextRequest) {
         error instanceof TRPCError &&
         (error.code === 'UNAUTHORIZED' || error.code === 'FORBIDDEN')
       ) {
+        logOutcome({ reason: 'scope_denied', stage: 'authorization', status: 403 });
         return NextResponse.json({ error: 'Unauthorized' }, { status: 403 });
       }
+      logOutcome({ reason: 'scope_check_failed', stage: 'authorization', status: 500 });
       return NextResponse.json({ error: 'Organization access check failed' }, { status: 500 });
     }
   }
 
-  const { response, liveActivitySnapshot, sessionCards } = await buildGlanceableDeliveryForUser({
-    userId,
-    organizationId,
-  });
-  // Separate server-only envelope fields; the snapshot itself stays
-  // privacy-minimal. `liveActivitySnapshot` holds the aggregate card counts
-  // without the followed sessions, and `sessionCards` holds the facts of each
-  // followed session card. The worker never copies either into a data-only wake.
-  return NextResponse.json(
-    {
+  try {
+    const { response, liveActivitySnapshot, sessionCards } = await buildGlanceableDeliveryForUser({
+      userId,
+      organizationId,
+    });
+    // The worker never copies the server-only fields into a data-only wake.
+    const result = NextResponse.json({
       ...response.snapshot,
       homeWidgetDetails: response.details,
       liveActivitySnapshot,
       sessionCards,
-    },
-    { status: 200 }
-  );
+    });
+    logOutcome({ reason: 'complete', stage: 'snapshot', status: result.status });
+    return result;
+  } catch (error) {
+    if (error instanceof ActiveSessionsReadError) {
+      const { failure } = error;
+      if (failure.reason === 'read_deadline') {
+        logOutcome({ ...failure, status: 503 });
+        return NextResponse.json({ error: 'Snapshot temporarily unavailable' }, { status: 503 });
+      }
+      if (
+        failure.reason === 'upstream_non_ok' &&
+        failure.stage === 'fetch_headers' &&
+        failure.upstreamStatus === 401 &&
+        failure.refusalId
+      ) {
+        const blockStatus = await readSnapshotAccountBlockStatus(userId);
+        if (blockStatus === 'blocked') {
+          logOutcome({ ...failure, classification: 'account_blocked', status: 500 });
+          return new Response(null, { status: 500 });
+        }
+        if (blockStatus === 'account_block_lookup_failed') {
+          logOutcome({ ...failure, failureCode: blockStatus, status: 500 });
+          throw error;
+        }
+      }
+      logOutcome({ ...failure, status: 500 });
+    } else {
+      logOutcome({ reason: 'unexpected_failure', stage: 'snapshot', status: 500 });
+    }
+    throw error;
+  }
 }

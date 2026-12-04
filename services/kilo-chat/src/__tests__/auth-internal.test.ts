@@ -49,14 +49,23 @@ function stubFetch(): string[] {
   return urls;
 }
 
-/** An env whose `INTERNAL_API_SECRET` records every read. */
+/** An env whose STS bundle records every fetch. */
 function makeEnv(vars: Record<string, string> = {}) {
   let reads = 0;
   const env = {
-    INTERNAL_API_SECRET: {
-      async get() {
+    STS: {
+      getBundle: async () => {
         reads += 1;
-        return SECRET;
+        return {
+          status: 'ok',
+          workload: 'kilo-chat',
+          environment: 'production',
+          etag: '"test-bundle-fixture"',
+          stale: false,
+          fetchedAt: '2026-12-02T00:00:00.000Z',
+          secrets: { INTERNAL_API_SECRET: { value: SECRET, version: 1 } },
+          missing: [],
+        };
       },
     },
     ...vars,
@@ -80,9 +89,6 @@ describe('post-as-user resource metadata', () => {
   it('uses the same Hono 404 as an unregistered path unless STS is configured', async () => {
     const urls = stubFetch();
     const configs: Record<string, string>[] = [
-      STS_MODE,
-      { ...STS_MODE, INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT: 'legacy-only' },
-      { ...STS_MODE, INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT: 'disabled' },
       { ...STS_MODE, INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT: 'sts' },
       { INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT: 'sts-only' },
       { INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT: 'sts-only', STS_ENVIRONMENT: 'prod' },
@@ -113,6 +119,18 @@ describe('post-as-user resource metadata', () => {
       resource: `http://localhost:8808${ROUTE}`,
       authorization_servers: ['http://localhost:8825'],
     });
+  });
+
+  it('requires STS in production whatever a legacy switch says', async () => {
+    const urls = stubFetch();
+    const { env, reads } = makeEnv({
+      INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT: 'legacy-only',
+      STS_ENVIRONMENT: 'production',
+    });
+    const res = await app().request(`https://chat.kiloapps.io${METADATA_PATH}`, {}, env);
+    expect(res.status).toBe(200);
+    expect(reads()).toBe(0);
+    expect(urls).toEqual([]);
   });
 
   it('publishes only static metadata under the production switches', async () => {
@@ -228,7 +246,7 @@ describe('internal auth, default legacy-only', () => {
 
   it('stays dormant: a valid web token alone is refused, with no fetch or read', async () => {
     const urls = stubFetch();
-    const { env, reads } = makeEnv(STS_MODE);
+    const { env, reads } = makeEnv();
     const res = await call(env, { authorization: `Bearer ${await token()}` });
     expect(res.status).toBe(403);
     expect(reads()).toBe(0);
@@ -303,7 +321,7 @@ describe('internal auth, STS modes', () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     const { env, reads } = makeEnv({
       INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT: 'legacy-and-sts',
-      ...STS_MODE,
+      STS_ENVIRONMENT: 'staging',
     });
     expect((await call(env, {})).status).toBe(403);
     expect(reads()).toBe(0);

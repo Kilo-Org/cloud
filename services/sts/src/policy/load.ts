@@ -49,7 +49,9 @@ function dynamicKey(entry: DynamicGrant): string {
   if (isLeaseDynamicGrant(entry)) {
     return `${entry.grant}:${entry.maxTtlSeconds}:${entry.defaultTtlSeconds}:${entry.maxActive}`;
   }
-  if (entry.grant === MIGRATION_RUN_GRANT) return entry.grant;
+  if (entry.grant === MIGRATION_RUN_GRANT) {
+    return entry.grant;
+  }
   const short = (ids: string[]) =>
     [...ids]
       .sort()
@@ -115,7 +117,7 @@ function canonicalIdentity(policy: Policy): string {
         identity.repoContextRef === undefined
           ? ''
           : `|repo-context-ref:${identity.repoContextRef.callerWorkflowRef}`;
-      return `github-oidc|${identity.repository}|${identity.repositoryId}|${identity.repositoryOwnerId}|${identity.environment ?? ''}|${sortedList(identity.refs)}|${sortedList(identity.jobWorkflowRefs)}|${sortedList(identity.events)}${identity.legacySubject === true ? '|legacy-subject' : ''}${repoContextRef}${overrides}`;
+      return `github-oidc|${identity.repository}|${identity.repositoryId}|${identity.repositoryOwnerId}|${identity.environment ?? ''}|${sortedList(identity.refs)}|${sortedList(identity.jobWorkflowRefs)}|${sortedList(identity.events)}${identity.legacySubject === true ? '|legacy-subject' : ''}${identity.directWorkflow === true ? '|direct-workflow' : ''}${repoContextRef}${overrides}`;
     }
     case 'vercel-oidc':
       return `vercel-oidc|${identity.teamSlug}|${identity.teamId}|${identity.projectId}|${identity.projectName}|${sortedList(identity.environments.map(vercelEnvironmentKey))}`;

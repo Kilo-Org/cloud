@@ -130,6 +130,8 @@ export const GithubIdentitySchema = z.strictObject({
   refs: z.array(RefSchema).min(1).max(32).default([GITHUB_PRODUCTION_REF]),
   jobWorkflowRefs: z.array(JobWorkflowRefSchema).min(1).max(32),
   events: GithubEventListSchema,
+  /** Require the listed workflow to run directly, not as or through a reusable workflow. */
+  directWorkflow: z.literal(true).optional(),
   /** Replaces `events` for the named entries in `jobWorkflowRefs`. */
   jobWorkflowEvents: z.record(JobWorkflowRefSchema, GithubEventListSchema).optional(),
   /** Accept GitHub's default (name-only) subject too; see `GITHUB_LEGACY_SUBJECT_REPOSITORY`. */
@@ -474,7 +476,10 @@ export const CloudflareDeployGrantSchema = z.strictObject({
   grant: z.literal(CLOUDFLARE_DEPLOY_GRANT),
   permissionSet: z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/),
   permissionGroups: z.array(CloudflarePermissionGroupSchema).min(1).max(8),
-  zones: z.array(CloudflareIdSchema).max(4).default([]),
+  zones: z
+    .array(CloudflareIdSchema)
+    .max(CLOUDFLARE_DEPLOY_PINS.allowedZones.production.length)
+    .default([]),
   intendedScripts: z
     .array(z.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}$/))
     .max(64)
@@ -982,6 +987,9 @@ function githubProblems(policy: Policy, identity: GithubIdentity): string[] {
   }
   const workflowPrefix = `${identity.repository}/.github/workflows/`;
   if (identity.repoContextRef !== undefined) {
+    if (identity.directWorkflow === true) {
+      problems.push('identity.repoContextRef cannot be combined with directWorkflow');
+    }
     const desktop = GITHUB_REPO_CONTEXT_REF_REPOSITORY;
     if (
       identity.repository !== desktop.repository ||

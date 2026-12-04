@@ -150,6 +150,7 @@ const DEPLOYMENT_OWNERS: ReadonlyMap<string, string> = new Map<string, string>([
   // services/uts/wrangler.dev.jsonc is the `uts-local` config.
   ['uts', 'uts'],
   ['uts-staging', 'uts'],
+  ['uts-login-rotation', 'uts'],
   ['uts-local', 'uts-local'],
   ['uts-test', 'uts-test'],
   // The migration proxy holds an audit queue producer grant under these names, so only its own
@@ -694,15 +695,18 @@ function blocksOf({ path, config }: WorkerConfig): Block[] {
   ];
 }
 
-const BINDING_PROP_RECEIVERS: Readonly<Record<string, readonly string[]>> = {
-  'cloudflare-webhook-agent-ingest': ['cloud-agent-next'],
-  'security-auto-analysis': ['cloud-agent-next'],
-  'session-ingest': ['cloud-agent-next'],
-  'cloud-agent-next': [
-    'kilo-code-review-worker',
-    'cloudflare-webhook-agent-ingest',
-    'security-auto-analysis',
-  ],
+type BindingCallersByEntrypoint = Readonly<Record<string, readonly string[]>>;
+
+const BINDING_PROP_RECEIVERS: Readonly<Record<string, BindingCallersByEntrypoint>> = {
+  'cloudflare-webhook-agent-ingest': {
+    '': ['cloud-agent-next'],
+    WebhookRuntimeAdmission: ['cloud-agent-next', 'uts'],
+  },
+  'security-auto-analysis': { '': ['cloud-agent-next'] },
+  'session-ingest': { SessionIngestRPC: ['cloud-agent-next'] },
+  'cloud-agent-next': {
+    '': ['kilo-code-review-worker', 'cloudflare-webhook-agent-ingest', 'security-auto-analysis'],
+  },
 };
 
 type BindingEdge = {
@@ -718,6 +722,20 @@ const BINDING_EDGES: readonly BindingEdge[] = [
     caller: 'cloud-agent-next',
     binding: 'WEBHOOK_AGENT_INGEST',
     service: 'cloudflare-webhook-agent-ingest',
+    envs: [null],
+  },
+  {
+    caller: 'cloud-agent-next',
+    binding: 'WEBHOOK_RUNTIME_ADMISSION',
+    service: 'cloudflare-webhook-agent-ingest',
+    entrypoint: 'WebhookRuntimeAdmission',
+    envs: [null],
+  },
+  {
+    caller: 'uts',
+    binding: 'WEBHOOK_RUNTIME_ADMISSION',
+    service: 'cloudflare-webhook-agent-ingest',
+    entrypoint: 'WebhookRuntimeAdmission',
     envs: [null],
   },
   {
@@ -771,7 +789,10 @@ function serviceBindingCallerProblems(
     for (const binding of block.bindings.services ?? []) {
       const receiver = receivers.get(binding.service);
       if (receiver === undefined || binding.props === undefined) continue;
-      const allowed = BINDING_PROP_RECEIVERS[receiver];
+      const entrypoints = BINDING_PROP_RECEIVERS[receiver];
+      const entrypoint = binding.entrypoint ?? '';
+      const allowed =
+        entrypoints && Object.hasOwn(entrypoints, entrypoint) ? entrypoints[entrypoint] : undefined;
       const where = `${block.where}: ${binding.binding}`;
       const props = BindingPropsSchema.safeParse(binding.props);
       if (block.preview) {
@@ -782,7 +803,7 @@ function serviceBindingCallerProblems(
         problems.push(`${where}: caller props may bind only ${receiver}, not ${binding.service}`);
       } else if (props.data.caller !== caller) {
         problems.push(`${where}: props.caller must match its top-level name ${caller}`);
-      } else if (!allowed.includes(props.data.caller)) {
+      } else if (!allowed?.includes(props.data.caller)) {
         problems.push(`${where}: caller ${props.data.caller} is not allowed by ${binding.service}`);
       }
     }
@@ -790,12 +811,17 @@ function serviceBindingCallerProblems(
 
   for (const edge of BINDING_EDGES) {
     if (edge.caller !== caller) continue;
+    const matchesEdge = (binding: ServiceBinding) =>
+      binding.binding === edge.binding ||
+      (receivers.get(binding.service) === edge.service &&
+        (binding.entrypoint === edge.entrypoint ||
+          !BINDING_EDGES.some(
+            candidate =>
+              candidate.service === edge.service && candidate.entrypoint === binding.entrypoint
+          )));
     for (const env of edge.envs) {
       const block = blocks.find(candidate => !candidate.preview && candidate.env === env);
-      const matching = block?.bindings.services?.filter(
-        binding =>
-          receivers.get(binding.service) === edge.service || binding.binding === edge.binding
-      );
+      const matching = block?.bindings.services?.filter(matchesEdge);
       const binding = matching?.[0];
       if (
         matching?.length !== 1 ||
@@ -811,14 +837,17 @@ function serviceBindingCallerProblems(
     }
     for (const block of blocks) {
       if (!block.preview && edge.envs.includes(block.env)) continue;
-      if (
-        block.bindings.services?.some(binding => receivers.get(binding.service) === edge.service)
-      ) {
+      if (block.bindings.services?.some(matchesEdge)) {
         problems.push(`${block.where}: ${edge.binding} is not required or permitted in this block`);
       }
     }
   }
   return problems;
+}
+
+function stsCallerFor(owner: string | undefined, bindingName: string): string | undefined {
+  if (owner === 'uts' && bindingName === 'STS_ROTATION') return 'uts-login-rotation';
+  return owner === 'uts-login-rotation' ? undefined : owner;
 }
 
 function stsBindingProblems(
@@ -855,18 +884,23 @@ function stsBindingProblems(
     problems.push(`${block.where}: a config with no top-level name binds STS`);
     return problems;
   }
-  if (binding.props?.caller !== caller) {
+  const expectedCaller = stsCallerFor(caller, binding.binding);
+  if (expectedCaller === undefined) {
+    problems.push(`${where}: ${caller} is a reserved STS caller, not a Worker name`);
+    return problems;
+  }
+  if (binding.props?.caller !== expectedCaller) {
     problems.push(
-      `${where} sets props.caller ${JSON.stringify(binding.props?.caller)}; expected the top-level name ${caller}`
+      `${where} sets props.caller ${JSON.stringify(binding.props?.caller)}; expected the ${expectedCaller === caller ? 'top-level name ' : 'dedicated caller '}${expectedCaller}`
     );
   }
-  const policy = workerBindingPolicies.get(caller);
+  const policy = workerBindingPolicies.get(expectedCaller);
   const served = STS_DEPLOYMENTS.get(binding.service);
   if (policy === undefined) {
-    problems.push(`${block.where}: caller ${caller} has no worker-binding policy`);
+    problems.push(`${block.where}: caller ${expectedCaller} has no worker-binding policy`);
   } else if (served !== undefined && !policy.environments.includes(served)) {
     problems.push(
-      `${block.where}: policy ${caller} does not list ${served}, which ${binding.service} serves`
+      `${block.where}: policy ${expectedCaller} does not list ${served}, which ${binding.service} serves`
     );
   }
   return problems;
@@ -1289,8 +1323,17 @@ export function workerBindingPolicyProblems(
     .map(policy => policy.workload);
   for (const workload of workloads) {
     if (EXTERNAL_WORKLOADS.has(workload)) continue;
-    const bindsHere = configs.some(
-      worker => worker.config.name === workload && bindsStsAnywhere(blocksOf(worker))
+    const bindsHere = configs.some(worker =>
+      blocksOf(worker).some(
+        block =>
+          !block.preview &&
+          (block.bindings.services ?? []).some(
+            binding =>
+              isStsName(binding.service) &&
+              stsCallerFor(worker.config.name, binding.binding) === workload &&
+              binding.props?.caller === workload
+          )
+      )
     );
     if (!bindsHere) {
       problems.push(

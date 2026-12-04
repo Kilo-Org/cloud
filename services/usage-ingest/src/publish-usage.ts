@@ -29,8 +29,6 @@ export type Env = Omit<
   | 'USAGE_INGEST_HEDGE_MODE'
   | 'USAGE_INGEST_HEDGE_DELAY_MS'
   | 'USAGE_INGEST_HEDGE_PERCENT'
-  | 'USAGE_INGEST_PUBLISH_AUTH'
-  | 'USAGE_WRITER_AUTH'
   // `StsEnv` (sts.ts) types the STS binding and vars, `StsCanaryEnv` (sts-canary.ts) the canary's.
   | 'STS'
   | 'STS_CANARY_ENABLED'
@@ -48,10 +46,7 @@ export type Env = Omit<
     USAGE_INGEST_HEDGE_DELAY_MS?: string;
     USAGE_INGEST_HEDGE_PERCENT?: string;
     USAGE_WRITER_URL?: string;
-    USAGE_WRITER_SECRET?: string;
     USAGE_WRITER_PROTECTION_BYPASS?: string;
-    /** `legacy` (default) or `sts`: the writer credential, `writerAuthMode` in writer-auth.ts. */
-    USAGE_WRITER_AUTH?: string;
   };
 
 // Queues allow 128,000 bytes including internal metadata; leave 8,000 bytes of headroom.
@@ -91,36 +86,6 @@ async function readUsageBody(request: Request) {
     logSafely('warn', () => ({ event: 'usage_ingest_rejected', category }));
     return { error: errorResponse('Invalid JSON', 400) };
   }
-}
-
-function observeEnqueueCompletion(
-  pending: Promise<unknown>,
-  sendStartedAt: number,
-  usageId: string,
-  ctx: ExecutionContext | undefined
-): void {
-  if (!ctx) return;
-  const observed = pending.then(
-    () => logCompletion(sendStartedAt, usageId, 'accepted'),
-    () => logCompletion(sendStartedAt, usageId, 'unavailable')
-  );
-  try {
-    ctx.waitUntil(observed);
-  } catch {
-    logSafely('warn', () => ({
-      event: 'usage_ingest_enqueue_observation_unregistered',
-      usage_id: usageId,
-    }));
-  }
-}
-
-function logCompletion(sendStartedAt: number, usageId: string, outcome: string): void {
-  logSafely(outcome === 'accepted' ? 'info' : 'warn', () => ({
-    event: 'usage_ingest_enqueue_observed',
-    usage_id: usageId,
-    outcome,
-    send_duration_ms: Math.round(performance.now() - sendStartedAt),
-  }));
 }
 
 async function handlePublishUsage(
@@ -164,10 +129,14 @@ async function handlePublishUsage(
     return publishWithHedge(usage, env, entryAtMs, auth, ctx);
   }
   const send = startSend(usage, env, entryAtMs, auth, ctx);
-  return send instanceof Response ? send : finishSend(send, usage.core.id, entryAtMs);
+  return send instanceof Response ? send : finishSend(send, usage.core.id);
 }
 
-type StartedSend = { pending: Promise<unknown>; sendStartedAt: number; beforeSendAtMs: number };
+type StartedSend = {
+  pending: Promise<unknown>;
+  sendStartedAt: number;
+  accepted: Promise<boolean>;
+};
 
 function logEnqueueUnavailable(usageId: string, sendStartedAt: number): void {
   logSafely('warn', () => ({
@@ -204,36 +173,51 @@ function startSend(
     logEnqueueUnavailable(usage.core.id, sendStartedAt);
     return errorResponse('Queue unavailable', 503);
   }
-  observeEnqueueCompletion(pending, sendStartedAt, usage.core.id, ctx);
-  return { pending, sendStartedAt, beforeSendAtMs };
+  const usageId = usage.core.id;
+  const accepted = pending.then(
+    response => {
+      logSafely('info', () => ({
+        event: 'usage_ingest_enqueue',
+        usage_id: usageId,
+        outcome: 'accepted',
+        publisher_entry_at_ms: entryAtMs,
+        before_send_at_ms: beforeSendAtMs,
+        after_send_at_ms: Date.now(),
+        send_duration_ms: Math.round(performance.now() - sendStartedAt),
+        ...queueMetrics(response),
+      }));
+      return true;
+    },
+    () => {
+      if (ctx) {
+        logSafely('warn', () => ({
+          event: 'usage_ingest_enqueue_observed',
+          usage_id: usageId,
+          outcome: 'unavailable',
+          send_duration_ms: Math.round(performance.now() - sendStartedAt),
+        }));
+      }
+      return false;
+    }
+  );
+  if (ctx) {
+    try {
+      ctx.waitUntil(accepted);
+    } catch {
+      // The response path still awaits the same observation when registration fails.
+      logSafely('warn', () => ({
+        event: 'usage_ingest_enqueue_observation_unregistered',
+        usage_id: usageId,
+      }));
+    }
+  }
+  return { pending, sendStartedAt, accepted };
 }
 
-/** Logs the main send's `usage_ingest_enqueue` result; it never rejects. */
-async function finishSend(
-  send: StartedSend,
-  usageId: string,
-  entryAtMs: number
-): Promise<Response> {
-  let response: unknown;
-  try {
-    response = await send.pending;
-  } catch {
-    logEnqueueUnavailable(usageId, send.sendStartedAt);
-    return errorResponse('Queue unavailable', 503);
-  }
-  const afterSendAtMs = Date.now();
-  const sendDurationMs = Math.round(performance.now() - send.sendStartedAt);
-  logSafely('info', () => ({
-    event: 'usage_ingest_enqueue',
-    usage_id: usageId,
-    outcome: 'accepted',
-    publisher_entry_at_ms: entryAtMs,
-    before_send_at_ms: send.beforeSendAtMs,
-    after_send_at_ms: afterSendAtMs,
-    send_duration_ms: sendDurationMs,
-    ...queueMetrics(response),
-  }));
-  return new Response(null, { status: 202 });
+async function finishSend(send: StartedSend, usageId: string): Promise<Response> {
+  if (await send.accepted) return new Response(null, { status: 202 });
+  logEnqueueUnavailable(usageId, send.sendStartedAt);
+  return errorResponse('Queue unavailable', 503);
 }
 
 export function hedgeMode(value: string | undefined): 'on' | 'off' {
@@ -390,7 +374,7 @@ async function publishWithHedge(
   });
   const beforeHedge = await Promise.race([main, hedgeDue]);
   clearTimeout(timer);
-  if (beforeHedge !== 'hedge_due') return finishSend(send, usageId, entryAtMs);
+  if (beforeHedge !== 'hedge_due') return finishSend(send, usageId);
 
   const hedge = startHedgeSend(usage, env, ctx);
   const winner = await firstAcceptance(main, hedge);
@@ -398,9 +382,9 @@ async function publishWithHedge(
   let mainLogged: Promise<unknown>;
   if (winner === 'hedge') {
     response = new Response(null, { status: 202 });
-    mainLogged = finishSend(send, usageId, entryAtMs);
+    mainLogged = finishSend(send, usageId);
   } else {
-    response = await finishSend(send, usageId, entryAtMs);
+    response = await finishSend(send, usageId);
     mainLogged = Promise.resolve();
   }
   const summary = Promise.all([main, hedge, mainLogged]).then(([mainResult, hedgeResult]) =>

@@ -38,6 +38,10 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session'),
   browserSessionSetup: () => ({ appOrigin: 'https://app.example.test', environment: 'staging' }),
 }));
+jest.mock('@kilocode/web-shared/lib/tokens', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/tokens'),
+  readNextAuthSecret: async () => 'synthetic-cohort-secret',
+}));
 
 const app = 'https://app.example.test';
 const authorization = 'https://issuer.example.test/authorize';
@@ -64,6 +68,10 @@ let stored: Map<string, BrowserContinuation>;
 beforeEach(() => {
   jest.resetAllMocks();
   stored = new Map();
+  process.env.UTS_BROWSER_SESSIONS = 'off';
+  delete process.env.VERCEL;
+  delete process.env.VERCEL_ENV;
+  delete process.env.VERCEL_TARGET_ENV;
   jest.mocked(readBrowserAuthority).mockResolvedValue({ kind: 'initial', authority });
   jest
     .mocked(storeBrowserContinuation)
@@ -129,7 +137,7 @@ async function start(
   provider: Provider,
   state: string,
   returnTo = '/users/after-sign-in',
-  mode: 'issue' | 'reauth' = 'issue',
+  mode: 'issue' | 'reauth' | 'migration' = 'issue',
   cookie?: string
 ) {
   const response = await withLegacyBrowserAttempt(
@@ -183,7 +191,7 @@ function finish(
   state: string,
   cookie: string,
   verified = true,
-  mode: 'issue' | 'reauth' = 'issue'
+  mode: 'issue' | 'reauth' | 'link' = 'issue'
 ) {
   const params = new URLSearchParams({ state, code: 'synthetic-code' });
   const bounced =
@@ -228,6 +236,26 @@ function finish(
     mode
   );
 }
+
+test('an OAuth callback preserves the recorded migration intent instead of issuing a session', async () => {
+  process.env.UTS_BROWSER_SESSIONS = 'on';
+  const state = 'previous-method-state';
+  const path = '/users/move-account';
+  const started = await start('github', state, path, 'migration');
+  const callback = await finish(
+    'github',
+    state,
+    started.headers.getSetCookie().map(pair).join('; '),
+    true,
+    'link'
+  );
+  expect(callback.status).toBe(302);
+  expect(callback.headers.get('location')).toMatch(/^\/users\/sign_in\/finish\?attempt=/);
+  expect(callback.headers.getSetCookie()).toEqual([
+    expect.stringContaining('kilo-web-sign-in-proof-'),
+  ]);
+  expect([...stored.values()][0]?.facts).toMatchObject({ guidedProof: true, returnPath: path });
+});
 
 test.each(['old first', 'old last'])(
   'Apple signed state/PKCE and completion proofs survive both starts: %s',

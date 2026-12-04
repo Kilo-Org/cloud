@@ -90,7 +90,7 @@ const PROFILE_READ = KILO_API_UTS_SCOPES.profileRead;
 /** Registered for `kilo-api`, but no opted-in route accepts it. */
 const OTHER_READ = 'kilo-api:other.read';
 const CREDITS_REDEEM = KILO_API_UTS_SCOPES.creditsRedeem;
-/** Registered for delegation to Kilo MCP, which no `kilo-api` route accepts yet. */
+/** The delegated scope is not accepted on the first-party route under test. */
 const MCP_READ = 'kilo-api:mcp.read';
 const ROUTE: RequiredPermissions = { adminOnly: false, uts: { scope: PROFILE_READ } };
 const RESOURCE_METADATA = `resource_metadata="${APP_ORIGIN}/.well-known/oauth-protected-resource"`;
@@ -108,7 +108,13 @@ let fixture: UtsFixture;
 let feed: UtsFixtureFeed;
 
 beforeAll(async () => {
-  fixture = await createUtsFixture([PROFILE_READ, OTHER_READ, CREDITS_REDEEM, MCP_READ]);
+  // The owner registry keeps the session-bound scopes out of a long-lived credential:
+  // `kilo-api:credits.redeem` needs a session and `kilo-api:mcp.read` is delegated only.
+  fixture = await createUtsFixture(
+    [PROFILE_READ, OTHER_READ, CREDITS_REDEEM, MCP_READ],
+    undefined,
+    [CREDITS_REDEEM, MCP_READ]
+  );
 });
 
 function utsToken(claims: Record<string, unknown> = {}): Promise<string> {
@@ -117,6 +123,18 @@ function utsToken(claims: Record<string, unknown> = {}): Promise<string> {
 
 function bearer(token: string, extra: Record<string, string> = {}): void {
   mockHeaders.mockResolvedValue(new Headers({ authorization: `Bearer ${token}`, ...extra }));
+}
+
+function reloadVerifier(): void {
+  verifier = createKiloApiUserVerifier(fixture.transport(feed));
+  mockVerifierState.mockReset();
+  mockVerifierState.mockReturnValue({
+    status: 'ready',
+    verifier,
+    issuer: UTS_ISSUER,
+    resource: APP_ORIGIN,
+    prewarmFeedToken: mockPrewarm,
+  });
 }
 
 /** A 30-day user API token in the shape `generateApiToken` issues. */
@@ -131,29 +149,28 @@ function setMode(mode: string | undefined): void {
   else process.env[KILO_API_BEARER_ACCEPT_ENV] = mode;
 }
 
+const originalBrowserSessions = process.env.UTS_BROWSER_SESSIONS;
+
 beforeEach(() => {
+  // The NextAuth session cases here run where `UTS_BROWSER_SESSIONS` does not select UTS; a case
+  // that selects UTS sets the switch itself.
+  delete process.env.UTS_BROWSER_SESSIONS;
   mockHeaders.mockReset();
   mockGetServerSession.mockReset();
   feed = { list: emptyRevocationList(), available: true };
-  // A new verifier per test: a cold instance with its own key-set and feed copy.
-  verifier = createKiloApiUserVerifier(fixture.transport(feed));
   mockPrewarm.mockReset();
   mockReadBrowserSession.mockReset();
   mockBrowserSessionSetup.mockReset();
   mockBrowserSessionSetup.mockReturnValue({});
   mockFindUserByIdFailure.mockReset();
-  mockVerifierState.mockReset();
-  mockVerifierState.mockReturnValue({
-    status: 'ready',
-    verifier,
-    issuer: UTS_ISSUER,
-    resource: APP_ORIGIN,
-    prewarmFeedToken: mockPrewarm,
-  });
+  // A new verifier per test: a cold instance with its own key-set and feed copy.
+  reloadVerifier();
 });
 
 afterEach(() => {
   setMode(originalMode);
+  if (originalBrowserSessions === undefined) delete process.env.UTS_BROWSER_SESSIONS;
+  else process.env.UTS_BROWSER_SESSIONS = originalBrowserSessions;
 });
 
 describe('kilo-api bearer acceptance: legacy-only (default)', () => {
@@ -1599,4 +1616,23 @@ describe('the discovery challenge needs a request that presented no session', ()
       expect(mockBrowserSessionSetup).not.toHaveBeenCalled();
     });
   });
+});
+
+test('Web refuses PATs even when Gateway PAT acceptance is on', async () => {
+  const originalPatAccept = process.env.UTS_PAT_ACCEPT;
+  setMode('legacy-and-uts');
+  process.env.UTS_PAT_ACCEPT = 'on';
+  try {
+    bearer(createPatString(), { 'x-real-ip': '203.0.113.7' });
+    const result = await getUserFromAuth(ROUTE);
+
+    expect(result.user).toBeNull();
+    expect(result.credentialsRejected).toBe(true);
+    expect(result.utsRefusal).toEqual({ error: 'invalid_token' });
+    expect(result.authFailedResponse?.status).toBe(401);
+    expect(mockPrewarm).not.toHaveBeenCalled();
+  } finally {
+    if (originalPatAccept === undefined) delete process.env.UTS_PAT_ACCEPT;
+    else process.env.UTS_PAT_ACCEPT = originalPatAccept;
+  }
 });

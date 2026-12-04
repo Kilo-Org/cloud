@@ -1,4 +1,5 @@
 import {
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   UTS_GRANT_TYPES,
   UTS_ID_TOKEN_TYPE_URN,
   UTS_MAX_TOKENS_PER_CALL,
@@ -18,6 +19,7 @@ import { requestNetwork } from '../signin/network';
 import {
   type MintClient,
   type ScopeRegistry,
+  accountOnlyRefusal,
   clientScopeRefusal,
   orgScopeRefusal,
 } from '../scopes/policy';
@@ -258,7 +260,14 @@ export async function signMinted(
   deps: Pick<TokenDeps, 'config' | 'sign' | 'scopes'>,
   client: MintClient,
   grantId: string,
-  minted: Minted
+  minted: Minted,
+  browserSession?: {
+    now: () => number;
+    issuedAtSeconds: number;
+    deadlineSeconds: number;
+    ended: () => Response;
+    cloudSession?: string;
+  }
 ): Promise<SignedMint | Response> {
   const clientId = client.clientId;
   if (clientScopeRefusal(minted.scopes, client, deps.scopes) !== null) {
@@ -273,12 +282,49 @@ export async function signMinted(
       'the grant names no organization, or another role, for its scopes'
     );
   }
-  const nowMs = Date.now();
+  if (accountOnlyRefusal(minted.scopes, minted.orgId, deps.scopes) !== null) {
+    console.error(JSON.stringify({ event: 'uts.token.account_scope_refused', client: clientId }));
+    return oauthError(
+      'invalid_grant',
+      400,
+      'the grant names an organization for an account-only scope'
+    );
+  }
+  const nowMs = browserSession?.now() ?? Date.now();
   const nowSeconds = Math.floor(nowMs / 1000);
-  const claims = accessTokenClaims(deps.config, clientId, grantId, minted, nowSeconds);
+  const issuedAtSeconds = browserSession?.issuedAtSeconds ?? nowSeconds;
+  if (
+    browserSession !== undefined &&
+    browserSession.deadlineSeconds <= Math.max(Math.ceil(nowMs / 1000), issuedAtSeconds)
+  ) {
+    return browserSession.ended();
+  }
+  const claims = accessTokenClaims(
+    deps.config,
+    clientId,
+    grantId,
+    minted,
+    issuedAtSeconds,
+    browserSession?.deadlineSeconds
+  );
+  if (browserSession?.cloudSession !== undefined) {
+    claims[0].cloud_session = browserSession.cloudSession;
+  }
   const signed = await deps.sign(grantId, claims);
   if (signed.status === 'unavailable') return temporarilyUnavailable();
-  if (signed.status === 'misconfigured') return oauthError('server_error', 500);
+  if (signed.status === 'misconfigured') {
+    if (browserSession !== undefined && signed.reason === 'already_expired') {
+      return browserSession.ended();
+    }
+    return oauthError('server_error', 500);
+  }
+  if (browserSession !== undefined) {
+    const responseNowMs = browserSession.now();
+    const responseSeconds = Math.ceil(responseNowMs / 1000);
+    if (browserSession.deadlineSeconds <= responseSeconds) return browserSession.ended();
+    if (claims.some(claim => claim.exp <= responseSeconds)) return temporarilyUnavailable();
+    return { claims, tokens: signed.tokens, nowMs: responseNowMs };
+  }
   return { claims, tokens: signed.tokens, nowMs };
 }
 
@@ -297,6 +343,21 @@ async function observeMint(
   }
 }
 
+function registeredRefreshMint(minted: Minted, registry: ScopeRegistry): Minted | null {
+  const firstRetired = minted.scopes.findIndex(scope => registry(scope) === null);
+  if (firstRetired === -1) return minted;
+
+  const scopes = minted.scopes.slice(0, firstRetired);
+  const tokenIds = minted.tokenIds.slice(0, firstRetired);
+  for (let index = firstRetired + 1; index < minted.scopes.length; index += 1) {
+    const scope = minted.scopes[index];
+    if (registry(scope) === null) continue;
+    scopes.push(scope);
+    tokenIds.push(minted.tokenIds[index]);
+  }
+  return scopes.length === 0 ? null : { ...minted, scopes, tokenIds };
+}
+
 /** Signs the minted tokens and answers the token response. */
 export async function completeMint(
   deps: Pick<TokenDeps, 'config' | 'sign' | 'scopes' | 'recordMintCompletion'>,
@@ -306,7 +367,10 @@ export async function completeMint(
   refresh: { token: string; expiresAt: Date } | null,
   flow: CompletionFlow['flow']
 ): Promise<Response> {
-  const signed = await signMinted(deps, client, grantId, minted);
+  // Keep old grants usable after a scope disappears, without relaxing any still-registered policy.
+  const current = flow === 'refresh_token' ? registeredRefreshMint(minted, deps.scopes) : minted;
+  if (current === null) return oauthError('invalid_scope', 400, 'no registered scopes remain');
+  const signed = await signMinted(deps, client, grantId, current);
   if (signed instanceof Response) {
     if (flow === 'authorization_code' && deps.recordMintCompletion !== undefined) {
       // This is coverage evidence only. No signed response was prepared and no receipt is written.
@@ -469,6 +533,7 @@ async function refresh(request: Request, params: Params, deps: TokenDeps): Promi
       tokenHash: await sha256(token),
       clientId: identity.clientId,
       newTokenHash: await sha256(rotated),
+      selectedMcpEnabled: deps.scopes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE) !== null,
       ...selection,
     })
   );

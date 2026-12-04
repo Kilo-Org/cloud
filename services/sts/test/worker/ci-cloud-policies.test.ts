@@ -181,12 +181,27 @@ const EXPECTED: Expected[] = [
     carveOut: false,
   },
   {
-    workload: 'ci-auto-docs',
+    workload: 'ci-deploy-pages-dev',
     stsEnvironment: 'production',
-    environment: 'production',
-    workflow: 'auto-docs.yml',
+    environment: 'deploy-pages-dev',
+    workflow: 'sync-pages-secrets.yml',
+    events: ['workflow_dispatch'],
+    secrets: [
+      'NOTEBOOK_CLOUD_APP_SESSION_KEYS',
+      'PAGES_KILO_EXCHANGE_SECRET',
+      'PAGES_SLACK_BOT_TOKEN',
+      'PAGES_SLACK_SIGNING_SECRET',
+      'PAGES_WORKER_SECRET_SYNC_CLOUDFLARE_TOKEN',
+    ],
+    carveOut: false,
+  },
+  {
+    workload: 'ci-uts-migrate',
+    stsEnvironment: 'production',
+    environment: 'uts-production-migrations',
+    workflow: 'uts-production-migrations.yml',
     events: ['push', 'workflow_dispatch'],
-    secrets: ['DOC_WEBHOOK_URL', 'DOC_WEBHOOK_SECRET'],
+    secrets: ['UTS_MIGRATION_DB_PASSWORD'],
     carveOut: false,
   },
 ];
@@ -206,6 +221,8 @@ const GITHUB_ENVIRONMENTS = [
   'kilo-mcp-release',
   'cloud-agent-e2e',
   'cloud-agent-runtime-publication',
+  'deploy-pages-dev',
+  'uts-production-migrations',
   'copilot',
   'scheduled-deploy-production',
   undefined,
@@ -523,7 +540,7 @@ describe('shipped Kilo-Org/cloud CI bundle policies', () => {
             const outcome = await verify(claims(policy.environment, file, event));
             expect(outcome, `${file} ${event}`).not.toMatchObject({ workload: policy.workload });
             // A token of another file may match only that file's own policy, which then is not a
-            // secret bundle of another workflow: ci-db-migrate owns deploy-production.yml.
+            // secret bundle of another workflow.
             if (outcome.status === 'verified') {
               expect(holders.has(outcome.workload), `${file} ${event}`).toBe(
                 EXPECTED.some(

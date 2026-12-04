@@ -91,6 +91,7 @@ export type ThirdPartyRefreshInput = TokenSelection & {
   tokenHash: Uint8Array;
   clientId: string;
   newTokenHash: Uint8Array;
+  selectedMcpEnabled?: boolean;
 };
 
 /** What a mint statement returns for the claims of its tokens. */
@@ -107,6 +108,9 @@ export type Minted = {
   /** One `jti` per token, in the order of `scopes`. */
   tokenIds: string[];
   scopes: string[];
+  /** The widget grant's issuer revision and deadline, for a statement that returns them. */
+  grantRevision?: number;
+  grantExpiresAt?: Date;
 };
 
 type SelectionFailure = 'invalid_grant' | 'invalid_scope' | 'invalid_target';
@@ -228,6 +232,9 @@ const MintedColumns = {
   sign_in_methods: z.array(z.string()),
   token_ids: z.array(z.uuid()).min(1),
   token_scopes: z.array(z.string()).min(1),
+  // The home-widget exchange and first-party refresh return the grant's provenance.
+  grant_revision: z.bigint().nullable().optional(),
+  grant_expires_at: z.date().nullable().optional(),
 };
 
 const OrgRoleColumn = { org_role: z.enum(ORG_ROLES).nullable() };
@@ -244,6 +251,8 @@ function minted(
     amr: row.sign_in_methods,
     tokenIds: row.token_ids,
     scopes: row.token_scopes,
+    ...(row.grant_revision == null ? {} : { grantRevision: Number(row.grant_revision) }),
+    ...(row.grant_expires_at == null ? {} : { grantExpiresAt: row.grant_expires_at }),
   };
 }
 
@@ -431,16 +440,19 @@ export function identityStoreGrants(store: IdentityStore): GrantStore {
     },
 
     async refreshThirdParty(input) {
+      const values = [
+        input.environment,
+        input.tokenHash,
+        input.clientId,
+        input.newTokenHash,
+        input.scopes,
+        input.resources,
+      ];
       const row = await one(
-        `SELECT ${WITH_FEED_ENTRIES} FROM uts.refresh_third_party($1, $2, $3, $4, $5, $6) AS result`,
-        [
-          input.environment,
-          input.tokenHash,
-          input.clientId,
-          input.newTokenHash,
-          input.scopes,
-          input.resources,
-        ],
+        input.selectedMcpEnabled === true
+          ? `SELECT ${WITH_FEED_ENTRIES} FROM uts.refresh_third_party($1, $2, $3, $4, $5, $6, true) AS result`
+          : `SELECT ${WITH_FEED_ENTRIES} FROM uts.refresh_third_party($1, $2, $3, $4, $5, $6) AS result`,
+        values,
         ThirdPartyRefreshRowSchema
       );
       if (row.outcome !== 'issued') return { outcome: row.outcome, feedEntries: row.feed_entries };

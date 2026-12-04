@@ -27,6 +27,10 @@ import { generateBoundedInternalServiceToken } from '@/lib/auth/kilo-token-signi
 import type { SessionIngestUserCredential } from '@/lib/auth/interactive-session-ingest';
 import type { ControlPlaneProgress } from '@kilocode/web-shared/lib/trpc/control-plane-budget';
 import { SESSION_INGEST_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import {
+  readSessionDeleteAttemptKey,
+  SESSION_DELETE_ATTEMPT_ID_HEADER,
+} from '@kilocode/worker-utils/session-delete-attempt';
 import type { User } from '@kilocode/db/schema';
 import {
   kiloSdkMessageHistorySchema,
@@ -35,6 +39,7 @@ import {
   WORKSPACE_REQUIRES_ROOT_SESSION,
   WORKSPACE_DELETING,
   WORKSPACE_IDENTITY_CONFLICT,
+  SESSION_DELETE_RETRY,
   type SessionShareOptions,
   type KiloSdkMessageHistory,
   type SessionDiffRead,
@@ -91,6 +96,8 @@ export const SESSION_INGEST_INVALIDATE_SCOPE = {
   scope: 'session-ingest:session-access.invalidate',
 } as const;
 
+const SESSION_INGEST_PRODUCTION_ORIGIN = 'https://ingest.kilosessions.ai';
+
 /**
  * `SESSION_INGEST_SENDER_AUTH` (`service-sender-auth.ts`), the credential of
  * web's service-only calls to Session Ingest: `legacy` sends the internal API
@@ -100,8 +107,13 @@ export const SESSION_INGEST_INVALIDATE_SCOPE = {
 const sessionIngestSender = resolveServiceSenderAuth({
   auth: SESSION_INGEST_SENDER_AUTH,
   url: SESSION_INGEST_WORKER_URL,
+  productionOrigin: SESSION_INGEST_PRODUCTION_ORIGIN,
   runtime: process.env,
 });
+const sessionIngestInvalidateBaseUrl =
+  sessionIngestSender.kind === 'sts' && sessionIngestSender.environment === 'production'
+    ? SESSION_INGEST_PRODUCTION_ORIGIN
+    : SESSION_INGEST_WORKER_URL;
 
 /**
  * Redact a request URL to an allow-listed route label for logging: the
@@ -167,14 +179,17 @@ async function fetchSessionIngest(
     return await fetchWithinBudget(requestUrl, init, budgetMs === undefined ? {} : { budgetMs });
   } catch (error) {
     if (error instanceof ServiceFetchTimeoutError) {
+      const durationMs = Date.now() - startedAt;
+      const deleteAttemptKey = await readSessionDeleteAttemptKey(new Headers(init.headers));
       console.log(
         JSON.stringify({
           type: 'session_ingest_timeout',
           route: redactedRouteForLog(requestUrl),
           stage: error.stage,
           budget: 'control_plane_upstream',
-          durationMs: Date.now() - startedAt,
+          durationMs,
           outcome: 'timeout',
+          ...(deleteAttemptKey === undefined ? {} : { deleteAttemptKey }),
         })
       );
     }
@@ -213,7 +228,7 @@ function retryAfterSecondsOf(response: Response): number | null {
   return Number.isInteger(seconds) && seconds >= 0 ? seconds : null;
 }
 
-type SessionIngestFailureEndpoint = 'export' | 'messagesPage' | 'share' | 'unshare';
+type SessionIngestFailureEndpoint = 'export' | 'messagesPage' | 'share' | 'unshare' | 'delete';
 
 /**
  * The error one refused Session Ingest answer becomes.
@@ -855,7 +870,7 @@ export async function invalidateOrganizationSessionAccess(
   if (sessionIngestSender.kind === 'sts') init.redirect = 'error';
 
   const response = await fetchSessionIngest(
-    `${SESSION_INGEST_WORKER_URL}/internal/session-access/invalidate`,
+    `${sessionIngestInvalidateBaseUrl}/internal/session-access/invalidate`,
     init,
     Math.max(0, CONTROL_PLANE_UPSTREAM_BUDGET_MS - (Date.now() - startedAt))
   );
@@ -876,28 +891,37 @@ export async function invalidateOrganizationSessionAccess(
 /**
  * Delete a session via the session-ingest worker.
  *
- * The ingest worker owns all DB deletion (recursive child sessions) and
- * ingest DO / cache cleanup. Returns void on success.
+ * The ingest worker owns the subtree deletion and storage cleanup.
  */
-export async function deleteSession(sessionId: string, userId: string): Promise<void> {
+export async function deleteSession(
+  sessionId: string,
+  credential: SessionIngestUserCredential,
+  options?: { personalCloudSessionId: string }
+): Promise<'complete' | 'pending'> {
   if (!SESSION_INGEST_WORKER_URL) {
     throw new Error('SESSION_INGEST_WORKER_URL is not configured');
   }
 
-  const token = await generateBoundedInternalServiceToken(userId, {
-    audience: SESSION_INGEST_AUDIENCE,
-    expiresIn: 60 * 60,
-  });
-  const url = `${SESSION_INGEST_WORKER_URL}/api/session/${encodeURIComponent(sessionId)}`;
+  const { token, ...transport } = await sessionIngestUserBearer(credential);
+  const sessionUrl = `${SESSION_INGEST_WORKER_URL}/api/session/${encodeURIComponent(sessionId)}`;
+  const url =
+    options === undefined
+      ? sessionUrl
+      : `${sessionUrl}/managed-personal?${new URLSearchParams({ cloudAgentSessionId: options.personalCloudSessionId })}`;
 
   const response = await fetchSessionIngest(url, {
     method: 'DELETE',
-    headers: { Authorization: `Bearer ${token}` },
+    headers: {
+      Authorization: `Bearer ${token}`,
+      [SESSION_DELETE_ATTEMPT_ID_HEADER]: crypto.randomUUID(),
+    },
+    ...transport,
+    ...(options === undefined ? {} : { redirect: 'error' as const }),
   });
 
   if (response.status === 404) {
-    // Session already deleted or was never ingested — treat as success (idempotent delete).
-    return;
+    void response.body?.cancel().catch(() => undefined);
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
   }
 
   if (response.status === 409) {
@@ -907,6 +931,7 @@ export async function deleteSession(sessionId: string, userId: string): Promise<
           WORKSPACE_REQUIRES_ROOT_SESSION,
           WORKSPACE_DELETING,
           WORKSPACE_IDENTITY_CONFLICT,
+          SESSION_DELETE_RETRY,
           'worktree_deleting',
         ]),
       })
@@ -917,19 +942,27 @@ export async function deleteSession(sessionId: string, userId: string): Promise<
           .catch(() => null)
       );
     if (parsed.success) {
+      // A repeated write-write race is an upstream condition, not a workspace
+      // conflict: the caller retries the same delete.
+      if (parsed.data.error === SESSION_DELETE_RETRY) {
+        throw new TRPCError({
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Session ingest delete was contended',
+        });
+      }
       throw new TRPCError({ code: 'CONFLICT', message: parsed.data.error });
     }
   }
 
   if (!response.ok) {
-    const errorText = await response.text().catch(() => '');
-    const error = new Error(
-      `Session ingest delete failed: ${response.status} ${response.statusText}${errorText ? ` - ${errorText}` : ''}`
+    throw await sessionIngestFailure(
+      response,
+      'delete',
+      'Session ingest delete',
+      sessionId,
+      typeof credential !== 'string'
     );
-    captureException(error, {
-      tags: { source: 'session-ingest-client', endpoint: 'delete' },
-      extra: { sessionId, status: response.status },
-    });
-    throw error;
   }
+  void response.body?.cancel().catch(() => undefined);
+  return response.status === 202 ? 'pending' : 'complete';
 }

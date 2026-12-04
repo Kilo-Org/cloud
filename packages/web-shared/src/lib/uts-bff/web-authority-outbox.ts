@@ -1,5 +1,6 @@
 import 'server-only';
-import { eq, and, sql } from 'drizzle-orm';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { eq, and, inArray, sql } from 'drizzle-orm';
 import {
   kilocode_users,
   uts_web_authority_outbox,
@@ -16,7 +17,7 @@ import {
   UTS_SUBJECT_OPERATIONS,
   type SubjectOperation,
 } from '@kilocode/uts-contracts';
-import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address';
 import { z } from 'zod';
 
@@ -63,7 +64,7 @@ type WebAuthorityKind = keyof typeof webAuthorityPayloads;
 type WebAuthorityEvent = {
   [Kind in WebAuthorityKind]: { kind: Kind; body: z.input<(typeof webAuthorityPayloads)[Kind]> };
 }[WebAuthorityKind];
-type UserAuthorityEvent = Exclude<WebAuthorityEvent, { kind: 'sso-organization' }>;
+export type UserAuthorityEvent = Exclude<WebAuthorityEvent, { kind: 'sso-organization' }>;
 type OrganizationAuthorityEvent = Extract<WebAuthorityEvent, { kind: 'sso-organization' }>;
 type UserAuthorityInput = UserAuthorityEvent & { subject: string };
 type AuthorityInput = WebAuthorityEvent & { subject: string };
@@ -72,6 +73,93 @@ export function webAuthorityEnabled(): boolean {
   return (
     process.env.UTS_WEB_AUTHORITY_SCRUB === 'on' && process.env.UTS_WEB_AUTHORITY_OUTBOX === 'on'
   );
+}
+
+/**
+ * The sender generation shared by the heartbeat renewal, the outbox enqueue and
+ * the hold reservation.
+ *
+ * A writer keeps the shared lock until commit once the fence is open. A renewal
+ * holds it exclusively until the durable window commits, before calling UTS.
+ * The locks order writer commits against the renewal's settled-state read.
+ */
+const senderFenceKey = 'web-uts-authority-sender';
+
+const fencedWriters = new WeakSet<DrizzleTransaction>();
+
+async function writerFenceWaitMs(tx: DrizzleTransaction): Promise<number> {
+  await tx.execute(
+    sql`SELECT pg_advisory_xact_lock_shared(hashtextextended(${senderFenceKey}, 0))`
+  );
+  const { rows } = await tx.execute<{ wait_ms: number }>(sql`
+    SELECT ceil(greatest(0, extract(epoch FROM max(held_until) - clock_timestamp()) * 1000))::int
+      AS wait_ms
+    FROM web_uts_authority.uts_web_authority_sender_fences
+  `);
+  return rows[0].wait_ms;
+}
+
+/**
+ * An active lease ends the transaction before waiting. Start the entire writer
+ * on a new transaction only once the shared fence opens, never replay its work.
+ */
+export async function withWebAuthorityWriter<T>(
+  work: (tx: DrizzleTransaction) => Promise<T>,
+  { signal, database = db }: { signal?: AbortSignal; database?: typeof db } = {}
+): Promise<T> {
+  if (!webAuthorityEnabled()) return database.transaction(work);
+  const deadline = signal ?? AbortSignal.timeout(30_000);
+  for (;;) {
+    deadline.throwIfAborted();
+    const attempt = await database.transaction(async tx => {
+      const waitMs = await writerFenceWaitMs(tx);
+      if (waitMs > 0) return { kind: 'wait' as const, waitMs };
+      deadline.throwIfAborted();
+      fencedWriters.add(tx);
+      return { kind: 'written' as const, value: await work(tx) };
+    });
+    if (attempt.kind === 'written') return attempt.value;
+    await sleep(attempt.waitMs, undefined, { signal: deadline });
+  }
+}
+
+export class UnfencedWebAuthorityWriterError extends Error {
+  constructor() {
+    super('Web authority writes require withWebAuthorityWriter');
+    this.name = 'UnfencedWebAuthorityWriterError';
+  }
+}
+
+function requireWebAuthorityWriter(tx: DrizzleTransaction): void {
+  if (!fencedWriters.has(tx)) throw new UnfencedWebAuthorityWriterError();
+}
+
+/** Records a renewal window in the transaction holding the exclusive sender lock. */
+export async function armWebAuthoritySenderFence(
+  tx: DrizzleTransaction,
+  renewalId: string,
+  untilMs: number
+): Promise<void> {
+  await tx.execute(sql`
+    WITH expired AS (
+      DELETE FROM web_uts_authority.uts_web_authority_sender_fences
+      WHERE held_until <= clock_timestamp()
+    )
+    INSERT INTO web_uts_authority.uts_web_authority_sender_fences (renewal_id, held_until)
+    VALUES (${renewalId}::uuid, to_timestamp(${untilMs} / 1000.0))
+  `);
+}
+
+/** Removes a known-unused renewal window by ID. */
+export async function clearWebAuthoritySenderFence(renewalId: string): Promise<void> {
+  await db.execute(sql`
+    DELETE FROM web_uts_authority.uts_web_authority_sender_fences
+    WHERE renewal_id = ${renewalId}::uuid
+  `);
+}
+
+export async function lockWebAuthoritySenderFence(tx: DrizzleTransaction): Promise<void> {
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${senderFenceKey}, 0))`);
 }
 
 export function userAuthorityActor(id: string | null | undefined, fallback: string): string {
@@ -180,15 +268,18 @@ export async function enqueueOrganizationAuthority(
 
 export async function advanceUserAuthorityVersion(tx: DrizzleTransaction, subject: string) {
   if (!webAuthorityEnabled()) return;
-  await tx.execute(sql`
+  requireWebAuthorityWriter(tx);
+  const updated = await tx.execute(sql`
     INSERT INTO ${uts_web_authority_versions} AS v (stream, subject, source_version)
     SELECT 'user', u.id, 1 + greatest(floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint,
       floor(extract(epoch FROM u.updated_at) * 1000)::bigint)
     FROM ${kilocode_users} u WHERE u.id = ${subject}
     ON CONFLICT (stream, subject) DO UPDATE
       SET source_version = greatest(v.source_version + 1, excluded.source_version)
-      WHERE NOT v.deleted
+      WHERE NOT v.deleted AND NOT v.hold_required
+    RETURNING subject
   `);
+  if (updated.rowCount !== 1) throw new Error('Enrolled authority mutation has no prepared hold');
 }
 
 export async function captureDeletedUserAuthority(
@@ -219,9 +310,17 @@ export async function captureDeletedUserAuthority(
 async function enqueue(
   tx: DrizzleTransaction,
   stream: 'user' | 'organization',
-  events: readonly AuthorityInput[]
+  input: readonly AuthorityInput[]
 ): Promise<void> {
-  if (events.length === 0) return;
+  if (input.length === 0) return;
+  // The version and outbox keys are text; the organization row and every hold
+  // key use the canonical lowercase spelling, so an uppercase caller cannot
+  // open a second subject beside the enrolled one.
+  const events =
+    stream === 'organization'
+      ? input.map(event => ({ ...event, subject: event.subject.toLowerCase() }))
+      : input;
+  if (webAuthorityEnabled()) requireWebAuthorityWriter(tx);
   const rows = events.map(event => ({
     ...event,
     terminal:
@@ -250,7 +349,7 @@ async function enqueue(
       ON CONFLICT (stream, subject) DO UPDATE SET
         source_version = greatest(v.source_version + (SELECT size FROM batch WHERE batch.subject = excluded.subject), excluded.source_version),
         deleted = excluded.deleted
-      WHERE NOT v.deleted
+      WHERE NOT v.deleted AND NOT v.hold_required
       RETURNING subject, source_version
     ), ordered AS (
       SELECT *, row_number() OVER (PARTITION BY subject ORDER BY ordinal) AS item FROM input
@@ -262,6 +361,22 @@ async function enqueue(
     FROM ordered JOIN versions USING (subject) JOIN batch USING (subject)
     WHERE NOT batch.terminal OR ordered.terminal
   `);
+  const [held] = await tx
+    .select({ subject: uts_web_authority_versions.subject })
+    .from(uts_web_authority_versions)
+    .where(
+      and(
+        eq(uts_web_authority_versions.stream, stream),
+        eq(uts_web_authority_versions.hold_required, true),
+        eq(uts_web_authority_versions.deleted, false),
+        inArray(uts_web_authority_versions.subject, [
+          ...new Set(events.map(event => event.subject)),
+        ])
+      )
+    )
+    .limit(1);
+  if (held) throw new Error('Enrolled authority mutation has no prepared hold');
+
   const terminalSubjects = rows.filter(row => row.terminal).map(row => row.subject);
   if (terminalSubjects.length > 0) {
     // Deletion subsumes all prior operations and removes any queued email or credential data.

@@ -736,6 +736,7 @@ jobs:
           scripts/typecheck-ci.test.mjs
           scripts/deploy-bundle.test.mjs
           scripts/deployment-workflows.test.mjs
+          scripts/preserve-kiloclaw-image.test.mjs
           scripts/vercel-live-commit.test.mjs
           scripts/vercel-app-decision.test.mjs
           scripts/workflow-fingerprint.test.mjs
@@ -1684,6 +1685,10 @@ jobs:
         if: matrix.part == 'other'
         run: pnpm --filter cloud-agent-next test:aws-runtime-bundle
 
+      - name: Test AWS templates
+        if: matrix.part == 'other'
+        run: pnpm --filter cloud-agent-next test:aws-templates
+
       - name: Test cloud-agent-next checkers
         if: matrix.part == 'other'
         run: pnpm --filter cloud-agent-next test:checkers
@@ -1860,6 +1865,19 @@ jobs:
       # suffix that computeDatabaseUrl adds whenever NODE_ENV=test.
       - name: Run session-sync account database tests
         run: NODE_ENV=development pnpm drizzle migrate && pnpm --filter cloudflare-session-sync test:postgres
+
+  # Applies every pending UTS identity-store migration on each push to main, before CI can report
+  # success. The production deploy starts only from a successful main CI run, so a Worker or web
+  # release can never go live before the migrations of its commit; a failed apply fails CI, and
+  # with it the deploy. The called workflow binds the environment and reads the credential; this
+  # job only grants its permission ceiling. Dispatch `UTS production migrations` on main to read
+  # the ledger or to apply by hand.
+  uts-migrations:
+    if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/uts-production-migrations.yml
 
   # The UTS identity-store suite needs a Postgres server; the `test (cloudflare-uts)`
   # row of workspace-tests runs only the suites that need none. The image is

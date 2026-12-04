@@ -1,4 +1,3 @@
-import { AGENT_SANDBOX_PROVIDERS } from './sandbox-provider.js';
 import { environmentSetupCommandCountSchema, setupCommandsSchema } from './setup-script.js';
 import {
   RuntimeSkillsSchema,
@@ -28,6 +27,7 @@ import {
 import { sessionGitSummaryPayloadSchema, worktreeRecoverySchema } from './worktree-changes-wire.js';
 import { PreviewServicesScanSchema } from './preview-services.js';
 import { controlPlaneWorktreeGitFrameSchema } from './worktree-git-operations.js';
+import { bitbucketReviewTargetSchema } from './bitbucket-review-target.js';
 
 const cloudAgentWorktreeIdSchema = z.templateLiteral(['worktree_', z.uuid()]);
 
@@ -46,6 +46,7 @@ export type NativeBillingStopRequest = z.infer<typeof nativeBillingStopRequestSc
  * as `hello.allocationId`; the Sandbox DO must read the same name (B6).
  */
 export const CONTROL_PLANE_ALLOCATION_ID_ENV = 'CONTROL_PLANE_ALLOCATION_ID';
+export const SANDBOX_SNAPSHOT_RESTORE_CONFIRMED_ENV = 'SANDBOX_SNAPSHOT_RESTORE_CONFIRMED';
 
 export const CONTROL_PLANE_GIT_PLATFORMS = ['github', 'gitlab', 'bitbucket'] as const;
 export type ControlPlaneGitPlatform = (typeof CONTROL_PLANE_GIT_PLATFORMS)[number];
@@ -79,6 +80,13 @@ export type ControlPlanePreparationStep = (typeof CONTROL_PLANE_PREPARATION_STEP
  * wrapper chunk and the Session DO agree on one name.
  */
 export const CONTROL_PLANE_WRAPPER_FINALIZING_EVENT = 'wrapper_finalizing';
+
+export const gitLabReviewRecoveryWarningSchema = z.enum([
+  'unverified',
+  'submission_rejected',
+  'submission_timeout',
+]);
+export type GitLabReviewRecoveryWarning = z.infer<typeof gitLabReviewRecoveryWarningSchema>;
 
 /**
  * Setup-command lifecycle events the wrapper sends inside `session.events`.
@@ -199,6 +207,8 @@ export const CONTROL_PLANE_FAILURE_REASON_VALUES = [
   'runtime_artifact_invalid',
   'runtime_cli_probe_failed',
   'runtime_supervisor_missing',
+  'environment_restore_failed',
+  'environment_restore_unavailable',
   'connection_lost',
   'sandbox_lost',
   'agent_restarted',
@@ -217,6 +227,11 @@ export const CONTROL_PLANE_FAILURE_REASON_VALUES = [
   'byoc_aws_not_ready',
   'byoc_aws_forbidden',
   'byoc_aws_stack_outdated',
+  'byoc_aws_stack_unavailable',
+  'byoc_aws_proxy_unavailable',
+  'byoc_aws_proxy_expired',
+  'byoc_aws_connection_changed',
+  'byoc_aws_scm_host_unsupported',
   'byoc_vercel_not_ready',
   'byoc_vercel_forbidden',
   'byoc_vercel_capacity',
@@ -271,6 +286,7 @@ export type ControlPlaneProviderOwnership =
 export const CONTROL_PLANE_WORKSPACE_FAILURE_SUBTYPES = [
   'git_clone_timeout',
   'git_checkout_timeout',
+  'commit_read_timeout',
   'git_authentication_failed',
   'git_rate_limited',
   'git_network_failed',
@@ -316,8 +332,12 @@ export const controlPlaneWorkspaceFailureSubtypeSchema = z.enum(
 // Bounded run-container facts are duplicated locally (type-only import above)
 // so the standalone wrapper bundle never contains worker-utils. The drift
 // guards below and control-plane-run-container.test.ts contain the drift risk.
-export const CONTROL_PLANE_RUN_CONTAINER_PROVIDERS =
-  AGENT_SANDBOX_PROVIDERS satisfies readonly CloudAgentRunContainer['provider'][];
+export const CONTROL_PLANE_RUN_CONTAINER_PROVIDERS = [
+  'cloudflare',
+  'vercel',
+  'cloudflare-containers',
+  'aws',
+] as const satisfies readonly CloudAgentRunContainer['provider'][];
 
 const controlPlaneRunContainerIdentifierSchema = z.string().min(1).max(128);
 
@@ -412,6 +432,23 @@ export const controlPlaneWorkspaceRootSchema = z
   .strict();
 export type ControlPlaneWorkspaceRoot = z.infer<typeof controlPlaneWorkspaceRootSchema>;
 
+/**
+ * The trusted GitLab code-review publication target, projected by the Sandbox DO
+ * from the session's credential repository and the issued grant. The wrapper
+ * reads it to classify a direct `glab` summary post for the recovery decision;
+ * it carries no credential.
+ */
+export const controlPlaneReviewPublicationTargetSchema = z
+  .object({
+    platform: z.literal('gitlab'),
+    projectPath: z.string().min(1).max(500),
+    mergeRequestIid: z.number().int().positive(),
+  })
+  .strict();
+export type ControlPlaneReviewPublicationTarget = z.infer<
+  typeof controlPlaneReviewPublicationTargetSchema
+>;
+
 const routeSpecObjectSchema = z
   .object({
     sessionId: z.string().min(1),
@@ -427,6 +464,12 @@ const routeSpecObjectSchema = z
       })
       .strict()
       .optional(),
+    /**
+     * The trusted GitLab code-review publication target. Only a GitLab
+     * code-review session carries it; the wrapper uses it to classify a direct
+     * `glab` summary post. GitHub behavior never depends on it.
+     */
+    reviewPublicationTarget: controlPlaneReviewPublicationTargetSchema.optional(),
     permission: z
       .record(
         z.string().min(1).max(256),
@@ -630,6 +673,7 @@ export const controlPlaneCredentialRepositorySchema = z.discriminatedUnion('type
       pullRequestNumber: z.number().int().positive().optional(),
       token: z.string().min(1).optional(),
       githubIntegrationId: z.string().uuid().optional(),
+      githubRepositoryId: z.number().int().positive().safe().optional(),
       hostedRepositoryId: hostedGitHubRepositoryIdentitySchema.shape.id.optional(),
       githubAccessPurpose: z.enum(['workflow', 'agent']).optional(),
       allowUserAuthorization: z.boolean().optional(),
@@ -641,6 +685,8 @@ export const controlPlaneCredentialRepositorySchema = z.discriminatedUnion('type
       url: z.string().min(1),
       token: z.string().min(1).optional(),
       gitlabTokenManaged: z.boolean().optional(),
+      /** GitLab merge request IID the review must publish its summary to. */
+      mergeRequestIid: z.number().int().positive().optional(),
     })
     .strict(),
   z
@@ -650,6 +696,7 @@ export const controlPlaneCredentialRepositorySchema = z.discriminatedUnion('type
       workspaceUuid: z.string().uuid(),
       repositoryUuid: z.string().uuid(),
       bitbucketIntegrationId: z.string().uuid().optional(),
+      reviewTarget: bitbucketReviewTargetSchema.optional(),
     })
     .strict(),
   z
@@ -669,7 +716,9 @@ export const controlPlaneCredentialSourceSchema = z
     kiloToken: z
       .string()
       .min(1)
-      .max(64 * 1024),
+      .max(64 * 1024)
+      .optional(),
+    runtimeCredentialKind: z.literal('uts-inference').optional(),
     orgId: z
       .string()
       .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/)
@@ -705,7 +754,14 @@ export const controlPlaneCredentialSourceSchema = z
     scopeId: z.string().min(1).max(256).optional(),
     workspaceId: cloudAgentWorktreeIdSchema.optional(),
   })
-  .strict();
+  .strict()
+  .refine(
+    source =>
+      (source.kiloToken === undefined) === (source.runtimeCredentialKind === 'uts-inference'),
+    {
+      message: 'Exactly one runtime credential source is required',
+    }
+  );
 
 /**
  * Session DO -> Sandbox DO `prepare` input (spec §10). The DO-only credential
@@ -1188,6 +1244,18 @@ export const controlPlaneGitHostCredentialSchema = z
   })
   .strict();
 
+/**
+ * The production MCP endpoint, or a development endpoint the sandbox can reach: a local one for
+ * Docker, or the dev quick tunnel (`dev/local/scripts/start-public-tunnels.ts`) for remote VMs.
+ */
+export const controlPlaneCloudAgentMcpUrlSchema = z.union([
+  z.literal('https://mcp.kiloapps.io/mcp'),
+  z
+    .string()
+    .regex(/^http:\/\/(?:localhost|127\.0\.0\.1|host\.docker\.internal)(?::\d{1,5})?\/mcp$/),
+  z.string().regex(/^https:\/\/[a-z0-9-]+\.trycloudflare\.com\/mcp$/),
+]);
+
 export const controlPlaneSessionCredentialsPayloadSchema = z
   .object({
     sessionId: z.string().min(1),
@@ -1206,14 +1274,7 @@ export const controlPlaneSessionCredentialsPayloadSchema = z
     kilo: z.object({ token: z.string().min(1).max(4096) }).strict(),
     cloudAgentMcp: z
       .object({
-        url: z.union([
-          z.literal('https://mcp.kiloapps.io/mcp'),
-          z
-            .string()
-            .regex(
-              /^http:\/\/(?:localhost|127\.0\.0\.1|host\.docker\.internal)(?::\d{1,5})?\/mcp$/
-            ),
-        ]),
+        url: controlPlaneCloudAgentMcpUrlSchema,
         token: z.string().min(1).max(65536),
         expiresAt: z.number().int().positive(),
       })
@@ -1240,6 +1301,7 @@ const controlPlaneHelloFrameSchema = z
     protocolVersion: z.literal(CONTROL_PLANE_PROTOCOL_VERSION),
     heartbeatAck: z.literal(true).optional(),
     workspaceSnapshots: z.literal(true).optional(),
+    snapshotRestoreConfirmed: z.literal(true).optional(),
     /**
      * Retired capability from wrappers built before workspace snapshots. The
      * schema is strict, so it stays accepted until those wrappers retire; the

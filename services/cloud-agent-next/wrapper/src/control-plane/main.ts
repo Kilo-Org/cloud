@@ -2,6 +2,7 @@ import { constants } from 'node:fs';
 import fsp from 'node:fs/promises';
 import {
   CONTROL_PLANE_ALLOCATION_ID_ENV,
+  SANDBOX_SNAPSHOT_RESTORE_CONFIRMED_ENV,
   type ControlPlaneWrapperFrame,
 } from '../../../src/shared/control-plane-protocol.js';
 import {
@@ -23,7 +24,7 @@ import {
   createControlFileLogUploader,
   type ControlFileLogUploader,
 } from '../control/file-log-uploader.js';
-import { logToFile } from '../utils.js';
+import { logToFile, wrapperLogPath } from '../utils.js';
 import {
   createWrapperSentryReporter,
   type WrapperSentryContext,
@@ -454,6 +455,8 @@ async function main(
   const url = env.SANDBOX_CONTROL_URL;
   const credential = env.SANDBOX_CONTROL_CREDENTIAL;
   const allocationId = env[CONTROL_PLANE_ALLOCATION_ID_ENV];
+  const snapshotRestoreConfirmed = env[SANDBOX_SNAPSHOT_RESTORE_CONFIRMED_ENV] === allocationId;
+  delete env[SANDBOX_SNAPSHOT_RESTORE_CONFIRMED_ENV];
   // The runtime bootstrap exports inherited names as empty strings when the
   // launch did not set them, so an empty transfer configuration is absent.
   const transferUrl = env.SANDBOX_TRANSFER_URL || undefined;
@@ -507,7 +510,7 @@ async function main(
     uploadUrl,
     uploadGrant,
     ...(logClient === undefined ? {} : { client: logClient, logPathPrefix: 'logs' }),
-    wrapperLogPath: env.WRAPPER_LOG_PATH,
+    wrapperLogPath: wrapperLogPath(env),
     environment: env,
     onDiagnostic: diagnostics.onDiagnostic,
     projector,
@@ -597,6 +600,7 @@ async function main(
       log: logToFile,
       workload,
       onNativeDiagnostic: projector,
+      onTerminalDiagnostic: diagnostics.onDiagnostic,
     },
     turn: {
       emit: frame => connection.send(frame),
@@ -624,6 +628,7 @@ async function main(
     credential,
     proxyUrl,
     allocationId,
+    ...(snapshotRestoreConfirmed ? { snapshotRestoreConfirmed: true } : {}),
     runtimeHarness: harness.kind,
     runtimeVersions: { kiloCliVersion, wrapperVersion: WRAPPER_VERSION },
     wrapperId: wrapperInstanceId,
@@ -646,7 +651,9 @@ async function main(
       send: frame => connection.send(frame),
       log: logToFile,
     }),
-    onShutdown: reason => shutdownRef.current?.(reason),
+    onShutdown: reason => {
+      shutdownRef.current?.(reason);
+    },
     onConnected: () => {
       const canRenew = connection.supportsTransferGrants();
       transferClientRef.current?.setConnected(canRenew);
@@ -692,6 +699,7 @@ async function main(
   artifactSyncRef.current?.start();
   terminalsRef.current = createControlPlaneTerminals({
     controlUrl: url,
+    proxyUrl,
     wrapperId: connection.wrapperId,
     runtimes,
   });
@@ -771,6 +779,7 @@ async function main(
     preparedRoute: sessionId => preparationRef.current?.preparedRoute(sessionId) ?? null,
     clientFor: key => liveRuntimeClient(runtimes.get(key))?.reads ?? null,
     log: logToFile,
+    onDiagnostic: diagnostics.onDiagnostic,
   });
   previewServicesRef.current = createControlPlanePreviewServices({
     emit: frame => connection.send(frame),

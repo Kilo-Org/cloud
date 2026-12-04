@@ -37,6 +37,7 @@ import { fetchAllGitHubRepositoriesForOrganization } from '@/lib/cloud-agent/git
 import { fetchGitLabRepositoriesForOrganization } from '@/lib/cloud-agent/gitlab-integration-helpers';
 import { PRIMARY_DEFAULT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/models';
 import { setCodeReviewEnabled } from '@/lib/code-reviews/enable-code-review';
+import { reviewWorkGrantConsent } from '@/lib/code-reviews/work-grant-consent';
 import { repositoryModeForPlatform } from '@/lib/code-reviews/core/repository-mode';
 import { isCouncilEntitledForOrganization } from '@/lib/code-reviews/core/council-entitlement';
 import {
@@ -53,6 +54,7 @@ import {
 } from '@/lib/integrations/platforms/gitlab/webhook-sync';
 import { mutateGitLabMetadata } from '@/lib/integrations/platforms/gitlab/metadata-mutation';
 import {
+  enrollSelectedGitLabProjects,
   getValidGitLabToken,
   isGitLabCredentialConnected,
 } from '@/lib/integrations/gitlab-service';
@@ -76,6 +78,11 @@ import {
 } from '@/lib/integrations/platforms/bitbucket/code-review-webhooks';
 import { cleanupBitbucketCodeReviewerForIntegration } from '@/lib/integrations/platforms/bitbucket/code-review-cleanup';
 import {
+  bitbucketCodeReviewIssuer,
+  enrollBitbucketCodeReviewGrant,
+  revokeBitbucketCodeReviewGrants,
+} from '@/lib/integrations/platforms/bitbucket/code-review-grant';
+import {
   ManualBitbucketCodeReviewTriggerError,
   triggerManualBitbucketCodeReview,
 } from '@/lib/integrations/platforms/bitbucket/manual-code-review-trigger';
@@ -84,6 +91,13 @@ import {
   type CodeReviewFieldMergePatch,
   type CodeReviewStoredConfig,
 } from '@kilocode/app-shared/code-review';
+import {
+  excludedBaseBranchesInputSchema,
+  refineExclusionRepositoryIdsForPlatform,
+  repositoryExcludedBaseBranchesFromStored,
+  repositoryExcludedBaseBranchesInputSchema,
+  storedExclusionFieldsForWrite,
+} from '@/lib/code-reviews/core/branch-exclusion-config';
 
 const PlatformSchema = z.enum(['github', 'gitlab', 'bitbucket']).default('github');
 
@@ -147,6 +161,8 @@ const SaveReviewConfigInputSchema = OrganizationIdInputSchema.extend({
     .max(MAX_REPOSITORY_MODEL_OVERRIDES)
     .superRefine(rejectDuplicateRepositoryModelOverrides)
     .optional(),
+  excludedBaseBranches: excludedBaseBranchesInputSchema,
+  repositoryExcludedBaseBranches: repositoryExcludedBaseBranchesInputSchema,
   disableReviewMd: z.boolean().optional(),
   reviewGuidelineSourceRepositories: ReviewGuidelineSourceRepositoriesSchema.optional(),
   // Feature-level guardrail: skip automated reviews of bot-authored PRs. Defaults to true.
@@ -159,6 +175,12 @@ const SaveReviewConfigInputSchema = OrganizationIdInputSchema.extend({
   councilEnabledRepositoryIds: z.array(z.union([z.number(), z.string()])).optional(),
   // GitLab-specific: auto-configure webhooks
   autoConfigureWebhooks: z.boolean().optional().default(true),
+}).superRefine((value, ctx) => {
+  refineExclusionRepositoryIdsForPlatform(
+    value.platform,
+    value.repositoryExcludedBaseBranches,
+    ctx
+  );
 });
 
 // Field-merge PATCH schema for organization review agent configurations.
@@ -188,6 +210,8 @@ const PatchReviewConfigInputSchema = OrganizationIdInputSchema.extend({
     .max(MAX_REPOSITORY_MODEL_OVERRIDES)
     .superRefine(rejectDuplicateRepositoryModelOverrides)
     .optional(),
+  excludedBaseBranches: excludedBaseBranchesInputSchema,
+  repositoryExcludedBaseBranches: repositoryExcludedBaseBranchesInputSchema,
   disableReviewMd: z.boolean().optional(),
   reviewGuidelineSourceRepositories: ReviewGuidelineSourceRepositoriesSchema.optional(),
   // GitHub only: skip automated reviews of bot-authored PRs. Omission preserves
@@ -199,6 +223,12 @@ const PatchReviewConfigInputSchema = OrganizationIdInputSchema.extend({
   // GitLab-specific: only consulted when `selectedRepositoryIds` or
   // `selectedRepositoryDelta` is also present in the patch.
   autoConfigureWebhooks: z.boolean().optional(),
+}).superRefine((value, ctx) => {
+  refineExclusionRepositoryIdsForPlatform(
+    value.platform,
+    value.repositoryExcludedBaseBranches,
+    ctx
+  );
 });
 
 const CreateManualReviewJobInputSchema = OrganizationIdInputSchema.extend(
@@ -321,6 +351,8 @@ function bitbucketWebhookSetupFailureMessage(reason?: string): string {
     case 'not_connected':
     case 'reconnect_required':
       return 'Reconnect the Bitbucket Workspace Access Token and try again';
+    case 'authorization_required':
+      return 'Bitbucket Code Reviewer is no longer authorized. Disable and enable it again, then try again';
     case 'temporarily_unavailable':
       return 'Bitbucket webhook setup is temporarily unavailable. Check GIT_TOKEN_SERVICE_API_URL and the git-token-service, then try again';
     default:
@@ -342,10 +374,37 @@ function manualBitbucketCodeReviewErrorCode(error: ManualBitbucketCodeReviewTrig
   }
 }
 
+/**
+ * Ensures the workspace webhook. Under the `enroll` and `uts` issuers the signed-in manager first
+ * gives the organization's Code Reviewer grant from their own browser session (`keepLive` keeps a
+ * live grant for the same integration and workspace).
+ */
 async function ensureBitbucketWorkspaceWebhook(input: {
   organizationId: string;
   workspace: BitbucketCodeReviewWebhookWorkspace;
+  grant: { headers: Headers | undefined; userId: string; keepLive: boolean };
 }): Promise<void> {
+  if (bitbucketCodeReviewIssuer() !== 'legacy') {
+    const enrollment = await enrollBitbucketCodeReviewGrant({
+      headers: input.grant.headers ?? new Headers(),
+      userId: input.grant.userId,
+      organizationId: input.organizationId,
+      workspace: input.workspace,
+      keepLive: input.grant.keepLive,
+    });
+    if (enrollment.kind === 'denied') {
+      throw new TRPCError({
+        code: 'PRECONDITION_FAILED',
+        message: 'Sign in to Kilo again, then enable Bitbucket Code Reviewer',
+      });
+    }
+    if (enrollment.kind === 'unavailable') {
+      throw new TRPCError({
+        code: 'PRECONDITION_FAILED',
+        message: 'Bitbucket Code Reviewer authorization is temporarily unavailable. Try again',
+      });
+    }
+  }
   let result;
   try {
     result = await ensureBitbucketCodeReviewWorkspaceWebhook(input);
@@ -594,6 +653,8 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           selectedRepositoryIds: [],
           manuallyAddedRepositories: [],
           repositoryModelOverrides: [],
+          excludedBaseBranches: [],
+          repositoryExcludedBaseBranches: [],
           council: null,
           councilEnabledRepositoryIds: [],
           disableReviewMd: true,
@@ -636,6 +697,10 @@ export const organizationReviewAgentRouter = createTRPCRouter({
             modelSlug: override.model_slug,
             thinkingEffort: override.thinking_effort ?? null,
           })),
+        excludedBaseBranches: cfg.excluded_base_branches ?? [],
+        repositoryExcludedBaseBranches: repositoryExcludedBaseBranchesFromStored(
+          cfg.repository_excluded_base_branches
+        ),
         disableReviewMd: isBitbucket ? true : (cfg.disable_review_md ?? true),
         reviewGuidelineSourceRepositories: cfg.review_guideline_source_repositories ?? [],
         skipBotPullRequests: cfg.skip_bot_pull_requests ?? true,
@@ -681,6 +746,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
             await ensureBitbucketWorkspaceWebhook({
               organizationId: input.organizationId,
               workspace,
+              grant: { headers: ctx.headersList, userId: ctx.user.id, keepLive: true },
             });
           }
         }
@@ -718,10 +784,23 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           }
         }
 
+        const authorizesScope =
+          input.repositorySelectionMode !== undefined ||
+          input.selectedRepositoryIds !== undefined ||
+          input.manuallyAddedRepositories !== undefined;
         await upsertAgentConfig({
           organizationId: input.organizationId,
           agentType: 'code_review',
           platform,
+          workGrantConsent: authorizesScope
+            ? reviewWorkGrantConsent(
+                ctx,
+                { type: 'org', id: input.organizationId },
+                platform,
+                'scope'
+              )
+            : undefined,
+          preserveCodeReviewRepositorySelection: !authorizesScope,
           config: {
             review_style: input.reviewStyle,
             focus_areas: input.focusAreas,
@@ -733,6 +812,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
             selected_repository_ids: selectedRepositoryIds,
             manually_added_repositories: isBitbucket ? [] : input.manuallyAddedRepositories || [],
             repository_model_overrides: repositoryModelOverrides,
+            ...storedExclusionFieldsForWrite(input),
             council,
             council_enabled_repository_ids: input.councilEnabledRepositoryIds ?? [],
             disable_review_md: isBitbucket ? true : (input.disableReviewMd ?? true),
@@ -745,11 +825,18 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           isEnabled: isBitbucket && !previousConfig ? false : undefined,
           createdBy: ctx.user.id,
         });
+        if (platform === PLATFORM.GITLAB) {
+          await enrollSelectedGitLabProjects(
+            { type: 'org', id: input.organizationId },
+            ctx.user.id
+          );
+        }
 
         // For GitLab: sync webhooks if auto-configure is enabled
         let webhookSyncResult = null;
         if (
           platform === PLATFORM.GITLAB &&
+          authorizesScope &&
           input.autoConfigureWebhooks !== false &&
           repositorySelectionMode === 'selected'
         ) {
@@ -781,7 +868,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
                 );
                 const { result, updatedWebhooks } = await syncWebhooksForRepositories(
                   accessToken,
-                  webhookSecret,
+                  { secret: webhookSecret, integrationId: integration.id },
                   selectedRepositoryIds,
                   previousSelectedRepositoryIds,
                   configuredWebhooks,
@@ -793,7 +880,6 @@ export const organizationReviewAgentRouter = createTRPCRouter({
                 await mutateGitLabMetadata(integration.id, {
                   set: { configured_webhooks: updatedWebhooks },
                 });
-
                 webhookSyncResult = {
                   created: result.created.length,
                   updated: result.updated.length,
@@ -1069,10 +1155,23 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           );
         }
 
+        const authorizesScope =
+          patchesSelection ||
+          input.repositorySelectionMode !== undefined ||
+          input.manuallyAddedRepositories !== undefined;
         await upsertAgentConfig({
           organizationId: input.organizationId,
           agentType: 'code_review',
           platform,
+          workGrantConsent: authorizesScope
+            ? reviewWorkGrantConsent(
+                ctx,
+                { type: 'org', id: input.organizationId },
+                platform,
+                'scope'
+              )
+            : undefined,
+          preserveCodeReviewRepositorySelection: !authorizesScope,
           config: {
             review_style: merged.reviewStyle ?? 'balanced',
             focus_areas: merged.focusAreas ?? [],
@@ -1084,6 +1183,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
             selected_repository_ids: effectiveSelectedRepositoryIds as Array<number | string>,
             manually_added_repositories: manuallyAddedRepositories,
             repository_model_overrides: repositoryModelOverrides,
+            ...storedExclusionFieldsForWrite(input),
             council,
             council_enabled_repository_ids: councilEnabledRepositoryIds,
             disable_review_md: disableReviewMd,
@@ -1098,6 +1198,12 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           preserveCodeReviewFeatureSettings: !isBitbucket,
           createdBy: ctx.user.id,
         });
+        if (isGitLab && patchesSelection) {
+          await enrollSelectedGitLabProjects(
+            { type: 'org', id: input.organizationId },
+            ctx.user.id
+          );
+        }
 
         // GitLab webhook sync runs ONLY when the patch actually carries
         // `selectedRepositoryIds` or `selectedRepositoryDelta`. A patch that
@@ -1138,7 +1244,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
                 );
                 const { result, updatedWebhooks } = await syncWebhooksForRepositories(
                   accessToken,
-                  webhookSecret,
+                  { secret: webhookSecret, integrationId: integration.id },
                   selectedRepositoryIds,
                   previousSelectedRepositoryIds,
                   configuredWebhooks,
@@ -1148,7 +1254,6 @@ export const organizationReviewAgentRouter = createTRPCRouter({
                 await mutateGitLabMetadata(integration.id, {
                   set: { configured_webhooks: updatedWebhooks },
                 });
-
                 webhookSyncResult = {
                   created: result.created.length,
                   updated: result.updated.length,
@@ -1266,6 +1371,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           await ensureBitbucketWorkspaceWebhook({
             organizationId: input.organizationId,
             workspace,
+            grant: { headers: ctx.headersList, userId: ctx.user.id, keepLive: false },
           });
 
           const [freshConfig, freshReadiness] = await Promise.all([
@@ -1300,7 +1406,13 @@ export const organizationReviewAgentRouter = createTRPCRouter({
             freshReadiness
           );
 
-          await setAgentEnabled(input.organizationId, 'code_review', platform, true);
+          await setAgentEnabled(
+            input.organizationId,
+            'code_review',
+            platform,
+            true,
+            reviewWorkGrantConsent(ctx, owner, platform, 'enable')
+          );
           didChange = config.is_enabled !== true;
         } else if (platform === PLATFORM.BITBUCKET) {
           const readiness = await getBitbucketCodeReviewerReadiness(input.organizationId);
@@ -1313,6 +1425,9 @@ export const organizationReviewAgentRouter = createTRPCRouter({
             });
           } else if (existingConfig) {
             await setAgentEnabled(input.organizationId, 'code_review', platform, false);
+            if (bitbucketCodeReviewIssuer() !== 'legacy') {
+              await revokeBitbucketCodeReviewGrants(input.organizationId);
+            }
           } else {
             didChange = false;
           }
@@ -1322,6 +1437,9 @@ export const organizationReviewAgentRouter = createTRPCRouter({
             platform,
             isEnabled: input.isEnabled,
             createdBy: ctx.user.id,
+            workGrantConsent: input.isEnabled
+              ? reviewWorkGrantConsent(ctx, owner, platform, 'enable')
+              : undefined,
           });
           // Re-toggling to the same value is a no-op and must not be audited.
           didChange = toggle.changed;
@@ -1444,7 +1562,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
         // webhook in place with the new secret — nothing is deleted.
         const syncOutcome = await syncWebhooksForRepositories(
           accessToken,
-          newSecret,
+          { secret: newSecret, integrationId: integration.id },
           configuredRepoIds,
           [],
           configuredWebhooks,
@@ -1464,6 +1582,12 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           errorCount: webhookSyncResult.errors.length,
         });
       } catch (webhookError) {
+        updatedWebhooks = Object.fromEntries(
+          Object.entries(configuredWebhooks).map(([id, hook]) => [
+            id,
+            { ...hook, signing_key_version: undefined },
+          ])
+        );
         // Re-sync failure MUST NOT lose the new secret: persist it
         // anyway so the operator can recover via manual reconfiguration.
         logExceptInTest('[rotateGitLabWebhookSecret] Webhook re-sync failed for organization', {

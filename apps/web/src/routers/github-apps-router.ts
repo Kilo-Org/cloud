@@ -58,6 +58,7 @@ import {
   disconnectGitHubUserAuthorization,
   getGitHubUserAuthorizationStatus,
 } from '@/lib/integrations/platforms/github/user-authorization';
+import { githubForgeGrantConsent } from '@/lib/integrations/platforms/github/forge-grant';
 import { seedUserGithubToken } from '@/lib/github-pr-review/dev-seed';
 import { beginGitHubAppInstall } from '@/lib/integrations/github/install-start';
 import {
@@ -379,7 +380,7 @@ export const githubAppsRouter = createTRPCRouter({
     .input(GitHubIdentityPreconditionSchema)
     .mutation(async ({ ctx, input }) => {
       try {
-        await disconnectGitHubUserAuthorization(ctx.user.id, input);
+        await disconnectGitHubUserAuthorization(ctx.user.id, input, ctx);
       } catch (error) {
         if (error instanceof GitHubIdentityConflictError)
           throw new TRPCError({ code: 'CONFLICT', message: 'connection_conflict' });
@@ -399,7 +400,11 @@ export const githubAppsRouter = createTRPCRouter({
     .input(ProvidedGitHubTokenInputSchema)
     .mutation(async ({ ctx, input }) => {
       try {
-        const result = await connectProvidedGitHubToken(ctx.user.id, input);
+        const result = await connectProvidedGitHubToken(
+          ctx.user.id,
+          input,
+          githubForgeGrantConsent(ctx.headersList, ctx.user.id)
+        );
         if (result.status !== 'connected')
           throw new TRPCError({ code: 'CONFLICT', message: result.status });
         return result;

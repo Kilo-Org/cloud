@@ -1,18 +1,27 @@
 import {
   BALANCE_BYPASS_AUTHORIZATION_HEADER,
+  GIT_TOKEN_USER_ASSERTION_HEADER,
   INTERNAL_SERVICE_AUTHORIZATION_HEADER,
 } from './internal-auth-observation';
 
 const SENSITIVE_HEADERS = new Set([
   'authorization',
   'proxy-authorization',
+  'x-aws-ec2-metadata-token',
+  'x-amz-security-token',
+  'cf-access-client-secret',
+  'cf-access-jwt-assertion',
+  'x-kilo-egress-identity',
+  'x-kilo-egress-credential',
   'cookie',
   'set-cookie',
   'x-api-key',
   'x-kilo-briefing-settlement',
   INTERNAL_SERVICE_AUTHORIZATION_HEADER,
+  GIT_TOKEN_USER_ASSERTION_HEADER,
   BALANCE_BYPASS_AUTHORIZATION_HEADER,
   'x-gitlab-token',
+  'private-token',
   'x-hub-signature',
   'x-hub-signature-256',
 ]);

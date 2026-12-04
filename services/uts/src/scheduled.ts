@@ -3,7 +3,7 @@ import { errorFields, runMaintenance, step } from './audit/maintenance';
 import { AUDIT_SHARD_COUNT } from './audit/relay';
 import { withIdentityStore } from './db/client';
 import { getAuditRelayStub, getLoginRotationStub } from './dos/stubs';
-import { readConfig, type Env, type UtsConfig } from './env';
+import { readConfig, runtimeDelegationSurface, type Env, type UtsConfig } from './env';
 import { identityStoreBinding } from './grants/binding';
 import { retainNotices, sweepNotices } from './notices/dispatch';
 import { type NoticesAccess, noticesAccess } from './notices/store';
@@ -92,8 +92,14 @@ export async function scheduled(
   const binding = identityStoreBinding(env);
   if (binding.kind === 'unprovisioned') return;
   await startRelays(env, config);
+  const surface = runtimeDelegationSurface(env, config.environment);
   await step('connect', () =>
-    withIdentityStore(binding.connectionString, context, store => runMaintenance(store))
+    withIdentityStore(binding.connectionString, context, store =>
+      runMaintenance(store, {
+        runtimeDelegations: surface.runtime,
+        botRuntimeDelegations: surface.workspaceRevoke,
+      })
+    )
   );
   await step('notices', async () =>
     noticeStep(

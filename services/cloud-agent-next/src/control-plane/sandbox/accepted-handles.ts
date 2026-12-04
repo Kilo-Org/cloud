@@ -72,13 +72,23 @@ export type ScopeBackingToken = {
   runtimeAuthorization: { userId: string; authorizationId: string; resourceId: string };
 };
 
+/** A member whose runtime Session Ingest parent was refused: terminal for the whole handle. */
+export const SCOPE_BACKING_DENIED = { denied: 'runtime_parent' } as const;
+
+/** A member's backing answer: its token, a terminal denial, or null to try the next member. */
+export type ScopeBackingAnswer = ScopeBackingToken | typeof SCOPE_BACKING_DENIED | null;
+
 /**
  * The Sandbox DO's scope-handle resolution outcome. `denied` is a known denial
  * on every candidate; `unavailable` means at least one candidate failed on
  * transport and none served, so the facade returns a retryable 503.
  */
 export type ScopeHandleResolution =
-  | ({ type: 'served'; scopeView: ScopeGrantView } & ScopeBackingToken)
+  | ({
+      type: 'served';
+      scopeView: ScopeGrantView;
+      verifiedAllocationId?: string;
+    } & ScopeBackingToken)
   | { type: 'denied' }
   | { type: 'unavailable' };
 
@@ -95,6 +105,7 @@ const fenceSchema = z
     allocationId: z.string().min(1),
     providerInstanceId: z.string().min(1),
     connectionId: z.string().min(1),
+    connectionOrdinal: z.number().int().nonnegative().optional(),
     wrapperInstanceId: z.string().min(1),
   })
   .strict();
@@ -245,12 +256,23 @@ export function addAcceptedHandleSync(
   store: SyncAcceptedHandleStorage,
   scopeGrantId: string,
   entry: AcceptedRuntimeProxyHandle,
-  now = Date.now()
+  now = Date.now(),
+  exactConnection = false
 ): 'added' | 'present' | 'full' {
   const raw = store.get<unknown>(ACCEPTED_HANDLES_KEY);
   const parsed = raw === undefined ? undefined : storeSchema.safeParse(raw);
   const data: Record<string, AcceptedRuntimeProxyHandle[]> = parsed?.success ? parsed.data : {};
-  const current = pruneForAdd(data[scopeGrantId] ?? [], now);
+  const previous = data[scopeGrantId] ?? [];
+  const current = pruneForAdd(
+    exactConnection
+      ? previous.filter(
+          candidate =>
+            candidate.fence.connectionId === entry.fence.connectionId &&
+            sameRuntimeProxyControlBinding(candidate.fence, entry.fence)
+        )
+      : previous,
+    now
+  );
   const existingIndex = current.findIndex(candidate =>
     constantTimeEqual(candidate.handleDigest, entry.handleDigest)
   );

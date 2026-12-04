@@ -8,6 +8,8 @@ import {
 import {
   existingChatWorkspaceSettingsError,
   hasExistingChatWorkspaceSettings,
+  skipIfRunningUnsupported,
+  supportsSkipIfRunning,
   triggerChatIdSchema,
   triggerChatRequiresCreator,
   webhookTriggerTargetSchema,
@@ -16,8 +18,9 @@ import {
 import { DurableObject } from 'cloudflare:workers';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
-import { and, eq, inArray, notInArray, or, sql, desc } from 'drizzle-orm';
+import { and, eq, gt, inArray, notInArray, or, sql, desc } from 'drizzle-orm';
 import { z } from 'zod';
+import type { AutomationRuntimeAdmissionSchema } from '@kilocode/uts-contracts';
 import { timingSafeEqual } from '@kilocode/encryption';
 import migrations from '../../drizzle/migrations';
 import {
@@ -27,6 +30,7 @@ import {
 import type { ProcessStatus, RequestUpdates, RequestRow } from '../db/types';
 import { logger } from '../util/logger';
 import {
+  ACTIVE_RUN_STALE_AFTER_SECONDS,
   MAX_INFLIGHT_REQUESTS,
   MAX_PAYLOAD_SIZE,
   MAX_REQUESTS,
@@ -62,6 +66,7 @@ export const TriggerConfig = z.object({
   createdAt: z.string(),
   isActive: z.boolean(),
   targetType: webhookTriggerTargetSchema.default('cloud_agent'),
+  utsWorkGrantId: z.uuid().nullable().optional(),
   cloudAgentSessionId: triggerChatIdSchema.nullish(),
   kiloclawInstanceId: z.string().nullable().optional(),
   githubRepo: z.string().nullable().optional(),
@@ -75,6 +80,7 @@ export const TriggerConfig = z.object({
   bodySchema: webhookBodySchema.nullable().optional(),
   autoCommit: z.boolean().optional(),
   condenseOnComplete: z.boolean().optional(),
+  skipIfRunning: z.boolean().optional(),
   webhookAuthHeader: z.string().optional(),
   webhookAuthSecretHash: z.string().optional(),
   activationMode: z.enum(['webhook', 'scheduled']).default('webhook'),
@@ -86,7 +92,10 @@ export const TriggerConfig = z.object({
 
 export type TriggerConfig = z.infer<typeof TriggerConfig>;
 
-export type TriggerConfigResponse = Omit<TriggerConfig, 'webhookAuthSecretHash'> & {
+export type TriggerConfigResponse = Omit<
+  TriggerConfig,
+  'webhookAuthSecretHash' | 'utsWorkGrantId'
+> & {
   webhookAuthConfigured: boolean;
 };
 
@@ -116,6 +125,7 @@ export type DispatchClaim = {
   /** Unix milliseconds. */
   capabilityExpiresAt: number;
   startedAt: string;
+  workGrantId?: string;
 };
 
 export type DispatchClaimResult =
@@ -127,11 +137,18 @@ export type ScheduledInvocationResult =
   | { success: true; requestId: string }
   | {
       success: false;
-      error: 'NOT_FOUND' | 'NOT_SCHEDULED' | 'INACTIVE' | 'INFLIGHT_LIMIT' | 'QUEUE_FAILED';
+      error:
+        | 'NOT_FOUND'
+        | 'NOT_SCHEDULED'
+        | 'INACTIVE'
+        | 'INFLIGHT_LIMIT'
+        | 'RUN_IN_PROGRESS'
+        | 'QUEUE_FAILED';
     };
 
 type ConfigureInput = {
   executionUserId?: string;
+  utsWorkGrantId?: string | null;
   targetType?: WebhookTriggerTarget;
   cloudAgentSessionId?: string;
   kiloclawInstanceId?: string;
@@ -146,6 +163,7 @@ type ConfigureInput = {
   bodySchema?: WebhookBodySchema | null;
   autoCommit?: boolean;
   condenseOnComplete?: boolean;
+  skipIfRunning?: boolean;
   webhookAuth?: WebhookAuthInput;
   activationMode?: 'webhook' | 'scheduled';
   cronExpression?: string;
@@ -169,6 +187,7 @@ type UpdateConfigInput = {
   bodySchema?: WebhookBodySchema | null;
   autoCommit?: boolean | null;
   condenseOnComplete?: boolean | null;
+  skipIfRunning?: boolean;
   webhookAuth?: WebhookAuthUpdateInput;
   cronExpression?: string;
   cronTimezone?: string;
@@ -197,6 +216,7 @@ export class TriggerDO extends DurableObject<Env> {
     }
 
     const targetType = configOverrides.targetType ?? 'cloud_agent';
+    this.assertSkipIfRunningTarget(targetType, configOverrides.skipIfRunning);
     const cloudAgentSessionId =
       targetType === 'cloud_agent_chat'
         ? triggerChatIdSchema.parse(configOverrides.cloudAgentSessionId)
@@ -249,6 +269,7 @@ export class TriggerDO extends DurableObject<Env> {
       assertCreatorWebhookSecretStrength(configOverrides.webhookAuth?.secret);
     }
     const existing = this.db.select().from(triggerConfigTable).limit(1).get();
+    const workGrantId = TriggerConfig.shape.utsWorkGrantId.parse(configOverrides.utsWorkGrantId);
     if (existing && existing.execution_user_id !== executionUserId) {
       throw new Error('Execution user is immutable after creation');
     }
@@ -267,6 +288,8 @@ export class TriggerDO extends DurableObject<Env> {
       userId,
       orgId,
       executionUserId,
+      utsWorkGrantId:
+        workGrantId === undefined ? (existing?.uts_work_grant_id ?? null) : workGrantId,
       createdAt: new Date().toISOString(),
       isActive: true,
       targetType,
@@ -283,6 +306,7 @@ export class TriggerDO extends DurableObject<Env> {
       bodySchema: bodySchema ?? null,
       autoCommit: configOverrides.autoCommit,
       condenseOnComplete: configOverrides.condenseOnComplete,
+      skipIfRunning: configOverrides.skipIfRunning ?? false,
       webhookAuthHeader: webhookAuth?.header,
       webhookAuthSecretHash: webhookAuth?.secretHash,
       activationMode: configOverrides.activationMode ?? 'webhook',
@@ -296,6 +320,7 @@ export class TriggerDO extends DurableObject<Env> {
       user_id: config.userId,
       org_id: config.orgId,
       execution_user_id: config.executionUserId,
+      uts_work_grant_id: config.utsWorkGrantId,
       created_at: config.createdAt,
       is_active: config.isActive ? 1 : 0,
       target_type: config.targetType,
@@ -313,6 +338,7 @@ export class TriggerDO extends DurableObject<Env> {
       auto_commit: config.autoCommit !== undefined ? (config.autoCommit ? 1 : 0) : null,
       condense_on_complete:
         config.condenseOnComplete !== undefined ? (config.condenseOnComplete ? 1 : 0) : null,
+      skip_if_running: config.skipIfRunning ? 1 : 0,
       webhook_auth_header: webhookAuth?.header ?? null,
       webhook_auth_secret_hash: webhookAuth?.secretHash ?? null,
       activation_mode: config.activationMode,
@@ -367,6 +393,7 @@ export class TriggerDO extends DurableObject<Env> {
     }
 
     const record = rows[0];
+    const targetType = webhookTriggerTargetSchema.parse(record.target_type);
     return {
       triggerId: record.trigger_id,
       namespace: record.namespace,
@@ -375,7 +402,8 @@ export class TriggerDO extends DurableObject<Env> {
       executionUserId: record.execution_user_id,
       createdAt: record.created_at,
       isActive: record.is_active === 1,
-      targetType: webhookTriggerTargetSchema.parse(record.target_type),
+      utsWorkGrantId: record.uts_work_grant_id,
+      targetType,
       ...(record.cloud_agent_session_id
         ? { cloudAgentSessionId: triggerChatIdSchema.parse(record.cloud_agent_session_id) }
         : {}),
@@ -393,6 +421,7 @@ export class TriggerDO extends DurableObject<Env> {
       autoCommit: record.auto_commit !== null ? record.auto_commit === 1 : undefined,
       condenseOnComplete:
         record.condense_on_complete !== null ? record.condense_on_complete === 1 : undefined,
+      skipIfRunning: record.skip_if_running === 1 && supportsSkipIfRunning(targetType),
       webhookAuthHeader: record.webhook_auth_header ?? undefined,
       webhookAuthSecretHash: record.webhook_auth_secret_hash ?? undefined,
       activationMode: record.activation_mode === 'scheduled' ? 'scheduled' : 'webhook',
@@ -425,6 +454,7 @@ export class TriggerDO extends DurableObject<Env> {
     if (!existingConfig) {
       return { success: false };
     }
+    this.assertSkipIfRunningTarget(existingConfig.targetType, updates.skipIfRunning);
     if (
       existingConfig.targetType === 'cloud_agent_chat' &&
       hasExistingChatWorkspaceSettings(updates)
@@ -491,6 +521,7 @@ export class TriggerDO extends DurableObject<Env> {
         updates.condenseOnComplete,
         existingConfig.condenseOnComplete
       ),
+      skipIfRunning: updates.skipIfRunning ?? existingConfig.skipIfRunning,
       webhookAuthHeader: webhookAuth?.header,
       webhookAuthSecretHash: webhookAuth?.secretHash,
       cronExpression: updates.cronExpression ?? existingConfig.cronExpression,
@@ -517,6 +548,7 @@ export class TriggerDO extends DurableObject<Env> {
               ? 1
               : 0
             : null,
+        skip_if_running: updatedConfig.skipIfRunning ? 1 : 0,
         webhook_auth_header: webhookAuth?.header ?? null,
         webhook_auth_secret_hash: webhookAuth?.secretHash ?? null,
         cron_expression: updatedConfig.cronExpression ?? null,
@@ -641,7 +673,11 @@ export class TriggerDO extends DurableObject<Env> {
       return null;
     }
 
-    const { webhookAuthSecretHash: _webhookAuthSecretHash, ...rest } = config;
+    const {
+      webhookAuthSecretHash: _webhookAuthSecretHash,
+      utsWorkGrantId: _utsWorkGrantId,
+      ...rest
+    } = config;
     const webhookAuth = sanitizeWebhookAuth(extractStoredWebhookAuth(config));
 
     return {
@@ -693,13 +729,7 @@ export class TriggerDO extends DurableObject<Env> {
       }
     }
 
-    const inflightRows = this.db
-      .select({ count: sql<number>`count(*)` })
-      .from(requestsTable)
-      .where(inArray(requestsTable.process_status, ['captured', 'inprogress']))
-      .all();
-    const inflightCount = inflightRows[0]?.count ?? 0;
-    if (inflightCount >= MAX_INFLIGHT_REQUESTS) {
+    if (!config.skipIfRunning && this.hasReachedInflightLimit()) {
       return { success: false, error: 'Too many in-flight requests' };
     }
 
@@ -723,6 +753,15 @@ export class TriggerDO extends DurableObject<Env> {
       }
     }
 
+    if (this.hasActiveRunToSkip(config)) {
+      logger.info('Webhook skipped: previous run still in progress', {
+        event: 'webhook_trigger_run_skipped',
+        reason: 'RUN_IN_PROGRESS',
+        activationMode: 'webhook',
+      });
+      return { success: false, error: 'RUN_IN_PROGRESS' };
+    }
+
     const requestId = crypto.randomUUID();
     const timestamp = new Date().toISOString();
 
@@ -744,6 +783,7 @@ export class TriggerDO extends DurableObject<Env> {
         content_type: request.contentType,
         source_ip: request.sourceIp,
         process_status: 'captured',
+        uts_work_grant_id: config.utsWorkGrantId,
       })
       .run();
 
@@ -956,6 +996,14 @@ export class TriggerDO extends DurableObject<Env> {
    * never returned or logged.
    */
   async claimDispatch(requestId: string, claim: DispatchClaim): Promise<DispatchClaimResult> {
+    const workGrant =
+      claim.workGrantId === undefined
+        ? sql`${requestsTable.uts_work_grant_id} IS NULL`
+        : and(
+            eq(requestsTable.uts_work_grant_id, claim.workGrantId),
+            sql`EXISTS (SELECT 1 FROM ${triggerConfigTable} WHERE ${triggerConfigTable.is_active} = 1
+            AND ${triggerConfigTable.uts_work_grant_id} = ${claim.workGrantId})`
+          );
     const claimed = this.db
       .update(requestsTable)
       .set({
@@ -965,7 +1013,13 @@ export class TriggerDO extends DurableObject<Env> {
         callback_capability_hash: claim.capabilityHash,
         callback_capability_expires_at: claim.capabilityExpiresAt,
       })
-      .where(and(eq(requestsTable.id, requestId), eq(requestsTable.process_status, 'captured')))
+      .where(
+        and(
+          eq(requestsTable.id, requestId),
+          eq(requestsTable.process_status, 'captured'),
+          workGrant
+        )
+      )
       .returning({ id: requestsTable.id })
       .all();
     if (claimed.length === 1) {
@@ -985,12 +1039,14 @@ export class TriggerDO extends DurableObject<Env> {
         processStatus: requestsTable.process_status,
         cloudAgentSessionId: requestsTable.cloud_agent_session_id,
         capabilityHash: requestsTable.callback_capability_hash,
+        authorized: sql<number>`CASE WHEN ${workGrant} THEN 1 ELSE 0 END`,
       })
       .from(requestsTable)
       .where(eq(requestsTable.id, requestId))
       .all();
     if (!row) return { outcome: 'missing' };
     if (
+      row.authorized === 1 &&
       row.processStatus === 'inprogress' &&
       row.cloudAgentSessionId === claim.cloudAgentSessionId &&
       row.capabilityHash === claim.capabilityHash
@@ -1002,6 +1058,54 @@ export class TriggerDO extends DurableObject<Env> {
       processStatus: row.processStatus,
       cloudAgentSessionId: row.cloudAgentSessionId,
     };
+  }
+
+  authorizeAutomationDispatch(input: z.infer<typeof AutomationRuntimeAdmissionSchema>): boolean {
+    const { source, cloudAgentSessionId, phase, repository } = input;
+    if (!('requestId' in source) || phase === 'credit' || phase === 'health') return false;
+    const [match] = this.db
+      .select({ id: requestsTable.id })
+      .from(requestsTable)
+      .innerJoin(
+        triggerConfigTable,
+        and(
+          eq(triggerConfigTable.uts_work_grant_id, source.grantId),
+          eq(triggerConfigTable.is_active, 1),
+          sql`${triggerConfigTable.namespace} || '/' || ${triggerConfigTable.trigger_id} = ${source.target}`,
+          sql`${triggerConfigTable.org_id} IS ${source.organizationId}`,
+          source.scope === 'cloud-agent-next:webhook.personal.execute'
+            ? eq(triggerConfigTable.user_id, source.subject)
+            : source.scope === 'cloud-agent-next:webhook.creator.execute'
+              ? eq(triggerConfigTable.execution_user_id, source.subject)
+              : sql`${triggerConfigTable.execution_user_id} IS NULL`,
+          phase === 'continue'
+            ? or(
+                eq(triggerConfigTable.target_type, 'cloud_agent'),
+                and(
+                  eq(triggerConfigTable.target_type, 'cloud_agent_chat'),
+                  eq(triggerConfigTable.cloud_agent_session_id, cloudAgentSessionId)
+                )
+              )
+            : eq(triggerConfigTable.target_type, 'cloud_agent'),
+          repository === undefined
+            ? undefined
+            : and(
+                sql`${repository.platform} = 'github'`,
+                eq(triggerConfigTable.github_repo, repository.identity)
+              )
+        )
+      )
+      .where(
+        and(
+          eq(requestsTable.id, source.requestId),
+          eq(requestsTable.uts_work_grant_id, source.grantId),
+          eq(requestsTable.process_status, 'inprogress'),
+          eq(requestsTable.cloud_agent_session_id, cloudAgentSessionId)
+        )
+      )
+      .limit(1)
+      .all();
+    return match !== undefined;
   }
 
   /**
@@ -1048,6 +1152,10 @@ export class TriggerDO extends DurableObject<Env> {
       await this.scheduleNextAlarm(config);
       return;
     }
+    if (!captureResult.success && captureResult.error === 'RUN_IN_PROGRESS') {
+      await this.scheduleNextAlarm(config);
+      return;
+    }
 
     const updatedConfig = { ...config, lastScheduledAt: timestamp };
     this.db
@@ -1069,14 +1177,17 @@ export class TriggerDO extends DurableObject<Env> {
     config: TriggerConfig,
     timestamp: string
   ): Promise<ScheduledInvocationResult> {
-    const inflightRows = this.db
-      .select({ count: sql<number>`count(*)` })
-      .from(requestsTable)
-      .where(inArray(requestsTable.process_status, ['captured', 'inprogress']))
-      .all();
-    const inflightCount = inflightRows[0]?.count ?? 0;
-
-    if (inflightCount >= MAX_INFLIGHT_REQUESTS) return { success: false, error: 'INFLIGHT_LIMIT' };
+    if (!config.skipIfRunning && this.hasReachedInflightLimit()) {
+      return { success: false, error: 'INFLIGHT_LIMIT' };
+    }
+    if (this.hasActiveRunToSkip(config)) {
+      logger.info('Scheduled run skipped: previous run still in progress', {
+        event: 'webhook_trigger_run_skipped',
+        reason: 'RUN_IN_PROGRESS',
+        activationMode: 'scheduled',
+      });
+      return { success: false, error: 'RUN_IN_PROGRESS' };
+    }
 
     const requestId = crypto.randomUUID();
     this.db
@@ -1092,6 +1203,7 @@ export class TriggerDO extends DurableObject<Env> {
         content_type: null,
         source_ip: null,
         process_status: 'captured',
+        uts_work_grant_id: config.utsWorkGrantId,
         trigger_source: 'scheduled',
       })
       .run();
@@ -1138,6 +1250,42 @@ export class TriggerDO extends DurableObject<Env> {
     }
 
     return { success: true, requestId };
+  }
+
+  private assertSkipIfRunningTarget(target: WebhookTriggerTarget, skipIfRunning?: boolean): void {
+    if (skipIfRunning && !supportsSkipIfRunning(target)) {
+      logger.warn(skipIfRunningUnsupported, {
+        event: 'webhook_trigger_skip_option_rejected',
+        target,
+      });
+      throw new Error(skipIfRunningUnsupported);
+    }
+  }
+
+  private hasReachedInflightLimit(): boolean {
+    const row = this.db
+      .select({ count: sql<number>`count(*)` })
+      .from(requestsTable)
+      .where(inArray(requestsTable.process_status, ['captured', 'inprogress']))
+      .get();
+    return (row?.count ?? 0) >= MAX_INFLIGHT_REQUESTS;
+  }
+
+  private hasActiveRunToSkip(config: TriggerConfig): boolean {
+    if (!config.skipIfRunning) return false;
+    const staleBefore = Math.floor(Date.now() / 1000) - ACTIVE_RUN_STALE_AFTER_SECONDS;
+    const activeRun = this.db
+      .select({ id: requestsTable.id })
+      .from(requestsTable)
+      .where(
+        and(
+          inArray(requestsTable.process_status, ['captured', 'inprogress']),
+          gt(requestsTable.created_at, staleBefore)
+        )
+      )
+      .limit(1)
+      .get();
+    return activeRun !== undefined;
   }
 
   private async scheduleNextAlarm(config: TriggerConfig): Promise<void> {

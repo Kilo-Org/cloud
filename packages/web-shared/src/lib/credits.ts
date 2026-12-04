@@ -329,9 +329,9 @@ async function maybeSendTopUpConfirmationEmail(params: {
       receiptUrl,
     });
 
-    // `neverbounce_rejected` is deliberately NOT cleared: NeverBounce's verdict
-    // is terminal for that address, so retrying would loop forever. Keep the
-    // marker so we never try again for this payment.
+    // An unconfigured provider never received the receipt, so a webhook retry
+    // may safely re-attempt; delete the marker to allow it. Keep it otherwise
+    // so we never send the receipt twice for this payment.
     if (!sendResult.sent && sendResult.reason === 'provider_not_configured') {
       await deleteTopUpEmailMarker(stripeChargeOrInvoiceId);
     }

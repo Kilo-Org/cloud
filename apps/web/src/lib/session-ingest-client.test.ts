@@ -2,6 +2,8 @@ import { captureException } from '@sentry/nextjs';
 // The client deadline the upstream budget must stay under. Imported from source
 // rather than restated so the two constants can never drift apart.
 import { CONTROL_PLANE_DEADLINE_MS } from '@kilocode/event-service';
+import { createHash } from 'node:crypto';
+import { SESSION_DELETE_ATTEMPT_ID_HEADER } from '@kilocode/worker-utils/session-delete-attempt';
 import { generateBoundedInternalServiceToken } from '@/lib/auth/kilo-token-signing';
 import {
   CONTROL_PLANE_UPSTREAM_BUDGET_MS,
@@ -231,7 +233,14 @@ describe('deleteSession', () => {
   it('resolves successfully on 200', async () => {
     mockFetch.mockResolvedValue({ ok: true, status: 200 });
 
-    await expect(deleteSession('ses_abc123', 'user_123')).resolves.toBeUndefined();
+    await expect(deleteSession('ses_abc123', 'user_123')).resolves.toBe('complete');
+  });
+
+  it('reports a committed delete awaiting physical cleanup as pending', async () => {
+    mockFetch.mockResolvedValue(
+      Response.json({ success: true, cleanup: 'pending' }, { status: 202 })
+    );
+    await expect(deleteSession('ses_abc123', { token: 'uts-token' })).resolves.toBe('pending');
   });
 
   it('calls DELETE on the correct URL', async () => {
@@ -245,6 +254,22 @@ describe('deleteSession', () => {
     );
   });
 
+  it('sends an exact Cloud ID to the managed-personal DELETE without redirect fallback', async () => {
+    const cloudId = 'workspace_12345678-1234-4234-9234-123456789abc';
+    mockFetch.mockResolvedValue(new Response(null, { status: 202 }));
+    await expect(
+      deleteSession('ses_abc123', 'user_123', { personalCloudSessionId: cloudId })
+    ).resolves.toBe('pending');
+    expect(mockFetch).toHaveBeenCalledWith(
+      `https://ingest.test.example.com/api/session/ses_abc123/managed-personal?cloudAgentSessionId=${cloudId}`,
+      expect.objectContaining({
+        method: 'DELETE',
+        redirect: 'error',
+        headers: expect.objectContaining({ Authorization: 'Bearer mock-jwt-token' }),
+      })
+    );
+  });
+
   it('sends correct Authorization header', async () => {
     mockFetch.mockResolvedValue({ ok: true, status: 200 });
 
@@ -252,7 +277,9 @@ describe('deleteSession', () => {
 
     expect(mockFetch).toHaveBeenCalledWith(
       expect.any(String),
-      expect.objectContaining({ headers: { Authorization: 'Bearer mock-jwt-token' } })
+      expect.objectContaining({
+        headers: expect.objectContaining({ Authorization: 'Bearer mock-jwt-token' }),
+      })
     );
   });
 
@@ -288,17 +315,18 @@ describe('deleteSession', () => {
     );
   });
 
-  it('resolves successfully on 404 (idempotent delete)', async () => {
-    mockFetch.mockResolvedValue({
-      ok: false,
-      status: 404,
-      statusText: 'Not Found',
-      text: () => Promise.resolve(''),
-    });
-
-    await expect(deleteSession('ses_nonexistent', 'user_123')).resolves.toBeUndefined();
-    expect(mockCaptureException).not.toHaveBeenCalled();
-  });
+  it.each(['user_123', { token: 'uts-token' }])(
+    'does not treat a worker 404 as confirmed deletion',
+    async credential => {
+      mockFetch.mockResolvedValue(
+        Response.json({ success: false, error: 'session_not_found' }, { status: 404 })
+      );
+      await expect(deleteSession('ses_abc123', credential)).rejects.toMatchObject({
+        code: 'NOT_FOUND',
+      });
+      expect(mockCaptureException).not.toHaveBeenCalled();
+    }
+  );
 
   it.each([
     'workspace_requires_root_session',
@@ -332,6 +360,63 @@ describe('deleteSession', () => {
       'Session ingest delete failed: 409 Conflict - {"success":false,"error":"session_deleted"}'
     );
     expect(mockCaptureException).toHaveBeenCalled();
+  });
+
+  it('maps a repeated delete race to the retryable answer', async () => {
+    mockFetch.mockResolvedValue(
+      new Response(JSON.stringify({ success: false, error: 'session_delete_retry' }), {
+        status: 409,
+        statusText: 'Conflict',
+      })
+    );
+
+    await expect(deleteSession('ses_abc123', 'user_123')).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+    });
+    expect(mockCaptureException).not.toHaveBeenCalled();
+  });
+
+  it('uses a supplied scoped bearer without minting an internal token', async () => {
+    mockFetch.mockResolvedValue({ ok: true, status: 200 });
+
+    await deleteSession('ses_abc123', { token: 'uts-token' });
+
+    expect(mockGenerateBoundedInternalServiceToken).not.toHaveBeenCalled();
+    expect(mockFetch).toHaveBeenCalledWith(
+      'https://ingest.test.example.com/api/session/ses_abc123',
+      expect.objectContaining({
+        method: 'DELETE',
+        headers: expect.objectContaining({ Authorization: 'Bearer uts-token' }),
+        redirect: 'error',
+      })
+    );
+  });
+
+  it('keeps a scoped refusal typed and never reads its body', async () => {
+    const json = jest.fn();
+    mockFetch.mockResolvedValue({
+      ok: false,
+      status: 401,
+      statusText: 'Unauthorized',
+      body: null,
+      json,
+    });
+
+    await expect(deleteSession('ses_abc123', { token: 'uts-token' })).rejects.toBeInstanceOf(
+      SessionIngestAuthDeniedError
+    );
+    expect(json).not.toHaveBeenCalled();
+    expect(mockGenerateBoundedInternalServiceToken).not.toHaveBeenCalled();
+  });
+
+  it('keeps a scoped 503 retryable with the worker Retry-After', async () => {
+    mockFetch.mockResolvedValue(
+      new Response(null, { status: 503, headers: { 'Retry-After': '7' } })
+    );
+
+    await expect(deleteSession('ses_abc123', { token: 'uts-token' })).rejects.toMatchObject({
+      retryAfterSeconds: 7,
+    });
   });
 
   it('encodes session ID in URL', async () => {
@@ -1272,6 +1357,60 @@ describe('bounded upstream budget', () => {
     expect(error).toBeInstanceOf(ServiceFetchTimeoutError);
     expect((error as ServiceFetchTimeoutError).stage).toBe('response_body');
     expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('logs the same delete attempt digest as the Worker without exposing the header', async () => {
+    const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+    const attempts: { id: string | null; signal: AbortSignal | null | undefined }[] = [];
+    mockFetch.mockImplementation((_url: string, init: RequestInit) => {
+      attempts.push({
+        id: new Headers(init.headers).get(SESSION_DELETE_ATTEMPT_ID_HEADER),
+        signal: init.signal,
+      });
+      return new Promise<Response>(() => {});
+    });
+
+    const outcomes = [
+      deleteSession('ses_abc123', { token: 'uts-token' }),
+      deleteSession('ses_abc123', { token: 'uts-token' }),
+      deleteSession('ses_abc123', 'user_123', {
+        personalCloudSessionId: 'workspace_12345678-1234-4234-9234-123456789abc',
+      }),
+    ].map(promise => promise.catch((error: unknown) => error));
+    await jest.advanceTimersByTimeAsync(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
+
+    expect(await Promise.all(outcomes)).toEqual([
+      expect.any(ServiceFetchTimeoutError),
+      expect.any(ServiceFetchTimeoutError),
+      expect.any(ServiceFetchTimeoutError),
+    ]);
+    expect(attempts).toHaveLength(3);
+    expect(new Set(attempts.map(attempt => attempt.id)).size).toBe(3);
+    const lines = log.mock.calls.map(([line]) => String(line));
+    expect(lines).toHaveLength(3);
+    for (const attempt of attempts) {
+      expect(attempt.id).toMatch(
+        /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/
+      );
+      expect(attempt.signal?.aborted).toBe(true);
+      expect(lines.join('\n')).not.toContain(attempt.id);
+    }
+    expect(lines.map(line => JSON.parse(line))).toEqual(
+      expect.arrayContaining(
+        attempts.map(({ id }, index) => ({
+          type: 'session_ingest_timeout',
+          route:
+            index === 2 ? '/api/session/:sessionId/managed-personal' : '/api/session/:sessionId',
+          stage: 'fetch_headers',
+          budget: 'control_plane_upstream',
+          durationMs: CONTROL_PLANE_UPSTREAM_BUDGET_MS,
+          outcome: 'timeout',
+          deleteAttemptKey: createHash('sha256')
+            .update(`x-kilo-session-delete-attempt-id:${id}`)
+            .digest('hex'),
+        }))
+      )
+    );
   });
 
   it('emits one allow-listed timeout line with no session id, token or query string', async () => {

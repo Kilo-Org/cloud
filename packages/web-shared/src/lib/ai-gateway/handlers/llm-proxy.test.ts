@@ -4,7 +4,13 @@ import type { OrganizationPlan } from '@kilocode/web-shared/lib/organizations/or
 import { simHash64 } from '@kilocode/web-shared/lib/bouncer/simhash';
 import { randomUUID } from 'crypto';
 import { eq } from 'drizzle-orm';
-import { agent_briefing_snapshots, api_request_log_2, type User } from '@kilocode/db/schema';
+import {
+  agent_briefing_snapshots,
+  api_request_log_2,
+  organization_memberships,
+  organizations,
+  type User,
+} from '@kilocode/db/schema';
 import { BRIEFING_SETTLEMENT_HEADER } from '@kilocode/web-shared/lib/agent-briefing-usage';
 import { REPLACED_ANSWER_HEADER } from '@kilocode/web-shared/lib/ai-gateway/replaced-answer-header';
 import type {
@@ -17,6 +23,10 @@ import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { failureResult } from '@kilocode/web-shared/lib/maybe-result';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import {
+  issueRuntimeProxyAttestation,
+  RUNTIME_PROXY_ATTESTATION_HEADER,
+} from '@kilocode/worker-utils/runtime-proxy-attestation';
+import {
   validateAuthorizationHeader,
   isRejectedCredentialReason,
 } from '@kilocode/web-shared/lib/tokens';
@@ -25,6 +35,7 @@ import {
   KILO_GATEWAY_AUDIENCE,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { KILO_TOKEN_VERSION } from '@kilocode/worker-utils/kilo-token';
+import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
 import {
   getBalanceAndOrgSettings,
   type BalancePayer,
@@ -91,9 +102,17 @@ import {
 import { getCachedRoutingTable } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-table-cache';
 import { gatewaySettingsIneligibleCandidates } from '@kilocode/web-shared/lib/ai-gateway/gateway-settings-candidates';
 import type * as AutoRoutingDeniedModelsModule from '@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models';
-import { logMicrodollarUsage } from '@kilocode/web-shared/lib/ai-gateway/processUsage';
+import {
+  extractUsageContextInfo,
+  logMicrodollarUsage,
+  parseMicrodollarUsageFromString,
+  toInsertableDbUsageRecord,
+} from '@kilocode/web-shared/lib/ai-gateway/processUsage';
 import { applyResolvedAutoModel } from '@kilocode/web-shared/lib/ai-gateway/auto-model/resolution';
+import { toRoutingUsageMetadata } from '@kilocode/web-shared/lib/ai-gateway/auto-model/routing-usage-metadata';
+import { KILO_AUTO_EFFICIENT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import type * as AutoModelResolution from '@kilocode/web-shared/lib/ai-gateway/auto-model/resolution';
+import type * as AutoRoutingDecisionModule from '@kilocode/web-shared/lib/ai-gateway/auto-routing-decision';
 import {
   createDirectByokReferenceResolver,
   getDirectByokModel,
@@ -165,10 +184,13 @@ import {
   type MintResult,
 } from '@kilocode/sts-contracts';
 import {
+  KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
   KILO_GATEWAY_INFERENCE_SCOPE,
   UTS_FEED_AUDIENCE,
   UTS_FEED_READ_SCOPE,
+  utsScopeEntry,
 } from '@kilocode/uts-contracts';
+import type * as OrganizationMembershipModule from '@kilocode/worker-utils/organization-membership';
 import { isGatewayAccountRateLimited } from '@kilocode/web-shared/lib/ai-gateway/gateway-account-rate-limit';
 import type * as GatewayAccountRateLimitModule from '@kilocode/web-shared/lib/ai-gateway/gateway-account-rate-limit';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
@@ -182,6 +204,10 @@ import {
   emptyRevocationList,
   type UtsFixture,
 } from '@kilocode/web-shared/tests/helpers/uts-fixture.helper';
+import { FEATURE_HEADER } from '@kilocode/web-shared/lib/feature-detection';
+import { validateGatewayBotLink } from './gateway-bot-link';
+
+jest.mock('./gateway-bot-link', () => ({ validateGatewayBotLink: jest.fn() }));
 
 jest.mock('next/server', () => {
   return {
@@ -483,6 +509,7 @@ function usageAccountingResult(
   return { statsPromise: new Promise<MicrodollarUsageStats>(() => {}), usagePromise };
 }
 const mockedFetchEfficientAutoDecision = jest.mocked(fetchEfficientAutoDecision);
+const NO_ROUTING_USAGE = toRoutingUsageMetadata(KILO_AUTO_EFFICIENT_MODEL.id, null);
 const mockedFetchCustomRouterDecision = jest.mocked(fetchCustomRouterDecision);
 const mockedFindCustomRouter = jest.mocked(findCustomRouter);
 const mockedFindDecisionPool = jest.mocked(findDecisionPool);
@@ -758,6 +785,7 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
     const model = 'test/free-model:free';
     const feedAccess = { audience: UTS_FEED_AUDIENCE, scope: UTS_FEED_READ_SCOPE };
     const target = { aud: KILO_GATEWAY_AUDIENCE, scope: KILO_GATEWAY_INFERENCE_SCOPE };
+    const revokedGrantId = randomUUID();
     const issuedAt = Math.floor(Date.now() / 1000) * 1000;
     const renewAt = issuedAt + SERVICE_TOKEN_LIFETIME_SECONDS * SERVICE_TOKEN_RENEW_FRACTION * 1000;
     const feedReads: Promise<string>[] = [];
@@ -771,11 +799,12 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
         expiresAt: Math.floor(Date.now() / 1000) + SERVICE_TOKEN_LIFETIME_SECONDS,
       })),
     }));
-    const scopeRegistry = jest.fn((audience: string, scope: string) =>
-      audience === target.aud && scope === target.scope
-        ? { requiresSession: false, patEligible: true }
-        : null
-    );
+    const scopeRegistry = jest.fn((audience: string, scope: string) => {
+      const entry = utsScopeEntry(scope);
+      return entry?.audience === audience
+        ? { requiresSession: entry.requiresSession, patEligible: entry.patEligible }
+        : null;
+    });
     let fixture: UtsFixture;
     let user: User;
 
@@ -807,7 +836,10 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
       await readFeedToken();
       expect(mint).toHaveBeenCalledTimes(1);
       jest.setSystemTime(renewAt - 1);
-      const transport = fixture.transport({ available: true, list: emptyRevocationList() });
+      const transport = fixture.transport({
+        available: true,
+        list: { ...emptyRevocationList(), revoked_sids: [revokedGrantId] },
+      });
       jest.mocked(utsEnvironmentTransport).mockReturnValue({
         status: 'configured',
         transport: {
@@ -909,6 +941,109 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
       });
     });
 
+    it('checks the balance and charges personal delegated inference to the subject', async () => {
+      await runWithDualMode(async () => {
+        mockedGetProvider.mockResolvedValue(
+          providerResult({ provider, userByok: null, isFree: false, bypassAccessCheck: false })
+        );
+        const token = await fixture.token({
+          ...target,
+          sub: user.id,
+          client_id: 'kilo-web',
+          act: { sub: 'cloud-agent-next' },
+        });
+        const response = await handleLlmProxyRequest(
+          makeRequest(makeBody(), { authorization: `Bearer ${token}` })
+        );
+        expect(response.status).toBe(200);
+        expect(jest.mocked(findUserById).mock.calls[0]?.[0]).toBe(user.id);
+        const balanceCall = mockedGetBalanceAndOrgSettings.mock.calls[0];
+        expect(balanceCall?.[0]).toBeUndefined();
+        expect(balanceCall?.[1].id).toBe(user.id);
+        expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
+          kiloUserId: user.id,
+          organizationId: undefined,
+          is_free: false,
+        });
+      });
+    });
+
+    it('bills an org-bound delegation only to its matching organization and only for members', async () => {
+      const organizationId = randomUUID();
+      const otherOrganizationId = randomUUID();
+      await db.insert(organizations).values([
+        { id: organizationId, name: 'Delegated payer fixture' },
+        { id: otherOrganizationId, name: 'Other payer fixture' },
+      ]);
+      const membership = jest.requireActual<typeof OrganizationMembershipModule>(
+        '@kilocode/worker-utils/organization-membership'
+      );
+      await jest.mocked(hasEffectiveOrganizationAccess).withImplementation(
+        // This suite stubs the replica; use its local fixture database for the real lookup.
+        (_, query) => membership.hasEffectiveOrganizationAccess(db, query),
+        () =>
+          runWithDualMode(async () => {
+            mockedGetProvider.mockResolvedValue(
+              providerResult({ provider, userByok: null, isFree: false, bypassAccessCheck: false })
+            );
+            const token = await fixture.token({
+              ...target,
+              sub: user.id,
+              act: { sub: 'cloud-agent-next' },
+              org: organizationId,
+            });
+            const infer = (org?: string) =>
+              handleLlmProxyRequest(
+                makeRequest(makeBody(), {
+                  authorization: `Bearer ${token}`,
+                  ...(org ? { 'x-kilocode-organizationid': org } : {}),
+                })
+              );
+
+            expect((await infer(organizationId)).status).toBe(403);
+            await db.insert(organization_memberships).values(
+              [organizationId, otherOrganizationId].map(organization_id => ({
+                organization_id,
+                kilo_user_id: user.id,
+                role: 'member' as const,
+              }))
+            );
+            expect((await infer()).status).toBe(403);
+            expect((await infer(otherOrganizationId)).status).toBe(403);
+            expect(mockedGetBalanceAndOrgSettings).not.toHaveBeenCalled();
+            expect(mockedAccountForMicrodollarUsage).not.toHaveBeenCalled();
+
+            expect((await infer(organizationId.toUpperCase())).status).toBe(200);
+            const balanceCall = mockedGetBalanceAndOrgSettings.mock.calls[0];
+            expect(balanceCall?.[0]).toBe(organizationId);
+            expect(balanceCall?.[1].id).toBe(user.id);
+            expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
+              kiloUserId: user.id,
+              organizationId,
+              is_free: false,
+            });
+          })
+      );
+    });
+
+    it.each([
+      { act: { sub: 'another-workload' } },
+      { act: { sub: 'cloud-agent-next' }, scope: KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE },
+      { act: { sub: 'cloud-agent-next' }, req: 'cloud-agent-next' },
+      { client_id: 'kilo-web' },
+      { org: '9d278969-5453-4ae3-a51f-a8d2274a7b56' },
+    ])('refuses inference with disallowed claims %j', async claims => {
+      await runWithDualMode(async () => {
+        const token = await fixture.token({ ...target, sub: user.id, ...claims });
+        const response = await handleLlmProxyRequest(
+          makeRequest(makeBody(), { authorization: `Bearer ${token}` })
+        );
+        expect(response.status).toBe(403);
+        expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+        expect(mockedAccountForMicrodollarUsage).not.toHaveBeenCalled();
+      });
+    });
+
     it('does not route or account for a refused UTS bearer', async () => {
       await runWithDualMode(async () => {
         const token = await fixture.foreignToken({ ...target, sub: user.id });
@@ -936,6 +1071,436 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
           is_free: true,
         });
       });
+    });
+
+    it.each([
+      ['slack-bot', 'kilo-gateway:slack.inference', false],
+      ['github-bot', 'kilo-gateway:github-bot.inference', true],
+    ] as const)(
+      'bills a live %s grant only to its signed payer',
+      async (purpose, scope, orgOwned) => {
+        const organizationId = orgOwned ? randomUUID() : null;
+        const installation = `installation:${randomUUID()}`;
+        const grantId = randomUUID();
+        const live = jest.mocked(validateGatewayBotLink);
+        live.mockClear();
+        let active = true;
+        live.mockImplementation(
+          async link =>
+            active &&
+            link.purpose === purpose &&
+            link.subject === user.id &&
+            link.organizationId === organizationId &&
+            link.target === installation &&
+            link.grantId === grantId
+        );
+        const claims = {
+          ...target,
+          sub: user.id,
+          scope,
+          client_id: 'kilo-web',
+          req: 'web',
+          act: { sub: 'web' },
+          workflow_grant: true,
+          target: installation,
+          sid: grantId,
+          ...(organizationId === null ? {} : { org: organizationId }),
+        };
+        const infer = async (
+          override: Record<string, unknown> = {},
+          payer = organizationId,
+          feature = 'bot',
+          path = '/chat/completions',
+          sign = fixture.token
+        ) =>
+          handleLlmProxyRequest(
+            makeRequest(
+              makeBody(),
+              {
+                authorization: `Bearer ${await sign({
+                  ...claims,
+                  exp: Math.floor(Date.now() / 1000) + 300,
+                  ...override,
+                })}`,
+                [FEATURE_HEADER]: feature,
+                ...(payer === null ? {} : { 'x-kilocode-organizationid': payer }),
+              },
+              path
+            )
+          );
+
+        await runWithDualMode(
+          async () => {
+            expect((await infer()).status).toBe(403);
+            expect(live).not.toHaveBeenCalled();
+          },
+          { KILO_GATEWAY_BOT_INFERENCE: 'false' }
+        );
+
+        await runWithDualMode(
+          async () => {
+            mockedGetProvider.mockResolvedValue(
+              providerResult({ provider, userByok: null, isFree: false, bypassAccessCheck: false })
+            );
+            expect((await infer({}, randomUUID())).status).toBe(403);
+            expect((await infer({}, organizationId, 'bot', '/messages')).status).toBe(403);
+            expect((await infer({}, organizationId, 'vscode')).status).toBe(403);
+            expect((await infer({ act: { sub: 'cloud-agent-next' } })).status).toBe(403);
+            expect((await infer({ act: { sub: 'web', act: { sub: 'web' } } })).status).toBe(403);
+            expect((await infer({ aud: 'kilo-api' })).status).toBe(403);
+            expect((await infer({ scope: 'kilo-gateway:inference' })).status).toBe(403);
+            expect((await infer({ target: 'installation:not-a-uuid' })).status).toBe(403);
+            expect((await infer({ client_id: 'kilo-cli' })).status).toBe(403);
+            expect((await infer({ exp: Math.floor(Date.now() / 1000) + 301 })).status).toBe(403);
+            expect((await infer({ sid: revokedGrantId })).status).toBe(401);
+            expect(
+              (await infer({}, organizationId, 'bot', '/chat/completions', fixture.foreignToken))
+                .status
+            ).toBe(401);
+            expect(live).not.toHaveBeenCalled();
+            expect((await infer({ target: `installation:${randomUUID()}` })).status).toBe(403);
+            expect((await infer({ sid: randomUUID() })).status).toBe(403);
+            expect((await infer({ sub: 'different-linked-account' })).status).toBe(403);
+            if (orgOwned) {
+              await jest.mocked(hasEffectiveOrganizationAccess).withImplementation(
+                async () => false,
+                async () => {
+                  expect((await infer()).status).toBe(403);
+                }
+              );
+            }
+            expect(mockedGetProvider).not.toHaveBeenCalled();
+            expect((await infer()).status).toBe(200);
+            expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
+              kiloUserId: user.id,
+              organizationId: organizationId ?? undefined,
+              is_free: false,
+            });
+            active = false;
+            expect((await infer()).status).toBe(403);
+            live.mockResolvedValue(null);
+            expect((await infer()).status).toBe(503);
+            expect(mockedUpstreamRequest).toHaveBeenCalledTimes(1);
+          },
+          { KILO_GATEWAY_BOT_INFERENCE: 'true' }
+        );
+      }
+    );
+
+    it.each([true, false])(
+      'bills a bot runtime lease only to its signed tenant (org-owned: %s)',
+      async orgOwned => {
+        const organizationId = orgOwned ? randomUUID() : null;
+        const grantId = randomUUID();
+        const leaseId = randomUUID();
+        const claims = {
+          ...target,
+          sub: user.id,
+          client_id: 'kilo-web',
+          req: 'cloud-agent-next',
+          act: { sub: 'cloud-agent-next' },
+          workflow_grant: true,
+          workflow_root: grantId,
+          sid: leaseId,
+          target: `workspace_${leaseId}`,
+          ...(organizationId === null ? {} : { org: organizationId }),
+        };
+        // The real proxy shape: no bot feature header, the lease bearer, and the
+        // runtime proxy attestation binding that bearer to the lease workspace.
+        const infer = async (
+          override: Record<string, unknown> = {},
+          payer: string | null = organizationId,
+          path = '/chat/completions',
+          attestation: 'match' | 'none' | 'wrong-workspace' | 'wrong-bearer' = 'match'
+        ) => {
+          const finalClaims = { ...claims, ...override };
+          const token = await fixture.token(finalClaims);
+          const proof =
+            attestation === 'none'
+              ? undefined
+              : await issueRuntimeProxyAttestation({
+                  secret: getEnvVariable('NEXTAUTH_SECRET'),
+                  audience: 'kilo-gateway',
+                  userId: user.id,
+                  authorizationId: String(finalClaims.sid),
+                  resourceId:
+                    attestation === 'wrong-workspace'
+                      ? `workspace_${randomUUID()}`
+                      : String(finalClaims.target),
+                  bearer: attestation === 'wrong-bearer' ? 'a-different-bearer' : token,
+                });
+          const body =
+            path === '/responses'
+              ? { model: 'openai/gpt-4o', input: 'hello' }
+              : path === '/messages'
+                ? { ...makeBody(), max_tokens: 100 }
+                : makeBody();
+          return handleLlmProxyRequest(
+            makeRequest(
+              body,
+              {
+                authorization: `Bearer ${token}`,
+                ...(proof === undefined ? {} : { [RUNTIME_PROXY_ATTESTATION_HEADER]: proof }),
+                ...(payer === null ? {} : { 'x-kilocode-organizationid': payer }),
+              },
+              path
+            )
+          );
+        };
+
+        await runWithDualMode(
+          async () => {
+            expect((await infer()).status).toBe(403);
+          },
+          { KILO_GATEWAY_BOT_INFERENCE: 'false' }
+        );
+
+        await runWithDualMode(
+          async () => {
+            mockedGetProvider.mockResolvedValue(
+              providerResult({ provider, userByok: null, isFree: false, bypassAccessCheck: false })
+            );
+            expect((await infer({}, randomUUID())).status).toBe(403);
+            if (orgOwned) expect((await infer({}, null)).status).toBe(403);
+            expect((await infer({}, organizationId, '/chat/completions', 'none')).status).toBe(403);
+            expect(
+              (await infer({}, organizationId, '/chat/completions', 'wrong-workspace')).status
+            ).toBe(403);
+            expect(
+              (await infer({}, organizationId, '/chat/completions', 'wrong-bearer')).status
+            ).toBe(403);
+            expect((await infer({ target: `workspace_${randomUUID()}` })).status).toBe(403);
+            expect((await infer({ target: `installation:${randomUUID()}` })).status).toBe(403);
+            expect((await infer({ workflow_root: leaseId })).status).not.toBe(200);
+            expect((await infer({ act: { sub: 'web' } })).status).toBe(403);
+            expect((await infer({ req: 'web' })).status).toBe(403);
+            expect((await infer({ client_id: 'kilo-cli' })).status).toBe(403);
+            expect(mockedGetProvider).not.toHaveBeenCalled();
+            expect((await infer()).status).toBe(200);
+            expect((await infer({}, organizationId, '/messages')).status).toBe(200);
+            expect((await infer({}, organizationId, '/responses')).status).toBe(200);
+            expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
+              kiloUserId: user.id,
+              organizationId: organizationId ?? undefined,
+              is_free: false,
+            });
+          },
+          { KILO_GATEWAY_BOT_INFERENCE: 'true' }
+        );
+      }
+    );
+
+    it('charges a revoked bot link to the source address, not the linked account', async () => {
+      const live = jest.mocked(validateGatewayBotLink);
+      live.mockClear();
+      live.mockResolvedValue(false);
+      await runWithDualMode(
+        async () => {
+          jest.mocked(isGatewayAccountRateLimited).mockClear();
+          const token = await fixture.token({
+            ...target,
+            sub: user.id,
+            scope: 'kilo-gateway:github-bot.inference',
+            client_id: 'kilo-web',
+            req: 'web',
+            act: { sub: 'web' },
+            workflow_grant: true,
+            target: `installation:${randomUUID()}`,
+            sid: randomUUID(),
+            exp: Math.floor(Date.now() / 1000) + 300,
+          });
+          const request = makeRequest(makeBody(), {
+            authorization: `Bearer ${token}`,
+            [FEATURE_HEADER]: 'bot',
+          });
+          expect((await handleLlmProxyRequest(request)).status).toBe(403);
+          expect(live).toHaveBeenCalledTimes(1);
+          const chargedKeys = jest
+            .mocked(isGatewayAccountRateLimited)
+            .mock.calls.map(([, key]) => key);
+          expect(chargedKeys).toEqual(['anon:127.0.0.1']);
+          expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+        },
+        { KILO_GATEWAY_BOT_INFERENCE: 'true' }
+      );
+    });
+
+    it('refuses an over-cap bot lease before funding or guardrail work', async () => {
+      await runWithDualMode(
+        async () => {
+          mockedGetProvider.mockResolvedValue(
+            providerResult({ provider, userByok: null, isFree: false, bypassAccessCheck: false })
+          );
+          const capped = jest.mocked(isGatewayAccountRateLimited);
+          const leaseId = randomUUID();
+          const token = await fixture.token({
+            ...target,
+            sub: user.id,
+            client_id: 'kilo-web',
+            req: 'cloud-agent-next',
+            act: { sub: 'cloud-agent-next' },
+            workflow_grant: true,
+            workflow_root: randomUUID(),
+            sid: leaseId,
+            target: `workspace_${leaseId}`,
+          });
+          const proof = await issueRuntimeProxyAttestation({
+            secret: getEnvVariable('NEXTAUTH_SECRET'),
+            audience: 'kilo-gateway',
+            userId: user.id,
+            authorizationId: leaseId,
+            resourceId: `workspace_${leaseId}`,
+            bearer: token,
+          });
+          capped.mockReset().mockImplementation(async (_request, key) => key === user.id);
+          mockedGetBalanceAndOrgSettings.mockClear();
+          jest.mocked(recordEnkryptUsage).mockClear();
+          try {
+            const request = makeRequest(makeBody(), {
+              authorization: `Bearer ${token}`,
+              [RUNTIME_PROXY_ATTESTATION_HEADER]: proof,
+            });
+            expect((await handleLlmProxyRequest(request)).status).toBe(429);
+            expect(capped.mock.calls.map(([, key]) => key)).toEqual(['anon:127.0.0.1', user.id]);
+            expect(mockedGetBalanceAndOrgSettings).not.toHaveBeenCalled();
+            expect(recordEnkryptUsage).not.toHaveBeenCalled();
+            expect(mockedGetProvider).not.toHaveBeenCalled();
+            expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+          } finally {
+            capped.mockReset().mockResolvedValue(false);
+          }
+        },
+        { KILO_GATEWAY_BOT_INFERENCE: 'true' }
+      );
+    });
+
+    it('gives an attested lease stream the runtime proxy first-byte behavior against a stalled upstream', async () => {
+      await runWithDualMode(
+        async () => {
+          mockedGetProvider.mockResolvedValue(
+            providerResult({ provider, userByok: null, isFree: false, bypassAccessCheck: false })
+          );
+          const leaseId = randomUUID();
+          const token = await fixture.token({
+            ...target,
+            sub: user.id,
+            client_id: 'kilo-web',
+            req: 'cloud-agent-next',
+            act: { sub: 'cloud-agent-next' },
+            workflow_grant: true,
+            workflow_root: randomUUID(),
+            sid: leaseId,
+            target: `workspace_${leaseId}`,
+          });
+          const proof = await issueRuntimeProxyAttestation({
+            secret: getEnvVariable('NEXTAUTH_SECRET'),
+            audience: 'kilo-gateway',
+            userId: user.id,
+            authorizationId: leaseId,
+            resourceId: `workspace_${leaseId}`,
+            bearer: token,
+          });
+          const streamed = { ...makeBody(model), stream: true };
+
+          const bare = await handleLlmProxyRequest(
+            makeRequest(streamed, { authorization: `Bearer ${token}` })
+          );
+          expect(bare.status).toBe(403);
+          expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+          expect(mockedRewriteModelResponse).not.toHaveBeenCalled();
+
+          // The upstream accepts the request and then never sends a first byte.
+          mockedUpstreamRequest.mockImplementation(async () => ({
+            type: 'success',
+            response: new Response(new ReadableStream({ start: () => {} }), {
+              headers: { 'content-type': 'text/event-stream' },
+            }),
+          }));
+          const response = await handleLlmProxyRequest(
+            makeRequest(streamed, {
+              authorization: `Bearer ${token}`,
+              [RUNTIME_PROXY_ATTESTATION_HEADER]: proof,
+            })
+          );
+          expect(response.status).toBe(200);
+          expect(mockedRewriteModelResponse).toHaveBeenCalledWith(
+            expect.objectContaining({ keepAliveUntilFirstByte: true })
+          );
+        },
+        { KILO_GATEWAY_BOT_INFERENCE: 'true' }
+      );
+    });
+
+    it('projects the Discord service identity only from an attested signed discord lease', async () => {
+      const organizationId = randomUUID();
+      await runWithDualMode(
+        async () => {
+          mockedGetProvider.mockResolvedValue(
+            providerResult({ provider, userByok: null, isFree: false, bypassAccessCheck: false })
+          );
+          const infer = async (pair?: { bot_purpose: string; bot_provider: string }) => {
+            const leaseId = randomUUID();
+            const token = await fixture.token({
+              ...target,
+              sub: user.id,
+              client_id: 'kilo-web',
+              req: 'cloud-agent-next',
+              act: { sub: 'cloud-agent-next' },
+              workflow_grant: true,
+              workflow_root: randomUUID(),
+              sid: leaseId,
+              target: `workspace_${leaseId}`,
+              org: organizationId,
+              ...pair,
+            });
+            const proof = await issueRuntimeProxyAttestation({
+              secret: getEnvVariable('NEXTAUTH_SECRET'),
+              audience: 'kilo-gateway',
+              userId: user.id,
+              authorizationId: leaseId,
+              resourceId: `workspace_${leaseId}`,
+              bearer: token,
+            });
+            mockedGetProvider.mockClear();
+            return handleLlmProxyRequest(
+              makeRequest(makeBody(), {
+                authorization: `Bearer ${token}`,
+                [RUNTIME_PROXY_ATTESTATION_HEADER]: proof,
+                'x-kilocode-organizationid': organizationId,
+              })
+            );
+          };
+
+          expect((await infer({ bot_purpose: 'discord-bot', bot_provider: 'slack' })).status).toBe(
+            403
+          );
+          expect(mockedGetProvider).not.toHaveBeenCalled();
+
+          expect((await infer({ bot_purpose: 'slack-bot', bot_provider: 'slack' })).status).toBe(
+            200
+          );
+          expect(mockedGetProvider).toHaveBeenCalledWith(
+            expect.objectContaining({ organizationId, botId: undefined })
+          );
+
+          expect((await infer()).status).toBe(200);
+          expect(mockedGetProvider).toHaveBeenCalledWith(
+            expect.objectContaining({ organizationId, botId: undefined })
+          );
+
+          expect(
+            (await infer({ bot_purpose: 'discord-bot', bot_provider: 'discord' })).status
+          ).toBe(200);
+          expect(mockedGetProvider).toHaveBeenCalledWith(
+            expect.objectContaining({ organizationId, botId: 'discord-bot' })
+          );
+          expect(mockedAccountForMicrodollarUsage.mock.calls.at(-1)?.[1]).toMatchObject({
+            kiloUserId: user.id,
+            organizationId,
+          });
+        },
+        { KILO_GATEWAY_BOT_INFERENCE: 'true' }
+      );
     });
 
     it('bills a signed CI grant to its configured organization and refuses any other', async () => {
@@ -1011,6 +1576,90 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
         },
         { KILO_GATEWAY_CI_INFERENCE: payer }
       );
+    });
+
+    it('uses the signed CI bot payer and live membership only for chat', async () => {
+      const organizationId = randomUUID();
+      const botId = `bot-ci-${organizationId}`;
+      const bot = { ...user, id: botId, is_bot: true };
+      const workload = 'ci-kilocode-landing-review-bot';
+      await runWithDualMode(async () => {
+        const member = jest.mocked(hasEffectiveOrganizationAccess);
+        jest.mocked(findUserById).mockResolvedValue(bot);
+        mockedGetProvider.mockResolvedValue(
+          providerResult({ provider, userByok: null, isFree: false, bypassAccessCheck: false })
+        );
+        const grant = {
+          ...target,
+          sub: botId,
+          client_id: workload,
+          req: workload,
+          bot_user: true,
+          org: organizationId,
+        };
+        const token = await fixture.token(grant);
+        const request = makeRequest(makeBody(), { authorization: `Bearer ${token}` });
+        expect((await handleLlmProxyRequest(request)).status).toBe(200);
+        expect(isGatewayAccountRateLimited).toHaveBeenCalledWith(request, botId);
+        expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
+          kiloUserId: botId,
+          organizationId,
+        });
+
+        const upstreamCalls = mockedUpstreamRequest.mock.calls.length;
+        member.mockResolvedValueOnce(false);
+        expect(
+          (
+            await handleLlmProxyRequest(
+              makeRequest(makeBody(), { authorization: `Bearer ${token}` })
+            )
+          ).status
+        ).toBe(403);
+        jest.mocked(findUserById).mockResolvedValueOnce({ ...bot, is_bot: false });
+        expect(
+          (
+            await handleLlmProxyRequest(
+              makeRequest(makeBody(), { authorization: `Bearer ${token}` })
+            )
+          ).status
+        ).toBe(403);
+        for (const change of [
+          { req: 'ci-kilocode-docs-sync' },
+          { sub: user.id },
+          { org: randomUUID() },
+        ]) {
+          const wrong = await fixture.token({ ...grant, ...change });
+          expect(
+            (
+              await handleLlmProxyRequest(
+                makeRequest(makeBody(), { authorization: `Bearer ${wrong}` })
+              )
+            ).status
+          ).toBe(403);
+        }
+        expect(
+          (
+            await handleLlmProxyRequest(
+              makeRequest(makeBody(), {
+                authorization: `Bearer ${token}`,
+                'x-kilocode-organizationid': randomUUID(),
+              })
+            )
+          ).status
+        ).toBe(403);
+        expect(
+          (
+            await handleLlmProxyRequest(
+              makeRequest(
+                { model: 'openai/gpt-4o', input: 'hello' },
+                { authorization: `Bearer ${token}` },
+                '/responses'
+              )
+            )
+          ).status
+        ).toBe(403);
+        expect(mockedUpstreamRequest).toHaveBeenCalledTimes(upstreamCalls);
+      });
     });
 
     it('refuses a signed CI grant on chat when the mapping is unset', async () => {
@@ -3448,6 +4097,7 @@ describe('POST /api/v1/chat/completions request handling', () => {
   it.each([
     { kind: 'chatgpt-connection-unreadable', subject: 'Your ChatGPT connection' },
     { kind: 'byok-key-unreadable', subject: 'Your BYOK API key' },
+    { kind: 'custom-llm-credential-unreadable', subject: "This model's credentials" },
   ] as const)(
     'returns a retryable 503 instead of serving another billing path for $kind',
     async ({ kind, subject }) => {
@@ -4143,6 +4793,7 @@ describe('kilo-auto/efficient classifier billing', () => {
         sticky: false,
       },
       costUsd: 0,
+      routingUsage: NO_ROUTING_USAGE,
     });
     const actualResolution = jest.requireActual<typeof AutoModelResolution>(
       '@kilocode/web-shared/lib/ai-gateway/auto-model/resolution'
@@ -4162,32 +4813,33 @@ describe('kilo-auto/efficient classifier billing', () => {
     expect(mockedLogMicrodollarUsage).not.toHaveBeenCalled();
   });
 
-  it.each([null, { decision: null, costUsd: 0 }, { decision: null, costUsd: 0.002 }])(
-    'fails closed without a legacy frontier fallback when the worker returns %j',
-    async result => {
-      mockedFetchEfficientAutoDecision.mockResolvedValue(result);
-      const actualResolution = jest.requireActual<typeof AutoModelResolution>(
-        '@kilocode/web-shared/lib/ai-gateway/auto-model/resolution'
+  it.each([
+    null,
+    { decision: null, costUsd: 0, routingUsage: NO_ROUTING_USAGE },
+    { decision: null, costUsd: 0.002, routingUsage: NO_ROUTING_USAGE },
+  ])('fails closed without a legacy frontier fallback when the worker returns %j', async result => {
+    mockedFetchEfficientAutoDecision.mockResolvedValue(result);
+    const actualResolution = jest.requireActual<typeof AutoModelResolution>(
+      '@kilocode/web-shared/lib/ai-gateway/auto-model/resolution'
+    );
+    mockedApplyResolvedAutoModel.mockImplementation(actualResolution.applyResolvedAutoModel);
+
+    const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/frontier')));
+
+    expect(response.status).toBe(503);
+    expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+    expect(response.headers.get('retry-after')).toBe('1');
+    expect(await response.json()).toMatchObject({ error_type: 'auto_routing_unavailable' });
+    if (result?.costUsd) {
+      expect(mockedLogMicrodollarUsage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          model: 'auto-routing/classifier',
+          cost_mUsd: 2000,
+        }),
+        expect.objectContaining({ requested_model: 'kilo-auto/frontier' })
       );
-      mockedApplyResolvedAutoModel.mockImplementation(actualResolution.applyResolvedAutoModel);
-
-      const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/frontier')));
-
-      expect(response.status).toBe(503);
-      expect(mockedUpstreamRequest).not.toHaveBeenCalled();
-      expect(response.headers.get('retry-after')).toBe('1');
-      expect(await response.json()).toMatchObject({ error_type: 'auto_routing_unavailable' });
-      if (result?.costUsd) {
-        expect(mockedLogMicrodollarUsage).toHaveBeenCalledWith(
-          expect.objectContaining({
-            model: 'auto-routing/classifier',
-            cost_mUsd: 2000,
-          }),
-          expect.objectContaining({ requested_model: 'kilo-auto/frontier' })
-        );
-      }
     }
-  );
+  });
 
   it('forwards effective privacy and policy denials to frontier routing', async () => {
     mockedGetUserFromAuth.mockResolvedValue({
@@ -4204,7 +4856,11 @@ describe('kilo-auto/efficient classifier billing', () => {
     mockedCollectDataCollectionRequiredAutoRoutingModelIds.mockResolvedValue([
       'meta/muse-spark-1.3-contributor',
     ]);
-    mockedFetchEfficientAutoDecision.mockResolvedValue({ decision: null, costUsd: 0 });
+    mockedFetchEfficientAutoDecision.mockResolvedValue({
+      decision: null,
+      costUsd: 0,
+      routingUsage: NO_ROUTING_USAGE,
+    });
 
     const response = await handleLlmProxyRequest(
       makeRequest({
@@ -4275,7 +4931,11 @@ describe('kilo-auto/efficient classifier billing', () => {
   });
 
   it('keeps efficient routing on the default worker router without a flag check', async () => {
-    mockedFetchEfficientAutoDecision.mockResolvedValue({ decision: null, costUsd: 0 });
+    mockedFetchEfficientAutoDecision.mockResolvedValue({
+      decision: null,
+      costUsd: 0,
+      routingUsage: NO_ROUTING_USAGE,
+    });
 
     const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/efficient')));
 
@@ -4308,7 +4968,7 @@ describe('kilo-auto/efficient classifier billing', () => {
     mockedFetchEfficientAutoDecision.mockImplementationOnce(async ({ body, providerHints }) => {
       expect(body).toMatchObject({ provider: expectedEarlyProvider });
       expect(providerHints).toEqual({ provider: expectedEarlyProvider, providerOptions: null });
-      return { decision: null, costUsd: 0 };
+      return { decision: null, costUsd: 0, routingUsage: NO_ROUTING_USAGE };
     });
 
     const { handleLlmProxyRequest } = await import('./llm-proxy');
@@ -4723,6 +5383,7 @@ describe('kilo-auto/efficient classifier billing', () => {
           sticky: false,
         },
         costUsd: 0.002,
+        routingUsage: NO_ROUTING_USAGE,
       });
 
       const response = await handleLlmProxyRequest(makeRequest(makeBody(model)));
@@ -4755,6 +5416,7 @@ describe('kilo-auto/efficient classifier billing', () => {
         sticky: false,
       },
       costUsd: 0.002,
+      routingUsage: NO_ROUTING_USAGE,
     });
 
     const { handleLlmProxyRequest } = await import('./llm-proxy');
@@ -4789,6 +5451,7 @@ describe('kilo-auto/efficient classifier billing', () => {
               sticky: false,
             },
         costUsd: 0,
+        routingUsage: NO_ROUTING_USAGE,
       });
 
       const { handleLlmProxyRequest } = await import('./llm-proxy');
@@ -4822,6 +5485,7 @@ describe('kilo-auto/efficient classifier billing', () => {
         sticky: false,
       },
       costUsd: 0.002,
+      routingUsage: NO_ROUTING_USAGE,
     });
 
     const { handleLlmProxyRequest } = await import('./llm-proxy');
@@ -4879,6 +5543,7 @@ describe('kilo-auto/efficient classifier billing', () => {
         sticky: false,
       },
       costUsd: 0.003,
+      routingUsage: NO_ROUTING_USAGE,
     });
 
     const { handleLlmProxyRequest } = await import('./llm-proxy');
@@ -4925,6 +5590,7 @@ describe('kilo-auto/efficient classifier billing', () => {
         sticky: false,
       },
       costUsd: 0.003,
+      routingUsage: NO_ROUTING_USAGE,
     });
 
     const { handleLlmProxyRequest } = await import('./llm-proxy');
@@ -4966,6 +5632,7 @@ describe('kilo-auto/efficient classifier billing', () => {
         sticky: false,
       },
       costUsd: 0.003,
+      routingUsage: NO_ROUTING_USAGE,
     });
 
     const { handleLlmProxyRequest } = await import('./llm-proxy');
@@ -5008,7 +5675,11 @@ describe('kilo-auto/efficient classifier billing', () => {
       mockedCollectDataCollectionRequiredAutoRoutingModelIds.mockResolvedValue([
         'meta/muse-spark-1.3-contributor',
       ]);
-      mockedFetchEfficientAutoDecision.mockResolvedValue({ decision: null, costUsd: 0 });
+      mockedFetchEfficientAutoDecision.mockResolvedValue({
+        decision: null,
+        costUsd: 0,
+        routingUsage: NO_ROUTING_USAGE,
+      });
 
       const { handleLlmProxyRequest } = await import('./llm-proxy');
       const response = await handleLlmProxyRequest(
@@ -5030,7 +5701,11 @@ describe('kilo-auto/efficient classifier billing', () => {
   );
 
   it('does not deny data-collecting models when data collection is allowed', async () => {
-    mockedFetchEfficientAutoDecision.mockResolvedValue({ decision: null, costUsd: 0 });
+    mockedFetchEfficientAutoDecision.mockResolvedValue({
+      decision: null,
+      costUsd: 0,
+      routingUsage: NO_ROUTING_USAGE,
+    });
 
     const { handleLlmProxyRequest } = await import('./llm-proxy');
     const response = await handleLlmProxyRequest(
@@ -5048,6 +5723,7 @@ describe('kilo-auto/efficient classifier billing', () => {
     mockedFetchEfficientAutoDecision.mockResolvedValue({
       decision: null,
       costUsd: 0.001,
+      routingUsage: NO_ROUTING_USAGE,
     });
 
     const { handleLlmProxyRequest } = await import('./llm-proxy');
@@ -5085,7 +5761,11 @@ describe('kilo-auto/efficient classifier billing', () => {
         allowed: false,
         denialSource: 'no_grant',
       });
-      mockedFetchEfficientAutoDecision.mockResolvedValue({ decision: null, costUsd: 0 });
+      mockedFetchEfficientAutoDecision.mockResolvedValue({
+        decision: null,
+        costUsd: 0,
+        routingUsage: NO_ROUTING_USAGE,
+      });
 
       const { handleLlmProxyRequest } = await import('./llm-proxy');
       const response = await handleLlmProxyRequest(makeRequest(makeBody(model)) as never);
@@ -5118,7 +5798,11 @@ describe('kilo-auto/efficient classifier billing', () => {
         allowed: false,
         denialSource: 'organization_model',
       });
-      mockedFetchEfficientAutoDecision.mockResolvedValue({ decision: null, costUsd: 0 });
+      mockedFetchEfficientAutoDecision.mockResolvedValue({
+        decision: null,
+        costUsd: 0,
+        routingUsage: NO_ROUTING_USAGE,
+      });
 
       const { handleLlmProxyRequest } = await import('./llm-proxy');
       const response = await handleLlmProxyRequest(makeRequest(makeBody(model)) as never);
@@ -5132,7 +5816,11 @@ describe('kilo-auto/efficient classifier billing', () => {
   it.each([{ stream: true }, { stream: false }])(
     'names the model a kilo-auto/efficient request resolved to (stream: $stream)',
     async ({ stream }) => {
-      mockedFetchEfficientAutoDecision.mockResolvedValue({ decision: null, costUsd: 0 });
+      mockedFetchEfficientAutoDecision.mockResolvedValue({
+        decision: null,
+        costUsd: 0,
+        routingUsage: NO_ROUTING_USAGE,
+      });
       mockedUpstreamRequest.mockResolvedValue({
         type: 'success',
         response: stream
@@ -5160,6 +5848,396 @@ describe('kilo-auto/efficient classifier billing', () => {
 
     expect(response.status).toBe(200);
     expect(response.headers.get(RESOLVED_MODEL_HEADER)).toBeNull();
+  });
+
+  describe('routing usage on the answer', () => {
+    const WORKER_URL = 'https://auto-routing.example.com';
+    const PICK = 'anthropic/claude-haiku-4';
+    const ATTRIBUTION_HEADERS = {
+      'x-kilocode-taskid': 'ses_child',
+      'x-kilocode-parent-taskid': 'ses_parent',
+      'x-kilocode-feature': 'cli',
+    };
+    const classifierResult = {
+      classification: {
+        taskType: 'debugging',
+        subtaskType: 'bug_fixing',
+        contextComplexity: 'large',
+        reasoningComplexity: 'medium',
+        riskLevel: 'high',
+        executionMode: 'command_execution',
+        requiresTools: false,
+        confidence: 0.9,
+      },
+      normalized: {
+        apiKind: 'chat_completions',
+        requestedModel: 'kilo-auto/efficient',
+        systemPromptPrefix: null,
+        userPromptPrefix: 'hello',
+        latestUserPromptPrefix: null,
+        messageCount: 1,
+        hasTools: false,
+        stream: false,
+        providerHints: { provider: null, providerOptions: null },
+      },
+    };
+    let workerFetch: jest.SpiedFunction<typeof fetch> | undefined;
+
+    /** The real decision client and T2 mapper, against a worker answering `respond`. */
+    function useWorker(respond: () => Response) {
+      const actual = jest.requireActual<typeof AutoRoutingDecisionModule>(
+        '@kilocode/web-shared/lib/ai-gateway/auto-routing-decision'
+      );
+      mockedFetchEfficientAutoDecision.mockImplementation(params =>
+        actual.fetchEfficientAutoDecision(params, {
+          workerUrl: WORKER_URL,
+          authToken: 'worker-token',
+          onError: () => {},
+        })
+      );
+      const passThrough = globalThis.fetch;
+      workerFetch = jest
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async (input, init) =>
+          input === `${WORKER_URL}/decide` ? respond() : passThrough(input, init)
+        );
+      const actualResolution = jest.requireActual<typeof AutoModelResolution>(
+        '@kilocode/web-shared/lib/ai-gateway/auto-model/resolution'
+      );
+      mockedApplyResolvedAutoModel.mockImplementation(actualResolution.applyResolvedAutoModel);
+    }
+
+    function decideBody(): unknown {
+      const call = workerFetch?.mock.calls.find(([input]) => input === `${WORKER_URL}/decide`);
+      const body = call?.[1]?.body;
+      return typeof body === 'string' ? JSON.parse(body) : null;
+    }
+
+    function answerUsage() {
+      expect(mockedAccountForMicrodollarUsage).toHaveBeenCalledTimes(1);
+      return mockedAccountForMicrodollarUsage.mock.calls[0]?.[1];
+    }
+
+    afterEach(() => {
+      workerFetch?.mockRestore();
+      workerFetch = undefined;
+    });
+
+    it.each([
+      ['kilo-auto/efficient', 'fresh', 1],
+      ['kilo-auto/efficient', 'cached', 2],
+      ['kilo-auto/frontier', 'fresh', 1],
+      ['kilo-auto/frontier', 'cached', 2],
+    ] as const)(
+      'saves a %s %s decision with the served route and attribution',
+      async (autoModel, labelSource, sourceCode) => {
+        useWorker(() =>
+          Response.json({
+            cost: 0,
+            decision: {
+              model: PICK,
+              taskType: 'debugging',
+              subtaskType: 'bug_fixing',
+              source: 'benchmark',
+              tableVersion: 'table-7',
+              sticky: false,
+              switchReason: 'threshold',
+              routing: { labelSource, switched: true },
+            },
+            classifierResult,
+          })
+        );
+
+        const response = await handleLlmProxyRequest(
+          makeRequest(makeBody(autoModel), ATTRIBUTION_HEADERS)
+        );
+
+        expect(response.status).toBe(200);
+        expect(mockedUpstreamRequest.mock.calls[0]?.[0].body.model).toBe(PICK);
+        const usage = answerUsage();
+        expect(usage?.auto_model).toBe(autoModel);
+        expect(usage?.feature).toBe('cli');
+        expect(usage?.session_id).toBe('ses_child');
+        expect(usage?.parent_session_id).toBe('ses_parent');
+        expect(usage?.routing_usage).toMatchObject({
+          task_type: 2,
+          subtask_type: 4,
+          context_complexity: 3,
+          reasoning_complexity: 2,
+          risk_level: 3,
+          execution_mode: 3,
+          requires_tools: false,
+          classification_source: sourceCode,
+          model_switched: true,
+          switch_reason: 1,
+          picked_model: PICK,
+          routing_table_version: 'table-7',
+          routing_outcome: 1,
+        });
+        expect(JSON.stringify(usage?.routing_usage)).not.toContain('hello');
+        expect(decideBody()).toMatchObject({ feature: 'cli', parentSessionId: 'ses_parent' });
+      }
+    );
+
+    it('saves the fresh-pick mode, its setting source and the bounded candidate list', async () => {
+      const candidates = [
+        {
+          model: PICK,
+          variant: null,
+          accuracy: 0.84,
+          avgCostUsd: 0.01,
+          estimatedRequestCostUsd: 0.003,
+        },
+        {
+          model: 'openai/gpt-4o',
+          variant: 'high',
+          accuracy: 0.9,
+          avgCostUsd: 0.05,
+          estimatedRequestCostUsd: null,
+        },
+      ];
+      useWorker(() =>
+        Response.json({
+          cost: 0,
+          decision: {
+            model: PICK,
+            taskType: 'debugging',
+            subtaskType: 'bug_fixing',
+            source: 'benchmark',
+            tableVersion: 'table-7',
+            routing: {
+              labelSource: 'fresh',
+              switched: null,
+              mode: {
+                configured: 'cheapest',
+                source: 'org',
+                effective: 'best_accuracy',
+                override: 'low_confidence',
+              },
+              freshPick: { model: PICK, variant: null },
+              candidates,
+              candidateCount: 12,
+            },
+          },
+          classifierResult,
+        })
+      );
+
+      await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/efficient')));
+
+      expect(answerUsage()?.routing_usage).toMatchObject({
+        fresh_pick_mode: 2,
+        routing_mode_setting: 3,
+        routing_mode_source: 1,
+        routing_mode_override: 1,
+        fresh_pick_model: PICK,
+        fresh_pick_variant: null,
+        routing_candidates: candidates,
+        routing_candidate_count: 12,
+        picked_model: PICK,
+        routing_outcome: 1,
+      });
+
+      // The record both the direct and the queued writer persist, built from this request's context.
+      const usage = answerUsage();
+      if (!usage) throw new Error('answer usage context missing');
+      const { metadata } = await toInsertableDbUsageRecord(
+        {
+          messageId: 'gen-routing',
+          model: PICK,
+          responseContent: '',
+          hasError: false,
+          cost_mUsd: 10,
+          inputTokens: 1,
+          outputTokens: 1,
+          cacheWriteTokens: 0,
+          cacheHitTokens: 0,
+          is_byok: false,
+          inference_provider: null,
+          finish_reason: null,
+          latency: null,
+          generation_time: null,
+          streamed: false,
+          cancelled: false,
+          status_code: 200,
+        },
+        extractUsageContextInfo(usage)
+      );
+      expect(metadata).toMatchObject({
+        fresh_pick_mode: 2,
+        routing_candidates: candidates,
+        classification_source: 1,
+        picked_model: PICK,
+        routing_outcome: 1,
+        parent_session_id: null,
+      });
+    });
+
+    it('saves a sticky decision with its labels and unknown classifier attributes', async () => {
+      useWorker(() =>
+        Response.json({
+          cost: 0,
+          decision: {
+            model: PICK,
+            taskType: 'debugging',
+            subtaskType: 'bug_fixing',
+            source: 'benchmark',
+            tableVersion: 'table-7',
+            sticky: true,
+            routing: { labelSource: 'sticky', switched: false },
+          },
+          classifierResult: null,
+        })
+      );
+
+      await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/efficient')));
+
+      expect(answerUsage()?.routing_usage).toMatchObject({
+        task_type: 2,
+        subtask_type: 4,
+        context_complexity: null,
+        requires_tools: null,
+        classification_source: 3,
+        model_switched: false,
+        switch_reason: null,
+        picked_model: PICK,
+        routing_outcome: 1,
+      });
+    });
+
+    it('saves a response from a worker without the routing record as unknown source', async () => {
+      useWorker(() =>
+        Response.json({
+          cost: 0,
+          decision: {
+            model: PICK,
+            taskType: 'debugging',
+            subtaskType: 'bug_fixing',
+            source: 'benchmark',
+            tableVersion: 'table-7',
+          },
+          classifierResult: null,
+        })
+      );
+
+      await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/efficient')));
+
+      expect(answerUsage()?.routing_usage).toMatchObject({
+        task_type: 2,
+        classification_source: null,
+        model_switched: null,
+        picked_model: PICK,
+        routing_outcome: 1,
+      });
+    });
+
+    it.each([
+      ['an unavailable worker', () => new Response('unavailable', { status: 503 })],
+      ['no decision', () => Response.json({ cost: 0, decision: null, classifierResult: null })],
+    ])('saves the static fallback with unknown decision fields after %s', async (_, respond) => {
+      useWorker(respond);
+
+      const response = await handleLlmProxyRequest(
+        makeRequest(makeBody('kilo-auto/efficient'), ATTRIBUTION_HEADERS)
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockedUpstreamRequest.mock.calls[0]?.[0].body.model).toBe(PRIMARY_DEFAULT_MODEL);
+      const usage = answerUsage();
+      const { routing_outcome, ...decisionFields } = usage?.routing_usage ?? {};
+      expect(routing_outcome).toBe(2);
+      expect(Object.values(decisionFields).every(value => value === null)).toBe(true);
+      expect(usage?.parent_session_id).toBe('ses_parent');
+    });
+
+    it('keeps the dispatched route on an upstream 429 and records the failure', async () => {
+      useWorker(() =>
+        Response.json({
+          cost: 0,
+          decision: {
+            model: PICK,
+            taskType: 'debugging',
+            subtaskType: 'bug_fixing',
+            source: 'benchmark',
+            tableVersion: 'table-7',
+            routing: { labelSource: 'fresh', switched: false },
+          },
+          classifierResult,
+        })
+      );
+      const errorBody =
+        '{"id":"gen-429","model":"' + PICK + '","error":{"message":"rate limited"}}';
+      mockedUpstreamRequest.mockResolvedValue({
+        type: 'success',
+        response: new Response(errorBody, {
+          status: 429,
+          headers: { 'content-type': 'application/json' },
+        }),
+      });
+
+      const response = await handleLlmProxyRequest(
+        makeRequest(makeBody('kilo-auto/efficient'), ATTRIBUTION_HEADERS)
+      );
+
+      expect(response.status).toBe(429);
+      const usage = answerUsage();
+      if (!usage) throw new Error('answer usage context missing');
+      expect(usage.status_code).toBe(429);
+      // The record both writers persist for this failed, dispatched answer.
+      const stats = parseMicrodollarUsageFromString(errorBody, usage.kiloUserId, 429, 'openrouter');
+      const { core, metadata } = await toInsertableDbUsageRecord(
+        stats,
+        extractUsageContextInfo(usage)
+      );
+      expect(core.has_error).toBe(true);
+      expect(metadata).toMatchObject({
+        picked_model: PICK,
+        routing_outcome: 1,
+        parent_session_id: 'ses_parent',
+      });
+    });
+
+    it('saves the parent session but no routing fields on a manual request', async () => {
+      const response = await handleLlmProxyRequest(
+        makeRequest(makeBody('openai/gpt-4o'), ATTRIBUTION_HEADERS)
+      );
+
+      expect(response.status).toBe(200);
+      const usage = answerUsage();
+      expect(usage?.routing_usage).toBeNull();
+      expect(usage?.parent_session_id).toBe('ses_parent');
+    });
+
+    it('copies the product and parent session onto a legacy classifier row only', async () => {
+      useWorker(() =>
+        Response.json({
+          cost: 0.002,
+          decision: {
+            model: PICK,
+            taskType: 'debugging',
+            subtaskType: 'bug_fixing',
+            source: 'benchmark',
+            tableVersion: 'table-7',
+            routing: { labelSource: 'fresh', switched: null },
+          },
+          classifierResult,
+        })
+      );
+
+      await handleLlmProxyRequest(
+        makeRequest(makeBody('kilo-auto/efficient'), ATTRIBUTION_HEADERS)
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(mockedLogMicrodollarUsage).toHaveBeenCalledTimes(1);
+      const [stats, classifierRow] = mockedLogMicrodollarUsage.mock.calls[0];
+      expect(stats.model).toBe('auto-routing/classifier');
+      expect(classifierRow.feature).toBe('cli');
+      expect(classifierRow.parent_session_id).toBe('ses_parent');
+      expect(classifierRow.routing_usage).toBeUndefined();
+      expect(answerUsage()?.routing_usage).toMatchObject({ classification_source: 1 });
+    });
   });
 });
 
@@ -5192,7 +6270,11 @@ describe('auto-routing shadow classifier', () => {
 
   it('routes kilo-auto/balanced through the efficient classifier', async () => {
     const { after: mockedAfter } = jest.requireMock<{ after: jest.Mock }>('next/server');
-    mockedFetchEfficientAutoDecision.mockResolvedValue({ decision: null, costUsd: 0 });
+    mockedFetchEfficientAutoDecision.mockResolvedValue({
+      decision: null,
+      costUsd: 0,
+      routingUsage: NO_ROUTING_USAGE,
+    });
 
     const { handleLlmProxyRequest } = await import('./llm-proxy');
     const response = await handleLlmProxyRequest(
@@ -5826,7 +6908,11 @@ describe('auto routing with organization gateway settings', () => {
     mockedCollectDeniedAutoRoutingModelIds.mockResolvedValue([]);
     mockedCollectDataCollectionRequiredAutoRoutingModelIds.mockResolvedValue([]);
     mockedDeniedAutoRoutingCandidates.mockResolvedValue([]);
-    mockedFetchEfficientAutoDecision.mockResolvedValue({ decision: null, costUsd: 0 });
+    mockedFetchEfficientAutoDecision.mockResolvedValue({
+      decision: null,
+      costUsd: 0,
+      routingUsage: NO_ROUTING_USAGE,
+    });
     mockedFindCustomRouter.mockResolvedValue(routerPool);
     mockedFindDecisionPool.mockResolvedValue({ router: routerPool, aliasTargets: new Map() });
     mockedFetchCustomRouterDecision.mockResolvedValue({
@@ -5994,6 +7080,7 @@ describe('auto routing with organization gateway settings', () => {
           sticky: false,
         },
         costUsd: 0,
+        routingUsage: NO_ROUTING_USAGE,
       });
     }
 
@@ -6016,6 +7103,45 @@ describe('auto routing with organization gateway settings', () => {
         [outOfRegionModel]
       );
       expect(mockedUpstreamRequest.mock.calls[0]?.[0].body.model).toBe(PRIMARY_DEFAULT_MODEL);
+    });
+
+    it('saves the discarded pick beside the fallback that served the answer', async () => {
+      regionEnabled();
+      const decision = {
+        model: outOfRegionModel,
+        taskType: 'implementation' as const,
+        subtaskType: 'feature_development' as const,
+        source: 'benchmark' as const,
+        tableVersion: 'v1',
+        sticky: false,
+        routing: {
+          labelSource: 'fresh' as const,
+          switched: null,
+          mode: null,
+          freshPick: null,
+          candidates: null,
+          candidateCount: null,
+        },
+      };
+      mockedFetchEfficientAutoDecision.mockResolvedValue({
+        decision,
+        costUsd: 0,
+        routingUsage: toRoutingUsageMetadata(KILO_AUTO_EFFICIENT_MODEL.id, {
+          cost: 0,
+          decision,
+          classifierResult: null,
+        }),
+      });
+
+      const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/efficient')));
+
+      expect(response.status).toBe(200);
+      expect(mockedUpstreamRequest.mock.calls[0]?.[0].body.model).toBe(PRIMARY_DEFAULT_MODEL);
+      expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1].routing_usage).toMatchObject({
+        picked_model: outOfRegionModel,
+        classification_source: 1,
+        routing_outcome: 2,
+      });
     });
 
     it('is discarded for frontier, which answers auto_routing_unavailable', async () => {
@@ -6201,6 +7327,7 @@ describe('auto routing with organization gateway settings', () => {
           sticky: false,
         },
         costUsd: 0,
+        routingUsage: NO_ROUTING_USAGE,
       });
 
       await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/efficient')));
@@ -6274,6 +7401,7 @@ describe('auto routing with organization gateway settings', () => {
           sticky: false,
         },
         costUsd: 0,
+        routingUsage: NO_ROUTING_USAGE,
       });
 
       await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/efficient')));
@@ -6439,6 +7567,7 @@ describe('auto routing with organization gateway settings', () => {
           sticky: false,
         },
         costUsd: 0,
+        routingUsage: NO_ROUTING_USAGE,
       });
 
       const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/efficient')));
@@ -6583,6 +7712,53 @@ describe('custom LLM requests', () => {
     expect(mockedGetProvider).toHaveBeenCalledWith(
       expect.objectContaining({ user: expect.objectContaining({ isAnonymous: true }) })
     );
+  });
+
+  function authenticatedCustomLlm(publicId: string): CustomLlm {
+    const base = customLlm(publicId, true);
+    return {
+      ...base,
+      definition: {
+        ...base.definition,
+        public: {
+          inference_providers: ['acme'],
+          description: 'Public model',
+          require_authentication: true,
+        },
+      },
+    };
+  }
+
+  it('requires an anonymous caller to sign in for a free public custom LLM that requires authentication', async () => {
+    setAnonymousAuth();
+    mockedIsFreeModelRateLimited.mockClear();
+    mockCustomLlm(authenticatedCustomLlm('acme/public-model-free'));
+
+    const response = await handleLlmProxyRequest(
+      makeRequest(makeBody('acme/public-model-free')) as never
+    );
+
+    expect(response.status).toBe(401);
+    await expect(response.json()).resolves.toMatchObject({
+      error_type: 'paid_model_auth_required',
+    });
+    expect(mockedIsFreeModelRateLimited).not.toHaveBeenCalled();
+    expect(mockedGetProvider).not.toHaveBeenCalled();
+    expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+  });
+
+  it('serves a free public custom LLM that requires authentication to a signed-in caller under free model rate limits', async () => {
+    mockedIsFreeModelRateLimited.mockResolvedValue(false);
+    mockedIsFreeModelRateLimited.mockClear();
+    mockCustomLlm(authenticatedCustomLlm('acme/public-model-free'));
+
+    const response = await handleLlmProxyRequest(
+      makeRequest(makeBody('acme/public-model-free')) as never
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockedIsFreeModelRateLimited).toHaveBeenCalled();
+    expect(mockedGetProvider).toHaveBeenCalled();
   });
 
   it('requires an anonymous caller to sign in for an unpriced public custom LLM without a free id', async () => {

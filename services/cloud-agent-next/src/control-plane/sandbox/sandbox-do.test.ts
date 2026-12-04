@@ -25,7 +25,13 @@ const selection = {
   buildId: null,
 };
 const launchOptions: ProviderLaunchOptions = {
-  snapshot: { snapshotId: 'snapshot-test', baseImage: 'image-test' },
+  snapshot: {
+    kind: 'environment',
+    provider: 'vercel',
+    buildId: 'test-build',
+    snapshotId: 'snapshot-test',
+    baseImage: 'image-test',
+  },
 };
 const input = {
   allocationId: ALLOCATION_ID,
@@ -104,7 +110,7 @@ describe('SandboxControlV2 snapshot start diagnostics', () => {
       throw error;
     });
     const sandbox = unit(launch);
-    sandbox.provider = { launch, environmentSnapshots: 'create' };
+    sandbox.provider = { launch, environmentSnapshots: { provider: 'vercel', phase: 'create' } };
 
     await expect(sandbox.launchWithSnapshotRetry(input)).rejects.toBe(error);
     expect(sandbox.stopRef).not.toHaveBeenCalled();

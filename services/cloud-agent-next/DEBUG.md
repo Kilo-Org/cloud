@@ -5,7 +5,7 @@ Use this guide when a local Cloud Agent flow stalls, a sandbox behaves unexpecte
 ## Log Locations
 
 - Worker, Durable Object, router, queue, stream, ingest, callback, and sandbox-control logs are emitted by Wrangler and normally land in `dev/logs/cloud-agent-next.log`.
-- The control wrapper runs inside the sandbox container. Its durable debug log is `/tmp/kilocode-control-wrapper.log` (`CONTROL_WRAPPER_LOG_PATH`, configured through `WRAPPER_LOG_PATH`).
+- The control wrapper runs inside the sandbox container. Its durable debug log is `/opt/kilo-cloud/logs/kilocode-control-wrapper.log` (`CONTROL_WRAPPER_LOG_PATH`, configured through `WRAPPER_LOG_PATH`). Sandboxes started before this path was introduced still write `/tmp/kilocode-control-wrapper.log`.
 - Kilo CLI logs inside the sandbox live under `/tmp/kilo-worktrees/<home>/.local/share/kilo/log/*.log`.
 - Kilo v2 uses the runtime's actual home, commonly `/home/<id>/.local/share/kilo2/log/opencode.log`.
   `/root/.local/share/kilo2/log/opencode.log` can contain only the version probe;
@@ -89,11 +89,11 @@ docker ps --format '{{.ID}} {{.Names}} {{.Image}} {{.Status}}'
 
 ## Read Wrapper Logs Inside the Sandbox
 
-The control wrapper writes one log file under `/tmp`:
+The control wrapper writes one log file under `/opt/kilo-cloud/logs`:
 
 ```bash
-docker exec <container-id> sh -c 'ls -t /tmp/kilocode-control-wrapper*.log 2>/dev/null'
-docker exec <container-id> sh -c 'tail -n 200 /tmp/kilocode-control-wrapper.log'
+docker exec <container-id> sh -c 'ls -t /opt/kilo-cloud/logs/kilocode-control-wrapper*.log 2>/dev/null'
+docker exec <container-id> sh -c 'tail -n 200 /opt/kilo-cloud/logs/kilocode-control-wrapper.log'
 ```
 
 High-value wrapper landmarks:
@@ -147,7 +147,7 @@ Cloudflare sandbox session directories often contain process stdout/stderr artif
 For longer inspection, copy logs out of the container:
 
 ```bash
-docker cp <container-id>:/tmp/kilocode-control-wrapper.log /tmp/cloud-agent-wrapper.log
+docker cp <container-id>:/opt/kilo-cloud/logs/kilocode-control-wrapper.log /tmp/cloud-agent-wrapper.log
 ```
 
 Kilo database or WAL files can also be copied when investigating persistence visibility, but do this only for local debugging and avoid treating copied state as authoritative after the container continues running.
@@ -156,7 +156,9 @@ Kilo database or WAL files can also be copied when investigating persistence vis
 
 Control-plane sessions upload a bounded wrapper/Kilo file archive plus JSON records from the current wrapper: `wrapper.lifecycle`, `session.execution`, `control.workload`, `control.upload`, and `control.request` for worktree deletion only (`worktree.prepareDeletion`, `worktree.delete`, with `stage`, `worktreeId`, and `sessionCount`). Those records exclude prompts, assistant/tool content, raw errors, credentials, and URLs. The file archive can contain prompts and code. `session.sync` and `accepted_reconciliation` are from the replaced wrapper and are not emitted.
 
-The process is `kilocode-control-plane-wrapper.js`, started by `kilocode-control-plane-supervisor.sh`. Its log file is `/tmp/kilocode-control-wrapper.log` (`CONTROL_WRAPPER_LOG_PATH`). The wrapper uploads JSON batches to the existing R2 bucket every five seconds and when a batch fills.
+The process is `kilocode-control-plane-wrapper.js`, started by `kilocode-control-plane-supervisor.sh`. Its log file is `/opt/kilo-cloud/logs/kilocode-control-wrapper.log` (`CONTROL_WRAPPER_LOG_PATH`). The wrapper uploads JSON batches to the existing R2 bucket every five seconds and when a batch fills.
+
+Cold agent board reads emit `control.request` records with `boardRead`: `startup_retry`, `recovered`, `unsupported`, `readiness_failed`, or `retry_failed`. An abort while reading the first HTTP 400 error type emits `initial_discriminator_aborted`. Warm reads do not emit these records. After a new batch is stored, the Worker logs these outcomes with `logTag: agent_board_startup`. It logs only the outcome, elapsed time, validated session ID, and authorized sandbox ID. In Axiom, count the Worker records by `boardRead`. Buffer pressure or abrupt shutdown before upload can lose records.
 
 The same file uploader includes the wrapper log and native logs in one `files.tar.gz` archive.
 It scans `.local/share/kilo/log` and `.local/share/kilo2/log` beneath each runtime home.
@@ -219,7 +221,7 @@ Worker `worktree_ownership` records distinguish `exclusive`, `shared`, and `unre
     `ContainerControlConnection upgrade returned retryable status` (503),
     or `Container is not listening to port …` in
     `dev/logs/cloud-agent-next.log`, then read the wrapper log inside the
-    sandbox (`/tmp/kilocode-control-wrapper.log`) for bootstrap/import detail. The
+    sandbox (`/opt/kilo-cloud/logs/kilocode-control-wrapper.log`) for bootstrap/import detail. The
     503 from the container control connection means the Docker container's
     control plane isn't ready — this is an environmental issue under Docker
     Desktop load, not a code regression. If the failure is transient, suspect

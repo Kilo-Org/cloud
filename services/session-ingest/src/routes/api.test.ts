@@ -1,3 +1,7 @@
+import { cli_session_retirements } from '@kilocode/db/schema';
+import { createHash } from 'node:crypto';
+import { SESSION_DELETE_ATTEMPT_ID_HEADER } from '@kilocode/worker-utils/session-delete-attempt';
+import { testSts } from '../sts-test-fixture';
 import { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { Hono } from 'hono';
@@ -46,6 +50,7 @@ vi.mock('../util/ingest-limits', async importOriginal => {
 import { getWorkerDb } from '@kilocode/db/client';
 import { MAX_KILO_SDK_MESSAGES_CURSOR_LENGTH } from '@kilocode/session-ingest-contracts';
 import { getSessionIngestDO } from '../dos/SessionIngestDO';
+import type { TicketMintCorrelation, TicketMintRequest } from '../dos/connection-ticket-do';
 import type * as IngestLimitsModule from '../util/ingest-limits';
 import { getSessionAccessCacheDO } from '../dos/SessionAccessCacheDO';
 import { getUserConnectionDO } from '../dos/UserConnectionDO';
@@ -79,8 +84,12 @@ type TestBindings = {
   };
   DIRECT_INGEST_PERCENT: string;
   DIRECT_INGEST_MAX_BYTES: string;
-  SESSION_SHARE_JWT_SECRET_PROD: { get(): Promise<string> };
+  STS: ReturnType<typeof testSts>;
   SESSION_SHARE_TOKEN_MIN_IAT: string;
+  USER_BEARER_ACCEPT?: string;
+  SESSION_INGEST_UTS_RENAME_NOTIFY?: string;
+  SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT?: string;
+  STS_ENVIRONMENT?: string;
 };
 
 function makeTestEnv(overrides: Partial<TestBindings> = {}): TestBindings {
@@ -101,22 +110,31 @@ function makeTestEnv(overrides: Partial<TestBindings> = {}): TestBindings {
     },
     DIRECT_INGEST_PERCENT: '0',
     DIRECT_INGEST_MAX_BYTES: '4194304',
-    SESSION_SHARE_JWT_SECRET_PROD: {
-      get: vi.fn(async () => 'session-share-secret-for-tests-32-bytes'),
-    },
+    STS: testSts({ SESSION_SHARE_JWT_SECRET: 'session-share-secret-for-tests-32-bytes' }),
     SESSION_SHARE_TOKEN_MIN_IAT: '0',
     ...overrides,
   };
 }
 
-function makeApiApp(options?: { deletionAudience?: boolean }) {
+function makeApiApp(options?: {
+  deletionAudience?: boolean;
+  internalAssertion?: boolean;
+  userBearer?: 'uts';
+}) {
   const app = new Hono<{
     Bindings: TestBindings;
-    Variables: { user_id: string; deletionAudience?: boolean };
+    Variables: {
+      user_id: string;
+      deletionAudience?: boolean;
+      internalAssertion?: boolean;
+      userBearer?: 'uts';
+    };
   }>();
   app.use('*', async (c, next) => {
     c.set('user_id', 'usr_test');
     c.set('deletionAudience', options?.deletionAudience === true);
+    if (options?.userBearer) c.set('userBearer', options.userBearer);
+    if (options?.internalAssertion === true) c.set('internalAssertion', true);
     await next();
   });
   app.route('/', api);
@@ -138,6 +156,7 @@ function ingestRequest(body: string, contentLength = new TextEncoder().encode(bo
 function r2StagingStub(env: Parameters<typeof getSessionIngestDO>[0]) {
   return {
     isDeleted: async () => false,
+    isRetired: async () => false,
     stageR2Object: async (
       params: { key: string },
       body: ReadableStream<Uint8Array> | Uint8Array
@@ -224,14 +243,21 @@ function makeDbFakes() {
 
   // Drizzle select chain: db.select({}).from(table).where().limit()
   const selectResult = vi.fn<() => Promise<unknown[]>>(async () => []);
+  const retirementResult = vi.fn<() => Promise<unknown[]>>(async () => []);
+  let selectedTable: unknown;
   const select = {
-    from: vi.fn(() => select),
+    from: vi.fn((table: unknown) => {
+      selectedTable = table;
+      return select;
+    }),
     leftJoin: vi.fn(() => select),
     where: vi.fn((_condition: unknown) => select),
     orderBy: vi.fn(() => select),
     limit: vi.fn(() => select),
     for: vi.fn(() => select),
-    then: vi.fn((resolve: (v: unknown) => unknown) => resolve(selectResult())),
+    then: vi.fn((resolve: (v: unknown) => unknown) =>
+      resolve(selectedTable === cli_session_retirements ? retirementResult() : selectResult())
+    ),
   };
 
   // Drizzle update chain: db.update(table).set({}).where().returning()
@@ -250,6 +276,7 @@ function makeDbFakes() {
   const deleteResult = vi.fn<() => Promise<unknown>>(async () => undefined);
   const del = {
     where: vi.fn((_condition: unknown) => del),
+    returning: vi.fn(() => del),
     then: vi.fn((resolve: (v: unknown) => unknown) => resolve(deleteResult())),
   };
 
@@ -292,6 +319,7 @@ function makeDbFakes() {
       delete: deleteFn,
       deleteWhere: del.where,
       selectResult,
+      retirementResult,
       updateResult,
       deleteResult,
       executeResult,
@@ -376,11 +404,14 @@ describe('api routes', () => {
     expect(unshareRes.status).toBe(400);
   });
 
-  it('POST /session answers a conflict for an id the ingest plane rejects', async () => {
+  it('POST /session refuses an ID with a committed retirement', async () => {
     const { db, fns } = makeDbFakes();
     vi.mocked(getWorkerDb).mockReturnValue(db);
-    const isDeleted = vi.fn(async () => true);
-    vi.mocked(getSessionIngestDO).mockReturnValue({ isDeleted } as never);
+    fns.retirementResult.mockResolvedValueOnce([{ session_id: 'ses_12345678901234567890123456' }]);
+    const probe = vi.fn(async () => {
+      throw new Error('probe unavailable');
+    });
+    vi.mocked(getSessionIngestDO).mockReturnValue({ isDeleted: probe, isRetired: probe } as never);
 
     const app = makeApiApp();
     const res = await app.fetch(
@@ -394,86 +425,8 @@ describe('api routes', () => {
 
     expect(res.status).toBe(409);
     await expect(res.json()).resolves.toEqual({ success: false, error: 'session_retired' });
-    expect(isDeleted).toHaveBeenCalledOnce();
     expect(fns.insert).not.toHaveBeenCalled();
     expect(notifyUserSessionEvent).not.toHaveBeenCalled();
-  });
-
-  it('POST /session probes ingest availability before the insert transaction', async () => {
-    const { db, fns } = makeDbFakes();
-    vi.mocked(getWorkerDb).mockReturnValue(db);
-    const probeOrder: string[] = [];
-    fns.selectResult.mockResolvedValueOnce([{ blocked_at: null, blocked_reason: null }]);
-    fns.insertResult.mockResolvedValueOnce([]);
-    fns.transaction.mockImplementation(async (fn: (tx: unknown) => Promise<unknown>) => {
-      probeOrder.push('insert-transaction');
-      return fn(db);
-    });
-    vi.mocked(getSessionIngestDO).mockImplementation(
-      () =>
-        ({
-          isDeleted: vi.fn(async () => {
-            probeOrder.push('availability-probe');
-            return false;
-          }),
-        }) as never
-    );
-
-    const app = makeApiApp();
-    const res = await app.fetch(
-      new Request('http://local/session', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ sessionId: 'ses_12345678901234567890123456' }),
-      }),
-      makeTestEnv()
-    );
-
-    expect(res.status).toBe(200);
-    expect(probeOrder).toEqual(['availability-probe', 'insert-transaction', 'availability-probe']);
-  });
-
-  it('POST /session recovers when the initial ingest probe fails but the final check succeeds', async () => {
-    const { db, fns } = makeDbFakes();
-    vi.mocked(getWorkerDb).mockReturnValue(db);
-    fns.selectResult.mockResolvedValueOnce([{ blocked_at: null, blocked_reason: null }]);
-    fns.insertResult.mockResolvedValueOnce([
-      {
-        session_id: 'ses_12345678901234567890123456',
-        created_at: '2026-01-01T00:00:00.000Z',
-        updated_at: '2026-01-01T00:00:00.000Z',
-        title: null,
-        created_on_platform: null,
-        organization_id: null,
-        git_url: null,
-        git_branch: null,
-        parent_session_id: null,
-        status: null,
-        status_updated_at: null,
-      },
-    ]);
-    vi.mocked(getSessionIngestDO).mockImplementationOnce(() => {
-      throw new Error('probe unavailable');
-    });
-    const warn = vi.spyOn(console, 'error').mockImplementation(() => {});
-
-    const app = makeApiApp();
-    const res = await app.fetch(
-      new Request('http://local/session', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ sessionId: 'ses_12345678901234567890123456' }),
-      }),
-      makeTestEnv()
-    );
-
-    warn.mockRestore();
-    expect(res.status).toBe(200);
-    expect(notifyUserSessionEvent).toHaveBeenCalledWith(
-      expect.anything(),
-      'usr_test',
-      expect.objectContaining({ type: 'session.created' })
-    );
   });
 
   it('POST /session emits created only for newly inserted rows', async () => {
@@ -558,7 +511,7 @@ describe('api routes', () => {
     expect(env.NOTIFICATIONS.sendSessionReadyNotification).not.toHaveBeenCalled();
   });
 
-  it('POST /session rejects a tombstoned session and removes the resurrected row', async () => {
+  it('POST /session rolls back when a tombstone appears after preflight', async () => {
     const { db, fns } = makeDbFakes();
     vi.mocked(getWorkerDb).mockReturnValue(db);
     fns.selectResult.mockResolvedValueOnce([{ blocked_at: null, blocked_reason: null }]);
@@ -577,8 +530,10 @@ describe('api routes', () => {
         status_updated_at: null,
       },
     ]);
+    const tombstone = vi.fn(async () => true).mockResolvedValueOnce(false);
     vi.mocked(getSessionIngestDO).mockReturnValue({
-      isDeleted: vi.fn(async () => true).mockResolvedValueOnce(false),
+      isDeleted: tombstone,
+      isRetired: tombstone,
     } as never);
     const sessionCache = { putValidated: vi.fn(async () => undefined) };
     vi.mocked(getSessionAccessCacheDO).mockReturnValue(sessionCache as never);
@@ -594,21 +549,22 @@ describe('api routes', () => {
 
     expect(res.status).toBe(409);
     expect(await res.json()).toEqual({ success: false, error: 'session_deleted' });
-    expect(fns.delete).toHaveBeenCalledTimes(1);
+    expect(fns.delete).not.toHaveBeenCalled();
     expect(notifyUserSessionEvent).not.toHaveBeenCalled();
     expect(sessionCache.putValidated).not.toHaveBeenCalled();
   });
 
-  it('POST /session rejects an existing tombstoned parent without deleting its row', async () => {
+  it('POST /session rejects a pre-existing DO-only tombstone before attempting insertion', async () => {
     const { db, fns } = makeDbFakes();
     vi.mocked(getWorkerDb).mockReturnValue(db);
     fns.selectResult.mockResolvedValueOnce([{ blocked_at: null, blocked_reason: null }]);
-    fns.insertResult.mockResolvedValueOnce([]);
-    fns.delete.mockImplementation(() => {
-      throw new Error('parent row is still referenced by descendants');
+    fns.insert.mockImplementation(() => {
+      throw new Error('inserting a tombstoned ID must not be attempted');
     });
+    const tombstone = vi.fn(async () => true);
     vi.mocked(getSessionIngestDO).mockReturnValue({
-      isDeleted: vi.fn(async () => true).mockResolvedValueOnce(false),
+      isDeleted: tombstone,
+      isRetired: tombstone,
     } as never);
 
     const res = await makeApiApp().fetch(
@@ -626,7 +582,56 @@ describe('api routes', () => {
     expect(notifyUserSessionEvent).not.toHaveBeenCalled();
   });
 
-  it('POST /session keeps a newly created row when the ingest tombstone is absent', async () => {
+  it.each([false, true])(
+    'POST /session keeps a new row after an inconclusive preflight: %s',
+    async inconclusive => {
+      const { db, fns } = makeDbFakes();
+      vi.mocked(getWorkerDb).mockReturnValue(db);
+      fns.selectResult.mockResolvedValueOnce([{ blocked_at: null, blocked_reason: null }]);
+      fns.insertResult.mockResolvedValueOnce([
+        {
+          session_id: 'ses_12345678901234567890123456',
+          created_at: '2026-01-01T00:00:00.000Z',
+          updated_at: '2026-01-01T00:00:00.000Z',
+          title: null,
+          created_on_platform: null,
+          organization_id: null,
+          git_url: null,
+          git_branch: null,
+          parent_session_id: null,
+          status: null,
+          status_updated_at: null,
+        },
+      ]);
+      const isDeleted = vi.fn(async () => false);
+      if (inconclusive) isDeleted.mockRejectedValueOnce(new Error('transient DO outage'));
+      vi.mocked(getSessionIngestDO).mockReturnValue({ isDeleted, isRetired: isDeleted } as never);
+      vi.mocked(getSessionAccessCacheDO).mockReturnValue({
+        putValidated: vi.fn(async () => undefined),
+      } as never);
+
+      const res = await makeApiApp().fetch(
+        new Request('http://local/session', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ sessionId: 'ses_12345678901234567890123456' }),
+        }),
+        makeTestEnv()
+      );
+
+      expect(res.status).toBe(200);
+      expect(isDeleted).toHaveBeenCalledTimes(2);
+      expect(fns.insert).toHaveBeenCalledTimes(1);
+      expect(fns.delete).not.toHaveBeenCalled();
+      expect(notifyUserSessionEvent).toHaveBeenCalledWith(
+        expect.anything(),
+        'usr_test',
+        expect.objectContaining({ type: 'session.created' })
+      );
+    }
+  );
+
+  it('POST /session does not compensate with a separate delete when the final probe fails', async () => {
     const { db, fns } = makeDbFakes();
     vi.mocked(getWorkerDb).mockReturnValue(db);
     fns.selectResult.mockResolvedValueOnce([{ blocked_at: null, blocked_reason: null }]);
@@ -645,54 +650,14 @@ describe('api routes', () => {
         status_updated_at: null,
       },
     ]);
-    const isDeleted = vi.fn(async () => false);
-    vi.mocked(getSessionIngestDO).mockReturnValue({ isDeleted } as never);
-    vi.mocked(getSessionAccessCacheDO).mockReturnValue({
-      putValidated: vi.fn(async () => undefined),
-    } as never);
-
-    const res = await makeApiApp().fetch(
-      new Request('http://local/session', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ sessionId: 'ses_12345678901234567890123456' }),
-      }),
-      makeTestEnv()
-    );
-
-    expect(res.status).toBe(200);
-    expect(isDeleted).toHaveBeenCalledTimes(2);
-    expect(fns.delete).not.toHaveBeenCalled();
-    expect(notifyUserSessionEvent).toHaveBeenCalledWith(
-      expect.anything(),
-      'usr_test',
-      expect.objectContaining({ type: 'session.created' })
-    );
-  });
-
-  it('POST /session removes a newly created row when the tombstone check fails', async () => {
-    const { db, fns } = makeDbFakes();
-    vi.mocked(getWorkerDb).mockReturnValue(db);
-    fns.selectResult.mockResolvedValueOnce([{ blocked_at: null, blocked_reason: null }]);
-    fns.insertResult.mockResolvedValueOnce([
-      {
-        session_id: 'ses_12345678901234567890123456',
-        created_at: '2026-01-01T00:00:00.000Z',
-        updated_at: '2026-01-01T00:00:00.000Z',
-        title: null,
-        created_on_platform: null,
-        organization_id: null,
-        git_url: null,
-        git_branch: null,
-        parent_session_id: null,
-        status: null,
-        status_updated_at: null,
-      },
-    ]);
-    vi.mocked(getSessionIngestDO).mockReturnValue({
-      isDeleted: vi.fn(async () => {
+    const tombstone = vi
+      .fn<() => Promise<boolean>>(async () => {
         throw new Error('DO unavailable');
-      }),
+      })
+      .mockResolvedValueOnce(false);
+    vi.mocked(getSessionIngestDO).mockReturnValue({
+      isDeleted: tombstone,
+      isRetired: tombstone,
     } as never);
     const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
@@ -712,7 +677,7 @@ describe('api routes', () => {
       consoleError.mockRestore();
     }
 
-    expect(fns.delete).toHaveBeenCalledTimes(1);
+    expect(fns.delete).not.toHaveBeenCalled();
     expect(notifyUserSessionEvent).not.toHaveBeenCalled();
   });
 
@@ -2978,6 +2943,161 @@ describe('api routes', () => {
     });
   });
 
+  it.each(
+    [
+      { route: 'legacy', stages: ['access_checks'] },
+      { route: 'legacy', stages: ['access_checks', 'delete_transaction'] },
+      {
+        route: 'legacy',
+        stages: ['access_checks', 'delete_transaction', 'durable_object_cleanup'],
+      },
+      { route: 'scoped personal', stages: ['delete_transaction', 'erase_worklist'] },
+      { route: 'scoped personal retry', stages: ['delete_transaction', 'retirement_lookup'] },
+      {
+        route: 'managed personal retry',
+        stages: ['access_checks', 'delete_transaction', 'retirement_lookup'],
+      },
+    ].map(({ route, stages }) => ({ route, stages, stalledStage: stages.at(-1) }))
+  )(
+    '$route DELETE retains $stalledStage when canceled before completion',
+    async ({ route, stages, stalledStage }) => {
+      const sessionId = 'ses_12345678901234567890123456';
+      const suppliedId = crypto.randomUUID();
+      const deleteAttemptKey = createHash('sha256')
+        .update(`x-kilo-session-delete-attempt-id:${suppliedId}`)
+        .digest('hex');
+      const controller = new AbortController();
+      const suffix =
+        route === 'managed personal retry'
+          ? '/managed-personal?cloudAgentSessionId=workspace_12345678-1234-4234-9234-123456789abc'
+          : '';
+      const request = new Request(`http://localhost/session/${sessionId}${suffix}`, {
+        method: 'DELETE',
+        headers: { [SESSION_DELETE_ATTEMPT_ID_HEADER]: suppliedId },
+        signal: controller.signal,
+      });
+      const entered = Promise.withResolvers<void>();
+      const worklist = Promise.withResolvers<unknown[]>();
+      const stall = () => {
+        entered.resolve();
+        return new Promise<never>((_, reject) => {
+          request.signal.addEventListener('abort', () => reject(request.signal.reason), {
+            once: true,
+          });
+        });
+      };
+      const { db, fns } = makeDbFakes();
+      vi.mocked(getWorkerDb).mockReturnValue(db);
+      if (route === 'legacy') {
+        fns.executeResult.mockResolvedValueOnce({
+          rows: [{ session_id: sessionId, has_access: true }],
+        });
+      }
+      if (stalledStage === 'access_checks') {
+        vi.mocked(resolveAccessibleKiloSession).mockImplementationOnce(stall);
+      } else if (stalledStage === 'delete_transaction') {
+        fns.transaction.mockImplementationOnce(stall);
+      } else if (stalledStage === 'durable_object_cleanup') {
+        vi.mocked(getSessionAccessCacheDO).mockReturnValue({ remove: stall } as never);
+      } else if (stalledStage === 'retirement_lookup') {
+        fns.retirementResult.mockImplementationOnce(stall);
+      } else if (stalledStage === 'erase_worklist') {
+        fns.executeResult.mockResolvedValueOnce({ rows: [{ session_id: sessionId }] });
+        fns.selectResult
+          .mockResolvedValueOnce([{ blocked_at: null, blocked_reason: null }])
+          .mockResolvedValueOnce([
+            {
+              session_id: sessionId,
+              organization_id: null,
+              cloud_agent_session_id: null,
+              cloud_agent_worktree_id: null,
+              cloud_agent_session_scope_id: null,
+            },
+          ]);
+        fns.deleteResult.mockResolvedValueOnce([]);
+        fns.retirementResult.mockImplementationOnce(() => {
+          entered.resolve();
+          return worklist.promise;
+        });
+      }
+
+      const app = makeApiApp({
+        userBearer: route.startsWith('scoped personal') ? 'uts' : undefined,
+      });
+      app.onError(error => {
+        throw error;
+      });
+      const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+      try {
+        const outcome = Promise.resolve(app.fetch(request, makeTestEnv())).catch(
+          (error: unknown) => error
+        );
+        await Promise.race([
+          entered.promise,
+          outcome.then(() => {
+            throw new Error('Delete completed before the stalled stage');
+          }),
+        ]);
+        const canceled = new Promise<unknown>(resolve => {
+          request.signal.addEventListener('abort', () => resolve(request.signal.reason), {
+            once: true,
+          });
+        });
+        controller.abort();
+        expect(await Promise.race([outcome, canceled])).toBe(request.signal.reason);
+        if (stalledStage !== 'erase_worklist') expect(await outcome).toBe(request.signal.reason);
+        const lines = log.mock.calls.map(([line]) => String(line));
+        expect(lines.join('\n')).not.toContain(suppliedId);
+        expect(
+          lines
+            .filter(line => line.includes('session_ingest_delete_stage_entered'))
+            .map(line => JSON.parse(line))
+        ).toEqual(
+          stages.map((stage, index) => ({
+            event: 'session_ingest_delete_stage_entered',
+            deleteAttemptKey,
+            stage,
+            stageSequence: index + 1,
+          }))
+        );
+        if (stalledStage === 'erase_worklist') {
+          worklist.resolve([]);
+          expect(await outcome).toMatchObject({ status: 200 });
+        }
+      } finally {
+        worklist.resolve([]);
+        log.mockRestore();
+      }
+    }
+  );
+
+  it.each([undefined, 'not-an-opaque-attempt-id'])(
+    'DELETE /session/:sessionId does not log a missing or invalid attempt ID (%s)',
+    async attemptId => {
+      const sessionId = 'ses_12345678901234567890123456';
+      const { db, fns } = makeDbFakes();
+      vi.mocked(getWorkerDb).mockReturnValue(db);
+      vi.mocked(resolveAccessibleKiloSession).mockResolvedValueOnce(null);
+      fns.selectResult.mockResolvedValueOnce([]).mockResolvedValueOnce([{ session_id: sessionId }]);
+      const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+      try {
+        const result = await makeApiApp().fetch(
+          new Request(`http://localhost/session/${sessionId}`, {
+            method: 'DELETE',
+            headers:
+              attemptId === undefined ? {} : { [SESSION_DELETE_ATTEMPT_ID_HEADER]: attemptId },
+          }),
+          makeTestEnv()
+        );
+        expect(result.status).toBe(404);
+        expect(await result.json()).toEqual({ success: false, error: 'session_not_found' });
+        expect(log).not.toHaveBeenCalled();
+      } finally {
+        log.mockRestore();
+      }
+    }
+  );
+
   it('DELETE /session/:sessionId revokes cache, clears DO, and deletes descendants child-first', async () => {
     const parentSessionId = 'ses_12345678901234567890123456';
     const childSessionId = 'ses_abcdefghijklmnopqrstuvwxyz';
@@ -3137,7 +3257,6 @@ describe('api routes', () => {
     expect(res.status).toBe(404);
     expect(await res.json()).toEqual({ success: false, error: 'session_not_found' });
     expect(fns.delete).not.toHaveBeenCalled();
-    expect(fns.transaction).not.toHaveBeenCalled();
   });
 
   it('DELETE /session/:sessionId clears DO/cache when the owned row is already gone', async () => {
@@ -3219,7 +3338,6 @@ describe('api routes', () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ success: true });
     expect(resolveAccessibleKiloSession).not.toHaveBeenCalled();
-    expect(fns.executeResult).not.toHaveBeenCalled();
     expect(fns.deleteWhere).toHaveBeenCalledTimes(1);
     const dialect = new PgDialect();
     const deletePredicate = fns.deleteWhere.mock.calls[0]?.[0];
@@ -3308,7 +3426,6 @@ describe('api routes', () => {
     );
 
     expect(res.status).toBe(200);
-    expect(fns.executeResult).not.toHaveBeenCalled();
     expect(fns.deleteWhere).toHaveBeenCalledTimes(1);
     const dialect = new PgDialect();
     const deletePredicate = fns.deleteWhere.mock.calls[0]?.[0];
@@ -3737,11 +3854,7 @@ describe('api routes', () => {
         method: 'POST',
       }),
       makeTestEnv({
-        SESSION_SHARE_JWT_SECRET_PROD: {
-          get: vi.fn(async () => {
-            throw new Error('secret unavailable');
-          }),
-        },
+        STS: { getBundle: async () => ({ status: 'denied', reason: 'identity_rejected' }) },
       })
     );
 
@@ -4103,7 +4216,7 @@ describe('api routes', () => {
 
     const app = makeApiApp();
     await app.fetch(
-      new Request('http://local/user/web?connectionId=viewer-1', {
+      new Request('http://local/user/web?connectionId=viewer-1&sessionSid=unexpected&ticket=test', {
         method: 'GET',
         headers: { Upgrade: 'websocket' },
       }),
@@ -4115,7 +4228,10 @@ describe('api routes', () => {
     const forwardedReq = stubFetch.mock.calls[0][0];
     const forwardedUrl = new URL(forwardedReq.url);
     expect(forwardedUrl.pathname).toBe('/web');
-    expect(forwardedUrl.searchParams.get('connectionId')).toBe('viewer-1');
+    expect(Object.fromEntries(forwardedUrl.searchParams)).toEqual({
+      connectionId: 'viewer-1',
+      kiloUserId: 'usr_test',
+    });
   });
 
   it('POST /user/web-ticket mints seconds for the body and milliseconds for the DO store', async () => {
@@ -4142,18 +4258,25 @@ describe('api routes', () => {
       expiresAt: 1_700_000_060,
     });
     expect(Number.isInteger(body.expiresAt)).toBe(true);
-    expect(mint).toHaveBeenCalledWith({
-      userId: 'usr_test',
-      expiresAt: 1_700_000_060_000,
-      secret: body.ticket.split('.')[1],
-    });
+    expect(mint).toHaveBeenCalledWith(
+      {
+        tenant: 'account',
+        userId: 'usr_test',
+        expiresAt: 1_700_000_060_000,
+        secret: body.ticket.split('.')[1],
+      },
+      { mintId: expect.any(String), attempt: 1 }
+    );
   });
 
   it('POST /user/web-ticket retries a retryable Durable Object error', async () => {
     const reset = Object.assign(new Error('Durable Object reset because its code was updated.'), {
       retryable: true,
     });
-    const mint = vi.fn().mockRejectedValueOnce(reset).mockResolvedValueOnce(undefined);
+    const mint = vi
+      .fn<(ticket: TicketMintRequest, correlation: TicketMintCorrelation) => Promise<void>>()
+      .mockRejectedValueOnce(reset)
+      .mockResolvedValueOnce(undefined);
     const env = makeTestEnv();
     env.CONNECTION_TICKET_DO.newUniqueId.mockReturnValue({ toString: () => 'b'.repeat(64) });
     env.CONNECTION_TICKET_DO.get.mockReturnValue({ mint });
@@ -4166,12 +4289,98 @@ describe('api routes', () => {
     expect(res.status).toBe(200);
     expect(mint).toHaveBeenCalledTimes(2);
     expect(env.CONNECTION_TICKET_DO.newUniqueId).toHaveBeenCalledTimes(1);
+    const [[firstTicket, firstCorrelation], [secondTicket, secondCorrelation]] = mint.mock.calls;
+    expect(secondTicket).toEqual(firstTicket);
+    expect(firstCorrelation).toEqual({ mintId: expect.any(String), attempt: 1 });
+    expect(secondCorrelation).toEqual({ mintId: firstCorrelation.mintId, attempt: 2 });
   });
+
+  it.each([
+    { route: '/user/web-ticket', status: 503 },
+    { route: '/user/web-subscription-ticket', status: 200 },
+  ])(
+    'POST $route retains both attempts when a slow mint returns $status',
+    async ({ route, status }) => {
+      const reset = Object.assign(new Error('test reset'), { retryable: true });
+      const retry = Promise.withResolvers<void>();
+      const mint = vi
+        .fn<(ticket: TicketMintRequest, correlation: TicketMintCorrelation) => Promise<void>>()
+        .mockImplementationOnce(
+          () => new Promise((_, reject) => setTimeout(() => reject(reset), 2_500))
+        )
+        .mockReturnValueOnce(retry.promise);
+      const env = makeTestEnv();
+      env.CONNECTION_TICKET_DO.newUniqueId.mockReturnValue({ toString: () => 'a'.repeat(64) });
+      env.CONNECTION_TICKET_DO.get.mockReturnValue({ mint });
+      const info = vi.spyOn(console, 'info').mockImplementation(() => undefined);
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const jitter = vi.spyOn(Math, 'random').mockReturnValue(0.5);
+      vi.useFakeTimers();
+      try {
+        const start = Date.now();
+        const pending = makeApiApp().fetch(
+          new Request(`http://local${route}`, { method: 'POST' }),
+          env
+        );
+        await vi.advanceTimersByTimeAsync(2_600);
+        const succeeded = status === 200;
+        if (succeeded) retry.resolve();
+        else await vi.advanceTimersByTimeAsync(400);
+
+        const res = await pending;
+        expect(res.status).toBe(status);
+        if (!succeeded) {
+          expect(await res.json()).toEqual({ success: false, error: 'ticket_mint_unavailable' });
+          retry.resolve();
+          await retry.promise;
+        }
+        expect(mint).toHaveBeenCalledTimes(2);
+        const mintId = mint.mock.calls[0][1].mintId;
+        expect(mint.mock.calls.map(([, correlation]) => correlation)).toEqual([
+          { mintId, attempt: 1 },
+          { mintId, attempt: 2 },
+        ]);
+        const timing = {
+          mintId,
+          attempts: [
+            { attempt: 1, dispatchedAtMs: start, settledAtMs: start + 2_500 },
+            {
+              attempt: 2,
+              dispatchedAtMs: start + 2_550,
+              settledAtMs: succeeded ? start + 2_600 : null,
+            },
+          ],
+          observedAtMs: start + (succeeded ? 2_600 : 3_000),
+        };
+        if (succeeded) {
+          expect(info).toHaveBeenCalledExactlyOnceWith({
+            event: 'web_ticket_mint_slow',
+            ...timing,
+          });
+        } else {
+          expect(warn).toHaveBeenCalledWith({
+            event: 'web_ticket_mint_unavailable',
+            stage: 'web_ticket_do_mint',
+            budget: 'session_ingest_web_ticket_mint',
+            outcome: 'timeout',
+            ...timing,
+          });
+        }
+      } finally {
+        retry.resolve();
+        vi.useRealTimers();
+        info.mockRestore();
+        warn.mockRestore();
+        jitter.mockRestore();
+      }
+    }
+  );
 
   it.each(['transient_failure', 'timeout'] as const)(
     'POST /user/web-ticket identifies %s while keeping the answer retryable',
     async outcome => {
-      const mint = vi.fn<() => Promise<void>>();
+      const mint =
+        vi.fn<(ticket: TicketMintRequest, correlation: TicketMintCorrelation) => Promise<void>>();
       if (outcome === 'timeout') {
         mint.mockImplementation(() => new Promise<never>(() => {}));
       } else {
@@ -4183,6 +4392,7 @@ describe('api routes', () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
       vi.useFakeTimers();
       try {
+        const start = Date.now();
         const pending = makeApiApp().fetch(
           new Request('http://local/user/web-ticket', { method: 'POST' }),
           env
@@ -4191,11 +4401,22 @@ describe('api routes', () => {
         const res = await pending;
         expect(res.status).toBe(503);
         expect(await res.json()).toEqual({ success: false, error: 'ticket_mint_unavailable' });
+        const correlation = mint.mock.calls[0][1];
+        expect(mint).toHaveBeenCalledTimes(1);
         expect(warn).toHaveBeenCalledWith({
           event: 'web_ticket_mint_unavailable',
           stage: 'web_ticket_do_mint',
           budget: 'session_ingest_web_ticket_mint',
           outcome,
+          mintId: correlation.mintId,
+          attempts: [
+            {
+              attempt: 1,
+              dispatchedAtMs: start,
+              settledAtMs: outcome === 'timeout' ? null : expect.any(Number),
+            },
+          ],
+          observedAtMs: outcome === 'timeout' ? start + 3_000 : expect.any(Number),
         });
       } finally {
         vi.useRealTimers();
@@ -4280,6 +4501,181 @@ describe('api routes', () => {
       expect(res.status).toBe(200);
       expect(await res.json()).toEqual({ instances: [] });
     });
+  });
+
+  describe('POST /session/:sessionId/rename-notify cutover policy', () => {
+    const sessionId = 'ses_12345678901234567890123456';
+    const cutoverEnv = () =>
+      makeTestEnv({
+        USER_BEARER_ACCEPT: 'legacy-and-uts',
+        SESSION_INGEST_UTS_RENAME_NOTIFY: 'legacy-and-uts',
+        SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT: 'legacy-and-sts',
+        STS_ENVIRONMENT: 'production',
+      });
+
+    function tenantRow(organizationId: string | null) {
+      const { db, fns } = makeDbFakes();
+      vi.mocked(getWorkerDb).mockReturnValue(db);
+      fns.selectResult.mockResolvedValueOnce([{ organizationId }]);
+    }
+
+    it('classifies a personal row from SQL even when the access cache says organization', async () => {
+      vi.mocked(resolveAccessibleKiloSession).mockResolvedValue({
+        kiloSessionId: sessionId,
+        organizationId: 'org_cached',
+        cloudAgentSessionScopeId: null,
+      } as never);
+      tenantRow(null);
+      const notifyPersonalSessionRenamed = vi.fn(async () => ({ delivered: true }));
+      vi.mocked(getUserConnectionDO).mockReturnValue({ notifyPersonalSessionRenamed } as never);
+
+      const app = makeApiApp();
+      const response = await app.fetch(
+        new Request(`http://local/session/${sessionId}/rename-notify`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ title: 'Personal title', organization_id: null }),
+        }),
+        cutoverEnv()
+      );
+
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({
+        success: false,
+        error: 'scoped_rename_required',
+      });
+      // Authorization is resolved for exactly the primary tenant (personal), not the cache.
+      expect(resolveAccessibleKiloSession).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ expectedOrganizationId: null })
+      );
+      expect(notifyPersonalSessionRenamed).not.toHaveBeenCalled();
+    });
+
+    it('keeps a server-minted internal personal rename on the committed-title policy', async () => {
+      vi.mocked(resolveAccessibleKiloSession).mockResolvedValue({
+        kiloSessionId: sessionId,
+        organizationId: null,
+        cloudAgentSessionScopeId: null,
+      } as never);
+      tenantRow(null);
+      const notifyPersonalSessionRenamed = vi.fn(async () => ({ delivered: true }));
+      vi.mocked(getUserConnectionDO).mockReturnValue({ notifyPersonalSessionRenamed } as never);
+
+      const app = makeApiApp({ internalAssertion: true });
+      const response = await app.fetch(
+        new Request(`http://local/session/${sessionId}/rename-notify`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ title: 'Personal title', organization_id: null }),
+        }),
+        cutoverEnv()
+      );
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ delivered: true });
+      expect(notifyPersonalSessionRenamed).toHaveBeenCalledWith(
+        'usr_test',
+        sessionId,
+        'Personal title'
+      );
+    });
+
+    it('holds an organization rename through the tenant-locked delivery', async () => {
+      vi.mocked(resolveAccessibleKiloSession).mockResolvedValue({
+        kiloSessionId: sessionId,
+        organizationId: 'org_current',
+        cloudAgentSessionScopeId: null,
+      } as never);
+      tenantRow('org_current');
+      const notifyOrganizationSessionRenamed = vi.fn(async () => ({ delivered: true }));
+      vi.mocked(getUserConnectionDO).mockReturnValue({
+        notifyOrganizationSessionRenamed,
+      } as never);
+
+      const app = makeApiApp();
+      const response = await app.fetch(
+        new Request(`http://local/session/${sessionId}/rename-notify`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ title: 'Organization title', organization_id: 'org_current' }),
+        }),
+        cutoverEnv()
+      );
+
+      expect(response.status).toBe(200);
+      expect(resolveAccessibleKiloSession).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ expectedOrganizationId: 'org_current' })
+      );
+      expect(notifyOrganizationSessionRenamed).toHaveBeenCalledWith(
+        'usr_test',
+        'org_current',
+        sessionId,
+        'Organization title'
+      );
+    });
+
+    it('refuses when authorization only covers a different organization than the primary row', async () => {
+      // The cached authorization names organization A, while the primary row is organization B.
+      vi.mocked(resolveAccessibleKiloSession).mockResolvedValue(null);
+      tenantRow('org_b');
+      const notifyOrganizationSessionRenamed = vi.fn(async () => ({ delivered: true }));
+      vi.mocked(getUserConnectionDO).mockReturnValue({
+        notifyOrganizationSessionRenamed,
+      } as never);
+
+      const app = makeApiApp();
+      const response = await app.fetch(
+        new Request(`http://local/session/${sessionId}/rename-notify`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ title: 'Organization title', organization_id: 'org_b' }),
+        }),
+        cutoverEnv()
+      );
+
+      expect(response.status).toBe(404);
+      expect(notifyOrganizationSessionRenamed).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { declared: null, current: 'org_later', label: 'personal to organization' },
+      { declared: 'org_before', current: null, label: 'organization to personal' },
+      { declared: 'org_before', current: 'org_after', label: 'one organization to another' },
+    ])(
+      'refuses a notification whose committed tenant is $declared but the row now reads $current ($label) without delivery',
+      async ({ declared, current }) => {
+        const notifyPersonalSessionRenamed = vi.fn(async () => ({ delivered: true }));
+        const notifyOrganizationSessionRenamed = vi.fn(async () => ({ delivered: true }));
+        vi.mocked(getUserConnectionDO).mockReturnValue({
+          notifyPersonalSessionRenamed,
+          notifyOrganizationSessionRenamed,
+        } as never);
+        tenantRow(current);
+        vi.mocked(resolveAccessibleKiloSession).mockResolvedValue({
+          kiloSessionId: sessionId,
+          organizationId: current,
+          cloudAgentSessionScopeId: null,
+        } as never);
+
+        const app = makeApiApp({ internalAssertion: true });
+        const response = await app.fetch(
+          new Request(`http://local/session/${sessionId}/rename-notify`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ title: 'Committed title', organization_id: declared }),
+          }),
+          cutoverEnv()
+        );
+
+        expect(response.status).toBe(409);
+        expect(await response.json()).toEqual({ success: false, error: 'tenant_changed' });
+        expect(notifyPersonalSessionRenamed).not.toHaveBeenCalled();
+        expect(notifyOrganizationSessionRenamed).not.toHaveBeenCalled();
+        expect(resolveAccessibleKiloSession).not.toHaveBeenCalled();
+      }
+    );
   });
 
   describe('POST /session/:sessionId/rename-notify', () => {
@@ -4383,13 +4779,41 @@ describe('api routes', () => {
         new Request(`http://local/session/${sessionId}/rename-notify`, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ title: 'x'.repeat(2000) }),
+          body: JSON.stringify({ title: 'x'.repeat(5000) }),
         }),
         makeTestEnv()
       );
 
       expect(res.status).toBe(413);
       expect(notifySessionRenamed).not.toHaveBeenCalled();
+    });
+
+    it('accepts a maximally escaped valid title with the tenant field inside the bound', async () => {
+      // 200 control characters are the schema maximum and serialize as six bytes each.
+      const maximal = '\u0001'.repeat(200);
+      expect(maximal.length).toBe(200);
+      const body = JSON.stringify({ title: maximal, organization_id: null });
+      expect(new TextEncoder().encode(body).length).toBeGreaterThan(1024);
+
+      vi.mocked(resolveAccessibleKiloSession).mockResolvedValueOnce({
+        kind: 'owned',
+      } as never);
+      const notifySessionRenamed = vi.fn(async () => ({ delivered: true }));
+      vi.mocked(getUserConnectionDO).mockReturnValue({ notifySessionRenamed } as never);
+
+      const app = makeApiApp();
+      const res = await app.fetch(
+        new Request(`http://local/session/${sessionId}/rename-notify`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body,
+        }),
+        makeTestEnv()
+      );
+
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ delivered: true });
+      expect(notifySessionRenamed).toHaveBeenCalledWith(sessionId, maximal);
     });
   });
 

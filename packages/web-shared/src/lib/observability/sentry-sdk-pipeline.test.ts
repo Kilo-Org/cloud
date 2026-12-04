@@ -13,8 +13,9 @@ import {
   withIsolationScope,
   withScope,
 } from '@sentry/nextjs';
-import { initTRPC } from '@trpc/server';
+import { initTRPC, TRPCError } from '@trpc/server';
 import { DrizzleQueryError } from 'drizzle-orm';
+import { z } from 'zod';
 import { initServerSentry } from '@kilocode/web-shared/lib/observability/sentry-server';
 import {
   captureUtsOrgMembershipDenial,
@@ -336,6 +337,98 @@ describe('initServerSentry through the real SDK pipeline', () => {
       stacktrace: { frames: expect.any(Array) },
       mechanism: { handled: false, type: 'auto.rpc.trpc.middleware' },
     });
+  });
+
+  test('sends no error event for a forbidden tRPC procedure', async () => {
+    const t = initTRPC.create();
+    const caller = t
+      .router({
+        lookup: t.procedure.use(trpcMiddleware({ attachRpcInput: false })).query(() => {
+          throw new TRPCError({ code: 'FORBIDDEN', message: 'Access denied' });
+        }),
+      })
+      .createCaller({});
+
+    await expect(caller.lookup()).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(await sentEvents()).toHaveLength(0);
+  });
+
+  test('groups Cloud Agent worker errors by allowlisted procedure and code, not stack or message', async () => {
+    const t = initTRPC.create();
+    const read = t.procedure
+      .use(trpcMiddleware({ attachRpcInput: false }))
+      .input(z.object({ code: z.string(), message: z.string() }))
+      .query(({ input }) => {
+        const cause = Object.assign(new Error(input.message), {
+          name: 'TRPCClientError',
+          data: { code: input.code },
+        });
+        const error = new TRPCError({ code: 'INTERNAL_SERVER_ERROR', cause });
+        error.stack = 'TRPCError\n    at sharedFrame (/app/rpc.js:12:34)';
+        cause.stack = 'TRPCClientError\n    at sharedFrame (/app/rpc.js:12:34)';
+        throw error;
+      });
+    const cloudAgentNext = t.router({ getAgentBoard: read, getBackgroundActivity: read });
+    const caller = t
+      .router({ cloudAgentNext, organizations: t.router({ cloudAgentNext }), lookup: read })
+      .createCaller({});
+
+    const precondition = 'PRECONDITION_FAILED';
+    const boardKey = ['cloud-agent-trpc', 'cloudAgentNext.getAgentBoard', precondition];
+    const cases = [
+      [caller.cloudAgentNext.getAgentBoard, precondition, boardKey],
+      [
+        caller.cloudAgentNext.getBackgroundActivity,
+        precondition,
+        ['cloud-agent-trpc', 'cloudAgentNext.getBackgroundActivity', precondition],
+      ],
+      [caller.cloudAgentNext.getAgentBoard, precondition, boardKey],
+      [
+        caller.cloudAgentNext.getAgentBoard,
+        'SERVICE_UNAVAILABLE',
+        ['cloud-agent-trpc', 'cloudAgentNext.getAgentBoard', 'SERVICE_UNAVAILABLE'],
+      ],
+      [
+        caller.organizations.cloudAgentNext.getAgentBoard,
+        precondition,
+        ['cloud-agent-trpc', 'organizations.cloudAgentNext.getAgentBoard', precondition],
+      ],
+      [
+        caller.organizations.cloudAgentNext.getBackgroundActivity,
+        precondition,
+        ['cloud-agent-trpc', 'organizations.cloudAgentNext.getBackgroundActivity', precondition],
+      ],
+      [caller.lookup, precondition, undefined],
+      [caller.cloudAgentNext.getAgentBoard, 'toString', undefined],
+    ] as const;
+
+    let sharedStack: unknown;
+    for (const [index, [call, code, fingerprint]] of cases.entries()) {
+      const message = `Example failure ${index}`;
+      await expect(call({ code, message })).rejects.toMatchObject({
+        code: 'INTERNAL_SERVER_ERROR',
+      });
+      const event = await sentEventFor(message);
+      expect(event).toBeDefined();
+      const stack = event?.exception?.values?.map(({ stacktrace }) => stacktrace);
+      expect(stack?.[0]?.frames).toEqual(
+        expect.arrayContaining([expect.objectContaining({ function: 'sharedFrame' })])
+      );
+      sharedStack ??= stack;
+      expect(stack).toEqual(sharedStack);
+      expect(event?.fingerprint).toEqual(fingerprint);
+    }
+
+    const message = 'Example with an existing fingerprint';
+    await withScope(async scope => {
+      scope.setFingerprint(['existing-group']);
+      await expect(
+        caller.cloudAgentNext.getAgentBoard({ code: precondition, message })
+      ).rejects.toMatchObject({
+        code: 'INTERNAL_SERVER_ERROR',
+      });
+    });
+    expect((await sentEventFor(message))?.fingerprint).toEqual(['existing-group']);
   });
 
   test('removes bound values from formatted query errors in event text', async () => {

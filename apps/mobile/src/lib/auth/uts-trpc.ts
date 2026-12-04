@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { isCurrentAuthEpoch } from './auth-epoch';
 import { isSignOutTeardownActive } from './auth-transition-state';
 import { buildAuthHeaders } from './auth-header';
-import { ORGANIZATIONS_SCOPE, PROFILE_SCOPE } from './uts-config';
+import { mobileUtsProcedureScopes } from './uts-procedures';
 import { MobileUtsError } from './uts-error';
 import { buildClientMetadataHeaders } from '@/lib/client-metadata';
 import { WEB_BASE_URL } from '@/lib/config';
@@ -60,18 +60,19 @@ function scopedBatch(scope: string): TRPCLink<MobileRouter> {
 }
 
 export function createMobileUtsTrpcLink(): TRPCLink<MobileRouter> {
-  return splitLink({
-    condition: op => op.path === 'user.getMe' || op.path === 'user.getBalance',
-    true: scopedBatch(PROFILE_SCOPE),
-    false: splitLink({
-      condition: op => op.path === 'organizations.list',
-      true: scopedBatch(ORGANIZATIONS_SCOPE),
-      false: httpLink({
-        url,
-        headers: () => {
-          throw new MobileUtsError('route_not_available');
-        },
-      }),
-    }),
+  let rest: TRPCLink<MobileRouter> = httpLink({
+    url,
+    headers: () => {
+      throw new MobileUtsError('route_not_available');
+    },
   });
+  // Innermost first, so the first table group ends up the outermost split link.
+  for (const [scope, paths] of [...mobileUtsProcedureScopes()].toReversed()) {
+    rest = splitLink({
+      condition: op => paths.has(op.path),
+      true: scopedBatch(scope),
+      false: rest,
+    });
+  }
+  return rest;
 }

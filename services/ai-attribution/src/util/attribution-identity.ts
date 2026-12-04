@@ -1,6 +1,7 @@
 import type { WorkerDb } from '@kilocode/db/client';
 import { kilocode_users } from '@kilocode/db/schema';
-import { isOrganizationMember } from '@kilocode/worker-utils/account-access';
+import type { OrganizationRole } from '@kilocode/db/schema-types';
+import { findOrganizationMemberRole } from '@kilocode/worker-utils/account-access';
 import { isKiloUserCredentialPepperCurrent } from '@kilocode/worker-utils/kilo-token-pepper';
 import { eq } from 'drizzle-orm';
 
@@ -13,26 +14,53 @@ export type AttributionIdentityRefusal =
   | 'identity_missing'
   | 'identity_blocked'
   | 'credential_stale'
-  | 'membership_missing';
-
-export type AttributionIdentityClaims = {
-  kiloUserId: string;
-  organizationId: string;
-  /** The token's `apiTokenPepper` claim; `undefined` when the token carries none. */
-  apiTokenPepper: string | null | undefined;
-};
+  | 'membership_missing'
+  | 'role_not_allowed';
 
 /**
- * Resolves why the claimed identity may not act for the claimed organization, or `null`
- * when it may. An identity is refused when the account row is gone, when the account is
- * blocked (`blocked_at` or `blocked_reason`, the same rule as runtime authorizations), when
- * the token's pepper claim is not the account's current pepper, or when it holds no
- * membership row for a live organization.
+ * The claims the account rule reads, by the credential that carried them. A legacy Kilo JWT
+ * carries the account's pepper claim, which the stored pepper must still match; a UTS access token
+ * carries none, because the verifier that admitted it already refused a revoked session or key.
  */
-export async function findAttributionIdentityRefusal(
+export type AttributionIdentityClaims =
+  | {
+      credential: 'legacy';
+      kiloUserId: string;
+      organizationId: string;
+      /** The token's `apiTokenPepper` claim; `undefined` when the token carries none. */
+      apiTokenPepper: string | null | undefined;
+    }
+  | { credential: 'uts'; kiloUserId: string; organizationId: string };
+
+/** The organization roles an attribution token may act in, as the legacy claim schema names them. */
+export type AttributionOrganizationRole = Extract<OrganizationRole, 'owner' | 'member'>;
+
+export type AttributionIdentityVerdict =
+  /** The identity may act; `organizationRole` is the live membership role. */
+  | { admitted: true; organizationRole: OrganizationRole }
+  | { admitted: false; refusal: AttributionIdentityRefusal };
+
+function isAttributionOrganizationRole(
+  role: OrganizationRole
+): role is AttributionOrganizationRole {
+  return role === 'owner' || role === 'member';
+}
+
+/**
+ * Resolves whether the claimed identity may act for the claimed organization, and the role its
+ * membership holds. An identity is refused when the account row is gone, when the account is
+ * blocked (`blocked_at` or `blocked_reason`, the same rule as runtime authorizations), when a
+ * legacy token's pepper claim is not the account's current pepper, or when it holds no membership
+ * row for a live organization.
+ *
+ * A UTS token names no role: the scope registry limits the mint to owners and members, and this
+ * rule repeats that limit against the live membership, so a member who moved to a role the routes
+ * do not serve stops acting without waiting for the token to expire.
+ */
+export async function findAttributionIdentityVerdict(
   db: IdentityDb,
   claims: AttributionIdentityClaims
-): Promise<AttributionIdentityRefusal | null> {
+): Promise<AttributionIdentityVerdict> {
   const [account] = await db
     .select({
       blockedAt: kilocode_users.blocked_at,
@@ -43,13 +71,26 @@ export async function findAttributionIdentityRefusal(
     .where(eq(kilocode_users.id, claims.kiloUserId))
     .limit(1);
 
-  if (!account) return 'identity_missing';
-  if (account.blockedAt !== null || account.blockedReason !== null) return 'identity_blocked';
-  if (!isKiloUserCredentialPepperCurrent(claims, account.apiTokenPepper)) {
-    return 'credential_stale';
+  if (!account) return { admitted: false, refusal: 'identity_missing' };
+  if (account.blockedAt !== null || account.blockedReason !== null) {
+    return { admitted: false, refusal: 'identity_blocked' };
+  }
+  if (
+    claims.credential === 'legacy' &&
+    !isKiloUserCredentialPepperCurrent(claims, account.apiTokenPepper)
+  ) {
+    return { admitted: false, refusal: 'credential_stale' };
   }
 
-  return (await isOrganizationMember(db, claims.organizationId, claims.kiloUserId))
-    ? null
-    : 'membership_missing';
+  const organizationRole = await findOrganizationMemberRole(
+    db,
+    claims.organizationId,
+    claims.kiloUserId
+  );
+  if (organizationRole === null) return { admitted: false, refusal: 'membership_missing' };
+  if (claims.credential === 'uts' && !isAttributionOrganizationRole(organizationRole)) {
+    return { admitted: false, refusal: 'role_not_allowed' };
+  }
+
+  return { admitted: true, organizationRole };
 }

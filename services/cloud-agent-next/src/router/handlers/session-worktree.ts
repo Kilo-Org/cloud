@@ -13,6 +13,7 @@ import {
   type OperationLedgerRow,
 } from '@kilocode/db/schema';
 import {
+  cloudAgentWorktreeProvider,
   clientKiloSessionIdSchema,
   cloudAgentWorktreeIdSchema,
   sessionIdSchema as kiloSessionIdSchema,
@@ -33,6 +34,7 @@ import { and, asc, eq, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 
 import { getPgDb } from '../../db/pg.js';
+import { assertHostedTenant } from '../../hosted-tenant.js';
 import { sameHostedGitHubRepositories } from '../../persistence/hosted-github-repositories.js';
 import {
   CurrentSessionMetadataSchema,
@@ -453,6 +455,7 @@ async function loadWorkspaceSource(
   if (ctx.botId !== undefined || ctx.cloudAgentAuthority !== undefined) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
   }
+  assertHostedTenant(ctx.hostedTenant, organizationId);
   if (organizationId) {
     await assertOrganizationMembership(db, ctx.userId, organizationId);
   }
@@ -642,6 +645,8 @@ type WorktreeRuntimeAuthorization = (DelegatedRuntimeTokens & { seal: string }) 
  * bindings.
  */
 async function requiresRuntimeAuthorization(ctx: TRPCContext): Promise<boolean> {
+  // A browser worktree-chat admission already proved the account; only its handler sees it.
+  if (ctx.worktreeChatAdmission !== undefined) return true;
   const secret = await readCloudAgentNextSecret(ctx.env, 'NEXTAUTH_SECRET', ctx.executionCtx).catch(
     () => null
   );
@@ -671,6 +676,34 @@ async function createDestinationRuntimeAuthorization(
   progress: OperationProgress,
   organizationId: string | undefined
 ): Promise<WorktreeRuntimeAuthorization> {
+  const admission = ctx.worktreeChatAdmission;
+  if (admission !== undefined) {
+    const secret = await readCloudAgentNextSecret(
+      ctx.env,
+      'NEXTAUTH_SECRET',
+      ctx.executionCtx
+    ).catch(() => null);
+    if (!secret) {
+      throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Authentication unavailable' });
+    }
+    try {
+      const created = await admission.sealRuntimeAuthorization({
+        secret,
+        connectionString: ctx.env.HYPERDRIVE.connectionString,
+        resourceId: progress.cloudAgentSessionId,
+        ...(organizationId ? { organizationId } : {}),
+        environment: resolveRuntimeEnvironment(ctx.env.ENVIRONMENT),
+        ...runtimeAuthorizationLifetime(ctx.env),
+        audienceMode: runtimeTokenAudienceMode(ctx.env),
+      });
+      return {
+        ...issuedRuntimeTokens(created.tokens),
+        seal: await sealRuntimeAuthorization(created.authorization, secret),
+      };
+    } catch {
+      throw new TRPCError({ code: 'FORBIDDEN', message: 'Runtime authorization denied' });
+    }
+  }
   if (!(await requiresRuntimeAuthorization(ctx))) return undefined;
 
   const secret = await readCloudAgentNextSecret(ctx.env, 'NEXTAUTH_SECRET', ctx.executionCtx).catch(
@@ -912,7 +945,7 @@ async function createOwnershipRow(
       cloudAgentWorktreeId: source.worktreeId,
       cloudAgentWorktreeLocation: {
         sandboxId: source.workspace.sandboxId,
-        provider: source.workspace.sandboxProvider,
+        provider: cloudAgentWorktreeProvider(source.workspace.sandboxProvider),
       },
       organizationId: source.ownership.organizationId ?? undefined,
       createdOnPlatform: source.ownership.createdOnPlatform,
@@ -1767,11 +1800,17 @@ async function discardUnadmittedSibling(
     throw error;
   }
   try {
-    await withDORetry(
+    const result = await withDORetry(
       () => getSandboxSessionStub(ctx.env, ctx.userId, progress.cloudAgentSessionId),
       stub => stub.deleteSession(),
       'deleteSession'
     );
+    if (result === 'revocation-pending') {
+      throw new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'bot_runtime_revocation_pending',
+      });
+    }
   } catch (error) {
     logControlDiagnostic(
       'worktree_chat_result',
@@ -1793,6 +1832,37 @@ const createWorktreeChatHandler = cloudAgentManagedProcedure
   .input(CreateWorktreeChatInput)
   .output(CreateWorktreeChatOutput)
   .mutation(async ({ input, ctx }) => {
+    const admission = ctx.worktreeChatAdmission;
+    if (admission !== undefined) {
+      if (
+        admission.userId !== ctx.userId ||
+        (admission.organizationId ?? null) !== (input.kilocodeOrganizationId ?? null)
+      ) {
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+      }
+      // Re-read the account before the first write: a block or pepper rotation after admission
+      // must refuse here instead of leaving a session without its runtime authorization.
+      try {
+        await admission.assertStillAdmitted({
+          connectionString: ctx.env.HYPERDRIVE.connectionString,
+        });
+      } catch {
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'Runtime authorization denied' });
+      }
+      // The destination seal needs the signing secret. Require it before the create writes a
+      // session; the later seal read stays as the authority for the actual signing.
+      const signingSecret = await readCloudAgentNextSecret(
+        ctx.env,
+        'NEXTAUTH_SECRET',
+        ctx.executionCtx
+      ).catch(() => null);
+      if (!signingSecret) {
+        throw new TRPCError({
+          code: 'INTERNAL_SERVER_ERROR',
+          message: 'Authentication unavailable',
+        });
+      }
+    }
     const db = getPgDb(ctx.env);
     const source = await loadWorktreeSource(db, ctx, input);
     const sourceFingerprint = await worktreeIntentFingerprint(input, source);

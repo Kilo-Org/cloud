@@ -6,8 +6,12 @@ import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users, user_github_app_tokens } from '@kilocode/db/schema';
+import { retireGitHubForgeGrants, type GitHubForgeGrantConsent } from './forge-grant';
 import { getGitHubAppCredentials, type GitHubAppType } from './app-selector';
-import { disconnectStoredGitHubUserAuthorization } from './user-authorization-client';
+import {
+  disconnectStoredGitHubUserAuthorization,
+  type DisconnectBrowserSession,
+} from './user-authorization-client';
 import { evictGitHubUserAccessTokenCache } from './user-token-client';
 import { encryptUserGithubTokenEnvelope } from './user-token-envelope';
 import { storeGitHubIdentity } from './identity-store';
@@ -132,6 +136,7 @@ export async function exchangeAndStoreGitHubUserAuthorization(input: {
   code: string;
   codeVerifier: string;
   expected: GitHubIdentityPrecondition;
+  forgeGrantConsent?: GitHubForgeGrantConsent;
 }) {
   const { tokens, user } = await exchangeGitHubUserAuthorizationCode(
     input.code,
@@ -165,7 +170,8 @@ export async function exchangeAndStoreGitHubUserAuthorization(input: {
     async () => {
       const current = await getAuthenticatedGitHubUser(tokens.access_token);
       if (current.id !== user.id) throw new Error('GitHub authorization identity changed');
-    }
+    },
+    input.forgeGrantConsent
   );
   if (result.status === 'disconnect_existing_identity_first') {
     // This rejected App grant belongs to a different GitHub account. Never
@@ -225,10 +231,11 @@ export async function getGitHubUserAuthorizationStatus(kiloUserId: string) {
 
 export async function disconnectGitHubUserAuthorization(
   kiloUserId: string,
-  expected: GitHubIdentityPrecondition
+  expected: GitHubIdentityPrecondition,
+  session?: DisconnectBrowserSession
 ): Promise<void> {
   try {
-    await disconnectStoredGitHubUserAuthorization(kiloUserId, expected);
+    await disconnectStoredGitHubUserAuthorization(kiloUserId, expected, session);
   } catch (error) {
     // A stale precondition is an expected outcome. The user reloads and retries.
     if (!(error instanceof GitHubIdentityConflictError)) {
@@ -242,6 +249,7 @@ export async function disconnectGitHubUserAuthorization(
     // partway, so the local cache entry is never trusted afterwards.
     evictGitHubUserAccessTokenCache(kiloUserId);
   }
+  if (expected.authorizationId !== null) await retireGitHubForgeGrants(expected.authorizationId);
 }
 
 export async function revokeStoredGitHubUserAuthorization(
@@ -260,8 +268,9 @@ export async function revokeStoredGitHubUserAuthorization(
         eq(user_github_app_tokens.credential_source, 'github_app')
       )
     )
-    .returning({ kiloUserId: user_github_app_tokens.kilo_user_id });
+    .returning({ id: user_github_app_tokens.id, kiloUserId: user_github_app_tokens.kilo_user_id });
   if (!authorization) return null;
   evictGitHubUserAccessTokenCache(authorization.kiloUserId);
-  return authorization;
+  await retireGitHubForgeGrants(authorization.id);
+  return { kiloUserId: authorization.kiloUserId };
 }

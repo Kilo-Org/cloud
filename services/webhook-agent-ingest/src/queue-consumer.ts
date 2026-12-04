@@ -13,6 +13,10 @@ import { getKiloChat } from './kilo-chat-binding';
 import type { PostMessageAsUserResult } from '@kilocode/kilo-chat';
 import { deriveCallbackToken } from '@kilocode/worker-utils';
 import {
+  readUnconfirmedSessionRegistration,
+  UnconfirmedSessionRegistrationError,
+} from '@kilocode/worker-utils/cloud-agent-next-client';
+import {
   GITHUB_INSTALLATION_LOGIN_REPAIR_COOLDOWN_SECONDS,
   GITHUB_INSTALLATION_LOGIN_REPAIR_ERROR_MESSAGE,
 } from '@kilocode/worker-utils/github-authorization';
@@ -25,6 +29,21 @@ import {
 import { z } from 'zod';
 import { readSecret, SecretSourceUnavailableError } from './secrets';
 import { deliverExistingChatMessage, ExistingChatDeliveryError } from './existing-chat-delivery';
+import {
+  STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS,
+  STS_CLOUD_AGENT_NEXT_SESSION_PREPARE,
+} from '@kilocode/sts-contracts';
+import {
+  BALANCE_BYPASS_AUTHORIZATION_HEADER,
+  INTERNAL_SERVICE_AUTHORIZATION_HEADER,
+} from '@kilocode/worker-utils/internal-auth-observation';
+import { cloudAgentServiceBearer } from './cloud-agent-service-token';
+
+async function rejectCloudAgentRedirect(response: Response): Promise<void> {
+  if (response.status < 300 || response.status >= 400) return;
+  await response.body?.cancel();
+  throw new Error('Cloud Agent returned an unexpected redirect');
+}
 
 // Token cache TTL: 30 minutes. Token validity is 1 hour, so 30 min gives safety margin.
 const TOKEN_CACHE_TTL_SECONDS = 30 * 60;
@@ -452,12 +471,8 @@ async function processWebhookMessage(
 
     const { token } = await getOrMintToken(env, triggerConfig);
 
-    const internalSecret = readSecret(env, 'INTERNAL_API_SECRET');
     if (cloudAgentSessionId === null) {
-      const [internalApiSecret, callbackTokenSecret] = await Promise.all([
-        internalSecret,
-        readSecret(env, 'CALLBACK_TOKEN_SECRET'),
-      ]);
+      const callbackTokenSecret = await readSecret(env, 'CALLBACK_TOKEN_SECRET');
       const callbackUrl = `${env.WEBHOOK_AGENT_URL}/api/callbacks/execution`;
       const callbackToken = await deriveCallbackToken({
         secret: callbackTokenSecret,
@@ -470,6 +485,7 @@ async function processWebhookMessage(
         headers: {
           'X-Callback-Token': callbackToken,
           [CALLBACK_CAPABILITY_HEADER]: callbackCapability.value,
+          'x-webhook-callback-capability-expires-at': String(callbackCapability.expiresAt),
           'x-webhook-namespace': webhook.namespace,
           'x-webhook-trigger-id': webhook.triggerId,
           'x-webhook-request-id': webhook.requestId,
@@ -556,18 +572,23 @@ async function processWebhookMessage(
 
       let prepareResponse: Response;
       try {
+        const serviceBearer = await cloudAgentServiceBearer(
+          env.STS,
+          STS_CLOUD_AGENT_NEXT_SESSION_PREPARE
+        );
         prepareResponse = await env.CLOUD_AGENT.fetch(
           new Request('https://cloud-agent/trpc/prepareSession', {
             method: 'POST',
+            redirect: 'manual',
             headers: {
               'Content-Type': 'application/json',
               Authorization: `Bearer ${token}`,
-              'x-internal-api-key': internalApiSecret,
-              'x-skip-balance-check': 'true',
+              [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: serviceBearer,
             },
             body: JSON.stringify(prepareSessionBody),
           })
         );
+        await rejectCloudAgentRedirect(prepareResponse);
       } catch (error) {
         logger.error('prepareSession request failed', {
           requestId: webhook.requestId,
@@ -580,6 +601,8 @@ async function processWebhookMessage(
 
       if (!prepareResponse.ok) {
         const errorBody = await prepareResponse.text();
+        const unconfirmed = readUnconfirmedSessionRegistration(prepareResponse.status, errorBody);
+        if (unconfirmed) throw unconfirmed;
         const errorMessage = (() => {
           try {
             const parsed = JSON.parse(errorBody) as { error?: { message?: string } };
@@ -639,6 +662,7 @@ async function processWebhookMessage(
             ...dispatch,
             capabilityExpiresAt: callbackCapability.expiresAt,
             startedAt: new Date().toISOString(),
+            workGrantId: triggerConfig.utsWorkGrantId ?? undefined,
           }),
         'claimDispatch'
       );
@@ -666,22 +690,26 @@ async function processWebhookMessage(
       awaitingClaim = false;
     }
 
-    const internalApiSecret = await internalSecret;
-
     let initiateResponse: Response;
     try {
+      const bypassBearer = await cloudAgentServiceBearer(
+        env.STS,
+        STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS
+      );
       initiateResponse = await env.CLOUD_AGENT.fetch(
         new Request('https://cloud-agent/trpc/initiateFromKilocodeSessionV2', {
           method: 'POST',
+          redirect: 'manual',
           headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,
-            'x-internal-api-key': internalApiSecret,
+            [BALANCE_BYPASS_AUTHORIZATION_HEADER]: bypassBearer,
             'x-skip-balance-check': 'true',
           },
           body: JSON.stringify({ cloudAgentSessionId }),
         })
       );
+      await rejectCloudAgentRedirect(initiateResponse);
     } catch (error) {
       logger.error('initiateFromKilocodeSessionV2 request failed', {
         requestId: webhook.requestId,
@@ -760,6 +788,7 @@ async function processWebhookMessage(
 
     if (
       !(error instanceof CreatorExecutionAuthorizationError) &&
+      !(error instanceof UnconfirmedSessionRegistrationError) &&
       (!(error instanceof ExistingChatDeliveryError) || error.retryable) &&
       (!sessionCreated || canRetryInitiate) &&
       message.attempts < MAX_RETRY_ATTEMPTS

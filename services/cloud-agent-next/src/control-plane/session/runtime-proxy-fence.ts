@@ -12,6 +12,7 @@ import type {
 } from '../sandbox/sandbox-do.js';
 import type { ScopeGrantView } from '../sandbox/scope-view.js';
 import { RuntimeTokenDestinationRequiredError } from '../../session/runtime-authorization-persistence.js';
+import { SessionIngestRuntimeDeniedError } from '../../session-ingest-runtime-token.js';
 
 /** Stable searchable tag for one failed runtime credential proxy fence read. */
 export const RUNTIME_PROXY_FENCE_LOG_TAG = 'runtime_proxy_fence_failed';
@@ -36,6 +37,7 @@ type RuntimeProxyFencePeer = {
     directory: string;
     handle: string;
     originProof?: string;
+    purpose?: 'presence-runner';
   }): Promise<ControlRuntimeCredentialProxyFenceScope | null>;
 };
 
@@ -89,7 +91,9 @@ export type RuntimeProxyFenceErrorOutcome = 'deny' | 'retry' | RuntimeProxyAutho
 export function classifyRuntimeProxyFenceError(error: unknown): RuntimeProxyFenceErrorOutcome {
   if (
     isRuntimeProxyScopeViewDenialError(error) ||
-    error instanceof RuntimeTokenDestinationRequiredError
+    error instanceof RuntimeTokenDestinationRequiredError ||
+    // A runtime lease's refused parent: terminal, never served through another scope member.
+    error instanceof SessionIngestRuntimeDeniedError
   )
     return 'deny';
   return runtimeProxyAuthorizationDenial(error) ?? 'retry';
@@ -125,9 +129,14 @@ export async function readRuntimeProxyFence(input: {
     directory: string;
     handle: string;
     originProof?: string;
+    purpose?: 'presence-runner';
   };
   correlation: RuntimeProxyFenceCorrelation;
-}): Promise<{ fence: ControlRuntimeCredentialProxyFence; scopeView?: ScopeGrantView } | null> {
+}): Promise<{
+  fence: ControlRuntimeCredentialProxyFence;
+  scopeView?: ScopeGrantView;
+  verifiedAllocationId?: string;
+} | null> {
   const peer = input.getPeer();
   if (peer === null) return null;
   let resolution: ControlRuntimeCredentialProxyFenceScope | null;
@@ -151,6 +160,10 @@ export async function readRuntimeProxyFence(input: {
     });
     throw new RuntimeProxyScopeViewDenialError(resolution.scopeViewUnavailable);
   }
-  const { scopeView, ...fence } = resolution;
-  return scopeView === undefined ? { fence } : { fence, scopeView };
+  const { scopeView, verifiedAllocationId, ...fence } = resolution;
+  return {
+    fence,
+    ...(scopeView === undefined ? {} : { scopeView }),
+    ...(verifiedAllocationId === fence.allocationId ? { verifiedAllocationId } : {}),
+  };
 }

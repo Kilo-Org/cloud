@@ -37,6 +37,8 @@ import {
 type UsageRecordAuthMode = 'legacy' | 'dual' | 'sts';
 
 function usageRecordAuthMode(value: string | undefined): UsageRecordAuthMode | null {
+  // Production requires STS without a selector; the switch governs non-production deployments.
+  if (process.env.VERCEL_ENV === 'production') return 'sts';
   if (value === undefined || value === '' || value === 'legacy') return 'legacy';
   return value === 'dual' || value === 'sts' ? value : null;
 }

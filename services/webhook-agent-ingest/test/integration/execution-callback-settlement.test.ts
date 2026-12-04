@@ -23,10 +23,14 @@ import { waitFor } from '../../../cloud-agent-next/test/integration/wait-for.js'
 import type { TriggerDO } from '../../src/dos/TriggerDO';
 import webhookWorker from '../../src/index';
 import { handleWebhookDeliveryBatch } from '../../src/queue-consumer';
-import { CALLBACK_CAPABILITY_HEADER } from '../../src/util/callback-capability';
+import {
+  CALLBACK_CAPABILITY_HEADER,
+  issueCallbackCapability,
+} from '../../src/util/callback-capability';
 import type { WebhookDeliveryMessage } from '../../src/util/queue';
 import { serviceClaims, signToken, testSigner, type TestSigner } from '../unit/sts-token-fixture';
 import { observeCallbackQueue } from '../__tests__/callback-test-worker';
+import { mintFixtureServiceTokens } from '../cloud-agent-sts-fixture';
 
 const ownerId = 'callback-fixture-user';
 const namespace = `user/${ownerId}`;
@@ -36,7 +40,6 @@ const callbackPath = '/api/callbacks/execution';
 const receiver = `${receiverOrigin}${callbackPath}`;
 const issuer = 'https://sts.kiloapps.io';
 const callbackSecret = crypto.randomUUID();
-const internalSecret = crypto.randomUUID();
 const wire: { headers: Headers; status: number }[] = [];
 let deliveryFault: { requestId: string; beforeReceiver: boolean } | undefined;
 let signer: TestSigner;
@@ -249,7 +252,7 @@ async function dispatch(
       WEBHOOK_AGENT_URL: receiverOrigin,
       ENVIRONMENT: 'development',
       CALLBACK_TOKEN_SECRET: { get: async () => callbackSecret },
-      INTERNAL_API_SECRET: { get: async () => internalSecret },
+      STS: { mintTokens: mintFixtureServiceTokens },
       WEBHOOK_TOKEN_CACHE: {
         get: async () => FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN,
         put: async () => undefined,
@@ -308,10 +311,11 @@ async function writeCount({ trigger, requestId }: Captured) {
   );
 }
 
-async function startMessage(agent: AgentStub) {
+async function startMessage(agent: AgentStub, webhookAuth?: 'sts') {
   const messageId = `fixture-${crypto.randomUUID()}`;
   await runInDurableObject(agent, instance => {
     Object.assign(instance.env, FAKE_DOWNLOADED_RUNTIME_ENV);
+    if (webhookAuth) instance.env.CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST = webhookAuth;
     const peer = new FakeSandboxPeer();
     peer.prepareView = peer.view('ready');
     instance.sandboxPeerFor = () => peer;
@@ -349,7 +353,7 @@ it('redelivers a persisted legacy-compatible target through STS and settles once
   await abortAllDurableObjects();
   const agent = agentFor(sessionId);
   expect((await agent.getMetadata())?.callback?.target).toEqual(stored);
-  const lastMessageId = await startMessage(agent);
+  const lastMessageId = await startMessage(agent, 'sts');
   await runInDurableObject(agent, async instance => {
     const queue = instance.env.CALLBACK_QUEUE;
     instance.env.CALLBACK_QUEUE = undefined;
@@ -367,6 +371,7 @@ it('redelivers a persisted legacy-compatible target through STS and settles once
     return job;
   });
   expect(pending.job.target).toEqual(stored);
+  expect(pending.job.webhookAuth).toBe('sts');
   expect(deliveries).toHaveLength(0);
   await abortAllDurableObjects();
   expect(await runDurableObjectAlarm(agentFor(sessionId))).toBe(true);
@@ -382,8 +387,10 @@ it('redelivers a persisted legacy-compatible target through STS and settles once
   expect(deliveries.map(delivery => delivery.job)).toEqual([pending.job, pending.job, pending.job]);
   const posted = wire.filter(d => d.headers.get('x-webhook-request-id') === request.requestId);
   expect(posted.map(d => d.status)).toEqual([200, 200]);
+  const capability = new Headers(stored.headers).get(CALLBACK_CAPABILITY_HEADER);
+  if (!capability) throw new Error('Expected dispatched execution capability');
   for (const { headers } of posted) {
-    expect(headers.has(CALLBACK_CAPABILITY_HEADER)).toBe(false);
+    expect(headers.get(CALLBACK_CAPABILITY_HEADER)).toBe(capability);
     expect(headers.has('authorization')).toBe(true);
     expect(headers.has('x-callback-token')).toBe(false);
   }
@@ -392,7 +399,7 @@ it('redelivers a persisted legacy-compatible target through STS and settles once
 }, 20_000);
 
 it.each(['legacy', 'sts'] as const)(
-  'settles a persisted pre-capability target through %s',
+  'does not bypass the execution capability check for a persisted target in %s mode',
   async mode => {
     const request = await capture();
     const target: CallbackTarget = {
@@ -420,12 +427,34 @@ it.each(['legacy', 'sts'] as const)(
       cloud_agent_session_id: prepared.sessionId,
       started_at: new Date().toISOString(),
     });
-    expect(await rawRow(request)).toMatchObject({
+    const before = await rawRow(request);
+    expect(before).toMatchObject({
       process_status: 'inprogress',
       callback_capability_hash: null,
       callback_capability_expires_at: null,
     });
     await countSettlementWrites(request.trigger);
+    if (mode === 'sts') {
+      const headers = new Headers(target.headers);
+      headers.delete('x-callback-token');
+      headers.set('authorization', `Bearer ${await signCallback()}`);
+      headers.set('content-type', 'application/json');
+      const response = await SELF.fetch(`http://localhost${callbackPath}`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          sessionId: prepared.sessionId,
+          cloudAgentSessionId: prepared.sessionId,
+          executionId: 'fixture',
+          status: 'completed',
+        }),
+      });
+      expect(response.status).toBe(403);
+      expect(await rawRow(request)).toEqual(before);
+      expect(await writeCount(request)).toBe(0);
+      return;
+    }
+
     const deliveries = observeCallbackQueue({
       STS: sts,
       CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST: mode,
@@ -439,8 +468,8 @@ it.each(['legacy', 'sts'] as const)(
     expect(deliveries[0]?.job.target).toEqual(target);
     const posted = wire.find(d => d.headers.get('x-webhook-request-id') === request.requestId);
     expect(posted?.status).toBe(200);
-    expect(posted?.headers.has('x-callback-token')).toBe(mode === 'legacy');
-    expect(posted?.headers.has('authorization')).toBe(mode === 'sts');
+    expect(posted?.headers.has('x-callback-token')).toBe(true);
+    expect(posted?.headers.has('authorization')).toBe(false);
     expect(posted?.headers.has(CALLBACK_CAPABILITY_HEADER)).toBe(false);
     expect(await rawRow(request)).toMatchObject({ process_status: 'success' });
     expect(await writeCount(request)).toBe(1);
@@ -525,7 +554,7 @@ it('settles once when two authenticated callbacks reach the request concurrently
 it('rejects another session without changing either row, then settles the live timed target over STS', async () => {
   const request = await capture();
   const other = await capture();
-  await dispatch(request.requestId);
+  const prepared = await dispatch(request.requestId);
   const otherPrepared = await dispatch(other.requestId);
   await countSettlementWrites(request.trigger);
   const bearer = await signCallback();
@@ -539,6 +568,9 @@ it('rejects another session without changing either row, then settles the live t
     'x-webhook-trigger-id': triggerId,
     'x-webhook-request-id': request.requestId,
   });
+  const capability = new Headers(prepared.stored.headers).get(CALLBACK_CAPABILITY_HEADER);
+  if (!capability) throw new Error('Expected dispatched execution capability');
+  headers.set(CALLBACK_CAPABILITY_HEADER, capability);
   const response = await SELF.fetch(`http://localhost${callbackPath}`, {
     method: 'POST',
     headers,
@@ -566,7 +598,7 @@ async function completeThroughSts(request: Captured, prepared: Prepared) {
     CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST: 'sts',
   });
   const agent = agentFor(prepared.sessionId);
-  const lastMessageId = await startMessage(agent);
+  const lastMessageId = await startMessage(agent, 'sts');
   await agent.onOutcome({ sessionId: prepared.sessionId, status: 'completed', lastMessageId });
   await waitFor(() =>
     expect(deliveries.map(delivery => delivery.disposition)).toEqual([{ type: 'ack' }])
@@ -575,7 +607,7 @@ async function completeThroughSts(request: Captured, prepared: Prepared) {
     entry => entry.headers.get('x-webhook-request-id') === request.requestId
   );
   expect(posted.map(entry => entry.status)).toEqual([200]);
-  expect(posted[0]?.headers.has(CALLBACK_CAPABILITY_HEADER)).toBe(false);
+  expect(posted[0]?.headers.has(CALLBACK_CAPABILITY_HEADER)).toBe(true);
   expect(posted[0]?.headers.has('authorization')).toBe(true);
   expect(posted[0]?.headers.has('x-callback-token')).toBe(false);
   expect(await rawRow(request)).toMatchObject({ process_status: 'success' });
@@ -667,6 +699,16 @@ it('refuses scoped STS settlement of an existing-chat row with the matching sess
     cloud_agent_session_id: sessionId,
     started_at: new Date().toISOString(),
   });
+  // Give the request a live capability so the independent target-kind check is exercised.
+  const capability = await issueCallbackCapability();
+  await runInDurableObject(request.trigger, (_instance, { storage }) => {
+    storage.sql.exec(
+      'UPDATE requests SET callback_capability_hash = ?, callback_capability_expires_at = ? WHERE id = ?',
+      capability.hash,
+      capability.expiresAt,
+      request.requestId
+    );
+  });
   await countSettlementWrites(request.trigger);
   const before = await rawRow(request);
   const response = await SELF.fetch(`http://localhost${callbackPath}`, {
@@ -677,6 +719,7 @@ it('refuses scoped STS settlement of an existing-chat row with the matching sess
       'x-webhook-namespace': namespace,
       'x-webhook-trigger-id': triggerId,
       'x-webhook-request-id': request.requestId,
+      [CALLBACK_CAPABILITY_HEADER]: capability.value,
     },
     body: JSON.stringify({
       sessionId,

@@ -30,11 +30,19 @@ import {
   type SandboxAllocationInput,
   type SandboxSelectionCapabilities,
 } from '@kilocode/worker-utils/sandbox-allocation';
+import {
+  SIDEBAR_PARENT_ADMISSION_HEADER,
+  type SidebarOperation,
+} from '@kilocode/worker-utils/workspace-sidebar-grant';
 import type { EncryptedEnvelope } from '@kilocode/web-shared/lib/encryption';
 import type { CloudAgentAttachments } from '@/lib/cloud-agent/constants';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { captureException } from '@sentry/nextjs';
-import { cloudAgentTrpcFetch, cloudAgentTrpcHeaders } from './sender-auth';
+import {
+  CLOUD_AGENT_NEXT_CANONICAL_URL,
+  cloudAgentTrpcFetch,
+  cloudAgentTrpcHeaders,
+} from './sender-auth';
 import { parseCustomerBillingFailure, type PreparationAttempt } from '@kilocode/cloud-agent-sdk';
 import {
   cloudSessionMessagesPageInputSchema,
@@ -71,6 +79,7 @@ import {
   workerPreviewOptionsSchema,
 } from '@/routers/cloud-agent-next-schemas';
 import {
+  SANDBOX_STATUS_DETAIL_MESSAGES,
   SandboxStatusSnapshotSchema,
   type SandboxStatusSnapshot,
 } from '@cloud-agent-shared/sandbox-status';
@@ -87,12 +96,12 @@ import {
 import type { PreviewTarget } from '@cloud-agent-shared/preview-target';
 import {
   readCloudAgentErrorFields,
+  UNCONFIRMED_SESSION_REGISTRATION_MESSAGE,
+  isUnconfirmedInitialAdmission,
   workspaceStopRetryMessage,
 } from '@kilocode/app-shared/cloud-agent-error';
 import { isTRPCErrorCode } from './cloud-agent-error';
 export type { SendMessagePayload } from './types.js';
-
-const CLOUD_AGENT_NEXT_API_URL = getEnvVariable('CLOUD_AGENT_NEXT_API_URL') || '';
 
 // MCP server config types — CLI-native local/remote format.
 // Each env/header value is either a plain string (passed through verbatim)
@@ -552,8 +561,7 @@ export class CloudAgentBillingError extends Error {
 }
 
 /**
- * The worker answers these six codes, and a 404, to a delete the caller may
- * report itself instead of swallowing.
+ * Delete failures the caller can act on instead of treating deletion as unconfirmed.
  */
 const DELETE_SESSION_VISIBLE_CODES = new Set<TRPC_ERROR_CODE_KEY>([
   'NOT_FOUND',
@@ -562,6 +570,7 @@ const DELETE_SESSION_VISIBLE_CODES = new Set<TRPC_ERROR_CODE_KEY>([
   'UNAUTHORIZED',
   'PRECONDITION_FAILED',
   'BAD_REQUEST',
+  'SERVICE_UNAVAILABLE',
 ]);
 
 function isDeleteSessionFailureVisible(error: unknown): boolean {
@@ -573,7 +582,7 @@ function isDeleteSessionFailureVisible(error: unknown): boolean {
 /**
  * Re-throws a Cloud Agent error as a TRPCError for the web tRPC response.
  * Billing errors keep their billing status. A worker 4xx error keeps its tRPC
- * code and message; tRPC reports any other error as a 500.
+ * code and message, as does the known unconfirmed-admission response.
  */
 export function rethrowCloudAgentError(error: unknown): never {
   if (error instanceof CloudAgentBillingError) {
@@ -598,7 +607,10 @@ export function rethrowCloudAgentError(error: unknown): never {
     const { code } = readCloudAgentErrorFields(error);
     if (code !== undefined && isTRPCErrorCode(code)) {
       const workerError = new TRPCError({ code, message: error.message, cause: error });
-      if (getHTTPStatusCodeFromError(workerError) < 500) {
+      if (
+        getHTTPStatusCodeFromError(workerError) < 500 ||
+        isUnconfirmedInitialAdmission(code, error.message)
+      ) {
         throw workerError;
       }
     }
@@ -688,6 +700,9 @@ type CloudAgentNextTRPCClient = {
   deleteWorktree: {
     mutate: (input: DeleteWorktreeInput) => Promise<DeleteWorktreeOutput>;
   };
+  authorizeWorkspaceSidebar: {
+    mutate: (input: { operation: SidebarOperation; proof?: string }) => Promise<unknown>;
+  };
   cleanupSession: {
     mutate: (input: { sessionId: string }) => Promise<{ success: boolean; message?: string }>;
   };
@@ -700,7 +715,10 @@ type CloudAgentNextTRPCClient = {
     ) => Promise<{ dropped: boolean }>;
   };
   getSession: {
-    query: (input: GetSessionInput & { stackOnWorktreeId?: string }) => Promise<GetSessionOutput>;
+    query: (
+      input: GetSessionInput & { stackOnWorktreeId?: string },
+      options?: { context: { organizationId: string } }
+    ) => Promise<GetSessionOutput>;
   };
   getSessionMessagesPage: {
     query: (input: GetSessionMessagesPageInput & { organizationId?: string }) => Promise<unknown>;
@@ -835,6 +853,13 @@ export type CloudAgentNextClientOptions = {
    */
   skipBalanceCheck?: boolean;
   delegatedAuthority?: boolean;
+  forwardedUtsBearer?: boolean;
+  sidebarParentAdmission?: { origin: string; token: string };
+  /**
+   * The organization a UTS-scoped worktree chat create names. Sent only on `createWorktreeChat`,
+   * as the header the Worker's admission reads, so the token's organization must equal it.
+   */
+  worktreeChatOrganizationId?: string;
 };
 
 /**
@@ -847,22 +872,53 @@ export class CloudAgentNextClient {
   private client: CloudAgentNextTRPCClient;
 
   constructor(authToken: string, options: CloudAgentNextClientOptions = {}) {
+    const url = getEnvVariable('CLOUD_AGENT_NEXT_API_URL');
+    const forwardedUtsBearer = options.forwardedUtsBearer === true;
+    if (forwardedUtsBearer && url !== CLOUD_AGENT_NEXT_CANONICAL_URL) {
+      throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'Cloud Agent is unavailable' });
+    }
+    const admission = options.sidebarParentAdmission;
+    if (admission !== undefined && new URL(url).origin !== admission.origin) {
+      throw new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Workspace authority is temporarily unavailable',
+      });
+    }
+
     // Create TRPC client - only uses httpLink for mutations/queries
     // (streaming is handled via WebSocketManager)
     this.client = createTRPCClient({
       links: [
         httpLink({
-          url: `${CLOUD_AGENT_NEXT_API_URL}/trpc`,
+          url: `${url}/trpc`,
           headers: async ({ op }) => ({
             Authorization: `Bearer ${authToken}`,
-            ...(await cloudAgentTrpcHeaders(
-              CLOUD_AGENT_NEXT_API_URL,
-              op.path,
-              options.skipBalanceCheck === true,
-              options.delegatedAuthority === true
-            )),
+            ...(typeof op.context?.organizationId === 'string'
+              ? { 'x-kilocode-organizationid': op.context.organizationId }
+              : {}),
+            ...(op.path === 'createWorktreeChat' && options.worktreeChatOrganizationId !== undefined
+              ? { 'x-kilocode-organizationid': options.worktreeChatOrganizationId }
+              : {}),
+            ...(op.path === 'prepareSession' && admission !== undefined
+              ? { [SIDEBAR_PARENT_ADMISSION_HEADER]: admission.token }
+              : {}),
+            ...(forwardedUtsBearer
+              ? {}
+              : await cloudAgentTrpcHeaders(
+                  url,
+                  op.path,
+                  options.skipBalanceCheck === true,
+                  options.delegatedAuthority === true
+                )),
           }),
-          fetch: (input, init) => cloudAgentTrpcFetch(CLOUD_AGENT_NEXT_API_URL, input, init),
+          fetch: forwardedUtsBearer
+            ? (input, init) => fetch(input, { ...init, redirect: 'error' })
+            : (input, init) =>
+                cloudAgentTrpcFetch(
+                  url,
+                  input,
+                  admission === undefined ? init : { ...init, redirect: 'error' }
+                ),
         }),
       ],
     }) as unknown as CloudAgentNextTRPCClient;
@@ -876,10 +932,19 @@ export class CloudAgentNextClient {
     try {
       return await operation();
     } catch (error) {
-      captureException(error, {
-        tags: { source: 'cloud-agent-next-client', endpoint },
-        ...(extra === undefined ? {} : { extra }),
-      });
+      const expectedTerminalSleep =
+        (endpoint === 'createTerminal' ||
+          endpoint === 'resizeTerminal' ||
+          endpoint === 'closeTerminal') &&
+        error instanceof TRPCClientError &&
+        readCloudAgentErrorFields(error).code === 'PRECONDITION_FAILED' &&
+        error.message === SANDBOX_STATUS_DETAIL_MESSAGES.sandbox_stopped;
+      if (!expectedTerminalSleep) {
+        captureException(error, {
+          tags: { source: 'cloud-agent-next-client', endpoint },
+          ...(extra === undefined ? {} : { extra }),
+        });
+      }
       throw error;
     }
   }
@@ -1050,11 +1115,14 @@ export class CloudAgentNextClient {
     return this.request(
       'getSession',
       () =>
-        this.client.getSession.query({
-          cloudAgentSessionId,
-          ...(organizationId === undefined ? {} : { organizationId }),
-          ...(stackOnWorktreeId === undefined ? {} : { stackOnWorktreeId }),
-        }),
+        this.client.getSession.query(
+          {
+            cloudAgentSessionId,
+            ...(organizationId === undefined ? {} : { organizationId }),
+            ...(stackOnWorktreeId === undefined ? {} : { stackOnWorktreeId }),
+          },
+          organizationId === undefined ? undefined : { context: { organizationId } }
+        ),
       { cloudAgentSessionId }
     );
   }
@@ -1248,6 +1316,15 @@ export class CloudAgentNextClient {
     });
   }
 
+  authorizeWorkspaceSidebar(input: {
+    operation: SidebarOperation;
+    proof?: string;
+  }): Promise<unknown> {
+    return this.request('authorizeWorkspaceSidebar', () =>
+      this.client.authorizeWorkspaceSidebar.mutate(input)
+    );
+  }
+
   async getSandboxSelectionOptions(
     input: GetSandboxSelectionOptionsInput
   ): Promise<SandboxSelectionCapabilities> {
@@ -1291,6 +1368,17 @@ export class CloudAgentNextClient {
     } catch (error) {
       const normalizedError = normalizeCloudAgentProtocolError(error);
       preserveBillingFailure(normalizedError);
+      if (
+        normalizedError instanceof TRPCClientError &&
+        readCloudAgentErrorFields(normalizedError).code === 'SERVICE_UNAVAILABLE' &&
+        normalizedError.message === UNCONFIRMED_SESSION_REGISTRATION_MESSAGE
+      ) {
+        throw new TRPCError({
+          code: 'SERVICE_UNAVAILABLE',
+          message: UNCONFIRMED_SESSION_REGISTRATION_MESSAGE,
+          cause: normalizedError,
+        });
+      }
 
       console.log('[CloudAgentNextClient.prepareSession] Request failed', {
         elapsed: Date.now() - startTime,
@@ -1551,8 +1639,19 @@ export function createSkippedBalanceCheckCloudAgentNextClient(
  */
 export function createCloudAgentNextClientForModel(
   authToken: string,
-  model: { isFree: boolean; hasUserByokAvailable: boolean; delegatedAuthority?: boolean }
+  model: {
+    isFree: boolean;
+    hasUserByokAvailable: boolean;
+    delegatedAuthority?: boolean;
+    sidebarParentAdmission?: CloudAgentNextClientOptions['sidebarParentAdmission'];
+  }
 ): CloudAgentNextClient {
+  if (model.sidebarParentAdmission !== undefined) {
+    return createCloudAgentNextClient(authToken, {
+      sidebarParentAdmission: model.sidebarParentAdmission,
+      skipBalanceCheck: model.isFree || model.hasUserByokAvailable,
+    });
+  }
   if (model.isFree || model.hasUserByokAvailable) {
     return createSkippedBalanceCheckCloudAgentNextClient(authToken, model.delegatedAuthority);
   }

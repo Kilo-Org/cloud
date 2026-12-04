@@ -73,12 +73,14 @@ const reportVariant = z
   .max(ROUTING_CANDIDATE_VARIANT_MAX_LENGTH)
   .refine(value => value.isWellFormed() && !value.includes('\0'));
 
+const candidateCostUsd = z.number().nonnegative().refine(Number.isFinite, 'Expected a finite cost');
+
 export const RoutingCandidateSchema = z.object({
   model: reportModel,
   variant: reportVariant.nullable().default(null),
   accuracy: z.number().min(0).max(1),
-  avgCostUsd: z.number().nonnegative(),
-  estimatedRequestCostUsd: z.number().nonnegative().nullable().default(null),
+  avgCostUsd: candidateCostUsd,
+  estimatedRequestCostUsd: candidateCostUsd.nullable().default(null),
 });
 export type RoutingCandidate = z.infer<typeof RoutingCandidateSchema>;
 

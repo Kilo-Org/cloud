@@ -9,10 +9,11 @@ import {
   SHADOW_ROUTING_TABLE_CONFIG_KEY,
 } from './classifier-config';
 import { CLASSIFIER_WINNER_KV_KEY } from '@kilocode/auto-routing-contracts';
+import { stsBinding } from './test-support/sts-bundle';
 
 type ClassifierEnvStub = Pick<
   Env,
-  'AUTO_ROUTING_CONFIG' | 'BENCHMARK_SERVICE' | 'INTERNAL_API_SECRET_PROD'
+  'AUTO_ROUTING_CONFIG' | 'BENCHMARK_SERVICE' | 'INTERNAL_API_SECRET_PROD' | 'STS'
 >;
 
 const EXAMPLE_WINNER = {
@@ -72,6 +73,7 @@ function makeEnv(opts: {
     INTERNAL_API_SECRET_PROD: {
       get: vi.fn(async () => 'test-secret'),
     },
+    STS: stsBinding({ INTERNAL_API_SECRET: 'test-secret' }),
   } as unknown as ClassifierEnvStub;
 
   return { env, configGet, configPut, benchmarkFetch };

@@ -53,6 +53,7 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { credentialSessionRef } from '@kilocode/web-shared/lib/uts-bff/credential-issuer';
 import { readBrowserSignInStage } from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
+import type * as BrowserSignInRamp from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
 import { publishLegacyBrowserSignIn } from '@/lib/auth/legacy-browser-publication';
 import {
   createFakeUts,
@@ -79,10 +80,9 @@ const publishBrowserAuthorityActual = jest.requireActual<{
   publishBrowserAuthority: typeof publishBrowserAuthority;
 }>('@kilocode/web-shared/lib/uts-bff/web-browser-authority').publishBrowserAuthority;
 const REDIRECT_URI = `${APP}/api/auth/uts/callback`;
-const stageActual =
-  jest.requireActual<typeof import('@kilocode/web-shared/lib/uts-bff/browser-signin-ramp')>(
-    '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp'
-  ).readBrowserSignInStage;
+const stageActual = jest.requireActual<typeof BrowserSignInRamp>(
+  '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp'
+).readBrowserSignInStage;
 const stage = jest.mocked(readBrowserSignInStage);
 
 let uts: FakeUts;

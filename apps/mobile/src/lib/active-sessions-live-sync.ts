@@ -42,14 +42,6 @@ const MAX_UNACCEPTED_CANCELS = 2;
  * reconnect, stay quiet.
  */
 const REFRESH_STORM_MIN_TRIGGERS = 3;
-/**
- * How long a socket write waits for the replacement it must not restart. A
- * paused query (offline `networkMode`) never settles, and a retrying one can
- * back off for seconds, so the queue must not sit behind it: past this the
- * write applies to the cache and the replacement lands over it (the status
- * merge keeps a dated event from beating a newer fetched row).
- */
-const WRITE_YIELD_MAX_WAIT_MS = 1_000;
 type LiveSyncReason = 'enrichment' | 'cli-connected' | 'cli-disconnected' | 'reconnect' | 'manual';
 /**
  * `reconcile` is not a refresh trigger of its own: it records that this scope
@@ -93,10 +85,14 @@ export class ActiveSessionsLiveSync {
   private writeCanceledReplacementDue = false;
   /** The read in flight replaced a write-canceled read, so a write must yield. */
   private writeCanceledReplacementInFlight = false;
-  /** A write gave up waiting for this flight; later writes apply directly. */
-  private writeYieldStalled = false;
-  /** Writes applied while the read was already sent, to replay on its result. */
-  private readonly deferredWrites: WriteUpdater[] = [];
+  /**
+   * The scope's last read was refused with FORBIDDEN. Queued socket writes are
+   * dropped until a read for this same scope is accepted, because the socket
+   * can keep delivering rows the server just denied. The query's own error
+   * state cannot carry this alone: an unobserved denied query is removed from
+   * the cache with its metadata, and the write queue outlives that.
+   */
+  private permissionDenied = false;
   /** Reason counts since the last read start; the storm line's fixed schema. */
   private readonly triggerCounts = new Map<RefreshReason, number>();
   private lastEnrichmentAttemptAt: number | null = null;
@@ -135,6 +131,7 @@ export class ActiveSessionsLiveSync {
     // A terminal failure belongs to the attempt that reported it; a fresh
     // attachment starts learning its scope again.
     this.terminalFailureSeen = false;
+    this.permissionDenied = false;
     const { connection } = this.options;
     // Re-attachment while connected must not look like a rising edge.
     this.lastConnectedState = connection.isConnected();
@@ -160,8 +157,6 @@ export class ActiveSessionsLiveSync {
     this.replacementDue = false;
     this.writeCanceledReplacementDue = false;
     this.writeCanceledReplacementInFlight = false;
-    this.writeYieldStalled = false;
-    this.deferredWrites.length = 0;
     this.systemListenerUnsubscribe?.();
     this.connectionListenerUnsubscribe?.();
     this.releaseRetain?.();
@@ -239,46 +234,6 @@ export class ActiveSessionsLiveSync {
     }
   }
 
-  /** True while the in-flight read is paused, for example on an offline device. */
-  private isFetchPaused(): boolean {
-    if (!this.isFetchInFlight) {
-      return false;
-    }
-    return this.options.queryClient.getQueryState(this.options.queryKey)?.fetchStatus === 'paused';
-  }
-
-  /**
-   * Wait for the in-flight read to settle, but not longer than `timeoutMs`.
-   * False means the bound expired and the caller must apply its write anyway.
-   */
-  private waitForFetchCompletionWithin(timeoutMs: number): Promise<boolean> {
-    if (!this.isFetchInFlight) {
-      return Promise.resolve(true);
-    }
-    return new Promise<boolean>(resolve => {
-      let settled = false;
-      const finish = (completed: boolean): void => {
-        if (settled) {
-          return;
-        }
-        settled = true;
-        resolve(completed);
-      };
-      const waiter = (): void => {
-        clearTimeout(timer);
-        finish(true);
-      };
-      const timer: ReturnType<typeof setTimeout> = setTimeout(() => {
-        const index = this.fetchCompletionWaiters.indexOf(waiter);
-        if (index !== -1) {
-          this.fetchCompletionWaiters.splice(index, 1);
-        }
-        finish(false);
-      }, timeoutMs);
-      this.fetchCompletionWaiters.push(waiter);
-    });
-  }
-
   getPendingReasons(): Set<RefreshReason> {
     return new Set(this.pendingReasons);
   }
@@ -314,15 +269,10 @@ export class ActiveSessionsLiveSync {
       if (!this.isCurrentAttachment(attachmentEpoch)) {
         return;
       }
+      if (this.isPermissionDenied()) {
+        return;
+      }
       const settled = hasActiveSessionsServerOutcome(queryClient, queryKey);
-      // A paused query never settles until the device is online again, and a
-      // retrying one can back off for seconds. Either way the write queue must
-      // not sit behind it, or live writes stop applying while socket events keep
-      // arriving. A paused read has not sent its request, so the write lands now
-      // and the read starts after it; a write that times out lands now and the
-      // replacement lands over it (the status merge keeps a dated event from
-      // beating a newer fetched row).
-      const fetchPaused = this.isFetchPaused();
       // The scope never reached a server outcome and this write already spent
       // its share of cancels, or this read is the one replacement a storm
       // already collapsed into: let the in-flight attempt land, then apply this
@@ -331,42 +281,41 @@ export class ActiveSessionsLiveSync {
       // read per write again.
       const yieldToFetch =
         this.isFetchInFlight &&
-        !fetchPaused &&
-        !this.writeYieldStalled &&
         (settled
           ? this.writeCanceledReplacementInFlight
           : this.unacceptedCancelCount >= MAX_UNACCEPTED_CANCELS);
-      let deferAfterFetch = false;
       if (yieldToFetch) {
-        const completed = await this.waitForFetchCompletionWithin(WRITE_YIELD_MAX_WAIT_MS);
-        if (!completed) {
-          this.writeYieldStalled = true;
-          // The read was already sent, so its snapshot can predate this write.
-          // Apply now and replay the write over the result when it lands.
-          deferAfterFetch = this.isFetchInFlight;
-        }
-      } else if (!fetchPaused && !this.writeYieldStalled) {
+        await this.getFetchCompletion();
+      } else {
         if (this.isFetchInFlight) {
           this.inFlightFetchCanceled = true;
           this.unacceptedCancelCount += settled ? 0 : 1;
         }
         await queryClient.cancelQueries({ queryKey, exact: true });
-      } else if (this.isFetchInFlight && !fetchPaused) {
-        // A previous write gave up waiting for this flight; this one applies
-        // now and replays over the snapshot for the same reason.
-        deferAfterFetch = true;
       }
       if (!this.isCurrentAttachment(attachmentEpoch)) {
         return;
       }
-      if (deferAfterFetch) {
-        this.deferredWrites.push(updater);
+      // A denial that arrived while this write waited still wins: the socket
+      // cannot put back rows the server refused. A later accepted read clears
+      // the flag.
+      if (this.isPermissionDenied()) {
+        return;
       }
       queryClient.setQueryData<CachedActiveSessionsData>(queryKey, current => ({
         sessions: updater(current?.sessions ?? []),
       }));
       this.maybeScheduleFollowUpRefresh();
     })();
+  }
+
+  /**
+   * A method call keeps the check live across the awaits above. TypeScript
+   * otherwise narrows the property from the first check and treats the second
+   * as unreachable.
+   */
+  private isPermissionDenied(): boolean {
+    return this.permissionDenied;
   }
 
   private maybeScheduleFollowUpRefresh(): void {
@@ -474,7 +423,6 @@ export class ActiveSessionsLiveSync {
     this.writeCanceledReplacementInFlight = this.writeCanceledReplacementDue;
     this.replacementDue = false;
     this.writeCanceledReplacementDue = false;
-    this.writeYieldStalled = false;
     const inFlightReasons = new Set(this.pendingReasons);
     this.inFlightReasons = inFlightReasons;
     const { queryClient, queryKey, queryFn } = this.options;
@@ -497,22 +445,25 @@ export class ActiveSessionsLiveSync {
       }
     } catch (error) {
       // Cancellation and network failure keep reasons pending for Retry.
-      this.terminalFailureSeen = isTerminalTrpcCode(readTrpcErrorField(error, 'code'));
+      const code = readTrpcErrorField(error, 'code');
+      this.terminalFailureSeen = isTerminalTrpcCode(code);
+      if (code === 'FORBIDDEN') {
+        this.permissionDenied = true;
+      }
     } finally {
       this.isFetchInFlight = false;
     }
     if (!this.isCurrentAttachment(attachmentEpoch)) {
       this.inFlightReasons = null;
-      this.deferredWrites.length = 0;
       this.notifyFetchCompletion();
       return;
     }
-    this.replayDeferredWrites();
     if (inFlightReasons.has('enrichment')) {
       this.lastEnrichmentAttemptAt = this.now();
     }
     if (success) {
       this.terminalFailureSeen = false;
+      this.permissionDenied = false;
       for (const reason of inFlightReasons) {
         this.pendingReasons.delete(reason);
       }
@@ -562,29 +513,6 @@ export class ActiveSessionsLiveSync {
       replacements: isReplacement ? 1 : 0,
       reasons,
     });
-  }
-
-  /**
-   * Replay the writes that applied while this read was already sent. Its
-   * snapshot can predate them, so applying them again after the result keeps
-   * the newer socket data without starting another read. Only those writes are
-   * replayed; the rest of the fetched result stays as the server returned it.
-   */
-  private replayDeferredWrites(): void {
-    if (this.deferredWrites.length === 0) {
-      return;
-    }
-    const writes = this.deferredWrites.splice(0);
-    this.options.queryClient.setQueryData<CachedActiveSessionsData>(
-      this.options.queryKey,
-      current => {
-        let sessions = current?.sessions ?? [];
-        for (const updater of writes) {
-          sessions = updater(sessions);
-        }
-        return { sessions };
-      }
-    );
   }
 
   private readInFlightFetchCanceled(): boolean {

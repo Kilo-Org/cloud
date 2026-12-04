@@ -861,28 +861,25 @@ describe('sandbox status capacity', () => {
   );
 
   it.each([
-    ['c7i.large', 2, 4],
-    ['c7i.xlarge', 4, 8],
-    ['m7i.xlarge', 4, 16],
-  ] as const)(
-    'presents the AWS instance %s as its type and capacity',
-    (instanceType, vcpus, memoryGib) => {
-      expect(
-        sandboxStatusPresentation({
-          ...observation,
-          data: {
-            ...snapshot,
-            provider: 'AWS',
-            runtime: { ...runtime, sandboxType: 'unknown', instanceType, vcpus, memoryGib },
-          },
-        })
-      ).toMatchObject({
-        provider: 'AWS',
-        instanceType,
-        capacity: `${vcpus} vCPU / ${memoryGib} GiB`,
-      });
-    }
-  );
+    ['c7i.large', '2 vCPU / 4 GiB'],
+    ['c7i.xlarge', '4 vCPU / 8 GiB'],
+    ['m7i.xlarge', '4 vCPU / 16 GiB'],
+  ] as const)('presents the AWS instance %s as its type and capacity', (instanceType, capacity) => {
+    expect(
+      sandboxStatusPresentation({
+        ...observation,
+        data: {
+          ...snapshot,
+          provider: 'AWS',
+          runtime: { ...runtime, sandboxType: 'unknown', instanceType },
+        },
+      })
+    ).toMatchObject({
+      provider: 'AWS',
+      instanceType,
+      capacity,
+    });
+  });
 
   it('keeps the capacity of a sleeping sandbox, which still names its container', () => {
     expect(

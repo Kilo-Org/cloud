@@ -59,7 +59,7 @@ function SandboxStatusDetails({ view }: { view: SandboxStatusPresentation }) {
         <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-4 gap-y-1.5">
           <dt className="text-muted-foreground">Provider</dt>
           <dd className="text-right">{view.provider}</dd>
-          {view.sandboxType !== 'Unknown' && (
+          {!(view.provider === 'AWS' && view.sandboxType === 'Unknown') && (
             <>
               <dt className="text-muted-foreground">Sandbox type</dt>
               <dd className="text-right">{view.sandboxType}</dd>

@@ -103,26 +103,22 @@ describe('projectAllocationStatusSnapshot', () => {
     expect(SandboxStatusSnapshotSchema.parse(snapshot)).toEqual(snapshot);
   });
 
-  it.each([
-    ['c7i.large', 2, 4],
-    ['c7i.xlarge', 4, 8],
-    ['m7i.xlarge', 4, 16],
-  ] as const)('reports the AWS sandbox size %s', (instanceType, vcpus, memoryGib) => {
-    const snapshot = projectAllocationStatusSnapshot({
-      allocation: {
-        ...allocation({ kind: 'connected' }),
-        provider: 'aws-ec2',
-        configuration: { provider: 'aws-ec2', instanceType },
-      },
-      observedAt: OBSERVED_AT,
-      inactivityTimeoutMs: IDLE_MS,
-    });
-    expect(snapshot).toMatchObject({
-      provider: 'AWS',
-      runtime: { instanceType, vcpus, memoryGib },
-    });
-    expect(SandboxStatusSnapshotSchema.parse(snapshot)).toEqual(snapshot);
-  });
+  it.each(['c7i.large', 'c7i.xlarge', 'm7i.xlarge'] as const)(
+    'reports the AWS sandbox size %s',
+    instanceType => {
+      const snapshot = projectAllocationStatusSnapshot({
+        allocation: {
+          ...allocation({ kind: 'connected' }),
+          provider: 'aws-ec2',
+          configuration: { provider: 'aws-ec2', instanceType },
+        },
+        observedAt: OBSERVED_AT,
+        inactivityTimeoutMs: IDLE_MS,
+      });
+      expect(snapshot).toMatchObject({ provider: 'AWS', runtime: { instanceType } });
+      expect(SandboxStatusSnapshotSchema.parse(snapshot)).toEqual(snapshot);
+    }
+  );
 
   it('keeps the legacy AWS size when a stored configuration has no instance type', () => {
     const snapshot = projectAllocationStatusSnapshot({
@@ -136,7 +132,7 @@ describe('projectAllocationStatusSnapshot', () => {
     });
     expect(snapshot).toMatchObject({
       provider: 'AWS',
-      runtime: { instanceType: 'm7i.large', vcpus: 2, memoryGib: 8 },
+      runtime: { instanceType: 'm7i.large' },
     });
     expect(SandboxStatusSnapshotSchema.parse(snapshot)).toEqual(snapshot);
   });

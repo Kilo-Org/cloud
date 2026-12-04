@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import type { AwsStack } from '@kilocode/worker-utils/aws-cloudformation';
 import { AWS_EC2_TIER_SUPPORT_OUTPUT } from '@kilocode/worker-utils/aws-ec2';
-import { assertAwsEc2Stack, awsEc2StackSupportsTiers } from './aws-ec2-stack.js';
+import { AwsRequestError } from '@kilocode/worker-utils/aws-client';
+import {
+  assertAwsEc2Stack,
+  awsEc2StackSupportsTiers,
+  readAwsEc2StackForTiers,
+} from './aws-ec2-stack.js';
 
 const config = {
   region: 'us-east-1' as const,
@@ -55,5 +60,83 @@ describe('AWS EC2 sandbox stack contract', () => {
     expect(() => assertAwsEc2Stack(stack({ LaunchTemplateVersion: '5' }), config)).toThrow(
       'byoc_aws_connection_changed'
     );
+  });
+});
+
+describe('AWS EC2 tier stack read', () => {
+  const value = stack({ [AWS_EC2_TIER_SUPPORT_OUTPUT]: '1' });
+  const noDelay = { sleep: async () => {}, now: () => 0 };
+
+  it('retries a timed-out read and returns the stack', async () => {
+    let reads = 0;
+    const result = await readAwsEc2StackForTiers({
+      deadlineAt: 60_000,
+      ...noDelay,
+      read: async () => {
+        reads += 1;
+        if (reads === 1) throw new DOMException('timed out', 'TimeoutError');
+        return value;
+      },
+    });
+    expect(result).toEqual({ kind: 'stack', stack: value });
+    expect(reads).toBe(2);
+  });
+
+  it('retries a throttled response', async () => {
+    let reads = 0;
+    const result = await readAwsEc2StackForTiers({
+      deadlineAt: 60_000,
+      ...noDelay,
+      read: async () => {
+        reads += 1;
+        if (reads === 1) throw new AwsRequestError(429, 'Throttling');
+        return value;
+      },
+    });
+    expect(result.kind).toBe('stack');
+    expect(reads).toBe(2);
+  });
+
+  it('does not retry a forbidden read', async () => {
+    let reads = 0;
+    const result = await readAwsEc2StackForTiers({
+      deadlineAt: 60_000,
+      ...noDelay,
+      read: async () => {
+        reads += 1;
+        throw new AwsRequestError(403, 'AccessDenied');
+      },
+    });
+    expect(result).toEqual({ kind: 'forbidden' });
+    expect(reads).toBe(1);
+  });
+
+  it('does not retry a missing stack', async () => {
+    let reads = 0;
+    const result = await readAwsEc2StackForTiers({
+      deadlineAt: 60_000,
+      ...noDelay,
+      read: async () => {
+        reads += 1;
+        throw new AwsRequestError(404, 'NotFound');
+      },
+    });
+    expect(result).toEqual({ kind: 'unavailable' });
+    expect(reads).toBe(1);
+  });
+
+  it('stops when the launch deadline is spent', async () => {
+    let reads = 0;
+    const result = await readAwsEc2StackForTiers({
+      deadlineAt: 10_000,
+      sleep: async () => {},
+      now: () => 20_000,
+      read: async () => {
+        reads += 1;
+        return value;
+      },
+    });
+    expect(result).toEqual({ kind: 'unavailable' });
+    expect(reads).toBe(0);
   });
 });

@@ -33,10 +33,6 @@ export const AWS_EC2_INSTANCE_CAPACITY: Readonly<
 
 export const awsEc2InstanceTypeSchema = z.enum(AWS_EC2_INSTANCE_TYPES);
 
-export function awsEc2InstanceCapacity(instanceType: AwsEc2InstanceType) {
-  return AWS_EC2_INSTANCE_CAPACITY[instanceType];
-}
-
 /**
  * An updated stack declares the sandbox size tiers its launch permissions allow.
  * A stack created before size tiers has no output, so it keeps the one launch size.

@@ -260,6 +260,20 @@ describe('optional sandbox runtime metadata', () => {
     expect(SandboxStatusSnapshotSchema.parse({ ...snapshot, runtime }).runtime).toEqual(runtime);
   });
 
+  it('accepts an approved AWS instance type and rejects any other', () => {
+    expect(
+      SandboxRuntimeMetadataSchema.safeParse({ ...runtime, instanceType: 'c7i.large' }).success
+    ).toBe(true);
+    expect(
+      SandboxRuntimeMetadataSchema.safeParse({ ...runtime, instanceType: 'x1e.32xlarge' }).success
+    ).toBe(false);
+  });
+
+  it('stays readable by a reader built before the AWS instance type', () => {
+    const previous = SandboxRuntimeMetadataSchema.omit({ instanceType: true });
+    expect(previous.parse({ ...runtime, instanceType: 'c7i.large' })).toEqual(runtime);
+  });
+
   it.each(Object.keys(runtime))(
     'requires nullable runtime field %s when runtime is present',
     field => {

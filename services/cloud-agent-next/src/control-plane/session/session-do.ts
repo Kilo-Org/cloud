@@ -274,7 +274,11 @@ import {
   answerPromptText,
   sameContinuationIntent,
 } from './answers.js';
-import { messageFailureText, specificWorkspaceSubtypeMessage } from './failure-messages.js';
+import {
+  immediateFailureText,
+  messageFailureText,
+  specificWorkspaceSubtypeMessage,
+} from './failure-messages.js';
 import { projectMessageResult } from './message-result-projection.js';
 import {
   parseMessageSettlement,
@@ -5178,9 +5182,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           route.attemptId,
           route.state === 'ready'
             ? { status: 'completed' }
-            : { status: 'failed', safeError: route.reason },
+            : { status: 'failed', safeError: immediateFailureText(route.reason) },
           Date.now(),
-          trigger.createdAt
+          trigger.createdAt,
+          undefined,
+          route.state === 'failed' ? route.reason : undefined
         );
       }
     }
@@ -5256,9 +5262,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
             ...(route.subtype === undefined ? {} : { subtype: route.subtype }),
           })
           .warn('Control-plane workspace preparation failed');
-        // Only the reviewed opt-in subtype projects the specific sentence; the
-        // machine reason and every pre-existing subtype keep the legacy copy.
-        const failureText = specificWorkspaceSubtypeMessage(route.subtype) ?? route.reason;
+        // The reviewed opt-in subtype and the actionable stack-update code
+        // project their copy; every other reason keeps the legacy raw code.
+        const failureText =
+          specificWorkspaceSubtypeMessage(route.subtype) ?? immediateFailureText(route.reason);
         this.finalizePreparingRoute(
           previous,
           { status: 'failed', safeError: failureText },
@@ -6219,7 +6226,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       case 'failed':
         return {
           type: 'error',
-          message: specificWorkspaceSubtypeMessage(this.route.subtype) ?? this.route.reason,
+          message:
+            specificWorkspaceSubtypeMessage(this.route.subtype) ??
+            immediateFailureText(this.route.reason),
         };
     }
   }

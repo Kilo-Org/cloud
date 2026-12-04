@@ -10,6 +10,7 @@ import {
   containerCapacityForService,
   formatContainerCapacity,
 } from '@/lib/cloudflare/container-capacity';
+import { AWS_EC2_INSTANCE_CAPACITY } from '@kilocode/worker-utils/aws-ec2';
 import type { ResolvedSession } from '@kilocode/cloud-agent-sdk';
 
 export const SANDBOX_STATUS_FRESHNESS_MS = 15_000;
@@ -248,10 +249,12 @@ export function sandboxStatusPresentation({
 
   const runtime = snapshot.runtime;
   const instanceType = runtime?.instanceType ?? null;
+  const instanceCapacity =
+    instanceType == null ? undefined : AWS_EC2_INSTANCE_CAPACITY[instanceType];
   const fixedCapacity =
-    runtime?.vcpus != null && runtime?.memoryGib != null
-      ? `${runtime.vcpus} vCPU / ${runtime.memoryGib} GiB`
-      : null;
+    instanceCapacity == null
+      ? null
+      : `${instanceCapacity.vcpus} vCPU / ${instanceCapacity.memoryGib} GiB`;
 
   return {
     status: sleepingSoon ? 'sleeping-soon' : snapshot.status,

@@ -44,6 +44,56 @@ export function assertAwsEc2Stack(stack: AwsStack, config: AwsEc2ByocConfigurati
     throw new ByocAwsProviderError('byoc_aws_connection_changed');
 }
 
+export type TierStackRead =
+  | { kind: 'stack'; stack: AwsStack }
+  | { kind: 'forbidden' }
+  | { kind: 'unavailable' };
+
+const TIER_READ_ATTEMPTS = 3;
+const TIER_READ_TIMEOUT_MS = 8000;
+const TIER_READ_BACKOFF_MS = 250;
+
+function isTransientReadError(error: unknown): boolean {
+  if (error instanceof AwsRequestError)
+    return error.status === 429 || error.status >= 500 || /throttl/i.test(error.code);
+  const name = error instanceof Error ? error.name : '';
+  return name === 'AbortError' || name === 'TimeoutError';
+}
+
+/**
+ * Read the stack for the tier gate. Launch validation read it already, but the
+ * output cannot be shared across the allocation's calls, so a single timeout or
+ * throttled response retries within the launch deadline instead of failing a turn.
+ */
+export async function readAwsEc2StackForTiers(input: {
+  read(signal: AbortSignal): Promise<AwsStack>;
+  deadlineAt: number;
+  now?: () => number;
+  sleep?(ms: number): Promise<void>;
+}): Promise<TierStackRead> {
+  const now = () => input.now?.() ?? Date.now();
+  const sleep = (ms: number) =>
+    input.sleep ? input.sleep(ms) : new Promise<void>(r => setTimeout(r, ms));
+  for (let attempt = 0; attempt < TIER_READ_ATTEMPTS; attempt += 1) {
+    const remaining = input.deadlineAt - now();
+    if (remaining <= 0) return { kind: 'unavailable' };
+    try {
+      return {
+        kind: 'stack',
+        stack: await input.read(AbortSignal.timeout(Math.min(TIER_READ_TIMEOUT_MS, remaining))),
+      };
+    } catch (error) {
+      if (error instanceof AwsRequestError && error.status === 403) return { kind: 'forbidden' };
+      if (!isTransientReadError(error) || attempt === TIER_READ_ATTEMPTS - 1)
+        return { kind: 'unavailable' };
+      const backoff = Math.min(TIER_READ_BACKOFF_MS * 2 ** attempt, input.deadlineAt - now());
+      if (backoff <= 0) return { kind: 'unavailable' };
+      await sleep(backoff);
+    }
+  }
+  return { kind: 'unavailable' };
+}
+
 export function isApprovedAwsEc2Image(
   approvedImages: string | undefined,
   imageId: string

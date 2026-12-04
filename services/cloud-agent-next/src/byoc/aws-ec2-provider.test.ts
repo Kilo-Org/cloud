@@ -21,15 +21,13 @@ function ref(allocationId: string, sandboxId = SANDBOX_ID) {
 }
 
 describe('AWS EC2 runtime description', () => {
-  it('describes the pinned instance type and its size', () => {
+  it('describes the pinned instance type', () => {
     const allocationId = crypto.randomUUID();
     expect(adapter('c7i.xlarge').describeRuntime?.(ref(allocationId))).toEqual({
       provider: 'aws',
       sandboxId: SANDBOX_ID,
       allocationId,
       instanceType: 'c7i.xlarge',
-      vcpus: 4,
-      memoryGib: 8,
       region: 'us-east-1',
     });
   });
@@ -37,8 +35,6 @@ describe('AWS EC2 runtime description', () => {
   it('describes a legacy configuration at the launch template size', () => {
     expect(adapter().describeRuntime?.(ref(crypto.randomUUID()))).toMatchObject({
       instanceType: 'm7i.large',
-      vcpus: 2,
-      memoryGib: 8,
     });
   });
 

@@ -144,7 +144,7 @@ function fixture(
   };
   const assertTierSupport = vi.fn(async () => {
     if (options.tierSupported === false)
-      throw new ProviderLifecycleError('byoc_aws_stack_update_required');
+      throw new ProviderLifecycleError('byoc_aws_stack_outdated');
   });
   const deps = {
     sandboxId: 'sbx_test',
@@ -218,7 +218,7 @@ describe('EC2 retained workspace lifecycle', () => {
     const f = fixture(undefined, { instanceType: 'c7i.xlarge' });
     const ref = await f.controller.reserve(firstAllocation);
     expect(await f.controller.launch(ref, startup, 5000)).toEqual({ startSource: 'image' });
-    expect(f.assertTierSupport).toHaveBeenCalledWith('c7i.xlarge');
+    expect(f.assertTierSupport).toHaveBeenCalledWith('c7i.xlarge', expect.any(Number));
     expect(f.ec2.runInstance).toHaveBeenCalledWith(
       config,
       expect.any(String),
@@ -231,9 +231,9 @@ describe('EC2 retained workspace lifecycle', () => {
     const f = fixture(undefined, { instanceType: 'c7i.xlarge', tierSupported: false });
     const ref = await f.controller.reserve(firstAllocation);
     await expect(f.controller.launch(ref, startup, 5000)).rejects.toMatchObject({
-      reason: 'byoc_aws_stack_update_required',
+      reason: 'byoc_aws_stack_outdated',
     });
-    expect(f.assertTierSupport).toHaveBeenCalledWith('c7i.xlarge');
+    expect(f.assertTierSupport).toHaveBeenCalledWith('c7i.xlarge', expect.any(Number));
     expect(f.ec2.runInstance).not.toHaveBeenCalled();
   });
 

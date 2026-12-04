@@ -1,4 +1,5 @@
 import * as z from 'zod';
+import { awsEc2InstanceTypeSchema } from '@kilocode/worker-utils/aws-ec2';
 import { SESSION_ID_RE } from './protocol';
 import { PROVIDER_DESCRIPTORS, parseAgentSandboxProvider } from './sandbox-provider';
 
@@ -108,9 +109,7 @@ export const SandboxRuntimeMetadataSchema = z.object({
     ])
     .nullable(),
   /** The fixed instance type, for a provider that runs one. */
-  instanceType: z.string().max(64).optional(),
-  vcpus: z.number().int().positive().optional(),
-  memoryGib: z.number().int().positive().optional(),
+  instanceType: awsEc2InstanceTypeSchema.optional(),
   kiloCliVersion: SandboxRuntimeVersionSchema.nullable(),
   wrapperVersion: SandboxRuntimeVersionSchema.nullable(),
   startedAt: timestampSchema.nullable(),

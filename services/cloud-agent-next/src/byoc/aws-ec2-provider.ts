@@ -3,7 +3,6 @@ import {
   AWS_EC2_INSTANCE_TYPE,
   AWS_EC2_TAGS,
   awsEc2ImageIdSchema,
-  awsEc2InstanceCapacity,
   type AwsEc2ByocConfiguration,
   type AwsEc2InstanceType,
 } from '@kilocode/worker-utils/aws-ec2';
@@ -107,14 +106,11 @@ export function createByocAwsEc2ProviderAdapter(input: {
     describeRuntime(ref) {
       const parsed = parseRef(ref);
       if (!parsed || parsed.sandboxId !== input.sandboxId) return undefined;
-      const capacity = awsEc2InstanceCapacity(instanceType);
       return {
         provider: 'aws',
         sandboxId: input.sandboxId,
         allocationId: parsed.allocationId,
         instanceType,
-        vcpus: capacity.vcpus,
-        memoryGib: capacity.memoryGib,
         region: 'us-east-1',
       };
     },

@@ -82,7 +82,7 @@ type Runtime = {
   ec2: LifecycleEc2Client;
   objects: AwsEc2ObjectStore;
   /** Fail before RunInstances when the stack's permissions do not cover this size. */
-  assertTierSupport(instanceType: AwsEc2InstanceType): Promise<void>;
+  assertTierSupport(instanceType: AwsEc2InstanceType, deadlineAt: number): Promise<void>;
 };
 type Readiness = 'ready' | 'pending';
 
@@ -229,7 +229,8 @@ export function createAwsEc2Lifecycle(deps: {
       if (workspace.submittedAt === undefined) {
         // An older stack allows only the template's size. Check its declared tiers
         // before RunInstances so the failure names the stack update, not an AWS denial.
-        if (instanceType !== AWS_EC2_INSTANCE_TYPE) await runtime.assertTierSupport(instanceType);
+        if (instanceType !== AWS_EC2_INSTANCE_TYPE)
+          await runtime.assertTierSupport(instanceType, deadlineAt);
         workspace = await write({ ...workspace, submittedAt: now() });
       }
       vm = await ec2.runInstance(

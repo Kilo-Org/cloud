@@ -6,7 +6,7 @@ import {
   discordStreamRegistration,
   discordStreamTarget,
 } from '@kilocode/uts-contracts';
-import { z } from 'zod';
+import { byteaParameter } from '../bff/session-queries';
 import { withIdentityStore, type WaitUntil } from '../db/client';
 import type { UtsConfig } from '../env';
 import type { ValidateBotRuntimeLink } from '../exchange/bot-runtime';
@@ -15,9 +15,7 @@ import { readBoundedText } from '../request-body';
 import { jsonResponse } from '../responses';
 import type { ServiceTokenVerifier } from '../subjects/service-tokens';
 import { randomCredential, sha256 } from '../token/credentials';
-
-const Result = z.object({ accepted: z.boolean() });
-const Registration = z.object({ reference: z.uuid().nullable() });
+import { issueDiscordStreamTicket, readDiscordStreamLink, redeemDiscordStreamTicket, registerDiscordStreamRun } from './discord-stream-store';
 
 export async function handleDiscordStream(
   request: Request,
@@ -36,16 +34,6 @@ export async function handleDiscordStream(
     return oauthError('invalid_client', 401);
   const environment = config.environment;
   const invalid = () => oauthError('invalid_grant', 403);
-  function statement<T extends z.ZodType>(text: string, values: readonly unknown[], schema: T) {
-    return withIdentityStore(connection, ctx, store => store.maybeOne({ text, values }, schema));
-  }
-  function readLink(reference: string | null, hash: Uint8Array | null, runId: string | null) {
-    return statement(
-      'SELECT * FROM uts.read_discord_stream_link($1,$2,$3,$4)',
-      [environment, reference, hash, runId],
-      BotRuntimeLinkSchema
-    );
-  }
   try {
     const body = await readBoundedText(request.body, 8192);
     let data: unknown;
@@ -58,63 +46,43 @@ export async function handleDiscordStream(
       case '/internal/discord-stream/register': {
         const input = discordStreamRegistration.safeParse(data);
         if (!input.success) return oauthError('invalid_request', 400);
-        const {
-          runId,
-          kiloSessionId,
-          subject,
-          organizationId,
-          payerId,
-          payerOrganizationId,
-          rootId,
-          deadline,
-        } = input.data;
-        const row = await statement(
-          'SELECT uts.register_discord_stream_run($1,$2,$3,$4,$5,$6,$7,$8,$9) AS reference',
-          [
-            environment,
-            runId,
-            kiloSessionId,
-            subject,
-            organizationId,
-            payerId,
-            payerOrganizationId,
-            rootId,
-            new Date(deadline * 1000),
-          ],
-          Registration
+        const reference = await withIdentityStore(connection, ctx, store =>
+          store.transaction(tx => registerDiscordStreamRun(tx, environment, input.data))
         );
-        return row?.reference ? jsonResponse({ reference: row.reference }, 200) : invalid();
+        return reference ? jsonResponse({ reference }, 200) : invalid();
       }
       case '/internal/discord-stream/issue': {
         const input = discordStreamReference.safeParse(data);
         if (!input.success) return oauthError('invalid_request', 400);
-        const link = await readLink(input.data.reference, null, null);
+        const { reference } = input.data;
+        const link = await withIdentityStore(connection, ctx, store =>
+          store.transaction(tx => readDiscordStreamLink(tx, environment, { reference }))
+        );
         if (!link) return invalid();
-        const valid = await validateLink(link);
+        const valid = await validateLink(BotRuntimeLinkSchema.parse(link));
         if (valid !== 'valid') return valid === 'invalid' ? invalid() : temporarilyUnavailable();
         const ticket = `ds1.${randomCredential()}`;
-        const row = await statement(
-          'SELECT uts.issue_discord_stream_ticket($1,$2,$3,$4) AS accepted',
-          [environment, input.data.reference, await sha256(ticket), link.grantId],
-          Result
+        const hash = byteaParameter(await sha256(ticket));
+        const accepted = await withIdentityStore(connection, ctx, store =>
+          store.transaction(tx => issueDiscordStreamTicket(tx, environment, reference, hash, link.grantId))
         );
-        return row?.accepted ? jsonResponse({ ticket }, 200) : invalid();
+        return accepted ? jsonResponse({ ticket }, 200) : invalid();
       }
       case '/internal/discord-stream/redeem': {
         const input = discordStreamRedemption.safeParse(data);
         if (!input.success) return oauthError('invalid_request', 400);
         const { ticket, runId } = input.data;
-        const hash = await sha256(ticket);
-        const link = await readLink(null, hash, runId);
-        if (!link) return invalid();
-        const valid = await validateLink(link);
-        if (valid !== 'valid') return valid === 'invalid' ? invalid() : temporarilyUnavailable();
-        const row = await statement(
-          'SELECT * FROM uts.redeem_discord_stream_ticket($1,$2,$3,$4)',
-          [environment, hash, runId, link.grantId],
-          discordStreamTarget
+        const hash = byteaParameter(await sha256(ticket));
+        const link = await withIdentityStore(connection, ctx, store =>
+          store.transaction(tx => readDiscordStreamLink(tx, environment, { hash, runId }))
         );
-        return row ? jsonResponse(row, 200) : invalid();
+        if (!link) return invalid();
+        const valid = await validateLink(BotRuntimeLinkSchema.parse(link));
+        if (valid !== 'valid') return valid === 'invalid' ? invalid() : temporarilyUnavailable();
+        const row = await withIdentityStore(connection, ctx, store =>
+          store.transaction(tx => redeemDiscordStreamTicket(tx, environment, hash, runId, link.grantId))
+        );
+        return row ? jsonResponse(discordStreamTarget.parse(row), 200) : invalid();
       }
     }
   } catch (error) {

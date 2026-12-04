@@ -121,8 +121,6 @@ const FUNCTION_ONLY_TABLES = [
   'discord_run_stream_tickets',
   'runtime_delegation_pepper_generations',
   'runtime_delegation_revoked_keys',
-  'runtime_handles',
-  'preview_sessions',
   // Migration 0047: only the sandbox grant end and issue functions reach it.
   'retired_sandbox_sessions',
   // Only the runtime Session Ingest functions reach it.
@@ -142,7 +140,9 @@ const UPDATE_COLUMN: Partial<Record<string, string>> = {
   gate_passes: 'account_id',
   device_codes: 'device_code_hash',
   refresh_grants: 'id',
-  device_sessions: 'account_id',
+  device_sessions: 'platform',
+  browser_sessions: 'expires_at',
+  tickets: 'expires_at',
   authorization_codes: 'account_id',
   third_party_grant_families: 'account_id',
   webauthn_challenges: 'challenge_hash',
@@ -744,9 +744,7 @@ describe('table privileges', () => {
         table !== 'audit_relay_watermarks' &&
         !(table in gatedUpdates) &&
         !FUNCTION_ONLY_TABLES.includes(table) &&
-        table !== 'app_attest_keys' &&
-        table !== 'code_attestations' &&
-        table !== 'sign_in_flows'
+        !['app_attest_keys', 'code_attestations', 'sign_in_flows', 'runtime_handles', 'preview_sessions', 'discord_run_streams', 'discord_run_stream_tickets'].includes(table)
     );
     const views = await admin.query<{ relname: string }>(
       `SELECT relname FROM pg_class WHERE relnamespace = 'uts_read'::regnamespace AND relkind = 'v'`
@@ -827,6 +825,36 @@ describe('table privileges', () => {
         )
       ),
       ...OAUTH_GUARDED_DELETES.map(table => app(`uts.${table}`, 'DELETE')),
+      ...['status', 'consumed_at', 'denied_audited_at'].map(column =>
+        app(`uts.tickets(${column})`, 'UPDATE')
+      ),
+      ...['ticket_hash', 'purpose', 'audience', 'account_id', 'resource', 'expires_at', 'client_id', 'org_id', 'web_session_id', 'grant_id'].map(column =>
+        app(`uts.tickets(${column})`, 'INSERT')
+      ),
+      app('uts.tickets', 'DELETE'),
+      app('uts.browser_sessions', 'DELETE'),
+      ...[
+        'last_seen_at', 'idle_expires_at', 'denied_audited_at', 'handle_hash', 'handle_issued_at',
+        'handle_auth_time', 'handle_amr', 'status', 'revoked_at', 'revoke_reason', 'sso_connection_id',
+        'sso_organization_id', 'selected_sso_activation', 'cleanup_kept_at',
+      ].map(column => app(`uts.browser_sessions(${column})`, 'UPDATE')),
+      ...[
+        'account_id', 'token_hash', 'auth_time', 'amr', 'idle_expires_at', 'expires_at', 'user_agent',
+        'client_ip', 'asn', 'country', 'city', 'handle_hash', 'handle_issued_at', 'handle_auth_time',
+        'handle_amr', 'sso_connection_id', 'sso_organization_id',
+      ].map(column => app(`uts.browser_sessions(${column})`, 'INSERT')),
+      ...['jkt', 'jti', 'expires_at'].map(column => app(`uts.dpop_proofs(${column})`, 'INSERT')),
+      ...['status', 'revoked_at', 'revoke_reason'].map(column =>
+        app(`uts.device_sessions(${column})`, 'UPDATE')
+      ),
+      ...['runtime_handles', 'preview_sessions'].flatMap(table =>
+        ['SELECT', 'INSERT'].map(privilege => app(`uts.${table}`, privilege))
+      ),
+      ...['credential_hash', 'binding', 'expires_at'].map(column =>
+        app(`uts.runtime_handles(${column})`, 'UPDATE')
+      ),
+      ...['SELECT', 'INSERT'].map(privilege => app('uts.discord_run_streams', privilege)),
+      ...['SELECT', 'INSERT', 'DELETE'].map(privilege => app('uts.discord_run_stream_tickets', privilege)),
       app('uts.audit_events', 'SELECT'),
       ...['account_id', 'event', 'event_id', 'event_type'].map(column =>
         app(`uts.audit_events(${column})`, 'INSERT')
@@ -1096,6 +1124,7 @@ describe('functions', () => {
       { routine: 'mint_workflow_token', grantee: 'uts_app' },
       { routine: 'open_browser_tier_a_gate_pass', grantee: 'uts_app' },
       { routine: 'open_tier_a_gate_pass', grantee: 'uts_app' },
+      { routine: 'org_requirement_met', grantee: 'uts_app' },
       { routine: 'organization_authority_hold', grantee: 'uts_app' },
       { routine: 'prepare_authority_hold', grantee: 'uts_app' },
       { routine: 'prepare_fresh_authority_hold', grantee: 'uts_app' },

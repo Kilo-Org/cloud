@@ -2,6 +2,7 @@ import { eq, sql, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
 import { maintainAttestationRows } from '../attest/statements';
+import { maintainSignInRows } from '../bff/session-maintenance';
 import { IdentityStoreError, type IdentityStore } from '../db/client';
 import { AuditEventRowSchema } from '../db/rows';
 import { auditEvents, auditRelayWatermarks } from '../db/schema';
@@ -95,7 +96,7 @@ const PARTITION_RUNWAY = `SELECT count(*)::integer AS days
  * each kind per call and returns one `(kind, deleted)` row per kind.
  */
 const ROW_MAINTENANCE = {
-  sign_in_rows: 'SELECT kind, deleted FROM uts.maintain_sign_in_rows()',
+  sign_in_rows: maintainSignInRows,
   provider_sign_in_rows: maintainProviderSignInRows,
   guided_attempts: maintainGuidedAttempts,
   subject_operation_rows: maintainSubjectOperationRows,

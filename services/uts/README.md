@@ -1710,10 +1710,12 @@ approved, recorded owned-account evidence of subject equality. The second settin
 object keyed by `apple`, `anthropic` (Web calls it `claude`), `openai`, `anaconda`, or `gitlab`.
 Each entry names `sourceEnvironment: "production"`, an `evidence` reference to the reviewed record,
 and the `legacy` and `uts` registrations, each `{ issuer, clientId, teamId }` (`teamId` is `null`
-except for Apple). The entry's `basis` must be `same_registration` for Apple (same team, Services
-ID and app grouping) or Claude (same app and issuer), `public_oidc_subject` for OpenAI and
-Anaconda (equal public `sub` on distinct clients), or `gitlab_rest_id_equals_oidc_sub` for GitLab
-(same decimal REST ID and OIDC `sub` on distinct clients). Client IDs alone are not evidence.
+except for Apple). The entry's `basis` is `same_registration` when `legacy` and `uts` name the same
+registration: one client and issuer is one subject namespace. It is the only basis for Apple (same
+team, Services ID and app grouping) and Claude (same app and issuer), and OpenAI and Anaconda accept
+it too. `public_oidc_subject` covers OpenAI and Anaconda on distinct clients (equal public `sub`),
+and `gitlab_rest_id_equals_oidc_sub` covers GitLab (same decimal REST ID and OIDC `sub` on distinct
+clients). Client IDs alone are not evidence for distinct clients.
 GitLab REST email does not prove a mailbox; another method must still verify the primary email.
 
 Each approved pair carries `utsRegistrationVersion`, the `sha256:<64 lowercase hex>` digest of
@@ -1721,6 +1723,12 @@ the immutable reviewed evidence for the UTS registration, including its subject 
 settings. Set `UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS` independently on UTS as a JSON
 object mapping providers to the versions that deployment serves. A missing serving version is
 invalid evidence; a different version is a mismatch even if issuer, client ID, and team are unchanged.
+
+Production attests Apple, Claude, OpenAI and Anaconda as `same_registration`, since UTS signs in
+through Web's own registrations. Their reviewed record is `import-continuity-evidence.json`; each
+version is the SHA-256 of `JSON.stringify` of that provider's entry, and `test/repo` checks that the
+deployed attestations match it. Changing an entry changes its version, so update both settings in
+the same change. Web's `UTS_ACCOUNT_IMPORT_PROVIDERS` approval list stays a separate step.
 
 The production Web service reads the current pair over an authenticated `uts:accounts.import`
 request. It requires an accepted production-origin legacy observation from the exact legacy

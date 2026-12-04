@@ -12,7 +12,7 @@ import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import pg from 'pg';
 import { chromium, type BrowserContext, type Page } from 'playwright';
 import { z } from 'zod';
-import { UTS_ENDPOINTS } from '@kilocode/uts-contracts';
+import { UTS_ENDPOINTS, UTS_SIGN_IN_RESOLVE_PATH } from '@kilocode/uts-contracts';
 import { renderLocalWorker } from '../../../dev/local/auth/worker';
 import { localIdentityFiles } from '../../../dev/local/auth/state';
 import { getWranglerRegistryPath } from '../../../dev/local/wrangler-registry';
@@ -44,9 +44,22 @@ function launch(name: string, dir: string, bin: string, args: string[], env: Nod
     cwd: dir,
     env: { ...process.env, ...env, WRANGLER_SEND_METRICS: 'false' },
     detached: true,
-    stdio: 'ignore',
+    stdio: ['ignore', 'pipe', 'pipe'],
   });
   children.push({ name, process: child });
+  const trace = (chunk: Buffer) => {
+    const text = chunk.toString().replace(/\x1b\[[\d;]*m/g, '');
+    for (const line of text.split('\n')) {
+      const request = line.match(/POST (\/api\/internal\/uts\/sign-in\/resolve|\/internal\/accounts\/import) (\d{3})\b/);
+      if (request) console.log(`${name} ${request[1]} ${request[2]}`);
+      if (/"event":"uts\.(signin|subjects|internal)\./.test(line)) {
+        const fields = line.match(/"(event|outcome|reason|failure|sqlState)":"[A-Za-z0-9_.-]+"/g);
+        if (fields) console.log(`${name} ${fields.join(' ')}`);
+      }
+    }
+  };
+  child.stdout.on('data', trace);
+  child.stderr.on('data', trace);
 }
 
 async function ready(name: string, url: string) {
@@ -167,7 +180,7 @@ async function open(page: Page, identity: Identity) {
   selected = identity;
   const prior = tokenExchanges;
   await page.goto(`${web}/users/sign_in?callbackPath=/profile`);
-  await Promise.all([
+  const [callback] = await Promise.all([
     page.waitForResponse(response => {
       const url = new URL(response.url());
       return url.origin === uts && url.pathname === `/signin/oauth/${identity.provider}/callback`;
@@ -175,6 +188,7 @@ async function open(page: Page, identity: Identity) {
     page.getByRole('link', { name: identity.provider === 'google' ? 'Continue with Google' : 'Continue with LinkedIn' }).click(),
   ]);
   assert.equal(tokenExchanges, prior + 1, 'real Worker exchanged the fixture provider code');
+  return callback.status();
 }
 
 async function signedInAs(context: BrowserContext, id: string) {
@@ -286,6 +300,11 @@ try {
     NEXT_TELEMETRY_DISABLED: '1',
   });
   await ready('Web', `${web}/api/auth/providers`);
+  const resolver = await fetch(`${web}${UTS_SIGN_IN_RESOLVE_PATH}`, {
+    method: 'POST',
+    signal: AbortSignal.timeout(60_000),
+  });
+  assert.equal(resolver.status, 401, 'the local resolver refuses an unsigned request');
 
   const google = { provider: 'google', subject: randomUUID(), email: email('google') } as const;
   const googleId = await seed(google);
@@ -299,6 +318,7 @@ try {
     args: ['--no-sandbox'],
   });
   try {
+    let failed = 0;
     async function scenario(label: string, run: (page: Page, context: BrowserContext) => Promise<void>) {
       const context = await browser.newContext({ serviceWorkers: 'block' });
       const seen = new Set<string>();
@@ -321,32 +341,33 @@ try {
         console.log(`PASS ${label}`);
       } catch (error) {
         const kind = error instanceof Error ? error.name : 'Error';
-        throw new Error(`${label} failed (${kind}); ${responses.join(', ')}`);
+        failed += 1;
+        console.error(`FAIL ${label} (${kind}); ${responses.join(', ')}`);
       } finally {
         await context.close();
       }
     }
 
     await scenario('exact Google link signs in as the same Kilo user', async (page, context) => {
-      await open(page, google);
+      assert.equal(await open(page, google), 303);
       await page.waitForURL(url => url.origin === web && url.pathname === '/profile');
       await signedInAs(context, googleId);
     });
     await scenario('unknown Google identity reaches normal signup', async (page, context) => {
       const identity = { ...google, subject: randomUUID(), email: email('new') };
-      await open(page, identity);
+      assert.equal(await open(page, identity), 303);
       await page.waitForURL(url => url.origin === web && url.pathname === '/users/sign_in' && url.searchParams.get('signup') === 'true');
       await page.getByRole('heading', { name: 'Create your account' }).waitFor();
       await noLink(context, identity, 0);
     });
     await scenario('same email and different Google subject cannot link', async (page, context) => {
       const identity = { ...google, subject: randomUUID() };
-      await open(page, identity);
+      assert.equal(await open(page, identity), 409);
       await existingAccountPrompt(page, identity);
       await noLink(context, identity, 1);
     });
     await scenario('LinkedIn-only account signs in as the same user by fresh email link', async (page, context) => {
-      await open(page, linkedin);
+      assert.equal(await open(page, linkedin), 409);
       await existingAccountPrompt(page, linkedin);
       await noLink(context, linkedin, 1, 1);
       await page.getByRole('link', { name: 'Back' }).click();
@@ -364,6 +385,7 @@ try {
       await page.waitForURL(url => url.origin === web && url.pathname === '/profile');
       await signedInAs(context, linkedinId);
     });
+    assert.equal(failed, 0, 'all browser scenarios passed');
   } finally {
     await browser.close();
   }

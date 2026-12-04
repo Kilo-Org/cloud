@@ -3,7 +3,14 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LOCAL_STS_ISSUER, STS_ISSUERS } from '@kilocode/sts-contracts';
-import { UTS_MINT_DEPLOYMENTS, type UtsEnvironment, utsScopeEntry } from '@kilocode/uts-contracts';
+import {
+  GATEWAY_CI_BOTS,
+  GATEWAY_CI_BOT_WORKLOADS,
+  KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+  UTS_MINT_DEPLOYMENTS,
+  type UtsEnvironment,
+  utsScopeEntry,
+} from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { experimental_readRawConfig } from 'wrangler';
@@ -962,9 +969,10 @@ describe('the UTS configs themselves', () => {
       .loose();
     const mint = experimental_readRawConfig({ config: join(repoRoot, MINT_CONFIG) }).rawConfig;
     const production = botTokenPolicies(VarsSchema.parse(mint).vars ?? {}, utsScopeEntry);
-    expect(production).toMatchObject({
-      status: 'on',
-      policies: expect.arrayContaining([
+    if (production.status !== 'on') throw new Error(`production: ${production.status}`);
+    expect(production.policies).toHaveLength(2 + GATEWAY_CI_BOT_WORKLOADS.length);
+    expect(production.policies).toEqual(
+      expect.arrayContaining([
         {
           workload: 'auto-routing-benchmark',
           account: 'bot-internal-benchmark',
@@ -984,8 +992,15 @@ describe('the UTS configs themselves', () => {
           scopes: ['kilo-gateway:inference', 'kilo-api:bouncer-watch-catalog.read'],
           lifetimeSeconds: 600,
         },
-      ]),
-    });
+        ...GATEWAY_CI_BOT_WORKLOADS.map(workload => ({
+          workload,
+          account: GATEWAY_CI_BOTS[workload].accountId,
+          org: KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+          scopes: ['kilo-gateway:inference'],
+          lifetimeSeconds: GATEWAY_CI_BOTS[workload].lifetimeSeconds,
+        })),
+      ])
+    );
     const staging = z.object({ env: z.object({ staging: z.unknown() }) }).parse(mint).env.staging;
     for (const block of [
       mint,

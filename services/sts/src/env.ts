@@ -224,9 +224,7 @@ export function readConfig(env: Env): StsConfig {
     throw new Error('MIGRATION_PROXY_AUDIENCE must differ from STS_ISSUER');
   }
   if (vars.MINTING_MANAGER_IDENTITY_MODE === 'on' && vars.MINTING_MANAGER_IDENTITY_ID === '') {
-    throw new Error(
-      'MINTING_MANAGER_IDENTITY_MODE is on but MINTING_MANAGER_IDENTITY_ID is empty'
-    );
+    throw new Error('MINTING_MANAGER_IDENTITY_MODE is on but MINTING_MANAGER_IDENTITY_ID is empty');
   }
   const manager = managerConfig(vars, vars.MANAGER_IDENTITY_ID, 'refresher');
   return {

@@ -257,8 +257,12 @@ it('matches audit envelope, transaction time, default provenance and byte-bound 
 it('matches the ordered per-transaction feed and tenant-scoped live credential reads', () =>
   isolated(async db => {
     const owner = await db.connectAsOwner();
-    await owner.query(`INSERT INTO uts.revocations (kind, subject_id, revoked_at, feed_expires_at)
-      VALUES ('pat', 'fixture-expired', now() - interval '20 minutes', now() - interval '5 minutes')`);
+    await owner.query(`BEGIN;
+      ALTER TABLE uts.revocations DISABLE TRIGGER revocations_stamp;
+      INSERT INTO uts.revocations (kind, subject_id, revoked_at, feed_expires_at)
+      VALUES ('pat', 'fixture-expired', now() - interval '20 minutes', now() - interval '5 minutes');
+      ALTER TABLE uts.revocations ENABLE TRIGGER revocations_stamp;
+      COMMIT`);
     const app = new IdentityStore(await db.connect('uts_app_a'));
     await app.transaction(async tx => {
       await tx.execute(sql`INSERT INTO uts.revocations (kind, subject_id, feed_expires_at)
@@ -272,8 +276,9 @@ it('matches the ordered per-transaction feed and tenant-scoped live credential r
     for (const id of ['fixture-own', 'fixture-missing', 'fixture-expired']) {
       const { rows } = await owner.query<{ entries: unknown }>(
         `SELECT uts.live_feed_entries('pat', $1::text) AS entries`, [id]);
-      expect(await app.drizzle(tx => liveFeedEntries(tx, 'pat', id)))
-        .toEqual(StatementFeedEntriesSchema.parse(rows[0].entries));
+      const expected = StatementFeedEntriesSchema.parse(rows[0].entries);
+      expect(expected.map(entry => entry.id)).toEqual(id === 'fixture-own' ? [id] : []);
+      expect(await app.drizzle(tx => liveFeedEntries(tx, 'pat', id))).toEqual(expected);
     }
     const ids = ['fixture-other', 'fixture-expired', 'fixture-own', 'fixture-missing', 'fixture-own'];
     const { rows } = await owner.query<{ entries: unknown }>(

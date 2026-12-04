@@ -1,0 +1,18 @@
+# The changelog-history pull request: the `open-pr` job of kilo-app-changelog-history.yml,
+# in its own environment so the rewrite job's bundle (which holds the gateway mint key
+# and runs the rewrite script) never carries the App key. GitHub environment
+# kilo-app-changelog-pr admits main only; the job opens or refreshes one PR and
+# nothing else, with the Kilo Maintainer app token, because the repository refuses a
+# GITHUB_TOKEN pull-request create. The key resolves from /shared.
+workload: ci-kilo-app-changelog-pr
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/cloud
+  repositoryId: '1145038391'
+  repositoryOwnerId: '201822503'
+  environment: kilo-app-changelog-pr
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/kilo-app-changelog-history.yml@refs/heads/main]
+  events: [workflow_dispatch]
+secrets: [KILOCODE_MAINTAINER_APP_KEY]

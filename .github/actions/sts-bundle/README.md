@@ -13,13 +13,18 @@ a port of Kilo-Org/kilocode's `.github/actions/kilo-credentials` with this repos
 | `.github/workflows/promote-vercel-deployment.yml` | `promote` | `ci-vercel-promote` | `VERCEL_TOKEN`, `AXIOM_ANNOTATION_TOKEN` (best-effort) |
 | `.github/workflows/promote-vercel-deployment.yml` | `promote` (secure proxy) | `ci-vercel-promote-secure-proxy` | `VERCEL_TOKEN` only |
 | `.github/workflows/kilo-mcp-release.yml` | `tag` | `ci-kilo-mcp-release` | `KILOCODE_MAINTAINER_APP_KEY` |
+| `.github/workflows/kilo-mcp-release.yml` | `open-pr` | `ci-kilo-mcp-release` | `KILOCODE_MAINTAINER_APP_KEY` |
 | `.github/workflows/kilo-mcp-catalog.yml` | `catalog-merge` | `ci-cloud-catalog-merge` | `MCP_CATALOG_TOKEN_SECRET` |
 | `.github/workflows/cloud-agent-sentry-sourcemaps.yml` | `upload` | `ci-cloud-agent-sentry` or `ci-cloud-agent-sentry-staging` | `SENTRY_AUTH_TOKEN` |
 | `.github/workflows/extension-store-release.yml` | `release` | `ci-cloud-extension-release` | `KILOCODE_MAINTAINER_APP_KEY` |
+| `.github/workflows/extension-store-release.yml` | `open-pr` | `ci-cloud-extension-release` | `KILOCODE_MAINTAINER_APP_KEY` |
 | `.github/workflows/kilo-app-release.yml` | `check-changes` | `ci-kilo-app-release-notes` | `MCP_CATALOG_TOKEN_SECRET` |
 | `.github/workflows/kilo-app-release.yml` | `preflight` | `ci-kilo-app-release-preflight` | `EXPO_TOKEN` |
 | `.github/workflows/kilo-app-release.yml` | `build-and-submit` | `ci-kilo-app-release` | `EXPO_TOKEN`, `KILOCODE_MAINTAINER_APP_KEY` |
+| `.github/workflows/kilo-app-release.yml` | `open-pr` | `ci-kilo-app-release` | `KILOCODE_MAINTAINER_APP_KEY` |
 | `.github/workflows/kilo-app-changelog-history.yml` | `rewrite` | `ci-kilo-app-changelog-history` | `MCP_CATALOG_TOKEN_SECRET` |
+| `.github/workflows/kilo-app-changelog-history.yml` | `open-pr` | `ci-kilo-app-changelog-pr` | `KILOCODE_MAINTAINER_APP_KEY` |
+| `.github/workflows/meta-janitor-approve.yml` | `approve` | `ci-meta-janitor-approve` | `KILOCODE_MAINTAINER_APP_KEY` |
 | `.github/workflows/uts-production-migrations.yml` | `migrate` | `ci-uts-migrate` | `UTS_MIGRATION_DB_PASSWORD` |
 | `Kilo-Org/community-contributions-dashboard/.github/workflows/cron-sync.yml` | `sync` | `ci-community-dashboard-cron` | `COMMUNITY_CONTRIBUTIONS_APP_KEY`, `COMMUNITY_CONTRIBUTIONS_SUPABASE_SECRET_KEY`, `COMMUNITY_CONTRIBUTIONS_CRON_SECRET` |
 | `Kilo-Org/community-contributions-dashboard/.github/workflows/deploy-production.yml` | `deploy` | `ci-deploy-community-dashboard` | `VERCEL_TOKEN_COMMUNITY_DASHBOARD` |
@@ -64,16 +69,28 @@ is selected a failed read fails the job even though the legacy secret is still c
 The `ci-kilo-mcp-release` policy pins `kilo-mcp-release.yml` at `refs/heads/main`, the environment
 `release-kilo-mcp` and the events `workflow_run`, `schedule` and `workflow_dispatch`. Its key lives
 in Infisical production `/shared/KILOCODE_MAINTAINER_APP_KEY`. The workflow reads it only in the
-`tag` job, which installs nothing and runs no candidate code; the repository variable
-`CLOUD_MCP_RELEASE_KEY_SOURCE` selects it. Unset or `secret` keeps the legacy
+`tag` and `open-pr` jobs, neither of which installs anything or runs candidate code; the repository
+variable `CLOUD_MCP_RELEASE_KEY_SOURCE` selects it. Unset or `secret` keeps the legacy
 `KILO_MAINTAINER_APP_SECRET` in environment `release`, so the workflow moves one arm at a time.
+
+**The pull-request jobs mint their own token.** `open-pr` in the three release workflows, and
+`approve` in the meta-janitor workflow, mint a `cloud`-scoped token with `Contents: read` and
+`Pull requests: write` and use it in the same job: the action masks the token, and GitHub drops a
+masked value from a job output, so a job that opens or approves a pull request cannot receive it
+from another job. Those jobs install nothing and run no repository code, and each token is revoked
+when its job ends (the `approve` job also appends nothing to the repository: its one write is the
+review). GitHub refuses a `GITHUB_TOKEN` pull-request create and approve, which is why the
+repository's automated PRs and the janitor approval use the App.
 
 `CATALOG_MINT_SECRET_SOURCE` selects the catalog merge job's mint authentication;
 `RELEASE_CATALOG_SECRET_SOURCE` does the same for release notes and the manual changelog rewrite.
 Unset or `secret` uses the original GitHub secret; `sts` reads the same shared secret from its
 existing bundle. `service-token` instead uses GitHub OIDC to mint just `web:mcp-catalog-token.mint`
 and never loads the legacy key. The PR check has no mint credential. The release notes jobs use
-`release-catalog-notes` and receive neither the Expo token nor the App key.
+`release-catalog-notes` and receive neither the Expo token nor the App key. The manual changelog
+rewrite shares that environment, and its `open-pr` job runs in `kilo-app-changelog-pr` under
+`ci-kilo-app-changelog-pr` instead, so the bundle that runs the rewrite script never carries the
+App key.
 
 Before enabling `service-token`, deploy the exact workload grants at STS and set
 `MCP_CATALOG_TOKEN_RECEIVER_AUTH=dual` on Web. To roll back, restore each workflow variable to its

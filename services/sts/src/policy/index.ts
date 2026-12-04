@@ -24,6 +24,7 @@ import ciKiloBenchEvalPolicy from '../../policy/ci-kilo-bench-eval.yaml';
 import ciKiloBenchFrontierPolicy from '../../policy/ci-kilo-bench-frontier.yaml';
 import ciKiloBenchSmokePolicy from '../../policy/ci-kilo-bench-smoke.yaml';
 import ciKiloAppChangelogHistoryPolicy from '../../policy/ci-kilo-app-changelog-history.yaml';
+import ciKiloAppChangelogPrPolicy from '../../policy/ci-kilo-app-changelog-pr.yaml';
 import ciKiloAppReleaseNotesPolicy from '../../policy/ci-kilo-app-release-notes.yaml';
 import ciKiloAppReleasePolicy from '../../policy/ci-kilo-app-release.yaml';
 import ciKiloDesktopBuildPolicy from '../../policy/ci-kilo-desktop-build.yaml';
@@ -32,6 +33,7 @@ import ciKiloDesktopReleaseProductionPolicy from '../../policy/ci-kilo-desktop-r
 import ciKiloDesktopSentryPreviewPolicy from '../../policy/ci-kilo-desktop-sentry-preview.yaml';
 import ciKiloDesktopSentryProductionPolicy from '../../policy/ci-kilo-desktop-sentry-production.yaml';
 import ciKiloMcpReleasePolicy from '../../policy/ci-kilo-mcp-release.yaml';
+import ciMetaJanitorApprovePolicy from '../../policy/ci-meta-janitor-approve.yaml';
 import ciKiloAppReleasePreflightPolicy from '../../policy/ci-kilo-app-release-preflight.yaml';
 import ciKilocodeAppKeyPolicy from '../../policy/ci-kilocode-app-key.yaml';
 import ciKilocodeAppKeyV2Policy from '../../policy/ci-kilocode-app-key-v2.yaml';
@@ -117,6 +119,8 @@ const sources: Record<PolicyFile, string> = {
   'ci-kilo-app-release-preflight.yaml': ciKiloAppReleasePreflightPolicy,
   'ci-kilo-app-release-notes.yaml': ciKiloAppReleaseNotesPolicy,
   'ci-kilo-app-changelog-history.yaml': ciKiloAppChangelogHistoryPolicy,
+  'ci-kilo-app-changelog-pr.yaml': ciKiloAppChangelogPrPolicy,
+  'ci-meta-janitor-approve.yaml': ciMetaJanitorApprovePolicy,
   'ci-kilo-desktop-build.yaml': ciKiloDesktopBuildPolicy,
   'ci-kilo-desktop-release-preview.yaml': ciKiloDesktopReleasePreviewPolicy,
   'ci-kilo-desktop-release-production.yaml': ciKiloDesktopReleaseProductionPolicy,

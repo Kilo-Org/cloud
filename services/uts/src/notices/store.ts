@@ -86,7 +86,7 @@ const ClaimedRowSchema = z
     account_id: z.string(),
     kind: z.enum(NOTICE_KINDS),
     details: z.record(z.string(), z.unknown()),
-    created_at: z.date(),
+    created_at: z.string().transform(value => new Date(value)).pipe(z.date()),
     round: z.number().int().min(1).max(3),
     recipient_email: z.string(),
     primary_email: z.string(),

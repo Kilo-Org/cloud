@@ -37,6 +37,14 @@ export const RELAY_READ = new PgDialect().sqlToQuery(relayRead(sql.raw('$1'), sq
 
 export const RelayReadRowSchema = AuditEventRowSchema.extend({ watermark_seq: z.bigint() });
 
+const DecimalBigint = z.string().regex(/^\d+$/).transform(value => BigInt(value));
+const DrizzleRelayReadRowSchema = RelayReadRowSchema.extend({
+  id: DecimalBigint,
+  txid: DecimalBigint,
+  watermark_seq: DecimalBigint,
+  created_at: z.string(),
+});
+
 function invalidWatermark() {
   return new IdentityStoreError('permanent', {
     sqlState: '22023',
@@ -121,7 +129,7 @@ export function identityStoreOutbox(store: IdentityStore): AuditOutbox {
   return {
     async read(shard: number, limit: number): Promise<OutboxRead> {
       const { rows } = await store.drizzle(db => db.execute(relayRead(shard, limit)));
-      const events = rows.map(row => RelayReadRowSchema.parse(row));
+      const events = rows.map(row => DrizzleRelayReadRowSchema.parse(row));
       if (events.length === 0) return { status: 'empty' };
       return {
         status: 'rows',
@@ -161,8 +169,11 @@ export function identityStoreOutbox(store: IdentityStore): AuditOutbox {
 }
 
 export async function unrelayedAges(store: IdentityStore): Promise<ShardAge[]> {
-  const rows = await store.rows({ text: UNRELAYED_AGE, values: [] }, ShardAgeSchema);
-  return rows.map(row => ({ shard: row.shard, ageSeconds: row.age_seconds }));
+  const { rows } = await store.drizzle(db => db.execute(sql.raw(UNRELAYED_AGE)));
+  return rows.map(values => {
+    const row = ShardAgeSchema.parse(values);
+    return { shard: row.shard, ageSeconds: row.age_seconds };
+  });
 }
 
 export async function maintainAuditPartitions(store: IdentityStore): Promise<PartitionStep[]> {
@@ -170,8 +181,8 @@ export async function maintainAuditPartitions(store: IdentityStore): Promise<Par
 }
 
 export async function partitionRunwayDays(store: IdentityStore): Promise<number> {
-  const rows = await store.rows({ text: PARTITION_RUNWAY, values: [] }, RunwaySchema);
-  return rows[0]?.days ?? 0;
+  const { rows } = await store.drizzle(db => db.execute(sql.raw(PARTITION_RUNWAY)));
+  return rows[0] ? RunwaySchema.parse(rows[0]).days : 0;
 }
 
 /** One call of a row-maintenance function. */

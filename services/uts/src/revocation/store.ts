@@ -78,7 +78,6 @@ export async function readFeedEntries(
       )
       .limit(limit)
   );
-  const entries = rows.map(row => StoredFeedEntrySchema.parse(row));
-  if (entries.length > FEED_MAX_ENTRIES) return { status: 'too_many', limit: FEED_MAX_ENTRIES };
-  return { status: 'read', entries };
+  if (rows.length > FEED_MAX_ENTRIES) return { status: 'too_many', limit: FEED_MAX_ENTRIES };
+  return { status: 'read', entries: rows.map(row => StoredFeedEntrySchema.parse(row)) };
 }

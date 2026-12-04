@@ -68,6 +68,9 @@ async function noticesFixture(db: TestDatabase, legacy: boolean) {
   } finally {
     await racer.query('ROLLBACK');
   }
+  expect(await sqlStateOf(() => racer.query(`UPDATE uts.notices
+    SET delivery = 'sending', rounds = 1, claim_id = gen_random_uuid(), claimed_at = now(),
+      recipient_email = 'other@example.test' WHERE id = $1`, [noticeId]))).toBe('23514');
   const claimed = await credentialClaim();
   expect(claimed).toMatchObject({ id: noticeId, round: 1, email: 'feed-test@example.test' });
   if (!claimed) throw new Error('fixture notice not claimed');
@@ -75,6 +78,9 @@ async function noticesFixture(db: TestDatabase, legacy: boolean) {
   const input = { noticeId, claimId: claimed.claim, planned: ['email'] as const, attempts: [emailAttempt] };
   const finished = await finish(input);
   const replay = await finish(input);
+  expect(await sqlStateOf(() => racer.query(`UPDATE uts.notices
+    SET delivery = 'pending', delivered_at = NULL, recipient_email = 'feed-test@example.test'
+    WHERE id = $1`, [noticeId]))).toBe('23514');
   const notices = await owner.query(`SELECT id, account_id, kind, details, delivery, rounds,
     claim_id, claimed_at, recipient_email, old_email, failed_at, read_at,
     delivered_at >= created_at AS delivered_after_creation FROM uts.notices ORDER BY id`);
@@ -126,11 +132,13 @@ async function watermarksFixture(db: TestDatabase, firstLegacy: boolean, secondL
   while (two.shard !== 0) two = await insertAudit(app);
   const early = await first(0n, { ...two, seq: 1n });
   expect(early).toBe('invalid');
+  const bypass = () => app.query(`UPDATE uts.audit_relay_watermarks
+    SET last_seq = 1, last_txid = $1::xid8, last_id = $2 WHERE shard = 0`, [String(two.txid), String(two.id)]);
+  expect(await sqlStateOf(bypass)).toBe('22023');
   await older.query('COMMIT');
   const skipped = await first(0n, { ...two, seq: 1n });
   expect(skipped).toBe('invalid');
-  const directInvalid = await sqlStateOf(() => app.query(`UPDATE uts.audit_relay_watermarks
-    SET last_seq = 1, last_txid = $1::xid8, last_id = $2 WHERE shard = 0`, [String(two.txid), String(two.id)]));
+  const directInvalid = await sqlStateOf(bypass);
   expect(directInvalid).toBe('22023');
 
   const port = identityStoreOutbox(new IdentityStore(app));

@@ -56,3 +56,38 @@ WHEN (current_user <> 'uts_owner')
 EXECUTE FUNCTION uts.guard_audit_watermark();
 --> statement-breakpoint
 GRANT UPDATE (last_seq, last_txid, last_id) ON uts.audit_relay_watermarks TO uts_app;
+--> statement-breakpoint
+CREATE FUNCTION uts.guard_notice_transition() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF OLD.delivery IN ('delivered', 'failed')
+    OR NEW.rounds <> OLD.rounds + (NEW.delivery = 'sending')::integer
+    OR (NEW.delivery IN ('pending', 'sending') AND (
+      NEW.recipient_email IS DISTINCT FROM OLD.recipient_email
+      OR NEW.old_email IS DISTINCT FROM OLD.old_email
+    ))
+    OR (NEW.delivery = 'sending' AND NOT (
+      NEW.claimed_at = now()
+      AND NEW.claim_id IS DISTINCT FROM OLD.claim_id
+      AND (
+        (OLD.delivery = 'pending' AND OLD.next_attempt_at <= now()
+          AND OLD.created_at >= now() - interval '24 hours')
+        OR (OLD.delivery = 'sending' AND OLD.claimed_at < now() - interval '5 minutes')
+      )
+    ))
+    OR (NEW.delivery = 'pending' AND OLD.delivery <> 'sending')
+  THEN
+    RAISE EXCEPTION 'invalid notice transition' USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END
+$$;
+--> statement-breakpoint
+CREATE TRIGGER notices_guard_transition
+BEFORE UPDATE OF delivery, claim_id, claimed_at, rounds, delivered_at, failed_at,
+  recipient_email, old_email, next_attempt_at ON uts.notices
+FOR EACH ROW
+WHEN (current_user <> 'uts_owner')
+EXECUTE FUNCTION uts.guard_notice_transition();

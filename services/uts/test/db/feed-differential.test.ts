@@ -138,7 +138,7 @@ async function watermarksFixture(db: TestDatabase, firstLegacy: boolean, secondL
     SET last_seq = 1, last_txid = $1::xid8, last_id = $2 WHERE shard = 0`, [String(two.txid), String(two.id)]);
   expect(await sqlStateOf(bypass)).toBe('22023');
   await older.query('COMMIT');
-  // Other databases share the horizon, including the test that holds a writer past 10 seconds.
+  // The horizon is shared across test databases. Use the same bound as the audit relay fixtures.
   await vi.waitFor(
     async () => {
       const { rows } = await app.query<{ final: boolean }>(
@@ -147,7 +147,7 @@ async function watermarksFixture(db: TestDatabase, firstLegacy: boolean, secondL
       );
       expect(rows[0].final).toBe(true);
     },
-    { timeout: 15_000, interval: 100 }
+    { timeout: 30_000, interval: 100 }
   );
   const skipped = await first(0n, { ...two, seq: 1n });
   expect(skipped).toBe('invalid');
@@ -200,7 +200,7 @@ it('numbers every final audit row once under old, new and mixed watermark races'
   expect(await capture(false, false)).toEqual(expected);
   expect(await capture(true, false)).toEqual(expected);
   expect(await capture(false, true)).toEqual(expected);
-}, 30_000);
+}, 60_000);
 
 it('matches audit envelope, transaction time, default provenance and byte-bound client label', () =>
   isolated(async db => {

@@ -1,5 +1,5 @@
 import { UTS_EXACT_IMPORT_REPLAY, UTS_EXACT_MAILBOX_REPLAY, UTS_EXACT_PORTABLE_REPLAY } from '@kilocode/uts-contracts';
-import { and, desc, eq, inArray, isNotNull, ne, or, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNotNull, or, sql } from 'drizzle-orm';
 import { writeAuditEvent } from '../audit/write';
 import type { UtsDb } from '../db/client';
 import {

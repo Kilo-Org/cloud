@@ -580,7 +580,9 @@ describe('UTS browser session routes', () => {
   });
 
   test.each([false, true])('safe rollout refusal after committed recovery=%s', async committed => {
-    const user = await insertTestUser({ google_user_email: 'outside-ramp@example.test' });
+    const user = await insertTestUser({
+      google_user_email: `outside-ramp-${randomUUID()}@example.test`,
+    });
     const { binding, cookie } = await signIn(user.id);
     if (committed) {
       const selected = await readBrowserAuthority(cookie, false);

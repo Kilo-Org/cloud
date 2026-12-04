@@ -957,9 +957,7 @@ export const userRouter = createTRPCRouter({
     getPaidCreditPolicyPresentation(PAID_CREDIT_EXPIRATION_EFFECTIVE_AT)
   ),
   // Account linking routes
-  getMe: baseProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.profileRead })
-    .query(async ({ ctx }) => {
+  getMe: baseProcedure.meta({ uts: KILO_API_UTS_SCOPES.profileRead }).query(async ({ ctx }) => {
     return successResult({
       id: ctx.user.id,
       email: ctx.user.google_user_email,
@@ -1007,37 +1005,37 @@ export const userRouter = createTRPCRouter({
   getAuthProviders: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityRead })
     .query(async ({ ctx }) => {
-    const providers = await getUserAuthProviders(ctx.user.id);
+      const providers = await getUserAuthProviders(ctx.user.id);
 
-    return successResult({
-      providers: providers.map(provider => ({
-        provider: provider.provider,
-        email: provider.email,
-        avatar_url: provider.avatar_url,
-        hosted_domain: provider.hosted_domain,
-        created_at: provider.created_at,
-      })),
-    });
-  }),
+      return successResult({
+        providers: providers.map(provider => ({
+          provider: provider.provider,
+          email: provider.email,
+          avatar_url: provider.avatar_url,
+          hosted_domain: provider.hosted_domain,
+          created_at: provider.created_at,
+        })),
+      });
+    }),
 
   // ─── Passkeys ───────────────────────────────────────────────────────
 
   getPasskeys: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityRead })
     .query(async ({ ctx }) => {
-    const passkeys = await listPasskeysForUser(ctx.user.id);
+      const passkeys = await listPasskeysForUser(ctx.user.id);
 
-    return successResult({
-      passkeys: passkeys.map(passkey => ({
-        id: passkey.id,
-        name: passkey.name,
-        created_at: passkey.created_at,
-        last_used_at: passkey.last_used_at,
-        device_type: passkey.device_type,
-        backed_up: passkey.backed_up,
-      })),
-    });
-  }),
+      return successResult({
+        passkeys: passkeys.map(passkey => ({
+          id: passkey.id,
+          name: passkey.name,
+          created_at: passkey.created_at,
+          last_used_at: passkey.last_used_at,
+          device_type: passkey.device_type,
+          backed_up: passkey.backed_up,
+        })),
+      });
+    }),
 
   renamePasskey: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
@@ -1453,47 +1451,49 @@ export const userRouter = createTRPCRouter({
   signOutBrowserSessions: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
     .mutation(async ({ ctx }) => {
-    const revocation = await auditAuthProcedure(
-      ctx,
-      { action: 'auth.sessions.revoke_all', userId: ctx.user.id, method: ctx.credential },
-      () => revokeWebSessions(ctx.user.id, undefined, true)
-    );
-    if (revocation) {
-      await scheduleSecurityNotice(
-        revocation.user,
-        { type: 'browser_sessions_revoked', rotationId: revocation.rotationId },
-        await currentSecurityNoticeRequest()
+      const revocation = await auditAuthProcedure(
+        ctx,
+        { action: 'auth.sessions.revoke_all', userId: ctx.user.id, method: ctx.credential },
+        () => revokeWebSessions(ctx.user.id, undefined, true)
       );
-    }
-    return successResult();
-  }),
+      if (revocation) {
+        await scheduleSecurityNotice(
+          revocation.user,
+          { type: 'browser_sessions_revoked', rotationId: revocation.rotationId },
+          await currentSecurityNoticeRequest()
+        );
+      }
+      return successResult();
+    }),
 
   // ─── Device Sessions ────────────────────────────────────────────────
 
   listDeviceSessions: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityRead })
     .query(async ({ ctx }) => {
-    const rows = await db
-      .select({
-        id: device_sessions.id,
-        user_agent: device_sessions.user_agent,
-        created_at: device_sessions.created_at,
-        last_seen_at: device_sessions.last_seen_at,
-      })
-      .from(device_sessions)
-      .where(and(eq(device_sessions.kilo_user_id, ctx.user.id), isNull(device_sessions.revoked_at)))
-      .orderBy(desc(device_sessions.last_seen_at));
+      const rows = await db
+        .select({
+          id: device_sessions.id,
+          user_agent: device_sessions.user_agent,
+          created_at: device_sessions.created_at,
+          last_seen_at: device_sessions.last_seen_at,
+        })
+        .from(device_sessions)
+        .where(
+          and(eq(device_sessions.kilo_user_id, ctx.user.id), isNull(device_sessions.revoked_at))
+        )
+        .orderBy(desc(device_sessions.last_seen_at));
 
-    return rows.map(row => ({
-      id: DeviceSessionIdSchema.parse(row.id),
-      ...classifyDeviceSessionClient(row.user_agent),
-      // Normalize PostgreSQL timestamp text (e.g. `2026-04-29 01:16:12.945+00`)
-      // to UTC ISO before returning it over the tRPC JSON boundary.
-      created_at: new Date(row.created_at).toISOString(),
-      last_seen_at: new Date(row.last_seen_at).toISOString(),
-      isCurrent: row.id === ctx.deviceSessionId,
-    }));
-  }),
+      return rows.map(row => ({
+        id: DeviceSessionIdSchema.parse(row.id),
+        ...classifyDeviceSessionClient(row.user_agent),
+        // Normalize PostgreSQL timestamp text (e.g. `2026-04-29 01:16:12.945+00`)
+        // to UTC ISO before returning it over the tRPC JSON boundary.
+        created_at: new Date(row.created_at).toISOString(),
+        last_seen_at: new Date(row.last_seen_at).toISOString(),
+        isCurrent: row.id === ctx.deviceSessionId,
+      }));
+    }),
 
   revokeDeviceSessionById: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
@@ -1518,13 +1518,13 @@ export const userRouter = createTRPCRouter({
   revokeCurrentDeviceSession: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
     .mutation(async ({ ctx }) => {
-    // A browser session has no device session, so its call changes nothing
-    // and records nothing.
-    if (ctx.deviceSessionId) {
-      await auditedRevokeOwnedDeviceSession(ctx, ctx.deviceSessionId, 'logout');
-    }
-    return successResult();
-  }),
+      // A browser session has no device session, so its call changes nothing
+      // and records nothing.
+      if (ctx.deviceSessionId) {
+        await auditedRevokeOwnedDeviceSession(ctx, ctx.deviceSessionId, 'logout');
+      }
+      return successResult();
+    }),
 
   getCreditBlocks: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
@@ -2690,23 +2690,23 @@ export const userRouter = createTRPCRouter({
   getMyPushTokens: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.deliveryManage })
     .query(async ({ ctx }) => {
-    return db
-      .select({
-        token: user_push_tokens.token,
-        platform: user_push_tokens.platform,
-        // The client compares this against the app's active language: the
-        // server row, not a client-side cache, decides whether a re-register
-        // is needed. Null means English.
-        locale: user_push_tokens.locale,
-        // The client compares this against the running app version so an
-        // upgrade re-registers the row. Without that the push route would keep
-        // classifying an upgraded device by the version it first registered
-        // under, and never address the named Android channel.
-        appVersion: user_push_tokens.app_version,
-      })
-      .from(user_push_tokens)
-      .where(eq(user_push_tokens.user_id, ctx.user.id));
-  }),
+      return db
+        .select({
+          token: user_push_tokens.token,
+          platform: user_push_tokens.platform,
+          // The client compares this against the app's active language: the
+          // server row, not a client-side cache, decides whether a re-register
+          // is needed. Null means English.
+          locale: user_push_tokens.locale,
+          // The client compares this against the running app version so an
+          // upgrade re-registers the row. Without that the push route would keep
+          // classifying an upgraded device by the version it first registered
+          // under, and never address the named Android channel.
+          appVersion: user_push_tokens.app_version,
+        })
+        .from(user_push_tokens)
+        .where(eq(user_push_tokens.user_id, ctx.user.id));
+    }),
 
   lookupDeliveryRegistrations: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.deliveryManage })
@@ -2758,39 +2758,39 @@ export const userRouter = createTRPCRouter({
   getNotificationPreferences: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.profileRead })
     .query(async ({ ctx }) => {
-    const [row] = await db
-      .select({
-        agent_push_enabled: user_notification_preferences.agent_push_enabled,
-        chat_messages_enabled: user_notification_preferences.chat_messages_enabled,
-        agent_attention_enabled: user_notification_preferences.agent_attention_enabled,
-        session_status_enabled: user_notification_preferences.session_status_enabled,
-        kiloclaw_activity_enabled: user_notification_preferences.kiloclaw_activity_enabled,
-        balance_alerts_enabled: user_notification_preferences.balance_alerts_enabled,
-        spend_alerts_enabled: user_notification_preferences.spend_alerts_enabled,
-        security_findings_enabled: user_notification_preferences.security_findings_enabled,
-        notification_previews: user_notification_preferences.notification_previews,
-      })
-      .from(user_notification_preferences)
-      .where(eq(user_notification_preferences.user_id, ctx.user.id))
-      .limit(1);
-    // `agentUpdates` and legacy `agentPushEnabled` both map to the same physical
-    // column `agent_push_enabled`; ship both keys for shipped-client compat.
-    const agentPushEnabled = row?.agent_push_enabled ?? true;
-    const capabilities = await computeNotificationCapabilities(ctx.user.id);
-    return {
-      chatMessages: row?.chat_messages_enabled ?? true,
-      agentAttention: row?.agent_attention_enabled ?? true,
-      agentUpdates: agentPushEnabled,
-      sessionStatus: row?.session_status_enabled ?? true,
-      kiloclawActivity: row?.kiloclaw_activity_enabled ?? true,
-      balanceAlerts: row?.balance_alerts_enabled ?? true,
-      spendAlerts: row?.spend_alerts_enabled ?? true,
-      securityFindings: row?.security_findings_enabled ?? true,
-      notificationPreviews: row?.notification_previews ?? 'generic',
-      agentPushEnabled,
-      capabilities,
-    };
-  }),
+      const [row] = await db
+        .select({
+          agent_push_enabled: user_notification_preferences.agent_push_enabled,
+          chat_messages_enabled: user_notification_preferences.chat_messages_enabled,
+          agent_attention_enabled: user_notification_preferences.agent_attention_enabled,
+          session_status_enabled: user_notification_preferences.session_status_enabled,
+          kiloclaw_activity_enabled: user_notification_preferences.kiloclaw_activity_enabled,
+          balance_alerts_enabled: user_notification_preferences.balance_alerts_enabled,
+          spend_alerts_enabled: user_notification_preferences.spend_alerts_enabled,
+          security_findings_enabled: user_notification_preferences.security_findings_enabled,
+          notification_previews: user_notification_preferences.notification_previews,
+        })
+        .from(user_notification_preferences)
+        .where(eq(user_notification_preferences.user_id, ctx.user.id))
+        .limit(1);
+      // `agentUpdates` and legacy `agentPushEnabled` both map to the same physical
+      // column `agent_push_enabled`; ship both keys for shipped-client compat.
+      const agentPushEnabled = row?.agent_push_enabled ?? true;
+      const capabilities = await computeNotificationCapabilities(ctx.user.id);
+      return {
+        chatMessages: row?.chat_messages_enabled ?? true,
+        agentAttention: row?.agent_attention_enabled ?? true,
+        agentUpdates: agentPushEnabled,
+        sessionStatus: row?.session_status_enabled ?? true,
+        kiloclawActivity: row?.kiloclaw_activity_enabled ?? true,
+        balanceAlerts: row?.balance_alerts_enabled ?? true,
+        spendAlerts: row?.spend_alerts_enabled ?? true,
+        securityFindings: row?.security_findings_enabled ?? true,
+        notificationPreviews: row?.notification_previews ?? 'generic',
+        agentPushEnabled,
+        capabilities,
+      };
+    }),
 
   // ─── Notification History ──────────────────────────────────────────
 

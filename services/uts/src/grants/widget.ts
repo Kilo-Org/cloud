@@ -28,7 +28,11 @@ export async function exchangeWidget(
     })
     .from(refreshGrants)
     .where(sql`${refreshGrants.tokenHash} = ${input.parentTokenHash}`);
-  if (!located || (located.orgId !== null && located.scopes.includes(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE)))
+  if (
+    !located ||
+    (located.orgId !== null &&
+      located.scopes.includes(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE))
+  )
     return { outcome: 'invalid_grant' };
   await lockAccount(tx, located.accountId, 'key share');
   const requestedOrg = input.orgId;

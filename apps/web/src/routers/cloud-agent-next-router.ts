@@ -1359,7 +1359,10 @@ export const cloudAgentNextRouter = createTRPCRouter({
    * List GitHub repositories available for cloud agent sessions.
    */
   listGitHubRepositories: baseProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.hostedRepositoriesRead, utsAlternate: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
+    .meta({
+      uts: KILO_API_UTS_SCOPES.hostedRepositoriesRead,
+      utsAlternate: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+    })
     .input(
       z.object({
         forceRefresh: z.boolean().optional().default(false),

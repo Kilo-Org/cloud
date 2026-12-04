@@ -18,7 +18,10 @@ import {
   kiloApiUtsProcedurePolicy,
 } from './kilo-api-uts-procedures';
 import jwt from 'jsonwebtoken';
-import { FIRST_PARTY_UTS_PROCEDURES, UTS_SCOPE_SAMPLES } from './first-party-uts-procedures.fixture';
+import {
+  FIRST_PARTY_UTS_PROCEDURES,
+  UTS_SCOPE_SAMPLES,
+} from './first-party-uts-procedures.fixture';
 import { utsSignedOrganizationId } from './uts-signed-organization';
 
 jest.mock('@kilocode/web-shared/lib/user/kilo-api-bearer-family', () => ({
@@ -66,7 +69,10 @@ describe('kiloApiUtsProcedurePolicy', () => {
 
   test('a batch of the two global model reads takes the MCP read scope with a session', () => {
     expect(
-      kiloApiUtsProcedurePolicy(calls('query', 'models.preferred', 'models.providerNames'), KILO_API_MCP_READ_SCOPE)
+      kiloApiUtsProcedurePolicy(
+        calls('query', 'models.preferred', 'models.providerNames'),
+        KILO_API_MCP_READ_SCOPE
+      )
     ).toEqual({ scope: KILO_API_MCP_READ_SCOPE, requiresSession: true });
   });
 
@@ -100,7 +106,6 @@ describe('kiloApiUtsProcedurePolicy', () => {
       kiloApiUtsProcedurePolicy(calls('query', 'user.getNotificationPreferences'))
     ).toMatchObject({ scope: KILO_API_UTS_SCOPES.profileRead });
   });
-
 
   test('one ordinary read takes the target-bound call scope', () => {
     expect(
@@ -188,13 +193,18 @@ describe('kiloApiUtsProcedurePolicy', () => {
   });
 
   test('a delegated MCP read token on an unlisted request is verified, then refused', () => {
-    expect(kiloApiUtsProcedurePolicy(calls('query', 'models.selectorList'), KILO_API_MCP_READ_SCOPE)).toEqual({
+    expect(
+      kiloApiUtsProcedurePolicy(calls('query', 'models.selectorList'), KILO_API_MCP_READ_SCOPE)
+    ).toEqual({
       scope: KILO_API_MCP_READ_SCOPE,
       requiresSession: true,
       refuseVerified: true,
     });
     expect(
-      kiloApiUtsProcedurePolicy(calls('query', 'models.selectorList'), KILO_API_UTS_SCOPES.profileRead)
+      kiloApiUtsProcedurePolicy(
+        calls('query', 'models.selectorList'),
+        KILO_API_UTS_SCOPES.profileRead
+      )
     ).toBeUndefined();
   });
 
@@ -270,11 +280,13 @@ describe('kiloApiUtsProcedurePolicy', () => {
   test.each(['cloudAgentNext', 'organizations.cloudAgentNext'])(
     '%s requires separate permission for history hydration',
     prefix => {
-      expect(kiloApiUtsProcedurePolicy(calls('query', `${prefix}.getSessionMessagesPage`))).toEqual({
-        scope: KILO_API_UTS_SCOPES.cloudAgentSessionHistoryHydrate,
-        allowedClients: ['kilo-mobile', 'kilo-extension'],
-        requiresSession: true,
-      });
+      expect(kiloApiUtsProcedurePolicy(calls('query', `${prefix}.getSessionMessagesPage`))).toEqual(
+        {
+          scope: KILO_API_UTS_SCOPES.cloudAgentSessionHistoryHydrate,
+          allowedClients: ['kilo-mobile', 'kilo-extension'],
+          requiresSession: true,
+        }
+      );
     }
   );
 
@@ -330,7 +342,11 @@ describe('kiloApiUtsProcedurePolicy', () => {
 
   test('a declaration does not by itself admit an organization-bound credential', () => {
     const path = 'organizations.cloudAgentNext.getSandboxStatus';
-    const policy = kiloApiUtsProcedurePolicy(calls('query', path), KILO_API_UTS_SCOPES.cloudAgentSessionsRead, crypto.randomUUID());
+    const policy = kiloApiUtsProcedurePolicy(
+      calls('query', path),
+      KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+      crypto.randomUUID()
+    );
     expect(policy).toMatchObject({ scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead });
     expect(policy).not.toHaveProperty('organizationId');
   });
@@ -394,7 +410,8 @@ describe('utsSignedOrganizationId', () => {
     expect(KILO_API_UTS_PROCEDURE_SCOPES[path]).toBe(scope);
     expect(kiloApiUtsProcedurePolicy(calls(type, path))).toEqual({
       scope,
-      allowedClients: scope === 'kilo-api:models.read' ? ['kilo-mobile'] : ['kilo-extension', 'kilo-mobile'],
+      allowedClients:
+        scope === 'kilo-api:models.read' ? ['kilo-mobile'] : ['kilo-extension', 'kilo-mobile'],
       requiresSession: true,
     });
   });
@@ -404,7 +421,11 @@ describe('utsSignedOrganizationId', () => {
       kiloApiUtsProcedurePolicy(
         calls('mutation', 'modelPreferences.setLastSelected', 'modelPreferences.addFavorite')
       )
-    ).toEqual({ scope: 'kilo-api:model-preferences.write', allowedClients: ['kilo-extension', 'kilo-mobile'], requiresSession: true });
+    ).toEqual({
+      scope: 'kilo-api:model-preferences.write',
+      allowedClients: ['kilo-extension', 'kilo-mobile'],
+      requiresSession: true,
+    });
   });
 
   test('a model preference read beside a write needs two scopes', () => {
@@ -416,15 +437,18 @@ describe('utsSignedOrganizationId', () => {
   });
 });
 
-
 describe('repository inventory authorization', () => {
   test.each([
     'cloudAgentNext.listGitHubRepositories',
     'organizations.cloudAgentNext.listGitHubRepositories',
   ])('%s keeps accepting the Cloud Agent session grants issued before the split', path => {
     const info = calls('query', path);
-    expect(kiloApiUtsProcedurePolicy(info)).toMatchObject({ scope: KILO_API_UTS_SCOPES.hostedRepositoriesRead });
-    expect(kiloApiUtsProcedurePolicy(info, KILO_API_UTS_SCOPES.cloudAgentSessionsRead)).toMatchObject({ scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead });
+    expect(kiloApiUtsProcedurePolicy(info)).toMatchObject({
+      scope: KILO_API_UTS_SCOPES.hostedRepositoriesRead,
+    });
+    expect(
+      kiloApiUtsProcedurePolicy(info, KILO_API_UTS_SCOPES.cloudAgentSessionsRead)
+    ).toMatchObject({ scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead });
   });
 });
 
@@ -454,9 +478,17 @@ describe('policy table against the router', () => {
     const permitted = [...leaves.values()].filter(leaf => {
       if (leaf.type !== 'query') return false;
       const policy = kiloApiUtsProcedurePolicy(calls('query', leaf.path), KILO_API_MCP_READ_SCOPE);
-      return policy !== undefined && 'scope' in policy && policy.scope === KILO_API_MCP_READ_SCOPE && !policy.refuseVerified;
+      return (
+        policy !== undefined &&
+        'scope' in policy &&
+        policy.scope === KILO_API_MCP_READ_SCOPE &&
+        !policy.refuseVerified
+      );
     });
-    expect(permitted.map(leaf => leaf.path).sort()).toEqual(['models.preferred', 'models.providerNames']);
+    expect(permitted.map(leaf => leaf.path).sort()).toEqual([
+      'models.preferred',
+      'models.providerNames',
+    ]);
     for (const leaf of permitted) expect(leaf.inputs).toEqual([]);
   });
 
@@ -469,5 +501,4 @@ describe('policy table against the router', () => {
       expect(catalog).not.toHaveProperty([path, 'debug']);
     }
   });
-
 });

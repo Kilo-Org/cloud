@@ -339,24 +339,31 @@ type BatchItem = {
     };
   };
 };
-test.each(UTS_SCOPE_SAMPLES)('%s admits its procedure and rejects another scope', async (scope, path) => {
-  useRegisteredPolicy();
-  const subject = crypto.randomUUID();
-  // Stop at the post-verification account lookup. Some procedures have real side effects.
-  mockFailingAccountReads.add(subject);
-  const claims = { sub: subject, client_id: KILO_MOBILE_CLIENT_ID, sid: crypto.randomUUID() };
-  const call = (token: string) => rootRouter._def.procedures[path]?._def.type === 'mutation'
-    ? trpcPostBatch([path], [null], token)
-    : trpcBatch([path], token);
-  const allowed = await call(await policyFixture.token({ ...claims, scope }));
-  expect(allowed.status).toBe(503);
-  expect(allowed.headers.get('retry-after')).not.toBeNull();
-  const wrong = scope === KILO_API_UTS_SCOPES.profileRead ? KILO_API_UTS_SCOPES.modelsRead : KILO_API_UTS_SCOPES.profileRead;
-  const refused = await call(await policyFixture.token({ ...claims, scope: wrong }));
-  expect(refused.status).toBe(403);
-  const [item] = (await refused.json()) as BatchItem[];
-  expect(item?.error?.data?.bearerRefusal).toEqual({ error: 'insufficient_scope', scope });
-});
+test.each(UTS_SCOPE_SAMPLES)(
+  '%s admits its procedure and rejects another scope',
+  async (scope, path) => {
+    useRegisteredPolicy();
+    const subject = crypto.randomUUID();
+    // Stop at the post-verification account lookup. Some procedures have real side effects.
+    mockFailingAccountReads.add(subject);
+    const claims = { sub: subject, client_id: KILO_MOBILE_CLIENT_ID, sid: crypto.randomUUID() };
+    const call = (token: string) =>
+      rootRouter._def.procedures[path]?._def.type === 'mutation'
+        ? trpcPostBatch([path], [null], token)
+        : trpcBatch([path], token);
+    const allowed = await call(await policyFixture.token({ ...claims, scope }));
+    expect(allowed.status).toBe(503);
+    expect(allowed.headers.get('retry-after')).not.toBeNull();
+    const wrong =
+      scope === KILO_API_UTS_SCOPES.profileRead
+        ? KILO_API_UTS_SCOPES.modelsRead
+        : KILO_API_UTS_SCOPES.profileRead;
+    const refused = await call(await policyFixture.token({ ...claims, scope: wrong }));
+    expect(refused.status).toBe(403);
+    const [item] = (await refused.json()) as BatchItem[];
+    expect(item?.error?.data?.bearerRefusal).toEqual({ error: 'insufficient_scope', scope });
+  }
+);
 
 test('an undeclared procedure refuses a signed UTS bearer without running it', async () => {
   const user = await insertTestUser();
@@ -365,7 +372,6 @@ test('an undeclared procedure refuses a signed UTS bearer without running it', a
   expect(response.status).toBe(401);
   expect(mockVerifierState).not.toHaveBeenCalled();
 });
-
 
 test('hosted organization inventory distinguishes a nonmember from an invalid sign-in', async () => {
   useRegisteredPolicy();
@@ -1433,7 +1439,10 @@ describe('/api/trpc with a UTS token on the Chat model preferences', () => {
       await fixture.token({
         sub: user.id,
         scope,
-        client_id: scope === KILO_API_UTS_SCOPES.modelsRead ? KILO_MOBILE_CLIENT_ID : KILO_EXTENSION_CLIENT_ID,
+        client_id:
+          scope === KILO_API_UTS_SCOPES.modelsRead
+            ? KILO_MOBILE_CLIENT_ID
+            : KILO_EXTENSION_CLIENT_ID,
         sid: crypto.randomUUID(),
       })
     );

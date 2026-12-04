@@ -230,62 +230,65 @@ async function listOwnedReports(input: {
 export const moderationRouter = createTRPCRouter({
   reportContent: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
-    .input(ReportContentInput).mutation(async ({ ctx, input }) => {
-    const [row] = await db
-      .insert(content_moderation_reports)
-      .values({
-        kilo_user_id: ctx.user.id,
-        surface: input.surface,
-        target_kind: input.targetKind,
-        target_id: input.targetId,
-        model_id: input.modelId ?? null,
-        session_id: input.sessionId ?? null,
-        reason: input.reason,
-        context_json: input.context,
-      })
-      .returning({ receipt_id: content_moderation_reports.receipt_id });
+    .input(ReportContentInput)
+    .mutation(async ({ ctx, input }) => {
+      const [row] = await db
+        .insert(content_moderation_reports)
+        .values({
+          kilo_user_id: ctx.user.id,
+          surface: input.surface,
+          target_kind: input.targetKind,
+          target_id: input.targetId,
+          model_id: input.modelId ?? null,
+          session_id: input.sessionId ?? null,
+          reason: input.reason,
+          context_json: input.context,
+        })
+        .returning({ receipt_id: content_moderation_reports.receipt_id });
 
-    if (!row) {
-      throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'report_insert_failed' });
-    }
+      if (!row) {
+        throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'report_insert_failed' });
+      }
 
-    return { receiptId: row.receipt_id, triageStatus: 'received' as const };
-  }),
+      return { receiptId: row.receipt_id, triageStatus: 'received' as const };
+    }),
 
   reportUser: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
-    .input(ReportUserInput).mutation(async ({ ctx, input }) => {
-    const [row] = await db
-      .insert(content_moderation_reports)
-      .values({
-        kilo_user_id: ctx.user.id,
-        surface: 'pr_discussion_user',
-        target_kind: 'user',
-        target_id: input.targetId,
-        reason: input.reason,
-        context_json: {},
-      })
-      .returning({ receipt_id: content_moderation_reports.receipt_id });
+    .input(ReportUserInput)
+    .mutation(async ({ ctx, input }) => {
+      const [row] = await db
+        .insert(content_moderation_reports)
+        .values({
+          kilo_user_id: ctx.user.id,
+          surface: 'pr_discussion_user',
+          target_kind: 'user',
+          target_id: input.targetId,
+          reason: input.reason,
+          context_json: {},
+        })
+        .returning({ receipt_id: content_moderation_reports.receipt_id });
 
-    if (!row) {
-      throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'report_insert_failed' });
-    }
+      if (!row) {
+        throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'report_insert_failed' });
+      }
 
-    return { receiptId: row.receipt_id, triageStatus: 'received' as const };
-  }),
+      return { receiptId: row.receipt_id, triageStatus: 'received' as const };
+    }),
 
   getReportReceipt: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityRead })
-    .input(ReceiptInput).query(async ({ ctx, input }) => {
-    const row = await getOwnedReport(input.receiptId, ctx.user.id);
-    return {
-      receiptId: row.receipt_id,
-      targetKind: row.target_kind,
-      reason: row.reason,
-      triageStatus: row.triage_status,
-      appealStatus: row.appeal_status,
-    };
-  }),
+    .input(ReceiptInput)
+    .query(async ({ ctx, input }) => {
+      const row = await getOwnedReport(input.receiptId, ctx.user.id);
+      return {
+        receiptId: row.receipt_id,
+        targetKind: row.target_kind,
+        reason: row.reason,
+        triageStatus: row.triage_status,
+        appealStatus: row.appeal_status,
+      };
+    }),
 
   listReportReceipts: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityRead })
@@ -302,135 +305,144 @@ export const moderationRouter = createTRPCRouter({
 
   appealReport: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
-    .input(AppealInput).mutation(async ({ ctx, input }) => {
-    const row = await getOwnedReport(input.receiptId, ctx.user.id);
+    .input(AppealInput)
+    .mutation(async ({ ctx, input }) => {
+      const row = await getOwnedReport(input.receiptId, ctx.user.id);
 
-    const appealable =
-      row.appeal_status === 'none' &&
-      (row.triage_status === 'actioned' || row.triage_status === 'rejected');
-    if (!appealable) {
-      throw new TRPCError({ code: 'BAD_REQUEST', message: 'appeal_not_allowed' });
-    }
+      const appealable =
+        row.appeal_status === 'none' &&
+        (row.triage_status === 'actioned' || row.triage_status === 'rejected');
+      if (!appealable) {
+        throw new TRPCError({ code: 'BAD_REQUEST', message: 'appeal_not_allowed' });
+      }
 
-    await db
-      .update(content_moderation_reports)
-      .set({ appeal_status: 'submitted' })
-      .where(eq(content_moderation_reports.receipt_id, input.receiptId));
+      await db
+        .update(content_moderation_reports)
+        .set({ appeal_status: 'submitted' })
+        .where(eq(content_moderation_reports.receipt_id, input.receiptId));
 
-    return { appealStatus: 'submitted' as const };
-  }),
+      return { appealStatus: 'submitted' as const };
+    }),
 
   blockUser: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
-    .input(HiddenUserInput).mutation(async ({ ctx, input }) => {
-    await assertNotSelf(ctx.user.id, input.githubLogin);
-    await db
-      .insert(user_moderation_blocks)
-      .values({
-        blocker_user_id: ctx.user.id,
-        blocked_github_login: input.githubLogin.toLowerCase(),
-      })
-      .onConflictDoNothing();
-    return { ok: true };
-  }),
+    .input(HiddenUserInput)
+    .mutation(async ({ ctx, input }) => {
+      await assertNotSelf(ctx.user.id, input.githubLogin);
+      await db
+        .insert(user_moderation_blocks)
+        .values({
+          blocker_user_id: ctx.user.id,
+          blocked_github_login: input.githubLogin.toLowerCase(),
+        })
+        .onConflictDoNothing();
+      return { ok: true };
+    }),
 
   unblockUser: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
-    .input(HiddenUserInput).mutation(async ({ ctx, input }) => {
-    await db
-      .delete(user_moderation_blocks)
-      .where(
-        and(
-          eq(user_moderation_blocks.blocker_user_id, ctx.user.id),
-          eq(user_moderation_blocks.blocked_github_login, input.githubLogin.toLowerCase())
-        )
-      );
-    return { ok: true };
-  }),
+    .input(HiddenUserInput)
+    .mutation(async ({ ctx, input }) => {
+      await db
+        .delete(user_moderation_blocks)
+        .where(
+          and(
+            eq(user_moderation_blocks.blocker_user_id, ctx.user.id),
+            eq(user_moderation_blocks.blocked_github_login, input.githubLogin.toLowerCase())
+          )
+        );
+      return { ok: true };
+    }),
 
   muteUser: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
-    .input(HiddenUserInput).mutation(async ({ ctx, input }) => {
-    await assertNotSelf(ctx.user.id, input.githubLogin);
-    await db
-      .insert(user_moderation_mutes)
-      .values({ blocker_user_id: ctx.user.id, muted_github_login: input.githubLogin.toLowerCase() })
-      .onConflictDoNothing();
-    return { ok: true };
-  }),
+    .input(HiddenUserInput)
+    .mutation(async ({ ctx, input }) => {
+      await assertNotSelf(ctx.user.id, input.githubLogin);
+      await db
+        .insert(user_moderation_mutes)
+        .values({
+          blocker_user_id: ctx.user.id,
+          muted_github_login: input.githubLogin.toLowerCase(),
+        })
+        .onConflictDoNothing();
+      return { ok: true };
+    }),
 
   unmuteUser: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
-    .input(HiddenUserInput).mutation(async ({ ctx, input }) => {
-    await db
-      .delete(user_moderation_mutes)
-      .where(
-        and(
-          eq(user_moderation_mutes.blocker_user_id, ctx.user.id),
-          eq(user_moderation_mutes.muted_github_login, input.githubLogin.toLowerCase())
-        )
-      );
-    return { ok: true };
-  }),
+    .input(HiddenUserInput)
+    .mutation(async ({ ctx, input }) => {
+      await db
+        .delete(user_moderation_mutes)
+        .where(
+          and(
+            eq(user_moderation_mutes.blocker_user_id, ctx.user.id),
+            eq(user_moderation_mutes.muted_github_login, input.githubLogin.toLowerCase())
+          )
+        );
+      return { ok: true };
+    }),
 
   listHiddenUsers: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityRead })
     .query(async ({ ctx }) => {
-    const [blocks, mutes] = await Promise.all([
-      db
-        .select({ login: user_moderation_blocks.blocked_github_login })
-        .from(user_moderation_blocks)
-        .where(eq(user_moderation_blocks.blocker_user_id, ctx.user.id)),
-      db
-        .select({ login: user_moderation_mutes.muted_github_login })
-        .from(user_moderation_mutes)
-        .where(eq(user_moderation_mutes.blocker_user_id, ctx.user.id)),
-    ]);
-    return {
-      blockedLogins: blocks.map(b => b.login),
-      mutedLogins: mutes.map(m => m.login),
-    };
-  }),
+      const [blocks, mutes] = await Promise.all([
+        db
+          .select({ login: user_moderation_blocks.blocked_github_login })
+          .from(user_moderation_blocks)
+          .where(eq(user_moderation_blocks.blocker_user_id, ctx.user.id)),
+        db
+          .select({ login: user_moderation_mutes.muted_github_login })
+          .from(user_moderation_mutes)
+          .where(eq(user_moderation_mutes.blocker_user_id, ctx.user.id)),
+      ]);
+      return {
+        blockedLogins: blocks.map(b => b.login),
+        mutedLogins: mutes.map(m => m.login),
+      };
+    }),
 
   getTermsStatus: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityRead })
     .query(async ({ ctx }) => {
-    const [row] = await db
-      .select()
-      .from(user_terms_acceptances)
-      .where(
-        and(
-          eq(user_terms_acceptances.kilo_user_id, ctx.user.id),
-          eq(user_terms_acceptances.terms_version, CURRENT_UGC_TERMS_VERSION)
-        )
-      );
-    return {
-      currentVersion: CURRENT_UGC_TERMS_VERSION,
-      acceptedVersion: row?.terms_version ?? null,
-      accepted: row != null,
-      agePosture: row?.age_posture ?? null,
-    };
-  }),
+      const [row] = await db
+        .select()
+        .from(user_terms_acceptances)
+        .where(
+          and(
+            eq(user_terms_acceptances.kilo_user_id, ctx.user.id),
+            eq(user_terms_acceptances.terms_version, CURRENT_UGC_TERMS_VERSION)
+          )
+        );
+      return {
+        currentVersion: CURRENT_UGC_TERMS_VERSION,
+        acceptedVersion: row?.terms_version ?? null,
+        accepted: row != null,
+        agePosture: row?.age_posture ?? null,
+      };
+    }),
 
   acceptTerms: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
-    .input(AcceptTermsInput).mutation(async ({ ctx, input }) => {
-    if (input.version !== CURRENT_UGC_TERMS_VERSION || input.agePosture !== UGC_AGE_POSTURE) {
-      throw new TRPCError({ code: 'BAD_REQUEST', message: 'invalid_terms' });
-    }
+    .input(AcceptTermsInput)
+    .mutation(async ({ ctx, input }) => {
+      if (input.version !== CURRENT_UGC_TERMS_VERSION || input.agePosture !== UGC_AGE_POSTURE) {
+        throw new TRPCError({ code: 'BAD_REQUEST', message: 'invalid_terms' });
+      }
 
-    await db
-      .insert(user_terms_acceptances)
-      .values({
-        kilo_user_id: ctx.user.id,
-        terms_version: input.version,
-        age_posture: input.agePosture,
-      })
-      .onConflictDoUpdate({
-        target: [user_terms_acceptances.kilo_user_id, user_terms_acceptances.terms_version],
-        set: { age_posture: input.agePosture, accepted_at: sql`now()` },
-      });
+      await db
+        .insert(user_terms_acceptances)
+        .values({
+          kilo_user_id: ctx.user.id,
+          terms_version: input.version,
+          age_posture: input.agePosture,
+        })
+        .onConflictDoUpdate({
+          target: [user_terms_acceptances.kilo_user_id, user_terms_acceptances.terms_version],
+          set: { age_posture: input.agePosture, accepted_at: sql`now()` },
+        });
 
-    return { ok: true };
-  }),
+      return { ok: true };
+    }),
 });

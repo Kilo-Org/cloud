@@ -198,9 +198,9 @@ export const personalReviewAgentRouter = createTRPCRouter({
   getGitHubStatus: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
     .query(async ({ ctx }) => {
-    const owner = { type: 'user' as const, id: ctx.user.id, userId: ctx.user.id };
-    return await getGitHubConnectionStatusForOwner(owner);
-  }),
+      const owner = { type: 'user' as const, id: ctx.user.id, userId: ctx.user.id };
+      return await getGitHubConnectionStatusForOwner(owner);
+    }),
 
   /**
    * List GitHub repositories accessible by the user's personal GitHub integration
@@ -218,64 +218,64 @@ export const personalReviewAgentRouter = createTRPCRouter({
   getGitLabStatus: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
     .query(async ({ ctx }) => {
-    const owner = { type: 'user' as const, id: ctx.user.id, userId: ctx.user.id };
-    const integration = await getIntegrationForOwner(owner, PLATFORM.GITLAB);
+      const owner = { type: 'user' as const, id: ctx.user.id, userId: ctx.user.id };
+      const integration = await getIntegrationForOwner(owner, PLATFORM.GITLAB);
 
-    // An existing row that cannot serve a review is a different state from
-    // "never connected": the account already authorized this integration, so
-    // the connect gate must explain that the connection has to be
-    // re-authorized instead of asking for a first-time connect that the user
-    // already completed.
-    if (!integration) {
+      // An existing row that cannot serve a review is a different state from
+      // "never connected": the account already authorized this integration, so
+      // the connect gate must explain that the connection has to be
+      // re-authorized instead of asking for a first-time connect that the user
+      // already completed.
+      if (!integration) {
+        return {
+          connected: false,
+          reconnectRequired: false,
+          integration: null,
+        };
+      }
+
+      if (integration.integration_status !== 'active') {
+        return {
+          connected: false,
+          reconnectRequired: true,
+          integration: null,
+        };
+      }
+
+      // The row being active says nothing about the stored credential. Ask the
+      // token service to resolve it, exactly as a review read would, so an
+      // expired or revoked credential reports as not connected instead of
+      // sending the settings surface into review-only content.
+      if (
+        !(await isGitLabCredentialConnected(integration, {
+          userId: ctx.user.id,
+        }))
+      ) {
+        return {
+          connected: false,
+          reconnectRequired: true,
+          integration: null,
+        };
+      }
+
+      // NOTE: The webhook secret is intentionally NOT returned here. The
+      // previous shape leaked it on every status read (self-only, but still
+      // a status-read leak). The secret is now surfaced only via the
+      // self-gated `gitlab.regenerateWebhookSecret` mutation (returned
+      // once, on demand). See P1-D-32.
+      const metadata = integration.metadata as Record<string, unknown> | null;
+
       return {
-        connected: false,
+        connected: true,
         reconnectRequired: false,
-        integration: null,
+        integration: {
+          accountLogin: integration.platform_account_login,
+          repositorySelection: integration.repository_access,
+          installedAt: integration.installed_at,
+          instanceUrl: (metadata?.gitlab_instance_url as string) || 'https://gitlab.com',
+        },
       };
-    }
-
-    if (integration.integration_status !== 'active') {
-      return {
-        connected: false,
-        reconnectRequired: true,
-        integration: null,
-      };
-    }
-
-    // The row being active says nothing about the stored credential. Ask the
-    // token service to resolve it, exactly as a review read would, so an
-    // expired or revoked credential reports as not connected instead of
-    // sending the settings surface into review-only content.
-    if (
-      !(await isGitLabCredentialConnected(integration, {
-        userId: ctx.user.id,
-      }))
-    ) {
-      return {
-        connected: false,
-        reconnectRequired: true,
-        integration: null,
-      };
-    }
-
-    // NOTE: The webhook secret is intentionally NOT returned here. The
-    // previous shape leaked it on every status read (self-only, but still
-    // a status-read leak). The secret is now surfaced only via the
-    // self-gated `gitlab.regenerateWebhookSecret` mutation (returned
-    // once, on demand). See P1-D-32.
-    const metadata = integration.metadata as Record<string, unknown> | null;
-
-    return {
-      connected: true,
-      reconnectRequired: false,
-      integration: {
-        accountLogin: integration.platform_account_login,
-        repositorySelection: integration.repository_access,
-        installedAt: integration.installed_at,
-        instanceUrl: (metadata?.gitlab_instance_url as string) || 'https://gitlab.com',
-      },
-    };
-  }),
+    }),
 
   /**
    * List GitLab repositories accessible by the user's personal GitLab integration

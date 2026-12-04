@@ -146,7 +146,6 @@ describe('the UTS scope registry', () => {
     });
   });
 
-
   it.each(['kilo-cli', 'kilo-mobile', 'kilo-extension'])(
     'keeps direct inference grant issuance for %s',
     clientId => {

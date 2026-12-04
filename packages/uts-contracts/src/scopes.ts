@@ -262,7 +262,6 @@ export type KiloApiUtsScope =
   | typeof KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE
   | typeof KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE;
 
-
 /**
  * The web app's Kilo Chat credential: the browser session mints it for the Kilo Chat service
  * origin, and that service takes it on every chat read and write.
@@ -556,14 +555,22 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     requiresSession: true,
   }),
   'kilo-api:exa.search': kiloApiSessionScope(CLI, MOBILE, EXTENSION),
-  'kilo-api:cloud-agent.sessions.read': firstPartyScope(KILO_API_AUDIENCE, [EXTENSION, MOBILE, CLI], {
-    requiresSession: true,
-  }),
+  'kilo-api:cloud-agent.sessions.read': firstPartyScope(
+    KILO_API_AUDIENCE,
+    [EXTENSION, MOBILE, CLI],
+    {
+      requiresSession: true,
+    }
+  ),
   // Effectful history hydration stays separate from passive session reads.
-  'kilo-api:cloud-agent.session-history.hydrate': firstPartyScope(KILO_API_AUDIENCE, [MOBILE, EXTENSION], {
-    requiresSession: true,
-    accountOnly: true,
-  }),
+  'kilo-api:cloud-agent.session-history.hydrate': firstPartyScope(
+    KILO_API_AUDIENCE,
+    [MOBILE, EXTENSION],
+    {
+      requiresSession: true,
+      accountOnly: true,
+    }
+  ),
   'kilo-api:cloud-agent.sessions.write': firstPartyScope(KILO_API_AUDIENCE, [EXTENSION, MOBILE], {
     requiresSession: true,
     delegatesTo: [KILO_GATEWAY_INFERENCE_SCOPE],
@@ -571,10 +578,14 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   [KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE]: firstPartyScope(KILO_API_AUDIENCE, [MOBILE], {
     requiresSession: true,
   }),
-  'kilo-api:cloud-agent.repositories.read': firstPartyScope(KILO_API_AUDIENCE, [CLI, MOBILE, EXTENSION], {
-    requiresSession: true,
-    accountOnly: true,
-  }),
+  'kilo-api:cloud-agent.repositories.read': firstPartyScope(
+    KILO_API_AUDIENCE,
+    [CLI, MOBILE, EXTENSION],
+    {
+      requiresSession: true,
+      accountOnly: true,
+    }
+  ),
   // A Cloud Agent runtime's read of its one organization's model catalog: minted only by the
   // worktree runtime exchange for a stored org-bound runtime parent, never by a grant or a PAT, so
   // it lists no OAuth client. The receiver binds the route's organization and live membership.

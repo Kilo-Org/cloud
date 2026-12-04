@@ -578,7 +578,10 @@ export const activeSessionsRouter = createTRPCRouter({
    * so it belongs on a mutation.
    */
   createWebTicket: baseProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite, utsAlternate: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
+    .meta({
+      uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+      utsAlternate: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+    })
     .mutation(({ ctx }) => mintRelayTicket(ctx)),
 
   /**
@@ -689,126 +692,126 @@ export const activeSessionsRouter = createTRPCRouter({
   listInstances: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
     .query(async ({ ctx }) => {
-    const workerUrl = sessionIngestWorkerUrl();
-    const utsArm = liveInstancesReadIssuer() === 'uts' && ctx.interactiveUtsBrowser === true;
-    // One budget covers the authorization work, the Worker fetch and the body read: a slow mint
-    // must not add a second upstream window to the poll.
-    const startedAt = Date.now();
-    const budgetSignal = AbortSignal.timeout(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
-    // What is left of the one budget: a worker that stalls mid-body cannot hold the poll open.
-    const remainingBudgetMs = () => CONTROL_PLANE_UPSTREAM_BUDGET_MS - (Date.now() - startedAt);
-    const token = utsArm
-      ? (
-          await mintSessionIngestBrowserToken(
-            ctx,
-            SESSION_INGEST_INSTANCES_READ_SCOPE,
-            budgetSignal
-          )
-        ).token
-      : await generateBoundedInternalServiceToken(ctx.user.id, {
-          audience: SESSION_INGEST_AUDIENCE,
-          expiresIn: 60 * 60,
-        });
-    const url = `${workerUrl}/api/instances/active`;
+      const workerUrl = sessionIngestWorkerUrl();
+      const utsArm = liveInstancesReadIssuer() === 'uts' && ctx.interactiveUtsBrowser === true;
+      // One budget covers the authorization work, the Worker fetch and the body read: a slow mint
+      // must not add a second upstream window to the poll.
+      const startedAt = Date.now();
+      const budgetSignal = AbortSignal.timeout(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
+      // What is left of the one budget: a worker that stalls mid-body cannot hold the poll open.
+      const remainingBudgetMs = () => CONTROL_PLANE_UPSTREAM_BUDGET_MS - (Date.now() - startedAt);
+      const token = utsArm
+        ? (
+            await mintSessionIngestBrowserToken(
+              ctx,
+              SESSION_INGEST_INSTANCES_READ_SCOPE,
+              budgetSignal
+            )
+          ).token
+        : await generateBoundedInternalServiceToken(ctx.user.id, {
+            audience: SESSION_INGEST_AUDIENCE,
+            expiresIn: 60 * 60,
+          });
+      const url = `${workerUrl}/api/instances/active`;
 
-    let response: Response;
-    try {
-      response = await fetchWithinBudget(
-        url,
-        {
-          headers: { Authorization: `Bearer ${token}` },
-          signal: budgetSignal,
-          ...(utsArm ? { redirect: 'error' as const } : {}),
-        },
-        { budgetMs: Math.max(0, remainingBudgetMs()) }
-      );
-    } catch (error) {
-      // A worker that cannot be reached, or outlives the budget, is retryable:
-      // the caller retries this code instead of treating it as a final fault.
-      if (error instanceof ServiceFetchTimeoutError) logUpstreamTimeout(error, 'instances');
-      else console.warn('[active-sessions.instances] fetch error:', error);
-      throw new TRPCError({
-        code: 'SERVICE_UNAVAILABLE',
-        message: 'Session ingest is unavailable',
-        cause: error,
-      });
-    }
-
-    if (!response.ok) {
-      if (response.status === 503 || response.status === 504) {
-        // The worker reports a retryable condition with 503/504, and that is
-        // already known from the status line. Answer it before touching the
-        // body: a worker that sends the status and then stalls the body must
-        // not hold the poll for the rest of the budget to report an error the
-        // code already knows. Keep it retryable instead of flattening it into a
-        // gateway error the client would treat as final.
-        //
-        // The body is never read, so it is released here: an unread body must
-        // not stay checked out on a polled query, where every poll against a
-        // stuck worker would pin another connection.
-        await response.body?.cancel().catch(() => undefined);
-        console.warn(
-          `[active-sessions.instances] non-2xx: ${response.status} ${response.statusText}`
+      let response: Response;
+      try {
+        response = await fetchWithinBudget(
+          url,
+          {
+            headers: { Authorization: `Bearer ${token}` },
+            signal: budgetSignal,
+            ...(utsArm ? { redirect: 'error' as const } : {}),
+          },
+          { budgetMs: Math.max(0, remainingBudgetMs()) }
         );
+      } catch (error) {
+        // A worker that cannot be reached, or outlives the budget, is retryable:
+        // the caller retries this code instead of treating it as a final fault.
+        if (error instanceof ServiceFetchTimeoutError) logUpstreamTimeout(error, 'instances');
+        else console.warn('[active-sessions.instances] fetch error:', error);
         throw new TRPCError({
           code: 'SERVICE_UNAVAILABLE',
           message: 'Session ingest is unavailable',
+          cause: error,
         });
       }
-      // Every other non-2xx is unclassified text. Read a bounded excerpt of it
-      // inside what the headers left of the budget — never the whole payload on
-      // a polled procedure — and report the failure as a bad gateway.
-      let excerpt: string | null = null;
+
+      if (!response.ok) {
+        if (response.status === 503 || response.status === 504) {
+          // The worker reports a retryable condition with 503/504, and that is
+          // already known from the status line. Answer it before touching the
+          // body: a worker that sends the status and then stalls the body must
+          // not hold the poll for the rest of the budget to report an error the
+          // code already knows. Keep it retryable instead of flattening it into a
+          // gateway error the client would treat as final.
+          //
+          // The body is never read, so it is released here: an unread body must
+          // not stay checked out on a polled query, where every poll against a
+          // stuck worker would pin another connection.
+          await response.body?.cancel().catch(() => undefined);
+          console.warn(
+            `[active-sessions.instances] non-2xx: ${response.status} ${response.statusText}`
+          );
+          throw new TRPCError({
+            code: 'SERVICE_UNAVAILABLE',
+            message: 'Session ingest is unavailable',
+          });
+        }
+        // Every other non-2xx is unclassified text. Read a bounded excerpt of it
+        // inside what the headers left of the budget — never the whole payload on
+        // a polled procedure — and report the failure as a bad gateway.
+        let excerpt: string | null = null;
+        try {
+          // The cap is the excerpt length itself, so a long error page is neither
+          // buffered to its end nor sliced after the fact.
+          const text = await readTextWithinBudget(
+            response,
+            remainingBudgetMs(),
+            CONTROL_PLANE_UPSTREAM_BUDGET_MS,
+            INSTANCE_ERROR_LOG_EXCERPT_CHARS
+          );
+          // The first INSTANCE_ERROR_LOG_EXCERPT_CHARS characters of the upstream
+          // error body, whatever its content type.
+          excerpt = text;
+        } catch {
+          // A body that outlives the budget adds no note; the status below is the
+          // whole report.
+        }
+        console.warn(
+          `[active-sessions.instances] non-2xx: ${response.status} ${response.statusText}`,
+          ...(excerpt === null ? [] : [excerpt])
+        );
+        throw new TRPCError({
+          code: 'BAD_GATEWAY',
+          message: `Session ingest worker returned ${response.status}`,
+        });
+      }
+
+      let raw: unknown;
       try {
-        // The cap is the excerpt length itself, so a long error page is neither
-        // buffered to its end nor sliced after the fact.
-        const text = await readTextWithinBudget(
+        raw = await readJsonWithinBudget(
           response,
           remainingBudgetMs(),
-          CONTROL_PLANE_UPSTREAM_BUDGET_MS,
-          INSTANCE_ERROR_LOG_EXCERPT_CHARS
+          CONTROL_PLANE_UPSTREAM_BUDGET_MS
         );
-        // The first INSTANCE_ERROR_LOG_EXCERPT_CHARS characters of the upstream
-        // error body, whatever its content type.
-        excerpt = text;
-      } catch {
-        // A body that outlives the budget adds no note; the status below is the
-        // whole report.
+      } catch (error) {
+        // A stalled body is the same transport failure the fetch raises; a body
+        // that arrived but is not JSON is a bad gateway answer.
+        if (error instanceof ServiceFetchTimeoutError) logUpstreamTimeout(error, 'instances');
+        else console.warn('[active-sessions.instances] body read failed:', error);
+        throw bodyReadFailureError(error, 'Invalid instance response from session ingest');
       }
-      console.warn(
-        `[active-sessions.instances] non-2xx: ${response.status} ${response.statusText}`,
-        ...(excerpt === null ? [] : [excerpt])
-      );
-      throw new TRPCError({
-        code: 'BAD_GATEWAY',
-        message: `Session ingest worker returned ${response.status}`,
-      });
-    }
-
-    let raw: unknown;
-    try {
-      raw = await readJsonWithinBudget(
-        response,
-        remainingBudgetMs(),
-        CONTROL_PLANE_UPSTREAM_BUDGET_MS
-      );
-    } catch (error) {
-      // A stalled body is the same transport failure the fetch raises; a body
-      // that arrived but is not JSON is a bad gateway answer.
-      if (error instanceof ServiceFetchTimeoutError) logUpstreamTimeout(error, 'instances');
-      else console.warn('[active-sessions.instances] body read failed:', error);
-      throw bodyReadFailureError(error, 'Invalid instance response from session ingest');
-    }
-    const parsed = connectedInstancesResponseSchema.safeParse(raw);
-    if (!parsed.success) {
-      throw new TRPCError({
-        code: 'BAD_GATEWAY',
-        message: 'Invalid instance response from session ingest',
-        cause: parsed.error,
-      });
-    }
-    return parsed.data;
-  }),
+      const parsed = connectedInstancesResponseSchema.safeParse(raw);
+      if (!parsed.success) {
+        throw new TRPCError({
+          code: 'BAD_GATEWAY',
+          message: 'Invalid instance response from session ingest',
+          cause: parsed.error,
+        });
+      }
+      return parsed.data;
+    }),
 
   /**
    * One exact tenant's live roster: personal when `organizationId` is null, or

@@ -84,7 +84,10 @@ function invokePolicy(info: ControlPlaneRequestInfo | undefined): KiloApiUtsPoli
 /** Whether every call of this request is a target-bound Cloud Agent organization procedure. */
 function kiloApiUtsProcedureIsTargetBound(info: ControlPlaneRequestInfo | undefined): boolean {
   const calls = info?.calls ?? [];
-  return calls.length > 0 && calls.every(({ path }) => procedureMeta(path)?.utsOrganizationBound === true);
+  return (
+    calls.length > 0 &&
+    calls.every(({ path }) => procedureMeta(path)?.utsOrganizationBound === true)
+  );
 }
 
 /**

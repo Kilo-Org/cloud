@@ -1457,50 +1457,121 @@ export const kiloPassRouter = createTRPCRouter({
 
   getState: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
-    .output(GetStateOutputSchema).query(async ({ ctx }) => {
-    const subscriptionBase = await getKiloPassStateForUser(db, ctx.user.id);
-    if (!subscriptionBase) {
-      return {
-        subscription: null,
-        isEligibleForFirstMonthPromo: true,
-      };
-    }
+    .output(GetStateOutputSchema)
+    .query(async ({ ctx }) => {
+      const subscriptionBase = await getKiloPassStateForUser(db, ctx.user.id);
+      if (!subscriptionBase) {
+        return {
+          subscription: null,
+          isEligibleForFirstMonthPromo: true,
+        };
+      }
 
-    // A pass that already ended is final: the stored status and end date are
-    // the whole answer, and no provider read can revive it. Reading the
-    // provider here turned a lapsed pass into a load error whenever that read
-    // failed, so every terminal state answers before the provider is touched.
-    if (isStripeSubscriptionEnded(subscriptionBase.status)) {
-      return {
-        subscription: await buildEndedKiloPassSubscriptionState({
+      // A pass that already ended is final: the stored status and end date are
+      // the whole answer, and no provider read can revive it. Reading the
+      // provider here turned a lapsed pass into a load error whenever that read
+      // failed, so every terminal state answers before the provider is touched.
+      if (isStripeSubscriptionEnded(subscriptionBase.status)) {
+        return {
+          subscription: await buildEndedKiloPassSubscriptionState({
+            kiloUserId: ctx.user.id,
+            subscription: subscriptionBase,
+            status: subscriptionBase.status,
+          }),
+          isEligibleForFirstMonthPromo: false,
+        };
+      }
+
+      if (subscriptionBase.paymentProvider !== KiloPassPaymentProvider.Stripe) {
+        const latestStorePurchase = await db.query.kilo_pass_store_purchases.findFirst({
+          where: and(
+            eq(
+              kilo_pass_store_purchases.kilo_pass_subscription_id,
+              subscriptionBase.subscriptionId
+            ),
+            eq(kilo_pass_store_purchases.payment_provider, subscriptionBase.paymentProvider)
+          ),
+          orderBy: desc(kilo_pass_store_purchases.purchased_at),
+        });
+        const nextBillingAt =
+          normalizeTimestampToIso(latestStorePurchase?.expires_at) ??
+          getNextBillingAtFromSubscriptionStart(subscriptionBase);
+        const nowUtc = dayjs().utc();
+        const nowIso = nowUtc.toISOString();
+        const subscription = await buildActiveKiloPassSubscriptionState({
           kiloUserId: ctx.user.id,
           subscription: subscriptionBase,
-          status: subscriptionBase.status,
-        }),
-        isEligibleForFirstMonthPromo: false,
-      };
-    }
+          periodStartIso:
+            normalizeTimestampToIso(latestStorePurchase?.purchased_at) ??
+            subscriptionBase.startedAt ??
+            nowIso,
+          spendEndExclusiveIso: nowIso,
+          nextBillingAt,
+          nowUtc,
+        });
 
-    if (subscriptionBase.paymentProvider !== KiloPassPaymentProvider.Stripe) {
-      const latestStorePurchase = await db.query.kilo_pass_store_purchases.findFirst({
-        where: and(
-          eq(kilo_pass_store_purchases.kilo_pass_subscription_id, subscriptionBase.subscriptionId),
-          eq(kilo_pass_store_purchases.payment_provider, subscriptionBase.paymentProvider)
-        ),
-        orderBy: desc(kilo_pass_store_purchases.purchased_at),
-      });
-      const nextBillingAt =
-        normalizeTimestampToIso(latestStorePurchase?.expires_at) ??
-        getNextBillingAtFromSubscriptionStart(subscriptionBase);
+        return {
+          subscription,
+          isEligibleForFirstMonthPromo: false,
+        };
+      }
+
+      assertStripeManagedSubscription(subscriptionBase);
+
+      const stripeCustomerId = ctx.user.stripe_customer_id;
+      if (!stripeCustomerId) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: 'Missing Stripe customer for user.',
+        });
+      }
+
+      const stripe = await getStripeClient();
+      const stripeSubscription = await stripe.subscriptions.retrieve(
+        subscriptionBase.stripeSubscriptionId
+      );
+
+      if (isStripeSubscriptionEnded(stripeSubscription.status)) {
+        return {
+          subscription: await buildEndedKiloPassSubscriptionState({
+            kiloUserId: ctx.user.id,
+            subscription: subscriptionBase,
+            status: stripeSubscription.status,
+            providerEndedAt: getStripeReportedEndedAtIso(stripeSubscription),
+          }),
+          isEligibleForFirstMonthPromo: false,
+        };
+      }
+
+      const periodEndSeconds = getStripePeriodEndSeconds(stripeSubscription);
+      if (typeof periodEndSeconds !== 'number') {
+        throw new KiloPassError(
+          `Stripe subscription missing billing period end: subscription=${stripeSubscription.id} status=${stripeSubscription.status}`,
+          {
+            kilo_user_id: ctx.user.id,
+            stripe_subscription_id: stripeSubscription.id,
+          }
+        );
+      }
+
+      const periodStartSeconds = getStripePeriodStartSeconds(stripeSubscription);
+      if (typeof periodStartSeconds !== 'number') {
+        throw new KiloPassError(
+          `Stripe subscription missing billing period start: subscription=${stripeSubscription.id} status=${stripeSubscription.status}`,
+          {
+            kilo_user_id: ctx.user.id,
+            stripe_subscription_id: stripeSubscription.id,
+          }
+        );
+      }
+
+      const nextBillingAt = secondsToIso(periodEndSeconds);
       const nowUtc = dayjs().utc();
       const nowIso = nowUtc.toISOString();
       const subscription = await buildActiveKiloPassSubscriptionState({
         kiloUserId: ctx.user.id,
         subscription: subscriptionBase,
-        periodStartIso:
-          normalizeTimestampToIso(latestStorePurchase?.purchased_at) ??
-          subscriptionBase.startedAt ??
-          nowIso,
+        periodStartIso: secondsToIso(periodStartSeconds),
         spendEndExclusiveIso: nowIso,
         nextBillingAt,
         nowUtc,
@@ -1510,74 +1581,7 @@ export const kiloPassRouter = createTRPCRouter({
         subscription,
         isEligibleForFirstMonthPromo: false,
       };
-    }
-
-    assertStripeManagedSubscription(subscriptionBase);
-
-    const stripeCustomerId = ctx.user.stripe_customer_id;
-    if (!stripeCustomerId) {
-      throw new TRPCError({
-        code: 'BAD_REQUEST',
-        message: 'Missing Stripe customer for user.',
-      });
-    }
-
-    const stripe = await getStripeClient();
-    const stripeSubscription = await stripe.subscriptions.retrieve(
-      subscriptionBase.stripeSubscriptionId
-    );
-
-    if (isStripeSubscriptionEnded(stripeSubscription.status)) {
-      return {
-        subscription: await buildEndedKiloPassSubscriptionState({
-          kiloUserId: ctx.user.id,
-          subscription: subscriptionBase,
-          status: stripeSubscription.status,
-          providerEndedAt: getStripeReportedEndedAtIso(stripeSubscription),
-        }),
-        isEligibleForFirstMonthPromo: false,
-      };
-    }
-
-    const periodEndSeconds = getStripePeriodEndSeconds(stripeSubscription);
-    if (typeof periodEndSeconds !== 'number') {
-      throw new KiloPassError(
-        `Stripe subscription missing billing period end: subscription=${stripeSubscription.id} status=${stripeSubscription.status}`,
-        {
-          kilo_user_id: ctx.user.id,
-          stripe_subscription_id: stripeSubscription.id,
-        }
-      );
-    }
-
-    const periodStartSeconds = getStripePeriodStartSeconds(stripeSubscription);
-    if (typeof periodStartSeconds !== 'number') {
-      throw new KiloPassError(
-        `Stripe subscription missing billing period start: subscription=${stripeSubscription.id} status=${stripeSubscription.status}`,
-        {
-          kilo_user_id: ctx.user.id,
-          stripe_subscription_id: stripeSubscription.id,
-        }
-      );
-    }
-
-    const nextBillingAt = secondsToIso(periodEndSeconds);
-    const nowUtc = dayjs().utc();
-    const nowIso = nowUtc.toISOString();
-    const subscription = await buildActiveKiloPassSubscriptionState({
-      kiloUserId: ctx.user.id,
-      subscription: subscriptionBase,
-      periodStartIso: secondsToIso(periodStartSeconds),
-      spendEndExclusiveIso: nowIso,
-      nextBillingAt,
-      nowUtc,
-    });
-
-    return {
-      subscription,
-      isEligibleForFirstMonthPromo: false,
-    };
-  }),
+    }),
 
   /**
    * Intended for the Stripe Checkout return flow: poll until the subscription exists and

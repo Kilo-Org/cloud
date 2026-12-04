@@ -46,13 +46,9 @@ async function loadSelectorList(
 }
 
 export const modelsRouter = createTRPCRouter({
-  preferred: baseProcedure
-    .meta({ uts: KILO_API_MCP_READ_SCOPE })
-    .query(() => getPreferredModels()),
+  preferred: baseProcedure.meta({ uts: KILO_API_MCP_READ_SCOPE }).query(() => getPreferredModels()),
 
-  list: baseProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.modelsRead })
-    .query(async ({ ctx }) => {
+  list: baseProcedure.meta({ uts: KILO_API_UTS_SCOPES.modelsRead }).query(async ({ ctx }) => {
     const [response, preferredModels] = await Promise.all([
       getEnhancedOpenRouterModels({ countryCode: requestCountryCode(ctx.headersList) }),
       getPreferredModels(),

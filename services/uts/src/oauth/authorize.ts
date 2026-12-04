@@ -49,12 +49,7 @@ import {
 } from './clients';
 import { jktOfParameter } from './dpop';
 import { classifyFailure, oauthError, temporarilyUnavailable } from './errors';
-import {
-  audiencesOfResources,
-  paramsOf,
-  parseScopes,
-  targetMismatch,
-} from './params';
+import { audiencesOfResources, paramsOf, parseScopes, targetMismatch } from './params';
 import { CodeChallengeSchema } from './pkce';
 
 /**
@@ -366,14 +361,19 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
   }
   if (
     scopes.includes(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE) &&
-    orgHint !== null && scopes.length !== 1
+    orgHint !== null &&
+    scopes.length !== 1
   ) {
     return refuse(
       'invalid_scope',
       'this scope requires one selected organization and no other scope'
     );
   }
-  if (orgHint !== null && scopes.includes(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE) && !state?.trim()) {
+  if (
+    orgHint !== null &&
+    scopes.includes(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE) &&
+    !state?.trim()
+  ) {
     return refuse('invalid_request', 'state is required for selected organization authorization');
   }
 

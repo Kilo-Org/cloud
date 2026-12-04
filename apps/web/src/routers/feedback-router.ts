@@ -26,21 +26,22 @@ const SubmitFeedbackInputSchema = z.object({
 export const feedbackRouter = createTRPCRouter({
   submit: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.feedbackWrite })
-    .input(SubmitFeedbackInputSchema).mutation(async ({ ctx, input }) => {
-    try {
-      return await submitUserFeedback({
-        userId: ctx.user.id,
-        feedbackText: input.feedback_text,
-        feedbackFor: input.feedback_for,
-        feedbackBatch: input.feedback_batch,
-        source: input.source,
-        contextJson: input.context_json,
-      });
-    } catch (error) {
-      if (isFeedbackRateLimitError(error)) {
-        throw new TRPCError({ code: 'TOO_MANY_REQUESTS', message: error.message });
+    .input(SubmitFeedbackInputSchema)
+    .mutation(async ({ ctx, input }) => {
+      try {
+        return await submitUserFeedback({
+          userId: ctx.user.id,
+          feedbackText: input.feedback_text,
+          feedbackFor: input.feedback_for,
+          feedbackBatch: input.feedback_batch,
+          source: input.source,
+          contextJson: input.context_json,
+        });
+      } catch (error) {
+        if (isFeedbackRateLimitError(error)) {
+          throw new TRPCError({ code: 'TOO_MANY_REQUESTS', message: error.message });
+        }
+        throw error;
       }
-      throw error;
-    }
-  }),
+    }),
 });

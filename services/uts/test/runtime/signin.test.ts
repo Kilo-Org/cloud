@@ -574,10 +574,11 @@ describe('device authorization', () => {
     const base = deviceDeps(store.deps);
     const deps = { ...base, scopes: () => base.scopes('gateway:models.read') };
     const scopes = Array.from({ length: 49 }, (_, i) => `gateway:permission${i}`).sort();
-    const send = (selected: readonly string[]) => handleDeviceAuthorization(
-      request({ client_id: 'kilo-cli', scope: selected.join(' ') }),
-      deps
-    );
+    const send = (selected: readonly string[]) =>
+      handleDeviceAuthorization(
+        request({ client_id: 'kilo-cli', scope: selected.join(' ') }),
+        deps
+      );
     expect(await errorOf(await send(scopes))).toBe('invalid_scope');
     expect(store.calls).toEqual([]);
     const atLimit = scopes.slice(0, 48);

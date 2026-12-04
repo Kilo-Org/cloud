@@ -4,7 +4,10 @@ import { kiloApiBearerFamily } from '@kilocode/web-shared/lib/user/kilo-api-bear
 import { decodeJwt } from 'jose';
 import * as z from 'zod';
 
-const organizationIdSchema = z.string().transform(value => value.toLowerCase()).pipe(z.uuid());
+const organizationIdSchema = z
+  .string()
+  .transform(value => value.toLowerCase())
+  .pipe(z.uuid());
 
 // This unverified hint selects a policy; the verifier proves the token satisfies it.
 export async function utsSignedOrganizationId(

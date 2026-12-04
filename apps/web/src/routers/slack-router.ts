@@ -70,35 +70,36 @@ export const slackRouter = createTRPCRouter({
   // Uninstall Slack integration
   uninstallApp: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.organizationsIntegrationsWrite })
-    .input(optionalOrgInput).mutation(async ({ ctx, input }) => {
-    if (input?.organizationId) {
-      await ensureOrganizationAccess(ctx, input.organizationId);
-      await requireActiveSubscriptionOrTrial(input.organizationId);
-    }
-    const owner = await resolveAuthorizedOwner(
-      ctx,
-      input?.organizationId,
-      ORGANIZATION_MANAGE_ROLES
-    );
-    const result = await slackService.uninstallApp(owner, {
-      deleteChatSdkInstallation: deleteChatSdkSlackInstallation,
-      deleteChatSdkIdentityCache: deleteChatSdkSlackIdentityCache,
-    });
-
-    if (input?.organizationId) {
-      await createAuditLog({
-        organization_id: input.organizationId,
-        action: 'organization.settings.change',
-        actor_id: ctx.user.id,
-        actor_email: ctx.user.google_user_email,
-        actor_name: ctx.user.google_user_name,
-        details: { id: 'integration.disconnected', integration: 'slack' },
-        message: 'Disconnected Slack integration',
+    .input(optionalOrgInput)
+    .mutation(async ({ ctx, input }) => {
+      if (input?.organizationId) {
+        await ensureOrganizationAccess(ctx, input.organizationId);
+        await requireActiveSubscriptionOrTrial(input.organizationId);
+      }
+      const owner = await resolveAuthorizedOwner(
+        ctx,
+        input?.organizationId,
+        ORGANIZATION_MANAGE_ROLES
+      );
+      const result = await slackService.uninstallApp(owner, {
+        deleteChatSdkInstallation: deleteChatSdkSlackInstallation,
+        deleteChatSdkIdentityCache: deleteChatSdkSlackIdentityCache,
       });
-    }
 
-    return result;
-  }),
+      if (input?.organizationId) {
+        await createAuditLog({
+          organization_id: input.organizationId,
+          action: 'organization.settings.change',
+          actor_id: ctx.user.id,
+          actor_email: ctx.user.google_user_email,
+          actor_name: ctx.user.google_user_name,
+          details: { id: 'integration.disconnected', integration: 'slack' },
+          message: 'Disconnected Slack integration',
+        });
+      }
+
+      return result;
+    }),
 
   // Test Slack connection
   testConnection: baseProcedure.input(optionalOrgInput).mutation(async ({ ctx, input }) => {

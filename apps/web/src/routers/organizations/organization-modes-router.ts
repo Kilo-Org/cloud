@@ -362,11 +362,12 @@ export const organizationModesRouter = createTRPCRouter({
 
   list: organizationMemberProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })
-    .input(OrganizationIdInputSchema).query(async ({ input }) => {
-    const { organizationId } = input;
+    .input(OrganizationIdInputSchema)
+    .query(async ({ input }) => {
+      const { organizationId } = input;
 
-    return { modes: await getAllOrganizationModes(organizationId) };
-  }),
+      return { modes: await getAllOrganizationModes(organizationId) };
+    }),
 
   getById: organizationMemberProcedure.input(ModeIdInputSchema).query(async ({ input }) => {
     const { modeId, organizationId } = input;

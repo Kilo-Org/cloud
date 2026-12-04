@@ -183,25 +183,26 @@ function rethrowBitbucketMutationError(error: unknown): never {
 export const organizationBitbucketRouter = createTRPCRouter({
   getStatus: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })
-    .input(OrganizationIdInputSchema).query(async ({ ctx, input }) => {
-    const role = await ensureOrganizationAccess(ctx, input.organizationId);
-    const canManage = role === 'owner' || role === 'billing_manager';
-    const workspaceAccessTokenStatus = await getBitbucketWorkspaceAccessTokenStatus(
-      input.organizationId
-    );
-    if (workspaceAccessTokenStatus.integrationId) {
-      return {
-        ...workspaceAccessTokenStatus,
-        canManage,
-      };
-    }
+    .input(OrganizationIdInputSchema)
+    .query(async ({ ctx, input }) => {
+      const role = await ensureOrganizationAccess(ctx, input.organizationId);
+      const canManage = role === 'owner' || role === 'billing_manager';
+      const workspaceAccessTokenStatus = await getBitbucketWorkspaceAccessTokenStatus(
+        input.organizationId
+      );
+      if (workspaceAccessTokenStatus.integrationId) {
+        return {
+          ...workspaceAccessTokenStatus,
+          canManage,
+        };
+      }
 
-    const oauthStatus = await getBitbucketOAuthIntegrationStatus(
-      { type: 'org', id: input.organizationId },
-      canManage
-    );
-    return oauthStatus ?? { ...workspaceAccessTokenStatus, canManage };
-  }),
+      const oauthStatus = await getBitbucketOAuthIntegrationStatus(
+        { type: 'org', id: input.organizationId },
+        canManage
+      );
+      return oauthStatus ?? { ...workspaceAccessTokenStatus, canManage };
+    }),
 
   connect: organizationBillingMemberProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.organizationsIntegrationsWrite })

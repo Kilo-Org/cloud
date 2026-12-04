@@ -134,16 +134,17 @@ export const gitlabRouter = createTRPCRouter({
    */
   disconnect: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.organizationsIntegrationsWrite })
-    .input(optionalOrgInput).mutation(async ({ ctx, input }) => {
-    const owner = await resolveAuthorizedOwner(ctx, input?.organizationId);
-    const integration = await gitlabService.getGitLabIntegration(owner);
+    .input(optionalOrgInput)
+    .mutation(async ({ ctx, input }) => {
+      const owner = await resolveAuthorizedOwner(ctx, input?.organizationId);
+      const integration = await gitlabService.getGitLabIntegration(owner);
 
-    if (!integration) {
-      return { success: false, message: 'Integration not found' };
-    }
+      if (!integration) {
+        return { success: false, message: 'Integration not found' };
+      }
 
-    return gitlabService.disconnectGitLabIntegration(owner, ctx.user.id);
-  }),
+      return gitlabService.disconnectGitLabIntegration(owner, ctx.user.id);
+    }),
 
   refreshRepositories: baseProcedure
     .input(

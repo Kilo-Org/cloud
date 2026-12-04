@@ -47,24 +47,25 @@ export const discordRouter = createTRPCRouter({
   // Uninstall Discord integration
   uninstallApp: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.organizationsIntegrationsWrite })
-    .input(optionalOrgInput).mutation(async ({ ctx, input }) => {
-    const owner = await resolveAuthorizedOwner(ctx, input?.organizationId);
-    const result = await discordService.uninstallApp(owner);
+    .input(optionalOrgInput)
+    .mutation(async ({ ctx, input }) => {
+      const owner = await resolveAuthorizedOwner(ctx, input?.organizationId);
+      const result = await discordService.uninstallApp(owner);
 
-    if (input?.organizationId) {
-      await createAuditLog({
-        organization_id: input.organizationId,
-        action: 'organization.settings.change',
-        actor_id: ctx.user.id,
-        actor_email: ctx.user.google_user_email,
-        actor_name: ctx.user.google_user_name,
-        details: { id: 'integration.disconnected', integration: 'discord' },
-        message: 'Disconnected Discord integration',
-      });
-    }
+      if (input?.organizationId) {
+        await createAuditLog({
+          organization_id: input.organizationId,
+          action: 'organization.settings.change',
+          actor_id: ctx.user.id,
+          actor_email: ctx.user.google_user_email,
+          actor_name: ctx.user.google_user_name,
+          details: { id: 'integration.disconnected', integration: 'discord' },
+          message: 'Disconnected Discord integration',
+        });
+      }
 
-    return result;
-  }),
+      return result;
+    }),
 
   // Test Discord connection
   testConnection: baseProcedure.input(optionalOrgInput).mutation(async ({ ctx, input }) => {

@@ -286,7 +286,9 @@ describe('mobile UTS procedure coverage', () => {
   it('uses only scopes mobile can mint to route its procedures', () => {
     const scopes = new Set(Object.values(MOBILE_UTS_PROCEDURE_SCOPES));
     expect(
-      [...scopes].filter(scope => !UTS_SCOPE_REGISTRY[scope]?.allowedClients.includes(KILO_MOBILE_CLIENT_ID))
+      [...scopes].filter(
+        scope => !UTS_SCOPE_REGISTRY[scope]?.allowedClients.includes(KILO_MOBILE_CLIENT_ID)
+      )
     ).toEqual([]);
   });
 });

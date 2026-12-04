@@ -203,32 +203,34 @@ export const agentBriefingRouter = createTRPCRouter({
     .query(({ ctx, input }) => getBriefingReport(ctx.user.id, input.reportId)),
   read: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.agentBriefingRead })
-    .input(reportInput).mutation(async ({ ctx, input }) => {
-    await getBriefingReport(ctx.user.id, input.reportId);
-    await db
-      .update(agent_briefing_snapshots)
-      .set({ read_at: new Date().toISOString() })
-      .where(
-        and(
-          eq(agent_briefing_snapshots.id, input.reportId),
-          eq(agent_briefing_snapshots.kilo_user_id, ctx.user.id)
-        )
-      );
-    return { success: true as const };
-  }),
+    .input(reportInput)
+    .mutation(async ({ ctx, input }) => {
+      await getBriefingReport(ctx.user.id, input.reportId);
+      await db
+        .update(agent_briefing_snapshots)
+        .set({ read_at: new Date().toISOString() })
+        .where(
+          and(
+            eq(agent_briefing_snapshots.id, input.reportId),
+            eq(agent_briefing_snapshots.kilo_user_id, ctx.user.id)
+          )
+        );
+      return { success: true as const };
+    }),
   dismiss: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.agentBriefingWrite })
-    .input(reportInput).mutation(async ({ ctx, input }) => {
-    await getBriefingReport(ctx.user.id, input.reportId);
-    await db
-      .update(agent_briefing_snapshots)
-      .set({ dismissed_at: new Date().toISOString() })
-      .where(
-        and(
-          eq(agent_briefing_snapshots.id, input.reportId),
-          eq(agent_briefing_snapshots.kilo_user_id, ctx.user.id)
-        )
-      );
-    return { success: true as const };
-  }),
+    .input(reportInput)
+    .mutation(async ({ ctx, input }) => {
+      await getBriefingReport(ctx.user.id, input.reportId);
+      await db
+        .update(agent_briefing_snapshots)
+        .set({ dismissed_at: new Date().toISOString() })
+        .where(
+          and(
+            eq(agent_briefing_snapshots.id, input.reportId),
+            eq(agent_briefing_snapshots.kilo_user_id, ctx.user.id)
+          )
+        );
+      return { success: true as const };
+    }),
 });

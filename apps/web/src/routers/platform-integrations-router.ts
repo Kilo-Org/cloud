@@ -10,21 +10,22 @@ import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizat
 export const platformIntegrationsRouter = createTRPCRouter({
   listSetupStatus: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })
-    .input(optionalOrgInput).query(async ({ ctx, input }) => {
-    if (input?.organizationId) {
-      await ensureOrganizationAccess(ctx, input.organizationId);
-    }
+    .input(optionalOrgInput)
+    .query(async ({ ctx, input }) => {
+      if (input?.organizationId) {
+        await ensureOrganizationAccess(ctx, input.organizationId);
+      }
 
-    const owner = resolveOwner(ctx, input?.organizationId);
-    const integrations = await getAllIntegrationsForOwner(owner);
-    const visibleIntegrations = integrations.filter(integration => {
-      if (integration.platform !== PLATFORM.BITBUCKET) return true;
-      return (
-        owner.type === 'org' &&
-        (integration.integration_type === 'workspace_access_token' ||
-          integration.integration_type === 'oauth')
-      );
-    });
-    return summarizePlatformIntegrationsForSetupStatus(visibleIntegrations);
-  }),
+      const owner = resolveOwner(ctx, input?.organizationId);
+      const integrations = await getAllIntegrationsForOwner(owner);
+      const visibleIntegrations = integrations.filter(integration => {
+        if (integration.platform !== PLATFORM.BITBUCKET) return true;
+        return (
+          owner.type === 'org' &&
+          (integration.integration_type === 'workspace_access_token' ||
+            integration.integration_type === 'oauth')
+        );
+      });
+      return summarizePlatformIntegrationsForSetupStatus(visibleIntegrations);
+    }),
 });

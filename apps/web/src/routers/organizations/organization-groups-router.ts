@@ -294,12 +294,13 @@ export const organizationGroupsRouter = createTRPCRouter({
 
   get: organizationBillingProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })
-    .input(GroupIdInputSchema).query(async ({ input }) => {
-    const groups = await listOrganizationGroupsForManager(input.organizationId);
-    const group = groups.find(candidate => candidate.id === input.groupId);
-    if (!group) throw new TRPCError({ code: 'NOT_FOUND', message: 'Group not found' });
-    return { group: modelOnlyGroup(group) };
-  }),
+    .input(GroupIdInputSchema)
+    .query(async ({ input }) => {
+      const groups = await listOrganizationGroupsForManager(input.organizationId);
+      const group = groups.find(candidate => candidate.id === input.groupId);
+      if (!group) throw new TRPCError({ code: 'NOT_FOUND', message: 'Group not found' });
+      return { group: modelOnlyGroup(group) };
+    }),
 
   create: organizationAdminMutationProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite })

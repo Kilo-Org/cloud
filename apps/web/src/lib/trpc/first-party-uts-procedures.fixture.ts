@@ -124,10 +124,7 @@ export const FIRST_PARTY_UTS_PROCEDURES: Readonly<
       'kiloPass.resumeCancelledSubscription',
       'kiloPass.resumePausedSubscription',
     ],
-    'kilo-api:byok.read': [
-      'byok.list',
-      'byok.listProviders',
-    ],
+    'kilo-api:byok.read': ['byok.list', 'byok.listProviders'],
     'kilo-api:byok.write': [
       'byok.create',
       'byok.delete',
@@ -258,12 +255,8 @@ export const FIRST_PARTY_UTS_PROCEDURES: Readonly<
       'user.unregisterActivityToken',
       'user.unregisterPushToken',
     ],
-    'kilo-api:home-widget.use': [
-      'activeSessions.widgetCredential',
-    ],
-    'kilo-api:kilo-chat.use': [
-      'kiloChat.getToken',
-    ],
+    'kilo-api:home-widget.use': ['activeSessions.widgetCredential'],
+    'kilo-api:kilo-chat.use': ['kiloChat.getToken'],
     'kilo-api:model-preferences.write': [
       'modelPreferences.addFavorite',
       'modelPreferences.clearLastSelected',
@@ -271,11 +264,7 @@ export const FIRST_PARTY_UTS_PROCEDURES: Readonly<
       'modelPreferences.setFavorites',
       'modelPreferences.setLastSelected',
     ],
-    'kilo-api:models.read': [
-      'modelPreferences.get',
-      'models.list',
-      'models.providerNames',
-    ],
+    'kilo-api:models.read': ['modelPreferences.get', 'models.list', 'models.providerNames'],
     'kilo-api:organizations.audit.read': [
       'organizations.auditLogs.list',
       'organizations.requestLogs.list',
@@ -289,9 +278,7 @@ export const FIRST_PARTY_UTS_PROCEDURES: Readonly<
       'organizations.subscription.get',
       'spendAlerts.get',
     ],
-    'kilo-api:organizations.billing.write': [
-      'spendAlerts.save',
-    ],
+    'kilo-api:organizations.billing.write': ['spendAlerts.save'],
     'kilo-api:organizations.integrations.write': [
       'discord.uninstallApp',
       'githubApps.connectUserAuthorization',
@@ -350,10 +337,7 @@ export const FIRST_PARTY_UTS_PROCEDURES: Readonly<
       'user.getProfileLinks',
       'user.hasGatewayUsage',
     ],
-    'kilo-api:profile.write': [
-      'user.setNotificationPreferences',
-      'user.updateProfile',
-    ],
+    'kilo-api:profile.write': ['user.setNotificationPreferences', 'user.updateProfile'],
     'kilo-api:pull-requests.merge': [
       'githubPrReview.disableAutoMerge',
       'githubPrReview.enableAutoMerge',
@@ -518,9 +502,7 @@ export const FIRST_PARTY_UTS_PROCEDURES: Readonly<
       'organizations.cloudAgentNext.rejectQuestion',
       'organizations.cloudAgentNext.sendMessage',
     ],
-    'kilo-api:model-preferences.write': [
-      'modelPreferences.setLastSelected',
-    ],
+    'kilo-api:model-preferences.write': ['modelPreferences.setLastSelected'],
   },
   'kilo-cli': {
     'kilo-api:billing.read': [
@@ -528,17 +510,12 @@ export const FIRST_PARTY_UTS_PROCEDURES: Readonly<
       'codingPlans.listSubscriptions',
       'kiloPass.getState',
     ],
-    'kilo-api:byok.read': [
-      'byok.list',
-    ],
+    'kilo-api:byok.read': ['byok.list'],
     'kilo-api:cloud-agent.repositories.read': [
       'cloudAgentNext.listGitHubRepositories',
       'organizations.cloudAgentNext.listGitHubRepositories',
     ],
-    'kilo-api:cloud-agent.sessions.read': [
-      'cliSessionsV2.get',
-      'cliSessionsV2.list',
-    ],
+    'kilo-api:cloud-agent.sessions.read': ['cliSessionsV2.get', 'cliSessionsV2.list'],
   },
 };
 

@@ -600,9 +600,9 @@ export const codingPlansRouter = createTRPCRouter({
   listSubscriptions: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .query(async ({ ctx }) => {
-    const subscriptions = await listOwnedSubscriptions(ctx.user.id);
-    return subscriptions.map(toCodingPlanSubscriptionView);
-  }),
+      const subscriptions = await listOwnedSubscriptions(ctx.user.id);
+      return subscriptions.map(toCodingPlanSubscriptionView);
+    }),
 
   adminListSubscriptions: adminProcedure
     .input(AdminListSubscriptionsInputSchema)

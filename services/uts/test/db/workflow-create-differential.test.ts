@@ -1,7 +1,8 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import { BOUNCER_WATCH_BOT, UTS_INTERNAL_BOT_ACCOUNT_PATH } from '@kilocode/uts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
-import { ensureCiBotAccount, ensureInternalBotAccount } from '../../src/bot-token/ci-account';
+import { ensureCiBotAccount, ensureInternalBotAccount, handleInternalBotAccount } from '../../src/bot-token/ci-account';
 import { IdentityStore } from '../../src/db/client';
 import { workSources } from '../../src/workflow-grants/work-source-store';
 import { identityStoreWorkflowGrants } from '../../src/workflow-grants/store';
@@ -200,4 +201,35 @@ it('only admits provisioning inserts for the fixed bot and matching member ident
   } finally {
     await app.query('rollback');
   }
+});
+
+it('admits only Web with the fixed bot selector and audits refusing a deleted internal bot', async () => {
+  const owner = await db.connectAsOwner();
+  const app = await db.connect('uts_app_a');
+  const { userId, workload } = BOUNCER_WATCH_BOT;
+  const post = (bot: string, caller: string, mode = 'on') => handleInternalBotAccount(
+    new Request(`https://fixture.invalid${UTS_INTERNAL_BOT_ACCOUNT_PATH}`, {
+      method: 'POST', body: JSON.stringify({ bot }),
+    }), mode,
+    async () => ({ status: 'verified', workload: caller }),
+    selector => ensureInternalBotAccount(db.url('uts_app_b'), ctx, environment, selector),
+  );
+  expect((await post(workload, 'web', 'off')).status).toBe(404);
+  expect((await post(workload, workload)).status).toBe(403);
+  expect((await post(userId, 'web')).status).toBe(400);
+  expect((await owner.query('select event_type from uts.audit_events where account_id = $1', [userId])).rows).toEqual([]);
+  await owner.query(`insert into uts.subject_tombstones (subject, operation, reason, source_version, operation_id)
+    values ($1, 'revoke', 'account_deleted', 1, gen_random_uuid())`, [userId]);
+  const legacy = await app.query('select * from uts.ensure_internal_bot_account($1, $2)', [environment, workload]);
+  expect(legacy.rows).toEqual([{ outcome: 'conflict', account_created: false, membership_created: false }]);
+  const response = await post(workload, 'web');
+  expect(response.status).toBe(409);
+  expect(await response.json()).toEqual({ error: 'account_unusable' });
+  expect((await owner.query('select id from uts.accounts where id = $1', [userId])).rows).toEqual([]);
+  const { rows } = await owner.query<{ event_type: string; data: unknown }>(
+    "select event_type, event->'data' as data from uts.audit_events where account_id = $1 order by id", [userId]
+  );
+  expect(rows).toHaveLength(2);
+  expect(rows[0].event_type).toBe('ai.kilo.uts.internal_bot_account.denied');
+  expect(rows[1]).toEqual(rows[0]);
 });

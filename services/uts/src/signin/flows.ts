@@ -321,11 +321,12 @@ export function legacyNewAccountId(config: UtsConfig): string {
 
 export function lazyImportRefusal(
   config: UtsConfig,
-  outcome: 'missing' | 'email_in_use',
+  outcome: 'missing' | 'email_in_use' | 'refused' | 'retry' | 'credential',
   returnTo: string,
   email?: string | null
 ): Response {
   const back = plainReturnPath(returnTo);
+  if (outcome === 'retry') return unavailablePage(true);
   if (outcome === 'email_in_use') {
     const masked = email?.replace(/^(.).*(@[^@]+)$/, '$1•••$2');
     return messagePage(
@@ -336,6 +337,7 @@ export function lazyImportRefusal(
       back
     );
   }
+  if (outcome !== 'missing') return refusalPage('link_required', back);
   const origin =
     clientReturnOrigin(back, config.environment) ??
     resourceOriginOf(config.environment, KILO_API_AUDIENCE);

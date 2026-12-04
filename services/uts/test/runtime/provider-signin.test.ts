@@ -56,8 +56,13 @@ function methodsWith(
     };
   const store: ProviderSignInStore = {
     startFlow: record('startFlow', implementation.startFlow),
-    readFlow: record('readFlow', implementation.readFlow),
+    readFlow:
+      implementation.readFlow ??
+      (async () => { throw new Error('unexpected readFlow call'); }),
     completeFlow: record('completeFlow', implementation.completeFlow),
+    localSignInOwner:
+      implementation.localSignInOwner ??
+      (async () => { throw new Error('unexpected localSignInOwner call'); }),
     startEmail: record('startEmail', implementation.startEmail),
     verifyEmailCode: record('verifyEmailCode', implementation.verifyEmailCode),
     finishResolvedEmail: record('finishResolvedEmail', implementation.finishResolvedEmail),

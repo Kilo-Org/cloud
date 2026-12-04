@@ -2510,7 +2510,7 @@ describe('User', () => {
       return rows.map(row => row.provider).sort();
     }
 
-    function magicLinkSignIn(email: string) {
+    function magicLinkSignIn(email: string, newAccountOnly = false) {
       return createOrUpdateUser(
         {
           google_user_email: email,
@@ -2521,7 +2521,13 @@ describe('User', () => {
           provider_account_id: email,
         },
         undefined,
-        true
+        true,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        newAccountOnly ? { newAccountOnly: true } : undefined
       );
     }
 
@@ -2536,6 +2542,16 @@ describe('User', () => {
       if (!result.success) return;
       expect(result.user.id).toBe(existing.id);
       await expect(providerTypesFor(existing.id)).resolves.toEqual(['email', 'google']);
+    });
+
+    it('never attaches a verified mailbox proof to an existing account during signup', async () => {
+      const email = 'signup-existing-mailbox@example.com';
+      const existing = await insertUserWithProviders(email, [{ provider: 'google', email }]);
+      await expect(magicLinkSignIn(email, true)).resolves.toEqual({
+        success: false,
+        error: 'EMAIL-ALREADY-USED',
+      });
+      await expect(providerTypesFor(existing.id)).resolves.toEqual(['google']);
     });
 
     it('refuses auto-link when the verified method holds a different address', async () => {

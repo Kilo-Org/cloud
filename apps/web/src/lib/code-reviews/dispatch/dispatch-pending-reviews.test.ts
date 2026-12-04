@@ -1696,6 +1696,73 @@ describe('tryDispatchPendingReviews', () => {
     ]);
   });
 
+  it('records a changed claim when the no-state probe races a supersede', async () => {
+    const recentTimestamp = minutesAgo(1);
+    const owner = { type: 'user', id: testUser.id } satisfies ReviewOwner;
+    await setTestUserBalance(DEFAULT_TIER_BALANCE_MICRODOLLARS);
+    mockDispatchReview.mockRejectedValue(workerTimeout());
+
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(
+        reviewValues({
+          owner,
+          status: 'pending',
+          createdAt: recentTimestamp,
+          updatedAt: recentTimestamp,
+        })
+      )
+      .returning({ id: cloud_agent_code_reviews.id });
+
+    if (!review) {
+      throw new Error('Expected review to be inserted');
+    }
+
+    // A new push supersedes the review while the status probe runs. A
+    // supersede keeps the dispatch reservation, so the guarded release below
+    // matches no row.
+    mockGetReviewStatus.mockImplementation(async () => {
+      await db
+        .update(cloud_agent_code_reviews)
+        .set({ status: 'cancelled', terminal_reason: 'superseded' })
+        .where(eq(cloud_agent_code_reviews.id, review.id));
+      return null;
+    });
+
+    const result = await tryDispatchPendingReviews({
+      type: 'user',
+      id: testUser.id,
+      userId: testUser.id,
+    });
+
+    const storedReview = await getStoredReview(review.id);
+
+    expect(result).toEqual({
+      dispatched: 0,
+      notDispatched: 1,
+      activeCount: 0,
+    });
+    expect(storedReview).toEqual(
+      expect.objectContaining({
+        status: 'cancelled',
+        terminalReason: 'superseded',
+      })
+    );
+    // The claim was no longer current, so nothing was released. The timeout
+    // stays out of Sentry and the event records the changed claim.
+    expect(captureException).not.toHaveBeenCalled();
+    expect(dispatchProbeEvents()).toEqual([
+      expect.objectContaining({
+        event: 'code_review.dispatch_ambiguous_failure',
+        reviewId: review.id,
+        platform: 'github',
+        manual: false,
+        dispatchFailure: 'timeout',
+        probeOutcome: 'claim_changed',
+      }),
+    ]);
+  });
+
   it('keeps a dispatch timeout claim when the Worker status probe also fails', async () => {
     const recentTimestamp = minutesAgo(1);
     const owner = { type: 'user', id: testUser.id } satisfies ReviewOwner;

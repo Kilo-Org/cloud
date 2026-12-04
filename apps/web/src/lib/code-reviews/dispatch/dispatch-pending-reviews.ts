@@ -195,10 +195,12 @@ type DispatchFailureKind = 'timeout' | 'connection_refused' | 'other';
  * What the status probe found after a dispatch call failed. `queued` and
  * `terminal` mean the Worker has the review; `released` means the Worker has
  * no Durable Object state and the queued claim was released for another
- * attempt. `unrecovered` means the probe could not answer, so the review keeps
- * its queued claim for the stale-queued recovery run.
+ * attempt. `claim_changed` means the Worker has no state but the guarded
+ * release matched no row, because the claim was superseded or reclaimed while
+ * the probe ran. `unrecovered` means the probe could not answer, so the review
+ * keeps its queued claim for the stale-queued recovery run.
  */
-type DispatchProbeOutcome = 'queued' | 'terminal' | 'released' | 'unrecovered';
+type DispatchProbeOutcome = 'queued' | 'terminal' | 'released' | 'claim_changed' | 'unrecovered';
 
 function classifyDispatchFailure(error: unknown): DispatchFailureKind {
   if (isCodeReviewWorkerTimeout(error)) return 'timeout';
@@ -969,7 +971,12 @@ async function handleAmbiguousDispatchFailure(
         reviewId: review.id,
         released,
       });
-      logDispatchProbe(review, isManualReview, dispatchError, 'released');
+      logDispatchProbe(
+        review,
+        isManualReview,
+        dispatchError,
+        released ? 'released' : 'claim_changed'
+      );
       return false;
     }
 

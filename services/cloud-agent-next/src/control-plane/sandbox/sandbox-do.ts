@@ -8401,9 +8401,19 @@ export class SandboxControlV2 extends DurableObject<Env> {
         connectionId: attachment.connectionId,
         active: frame.active,
       });
-      if (frame.active || frame.workspaceBusy === true)
-        this.fenceWorkspaceSnapshot(frame.active ? 'active' : 'workspace_busy');
       const disk = readWorkspaceSnapshotAllocation(this.db);
+      /*
+       * A capture is only possible while the previous idle heartbeat left this
+       * disk's idle candidate in place. Fencing the first busy heartbeat closes
+       * that window once. Later heartbeats of the same busy episode cannot fence
+       * again, and no capture can start during the episode, because that fence
+       * clears the idle candidate.
+       */
+      const captureOpen =
+        disk?.allocationId === state.allocationId && disk.idleConnectionId !== undefined;
+      if (frame.active) this.fenceWorkspaceSnapshot('active');
+      else if (frame.workspaceBusy === true && captureOpen)
+        this.fenceWorkspaceSnapshot('workspace_busy');
       if (
         !frame.active &&
         frame.workspaceBusy !== true &&

@@ -71,8 +71,7 @@
   // STS serves the session keyring and the sign-in exchange secret over the account-internal
   // binding. `props.caller` is what STS authorizes on and must equal this Worker's top-level
   // name; services/sts/policy/pages-dev.yaml grants `NOTEBOOK_CLOUD_APP_SESSION_KEYS` and
-  // `PAGES_KILO_EXCHANGE_SECRET`. The two Slack secrets stay Worker secrets, written by
-  // `sync-pages-secrets.yml`.
+  // `PAGES_KILO_EXCHANGE_SECRET`. The two Slack secrets stay Worker secrets (Exception #2).
   "services": [
     {
       "binding": "STS",

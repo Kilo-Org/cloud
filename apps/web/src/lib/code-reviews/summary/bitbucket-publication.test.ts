@@ -1,0 +1,216 @@
+import { beforeEach, describe, expect, it, jest } from '@jest/globals';
+import type { PlatformIntegration } from '@kilocode/db/schema';
+import type { verifyBitbucketReviewSummaryForCompletion as VerifyBitbucketReviewSummaryForCompletion } from './bitbucket-publication';
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const mockGetUnblockedBotUserForOrg = jest.fn<any>();
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const mockFetchSummary = jest.fn<any>();
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const mockLogExceptInTest = jest.fn<any>();
+
+jest.mock('@/lib/bot-users/bot-user-service', () => ({
+  getUnblockedBotUserForOrg: (...args: unknown[]) => mockGetUnblockedBotUserForOrg(...args),
+}));
+jest.mock('@/lib/integrations/platforms/bitbucket/token-service-client', () => ({
+  fetchBitbucketCodeReviewSummaryFromTokenService: (...args: unknown[]) =>
+    mockFetchSummary(...args),
+}));
+jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
+  logExceptInTest: (...args: unknown[]) => mockLogExceptInTest(...args),
+}));
+
+let verifyBitbucketReviewSummaryForCompletion: typeof VerifyBitbucketReviewSummaryForCompletion;
+
+beforeAll(async () => {
+  ({ verifyBitbucketReviewSummaryForCompletion } = await import('./bitbucket-publication'));
+});
+
+const organizationId = '11111111-1111-4111-8111-111111111111';
+const reviewId = '22222222-2222-4222-8222-222222222222';
+const workspaceUuid = '33333333-3333-4333-8333-333333333333';
+const integrationId = '44444444-4444-4444-8444-444444444444';
+const repositoryUuid = '55555555-5555-4555-8555-555555555555';
+const botUserId = 'bot-code-review-fixture';
+const attemptStartedAt = '2026-06-24T13:30:00.000Z';
+
+function integration(overrides: Partial<PlatformIntegration> = {}): PlatformIntegration {
+  return {
+    id: integrationId,
+    platform: 'bitbucket',
+    integration_type: 'workspace_access_token',
+    owned_by_organization_id: organizationId,
+    owned_by_user_id: null,
+    integration_status: 'active',
+    suspended_at: null,
+    auth_invalid_at: null,
+    platform_account_id: `{${workspaceUuid}}`,
+    platform_account_login: 'acme',
+    repositories: [
+      { id: repositoryUuid, name: 'widgets', full_name: 'acme/widgets', private: true },
+    ],
+    ...overrides,
+  } as PlatformIntegration;
+}
+
+const review = {
+  id: reviewId,
+  owned_by_organization_id: organizationId,
+  repo_full_name: 'acme/widgets',
+  pr_number: 42,
+};
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  mockGetUnblockedBotUserForOrg.mockResolvedValue({ id: botUserId });
+  mockFetchSummary.mockResolvedValue({ success: true, summary: null });
+});
+
+describe('verifyBitbucketReviewSummaryForCompletion', () => {
+  it('records published when the broker finds a summary updated during the attempt', async () => {
+    mockFetchSummary.mockResolvedValue({
+      success: true,
+      summary: { commentId: 7, updatedAt: '2026-06-24T13:45:00.000Z' },
+    });
+
+    await expect(
+      verifyBitbucketReviewSummaryForCompletion({
+        review,
+        integration: integration(),
+        attemptStartedAt,
+      })
+    ).resolves.toEqual({ kind: 'published', commentId: 7 });
+
+    expect(mockFetchSummary).toHaveBeenCalledWith({
+      botUserId,
+      organizationId,
+      workspace: {
+        integrationId,
+        workspaceUuid,
+        workspaceSlug: 'acme',
+      },
+      repository: {
+        repositoryUuid,
+        repositoryFullName: 'acme/widgets',
+      },
+      pullRequestId: 42,
+    });
+  });
+
+  it('records missing when the complete read finds no summary', async () => {
+    await expect(
+      verifyBitbucketReviewSummaryForCompletion({
+        review,
+        integration: integration(),
+        attemptStartedAt,
+      })
+    ).resolves.toEqual({ kind: 'missing' });
+  });
+
+  it('records missing for a stale summary from a previous attempt', async () => {
+    mockFetchSummary.mockResolvedValue({
+      success: true,
+      summary: { commentId: 7, updatedAt: '2026-05-01T00:00:00.000Z' },
+    });
+
+    await expect(
+      verifyBitbucketReviewSummaryForCompletion({
+        review,
+        integration: integration(),
+        attemptStartedAt,
+      })
+    ).resolves.toEqual({ kind: 'missing' });
+  });
+
+  it('stays unknown when the broker read fails', async () => {
+    mockFetchSummary.mockRejectedValue(new Error('broker unavailable'));
+
+    await expect(
+      verifyBitbucketReviewSummaryForCompletion({
+        review,
+        integration: integration(),
+        attemptStartedAt,
+      })
+    ).resolves.toEqual({ kind: 'unknown', reason: 'summary_read_failed' });
+    expect(mockLogExceptInTest).toHaveBeenCalledWith(
+      '[code-review-status] code_review_bitbucket_summary_unverified',
+      {
+        event: 'code_review_bitbucket_summary_unverified',
+        reason: 'summary_read_failed',
+        reviewId,
+      }
+    );
+  });
+
+  it('stays unknown when the broker refuses the read', async () => {
+    mockFetchSummary.mockResolvedValue({ success: false, reason: 'reconnect_required' });
+
+    await expect(
+      verifyBitbucketReviewSummaryForCompletion({
+        review,
+        integration: integration(),
+        attemptStartedAt,
+      })
+    ).resolves.toEqual({ kind: 'unknown', reason: 'summary_read_failed' });
+  });
+
+  it('stays unknown when a present summary cannot be attributed to the attempt', async () => {
+    mockFetchSummary.mockResolvedValue({
+      success: true,
+      summary: { commentId: 7, updatedAt: '2026-06-24T13:45:00.000Z' },
+    });
+
+    await expect(
+      verifyBitbucketReviewSummaryForCompletion({
+        review,
+        integration: integration(),
+        attemptStartedAt: null,
+      })
+    ).resolves.toEqual({ kind: 'unknown', reason: 'attempt_time_unavailable' });
+  });
+
+  it('stays unknown without a Code Reviewer bot and never reads the provider', async () => {
+    mockGetUnblockedBotUserForOrg.mockResolvedValue(null);
+
+    await expect(
+      verifyBitbucketReviewSummaryForCompletion({
+        review,
+        integration: integration(),
+        attemptStartedAt,
+      })
+    ).resolves.toEqual({ kind: 'unknown', reason: 'bot_unavailable' });
+    expect(mockFetchSummary).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      name: 'another platform',
+      value: integration({ platform: 'github' }),
+      reason: 'integration_unavailable',
+    },
+    {
+      name: 'a connection that needs reconnecting',
+      value: integration({ auth_invalid_at: '2026-06-24T00:00:00.000Z' }),
+      reason: 'integration_unavailable',
+    },
+    {
+      name: 'a malformed workspace UUID',
+      value: integration({ platform_account_id: 'not-a-uuid' }),
+      reason: 'workspace_unavailable',
+    },
+    {
+      name: 'a repository the integration no longer caches',
+      value: integration({ repositories: [] }),
+      reason: 'repository_unavailable',
+    },
+  ])('stays unknown for $name and never reads the provider', async ({ value, reason }) => {
+    await expect(
+      verifyBitbucketReviewSummaryForCompletion({
+        review,
+        integration: value,
+        attemptStartedAt,
+      })
+    ).resolves.toEqual({ kind: 'unknown', reason });
+    expect(mockFetchSummary).not.toHaveBeenCalled();
+  });
+});

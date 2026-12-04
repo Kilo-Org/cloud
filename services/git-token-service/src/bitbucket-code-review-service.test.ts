@@ -73,6 +73,24 @@ function pullRequestPayload(overrides: Record<string, unknown> = {}) {
   };
 }
 
+function commentPayload(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 7,
+    created_on: '2026-06-24T15:30:45.123+02:00',
+    updated_on: '2026-06-24T15:30:45.123+02:00',
+    deleted: false,
+    parent: null,
+    inline: null,
+    content: { raw: '## Code Review Summary\n\nNo open findings.' },
+    user: { kind: 'workspace_access_token', uuid: authorUuid },
+    ...overrides,
+  };
+}
+
+function commentPage(values: unknown[], next?: string) {
+  return next === undefined ? { pagelen: 50, values } : { pagelen: 50, values, next };
+}
+
 type AvailableAuthorization = Extract<
   BitbucketWorkspaceAccessTokenAuthorizationResult,
   { status: 'available' }
@@ -566,5 +584,182 @@ describe('BitbucketCodeReviewService.getPullRequest', () => {
       service(fetchMock).codeReviewService.getPullRequest(pullRequestTarget)
     ).resolves.toEqual({ success: false, reason: 'repository_mismatch' });
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('BitbucketCodeReviewService.getCodeReviewSummary', () => {
+  const commentsUrl =
+    'https://api.bitbucket.org/2.0/repositories/acme/widgets/pullrequests/42/comments?pagelen=50';
+
+  it('returns the newest durable workspace-access-token summary without its body', async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(
+      jsonResponse(
+        commentPage([
+          commentPayload({
+            id: 1,
+            content: { raw: 'An inline finding' },
+            inline: { path: 'src/a.ts', to: 1 },
+          }),
+          commentPayload({ id: 2, content: { raw: 'A reply' }, parent: { id: 1 } }),
+          commentPayload({ id: 3, deleted: true }),
+          commentPayload({ id: 4, user: { kind: 'team_member' } }),
+          commentPayload({
+            id: 5,
+            updated_on: '2026-06-24T15:00:00.000+02:00',
+            content: { raw: '<!-- kilo-review:bitbucket:pr:42 -->\n\nEarlier summary' },
+          }),
+          commentPayload({ id: 6, updated_on: '2026-06-24T15:45:00.000+02:00' }),
+        ])
+      )
+    );
+
+    const result =
+      await service(fetchMock).codeReviewService.getCodeReviewSummary(pullRequestTarget);
+
+    expect(result).toEqual({
+      success: true,
+      summary: { commentId: 6, updatedAt: '2026-06-24T13:45:00.000Z' },
+    });
+    expect(JSON.stringify(result)).not.toContain('Code Review Summary');
+    expect(JSON.stringify(result)).not.toContain(accessToken);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith(
+      commentsUrl,
+      expect.objectContaining({
+        headers: {
+          Accept: 'application/json',
+          Authorization: `Bearer ${accessToken}`,
+        },
+        redirect: 'manual',
+      })
+    );
+  });
+
+  it('returns a null summary after a complete read with no candidate', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        jsonResponse(
+          commentPage([
+            commentPayload({ id: 1, user: { kind: 'team_member' } }),
+            commentPayload({ id: 2, inline: { path: 'src/a.ts', to: 2 } }),
+            commentPayload({ id: 3, deleted: true }),
+          ])
+        )
+      );
+
+    await expect(
+      service(fetchMock).codeReviewService.getCodeReviewSummary(pullRequestTarget)
+    ).resolves.toEqual({ success: true, summary: null });
+  });
+
+  it('returns a stale summary unchanged so the caller can attribute it to the attempt', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        jsonResponse(
+          commentPage([commentPayload({ id: 9, updated_on: '2026-05-01T00:00:00.000Z' })])
+        )
+      );
+
+    await expect(
+      service(fetchMock).codeReviewService.getCodeReviewSummary(pullRequestTarget)
+    ).resolves.toEqual({
+      success: true,
+      summary: { commentId: 9, updatedAt: '2026-05-01T00:00:00.000Z' },
+    });
+  });
+
+  it('follows a bounded next link to a later comments page', async () => {
+    const next = `${commentsUrl}&page=2`;
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse(commentPage([], next)))
+      .mockResolvedValueOnce(jsonResponse(commentPage([commentPayload({ id: 11 })])));
+
+    await expect(
+      service(fetchMock).codeReviewService.getCodeReviewSummary(pullRequestTarget)
+    ).resolves.toEqual({
+      success: true,
+      summary: { commentId: 11, updatedAt: '2026-06-24T13:30:45.123Z' },
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenNthCalledWith(2, next, expect.objectContaining({}));
+  });
+
+  it.each([
+    {
+      name: 'a 403',
+      response: () => new Response(null, { status: 403 }),
+      reason: 'insufficient_permissions',
+    },
+    {
+      name: 'a 500',
+      response: () => new Response(null, { status: 500 }),
+      reason: 'temporarily_unavailable',
+    },
+    {
+      name: 'a malformed body',
+      response: () => new Response('not json', { headers: { 'Content-Type': 'application/json' } }),
+      reason: 'temporarily_unavailable',
+    },
+    {
+      name: 'a page over the comment bound',
+      response: () =>
+        jsonResponse(
+          commentPage(Array.from({ length: 51 }, (_, index) => commentPayload({ id: index + 1 })))
+        ),
+      reason: 'temporarily_unavailable',
+    },
+    {
+      name: 'a candidate without a valid timestamp',
+      response: () => jsonResponse(commentPage([commentPayload({ updated_on: 'not-a-date' })])),
+      reason: 'temporarily_unavailable',
+    },
+    {
+      name: 'a next link to another repository',
+      response: () =>
+        jsonResponse(
+          commentPage(
+            [],
+            'https://api.bitbucket.org/2.0/repositories/acme/other/pullrequests/42/comments?page=2'
+          )
+        ),
+      reason: 'temporarily_unavailable',
+    },
+  ])(
+    'answers unknown for $name and never claims a missing summary',
+    async ({ response, reason }) => {
+      const fetchMock = vi.fn().mockResolvedValueOnce(response());
+
+      await expect(
+        service(fetchMock).codeReviewService.getCodeReviewSummary(pullRequestTarget)
+      ).resolves.toEqual({ success: false, reason });
+    }
+  );
+
+  it('refuses a workspace that does not match the granted integration before any provider call', async () => {
+    const fetchMock = vi.fn();
+    const { codeReviewService } = service(
+      fetchMock,
+      availableAuthorization({ workspace: { uuid: workspaceUuid, slug: 'other-workspace' } })
+    );
+
+    await expect(codeReviewService.getCodeReviewSummary(pullRequestTarget)).resolves.toEqual({
+      success: false,
+      reason: 'workspace_mismatch',
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('refuses an unavailable authorization before any provider call', async () => {
+    const fetchMock = vi.fn();
+    const { codeReviewService } = service(fetchMock, { status: 'reconnect_required' });
+
+    await expect(codeReviewService.getCodeReviewSummary(pullRequestTarget)).resolves.toEqual({
+      success: false,
+      reason: 'reconnect_required',
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

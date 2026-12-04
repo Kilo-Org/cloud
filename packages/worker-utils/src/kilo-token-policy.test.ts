@@ -15,6 +15,7 @@ import { verifyKiloToken } from './kilo-token.js';
 import {
   BITBUCKET_REPOSITORY_LIST_AUDIENCE,
   BITBUCKET_CODE_REVIEW_PULL_REQUEST_AUDIENCE,
+  BITBUCKET_CODE_REVIEW_PULL_REQUEST_SUMMARY_AUDIENCE,
   BITBUCKET_CODE_REVIEW_WEBHOOK_ENSURE_AUDIENCE,
   BITBUCKET_CODE_REVIEW_WEBHOOK_DELETE_AUDIENCE,
   GITLAB_CREDENTIAL_BROKER_AUDIENCE,
@@ -185,6 +186,10 @@ describe('verifyKiloTokenForPolicy', () => {
     [
       BITBUCKET_CODE_REVIEW_PULL_REQUEST_AUDIENCE,
       'git-token-service:bitbucket-code-review:pull-request',
+    ],
+    [
+      BITBUCKET_CODE_REVIEW_PULL_REQUEST_SUMMARY_AUDIENCE,
+      'git-token-service:bitbucket-code-review:pull-request-summary',
     ],
     [
       BITBUCKET_CODE_REVIEW_WEBHOOK_ENSURE_AUDIENCE,

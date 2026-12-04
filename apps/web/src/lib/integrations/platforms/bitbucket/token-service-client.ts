@@ -234,6 +234,23 @@ export const BitbucketPullRequestResultSchema = z.discriminatedUnion('success', 
   BitbucketCodeReviewFailureSchema,
 ]);
 
+const BitbucketReviewSummarySchema = z
+  .object({
+    commentId: z.number().int().positive(),
+    updatedAt: z.string().datetime(),
+  })
+  .strict();
+
+export const BitbucketCodeReviewSummaryResultSchema = z.discriminatedUnion('success', [
+  z
+    .object({
+      success: z.literal(true),
+      summary: BitbucketReviewSummarySchema.nullable(),
+    })
+    .strict(),
+  BitbucketCodeReviewFailureSchema,
+]);
+
 export const BitbucketWorkspaceWebhookSchema = z
   .object({
     uuid: z.string().uuid(),
@@ -270,6 +287,9 @@ export const BitbucketDeleteWebhookResultSchema = z.discriminatedUnion('success'
 
 export type BitbucketPullRequestProjection = z.infer<typeof BitbucketPullRequestProjectionSchema>;
 export type BitbucketPullRequestResult = z.infer<typeof BitbucketPullRequestResultSchema>;
+export type BitbucketCodeReviewSummaryResult = z.infer<
+  typeof BitbucketCodeReviewSummaryResultSchema
+>;
 export type BitbucketWorkspaceWebhook = z.infer<typeof BitbucketWorkspaceWebhookSchema>;
 export type BitbucketEnsureWebhookResult = z.infer<typeof BitbucketEnsureWebhookResultSchema>;
 export type BitbucketDeleteWebhookResult = z.infer<typeof BitbucketDeleteWebhookResultSchema>;
@@ -426,6 +446,32 @@ export async function fetchBitbucketPullRequestFromTokenService(params: {
     scope: BITBUCKET_CODE_REVIEW_SCOPES.pullRequest,
     requestBody: { ...params.workspace, ...params.repository, pullRequestId: params.pullRequestId },
     resultSchema: BitbucketPullRequestResultSchema,
+  });
+}
+
+/**
+ * Read the durable Code Reviewer summary through the Code Reviewer grant
+ * broker. The read is the same purpose-bound pull-request read as the
+ * completion trigger, so it mints the existing `pullRequest` scope and every
+ * already-enrolled grant stays valid. Only the summary's identity and update
+ * time cross the broker; the access token and comment bodies stay inside the
+ * token service.
+ */
+export async function fetchBitbucketCodeReviewSummaryFromTokenService(params: {
+  botUserId: string;
+  organizationId: string;
+  workspace: BitbucketCodeReviewWorkspaceIdentity;
+  repository: BitbucketCodeReviewRepositoryIdentity;
+  pullRequestId: number;
+}): Promise<BitbucketCodeReviewSummaryResult> {
+  return callBitbucketCodeReviewTokenService({
+    actorUserId: params.botUserId,
+    organizationId: params.organizationId,
+    workspace: params.workspace,
+    path: '/internal/bitbucket/code-review/pull-request-summary',
+    scope: BITBUCKET_CODE_REVIEW_SCOPES.pullRequest,
+    requestBody: { ...params.workspace, ...params.repository, pullRequestId: params.pullRequestId },
+    resultSchema: BitbucketCodeReviewSummaryResultSchema,
   });
 }
 

@@ -2,6 +2,7 @@ import jwt from 'jsonwebtoken';
 import type * as ServerConfig from '@kilocode/web-shared/lib/config.server';
 import {
   BITBUCKET_CODE_REVIEW_PULL_REQUEST_AUDIENCE,
+  BITBUCKET_CODE_REVIEW_PULL_REQUEST_SUMMARY_AUDIENCE,
   BITBUCKET_CODE_REVIEW_WEBHOOK_DELETE_AUDIENCE,
   BITBUCKET_CODE_REVIEW_WEBHOOK_ENSURE_AUDIENCE,
   BITBUCKET_REPOSITORY_LIST_AUDIENCE,
@@ -76,6 +77,7 @@ import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import {
   deleteBitbucketWorkspaceWebhooksFromTokenService,
   ensureBitbucketWorkspaceWebhookFromTokenService,
+  fetchBitbucketCodeReviewSummaryFromTokenService,
   fetchBitbucketPullRequestFromTokenService,
   fetchBitbucketRepositoriesFromTokenService,
   fetchBitbucketWorkspaceAccessTokenRepositoriesFromTokenService,
@@ -188,6 +190,25 @@ const operations: WorkerOperation[] = [
     },
     invoke: () =>
       fetchBitbucketPullRequestFromTokenService({
+        botUserId: userId,
+        organizationId,
+        workspace,
+        repository,
+        pullRequestId: 17,
+      }),
+  },
+  {
+    name: 'Bitbucket pull-request summary code review',
+    utsArm: true,
+    audience: BITBUCKET_CODE_REVIEW_PULL_REQUEST_SUMMARY_AUDIENCE,
+    legacyAudience: true,
+    organizationId,
+    url: `${mockConfig.gitTokenServiceUrl}/internal/bitbucket/code-review/pull-request-summary`,
+    body: { ...workspace, ...repository, pullRequestId: 17 },
+    response: () => jsonResponse({ success: true, summary: null }),
+    expectedResult: { success: true, summary: null },
+    invoke: () =>
+      fetchBitbucketCodeReviewSummaryFromTokenService({
         botUserId: userId,
         organizationId,
         workspace,

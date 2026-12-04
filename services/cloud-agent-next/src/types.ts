@@ -602,7 +602,6 @@ export type Env = {
   /** Service binding for the session ingest worker */
   SESSION_INGEST: SessionIngestBinding;
   SESSION_SYNC?: Fetcher;
-  WEBHOOK_AGENT_INGEST?: Fetcher;
   SECURITY_AUTO_ANALYSIS?: Fetcher;
   CONTAINER_USAGE_METER: ContainerUsageRpcMethods & ContainerBillingStatusRpcMethods;
   /** Outbound internal-auth secret; read through readCloudAgentNextStoreSecret (secrets.ts). */
@@ -616,9 +615,10 @@ export type Env = {
   /**
    * Outbound credential switches (`@kilocode/worker-utils/sts-sender`, ENVIRONMENT.md): unset,
    * empty or `legacy` sends the shared credential, `sts` only an STS token for the receiver.
-   * `BYOC_LOOKUP_SENDER_AUTH` covers the web BYOC routes, `PR_REFRESH_SENDER_AUTH` the
-   * hosted-workspace pull request refresh, and each `CALLBACK_SENDER_AUTH_*` one callback receiver
-   * (callbacks/callback-auth.ts).
+   * `BYOC_LOOKUP_SENDER_AUTH` covers the web BYOC routes and `PR_REFRESH_SENDER_AUTH` the
+   * hosted-workspace pull request refresh; production always sends STS for both
+   * (web-internal-auth.ts), so their values apply only outside production. Each
+   * `CALLBACK_SENDER_AUTH_*` switches one callback receiver (callbacks/callback-auth.ts).
    */
   BYOC_LOOKUP_SENDER_AUTH?: string;
   PR_REFRESH_SENDER_AUTH?: string;

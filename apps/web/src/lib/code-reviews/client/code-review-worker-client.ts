@@ -94,9 +94,10 @@ async function parseWorkerResponse<T>(response: Response, schema: z.ZodType<T>):
  * Code Review Worker API Client
  * Handles all communication with the Cloudflare Worker for code reviews.
  *
- * `CODE_REVIEW_WORKER_SENDER_AUTH` (`service-sender-auth.ts`) picks the credential: `legacy` sends
- * `CODE_REVIEW_WORKER_AUTH_TOKEN` as the bearer, as before (also when unset); explicit `sts`
- * sends only a `code-review` STS service token scoped to the route's action.
+ * `CODE_REVIEW_WORKER_SENDER_AUTH` (`service-sender-auth.ts`) picks the credential outside Vercel
+ * production: `legacy` sends `CODE_REVIEW_WORKER_AUTH_TOKEN` as the bearer, as before (also when
+ * unset); explicit `sts` sends only a `code-review` STS service token scoped to the route's action.
+ * Production always sends the STS token, whatever the switch says.
  */
 class CodeReviewWorkerClient {
   private readonly baseUrl: string;
@@ -107,7 +108,7 @@ class CodeReviewWorkerClient {
       throw new Error('CODE_REVIEW_WORKER_URL not configured');
     }
     this.sender = resolveServiceSenderAuth({
-      auth: CODE_REVIEW_WORKER_SENDER_AUTH,
+      auth: process.env.VERCEL_ENV === 'production' ? 'sts' : CODE_REVIEW_WORKER_SENDER_AUTH,
       url: CODE_REVIEW_WORKER_URL,
       productionOrigin: CODE_REVIEW_PRODUCTION_ORIGIN,
       runtime: process.env,

@@ -372,6 +372,19 @@ describe.each(routes)('$method $path', route => {
     expect(sessionAccess).not.toHaveBeenCalled();
   });
 
+  it('refuses the shared secret alone in a strict receiver', async () => {
+    // The strict cutover's behavior change: `sts-only` never falls through to the legacy check.
+    const response = await request(route.path, {
+      ...route,
+      mode: 'sts-only',
+      bearer: userBearer,
+      headers: { 'x-internal-secret': 'fixture-secret' },
+    });
+    expect(response.status).toBe(401);
+    expect(getActiveSessions).not.toHaveBeenCalled();
+    expect(getUserConnectionDO).not.toHaveBeenCalled();
+  });
+
   it('keeps sender and receiver switches independent', async () => {
     const service = await serviceBearer(route.scope);
     expect((await request(route.path, { ...route, bearer: userBearer, service })).status).toBe(401);
@@ -517,7 +530,7 @@ it('requires the exact STS workload proof beside the scoped user bearer', async 
 it('honors the configured STS admission policy instead of substituting sts-only', async () => {
   const service = await serviceBearer(RENAME_SCOPE);
   const body = JSON.stringify({ title: 'Fixture title', organization_id: null });
-  const dual = {
+  const request0 = {
     method: 'POST',
     bearer: utsRenameBearer,
     env: scopedUtsEnv(),
@@ -526,12 +539,17 @@ it('honors the configured STS admission policy instead of substituting sts-only'
   };
   // One decision covers discovery and admission: an opted-in arm that this receiver cannot
   // serve (disabled, invalid, or no STS) refuses before the route.
-  expect((await request(RENAME_PATH, { ...dual, mode: 'disabled' })).status).toBe(401);
-  expect((await request(RENAME_PATH, { ...dual, mode: 'unsupported-mode' })).status).toBe(500);
-  expect((await request(RENAME_PATH, { ...dual, mode: 'legacy-only' })).status).toBe(401);
-  // `sts-only` is a later step: the scoped arm refuses until the shared legacy flows migrate.
-  expect((await request(RENAME_PATH, { ...dual, mode: 'sts-only' })).status).toBe(401);
+  expect((await request(RENAME_PATH, { ...request0, mode: 'disabled' })).status).toBe(401);
+  expect((await request(RENAME_PATH, { ...request0, mode: 'unsupported-mode' })).status).toBe(500);
+  expect((await request(RENAME_PATH, { ...request0, mode: 'legacy-only' })).status).toBe(401);
   expect(notifyPersonalSessionRenamed).not.toHaveBeenCalled();
+  // Both STS-capable receivers serve the scoped arm through the same workload proof.
+  for (const mode of ['legacy-and-sts', 'sts-only']) {
+    const accepted = await request(RENAME_PATH, { ...request0, mode });
+    expect(accepted.status).toBe(200);
+    expect(await accepted.json()).toEqual({ delivered: true });
+  }
+  expect(notifyPersonalSessionRenamed).toHaveBeenCalledTimes(2);
 });
 
 it('keeps grandfathered legacy renames on their own path in a mixed receiver', async () => {
@@ -667,14 +685,16 @@ it('advertises exactly the two web service scopes on separate, opt-in metadata',
     (await request(METADATA_PATH, { mode: 'legacy-and-sts', env: { STS_ENVIRONMENT: 'staging' } }))
       .status
   ).toBe(404);
-  const response = await request(METADATA_PATH, { mode: 'legacy-and-sts' });
-  expect(response.status).toBe(200);
-  expect(await response.json()).toEqual({
-    resource: `${ORIGIN}/api`,
-    authorization_servers: [ISSUER],
-    bearer_methods_supported: ['header'],
-    scopes_supported: [ACTIVE_SCOPE, RENAME_SCOPE],
-  });
+  for (const mode of ['legacy-and-sts', 'sts-only']) {
+    const response = await request(METADATA_PATH, { mode });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      resource: `${ORIGIN}/api`,
+      authorization_servers: [ISSUER],
+      bearer_methods_supported: ['header'],
+      scopes_supported: [ACTIVE_SCOPE, RENAME_SCOPE],
+    });
+  }
   // The invalidation route no longer has a credential mode: its document is served whenever
   // STS_ENVIRONMENT is configured, alongside the web routes' own opt-in document.
   const invalidation = await request('/.well-known/oauth-protected-resource', {

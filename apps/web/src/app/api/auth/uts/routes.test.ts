@@ -49,6 +49,7 @@ import {
   kilocode_users,
   organization_audit_logs,
   organization_memberships,
+  organization_sso_domains,
   organizations,
   web_browser_authorities,
 } from '@kilocode/db/schema';
@@ -1192,11 +1193,11 @@ describe('organization resource mint with inherited membership', () => {
       .insert(organizations)
       .values({
         name: 'Parent',
-        sso_domain: domain,
         external_org_id: workosOrganizationId,
         require_seats: false,
       })
       .returning();
+    await db.insert(organization_sso_domains).values({ organization_id: parent.id, domain });
     const [child] = await db
       .insert(organizations)
       .values({

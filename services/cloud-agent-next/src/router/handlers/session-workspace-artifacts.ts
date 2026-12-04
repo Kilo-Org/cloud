@@ -200,12 +200,10 @@ export function createSessionWorkspaceArtifactsHandlers() {
             ctx.cloudAgentAuthority?.organizationId,
             createDOReplayBudget(signal)
           );
-          logger.setTags({
-            userId: ctx.userId,
-            sessionId: input.cloudAgentSessionId,
-            sandboxId: sandbox.sandboxId,
-          });
           if (sandbox.kind === 'retired-shared') {
+            // A retired shared key can carry identifying data, and the caller's
+            // identity and session are not this event's to keep. Report only
+            // the bounded reason.
             logger
               .withFields({
                 logTag: WORKSPACE_ARTIFACTS_RETIRED_SHARED_LOG_TAG,
@@ -214,6 +212,11 @@ export function createSessionWorkspaceArtifactsHandlers() {
               .info('Workspace artifacts are unavailable on a retired shared sandbox');
             return { revision: 0, entries: [] };
           }
+          logger.setTags({
+            userId: ctx.userId,
+            sessionId: input.cloudAgentSessionId,
+            sandboxId: sandbox.sandboxId,
+          });
           return workspaceArtifactsFor(ctx.env, sandbox.sandboxId, stub =>
             stub.listWorkspaceArtifacts()
           );

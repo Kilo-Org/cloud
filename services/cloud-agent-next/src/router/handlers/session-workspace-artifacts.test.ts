@@ -21,13 +21,15 @@ vi.mock('@kilocode/worker-utils/r2-client', () => ({ createR2Client }));
 
 import { logger } from '../../logger.js';
 import { appRouter } from '../../router.js';
-import { WORKSPACE_ARTIFACTS_RETIRED_SHARED_LOG_TAG } from './session-workspace-artifacts.js';
+import {
+  WORKSPACE_ARTIFACTS_RETIRED_SHARED_LOG_TAG,
+  type RetiredSharedArtifactReason,
+} from './session-workspace-artifacts.js';
 
-const loggedFields: Record<string, unknown>[] = [];
-vi.spyOn(logger, 'withFields').mockImplementation(fields => {
-  loggedFields.push(fields as Record<string, unknown>);
-  return logger;
-});
+type EmittedLog = Record<string, unknown> & { tags?: Record<string, unknown> };
+
+const consoleLog = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+const setTags = vi.spyOn(logger, 'setTags');
 
 const sessionId = 'workspace_12345678-1234-1234-1234-123456789abc';
 const legacySessionId = 'agent_12345678-1234-1234-1234-123456789abc';
@@ -102,14 +104,37 @@ function setup(
 describe('Worker workspace artifact procedures', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    loggedFields.length = 0;
     queryAccess.mockResolvedValue(access);
   });
 
-  function retiredArtifactReads() {
-    return loggedFields.filter(
-      fields => fields.logTag === WORKSPACE_ARTIFACTS_RETIRED_SHARED_LOG_TAG
+  function emittedArtifactLogs(): EmittedLog[] {
+    return consoleLog.mock.calls
+      .map(call => call[0])
+      .filter(
+        (entry): entry is EmittedLog =>
+          typeof entry === 'object' && entry !== null && !Array.isArray(entry)
+      );
+  }
+
+  function retiredArtifactReads(): EmittedLog[] {
+    return emittedArtifactLogs().filter(
+      entry => entry.logTag === WORKSPACE_ARTIFACTS_RETIRED_SHARED_LOG_TAG
     );
+  }
+
+  function expectRetiredReadEvent(reason: RetiredSharedArtifactReason) {
+    const events = retiredArtifactReads();
+    expect(events).toHaveLength(1);
+    const event = events[0]!;
+    expect(event).toMatchObject({
+      logTag: WORKSPACE_ARTIFACTS_RETIRED_SHARED_LOG_TAG,
+      reason,
+      level: 'info',
+    });
+    expect(event.tags).toMatchObject({ source: 'listWorkspaceArtifacts' });
+    for (const identityTag of ['userId', 'sessionId', 'sandboxId']) {
+      expect(event.tags).not.toHaveProperty(identityTag);
+    }
   }
 
   describe('listWorkspaceArtifacts', () => {
@@ -155,6 +180,11 @@ describe('Worker workspace artifact procedures', () => {
       expect(harness.control.getByName).toHaveBeenCalledWith(sandboxId);
       expect(harness.controlStub.listWorkspaceArtifacts).toHaveBeenCalledTimes(1);
       expect(retiredArtifactReads()).toEqual([]);
+      expect(setTags).toHaveBeenCalledWith({
+        userId: 'user_owner',
+        sessionId,
+        sandboxId,
+      });
     });
 
     it('derives the deterministic sandbox id when the session has no workspace sandbox yet', async () => {
@@ -189,9 +219,7 @@ describe('Worker workspace artifact procedures', () => {
           harness.caller.listWorkspaceArtifacts({ cloudAgentSessionId: sessionId })
         ).resolves.toEqual({ revision: 0, entries: [] });
         expect(harness.control.getByName).not.toHaveBeenCalled();
-        expect(retiredArtifactReads()).toEqual([
-          { logTag: WORKSPACE_ARTIFACTS_RETIRED_SHARED_LOG_TAG, reason },
-        ]);
+        expectRetiredReadEvent(reason);
       }
     );
 
@@ -212,9 +240,7 @@ describe('Worker workspace artifact procedures', () => {
         await expect(
           harness.caller.listWorkspaceArtifacts({ cloudAgentSessionId: sessionId })
         ).resolves.toEqual({ revision: 0, entries: [] });
-        expect(retiredArtifactReads()).toEqual([
-          { logTag: WORKSPACE_ARTIFACTS_RETIRED_SHARED_LOG_TAG, reason: 'legacy-workspace' },
-        ]);
+        expectRetiredReadEvent('legacy-workspace');
         await expect(
           harness.caller.getWorkspaceArtifactDownloadUrl({
             cloudAgentSessionId: sessionId,

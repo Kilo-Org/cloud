@@ -146,17 +146,19 @@ const endpoints = {
 
 async function seed(identity: Identity): Promise<string> {
   const id = randomUUID();
+  const hostedDomain = identity.provider === 'google' ? 'example.test' : null;
   await webDb.query(
     `INSERT INTO kilocode_users (id, google_user_email, normalized_email, google_user_name,
        google_user_image_url, stripe_customer_id, app_store_account_token, hosted_domain,
        has_validation_stytch)
-     VALUES ($1, $2, $2, 'Browser fixture', '', $3, gen_random_uuid(), '@@personal@@', true)`,
-    [id, identity.email, `cus_fixture_${id}`]
+     VALUES ($1, $2, $2, 'Browser fixture', '', $3, gen_random_uuid(), $4, true)`,
+    [id, identity.email, `cus_fixture_${id}`, hostedDomain ?? '@@personal@@']
   );
   await webDb.query(
-    `INSERT INTO user_auth_provider (kilo_user_id, provider, provider_account_id, email, avatar_url)
-     VALUES ($1, $2, $3, $4, '')`,
-    [id, identity.provider, identity.subject, identity.email]
+    `INSERT INTO user_auth_provider
+      (kilo_user_id, provider, provider_account_id, email, avatar_url, hosted_domain)
+     VALUES ($1, $2, $3, $4, '', $5)`,
+    [id, identity.provider, identity.subject, identity.email, hostedDomain]
   );
   return id;
 }

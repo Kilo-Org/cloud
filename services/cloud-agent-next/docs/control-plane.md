@@ -313,8 +313,9 @@ warning, `Session DO chain slow operation`, with the operation, both values, and
 counts of slow waits and slow holds. The line is capped at one per session per 10 s; counts for
 suppressed calls are written by the next recorded call the cap permits, so the cap changes when a
 count is reported, not whether it is reported. A failed write of the warning is itself reported as
-`Session DO chain timing emit failed`. This is observation only: it does not move work off the
-chain, reorder the alarm, or change recovery.
+`Session DO chain timing emit failed`; its counts stay pending for the next permitted line, and the
+failed attempt still counts against the 10 s cap. This is observation only: it does not move work
+off the chain, reorder the alarm, or change recovery.
 
 ### Route view
 

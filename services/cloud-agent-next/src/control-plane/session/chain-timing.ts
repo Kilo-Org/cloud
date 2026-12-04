@@ -62,7 +62,9 @@ export function createSessionChainTiming(options: {
 
   function record(operation: string, queueWaitMs: number, taskMs: number): void {
     const at = now();
-    windowStartedAt ??= at;
+    // The first window starts when its first call joined the chain, so a slow
+    // first call reports a window that covers its own measured work.
+    windowStartedAt ??= Math.min(at, at - queueWaitMs - taskMs);
     const operationTotals = totals.get(operation) ?? {
       count: 0,
       slowWaits: 0,
@@ -96,19 +98,22 @@ export function createSessionChainTiming(options: {
       windowMs: at - (windowStartedAt ?? at),
       operations: [...totals].map(([name, value]) => ({ operation: name, ...value })),
     };
-    worst = undefined;
-    totals.clear();
+    // The attempt takes the window even if it fails, so the cap still holds.
     lastEmitAt = at;
-    windowStartedAt = at;
     try {
       options.emit(report);
     } catch (error) {
+      // Keep `worst` and `totals`: the next permitted line reports them.
       try {
         options.emitFailure?.(error);
       } catch {
         // The failure report is best effort too.
       }
+      return;
     }
+    worst = undefined;
+    totals.clear();
+    windowStartedAt = at;
   }
 
   return { record };

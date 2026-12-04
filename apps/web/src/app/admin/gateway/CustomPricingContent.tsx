@@ -55,7 +55,7 @@ export function CustomPricingContent() {
         void queryClient.invalidateQueries({
           queryKey: trpc.admin.customPricing.get.queryKey(),
         });
-        toast.success(result.config ? 'Free models saved' : 'Free models cleared');
+        toast.success(result.config ? 'Custom pricing saved' : 'Custom pricing cleared');
       },
       onError: error => {
         toast.error(formatZodError(error));
@@ -95,17 +95,20 @@ export function CustomPricingContent() {
     <div className="flex w-full flex-col gap-y-6">
       <Card>
         <CardHeader>
-          <CardTitle>Free Models</CardTitle>
+          <CardTitle>Free and Expensive Models</CardTitle>
           <CardDescription>
             Exact model IDs in <code>free_models</code> are treated as free, in addition to the
             built-in free model ID rules such as a <code>:free</code> suffix. Kilo bills nothing for
-            them. Changes apply within about a minute.
+            them. Exact model IDs in <code>expensive_models</code> get a <code>($$$$)</code> marker
+            in their model list name unless they are free; their pricing is unchanged. Changes apply
+            within about a minute.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
           {!hasStoredConfig && (
             <p className="text-muted-foreground text-sm">
-              No configuration stored. Only the built-in free model ID rules apply.
+              No configuration stored. Only the built-in free model ID rules apply, and no model is
+              marked expensive.
             </p>
           )}
           <div className="border-input overflow-hidden rounded-md border">
@@ -127,7 +130,7 @@ export function CustomPricingContent() {
                 automaticLayout: true,
                 tabSize: 2,
                 formatOnPaste: true,
-                ariaLabel: 'Free models configuration JSON',
+                ariaLabel: 'Custom pricing configuration JSON',
               }}
             />
           </div>

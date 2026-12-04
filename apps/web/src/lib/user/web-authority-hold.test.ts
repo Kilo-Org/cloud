@@ -165,7 +165,7 @@ it('commits the unconfirmed-mailbox marker with the held primary address move', 
     .set({ mailbox_unconfirmed: false })
     .where(eq(uts_web_authority_versions.subject, subject));
   const backfill = readFileSync(
-    resolve('../../packages/db/src/migrations/0430_uts_web_account_copy.sql'),
+    resolve('../../packages/db/src/migrations/0431_uts_web_account_copy.sql'),
     'utf8'
   )
     .split('--> statement-breakpoint')

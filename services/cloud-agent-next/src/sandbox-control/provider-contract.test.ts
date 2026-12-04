@@ -8,6 +8,7 @@ import {
 } from '../container-usage-context.js';
 import type {
   ContainersLaunchInput,
+  ContainersLaunchResult,
   ContainersObservation,
   ContainersStartSource,
   SandboxContainers,
@@ -21,7 +22,10 @@ import {
 } from '../agent-sandbox/vercel/vercel-sandbox-rest-client.js';
 import type { VercelSandboxRuntimeConfig } from '../agent-sandbox/vercel/vercel-runtime-config.js';
 import { encodeCloudflareProviderRef } from './provider-ref.js';
-import { createCloudflareContainersProviderAdapter } from './cloudflare-containers-provider.js';
+import {
+  createCloudflareContainersProviderAdapter,
+  NativeStartupProbeTimeoutError,
+} from './cloudflare-containers-provider.js';
 import {
   createVercelProviderAdapter,
   encodeVercelProviderRef,
@@ -136,7 +140,11 @@ async function requireRef(adapter: ProviderAdapter): Promise<string> {
 }
 
 function containersHarness(
-  options: { startSource?: ContainersStartSource; failLaunchLease?: boolean } = {}
+  options: {
+    startSource?: ContainersStartSource;
+    failLaunchLease?: boolean;
+    launchResult?: ContainersLaunchResult;
+  } = {}
 ): ContractHarness {
   const state = {
     observation: {
@@ -181,7 +189,7 @@ function containersHarness(
     launchWrapper: async (input: ContainersLaunchInput) => {
       state.launchInputs.push(input);
       state.observation = { ...state.observation, currentAllocationRef: input.allocationRef };
-      return { started: true, startSource: options.startSource ?? 'image' };
+      return options.launchResult ?? { started: true, startSource: options.startSource ?? 'image' };
     },
     ensureLeaseAtLeast: async (_ref: string, ms: number) => {
       state.leaseMs.push(ms);
@@ -611,6 +619,21 @@ describe('wrapper log fallback', () => {
 });
 
 describe('provider-specific contract differences', () => {
+  it('sends a native startup timeout to allocation recovery without renewing the lease', async () => {
+    const harness = containersHarness({
+      launchResult: {
+        started: false,
+        startSource: 'image',
+        startupFailure: 'native_startup_probe_timeout',
+      },
+    });
+    const ref = await harness.create();
+    await expect(
+      harness.adapter.launch(ref, { command: supervisorStartup(), env: {} })
+    ).rejects.toBeInstanceOf(NativeStartupProbeTimeoutError);
+    expect(harness.leaseCalls()).toBe(0);
+  });
+
   it('reports the actual snapshot launch source even if its initial lease renewal fails', async () => {
     const harness = containersHarness({ startSource: 'repository', failLaunchLease: true });
     const ref = await harness.create();

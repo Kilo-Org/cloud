@@ -3,7 +3,6 @@ import aiGatewayPolicy from '../../policy/ai-gateway.yaml';
 import auditRelayPolicy from '../../policy/audit-relay.yaml';
 import autoRoutingBenchmarkPolicy from '../../policy/auto-routing-benchmark.yaml';
 import autoRoutingPolicy from '../../policy/auto-routing.yaml';
-import bouncerPolicy from '../../policy/bouncer.yaml';
 import bouncerWatchPolicy from '../../policy/bouncer-watch.yaml';
 import ciCloudAgentSentryStagingPolicy from '../../policy/ci-cloud-agent-sentry-staging.yaml';
 import ciCloudAgentSentryPolicy from '../../policy/ci-cloud-agent-sentry.yaml';
@@ -16,6 +15,12 @@ import ciDeployCloudStagingPolicy from '../../policy/ci-deploy-cloud-staging.yam
 import ciDeployCloudPolicy from '../../policy/ci-deploy-cloud.yaml';
 import ciDeployKilocodeLandingPolicy from '../../policy/ci-deploy-kilocode-landing.yaml';
 import ciDeployPagesDevPolicy from '../../policy/ci-deploy-pages-dev.yaml';
+import ciHandbookKiloReviewPolicy from '../../policy/ci-handbook-kilo-review.yaml';
+import ciHandbookWeeklyDigestPolicy from '../../policy/ci-handbook-weekly-digest.yaml';
+import ciKiloBenchDeepswePolicy from '../../policy/ci-kilo-bench-deepswe.yaml';
+import ciKiloBenchEvalPolicy from '../../policy/ci-kilo-bench-eval.yaml';
+import ciKiloBenchFrontierPolicy from '../../policy/ci-kilo-bench-frontier.yaml';
+import ciKiloBenchSmokePolicy from '../../policy/ci-kilo-bench-smoke.yaml';
 import ciKiloAppChangelogHistoryPolicy from '../../policy/ci-kilo-app-changelog-history.yaml';
 import ciKiloAppReleaseNotesPolicy from '../../policy/ci-kilo-app-release-notes.yaml';
 import ciKiloAppReleasePolicy from '../../policy/ci-kilo-app-release.yaml';
@@ -34,6 +39,7 @@ import ciKilocodeDocsSyncPolicy from '../../policy/ci-kilocode-docs-sync.yaml';
 import ciKilocodeV2PortTrackerPolicy from '../../policy/ci-kilocode-v2-port-tracker.yaml';
 import ciKilocodeLandingReviewBotPolicy from '../../policy/ci-kilocode-landing-review-bot.yaml';
 import ciKilocodeNotifyPolicy from '../../policy/ci-kilocode-notify.yaml';
+import ciKilocodePublishVersionPolicy from '../../policy/ci-kilocode-publish-version.yaml';
 import ciKilocodeReleaseJetbrainsPolicy from '../../policy/ci-kilocode-release-jetbrains.yaml';
 import ciKilocodeReleasePolicy from '../../policy/ci-kilocode-release.yaml';
 import ciKilocodeScanNotifyPolicy from '../../policy/ci-kilocode-scan-notify.yaml';
@@ -88,7 +94,6 @@ const sources: Record<PolicyFile, string> = {
   'audit-relay.yaml': auditRelayPolicy,
   'auto-routing.yaml': autoRoutingPolicy,
   'auto-routing-benchmark.yaml': autoRoutingBenchmarkPolicy,
-  'bouncer.yaml': bouncerPolicy,
   'bouncer-watch.yaml': bouncerWatchPolicy,
   'ci-vercel-stage-production-app.yaml': ciVercelStageProductionAppPolicy,
   'ci-vercel-stage-production-ai-gateway.yaml': ciVercelStageProductionAiGatewayPolicy,
@@ -120,6 +125,12 @@ const sources: Record<PolicyFile, string> = {
   'ci-deploy-cloud-mcp-catalog.yaml': ciDeployCloudMcpCatalogPolicy,
   'ci-deploy-kilocode-landing.yaml': ciDeployKilocodeLandingPolicy,
   'ci-deploy-pages-dev.yaml': ciDeployPagesDevPolicy,
+  'ci-handbook-kilo-review.yaml': ciHandbookKiloReviewPolicy,
+  'ci-handbook-weekly-digest.yaml': ciHandbookWeeklyDigestPolicy,
+  'ci-kilo-bench-deepswe.yaml': ciKiloBenchDeepswePolicy,
+  'ci-kilo-bench-eval.yaml': ciKiloBenchEvalPolicy,
+  'ci-kilo-bench-frontier.yaml': ciKiloBenchFrontierPolicy,
+  'ci-kilo-bench-smoke.yaml': ciKiloBenchSmokePolicy,
   'ci-kilocode-app-key.yaml': ciKilocodeAppKeyPolicy,
   'ci-kilocode-app-key-v2.yaml': ciKilocodeAppKeyV2Policy,
   'ci-kilocode-community.yaml': ciKilocodeCommunityPolicy,
@@ -128,6 +139,7 @@ const sources: Record<PolicyFile, string> = {
   'ci-kilocode-v2-port-tracker.yaml': ciKilocodeV2PortTrackerPolicy,
   'ci-kilocode-landing-review-bot.yaml': ciKilocodeLandingReviewBotPolicy,
   'ci-kilocode-notify.yaml': ciKilocodeNotifyPolicy,
+  'ci-kilocode-publish-version.yaml': ciKilocodePublishVersionPolicy,
   'ci-kilocode-release-jetbrains.yaml': ciKilocodeReleaseJetbrainsPolicy,
   'ci-kilocode-release.yaml': ciKilocodeReleasePolicy,
   'ci-kilocode-scan-notify.yaml': ciKilocodeScanNotifyPolicy,

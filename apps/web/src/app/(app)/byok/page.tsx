@@ -10,6 +10,7 @@ import {
 } from '@/components/organizations/byok/OpenAiChatGptCard';
 import { CHATGPT_ACCESS_FLAG } from '@kilocode/app-shared/feature-flags';
 import { ClaudeBillingCard } from '@/components/organizations/byok/ClaudeBillingCard';
+import { ByokPropagationNote } from '@/components/organizations/byok/ByokPropagationNote';
 import type { SignInMethodChallenge } from '@/components/profile/SignInMethodCodeDialog';
 
 export default function PersonalBYOKPage() {
@@ -21,6 +22,7 @@ export default function PersonalBYOKPage() {
   return (
     <PageLayout title="Bring Your Own Key">
       <div className="space-y-4">
+        <ByokPropagationNote />
         {chatGptEnabled === true ? (
           <OpenAiChatGptCard
             codeChallenge={codeChallenge}

@@ -4274,32 +4274,41 @@ export const PreferredProviderOrderConfigSchema = z.object({
 export type PreferredProviderOrderConfig = z.infer<typeof PreferredProviderOrderConfigSchema>;
 
 export const CUSTOM_PRICING_MAX_FREE_MODELS = 500;
+export const CUSTOM_PRICING_MAX_EXPENSIVE_MODELS = 500;
 
-/** Per-model custom pricing (`models`) was removed in https://github.com/Kilo-Org/cloud/pull/13568;
- * revert that PR to restore it. */
-export const CustomPricingConfigSchema = z.object({
-  /** Exact model ids `isFreeModel` treats as free, on top of its built-in id rules. */
-  free_models: z
+/** A list of exact model ids without duplicates. A latest alias is classified by the model it
+ * resolves to, so the list names that target model instead. */
+function customPricingModelListSchema(max: number, aliasClass: string) {
+  return z
     .array(GatewayModelIdSchema)
-    .max(CUSTOM_PRICING_MAX_FREE_MODELS)
+    .max(max)
     .superRefine((models, ctx) => {
       const seen = new Set<string>();
       for (const [index, model] of models.entries()) {
         if (seen.has(model)) {
           ctx.addIssue({ code: 'custom', message: `Duplicate model "${model}"`, path: [index] });
         }
-        // The gateway decides whether a latest alias is free by the model it resolves to.
         if (model.startsWith('~')) {
           ctx.addIssue({
             code: 'custom',
-            message: `"${model}" is a latest alias. Aliases are free when their target model is, so add the target model instead.`,
+            message: `"${model}" is a latest alias. Aliases are ${aliasClass} when their target model is, so add the target model instead.`,
             path: [index],
           });
         }
         seen.add(model);
       }
     })
-    .default([]),
+    .default([]);
+}
+
+/** Per-model custom pricing (`models`) was removed in https://github.com/Kilo-Org/cloud/pull/13568;
+ * revert that PR to restore it. */
+export const CustomPricingConfigSchema = z.object({
+  /** Exact model ids `isFreeModel` treats as free, on top of its built-in id rules. */
+  free_models: customPricingModelListSchema(CUSTOM_PRICING_MAX_FREE_MODELS, 'free'),
+  /** Exact model ids whose catalog name gets a `($$$$)` marker warning that they are extremely
+   * expensive. Pricing and billing are unchanged. */
+  expensive_models: customPricingModelListSchema(CUSTOM_PRICING_MAX_EXPENSIVE_MODELS, 'expensive'),
 });
 
 export type CustomPricingConfig = z.infer<typeof CustomPricingConfigSchema>;

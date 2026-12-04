@@ -13,6 +13,7 @@ import {
 } from '@kilocode/cloud-agent-sdk/tool-part-detail';
 import 'server-only';
 import { createTRPCClient, httpLink, TRPCClientError } from '@trpc/client';
+import { sessionReadUnavailableError } from '@/lib/session-trpc-errors';
 import { TRPCError } from '@trpc/server';
 import { getHTTPStatusCodeFromError } from '@trpc/server/http';
 import { type TRPC_ERROR_CODE_KEY } from '@trpc/server/rpc';
@@ -583,10 +584,12 @@ function isDeleteSessionFailureVisible(error: unknown): boolean {
 
 /**
  * Re-throws a Cloud Agent error as a TRPCError for the web tRPC response.
- * Billing errors keep their billing status. A worker 4xx error keeps its tRPC
- * code and message, as does the known unconfirmed-admission response.
+ * Billing errors keep their billing status. Worker 4xx errors and allowlisted
+ * 503 responses keep their tRPC code and message.
  */
 export function rethrowCloudAgentError(error: unknown): never {
+  const unavailable = sessionReadUnavailableError(error);
+  if (unavailable) throw unavailable;
   if (error instanceof CloudAgentBillingError) {
     throw new TRPCError({
       code:
@@ -1282,9 +1285,13 @@ export class CloudAgentNextClient {
     cloudAgentSessionId: string,
     organizationId?: string
   ): Promise<ListWorkspaceArtifactsOutput> {
-    return listWorkspaceArtifactsOutputSchema.parse(
-      await this.client.listWorkspaceArtifacts.query({ cloudAgentSessionId, organizationId })
-    );
+    try {
+      return listWorkspaceArtifactsOutputSchema.parse(
+        await this.client.listWorkspaceArtifacts.query({ cloudAgentSessionId, organizationId })
+      );
+    } catch (error) {
+      throw sessionReadUnavailableError(error) ?? error;
+    }
   }
 
   async getWorkspaceArtifactDownloadUrl(
@@ -1490,6 +1497,8 @@ export class CloudAgentNextClient {
         await this.client.getMessageResult.query(input)
       );
     } catch (error) {
+      const unavailable = sessionReadUnavailableError(error);
+      if (unavailable) throw unavailable;
       if (
         error instanceof TRPCClientError &&
         (error.data?.code === 'NOT_FOUND' || error.shape?.data?.code === 'NOT_FOUND') &&

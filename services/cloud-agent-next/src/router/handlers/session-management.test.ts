@@ -80,6 +80,7 @@ function setup(createdOnPlatform: string | undefined = 'slack', id = sessionId) 
       },
     }),
     getMetadata: vi.fn().mockResolvedValue(metadata),
+    getSandboxStatus: vi.fn(),
     getSession: vi.fn().mockResolvedValue({
       type: 'found',
       messages: [],
@@ -498,6 +499,25 @@ describe('agent board reads', () => {
 });
 
 describe('personal scoped session reads', () => {
+  it('replays the preparation list on a fresh stub after a deployment reset', async () => {
+    const { caller, session, stub } = setup();
+    const stale = {
+      ...stub,
+      getPreparationAttempts: vi
+        .fn()
+        .mockRejectedValue(new Error('Durable Object reset because its code was updated.')),
+    };
+    session.get.mockReturnValueOnce(stale);
+    await expect(
+      caller.getPreparationAttempts({ cloudAgentSessionId: sessionId })
+    ).resolves.toEqual([{ id: 'attempt-test', steps: [] }]);
+    expect(stale.getPreparationAttempts).toHaveBeenCalledOnce();
+    expect(stub.getPreparationAttempts).toHaveBeenCalledOnce();
+    expect(session.idFromName.mock.calls).toEqual([
+      [`${userId}:${sessionId}`],
+      [`${userId}:${sessionId}`],
+    ]);
+  });
   it('reads an owned personal session but refuses an owned org session and a foreign personal session before obtaining a DO stub', async () => {
     const orgSessionId = 'workspace_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
     const foreignSessionId = 'workspace_bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
@@ -707,6 +727,15 @@ describe('getSession environment facts', () => {
       ],
     };
     harness.stub.getLatestPreparationAttempt.mockResolvedValue(attempt);
+    if (!setupFailed) {
+      const stale = {
+        ...harness.stub,
+        getLatestPreparationAttempt: vi
+          .fn()
+          .mockRejectedValue(new Error('internal error; reference = example')),
+      };
+      harness.session.get.mockReturnValueOnce(harness.stub).mockReturnValueOnce(stale);
+    }
 
     const result = await harness.caller.getSession({ cloudAgentSessionId: sessionId });
 
@@ -820,6 +849,70 @@ describe('getSession safe auxiliary metadata', () => {
 });
 
 describe('getSession read concurrency', () => {
+  it('recovers the session summary on a fresh stub for the same object', async () => {
+    const { caller, session, stub } = setup();
+    const stale = {
+      ...stub,
+      getSessionMetadataSummary: vi
+        .fn()
+        .mockRejectedValue(new Error('internal error; reference = example')),
+    };
+    session.get.mockReturnValueOnce(stale);
+    await expect(caller.getSession({ cloudAgentSessionId: sessionId })).resolves.toMatchObject({
+      sessionId,
+      title: 'Native title',
+      updateCursor: 9,
+    });
+    expect(stale.getSessionMetadataSummary).toHaveBeenCalledOnce();
+    expect(stub.getSessionMetadataSummary).toHaveBeenCalledOnce();
+    expect(session.idFromName.mock.calls).toEqual(Array(2).fill([`${userId}:${sessionId}`]));
+  });
+
+  it('recovers the required health snapshot on a fresh stub for the same object', async () => {
+    const { caller, session, stub } = setup();
+    const stale = {
+      ...stub,
+      getSession: vi
+        .fn()
+        .mockRejectedValue(new Error('Durable Object reset because its code was updated.')),
+    };
+    stub.getSession.mockResolvedValue({
+      type: 'found',
+      messages: [{ messageId: 'message-1', state: 'accepted' }],
+    });
+    session.get.mockReturnValueOnce(stub).mockReturnValueOnce(stale);
+    await expect(
+      caller.getSessionHealth({ cloudAgentSessionId: sessionId })
+    ).resolves.toMatchObject({
+      executionHealth: 'healthy',
+      activeExecutionStatus: 'running',
+    });
+    expect(stale.getSession).toHaveBeenCalledOnce();
+    expect(stub.getSession).toHaveBeenCalledOnce();
+    expect(session.idFromName.mock.calls).toEqual(Array(4).fill([`${userId}:${sessionId}`]));
+  });
+
+  it('keeps optional sandbox health unknown after its read fails', async () => {
+    const { caller, session, stub } = setup();
+    const stale = {
+      ...stub,
+      getMetadata: vi
+        .fn()
+        .mockRejectedValue(new Error('Durable Object reset because its code was updated.')),
+    };
+    session.get.mockReturnValueOnce(stale);
+    stub.getSandboxStatus.mockRejectedValueOnce(
+      new Error('Durable Object reset because its code was updated.')
+    );
+    await expect(
+      caller.getSessionHealth({ cloudAgentSessionId: sessionId })
+    ).resolves.toMatchObject({
+      sandboxStatus: 'unknown',
+    });
+    expect(stub.getSandboxStatus).toHaveBeenCalledOnce();
+    expect(stale.getMetadata).toHaveBeenCalledOnce();
+    expect(stub.getMetadata).toHaveBeenCalledOnce();
+  });
   it('starts optional enrichment before the DO read resolves, using only one DO RPC', async () => {
     const harness = setup();
     const result = await harness.stub.getSessionMetadataSummary();

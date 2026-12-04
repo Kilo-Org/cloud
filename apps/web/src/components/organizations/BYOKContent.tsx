@@ -18,6 +18,7 @@ import { AlertCircle } from 'lucide-react';
 import { canManageOrganization } from '@kilocode/app-shared/organizations';
 import { CHATGPT_ACCESS_FLAG } from '@kilocode/app-shared/feature-flags';
 import { ClaudeBillingCard } from './byok/ClaudeBillingCard';
+import { ByokPropagationNote } from './byok/ByokPropagationNote';
 import type { SignInMethodChallenge } from '@/components/profile/SignInMethodCodeDialog';
 
 /**
@@ -73,6 +74,7 @@ export function BYOKContent({
           title="Bring Your Own Key"
           showBackButton={false}
         />
+        {hasPermission || chatGptEnabled !== false ? <ByokPropagationNote /> : null}
         <div className="space-y-8">
           <ConnectionSection
             title="Your connections"

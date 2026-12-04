@@ -314,6 +314,27 @@ describe('CloudAgentNextClient review message results', () => {
     }
   );
 
+  it.each([
+    [
+      'Message result is temporarily unavailable',
+      'SERVICE_UNAVAILABLE',
+      'Message result is temporarily unavailable',
+    ],
+    ['Unexpected worker detail', 'INTERNAL_SERVER_ERROR', 'Message result unavailable'],
+  ])('relays only the approved unavailable message: %s', async (message, code, safeMessage) => {
+    query.mockRejectedValueOnce(
+      new TRPCClientError(message, {
+        result: {
+          error: { message, code: -32003, data: { code: 'SERVICE_UNAVAILABLE', httpStatus: 503 } },
+        },
+      })
+    );
+    await expect(new CloudAgentNextClient('token').getMessageResult(input)).rejects.toMatchObject({
+      code,
+      message: safeMessage,
+    });
+  });
+
   it('rejects unrecognized lifecycle state instead of confirming admission', async () => {
     query.mockResolvedValue({ ...input, status: 'not-admitted' });
     await expect(new CloudAgentNextClient('token').getMessageResult(input)).rejects.toThrow();

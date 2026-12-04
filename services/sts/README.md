@@ -825,8 +825,10 @@ Out-of-band alerting stays outside STS, like its bootstrap credentials:
 | `notify-main-failure.yml`, `notify-production-deploy-failure.yml` | `DEPLOY_NOTIFY_SLACK_WEBHOOK_CI_URL` | Workflow and deployment failures must reach Slack even if STS is unavailable. |
 
 A Worker whose config lives in another repository is listed in `EXTERNAL_WORKLOADS` in
-`test/repo/worker-configs.ts`. The config check below cannot read that config, so that repository's
-review covers its STS binding; this repository refuses any config that deploys under the name.
+`test/repo/worker-configs.ts` while a `worker-binding` policy here still backs it, and in
+`EXTERNAL_DEPLOYMENT_NAMES` when only its deployment name stays reserved. The config check below
+cannot read that config, so that repository's review covers its STS binding; this repository
+refuses any config that deploys under either name.
 
 `test/repo/worker-configs.test.ts` reads every `wrangler*.json`, `wrangler*.jsonc` and
 `wrangler*.toml` the checkout tracks, or holds untracked and not ignored, test fixtures included
@@ -872,8 +874,9 @@ gains a key nobody classified. The check fails when:
 - a route outside the STS or relay config covers one of their hostnames;
 - a config other than the STS, STS test, relay or relay test config deploys under one of their
   names;
-- a config deploys under the name of a workload in `EXTERNAL_WORKLOADS`: it would replace that
-  Worker and, through `props.caller`, read its bundle;
+- a config deploys under the name of a workload in `EXTERNAL_WORKLOADS` or
+  `EXTERNAL_DEPLOYMENT_NAMES`: it would replace that Worker, and for a policy-backed name read its
+  bundle through `props.caller`;
 - a `worker-binding` policy names a workload that no config here binds STS as and
   `EXTERNAL_WORKLOADS` does not list, or the list names a workload without such a policy.
 

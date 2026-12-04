@@ -3099,6 +3099,73 @@ export const usage_hourly_hours = pgTable('usage_hourly_hours', {
   built_at: timestamp({ withTimezone: true, mode: 'string' }).notNull().defaultNow(),
 });
 
+// `usage_hourly` summed per UTC day, with the same dimensions and measures. Built from
+// `usage_hourly` once all 24 hours of a day are recorded in `usage_hourly_hours`, and rebuilt
+// when one of those hours is rebuilt later. A busy day holds roughly 120k rows, about a third of
+// its hourly rows, since most users use a model and feature in more than one hour of a day.
+// Weekly and monthly reads that start on a UTC day boundary can sum this instead of `usage_hourly`.
+//
+// Monthly range partitions on `day`, named `usage_daily_YYYY_MM`, are created by the migration
+// and kept ahead by the `usage-partition-maintenance` cron; Drizzle cannot express partitioning.
+//
+// Dimension ids are the same logical references as in `usage_hourly`, without foreign keys. No
+// primary key or unique index over the dimensions: the rollup replaces each day (delete, then
+// insert) under an advisory lock instead.
+export const usage_daily = pgTable(
+  'usage_daily',
+  {
+    day: date({ mode: 'string' }).notNull(),
+    input_tokens: bigint({ mode: 'number' }).notNull(),
+    output_tokens: bigint({ mode: 'number' }).notNull(),
+    cache_write_tokens: bigint({ mode: 'number' }).notNull(),
+    cache_hit_tokens: bigint({ mode: 'number' }).notNull(),
+    cost_microdollars: bigint({ mode: 'number' }).notNull(),
+    market_cost_microdollars: bigint({ mode: 'number' }).notNull(),
+    latency_ms_sum: bigint({ mode: 'number' }).notNull(),
+    generation_time_ms_sum: bigint({ mode: 'number' }).notNull(),
+    // NULL as in `usage_hourly`: usage without an account.
+    user_numeric_id: integer(),
+    // NULL is personal usage.
+    organization_numeric_id: integer(),
+    model_id: integer(),
+    requested_model_id: integer(),
+    auto_model_id: integer(),
+    provider_id: integer(),
+    inference_provider_id: integer(),
+    feature_id: integer(),
+    mode_id: integer(),
+    project_id: integer(),
+    request_count: integer().notNull(),
+    error_count: integer().notNull(),
+    cancelled_count: integer().notNull(),
+    latency_count: integer().notNull(),
+    generation_time_count: integer().notNull(),
+    is_user_byok: boolean().notNull(),
+    is_free: boolean().notNull(),
+  },
+  table => [
+    // Each day's rows are inserted together, so a BRIN index on `day` stays tight and tiny.
+    index('IDX_usage_daily_day').using('brin', table.day),
+    index('IDX_usage_daily_user_numeric_id_day').on(table.user_numeric_id, table.day),
+    index('IDX_usage_daily_organization_numeric_id_day')
+      .on(table.organization_numeric_id, table.day)
+      .where(sql`${table.organization_numeric_id} IS NOT NULL`),
+  ]
+);
+
+export type UsageDaily = typeof usage_daily.$inferSelect;
+
+// One row per UTC day built into `usage_daily`, including days with no usage, so readers can
+// tell a complete day from one that was never built.
+export const usage_daily_days = pgTable('usage_daily_days', {
+  day: date({ mode: 'string' }).primaryKey(),
+  rows: integer().notNull(),
+  // The latest `usage_hourly_hours.built_at` of the day's hours the build read. A day is rebuilt
+  // once one of its hours has a later `built_at`, that is, once the hour was rebuilt.
+  hours_built_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+  built_at: timestamp({ withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+});
+
 export const microdollar_usage_metadata = pgTable(
   'microdollar_usage_metadata',
   {
@@ -8080,6 +8147,8 @@ export type CloudAgentRunContainer = {
   allocationId?: string;
   instanceId?: string;
   instanceType?: string;
+  vcpus?: number;
+  memoryGib?: number;
   region?: string;
   imageRef?: string;
   snapshotId?: string;

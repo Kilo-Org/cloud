@@ -84,6 +84,18 @@ test('sandboxes have no route, AWS DNS or AWS identity, only the stack proxy', (
   }
 });
 
+test('the stack permits only the approved sandbox size tiers', () => {
+  // Keep in sync with AWS_EC2_INSTANCE_TYPES in packages/worker-utils/src/aws-ec2.ts.
+  assert.deepEqual(controller.CreateSandboxInstance.Condition.StringEquals['ec2:InstanceType'], [
+    'm7i.large',
+    'c7i.large',
+    'c7i.xlarge',
+    'm7i.xlarge',
+  ]);
+  // The launch path refuses a size tier when this output is absent from an older stack.
+  assert.equal(template.Outputs.SandboxTierSupport.Value, '1');
+});
+
 test('the stack proxy owns the static egress address and learns its configuration at boot', () => {
   const port = resources.ProxyInterface.Properties;
   assert.equal(port.PrivateIpAddress, PROXY_ADDRESS);

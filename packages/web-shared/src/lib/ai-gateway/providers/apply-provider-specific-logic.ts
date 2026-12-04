@@ -26,6 +26,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openai';
 import {
   isGatewayUserByokProviderId,
+  normalizeInferenceProviderId,
   OpenRouterInferenceProviderIdSchema,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import {
@@ -78,24 +79,36 @@ import {
 import { isGatewayBackend } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-type-predicates';
 
 /**
- * Claude goes to Anthropic and OpenAI models go to Amazon Bedrock only for
- * non-trial enterprise organizations; everyone else is served by the other
- * providers of the model.
+ * The providers Kilo does not route the model to on its own accounts. OpenAI models never go to
+ * Amazon Bedrock, and Claude goes to Anthropic only for non-trial enterprise organizations;
+ * the other providers of the model serve those requests. A user's own keys are not affected.
+ * See "Providers Kilo does not route to" in `packages/web-shared/AGENTS.md` for the code that
+ * mirrors this rule.
  */
 export function getIgnoredProviders(
   requestedModel: string,
   isNonTrialEnterprise: boolean
 ): string[] {
-  if (isNonTrialEnterprise) {
-    return [];
-  }
-  if (isClaudeModel(requestedModel)) {
-    return [OpenRouterInferenceProviderIdSchema.enum.anthropic];
-  }
   if (isOpenAiModel(requestedModel)) {
     return [OpenRouterInferenceProviderIdSchema.enum['amazon-bedrock']];
   }
+  if (!isNonTrialEnterprise && isClaudeModel(requestedModel)) {
+    return [OpenRouterInferenceProviderIdSchema.enum.anthropic];
+  }
   return [];
+}
+
+/**
+ * The providers in `only` that `ignoredProviders` leaves, or null when `only` does not restrict
+ * the providers. An empty result means Kilo's route has no provider left to serve the request.
+ */
+export function remainingOnlyProviders(
+  only: readonly string[] | undefined,
+  ignoredProviders: readonly string[]
+): string[] | null {
+  if (!only || only.length === 0) return null;
+  const ignored = new Set(ignoredProviders);
+  return only.filter(provider => !ignored.has(normalizeInferenceProviderId(provider)));
 }
 
 export function withIgnoredProviders(

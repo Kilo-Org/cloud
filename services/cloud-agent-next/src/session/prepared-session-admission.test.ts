@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { SessionMetadata } from '../persistence/session-metadata.js';
+import { createDOReplayBudget } from '../utils/do-replay-budget.js';
 
 const send = vi.fn();
 const getMessageResult = vi.fn();
@@ -44,7 +45,7 @@ import {
   replayPreparedInitialMessageIfAlreadyAdmitted,
 } from './prepared-session-admission.js';
 
-const ctx = { env: {} as never, userId: 'usr_1' };
+const ctx = { env: {} as never, userId: 'usr_1', replayBudget: createDOReplayBudget() };
 const input = { cloudAgentSessionId: 'workspace_12345678-1234-1234-1234-123456789abc' };
 
 describe('retained prepared admission on the control plane', () => {

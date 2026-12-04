@@ -27,7 +27,7 @@ import {
 import { webClientKeys } from '../../src/bff/client-auth';
 import { botTokenPolicies } from '../../src/bot-token/policy';
 import { ciPolicies } from '../../src/ci/policy';
-import { HYPERDRIVE_CONFIG_IDS } from '../../src/rotation/config';
+import { HYPERDRIVE_CONFIG_IDS, IMPORT_HYPERDRIVE_CONFIG_IDS } from '../../src/rotation/config';
 import { TICKET_REDEEMERS } from '../../src/tickets/routes';
 
 /**
@@ -1000,7 +1000,7 @@ describe('the UTS configs themselves', () => {
     }
   });
 
-  it('leave the login rotation off in every deployed block, and name the configs it switches', () => {
+  it('leave login rotation off and bind the rotation pools and separate import config', () => {
     const raw = experimental_readRawConfig({ config: join(repoRoot, MINT_CONFIG) }).rawConfig;
     const BlockSchema = z.object({
       vars: z.object({ LOGIN_ROTATION: z.literal('off') }).loose(),
@@ -1020,6 +1020,7 @@ describe('the UTS configs themselves', () => {
       expect(ids(block)).toEqual({
         IDENTITY_STORE: configs.app,
         IDENTITY_STORE_PAT: configs.pat,
+        IDENTITY_STORE_IMPORT: IMPORT_HYPERDRIVE_CONFIG_IDS[environment],
         IDENTITY_STORE_REPLICA: configs.reader,
       });
     }

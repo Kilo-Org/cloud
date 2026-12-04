@@ -132,6 +132,28 @@ Deliberate limitations until users ask:
   Vercel model of that type; Vercel-only models are unsupported.
 - Transcriptions and image-only models are OpenRouter-only.
 
+## Providers Kilo does not route to
+
+On routes Kilo pays for (OpenRouter and the Vercel AI Gateway), Kilo never sends
+some models to some providers, although the provider serves the model:
+
+| Model | Provider | Applies to |
+|---|---|---|
+| OpenAI models (not gpt-oss) | Amazon Bedrock | Every caller |
+| Claude | Anthropic | Every caller except non-trial enterprise organizations |
+
+A user's or organization's own key for that provider still serves the model.
+
+| Where | What |
+|---|---|
+| `getIgnoredProviders` in `providers/apply-provider-specific-logic.ts` | Source of truth, added to `provider.ignore` |
+| `deniedAutoRoutingCandidates` in `auto-routing-denied-models.ts` | Auto routing skips a candidate whose allowed providers are all ignored, unless an organization key serves it |
+| `routeRejection` in `handlers/llm-proxy-provider-policy.ts` | Refuses such a request and names the providers that can serve the model |
+| `gateway-settings-candidates.ts` | Applies the rule under OpenRouter off and inference regions |
+| `isKiloByokOnlyOffering` in `apps/web/src/components/organizations/providers-and-models/kilo-byok-only-offerings.ts` | Hardcoded "BYOK only" tag for the Bedrock rule in the Providers & Models model list and both details dialogs |
+
+Keep these in sync when the rule changes.
+
 ## Autocomplete routes
 
 The FIM (autocomplete) handler intentionally skips the account rate
@@ -146,6 +168,20 @@ for feedback or training; they may still store prompts for compliance. Only
 Policy maps to `data_collection`, never `zdr`. Provider `training` and
 `retainsPrompts` follow the same split. See
 [OpenRouter's ZDR guide](https://openrouter.ai/docs/guides/features/zdr).
+
+## R2 request logs and provider metadata
+
+The API request log bucket (`R2_API_REQUEST_LOG_BUCKET_NAME`, the bodies of
+`api_request_log_2` rows) and the AI provider metadata bucket
+(`R2_AI_PROVIDER_METADATA_BUCKET_NAME`) each have an R2 object lifecycle rule
+that deletes objects 30 days after upload. The rules are bucket configuration in
+Cloudflare, not repository code, so a deploy does not change them.
+
+- Code never deletes these objects. The `cleanup-api-request-log` cron deletes
+  only `api_request_log_2` rows, and an object whose row insert failed is left
+  to the rule.
+- The cron's 30-day row retention matches the rule; change both together.
+- Readers must handle a missing object (`NoSuchKey`), since it may have expired.
 
 ## Runtime files
 

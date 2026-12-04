@@ -15,6 +15,7 @@ import {
   provisionComputeUsageChargePartitions,
   provisionEnkryptUsagePartitions,
   provisionExaUsageLogPartitions,
+  provisionUsageDailyPartitions,
   provisionUsageHourlyPartitions,
 } from '@/lib/usage-partitions';
 import { provisionWebhookEventPartitions } from '@/lib/integrations/db/webhook-event-partitions';
@@ -102,6 +103,14 @@ beforeAll(async () => {
       const [{ name, error }] = usageHourlyPartitionErrors;
       throw new Error(
         `Failed to create hourly usage partition ${name}: ${error instanceof Error ? error.message : String(error)}`
+      );
+    }
+
+    const { errors: usageDailyPartitionErrors } = await provisionUsageDailyPartitions(testDb);
+    if (usageDailyPartitionErrors.length > 0) {
+      const [{ name, error }] = usageDailyPartitionErrors;
+      throw new Error(
+        `Failed to create daily usage partition ${name}: ${error instanceof Error ? error.message : String(error)}`
       );
     }
 

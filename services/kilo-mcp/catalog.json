@@ -8906,7 +8906,12 @@
                         },
                         "instanceType": {
                           "type": "string",
-                          "const": "m7i.large"
+                          "enum": [
+                            "m7i.large",
+                            "c7i.large",
+                            "c7i.xlarge",
+                            "m7i.xlarge"
+                          ]
                         }
                       },
                       "required": [
@@ -8994,7 +8999,10 @@
                     "cloudflare-containers-standard-4",
                     "vercel-small",
                     "vercel-large",
-                    "aws-ec2-8g"
+                    "aws-ec2-4g",
+                    "aws-ec2-8g",
+                    "aws-ec2-8g-4vcpu",
+                    "aws-ec2-16g"
                   ]
                 }
               ]
@@ -9695,7 +9703,12 @@
                         },
                         "instanceType": {
                           "type": "string",
-                          "const": "m7i.large"
+                          "enum": [
+                            "m7i.large",
+                            "c7i.large",
+                            "c7i.xlarge",
+                            "m7i.xlarge"
+                          ]
                         }
                       },
                       "required": [
@@ -9783,7 +9796,10 @@
                     "cloudflare-containers-standard-4",
                     "vercel-small",
                     "vercel-large",
-                    "aws-ec2-8g"
+                    "aws-ec2-4g",
+                    "aws-ec2-8g",
+                    "aws-ec2-8g-4vcpu",
+                    "aws-ec2-16g"
                   ]
                 }
               ]
@@ -11136,7 +11152,10 @@
                 "cloudflare-containers-standard-4",
                 "vercel-small",
                 "vercel-large",
-                "aws-ec2-8g"
+                "aws-ec2-4g",
+                "aws-ec2-8g",
+                "aws-ec2-8g-4vcpu",
+                "aws-ec2-16g"
               ]
             },
             {
@@ -11236,7 +11255,10 @@
                 "cloudflare-containers-standard-4",
                 "vercel-small",
                 "vercel-large",
-                "aws-ec2-8g"
+                "aws-ec2-4g",
+                "aws-ec2-8g",
+                "aws-ec2-8g-4vcpu",
+                "aws-ec2-16g"
               ]
             },
             {
@@ -11750,7 +11772,10 @@
                 "cloudflare-containers-standard-4",
                 "vercel-small",
                 "vercel-large",
-                "aws-ec2-8g"
+                "aws-ec2-4g",
+                "aws-ec2-8g",
+                "aws-ec2-8g-4vcpu",
+                "aws-ec2-16g"
               ]
             },
             {
@@ -12952,7 +12977,10 @@
                 "cloudflare-containers-standard-4",
                 "vercel-small",
                 "vercel-large",
-                "aws-ec2-8g"
+                "aws-ec2-4g",
+                "aws-ec2-8g",
+                "aws-ec2-8g-4vcpu",
+                "aws-ec2-16g"
               ]
             },
             {
@@ -22594,7 +22622,12 @@
                             },
                             "instanceType": {
                               "type": "string",
-                              "const": "m7i.large"
+                              "enum": [
+                                "m7i.large",
+                                "c7i.large",
+                                "c7i.xlarge",
+                                "m7i.xlarge"
+                              ]
                             }
                           },
                           "required": [
@@ -22682,7 +22715,10 @@
                         "cloudflare-containers-standard-4",
                         "vercel-small",
                         "vercel-large",
-                        "aws-ec2-8g"
+                        "aws-ec2-4g",
+                        "aws-ec2-8g",
+                        "aws-ec2-8g-4vcpu",
+                        "aws-ec2-16g"
                       ]
                     }
                   ]
@@ -23389,7 +23425,12 @@
                             },
                             "instanceType": {
                               "type": "string",
-                              "const": "m7i.large"
+                              "enum": [
+                                "m7i.large",
+                                "c7i.large",
+                                "c7i.xlarge",
+                                "m7i.xlarge"
+                              ]
                             }
                           },
                           "required": [
@@ -23477,7 +23518,10 @@
                         "cloudflare-containers-standard-4",
                         "vercel-small",
                         "vercel-large",
-                        "aws-ec2-8g"
+                        "aws-ec2-4g",
+                        "aws-ec2-8g",
+                        "aws-ec2-8g-4vcpu",
+                        "aws-ec2-16g"
                       ]
                     }
                   ]
@@ -31025,6 +31069,32 @@
     ],
     "searchBlob": "organizations.reviewAgent.patchReviewConfig Update specific settings on an existing organization code review agent configuration. Use to tweak the review agent without replacing the whole config. organizations reviewagent patchreviewconfig organizationid platform reviewstyle focusareas custominstructions modelslug thinkingeffort repositoryselectionmode selectedrepositoryids selectedrepositorydelta manuallyaddedrepositories repositorymodeloverrides excludedbasebranches repositoryexcludedbasebranches disablereviewmd reviewguidelinesourcerepositories skipbotpullrequests gatethreshold council councilenabledrepositoryids autoconfigurewebhooks organizationId platform reviewStyle focusAreas customInstructions modelSlug thinkingEffort repositorySelectionMode selectedRepositoryIds selectedRepositoryDelta manuallyAddedRepositories repositoryModelOverrides excludedBaseBranches repositoryExcludedBaseBranches disableReviewMd reviewGuidelineSourceRepositories skipBotPullRequests gateThreshold council councilEnabledRepositoryIds autoConfigureWebhooks"
   },
+  "organizations.reviewAgent.reconcileGitLabWebhooks": {
+    "path": "organizations.reviewAgent.reconcileGitLabWebhooks",
+    "kind": "mutation",
+    "summary": "Create or repair the GitLab webhooks for the repositories the organization already reviews, without changing the review scope. Use after connecting GitLab or when webhook delivery fails.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "organizationId"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "reviewagent",
+      "reconcilegitlabwebhooks",
+      "organizationid"
+    ],
+    "searchBlob": "organizations.reviewAgent.reconcileGitLabWebhooks Create or repair the GitLab webhooks for the repositories the organization already reviews, without changing the review scope. Use after connecting GitLab or when webhook delivery fails. organizations reviewagent reconcilegitlabwebhooks organizationid organizationId"
+  },
   "organizations.reviewAgent.rotateGitLabWebhookSecret": {
     "path": "organizations.reviewAgent.rotateGitLabWebhookSecret",
     "kind": "mutation",
@@ -35075,6 +35145,17 @@
       "autoconfigurewebhooks"
     ],
     "searchBlob": "personalReviewAgent.patchReviewConfig Update individual fields of an existing personal code review agent configuration without replacing the whole config. Use it to change one or a few settings, including adding or removing selected repositories. personalreviewagent patchreviewconfig platform reviewstyle focusareas custominstructions modelslug thinkingeffort repositoryselectionmode selectedrepositoryids selectedrepositorydelta manuallyaddedrepositories repositorymodeloverrides excludedbasebranches repositoryexcludedbasebranches disablereviewmd reviewguidelinesourcerepositories skipbotpullrequests gatethreshold autoconfigurewebhooks platform reviewStyle focusAreas customInstructions modelSlug thinkingEffort repositorySelectionMode selectedRepositoryIds selectedRepositoryDelta manuallyAddedRepositories repositoryModelOverrides excludedBaseBranches repositoryExcludedBaseBranches disableReviewMd reviewGuidelineSourceRepositories skipBotPullRequests gateThreshold autoConfigureWebhooks"
+  },
+  "personalReviewAgent.reconcileGitLabWebhooks": {
+    "path": "personalReviewAgent.reconcileGitLabWebhooks",
+    "kind": "mutation",
+    "summary": "Create or repair the GitLab webhooks for the repositories the user already reviews, without changing the review scope. Use after connecting GitLab or when webhook delivery fails.",
+    "inputSchema": {},
+    "tags": [
+      "personalreviewagent",
+      "reconcilegitlabwebhooks"
+    ],
+    "searchBlob": "personalReviewAgent.reconcileGitLabWebhooks Create or repair the GitLab webhooks for the repositories the user already reviews, without changing the review scope. Use after connecting GitLab or when webhook delivery fails. personalreviewagent reconcilegitlabwebhooks"
   },
   "personalReviewAgent.saveReviewConfig": {
     "path": "personalReviewAgent.saveReviewConfig",
@@ -42794,7 +42875,10 @@
             "cloudflare-containers-standard-4",
             "vercel-small",
             "vercel-large",
-            "aws-ec2-8g"
+            "aws-ec2-4g",
+            "aws-ec2-8g",
+            "aws-ec2-8g-4vcpu",
+            "aws-ec2-16g"
           ]
         },
         "environmentId": {
@@ -43213,7 +43297,10 @@
                 "cloudflare-containers-standard-4",
                 "vercel-small",
                 "vercel-large",
-                "aws-ec2-8g"
+                "aws-ec2-4g",
+                "aws-ec2-8g",
+                "aws-ec2-8g-4vcpu",
+                "aws-ec2-16g"
               ]
             },
             {

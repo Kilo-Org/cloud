@@ -30,6 +30,7 @@ jest.doMock('@kilocode/web-shared/lib/config.server', () => ({
 
 jest.doMock('@kilocode/web-shared/lib/organizations/organization-usage', () => ({
   updateOrganizationUserLimit: jest.fn(async () => undefined),
+  insertOrganizationUserLimitIfAbsent: jest.fn(async () => true),
 }));
 
 jest.doMock('@kilocode/web-shared/lib/admin/admin-action-audit', () => ({
@@ -83,8 +84,14 @@ const botUserService = jest.requireMock<{
   InternalBotUnusableError: new (message: string) => Error;
 }>('@/lib/bot-users/bot-user-service');
 const ensureInternal = botUserService.ensureInternalBotUser;
-const { updateOrganizationUserLimit: updateLimit } = jest.requireMock<{
+const {
+  updateOrganizationUserLimit: updateLimit,
+  insertOrganizationUserLimitIfAbsent: insertLimitIfAbsent,
+} = jest.requireMock<{
   updateOrganizationUserLimit: jest.Mock;
+  insertOrganizationUserLimitIfAbsent: jest.Mock<
+    (organizationId: string, userId: string, dailyLimitUsd: number) => Promise<boolean>
+  >;
 }>('@kilocode/web-shared/lib/organizations/organization-usage');
 const { isAdminStepUpEnabled: stepUpEnabled } = jest.requireMock<{
   isAdminStepUpEnabled: jest.Mock;
@@ -131,6 +138,7 @@ beforeEach(() => {
   hasExistingLimit = false;
   mockSelects();
   ensureInternal.mockResolvedValue({ user: { id: 'bot-user-id' }, created: true });
+  insertLimitIfAbsent.mockImplementation(async () => !hasExistingLimit);
   globalThis.fetch = jest.fn(
     async () =>
       new Response(
@@ -172,12 +180,13 @@ describe('admin internal bot users: provisionCiBots', () => {
         organizationId: KILO_CI_BOT_PAYER_ORGANIZATION_ID,
       })
     );
-    expect(updateLimit).toHaveBeenCalledTimes(10);
-    expect(updateLimit).toHaveBeenCalledWith(
+    expect(insertLimitIfAbsent).toHaveBeenCalledTimes(10);
+    expect(insertLimitIfAbsent).toHaveBeenCalledWith(
       KILO_CI_BOT_PAYER_ORGANIZATION_ID,
       'bot-internal-ci-kilocode-publish-version',
       0
     );
+    expect(updateLimit).not.toHaveBeenCalled();
     expect(serviceToken).toHaveBeenCalledWith('production', {
       audience: 'uts',
       scope: UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE,
@@ -188,12 +197,18 @@ describe('admin internal bot users: provisionCiBots', () => {
     expect(init?.body).toBe(JSON.stringify({ bot: 'ci-kilocode-docs-sync' }));
   });
 
-  it('keeps established caps on a re-run unless overwrite is explicit', async () => {
+  it('preserves established caps atomically on a re-run unless overwrite is explicit', async () => {
     hasExistingLimit = true;
+    insertLimitIfAbsent.mockImplementation(async () => !hasExistingLimit);
     const kept = await provisionCiBots({
       input: { limits: [{ bot: 'ci-kilo-bench-smoke', dailyLimitUsd: 55 }] },
     });
     expect(kept.bots.every(bot => bot.limit === 'kept')).toBe(true);
+    expect(insertLimitIfAbsent).toHaveBeenCalledWith(
+      KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+      'bot-internal-ci-kilo-bench-smoke',
+      55
+    );
     expect(updateLimit).not.toHaveBeenCalled();
 
     const overwritten = await provisionCiBots({
@@ -266,5 +281,31 @@ describe('admin internal bot users: provisionCiBots', () => {
       uts: 'error',
     });
     expect(result.bots.filter(bot => bot.uts === 'ensured')).toHaveLength(9);
+  });
+
+  it('keeps the legacy ensure input to the two fixed bots only', () => {
+    const { EnsureInternalBotInputSchema } = jest.requireActual<
+      typeof InternalBotUsersRouterModule
+    >('./internal-bot-users-router');
+    expect(EnsureInternalBotInputSchema.safeParse({ bot: 'bouncer-watch' }).success).toBe(true);
+    expect(EnsureInternalBotInputSchema.safeParse({ bot: 'benchmark' }).success).toBe(true);
+    for (const slug of Object.values(GATEWAY_CI_BOTS).map(bot => bot.slug)) {
+      expect(EnsureInternalBotInputSchema.safeParse({ bot: slug }).success).toBe(false);
+    }
+  });
+
+  it('refuses a reserved CI slug in the generic create, before any lookup or write', async () => {
+    const create = adminInternalBotUsersRouter.create as unknown as (args: {
+      input: { slug: string; displayName: string; organizationId: string };
+    }) => Promise<unknown>;
+    for (const slug of ['ci-kilocode-docs-sync', 'ci-kilocode-landing-review']) {
+      await expect(
+        create({
+          input: { slug, displayName: 'Sneaky', organizationId: KILO_CI_BOT_PAYER_ORGANIZATION_ID },
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    }
+    expect(select).not.toHaveBeenCalled();
+    expect(ensureInternal).not.toHaveBeenCalled();
   });
 });

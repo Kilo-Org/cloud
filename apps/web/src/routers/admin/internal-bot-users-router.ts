@@ -1,11 +1,6 @@
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import {
-  kilocode_users,
-  organization_memberships,
-  organization_user_limits,
-  organizations,
-} from '@kilocode/db/schema';
+import { kilocode_users, organization_memberships, organizations } from '@kilocode/db/schema';
 import {
   DEFAULT_BENCHMARK_ORG_ID,
   DEFAULT_BENCHMARK_USER_ID,
@@ -14,14 +9,16 @@ import {
   BOUNCER_WATCH_BOT,
   GATEWAY_CI_BOT_SLUGS,
   type GatewayCiBot,
-  InternalBotAccountInputSchema,
   InternalBotAccountResponseSchema,
   KILO_CI_BOT_PAYER_ORGANIZATION_ID,
   UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE,
   UTS_ENDPOINTS,
   UTS_INTERNAL_BOT_ACCOUNT_PATH,
 } from '@kilocode/uts-contracts';
-import { updateOrganizationUserLimit } from '@kilocode/web-shared/lib/organizations/organization-usage';
+import {
+  insertOrganizationUserLimitIfAbsent,
+  updateOrganizationUserLimit,
+} from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { isAdminStepUpEnabled } from '@kilocode/web-shared/lib/config.server';
 import { TRPCError } from '@trpc/server';
@@ -55,16 +52,15 @@ export const CreateInternalBotUserInputSchema = z.object({
   organizationId: z.string().uuid(),
 });
 
-const internalBotTargets: Record<string, { userId: string; organizationId: string }> = {
+const internalBotTargets = {
   'bouncer-watch': BOUNCER_WATCH_BOT,
   benchmark: { userId: DEFAULT_BENCHMARK_USER_ID, organizationId: DEFAULT_BENCHMARK_ORG_ID },
-  ...Object.fromEntries(
-    CI_BOTS.map(bot => [
-      bot.slug,
-      { userId: bot.accountId, organizationId: KILO_CI_BOT_PAYER_ORGANIZATION_ID },
-    ])
-  ),
-};
+} as const;
+
+/** The legacy ensure serves only the two fixed internal bots; CI bots go through provisionCiBots. */
+export const EnsureInternalBotInputSchema = z.strictObject({
+  bot: z.enum(['bouncer-watch', 'benchmark']),
+});
 
 export const ProvisionCiBotsInputSchema = z.strictObject({
   limits: z
@@ -160,22 +156,17 @@ export const adminInternalBotUsersRouter = createTRPCRouter({
           continue;
         }
         try {
-          const [existingLimit] = await db
-            .select({ id: organization_user_limits.id })
-            .from(organization_user_limits)
-            .where(
-              and(
-                eq(organization_user_limits.organization_id, organizationId),
-                eq(organization_user_limits.kilo_user_id, bot.accountId),
-                eq(organization_user_limits.limit_type, 'daily')
-              )
-            )
-            .limit(1);
-          if (existingLimit && input.overwriteLimits !== true) {
-            result.limit = 'kept';
-          } else {
+          if (input.overwriteLimits === true) {
             await updateOrganizationUserLimit(organizationId, bot.accountId, dailyLimitUsd);
             result.limit = 'applied';
+          } else {
+            result.limit = (await insertOrganizationUserLimitIfAbsent(
+              organizationId,
+              bot.accountId,
+              dailyLimitUsd
+            ))
+              ? 'applied'
+              : 'kept';
           }
         } catch {
           result.limit = 'error';
@@ -212,7 +203,7 @@ export const adminInternalBotUsersRouter = createTRPCRouter({
   // Only UTS is written. Cloud is the authority for the already-enrolled bot and payer.
   ensureInternalBot: adminProcedure
     .meta({ adminAudit: { kind: 'declarative', action: 'internal_bot_user.ensure_internal_bot' } })
-    .input(InternalBotAccountInputSchema)
+    .input(EnsureInternalBotInputSchema)
     .mutation(async ({ input }) => {
       if (process.env.INTERNAL_BOT_ENSURE_MODE !== 'on') {
         throw new TRPCError({ code: 'FORBIDDEN', message: 'Internal bot ensure is off' });
@@ -283,6 +274,12 @@ export const adminInternalBotUsersRouter = createTRPCRouter({
     .meta({ adminAudit: { kind: 'declarative', action: 'internal_bot_user.create' } })
     .input(CreateInternalBotUserInputSchema)
     .mutation(async ({ input }) => {
+      if ((GATEWAY_CI_BOT_SLUGS as readonly string[]).includes(input.slug)) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: 'Reserved CI bot slugs are provisioned through provisionCiBots',
+        });
+      }
       addAdminAuditMetadata({ slug: input.slug, organizationId: input.organizationId });
       const [organization] = await db
         .select({ id: organizations.id })

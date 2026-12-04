@@ -242,15 +242,18 @@ export function InternalBotUsers({ ensureEnabled }: { ensureEnabled: boolean }) 
               </label>
               <Button
                 disabled={provisionCiBotsMutation.isPending}
-                onClick={() =>
-                  provisionCiBotsMutation.mutate({
-                    limits: CI_BOTS.map(bot => ({
-                      bot: bot.slug,
-                      dailyLimitUsd: Number(ciLimits[bot.slug] ?? 0),
-                    })),
-                    overwriteLimits,
-                  })
-                }
+                onClick={() => {
+                  const limits = [];
+                  for (const bot of CI_BOTS) {
+                    const raw = ciLimits[bot.slug] ?? '';
+                    if (raw.trim() === '' || !Number.isFinite(Number(raw))) {
+                      toast.error(`Enter a daily limit for ${bot.accountId}`);
+                      return;
+                    }
+                    limits.push({ bot: bot.slug, dailyLimitUsd: Number(raw) });
+                  }
+                  provisionCiBotsMutation.mutate({ limits, overwriteLimits });
+                }}
               >
                 {provisionCiBotsMutation.isPending ? 'Provisioning…' : 'Provision CI bots'}
               </Button>

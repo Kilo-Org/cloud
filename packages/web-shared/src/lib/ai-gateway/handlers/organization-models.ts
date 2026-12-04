@@ -1,5 +1,7 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import * as z from 'zod';
+import { and, eq } from 'drizzle-orm';
+import { organization_memberships } from '@kilocode/db/schema';
 import { ORGANIZATION_MODEL_AUDIENCES } from '@kilocode/app-shared/organizations';
 import {
   isGatewayCiBotAccountId,
@@ -100,6 +102,25 @@ async function handleCiBotCatalog(
   if (!auth.user) {
     auth.authFailedResponse.headers.set('Cache-Control', headers['Cache-Control']);
     return auth.authFailedResponse;
+  }
+  // The CI grant is member-only in Cloud too: an owner/admin (or inherited) membership of the
+  // payer organization is not the direct `member` role the bot was provisioned with.
+  try {
+    const [membership] = await readDb
+      .select({ role: organization_memberships.role })
+      .from(organization_memberships)
+      .where(
+        and(
+          eq(organization_memberships.organization_id, bearer.organizationId),
+          eq(organization_memberships.kilo_user_id, auth.user.id)
+        )
+      )
+      .limit(1);
+    if (membership?.role !== 'member') {
+      return NextResponse.json({ error: 'insufficient_scope' }, { status: 403, headers });
+    }
+  } catch {
+    return NextResponse.json({ error: 'CI bot catalog unavailable' }, { status: 503, headers });
   }
   try {
     const result = await loadAvailableModelsForOrganization({

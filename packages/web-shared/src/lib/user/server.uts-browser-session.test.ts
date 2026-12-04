@@ -727,11 +727,10 @@ describe('sessionLookupNeedsPrimaryRetry', () => {
       )
     ).toBe(false);
     expect(
-      sessionLookupNeedsPrimaryRetry(
-        false,
-        'kilo-web-binding-abc=value',
-        { user: null, authFailedResponse: { status: 503 } } as unknown as Parameters<typeof sessionLookupNeedsPrimaryRetry>[2]
-      )
+      sessionLookupNeedsPrimaryRetry(false, 'kilo-web-binding-abc=value', {
+        user: null,
+        authFailedResponse: { status: 503 },
+      } as unknown as Parameters<typeof sessionLookupNeedsPrimaryRetry>[2])
     ).toBe(false);
     expect(
       sessionLookupNeedsPrimaryRetry(

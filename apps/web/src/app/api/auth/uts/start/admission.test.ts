@@ -135,7 +135,9 @@ describe('ordinary start liveness', () => {
       expires: new Date(Date.now() + 60_000).toISOString(),
       isNewUser: false,
     });
-    auth.mockResolvedValue({ user: { id: 'user-1', google_user_email: 'tester@kilocode.ai' } } as never);
+    auth.mockResolvedValue({
+      user: { id: 'user-1', google_user_email: 'tester@kilocode.ai' },
+    } as never);
     const response = await GET(
       start('/api/auth/uts/start?callbackPath=%2Fprofile&entry=internal', 'kilo-web-session=handle')
     );
@@ -164,7 +166,9 @@ describe('the stage-0 opt-in gate', () => {
   test('a tester the internal stage admits starts a flow bound to their account', async () => {
     stage.mockResolvedValue({ kind: 'internal' });
     signedIn();
-    auth.mockResolvedValue({ user: { id: 'user-1', google_user_email: 'tester@kilocode.ai' } } as never);
+    auth.mockResolvedValue({
+      user: { id: 'user-1', google_user_email: 'tester@kilocode.ai' },
+    } as never);
     authority.mockResolvedValue({
       kind: 'current',
       authority: { family: 'nextauth', user_id: 'user-1' },

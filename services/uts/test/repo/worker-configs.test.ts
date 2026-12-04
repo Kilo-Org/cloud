@@ -1093,10 +1093,10 @@ describe('the UTS configs themselves', () => {
     expect(utsConfigProblems(withLocal)).toEqual([]);
   });
 
-  it('configures Apple credentials for production with its sign-in switch off', () => {
+  it('configures Apple credentials for production with its sign-in switch on', () => {
     const mint = configAt(MINT_CONFIG).config;
     expect(mint.vars).toMatchObject({
-      SIGNIN_APPLE_ENABLED: 'false',
+      SIGNIN_APPLE_ENABLED: 'true',
       SIGNIN_APPLE_CLIENT_ID: 'ai.kilo.web',
       SIGNIN_APPLE_TEAM_ID: expect.any(String),
       SIGNIN_APPLE_KEY_ID: expect.any(String),

@@ -1,7 +1,7 @@
 import 'server-only';
 
 import pLimit from 'p-limit';
-import { asc, inArray, lte, sql } from 'drizzle-orm';
+import { inArray, sql } from 'drizzle-orm';
 import { ai_gateway_metadata_cache } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -193,44 +193,58 @@ function warnAboutStaleEntries(staleEntries: StaleMetadataEntry[]) {
 export type StaleMetadataCacheSources = {
   count: number;
   oldestUpdatedAt: Date | null;
-  sources: { url: string; updatedAt: Date }[];
+  sources: StaleMetadataEntry[];
 };
 
 // Rows of sources the refresh no longer fetches, such as the endpoints of a removed model, are
 // never updated again, so staleness is only reported for sources the next refresh will fetch.
-async function currentSourceUrls(): Promise<Set<string>> {
+// Like the refresh, a catalog or provider-models source without a row is stale, but a model's
+// endpoints source without one is not.
+async function currentSourceUrls() {
   const providers = (await readStoredMetadata(openRouterProvidersSource, db)) ?? [];
   const groups = await readModelEndpointsGroups();
-  return new Set([
-    ...catalogSources().map(source => source.url),
-    ...providers.map(provider => openRouterProviderModelsSource(provider.name).url),
-    ...groups.flatMap(group => group.sources.map(source => source.url)),
-  ]);
+  return {
+    required: [
+      ...catalogSources().map(source => source.url),
+      ...providers.map(provider => openRouterProviderModelsSource(provider.name).url),
+    ],
+    optional: groups.flatMap(group => group.sources.map(source => source.url)),
+  };
 }
 
 export async function findStaleMetadataCacheSources(
   now: Date,
   limit: number
 ): Promise<StaleMetadataCacheSources> {
-  const cutoff = new Date(now.getTime() - METADATA_CACHE_STALE_AFTER_MS);
-  const rows = await db
-    .select({
-      url: ai_gateway_metadata_cache.url,
-      updated_at: ai_gateway_metadata_cache.updated_at,
-    })
-    .from(ai_gateway_metadata_cache)
-    .where(lte(ai_gateway_metadata_cache.updated_at, cutoff.toISOString()))
-    .orderBy(asc(ai_gateway_metadata_cache.updated_at), asc(ai_gateway_metadata_cache.url));
-  if (rows.length === 0) return { count: 0, oldestUpdatedAt: null, sources: [] };
+  const [rows, current] = await Promise.all([
+    db
+      .select({
+        url: ai_gateway_metadata_cache.url,
+        updated_at: ai_gateway_metadata_cache.updated_at,
+      })
+      .from(ai_gateway_metadata_cache),
+    currentSourceUrls(),
+  ]);
+  const updatedAtByUrl = new Map(rows.map(row => [row.url, parseIsoTimestamp(row.updated_at)]));
+  const isStale = (updatedAt: Date | null | undefined) =>
+    !updatedAt || now.getTime() - updatedAt.getTime() >= METADATA_CACHE_STALE_AFTER_MS;
 
-  const current = await currentSourceUrls();
-  const stale = rows.flatMap(row => {
-    const updatedAt = parseIsoTimestamp(row.updated_at);
-    return updatedAt && current.has(row.url) ? [{ url: row.url, updatedAt }] : [];
-  });
+  const stale: StaleMetadataEntry[] = [
+    ...current.required.map(url => ({ url, updatedAt: updatedAtByUrl.get(url) ?? null })),
+    ...current.optional.flatMap(url => {
+      const updatedAt = updatedAtByUrl.get(url);
+      return updatedAt ? [{ url, updatedAt }] : [];
+    }),
+  ]
+    .filter(entry => isStale(entry.updatedAt))
+    .toSorted(
+      (a, b) =>
+        (a.updatedAt?.getTime() ?? Number.NEGATIVE_INFINITY) -
+          (b.updatedAt?.getTime() ?? Number.NEGATIVE_INFINITY) || a.url.localeCompare(b.url)
+    );
   return {
     count: stale.length,
-    oldestUpdatedAt: stale[0]?.updatedAt ?? null,
+    oldestUpdatedAt: stale.find(entry => entry.updatedAt)?.updatedAt ?? null,
     sources: stale.slice(0, limit),
   };
 }

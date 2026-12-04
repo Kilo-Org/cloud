@@ -51,7 +51,7 @@ function CompletedAt({
   );
 }
 
-type StaleMetadataSource = { url: string; updated_at: string };
+type StaleMetadataSource = { url: string; updated_at: string | null };
 
 function StaleMetadataSources({
   count,
@@ -79,9 +79,9 @@ function StaleMetadataSources({
             <li key={source.url} className="flex gap-3">
               <span
                 className="text-muted-foreground w-16 shrink-0"
-                title={new Date(source.updated_at).toLocaleString()}
+                title={source.updated_at ? new Date(source.updated_at).toLocaleString() : undefined}
               >
-                {formatDistanceToNow(new Date(source.updated_at))}
+                {source.updated_at ? formatDistanceToNow(new Date(source.updated_at)) : 'Never'}
               </span>
               <span className="font-mono break-all">{source.url}</span>
             </li>
@@ -93,8 +93,8 @@ function StaleMetadataSources({
           </p>
         )}
         <p className="text-muted-foreground mt-1 text-xs">
-          Ages are time since the last successful refresh. The gateway keeps serving the stored
-          copy; check Vercel logs for why these sources fail.
+          Ages are time since the last successful refresh; never means no copy is stored. The
+          gateway keeps serving the stored copy; check Vercel logs for why these sources fail.
         </p>
       </CollapsibleContent>
     </Collapsible>

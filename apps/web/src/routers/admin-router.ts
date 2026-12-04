@@ -2841,7 +2841,7 @@ export const adminRouter = createTRPCRouter({
           staleMetadataSources.oldestUpdatedAt?.toISOString() ?? null,
         metadata_cache_stale_sources: staleMetadataSources.sources.map(source => ({
           url: source.url,
-          updated_at: source.updatedAt.toISOString(),
+          updated_at: source.updatedAt?.toISOString() ?? null,
         })),
         total_providers: latest?.data.total_providers ?? null,
         total_models: latest?.data.total_models ?? null,

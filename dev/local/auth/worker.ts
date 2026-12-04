@@ -392,9 +392,10 @@ async function main() {
             ['IDENTITY_STORE', 'app'],
             ['IDENTITY_STORE_PAT', 'pat'],
             ['IDENTITY_STORE_REPLICA', 'reader'],
+            ['IDENTITY_STORE_IMPORT', 'import'],
           ].map(([binding, role]) => [
             `CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_${binding}`,
-            `postgres://uts_${role}_a:uts-local-${role}@127.0.0.1:${identityDbPort}/uts`,
+            `postgres://uts_${role}${role === 'import' ? '' : '_a'}:uts-local-${role}@127.0.0.1:${identityDbPort}/uts`,
           ])
         )
       : {}),

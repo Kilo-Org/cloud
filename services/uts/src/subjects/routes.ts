@@ -104,6 +104,7 @@ export type InternalDeps = {
   canary: AccountCanary;
   /** Null until the environment binds its identity store. */
   subjects: SubjectDeps | null;
+  importSubjects?: SubjectDeps | null;
   readImportContinuity?: () => Promise<AccountImportContinuity>;
 };
 
@@ -331,7 +332,7 @@ function workloadRefused(scope: string, workload: string | null): Response {
 function importCohort(deps: InternalDeps, subjects: SubjectDeps, appUserId: string) {
   const pinned = accountCanaryAdmits(deps.canary, appUserId);
   if (deps.bulkRequested && (!pinned || deps.canary.environment !== 'production')) {
-    return deps.bulk
+    return deps.bulk?.subjects
       ? { subjects: deps.bulk.subjects, enforceSsoPolicy: undefined }
       : bulkNotReady();
   }
@@ -470,16 +471,17 @@ export async function handleInternalRequest(
       ? jsonResponse({ outcome: 'ready' }, 200, { 'Cache-Control': 'no-store' })
       : bulkNotReady();
   }
-  if (deps.subjects === null) return unavailable(NO_VERIFIER_RETRY_SECONDS);
   if (route.kind === 'import') {
+    const importSubjects = deps.importSubjects;
+    if (importSubjects == null) return unavailable(NO_VERIFIER_RETRY_SECONDS);
     const requestedMode = request.headers.get(UTS_IMPORT_REPLAY_HEADER);
     if (typeof body === 'object' && body !== null && 'mode' in body) {
       if (check.workload !== 'web') return workloadRefused(scope, check.workload);
       if (!deps.webAccountCopyEnabled) return unavailable(AUTHORITY_SYNC_PAUSED_RETRY_SECONDS);
       const mirror = WebMirrorImportRequestSchema.safeParse(body);
       if (!mirror.success || requestedMode !== null) return invalidRequest();
-      const writer = deps.bulkRequested ? deps.bulk?.subjects : deps.subjects;
-      if (writer === undefined) return bulkNotReady();
+      const writer = deps.bulkRequested ? deps.bulk?.subjects : importSubjects;
+      if (!writer) return bulkNotReady();
       return importResponse(await runWebMirrorImport(writer, mirror.data));
     }
     if (!deps.authoritySyncEnabled) return unavailable(AUTHORITY_SYNC_PAUSED_RETRY_SECONDS);
@@ -492,7 +494,7 @@ export async function handleInternalRequest(
       if (!deps.exactReplayEnabled) return unavailable(AUTHORITY_SYNC_PAUSED_RETRY_SECONDS);
       replayMode = requestedMode;
     }
-    const cohort = importCohort(deps, deps.subjects, snapshot.app_user_id);
+    const cohort = importCohort(deps, importSubjects, snapshot.app_user_id);
     if (cohort instanceof Response) return cohort;
     return importResponse(
       await runAccountImport(cohort.subjects, snapshot, check.workload, {
@@ -501,6 +503,7 @@ export async function handleInternalRequest(
       })
     );
   }
+  if (deps.subjects === null) return unavailable(NO_VERIFIER_RETRY_SECONDS);
   return await routeResponse(
     route,
     body,

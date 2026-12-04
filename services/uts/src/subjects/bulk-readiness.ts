@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { type WaitUntil, withIdentityStore } from '../db/client';
 import type { Env, UtsConfig } from '../env';
 import { identityStoreBinding } from '../grants/binding';
-import { subjectDeps } from './deps';
+import { accountImportDeps } from './deps';
 import type { ImportContinuity } from './import-continuity';
 import type { SubjectDeps } from './operations';
 import { freshReadiness, renewReadiness } from './readiness-store';
@@ -23,7 +23,7 @@ const AdditionalProvider = z.enum([
 const ProviderList = z.array(AdditionalProvider).max(6);
 
 export type BulkImportDeps = {
-  subjects: SubjectDeps;
+  subjects: SubjectDeps | null;
   ready: () => Promise<boolean>;
   renew: (heartbeat: WebAuthorityHeartbeatRequest) => Promise<'accepted' | 'refused' | null>;
 };
@@ -50,8 +50,8 @@ export function bulkReadinessDeps(
   if (!providers.success) return null;
   const binding = identityStoreBinding(env);
   if (binding.kind === 'unprovisioned') return null;
-  const subjects = subjectDeps(env, context, config, importContinuity, providers.data);
-  if (subjects === null) return null;
+  const subjects = accountImportDeps(env, context, config, importContinuity, providers.data);
+  if (env.UTS_ACCOUNT_IMPORT_BULK_RECEIVER === 'on' && subjects === null) return null;
   return {
     subjects,
     async ready() {

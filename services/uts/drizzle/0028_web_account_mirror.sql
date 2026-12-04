@@ -1,3 +1,23 @@
+RESET ROLE;
+--> statement-breakpoint
+DO $import_role$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'uts_import') THEN
+    CREATE ROLE uts_import LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+  END IF;
+END
+$import_role$;
+--> statement-breakpoint
+ALTER ROLE uts_import SET idle_in_transaction_session_timeout = '10s';
+--> statement-breakpoint
+ALTER ROLE uts_import SET statement_timeout = '5s';
+--> statement-breakpoint
+ALTER ROLE uts_import SET transaction_timeout = '10s';
+--> statement-breakpoint
+GRANT uts_import TO uts_owner WITH INHERIT TRUE, SET FALSE;
+--> statement-breakpoint
+SET LOCAL ROLE uts_owner;
+--> statement-breakpoint
 CREATE TABLE "uts"."web_account_mirrors" (
 	"subject" text PRIMARY KEY NOT NULL,
 	"source_version" bigint NOT NULL,
@@ -10,13 +30,13 @@ CREATE TABLE "uts"."web_account_mirrors" (
 );
 --> statement-breakpoint
 GRANT SELECT, INSERT, UPDATE (source_version, snapshot_hash, deleted, feed_entries)
-  ON uts.web_account_mirrors TO uts_app;
+  ON uts.web_account_mirrors TO uts_import;
 --> statement-breakpoint
-GRANT UPDATE (verified_email, sso_connection_id) ON uts.sign_in_methods TO uts_app;
+GRANT UPDATE (verified_email, sso_connection_id) ON uts.sign_in_methods TO uts_import;
 --> statement-breakpoint
-GRANT UPDATE (name) ON uts.passkey_credentials TO uts_app;
+GRANT UPDATE (name) ON uts.passkey_credentials TO uts_import;
 --> statement-breakpoint
-CREATE POLICY sign_in_methods_mirror_insert ON uts.sign_in_methods FOR INSERT TO uts_app
+CREATE POLICY sign_in_methods_mirror_insert ON uts.sign_in_methods FOR INSERT TO uts_import
   WITH CHECK (legacy_credential_ref IS NOT NULL AND EXISTS (
     SELECT 1 FROM uts.web_account_mirrors AS receipt
     JOIN uts.accounts AS account ON account.id = receipt.subject
@@ -24,7 +44,7 @@ CREATE POLICY sign_in_methods_mirror_insert ON uts.sign_in_methods FOR INSERT TO
       AND receipt.xmin = pg_current_xact_id()::xid
   ));
 --> statement-breakpoint
-CREATE POLICY passkey_credentials_mirror_insert ON uts.passkey_credentials FOR INSERT TO uts_app
+CREATE POLICY passkey_credentials_mirror_insert ON uts.passkey_credentials FOR INSERT TO uts_import
   WITH CHECK (imported_at = now() AND EXISTS (
     SELECT 1 FROM uts.web_account_mirrors AS receipt
     JOIN uts.accounts AS account ON account.id = receipt.subject
@@ -32,7 +52,7 @@ CREATE POLICY passkey_credentials_mirror_insert ON uts.passkey_credentials FOR I
       AND receipt.xmin = pg_current_xact_id()::xid
   ));
 --> statement-breakpoint
-GRANT UPDATE (credential_import_version) ON uts.accounts TO uts_app;
+GRANT UPDATE (credential_import_version) ON uts.accounts TO uts_import;
 --> statement-breakpoint
 CREATE FUNCTION uts.guard_web_mirror_version() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$

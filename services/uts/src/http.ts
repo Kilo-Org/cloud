@@ -70,7 +70,7 @@ import {
   BULK_READINESS_PATH,
   bulkReadinessDeps,
 } from './subjects/bulk-readiness';
-import { subjectDeps } from './subjects/deps';
+import { accountImportDeps, subjectDeps } from './subjects/deps';
 import { organizationAuthorityHold } from './subjects/organization-authority-hold';
 import { importContinuityFor } from './subjects/import-continuity';
 import { handleInternalRequest } from './subjects/routes';
@@ -609,7 +609,10 @@ export async function handleRequest(
     exactReplayEnabled: config.webBrowserSignIn === true,
     serviceTokens: mint.serviceTokens,
     canary,
-    subjects: subjectDeps(env, ctx, config, importContinuity),
+    subjects: subjectDeps(env, ctx, config),
+    importSubjects: pathname === UTS_ACCOUNT_IMPORT_PATH
+      ? accountImportDeps(env, ctx, config, importContinuity)
+      : null,
     readImportContinuity: importContinuity.read,
   });
   if (internal !== null) return internal;

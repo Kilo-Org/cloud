@@ -4,7 +4,8 @@ import type pg from 'pg';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { IdentityStore } from '../../src/db/client';
 import { identityStoreSubjects, type SubjectStore } from '../../src/subjects/store';
-import { insertBrowserSession, TestDatabase } from './harness';
+import { runWebMirrorImport } from '../../src/subjects/operations';
+import { insertBrowserSession, sqlStateOf, TestDatabase } from './harness';
 
 type Snapshot = Exclude<WebMirrorImportRequest, { status: 'deleted' }>;
 const linkedAt = '2024-01-01T00:00:00.000Z';
@@ -16,7 +17,7 @@ let app: SubjectStore;
 beforeAll(async () => {
   db = await TestDatabase.create();
   owner = await db.connectAsOwner();
-  app = identityStoreSubjects(new IdentityStore(await db.connect('uts_app_a')));
+  app = identityStoreSubjects(new IdentityStore(await db.connect('uts_import')));
 });
 afterAll(() => db?.drop());
 
@@ -62,7 +63,7 @@ it('refuses another owner and keeps a non-Web method intact', async () => {
   expect((await owner.query('select id from uts.accounts where id=$1', [second.app_user_id])).rowCount).toBe(0);
   await owner.query(`insert into uts.sign_in_methods (account_id, provider, provider_subject) values ($1, 'discord', $2)`,
     [first.app_user_id, first.app_user_id]);
-  expect(await write({ ...first, source_version: 101 })).toEqual({ outcome: 'refused', error: 'mirror_conflict' });
+  expect(await write({ ...first, source_version: 101 })).toMatchObject({ outcome: 'imported' });
   expect((await owner.query(`select account_id from uts.sign_in_methods where provider='discord' and provider_subject=$1`,
     [first.app_user_id])).rows).toEqual([{ account_id: first.app_user_id }]);
 });
@@ -157,8 +158,79 @@ it('reconciles an attached method where ordinary import only acknowledges the ex
 });
 
 it('does not bypass an existing bulk readiness fence in mirror mode', async () => {
-  const bulk = identityStoreSubjects(new IdentityStore(await db.connect('uts_app_a')), undefined, []);
+  const bulk = identityStoreSubjects(new IdentityStore(await db.connect('uts_import')), undefined, []);
   const snapshot = account();
   expect(await bulk.reconcileWebAccount(snapshot, 'development', rpId)).toEqual({ outcome: 'not_ready' });
   expect((await owner.query('select id from uts.accounts where id=$1', [snapshot.app_user_id])).rowCount).toBe(0);
+});
+
+it('denies the ordinary login import proof and mirror write authority', async () => {
+  const ordinary = await db.connect('uts_app_a');
+  const snapshot = account();
+  await expect(sqlStateOf(() => ordinary.query(
+    `insert into uts.account_import_receipts (account_id, provider, provider_subject, xid)
+      values ($1,'google',$1,pg_current_xact_id())`, [snapshot.app_user_id]
+  ))).resolves.toBe('42501');
+  await expect(sqlStateOf(() => ordinary.query(
+    `update uts.sign_in_methods set verified_email = null, sso_connection_id = null`
+  ))).resolves.toBe('42501');
+  await expect(sqlStateOf(() => ordinary.query(
+    `insert into uts.web_account_mirrors (subject, source_version, snapshot_hash, deleted)
+      values ($1,1,$2,false)`, [snapshot.app_user_id, Buffer.alloc(32)]
+  ))).resolves.toBe('42501');
+  expect(await write(snapshot)).toMatchObject({ outcome: 'imported' });
+  expect((await owner.query(`select count(*)::int as n from uts.account_import_receipts where account_id=$1`,
+    [snapshot.app_user_id])).rows).toEqual([{ n: 2 }]);
+  await expect(sqlStateOf(() => owner.query(`insert into uts.accounts (id, primary_email) values ($1,$2)`,
+    [randomUUID(), snapshot.primary_email]))).resolves.toBe('23505');
+});
+
+it('revokes a session issued during delivery lag, then refuses the old snapshot', async () => {
+  const snapshot = account();
+  const subject = snapshot.app_user_id;
+  expect(await write(snapshot)).toMatchObject({ outcome: 'imported' });
+  const sessionId = await insertBrowserSession(owner, subject);
+  const ordinary = identityStoreSubjects(new IdentityStore(await db.connect('uts_app_a')));
+  expect(await ordinary.applyOperation({ environment: 'development', workload: 'web',
+    operation: 'revoke', operationId: randomUUID(), subject, reason: 'access_block', actor: 'system:web',
+    sourceVersion: snapshot.source_version + 1,
+  })).toMatchObject({ outcome: 'applied' });
+  expect((await owner.query(`select status from uts.browser_sessions where id=$1`, [sessionId])).rows)
+    .toEqual([{ status: 'revoked' }]);
+  expect(await write(snapshot)).toEqual({ outcome: 'refused', error: 'stale' });
+});
+
+it('keeps a native passkey through an exact lazy replay', async () => {
+  const snapshot = account();
+  expect(await write(snapshot)).toMatchObject({ outcome: 'imported' });
+  const key = randomBytes(32);
+  await owner.query(`insert into uts.passkey_credentials
+    (account_id,credential_id,public_key,backup_eligible,backed_up,rp_id,name,user_handle)
+    values ($1,$2,$3,false,false,$4,'Native key',$5)`,
+    [snapshot.app_user_id, key, Buffer.from([1, 2, 3]), rpId, Buffer.alloc(32, 1)]);
+  expect(await write(snapshot)).toMatchObject({ outcome: 'already_imported' });
+  expect((await owner.query(`select name, imported_at from uts.passkey_credentials where credential_id=$1`, [key])).rows)
+    .toEqual([{ name: 'Native key', imported_at: null }]);
+});
+
+it('republishes the same recovery feed when its first publication fails', async () => {
+  const snapshot = { ...account(), passkeys: [{
+    credential_id: randomBytes(32).toString('base64url'), public_key: 'AQID', sign_count: 7,
+    transports: ['internal'], backup_eligible: false, backed_up: false, aaguid: null,
+    name: 'Only passkey', user_handle: Buffer.alloc(32, 1).toString('base64url'), created_at: linkedAt,
+  }] };
+  expect(await write(snapshot)).toMatchObject({ outcome: 'imported' });
+  const next = { ...snapshot, passkeys: [], source_version: snapshot.source_version + 1 };
+  const published: unknown[] = [];
+  const call = () => runWebMirrorImport({ environment: 'development', rpId, subjects: work => work(app),
+    publish: async entries => {
+      published.push(entries);
+      return published.length === 1 ? 'unpublished' : 'published';
+    },
+  }, next);
+  expect(await call()).toMatchObject({ outcome: 'unavailable' });
+  expect(await call()).toEqual({ outcome: 'refused', error: 'credential_recovery_required' });
+  expect(published).toHaveLength(2);
+  expect(published[0]).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'subject' })]));
+  expect(published[1]).toEqual(published[0]);
 });

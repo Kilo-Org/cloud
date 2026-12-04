@@ -17,6 +17,7 @@ import {
   passkeyRef,
   requiredSsoOrganization,
 } from './credential-authority';
+import { recordImportReceipts } from './account-import-receipts';
 import { rejectAuthorityEffect } from './held-effects';
 import { freshReadiness } from './readiness-store';
 import type { ImportInput, ImportRow } from './store';
@@ -312,6 +313,10 @@ async function coreImport(tx: UtsDb, input: ImportInput, bulk: boolean): Promise
       sql`, `
     )}
   `);
+  await recordImportReceipts(tx, subject, aliases.map(identity => ({
+    provider: identity.provider,
+    providerSubject: identity.provider_subject,
+  })));
   if (passkeys.length !== 0)
     await tx.execute(sql`
     INSERT INTO ${k} (account_id, credential_id, public_key, sign_count, aaguid, transports, backup_eligible,

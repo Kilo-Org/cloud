@@ -224,16 +224,15 @@ try {
     vars: {
       ...config.vars,
       UTS_BROWSER_SESSIONS: 'on',
-      UTS_LAZY_SIGN_IN_IMPORT: 'on',
       UTS_WEB_ACCOUNT_COPY: 'on',
       SIGNIN_GOOGLE_CLIENT_ID: clients.google,
       SIGNIN_LINKEDIN_CLIENT_ID: clients.linkedin,
       SIGNIN_DEV_ENDPOINTS: JSON.stringify({ oidc: { google: endpoints, linkedin: endpoints } }),
     },
   }));
-  const database = (role: 'app' | 'pat' | 'reader') => {
+  const database = (role: 'app' | 'import' | 'pat' | 'reader') => {
     const url = new URL(utsDatabase);
-    url.username = `uts_${role}_a`;
+    url.username = role === 'import' ? 'uts_import' : `uts_${role}_a`;
     url.password = `uts-local-${role}`;
     return url.href;
   };
@@ -246,6 +245,7 @@ try {
   ], {
     WRANGLER_REGISTRY_PATH: getWranglerRegistryPath(root),
     CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE: database('app'),
+    CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_IMPORT: database('import'),
     CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_PAT: database('pat'),
     CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_REPLICA: database('reader'),
   });

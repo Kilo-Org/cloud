@@ -130,6 +130,7 @@ function deps(stub: Stub = {}): InternalDeps & {
     serviceTokens: tokens,
     canary: { environment: 'development', appUserId: null },
     subjects,
+    importSubjects: subjects,
     published,
     ssoSyncs,
     removals,
@@ -806,6 +807,7 @@ it('only enables mirror writes for a scoped Web caller and acknowledges the exac
       body: JSON.stringify(body),
     }), path, deps);
   expect((await post('web', deps()))?.status).toBe(503);
+  expect((await post('web', { ...deps(), importSubjects: null, webAccountCopyEnabled: true }))?.status).toBe(503);
   expect((await post('staff', { ...deps(), webAccountCopyEnabled: true }))?.status).toBe(403);
   const publishing = deps({ publish: 'unpublished', mirror: { outcome: 'imported', feedEntries: [entry] } });
   expect((await post('web', { ...publishing, webAccountCopyEnabled: true }))?.status).toBe(503);

@@ -233,7 +233,6 @@ export type Env = {
    * anything else leaves the `kilo-web` authorization unavailable. Web reads the same name.
    */
   UTS_BROWSER_SESSIONS?: string;
-  UTS_LAZY_SIGN_IN_IMPORT?: string;
   /** Development only: origin of a stand-in Cloudflare API for the local end-to-end run. */
   CLOUDFLARE_API_BASE_URL?: string;
   /** Development only: the rotation period in seconds. */
@@ -243,6 +242,8 @@ export type Env = {
    * provisioned. `identityStoreBinding` (src/grants/binding.ts) is the only reader.
    */
   IDENTITY_STORE?: Hyperdrive;
+  /** Dedicated primary Hyperdrive for the account-import route. Never falls back to IDENTITY_STORE. */
+  IDENTITY_STORE_IMPORT?: Hyperdrive;
   /**
    * The identity store's PAT lookup Hyperdrive config (login `uts_pat`), bound once the
    * environment's identity store is provisioned; it serves PAT lookups only (design 5.2).

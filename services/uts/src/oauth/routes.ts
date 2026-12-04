@@ -226,7 +226,7 @@ export function oauthService(
         config,
         settings,
         store: methodStore,
-        ...(env.UTS_LAZY_SIGN_IN_IMPORT === 'on'
+        ...(config.webBrowserSignIn
           ? { resolve: signInResolver(env.STS, config, ctx) }
           : {}),
         email: emailSignIn(

@@ -492,11 +492,13 @@ export async function runHeldWebAuthorityMutation<Result>(
       event => event.kind === 'revoke' && event.body.reason === 'account_deleted'
     );
     const sourceVersion = request.predecessor_version + request.effects.length;
+    const mailbox = actual.effects.findLast(effect => effect.kind === 'email');
     const copy = webAccountCopyEnabled();
     await tx
       .update(uts_web_authority_versions)
       .set({
         source_version: sourceVersion,
+        ...(mailbox?.kind === 'email' ? { mailbox_unconfirmed: mailbox.body.move?.kind === 'unconfirmed' } : {}),
         ...(copy && actual.effects.some(invalidatesWebAccountCopy)
           ? { last_invalidating_version: sourceVersion }
           : {}),

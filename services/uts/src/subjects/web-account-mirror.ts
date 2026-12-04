@@ -10,6 +10,7 @@ import {
 } from '../db/schema';
 import type { FeedEntry } from '../revocation/entries';
 import { feedEntriesOfTransaction } from '../revocation/store';
+import { recordImportReceipts } from './account-import-receipts';
 import { lockSsoDomain, lockSubject, tryLockOrganizationAuthorityShared } from './authority-locks';
 import { identityRef, importBytes, lockMailboxes, mailboxDomain, passkeyRef, requiredSsoOrganization } from './credential-authority';
 import { syncCredentialRemoval } from './credential-removal';
@@ -121,7 +122,8 @@ export async function reconcileWebAccount(
     if (result.outcome === 'refused') return conflict;
     return save();
   }
-  if (account?.credentialRecoveryRequired) return refuse('credential_recovery_required');
+  if (account?.credentialRecoveryRequired)
+    return { ...refuse('credential_recovery_required'), ...(replay ? { feedEntries: replay.feedEntries } : {}) };
   if (account && account.importedAt === null) return conflict;
   if (request.passkeys.length !== 0 && request.rp_id !== rpId) return conflict;
 
@@ -204,22 +206,39 @@ export async function reconcileWebAccount(
   if (keys.some(row => row.accountId !== subject)) return refuse('passkey_taken');
   const removeMethods: typeof methods = [];
   const removeKeys: typeof keys = [];
+  let mirroredMethods = 0;
+  let mirroredKeys = 0;
   for (const row of methods) {
-    const desired = wantedMethods.get(methodKey(row.provider, row.providerSubject));
-    if (row.legacyCredentialRef === null || (desired && !row.legacyCredentialRef.equals(desired.legacyCredentialRef))) return conflict;
+    const key = methodKey(row.provider, row.providerSubject);
+    const desired = wantedMethods.get(key);
+    if (row.legacyCredentialRef === null) {
+      if (desired && (row.ssoConnectionId !== desired.ssoConnectionId ||
+        (row.provider === 'email' && row.verifiedEmail !== desired.verifiedEmail))) return conflict;
+      wantedMethods.delete(key);
+      continue;
+    }
+    mirroredMethods++;
+    if (desired && !row.legacyCredentialRef.equals(desired.legacyCredentialRef)) return conflict;
     if (replay && (!desired || row.verifiedEmail !== desired.verifiedEmail ||
       row.ssoConnectionId !== desired.ssoConnectionId)) return conflict;
     if (!desired) removeMethods.push(row);
   }
   for (const row of keys) {
-    const desired = wantedKeys.get(row.credentialId.toString('hex'));
-    if (row.importedAt === null || row.rpId !== rpId ||
-      (desired && (!row.publicKey.equals(desired.publicKey) || !row.userHandle.equals(desired.userHandle)))) return conflict;
+    const key = row.credentialId.toString('hex');
+    const desired = wantedKeys.get(key);
+    if (desired && (row.rpId !== rpId || !row.publicKey.equals(desired.publicKey) ||
+      !row.userHandle.equals(desired.userHandle))) return conflict;
+    if (row.importedAt === null) {
+      wantedKeys.delete(key);
+      continue;
+    }
+    mirroredKeys++;
+    if (row.rpId !== rpId) return conflict;
     if (!desired) removeKeys.push(row);
   }
   if (replay) {
     if (!account || account.status !== request.status || account.primaryEmail !== email ||
-      methods.length !== wantedMethods.size || keys.length !== wantedKeys.size ||
+      mirroredMethods !== wantedMethods.size || mirroredKeys !== wantedKeys.size ||
       removeMethods.length !== 0 || removeKeys.length !== 0) return conflict;
     return { outcome: 'already_imported', feedEntries: replay.feedEntries };
   }
@@ -254,12 +273,15 @@ export async function reconcileWebAccount(
       await revokeEverything(tx, subject, 'account_recovery', 70);
   }
   await mark([]);
+  const updatedMethods: { provider: typeof m.$inferSelect.provider; providerSubject: string }[] = [];
   for (const row of methods) {
     const key = methodKey(row.provider, row.providerSubject);
     const desired = wantedMethods.get(key);
     if (!desired) continue;
-    if (row.ssoConnectionId !== desired.ssoConnectionId || row.verifiedEmail !== desired.verifiedEmail)
+    if (row.ssoConnectionId !== desired.ssoConnectionId || row.verifiedEmail !== desired.verifiedEmail) {
       await tx.update(m).set({ verifiedEmail: desired.verifiedEmail, ssoConnectionId: desired.ssoConnectionId }).where(eq(m.id, row.id));
+      updatedMethods.push(desired);
+    }
     wantedMethods.delete(key);
   }
   for (const row of keys) {
@@ -278,6 +300,7 @@ export async function reconcileWebAccount(
       ${row.providerSubject}, ${row.verifiedEmail}, ${row.ssoConnectionId}, ${row.legacyCredentialRef},
       ${row.addedAt})`), sql`, `)}
   `);
+  await recordImportReceipts(tx, subject, [...updatedMethods, ...wantedMethods.values()]);
   if (wantedKeys.size !== 0) await tx.execute(sql`
     INSERT INTO ${k} (account_id, credential_id, public_key, sign_count, aaguid, transports,
       backup_eligible, backed_up, rp_id, name, added_at, user_handle, imported_at)

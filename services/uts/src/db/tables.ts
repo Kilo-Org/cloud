@@ -250,6 +250,7 @@ export const accounts = uts.table(
   },
   table => [
     index('accounts_primary_email_idx').using('btree', table.primaryEmail),
+    uniqueIndex('accounts_normalized_primary_email_key').on(sql`lower(btrim(${table.primaryEmail}))`),
     check('accounts_event_version_check', sql`(event_version >= 0)`),
     check(
       'accounts_status_shape',
@@ -412,6 +413,20 @@ export const signInMethods = uts.table(
     ),
   ]
 );
+
+export const accountImportReceipts = uts.table('account_import_receipts', {
+  accountId: text('account_id').notNull(),
+  provider: signInProvider().notNull(),
+  providerSubject: text('provider_subject').notNull(),
+  xid: xid8().notNull(),
+}, table => [
+  primaryKey({ columns: [table.accountId, table.provider, table.providerSubject] }),
+  foreignKey({
+    columns: [table.provider, table.providerSubject],
+    foreignColumns: [signInMethods.provider, signInMethods.providerSubject],
+    name: 'account_import_receipts_method_fkey',
+  }).onDelete('cascade'),
+]);
 
 export const deviceSessions = uts.table(
   'device_sessions',

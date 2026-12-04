@@ -2273,9 +2273,10 @@ describe('the user-created event', () => {
     });
     expect(await subjects.ackAppEvents([event?.event_id ?? randomUUID(), randomUUID()])).toBe(1);
     expect((await subjects.readAppEvents(100)).some(item => item.account.id === id)).toBe(false);
-    expect(await sqlStateOf(() => app.query('SELECT 1 FROM uts.app_account_events LIMIT 1'))).toBe(
+    expect(await sqlStateOf(() => app.query('SELECT event_type FROM uts.app_account_events'))).toBe(
       '42501'
     );
+    expect(await sqlStateOf(() => app.query('DELETE FROM uts.app_account_events'))).toBe('42501');
   });
 
   it('leaves with an account deleted before the app read it', async () => {

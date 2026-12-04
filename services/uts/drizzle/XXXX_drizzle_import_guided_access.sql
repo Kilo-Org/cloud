@@ -13,7 +13,24 @@ GRANT SELECT (environment, intent_id, provider, registration, launch_hash, worko
 GRANT SELECT (environment, flow_id, binder_hash, expires_at, return_to),
   INSERT (environment, flow_id, binder_hash, expires_at, return_to)
   ON uts.guided_signin_continuations TO uts_app;
-GRANT SELECT (environment, intent_id, flow_id) ON uts.guided_resume_grants TO uts_app;
+GRANT SELECT (environment, intent_id, flow_id, account_id, resume_hash),
+  INSERT (environment, intent_id, flow_id, account_id, resume_hash), UPDATE (resume_hash)
+  ON uts.guided_resume_grants TO uts_app;
+
+CREATE FUNCTION uts.guard_guided_resume_hash() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF NEW.resume_hash IS DISTINCT FROM OLD.resume_hash THEN
+    RAISE EXCEPTION 'guided resume binding cannot be changed' USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END
+$$;
+REVOKE ALL ON FUNCTION uts.guard_guided_resume_hash() FROM PUBLIC;
+CREATE TRIGGER guided_resume_hash_immutable
+BEFORE UPDATE OF resume_hash ON uts.guided_resume_grants
+FOR EACH ROW EXECUTE FUNCTION uts.guard_guided_resume_hash();
 
 CREATE FUNCTION uts.guard_guided_attempt_callback_progress() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp
@@ -43,5 +60,25 @@ BEFORE UPDATE OF state_hash, binder_hash, callback_started_at, settled_at, compl
   issuer, verified_email, sso_verified_domain, claimed_at ON uts.guided_provider_attempts
 FOR EACH ROW EXECUTE FUNCTION uts.guard_guided_attempt_callback_progress();
 
-GRANT SELECT (environment, fresh_until, generation) ON uts.web_authority_readiness TO uts_app;
+GRANT SELECT (environment, fresh_until, generation), INSERT (environment, fresh_until),
+  UPDATE (fresh_until, generation) ON uts.web_authority_readiness TO uts_app;
 GRANT SELECT (event_id, account_id, primary_email, occurred_at) ON uts.app_account_events TO uts_app;
+
+CREATE FUNCTION uts.guard_web_authority_readiness_progress() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.generation = 0 AND NEW.fresh_until = '-infinity' THEN RETURN NEW; END IF;
+  ELSIF NEW.generation > OLD.generation AND isfinite(NEW.fresh_until)
+    AND NEW.fresh_until <= clock_timestamp() + interval '15250 milliseconds' THEN
+    RETURN NEW;
+  END IF;
+  RAISE EXCEPTION 'authority readiness generation or cutoff is invalid' USING ERRCODE = '23514';
+END
+$$;
+REVOKE ALL ON FUNCTION uts.guard_web_authority_readiness_progress() FROM PUBLIC;
+CREATE TRIGGER web_authority_readiness_progress
+BEFORE INSERT OR UPDATE ON uts.web_authority_readiness
+FOR EACH ROW WHEN (current_user <> 'uts_owner')
+EXECUTE FUNCTION uts.guard_web_authority_readiness_progress();

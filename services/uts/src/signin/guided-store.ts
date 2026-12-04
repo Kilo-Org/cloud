@@ -11,7 +11,7 @@ import {
 import { and, eq, exists, gt, isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 import { IdentityStoreError, type IdentityStore, type UtsDb } from '../db/client';
-import { guidedProviderAttempts as attempts, guidedResumeGrants as grants, guidedSigninContinuations as continuations, orgSsoPolicies, ssoConnections, ssoDomains } from '../db/schema';
+import { accounts, guidedProviderAttempts as attempts, guidedResumeGrants as grants, guidedSigninContinuations as continuations, orgSsoPolicies, signInMethods, ssoConnections, ssoDomains } from '../db/schema';
 
 function ssoConnection(db: UtsDb, org: SQL, workosOrg: SQL, domain: SQL = sql`NULL::text`) {
   return db.select({
@@ -276,21 +276,36 @@ export function identityStoreGuidedSignIn(
       }));
     },
     async prepareResume(input, resumeHash) {
-      const result = await store.maybeOne(
-        {
-          text: 'SELECT * FROM uts.prepare_guided_signin_resume($1, $2, $3, $4, $5, $6)',
-          values: [
-            environment,
-            input.flow_id,
-            input.intent_id,
-            input.app_user_id,
-            resumeHash,
-            input.kind,
-          ],
-        },
-        z.object({ prepared: z.boolean() })
-      );
-      return result?.prepared === true;
+      if (resumeHash.byteLength !== 32) return false;
+      return await store.transaction(async tx => {
+        const attempt = tx.select({ id: attempts.intentId }).from(attempts);
+        const key = and(eq(attempts.environment, environment), eq(attempts.intentId, input.intent_id));
+        const proof = input.kind === 'mailbox'
+          ? sql`NOT ${exists(attempt.where(key))}`
+          : exists(attempt.innerJoin(signInMethods, and(
+            eq(signInMethods.provider, attempts.provider),
+            eq(signInMethods.providerSubject, attempts.subject),
+            eq(signInMethods.accountId, accounts.id),
+          )).where(and(
+            key,
+            eq(attempts.flowId, input.flow_id),
+            isNotNull(attempts.claimedAt),
+            gt(attempts.expiresAt, sql`now()`),
+          )));
+        const { rowCount } = await tx.execute(sql`
+          INSERT INTO ${grants} (environment, intent_id, flow_id, account_id, resume_hash)
+          SELECT ${environment}, ${input.intent_id}, ${continuations.flowId}, ${accounts.id}, ${Buffer.from(resumeHash)}
+          FROM ${continuations}
+          JOIN ${accounts} ON ${accounts.id} = ${input.app_user_id}
+          WHERE ${continuations.environment} = ${environment} AND ${continuations.flowId} = ${input.flow_id}
+            AND ${gt(continuations.expiresAt, sql`now()`)}
+            AND ${accounts.status} = 'active' AND ${isNotNull(accounts.importedAt)} AND ${proof}
+          ON CONFLICT (environment, intent_id) DO UPDATE SET resume_hash = excluded.resume_hash
+          WHERE ${grants.flowId} = excluded.flow_id AND ${grants.accountId} = excluded.account_id
+            AND ${grants.resumeHash} = excluded.resume_hash
+        `);
+        return rowCount === 1;
+      });
     },
     async takeContinuation(flowId, intentId, binderHash, resumeHash) {
       const row = await store.maybeOne(

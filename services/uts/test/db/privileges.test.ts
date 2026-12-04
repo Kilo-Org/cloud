@@ -717,11 +717,19 @@ describe('table privileges', () => {
       ...['environment', 'flow_id', 'binder_hash', 'expires_at', 'return_to'].map(column =>
         app(`uts.guided_signin_continuations(${column})`, 'INSERT')
       ),
-      ...['environment', 'intent_id', 'flow_id'].map(column =>
-        app(`uts.guided_resume_grants(${column})`, 'SELECT')
-      ),
+      ...['environment', 'intent_id', 'flow_id', 'account_id', 'resume_hash'].flatMap(column => [
+        app(`uts.guided_resume_grants(${column})`, 'SELECT'),
+        app(`uts.guided_resume_grants(${column})`, 'INSERT'),
+      ]),
+      app('uts.guided_resume_grants(resume_hash)', 'UPDATE'),
       ...['environment', 'fresh_until', 'generation'].map(column =>
         app(`uts.web_authority_readiness(${column})`, 'SELECT')
+      ),
+      ...['environment', 'fresh_until'].map(column =>
+        app(`uts.web_authority_readiness(${column})`, 'INSERT')
+      ),
+      ...['fresh_until', 'generation'].map(column =>
+        app(`uts.web_authority_readiness(${column})`, 'UPDATE')
       ),
       ...['event_id', 'account_id', 'primary_email', 'occurred_at'].map(column =>
         app(`uts.app_account_events(${column})`, 'SELECT')

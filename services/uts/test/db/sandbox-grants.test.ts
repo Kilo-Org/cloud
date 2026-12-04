@@ -8,6 +8,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { IdentityStore } from '../../src/db/client';
+import { identityStoreSubjects, type SubjectStore } from '../../src/subjects/store';
 import { StatementFeedEntriesSchema } from '../../src/revocation/entries';
 import { handleSandboxRequest } from '../../src/sandbox/routes';
 import {
@@ -27,11 +28,14 @@ import { TestDatabase } from './harness';
 let db: TestDatabase;
 let owner: pg.Client;
 let store: SandboxGrantStore;
+let subjects: SubjectStore;
 
 beforeAll(async () => {
   db = await TestDatabase.create();
   owner = await db.connectAsOwner();
-  store = identityStoreSandboxGrants(new IdentityStore(await db.connect('uts_app_a')));
+  const identity = new IdentityStore(await db.connect('uts_app_a'));
+  store = identityStoreSandboxGrants(identity);
+  subjects = identityStoreSubjects(identity);
 });
 afterAll(() => db.drop());
 
@@ -312,15 +316,26 @@ describe('uts.mint_sandbox_token', () => {
     const unaffected = await store.issue(input({ orgId: ORG }));
     if (removed.outcome !== 'issued' || unaffected.outcome !== 'issued')
       throw new Error('expected issued');
-    const operation = await owner.query(
-      "SELECT * FROM uts.sync_org_membership('development', $1, $2, $3, NULL, 'system', 'web', 2)",
-      [randomUUID(), ACCOUNT, orgId]
-    );
-    expect(
-      operation.rows[0].feed_entries.filter(
-        (entry: { kind: string }) => entry.kind === 'sandbox_grant'
-      )
-    ).toEqual([expect.objectContaining({ id: removed.grantId })]);
+    const app = await db.connect('uts_app_b');
+    await expect(
+      app.query("UPDATE uts.sandbox_grants SET status = 'ended', ended_at = now() WHERE id = $1", [
+        removed.grantId,
+      ])
+    ).rejects.toMatchObject({ code: '23514', constraint: 'sandbox_end_audited' });
+    const operation = await subjects.syncMembership({
+      environment: 'development',
+      workload: 'web',
+      operationId: randomUUID(),
+      subject: ACCOUNT,
+      orgId,
+      role: null,
+      actor: 'system:test',
+      sourceVersion: 2,
+    });
+    if (operation.outcome !== 'applied') throw new Error('expected applied membership removal');
+    expect(operation.feedEntries.filter(entry => entry.kind === 'sandbox_grant')).toEqual([
+      expect.objectContaining({ id: removed.grantId }),
+    ]);
     expect(await store.mint({ grantId: removed.grantId, scope: SCOPES[0] })).toEqual({
       outcome: 'grant_ended',
     });
@@ -328,6 +343,82 @@ describe('uts.mint_sandbox_token', () => {
       outcome: 'issued',
     });
   });
+
+  it.each(['credential removal', 'mailbox quarantine'] as const)(
+    'ends live sandbox grants during %s and publishes the resulting revocation',
+    async authority => {
+      const accountId = `user-${randomUUID()}`;
+      const email = `${accountId}@example.test`;
+      const provider = authority === 'credential removal' ? 'google' : 'email';
+      const providerSubject = provider === 'email' ? email : randomUUID();
+      const caller = { environment: 'development', workload: 'web' } as const;
+      expect(
+        await subjects.importAccount({
+          ...caller,
+          rpId: 'localhost',
+          request: {
+            app_user_id: accountId,
+            primary_email: email,
+            status: 'active',
+            verified_identities: [
+              {
+                provider,
+                provider_subject: providerSubject,
+                verified_email: provider === 'email' ? email : null,
+                workos_connection_id: null,
+                linked_at: '2025-01-02T03:04:05Z',
+              },
+            ],
+            passkeys: [],
+            sso_authority: null,
+            source_version: 1,
+          },
+        })
+      ).toEqual({ outcome: 'imported' });
+      const grant = await store.issue(input({ accountId }));
+      if (grant.outcome !== 'issued') throw new Error('expected issued');
+
+      const operationId = randomUUID();
+      const actor = 'system:test';
+      const result =
+        authority === 'credential removal'
+          ? await subjects.syncCredentialRemoval({
+              ...caller,
+              request: {
+                operation_id: operationId,
+                subject: accountId,
+                source_version: 2,
+                actor,
+                credential: {
+                  kind: 'identity',
+                  provider: 'google',
+                  provider_subject: providerSubject,
+                },
+                assurance: { kind: 'not_attested' },
+              },
+            })
+          : await subjects.syncPrimaryEmail({
+              ...caller,
+              operationId,
+              subject: accountId,
+              sourceVersion: 2,
+              actor,
+              primaryEmail: `new-${email}`,
+              move: 'unconfirmed',
+              revokeEmailAccess: true,
+            });
+      expect(result).toMatchObject({
+        outcome: 'refused',
+        error: 'credential_recovery_required',
+        feedEntries: expect.arrayContaining([
+          expect.objectContaining({ kind: 'sandbox_grant', id: grant.grantId }),
+        ]),
+      });
+      expect(await store.mint({ grantId: grant.grantId, scope: SCOPES[0] })).toEqual({
+        outcome: 'grant_ended',
+      });
+    }
+  );
 
   it('checks live membership on mint independently of the stored grant', async () => {
     const issued = await store.issue(input({ orgId: ORG }));

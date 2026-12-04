@@ -124,6 +124,31 @@ it('keeps sign-in, PAT lookup and import closed until exact ordered effects and 
   };
   expect(await workingPat(hash)).toBe(true);
   const ref = await heldReference(batch);
+  const app = await db.connect('uts_app_b');
+  await expect(
+    app.query("UPDATE uts.accounts SET status = 'active', blocked_at = NULL WHERE id = $1", [
+      subject,
+    ])
+  ).rejects.toMatchObject({ code: '23514' });
+  await expect(
+    app.query(
+      `UPDATE uts.authority_hold_effects SET settled_result = '{"outcome":"applied","feed_entries":[]}'
+       WHERE operation_id = $1`,
+      [block.body.operation_id]
+    )
+  ).rejects.toMatchObject({ code: '23514' });
+  await expect(
+    app.query('UPDATE uts.authority_holds SET applied_count = 1 WHERE intent_id = $1', [
+      ref.intent_id,
+    ])
+  ).rejects.toMatchObject({ code: '23514' });
+  await expect(
+    app.query(
+      `UPDATE uts.authority_holds AS hold SET saved_status = 'blocked', saved_blocked_at = account.blocked_at
+       FROM uts.accounts AS account WHERE hold.intent_id = $1 AND account.id = hold.subject`,
+      [ref.intent_id]
+    )
+  ).rejects.toThrow('a held account status can change only through its next authority effect');
   expect(await workingPat(hash)).toBe(false);
   const attempt = await owner.query(
     `SELECT outcome FROM uts.sign_in_with_method('development', 'google', $1, $2, true, NULL, 'oauth',
@@ -203,6 +228,13 @@ it('only permits a durable abort before effects, and a replay cannot reopen or r
     error: 'intent_unknown',
   });
   expect(await act('abort', ref)).toMatchObject({ outcome: 'aborted', applied_count: 0 });
+  const app = await db.connect('uts_app_b');
+  await expect(
+    app.query(
+      "UPDATE uts.authority_holds SET state = 'prepared', resolved_at = NULL WHERE intent_id = $1",
+      [ref.intent_id]
+    )
+  ).rejects.toMatchObject({ code: '23514' });
   expect(await act('abort', ref)).toMatchObject({ outcome: 'aborted', applied_count: 0 });
   expect(await prepare(batch)).toMatchObject({ outcome: 'aborted', applied_count: 0 });
   expect(await workingPat(hash)).toBe(true);

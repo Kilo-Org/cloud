@@ -396,7 +396,12 @@ async function applyUnheld(
     await tx.delete(a).where(target);
     await tx.delete(credentialRemovalFences).where(eq(credentialRemovalFences.subject, subject));
   }
-  if (changed) await audit(tx, input, event, classUid, activityId, counts);
+  if (
+    changed ||
+    (['access_block', 'access_unblock'].includes(reason) &&
+      BigInt(account.version) < BigInt(version))
+  )
+    await audit(tx, input, event, classUid, activityId, counts);
   await recordOperation(tx, operationId, dbOperation, subject, sourceVersion, feedEntries);
   return { outcome: changed ? 'applied' : 'already_applied', feedEntries };
 }

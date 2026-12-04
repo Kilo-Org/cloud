@@ -162,7 +162,8 @@ async function revokeMemberCredentials(tx: UtsDb, input: MembershipSyncInput) {
 }
 
 export async function syncOrgMembership(tx: UtsDb, input: MembershipSyncInput) {
-  const { operationId, subject, orgId, actor, role, sourceVersion, workload } = input;
+  const { subject, orgId, actor, role, sourceVersion, workload } = input;
+  const operationId = input.operationId.toLowerCase();
   const eventVersion = String(sourceVersion);
   await lockSubject(tx, subject);
   const r = absentMembershipReceipts;
@@ -274,7 +275,7 @@ export async function syncOrgMembership(tx: UtsDb, input: MembershipSyncInput) {
           .where(target);
       }
     }
-    if (changed)
+    if (changed || (current && BigInt(current.eventVersion) < version))
       await audit(tx, input, 'org_member.synced', {
         operationId,
         org: orgId,

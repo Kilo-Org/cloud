@@ -153,6 +153,21 @@ it('reserves an unconfirmed moved address for the same account without enrolling
       email,
     ])
   ).rejects.toMatchObject({ code: '23514' });
+  const emailCode = randomBytes(32);
+  const oauthCode = randomBytes(32);
+  await owner.query(
+    `INSERT INTO uts.authorization_codes (code_hash, client_id, client_kind, account_id, redirect_uri,
+       scopes, code_challenge, dpop_jkt, auth_time, amr, expires_at)
+     VALUES
+       ($1, 'kilo-cli', 'first_party', $3, 'http://127.0.0.1:4100/callback', '{gateway:models.read}',
+        $4, $5, now(), '{email_code}', now() + interval '1 minute'),
+       ($2, 'kilo-cli', 'first_party', $3, 'http://127.0.0.1:4100/callback', '{gateway:models.read}',
+        $4, $5, now(), '{oauth}', now() + interval '1 minute')`,
+    [emailCode, oauthCode, subject, randomBytes(32).toString('base64url'), randomBytes(32)]
+  );
+  await expect(
+    login.query('DELETE FROM uts.authorization_codes WHERE code_hash = $1', [emailCode])
+  ).rejects.toMatchObject({ code: '23514' });
   const move = {
     ...caller,
     actor,
@@ -168,6 +183,21 @@ it('reserves an unconfirmed moved address for the same account without enrolling
     mailboxMove: 'unconfirmed',
     mailboxAction: 'confirm_with_existing_method',
   });
+  expect(
+    (
+      await owner.query('SELECT amr::text[] FROM uts.authorization_codes WHERE account_id = $1', [
+        subject,
+      ])
+    ).rows
+  ).toEqual([{ amr: ['oauth'] }]);
+  for (const version of [4, 5]) {
+    await expect(
+      login.query(
+        'UPDATE uts.pending_mailbox_moves SET primary_email = $2, source_version = $3 WHERE subject = $1',
+        [subject, `${randomUUID()}@example.test`, version]
+      )
+    ).rejects.toMatchObject({ code: '23514' });
+  }
   expect(await subjects.syncPrimaryEmail({ ...move, revokeEmailAccess: false })).toMatchObject({
     outcome: 'already_applied',
     mailboxMove: 'unconfirmed',

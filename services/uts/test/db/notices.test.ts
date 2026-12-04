@@ -480,6 +480,32 @@ describe('notice delivery statements', () => {
     expect(await attempts(noticeId)).toEqual([]);
   });
 
+  it('requires a current claim and a recorded send before finalizing a notice as delivered', async () => {
+    const noticeId = await insertNotice(await insertAccount(owner), 'new_device_network');
+    const finalize = `UPDATE uts.notices SET delivery = 'delivered', delivered_at = now(),
+      recipient_email = NULL, claim_id = NULL, claimed_at = NULL WHERE id = $1`;
+    await expect(app.query(finalize, [noticeId])).rejects.toMatchObject({ code: '23514' });
+    await expect(
+      app.query(
+        `INSERT INTO uts.notice_attempts (notice_id, round, position, channel, outcome, attempted_at)
+         VALUES ($1, 1, 1, 'email', 'sent', now())`,
+        [noticeId]
+      )
+    ).rejects.toMatchObject({ code: '23514' });
+
+    const claim = await notices.claimNotice(noticeId);
+    if (!claim) throw new Error('expected a delivery claim');
+    await expect(app.query(finalize, [noticeId])).rejects.toMatchObject({ code: '23514' });
+    expect(
+      await notices.finishNotice({
+        noticeId,
+        claimId: claim.claimId,
+        planned: ['email'],
+        attempts: [{ channel: 'email', outcome: 'sent', attemptedAt: new Date() }],
+      })
+    ).toEqual({ outcome: 'finished', delivery: 'delivered' });
+  });
+
   it('sends an email change to the previous address too, then forgets both addresses', async () => {
     const accountId = await insertAccount(owner);
     const result = await owner.query<{ id: string }>(

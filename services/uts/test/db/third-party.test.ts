@@ -563,11 +563,12 @@ describe('the broker exchange statement', () => {
     });
     expect((await grants.exchangeDelegated(input)).outcome).toBe('issued');
 
-    await owner.query(
-      `INSERT INTO uts.revocations (kind, subject_id, feed_expires_at)
-       VALUES ('kid', $1, now() + interval '1 hour')`,
-      [input.subjectKid]
-    );
+    const app = await db.connect('uts_app_b');
+    const revokeKey = `INSERT INTO uts.revocations (kind, subject_id, feed_expires_at)
+       VALUES ('kid', $1, now() + interval '1 hour')`;
+    await expect(app.query(revokeKey, [input.subjectKid])).rejects.toMatchObject({ code: '42501' });
+
+    await owner.query(revokeKey, [input.subjectKid]);
     expect(await grants.exchangeDelegated(input)).toEqual({ outcome: 'invalid_grant' });
     const otherKid = { ...input, subjectKid: `uts-token-07-${'Q'.repeat(43)}` };
     expect((await grants.exchangeDelegated(otherKid)).outcome).toBe('issued');

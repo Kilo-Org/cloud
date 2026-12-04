@@ -1674,6 +1674,53 @@ describe('uts.apply_subject_operation', () => {
     });
   });
 
+  it('requires an authority operation for a direct access block or version change', async () => {
+    const accountId = await insertAccount(owner);
+    await expect(
+      app.query("UPDATE uts.accounts SET status = 'blocked', blocked_at = now() WHERE id = $1", [
+        accountId,
+      ])
+    ).rejects.toMatchObject({ code: '23514' });
+    await expect(
+      app.query('UPDATE uts.accounts SET status_version = 4 WHERE id = $1', [accountId])
+    ).rejects.toMatchObject({ code: '23514' });
+    expect(await operation('revoke', accountId, 'access_block', 4)).toMatchObject({
+      outcome: 'applied',
+    });
+  });
+
+  it('does not erase an account with only a tombstone and subject cutoff', async () => {
+    const accountId = await insertAccount(owner);
+    await owner.query(
+      "UPDATE uts.accounts SET revoked_before = now() - interval '1 minute' WHERE id = $1",
+      [accountId]
+    );
+    await app.query('BEGIN');
+    try {
+      await app.query(
+        `INSERT INTO uts.subject_tombstones (subject, operation, reason, source_version, operation_id)
+         VALUES ($1, 'revoke', 'account_deleted', 4, $2)`,
+        [accountId, randomUUID()]
+      );
+      await app.query(
+        `INSERT INTO uts.revocations (kind, subject_id, revoked_before, feed_expires_at)
+         VALUES ('subject', $1, now(), now() + interval '1 day')`,
+        [accountId]
+      );
+      await app.query('DELETE FROM uts.accounts WHERE id = $1', [accountId]);
+      // Check the account's own erasure barrier independently of the tombstone INSERT guard.
+      await expect(
+        app.query('SET CONSTRAINTS uts.accounts_guard_erasure_evidence IMMEDIATE')
+      ).rejects.toThrow('account erasure requires its deletion operation receipt and audit');
+    } finally {
+      await app.query('ROLLBACK');
+    }
+    expect(await operation('revoke', accountId, 'account_deleted', 4)).toMatchObject({
+      outcome: 'applied',
+    });
+    expect(await accountRow(accountId)).toBeNull();
+  });
+
   it('deletes: revokes, lists the subject for 24 hours, flags bot keys, removes the row for good', async () => {
     const accountId = await insertAccount(owner);
     const adminId = await insertAccount(owner);
@@ -1805,6 +1852,18 @@ describe('authority sync', () => {
     expect((await sync('member', 1)).outcome).toBe('applied');
     expect((await sync('admin', 1)).outcome).toBe('already_applied');
     expect((await sync('admin', 2)).outcome).toBe('applied');
+    await expect(
+      app.query(
+        "UPDATE uts.org_memberships SET role = 'owner' WHERE account_id = $1 AND org_id = $2",
+        [accountId, orgId]
+      )
+    ).rejects.toMatchObject({ code: '23514' });
+    await expect(
+      app.query(
+        "UPDATE uts.org_memberships SET role = 'owner', event_version = 3 WHERE account_id = $1 AND org_id = $2",
+        [accountId, orgId]
+      )
+    ).rejects.toThrow('membership change requires its authority operation receipt and audit');
     await owner.query(
       `INSERT INTO uts.personal_access_tokens (account_id, name, token_hash, last_four, audience,
          scope, org_id, gate_pass_id, expires_at)

@@ -37,7 +37,10 @@ import {
   type SQL,
 } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
-import type { ReviewGuidelineImport } from '@kilocode/db/schema-types';
+import type {
+  CodeReviewThreadResolutionBinding,
+  ReviewGuidelineImport,
+} from '@kilocode/db/schema-types';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { sanitizePostgresString } from '@kilocode/web-shared/lib/sanitize-jsonb';
 import {
@@ -1218,6 +1221,43 @@ export async function ensureCurrentCodeReviewAttemptFromReview(
   if (snapshotted) return snapshotted;
 
   return (await getCodeReviewAttemptForReview(review.id, attempt.id)) ?? attempt;
+}
+
+/**
+ * Persist the dispatch-time fixed-thread resolution binding on one attempt.
+ *
+ * Compare-and-set on a null column: the first dispatch of an attempt owns the
+ * binding, and a redispatch keeps it. The completion callback reads it from the
+ * attempt, never from the review row, whose head SHA can be repointed.
+ */
+export async function bindThreadResolutionToAttempt(params: {
+  codeReviewId: string;
+  attemptId: string;
+  binding: CodeReviewThreadResolutionBinding;
+}): Promise<boolean> {
+  try {
+    const [bound] = await db
+      .update(cloud_agent_code_review_attempts)
+      .set({
+        thread_resolution: params.binding,
+        updated_at: new Date().toISOString(),
+      })
+      .where(
+        and(
+          eq(cloud_agent_code_review_attempts.id, params.attemptId),
+          eq(cloud_agent_code_review_attempts.code_review_id, params.codeReviewId),
+          isNull(cloud_agent_code_review_attempts.thread_resolution)
+        )
+      )
+      .returning({ id: cloud_agent_code_review_attempts.id });
+    return !!bound;
+  } catch (error) {
+    captureException(error, {
+      tags: { operation: 'bindThreadResolutionToAttempt' },
+      extra: { reviewId: params.codeReviewId, attemptId: params.attemptId },
+    });
+    throw error;
+  }
 }
 
 const PUBLICATION_STATUS_VALUES = new Set<string>(Object.values(CodeReviewPublicationStatus));

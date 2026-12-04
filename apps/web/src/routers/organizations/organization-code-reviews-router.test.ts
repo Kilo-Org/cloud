@@ -907,7 +907,7 @@ describe('organization review agent router: patchReviewConfig', () => {
       'gitlab-token',
       { secret: 'webhook-secret', integrationId: expect.any(String) },
       [101, 202],
-      [],
+      [101, 202],
       {},
       'https://gitlab.example.com'
     );
@@ -977,7 +977,7 @@ describe('organization review agent router: patchReviewConfig', () => {
       'gitlab-token',
       { secret: 'webhook-secret', integrationId: expect.any(String) },
       [202],
-      [],
+      [202],
       {},
       'https://gitlab.example.com'
     );
@@ -1027,7 +1027,7 @@ describe('organization review agent router: patchReviewConfig', () => {
       'gitlab-token',
       { secret: 'webhook-secret', integrationId: expect.any(String) },
       [101],
-      [],
+      [101],
       {},
       'https://gitlab.example.com'
     );

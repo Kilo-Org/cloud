@@ -4620,7 +4620,7 @@ describe('personalReviewAgent.patchReviewConfig', () => {
       'gitlab-token',
       { secret: 'webhook-secret', integrationId: expect.any(String) },
       [101],
-      [],
+      [101],
       {},
       'https://gitlab.example.com'
     );
@@ -4676,7 +4676,7 @@ describe('personalReviewAgent.patchReviewConfig', () => {
       'gitlab-token',
       { secret: 'webhook-secret', integrationId: expect.any(String) },
       [101],
-      [],
+      [101],
       {},
       'https://gitlab.example.com'
     );

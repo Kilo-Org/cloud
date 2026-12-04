@@ -6,9 +6,7 @@ import {
   findKiloWebhook,
   updateProjectWebhook,
   GitLabAuthenticationError,
-  GitLabWebhookListError,
   GitLabWebhookPermissionError,
-  type GitLabWebhook,
 } from './adapter';
 import {
   deriveGitLabProjectWebhookToken,
@@ -32,11 +30,6 @@ function encodeWebhookUrl(url: string): string {
 }
 
 export const KILO_GITLAB_WEBHOOK_URL = encodeWebhookUrl(`${APP_URL}/api/webhooks/gitlab`);
-
-/** The per-project, per-integration webhook URL that proves ownership. */
-function projectWebhookUrl(integrationId: string, projectId: number): string {
-  return `${KILO_GITLAB_WEBHOOK_URL}?integration=${integrationId}&project=${projectId}`;
-}
 
 export type ConfiguredWebhook = {
   hook_id: number;
@@ -76,52 +69,14 @@ export async function syncWebhooksForRepositories(
     if (selectedRepositoryIds.includes(projectId)) continue;
 
     try {
-      // A recorded hook ID does not prove ownership: earlier versions reused any
-      // bare-URL hook, so two integrations can record the same ID. Delete only a
-      // hook that currently carries this integration's scoped URL. An ambiguous
-      // hook is left in place and its record is dropped, so it is never retried.
-      let ownedWebhook: GitLabWebhook | null = null;
-      if (webhook) {
-        try {
-          ownedWebhook = await findKiloWebhook(
-            accessToken,
-            projectId,
-            projectWebhookUrl(webhook.integrationId, projectId),
-            instanceUrl
-          );
-        } catch (error) {
-          // A project deleted in GitLab answers the hook listing with 404.
-          // Nothing is left to delete, so clear the record and move on. Other
-          // failures stay retryable and keep the record.
-          if (error instanceof GitLabWebhookListError && error.statusCode === 404) {
-            delete updatedWebhooks[String(projectId)];
-            logExceptInTest(
-              '[syncWebhooksForRepositories] Cleared a webhook record for a deleted project',
-              { projectId, recordedHookId: webhookInfo.hook_id }
-            );
-            continue;
-          }
-          throw error;
-        }
-      }
-      if (webhook && !ownedWebhook) {
-        delete updatedWebhooks[String(projectId)];
-        logExceptInTest('[syncWebhooksForRepositories] Left a hook this integration does not own', {
-          projectId,
-          recordedHookId: webhookInfo.hook_id,
-        });
-        continue;
-      }
+      await deleteProjectWebhook(accessToken, projectId, webhookInfo.hook_id, instanceUrl);
 
-      const hookId = ownedWebhook?.id ?? webhookInfo.hook_id;
-      await deleteProjectWebhook(accessToken, projectId, hookId, instanceUrl);
-
-      result.deleted.push({ projectId, hookId });
+      result.deleted.push({ projectId, hookId: webhookInfo.hook_id });
       delete updatedWebhooks[String(projectId)];
 
       logExceptInTest('[syncWebhooksForRepositories] Deleted webhook', {
         projectId,
-        hookId,
+        hookId: webhookInfo.hook_id,
       });
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error);
@@ -164,7 +119,7 @@ export async function syncWebhooksForRepositories(
   );
   for (const projectId of addedRepos) {
     if (!webhook || !signing) break;
-    const webhookUrl = projectWebhookUrl(webhook.integrationId, projectId);
+    const webhookUrl = `${KILO_GITLAB_WEBHOOK_URL}?integration=${webhook.integrationId}&project=${projectId}`;
     try {
       const webhookToken = deriveGitLabProjectWebhookToken(
         signing,
@@ -177,7 +132,8 @@ export async function syncWebhooksForRepositories(
         accessToken,
         projectId,
         webhookUrl,
-        instanceUrl
+        instanceUrl,
+        KILO_GITLAB_WEBHOOK_URL
       );
 
       if (existingWebhook) {

@@ -892,21 +892,6 @@ export class GitLabWebhookPermissionError extends Error {
   }
 }
 
-/**
- * A hook listing that GitLab answered with a non-success status other than 401
- * or 403. Callers use `statusCode` to tell a deleted project (404) from a
- * retryable failure (5xx or anything else).
- */
-export class GitLabWebhookListError extends Error {
-  constructor(
-    public projectId: string | number,
-    public statusCode: number
-  ) {
-    super(`GitLab list webhooks failed: ${statusCode}`);
-    this.name = 'GitLabWebhookListError';
-  }
-}
-
 export type GitLabWebhook = {
   id: number;
   url: string;
@@ -1015,7 +1000,7 @@ export async function listProjectWebhooks(
           );
         }
 
-        throw new GitLabWebhookListError(projectId, response.status);
+        throw new Error(`GitLab list webhooks failed: ${response.status}`);
       }
 
       webhooks.push(...(await readGitLabList<GitLabWebhook>(response, 'list webhooks')));
@@ -1232,28 +1217,23 @@ function normalizeUrlForComparison(url: string): string {
   }
 }
 
-/**
- * Finds this integration's webhook on a project.
- *
- * The scoped URL (with `integration` and `project` query parameters) is the
- * only URL a current Kilo hook uses, and it is the only proof of ownership. A
- * hook with the legacy bare URL is ambiguous: older versions reused any bare
- * hook, so several integrations can have the same hook ID recorded. Such a hook
- * is not returned, which makes the caller create a scoped hook beside it instead
- * of rewriting or deleting a hook another integration may own.
- */
 export async function findKiloWebhook(
   accessToken: string,
   projectId: string | number,
   kiloWebhookUrl: string,
-  instanceUrl: string = DEFAULT_GITLAB_URL
+  instanceUrl: string = DEFAULT_GITLAB_URL,
+  previousWebhookUrl?: string
 ): Promise<GitLabWebhook | null> {
   const webhooks = await listProjectWebhooks(accessToken, projectId, instanceUrl);
 
   const normalizedTargetUrl = normalizeUrlForComparison(kiloWebhookUrl);
-  const kiloWebhook = webhooks.find(
-    hook => normalizeUrlForComparison(hook.url) === normalizedTargetUrl
-  );
+
+  const previousUrl = previousWebhookUrl && normalizeUrlForComparison(previousWebhookUrl);
+  const kiloWebhook =
+    webhooks.find(hook => normalizeUrlForComparison(hook.url) === normalizedTargetUrl) ??
+    (previousUrl
+      ? webhooks.find(hook => normalizeUrlForComparison(hook.url) === previousUrl)
+      : undefined);
 
   if (kiloWebhook) {
     logExceptInTest('[findKiloWebhook] Found existing Kilo webhook', {

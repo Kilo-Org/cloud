@@ -62,14 +62,15 @@ export async function reconcileStoredGitLabWebhooks(
       organizationId: input.organizationId,
     });
 
-    // An explicit setup checks every selected repository with the provider. An
-    // empty previous selection makes the sync look up each hook and recreate a
-    // missing one instead of trusting the recorded signing-key version.
+    // The same sync a save with an unchanged scope ran before this change: the
+    // stored selection is both the next and the previous selection. A failed
+    // hook has no signing-key version, so it is retried; a legacy bare-URL hook
+    // has none either, so it is upgraded to the scoped URL in place.
     const { result, updatedWebhooks } = await syncWebhooksForRepositories(
       accessToken,
       { secret: webhookSecret, integrationId: input.integration.id },
       selectedRepositoryIds,
-      [],
+      selectedRepositoryIds,
       configuredWebhooks,
       instanceUrl
     );

@@ -128,7 +128,6 @@ describe('syncWebhooksForRepositories', () => {
   });
 
   it('retries a recorded removal even when selection is unchanged and signing is unavailable', async () => {
-    mockFindKiloWebhook.mockResolvedValue(makeWebhook(42, 123));
     mockDeleteProjectWebhook.mockRejectedValueOnce(new Error('GitLab unavailable'));
     mockDeleteProjectWebhook.mockResolvedValueOnce(undefined);
     installServerSecretRead(
@@ -154,7 +153,6 @@ describe('syncWebhooksForRepositories', () => {
   });
 
   it('still deletes a repository dropped from the selection', async () => {
-    mockFindKiloWebhook.mockResolvedValue(makeWebhook(42, 123));
     mockDeleteProjectWebhook.mockResolvedValueOnce(undefined);
 
     const { result, updatedWebhooks } = await syncWebhooksForRepositories(

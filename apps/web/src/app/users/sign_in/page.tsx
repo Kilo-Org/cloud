@@ -65,14 +65,14 @@ function utsStartPath(
 
 /**
  * The one browser sign-in entry. The ramp decides the surface per browser: the NextAuth form
- * (stage `off`, a stage the browser is outside of, or an unreadable flag) or the UTS sign-in,
- * which goes to `/api/auth/uts/start` for a PKCE authorization flow. A browser holding a verified
- * UTS session is signed in and is redirected to the app only when the actual session read
- * succeeds; an ended, refused or missing session clears its stale UTS cookie through
- * `/api/auth/uts/reset` and lands here on the NextAuth form, so a dead handle can never bounce
- * between the app and this page. At stage `internal` only `?uts=1` opts in, and the entry carries
- * `entry=internal` so the start route admits the internal tester. An arrival from another site
- * gets an app-origin Continue action. A UTS error is shown with a retry.
+ * (stage `off` for an unbound browser, a stage the browser is outside of, or an unreadable flag)
+ * or the UTS sign-in, which goes to `/api/auth/uts/start` for a PKCE authorization flow. A browser
+ * bound to the UTS family keeps the UTS entry at every stage: a live session redirects into the
+ * app, while an ended, refused or missing one renders the UTS entry again (no cookie is changed by
+ * this GET; the next sign-in rotates the dead handle and retires it on publication). At stage
+ * `internal` only `?uts=1` opts in, and the entry carries `entry=internal` so the start route
+ * admits the internal tester. An arrival from another site gets an app-origin Continue action. A
+ * UTS error is shown with a retry.
  */
 export default async function SignInPage({
   searchParams,

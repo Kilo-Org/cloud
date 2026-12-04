@@ -148,7 +148,7 @@ it('provisions only for the signed Web caller, exact scope and configured payer'
         headers: { authorization: `Bearer ${await stsToken(workload, scope)}` },
         body: JSON.stringify({ organizationId }),
       }),
-      ORG,
+      [ORG],
       verify,
       ensure
     );
@@ -186,20 +186,25 @@ async function receiverVerifiers() {
   return { feed, verifierFor };
 }
 
-it('mints for the pinned ci-kilocode-docs-sync payer', async () => {
-  const workload = 'ci-kilocode-docs-sync';
-  const account = `bot-ci-${ORG}`;
+const BENCH_ORG = '3f6d2b8a-9c4e-4f1a-8b7d-2e5c9a1f6d30';
+
+it.each([
+  ['ci-kilocode-docs-sync', ORG, 600],
+  ['ci-kilo-bench-eval', BENCH_ORG, 3600],
+])('mints for the pinned %s payer', async (workload, org, ttl) => {
+  const account = `bot-ci-${org}`;
   const store = recordingStore();
   const policies = botTokenPolicies(
     {
       CI_BOT_PAYER_ORGANIZATION_ID: ORG,
+      BENCH_BOT_PAYER_ORGANIZATION_ID: BENCH_ORG,
       BOT_TOKEN_POLICIES: JSON.stringify([
         {
           workload,
           account,
-          org: ORG,
+          org,
           scopes: [KILO_GATEWAY_INFERENCE_SCOPE],
-          lifetimeSeconds: 600,
+          lifetimeSeconds: ttl,
         },
       ]),
     },
@@ -216,8 +221,8 @@ it('mints for the pinned ci-kilocode-docs-sync payer', async () => {
   const response = await handleBotTokenRequest(mintRequest(body, token), ports);
   expect(response.status).toBe(200);
   const receipt = BotTokenResponseSchema.parse(await response.json());
-  expect(decodeJwt(receipt.access_token)).toMatchObject({ sub: account, org: ORG, bot_user: true });
-  expect(receipt.expires_in).toBe(600);
+  expect(decodeJwt(receipt.access_token)).toMatchObject({ sub: account, org, bot_user: true });
+  expect(receipt.expires_in).toBe(ttl);
   const { verifierFor } = await receiverVerifiers();
   const verifier = verifierFor(body.audience);
   const ctx = createExecutionContext();
@@ -227,8 +232,41 @@ it('mints for the pinned ci-kilocode-docs-sync payer', async () => {
       payer: undefined,
       requestedOrganizationId,
     });
-  expect(await verify(null)).toMatchObject({ kind: 'uts-ci-bot', organizationId: ORG });
+  expect(await verify(null)).toMatchObject({ kind: 'uts-ci-bot', organizationId: org });
   expect(await verify(crypto.randomUUID())).toMatchObject({ status: 403, error: 'org_mismatch' });
+});
+
+it('admits the bench payer at the CI bot route, and hides it without it', async () => {
+  const callers = deployedStsCallers(config, createExecutionContext(), () => stsJwks);
+  const options = {
+    authorizationHandoff: null,
+    signer: unexpectedSigner,
+    scopes: utsScopeEntry,
+    recordingMailer: null,
+    serviceTokens: callers.serviceTokens,
+    botTokenCallers: callers.botTokenCallers,
+    metadataFetcher: async () => {
+      throw new Error('unexpected metadata fetch');
+    },
+    stsCallers: null,
+  };
+  const token = await stsToken('web', UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE);
+  const provision = (target: typeof env, organizationId: string) =>
+    handleRequest(
+      new Request(`${config.endpoints.issuer}${UTS_CI_BOT_ACCOUNT_PATH}`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` },
+        body: JSON.stringify({ organizationId }),
+      }),
+      target,
+      createExecutionContext(),
+      options
+    );
+  const benchEnv = { ...env, BENCH_BOT_PAYER_ORGANIZATION_ID: BENCH_ORG };
+  // The test identity store points at an unreachable database: admission shows as 503, never 403.
+  expect((await provision(benchEnv, BENCH_ORG)).status).toBe(503);
+  expect((await provision(env, BENCH_ORG)).status).toBe(404);
+  expect((await provision(benchEnv, ORG)).status).toBe(403);
 });
 
 describe('the bot-token mint', () => {

@@ -9,6 +9,7 @@ import {
   BOUNCER_WATCH_BOT,
   GATEWAY_CI_INFERENCE,
   gatewayCiBotAccountId,
+  gatewayCiBotMaxLifetimeSeconds,
   isGatewayCiBotWorkload,
   isGatewayCiClientId,
   KILO_GATEWAY_INFERENCE_SCOPE,
@@ -218,7 +219,7 @@ export async function decideGatewayUtsAccess(
       claims.sid !== undefined ||
       claims.auth_time !== undefined ||
       claims.amr !== undefined ||
-      claims.exp - claims.iat > GATEWAY_CI_INFERENCE.lifetimeSeconds
+      claims.exp - claims.iat > gatewayCiBotMaxLifetimeSeconds(clientId)
     ) {
       return insufficientScope('ci_bot_grant');
     }

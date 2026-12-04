@@ -93,7 +93,7 @@ export async function syncCredentialRemoval(tx: UtsDb, input: CredentialRemovalI
       VALUES (${subject}, ${ref}, ${effectiveRef}, ${version}, ${legacyClass})
       ON CONFLICT (subject, target_ref) DO UPDATE SET
         source_version = greatest(${f.sourceVersion}, excluded.source_version),
-        effective_ref = coalesce(excluded.effective_ref, ${f.effectiveRef}),
+        effective_ref = coalesce(${f.effectiveRef}, excluded.effective_ref),
         legacy_class = coalesce(${f.legacyClass}, excluded.legacy_class)
     `);
   }

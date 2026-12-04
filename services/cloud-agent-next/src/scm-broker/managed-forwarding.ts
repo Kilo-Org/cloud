@@ -177,6 +177,9 @@ async function forwardRedeemedRequest(
   const headers = new Headers(request.headers);
   headers.delete('Authorization');
   if (options?.removeGitLabPrivateToken) headers.delete('PRIVATE-TOKEN');
+  if (options?.body !== undefined) {
+    headers.set('Content-Length', String(options.body.byteLength));
+  }
   for (const [name, value] of Object.entries(headersToApply)) {
     if (value !== undefined) headers.set(name, value);
   }

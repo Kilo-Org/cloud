@@ -42,9 +42,12 @@ export async function consumeBoundedRequestBodyBytes(
   const deadline = new Promise<'timeout'>(resolve => {
     deadlineTimer = setTimeout(() => resolve('timeout'), deadlineMs);
   });
-  let buffer = new Uint8Array(
-    declaredLength !== undefined ? declaredLength : Math.min(INITIAL_BUFFER_BYTES, maxBytes)
+  const initialBytes = Math.min(
+    INITIAL_BUFFER_BYTES,
+    maxBytes,
+    declaredLength !== undefined ? declaredLength : INITIAL_BUFFER_BYTES
   );
+  let buffer = new Uint8Array(initialBytes);
   let total = 0;
   let emptyReadRun = 0;
   try {
@@ -58,7 +61,12 @@ export async function consumeBoundedRequestBodyBytes(
         continue;
       }
       emptyReadRun = 0;
-      if (total + value.byteLength > maxBytes) return undefined;
+      if (
+        total + value.byteLength > maxBytes ||
+        (declaredLength !== undefined && total + value.byteLength > declaredLength)
+      ) {
+        return undefined;
+      }
       if (total + value.byteLength > buffer.byteLength) {
         const next = new Uint8Array(
           Math.min(maxBytes, Math.max(buffer.byteLength * 2, total + value.byteLength))
@@ -75,5 +83,6 @@ export async function consumeBoundedRequestBodyBytes(
     clearTimeout(deadlineTimer);
     reader.cancel().catch(() => {});
   }
+  if (declaredLength !== undefined && total !== declaredLength) return undefined;
   return total === buffer.byteLength ? buffer : buffer.slice(0, total);
 }

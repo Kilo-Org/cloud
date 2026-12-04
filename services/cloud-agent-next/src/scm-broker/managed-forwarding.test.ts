@@ -93,6 +93,9 @@ describe('forwardResolvedScmCapability', () => {
       expect(forwarded?.method).toBe('POST');
       expect(forwarded?.headers.get('Host')).toBe(new URL(url).host);
       expect(forwarded?.redirect).toBe('manual');
+      expect(forwarded?.headers.get('Content-Length')).toBe(
+        provider === 'github' ? String(Buffer.byteLength('{"synthetic":"body"}', 'utf8')) : null
+      );
       expect(await forwarded?.text()).toBe('{"synthetic":"body"}');
       expect(forwarded?.headers.get('Authorization')).toBe(
         provider === 'gitlab' ? null : 'Bearer synthetic-upstream-secret'
@@ -191,7 +194,10 @@ describe('forwardResolvedScmCapability', () => {
       authorization: 'Bearer synthetic-scoped-token',
     });
     const forward = vi.fn(async (request: Request) =>
-      Response.json({ size: (await request.text()).length })
+      Response.json({
+        size: (await request.text()).length,
+        contentLength: request.headers.get('Content-Length'),
+      })
     );
     vi.stubGlobal('fetch', forward);
 
@@ -211,7 +217,10 @@ describe('forwardResolvedScmCapability', () => {
     );
 
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ size: largePayload.length });
+    expect(await response.json()).toEqual({
+      size: largePayload.length,
+      contentLength: String(new TextEncoder().encode(largePayload).byteLength),
+    });
     expect(redeem).toHaveBeenCalledOnce();
     const call = redeem.mock.calls[0]?.[0];
     expect(call).toMatchObject({

@@ -1820,11 +1820,13 @@ legacy Kilo broker capability and direct-token execution paths are retired. Git 
 containment and managed SCM direct-token paths keep their existing behavior.
 
 Managed SCM request-body inspection pre-checks `Content-Length` (rejecting oversized bodies before
-allocating and preallocating exact buffers when declared), trims chunked buffers to exact length,
-and applies each caller's byte limit and a 30-second total read deadline. GitHub git replay is
-capped at 1 MiB; bootstrap JSON inspection is capped at 16,000 bytes; `kgh2` GraphQL JSON body
-forwarding is capped at 6 MiB. An unavailable replay body keeps the single-forward path.
-The reader inspects a clone and preserves the original request body for forwarding.
+allocating, capping initial allocation at 64 KiB, growing only as bytes arrive, and rejecting
+mismatched declared lengths on EOF), trims buffers to exact length, recomputes `Content-Length`
+when forwarding buffered bodies, and applies each caller's byte limit and a 30-second total read
+deadline. GitHub git replay is capped at 1 MiB; bootstrap JSON inspection is capped at 16,000
+bytes; `kgh2` GraphQL JSON body forwarding is capped at 6 MiB. An unavailable replay body keeps the
+single-forward path. The reader inspects a clone and preserves the original request body for
+forwarding.
 
 ### Managed SCM containment inventory
 

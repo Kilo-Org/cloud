@@ -35,7 +35,46 @@ describe('consumeBoundedRequestBodyBytes', () => {
     expect(pull).not.toHaveBeenCalled();
   });
 
-  it('preallocates exact buffer size from Content-Length and trims chunked buffers', async () => {
+  it('does not preallocate 6 MiB for a lying Content-Length with 1 byte sent and rejects short bodies', async () => {
+    const allocatedSizes: number[] = [];
+    const OriginalUint8Array = globalThis.Uint8Array;
+    globalThis.Uint8Array = new Proxy(OriginalUint8Array, {
+      construct(target, args, newTarget) {
+        if (typeof args[0] === 'number') allocatedSizes.push(args[0]);
+        return Reflect.construct(target, args, newTarget);
+      },
+    });
+    try {
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new OriginalUint8Array([0x7b]));
+          controller.close();
+        },
+      });
+      const request = streamRequest(stream, { 'Content-Length': String(6 * 1024 * 1024) });
+      await expect(
+        consumeBoundedRequestBodyBytes(request, 6 * 1024 * 1024)
+      ).resolves.toBeUndefined();
+    } finally {
+      globalThis.Uint8Array = OriginalUint8Array;
+    }
+    expect(allocatedSizes.length).toBeGreaterThan(0);
+    expect(Math.max(...allocatedSizes)).toBeLessThanOrEqual(64 * 1024);
+  });
+
+  it('rejects a body longer than its declared Content-Length', async () => {
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(10));
+        controller.enqueue(new Uint8Array(5));
+        controller.close();
+      },
+    });
+    const request = streamRequest(stream, { 'Content-Length': '10' });
+    await expect(consumeBoundedRequestBodyBytes(request, 1024)).resolves.toBeUndefined();
+  });
+
+  it('grows dynamically up to exact body length and trims chunked buffers', async () => {
     const payload = new TextEncoder().encode('x'.repeat(200 * 1024));
     const exactRequest = new Request('https://api.github.com/graphql', {
       method: 'POST',

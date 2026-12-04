@@ -99,6 +99,33 @@ function limitedBody(incoming: IncomingMessage, maxBytes: number, tooLarge: () =
   return counter;
 }
 
+/** Resolves the host within the request deadline and stops waiting when the caller aborts. */
+async function resolveWithDeadline(
+  resolve: (hostname: string) => Promise<string>,
+  hostname: string,
+  signal: AbortSignal,
+  deadlineAt: number
+): Promise<string> {
+  const remaining = deadlineAt - Date.now();
+  if (remaining <= 0) throw new UpstreamError('timeout');
+  const combined = AbortSignal.any([signal, AbortSignal.timeout(remaining)]);
+  let removeListener = (): void => undefined;
+  const aborted = new Promise<never>((_resolve, reject) => {
+    const onAbort = (): void => reject(new UpstreamError(signal.aborted ? 'aborted' : 'timeout'));
+    if (combined.aborted) {
+      onAbort();
+      return;
+    }
+    combined.addEventListener('abort', onAbort, { once: true });
+    removeListener = () => combined.removeEventListener('abort', onAbort);
+  });
+  try {
+    return await Promise.race([resolve(hostname), aborted]);
+  } finally {
+    removeListener();
+  }
+}
+
 /**
  * Forwards one request to a GitHub host over TLS, pinned to a checked public address and verifying
  * the certificate against the host name. It never follows a redirect: a 3xx is returned as it came.
@@ -120,15 +147,20 @@ export function createUpstream(deps: UpstreamDeps): Upstream {
   const maxResponseBytes = deps.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES;
 
   return async (input, hooks) => {
+    // DNS is part of the same upstream deadline; a late answer must never start a connection.
+    const deadlineAt = Date.now() + upstreamTimeoutMs;
     let address: string;
     try {
-      address = await deps.resolve(input.host);
+      address = await resolveWithDeadline(deps.resolve, input.host, input.signal, deadlineAt);
     } catch (error) {
+      if (error instanceof UpstreamError) throw error;
       if (error instanceof DestinationError) throw new UpstreamError(error.code);
       throw new UpstreamError('dns_unavailable');
     }
     if (!isPublicAddress(address)) throw new UpstreamError('destination_denied');
     if (input.signal.aborted) throw new UpstreamError('aborted');
+    const remaining = deadlineAt - Date.now();
+    if (remaining <= 0) throw new UpstreamError('timeout');
 
     return await new Promise<Response>((resolve, reject) => {
       let settled = false;
@@ -189,7 +221,7 @@ export function createUpstream(deps: UpstreamDeps): Upstream {
       }
       upstream = created;
 
-      deadline = setTimeout(() => fail('timeout'), upstreamTimeoutMs);
+      deadline = setTimeout(() => fail('timeout'), remaining);
       created.setTimeout(connectTimeoutMs, () => fail('timeout'));
       created.once('error', error => {
         if (input.signal.aborted) {

@@ -12,12 +12,13 @@ The request contract is shared with `@kilocode/github-egress-client`: the caller
 POST https://<egress>/<caller>/api.github.com/graphql
 Kilo-Egress-Authorization: Bearer <STS service token>
 X-Kilo-Org: <Kilo organization UUID>
-Kilo-Egress-Request-Id: <caller-generated id>
+Kilo-Egress-Request-Id: <a UUID>
 Authorization: <the GitHub App JWT or installation token>
 ```
 
-The answer echoes `Kilo-Egress-Request-Id`. A refusal carries `Kilo-Egress-Refusal` with one of the
-closed reasons in the client contract.
+The answer echoes `Kilo-Egress-Request-Id` when it is a UUID. The service logs and echoes its own
+UUID when the value is missing or not a UUID, so a caller keeps correlation only with the default
+id. A refusal carries `Kilo-Egress-Refusal` with one of the closed reasons in the client contract.
 
 ## Authentication
 
@@ -35,10 +36,12 @@ limit key; it grants and denies nothing. A missing or malformed value is `400`.
 - Exact hosts: `api.github.com` and `github.com`, on port 443. The host is a path segment, never a
   header.
 - Refused: an IP literal, a host with a port, a dot segment (including `%2e` forms), an encoded
-  slash or backslash, a fragment, `//`, and a target that is not an absolute path.
+  slash or backslash, a doubled separator anywhere in the path (a `//` in the query is fine), a
+  fragment, and a target that is not an absolute path.
 - The host is resolved on the instance with the VPC resolver. Every answer must be public; IPv4 is
-  preferred because the VPC has no IPv6 route. A private, loopback, link-local, metadata,
-  documentation or mapped answer is refused before any connection.
+  preferred because the VPC has no IPv6 route. IPv6 must be global unicast (`2000::/3`) and outside
+  the special-purpose ranges. A private, loopback, link-local, metadata, documentation or mapped
+  answer is refused before any connection.
 - The connection is pinned to the checked address, TLS verifies the original host name, and a
   redirect is returned as it came: never followed, never with `Location`.
 - Only `authorization`, `accept`, `content-type`, `x-github-api-version`, `if-none-match` and
@@ -58,7 +61,9 @@ limit key; it grants and denies nothing. A missing or malformed value is `400`.
 | Connect / first byte | 10 s | The approved design's connect bound |
 | Response headers | 25 s | The approved design's upstream deadline, below the client's 30 s timeout |
 
-Every value is configuration. A limit refusal is `503` with `Retry-After` and
+The 25 s deadline covers DNS resolution and the wait for response headers. The caller limit must be
+greater than the organization limit, and the process refuses to start otherwise. Every value is
+configuration. A limit refusal is `503` with `Retry-After` and
 `Kilo-Egress-Refusal: egress_unavailable`, because the client's closed reason set has no separate
 rate-limit member. The counters are per process, so two instances enforce at most twice the
 configured value in aggregate.
@@ -67,11 +72,14 @@ configured value in aggregate.
 
 One JSON line per request on stdout (`journald`), `event: "github_egress_request"`, and one more
 when the request fails or is refused, `event: "github_egress_denied"`. A line carries the time,
-request id, caller, organization id, host, method, status, duration, STS environment and, on a
-refusal, the closed reason plus a stable code such as `org_malformed`, `rate_limited_org`,
-`tls_failed` or `response_too_large`. It never carries a header, token, body, path or query string.
-The denial event drives the CloudWatch metric filter and alarm in the CloudFormation stack; the
-request id correlates the line with the caller's Axiom line.
+request id, host, method, status, duration, STS environment and, only after the token is accepted,
+the caller and organization id. On a failure it also carries the closed reason plus a stable code
+such as `org_malformed`, `rate_limited_org`, `tls_failed`, `response_reset`, `client_closed` or
+`response_too_large`. It never carries a header, token, body, path or query string. A listen
+failure writes `github_egress_listen_failed`; a later server error writes
+`github_egress_server_error`; a handler throw writes `github_egress_internal_error`. The denial
+event drives the CloudWatch metric filter and alarm in the CloudFormation stack; the request id
+correlates the line with the caller's Axiom line.
 
 ## Configuration
 
@@ -84,10 +92,10 @@ Non-secret environment variables. The process refuses to start when a value is i
 | `GITHUB_EGRESS_PORT` | `8080` | The private instance port |
 | `GITHUB_EGRESS_STS_ENVIRONMENTS` | `production` | Comma-separated STS environments whose tokens are accepted |
 | `GITHUB_EGRESS_ORG_REQUESTS_PER_MINUTE` | `600` | Per-organization limit |
-| `GITHUB_EGRESS_CALLER_REQUESTS_PER_MINUTE` | `6000` | Per-caller limit |
+| `GITHUB_EGRESS_CALLER_REQUESTS_PER_MINUTE` | `6000` | Per-caller limit; must be greater than the organization limit |
 | `GITHUB_EGRESS_MAX_IN_FLIGHT_PER_CALLER` | `32` | Concurrent upstream exchanges per caller |
 | `GITHUB_EGRESS_CONNECT_TIMEOUT_MS` | `10000` | Stalled connect or handshake bound |
-| `GITHUB_EGRESS_UPSTREAM_TIMEOUT_MS` | `25000` | Time to upstream response headers |
+| `GITHUB_EGRESS_UPSTREAM_TIMEOUT_MS` | `25000` | Time to upstream response headers, DNS included |
 | `GITHUB_EGRESS_MAX_RESPONSE_BYTES` | `67108864` | Streamed response bound |
 
 ## Checks
@@ -119,3 +127,6 @@ pnpm --filter @kilocode/github-egress build   # dist/server.mjs, the one file th
   header is never an access decision.
 - `CONNECT` is not served. Node's HTTP server closes it because the service registers no listener;
   no caller uses it.
+- A response that fails after its headers reach the caller, such as the size cap or an upstream
+  reset, is a body read error for the client; the client's body reader stays unchanged. The service
+  writes its own denial line, and routing the AWS logs to Axiom belongs to the deploy stack.

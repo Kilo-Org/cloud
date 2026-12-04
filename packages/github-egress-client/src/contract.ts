@@ -40,8 +40,9 @@ export const GITHUB_EGRESS_AUTHORIZATION_HEADER = 'kilo-egress-authorization';
  */
 export const GITHUB_EGRESS_ORGANIZATION_HEADER = 'x-kilo-org';
 /**
- * The caller-generated id that correlates the caller's log line with the egress log line; the
- * egress echoes this value on every response.
+ * The caller-generated UUID that correlates the caller's log line with the egress log line. The
+ * egress logs and echoes it only when it is a UUID and generates its own otherwise, so a caller
+ * keeps correlation only with the default UUID.
  */
 export const GITHUB_EGRESS_REQUEST_ID_HEADER = 'kilo-egress-request-id';
 /** Set by the egress on a refusal, never on a forwarded GitHub response. */

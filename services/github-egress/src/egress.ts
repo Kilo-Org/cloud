@@ -18,9 +18,8 @@ import { UpstreamError, type Upstream } from './upstream';
 
 /** The caller slug is the path's first segment and the scope's permission part. */
 const CALLER_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
-const ORGANIZATION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-/** A client-generated correlation id; anything else is replaced, never logged. */
-const REQUEST_ID_PATTERN = /^[A-Za-z0-9._-]{1,128}$/;
+/** The organization and the request id are UUIDs; a bad organization is refused, a bad id replaced. */
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** The request headers that reach GitHub; every other caller header is dropped. */
 const FORWARDED_REQUEST_HEADERS = [
@@ -121,7 +120,7 @@ function parseTarget(target: string): ParsedTarget {
   const question = target.indexOf('?');
   const rawPath = question === -1 ? target : target.slice(0, question);
   const search = question === -1 ? '' : target.slice(question);
-  if (!rawPath.startsWith('/') || rawPath.startsWith('//') || /[\\\t\r\n]/.test(rawPath)) {
+  if (!rawPath.startsWith('/') || rawPath.includes('//') || /[\\\t\r\n]/.test(rawPath)) {
     return { ok: false, status: 400, reason: 'egress_invalid_request', code: 'invalid_target' };
   }
   if (DOT_SEGMENT.test(rawPath)) {
@@ -174,14 +173,17 @@ function refusalResponse(
 /** Releases the in-flight slot when the streamed body ends, fails or is cancelled. */
 function releaseOnEnd(
   body: ReadableStream<Uint8Array>,
-  release: () => void
+  release: () => void,
+  onError: () => void,
+  onCancel: () => void
 ): ReadableStream<Uint8Array> {
   const reader = body.getReader();
   let released = false;
-  const settle = (): void => {
-    if (released) return;
+  const settle = (): boolean => {
+    if (released) return false;
     released = true;
     release();
+    return true;
   };
   return new ReadableStream<Uint8Array>({
     async pull(controller) {
@@ -194,12 +196,14 @@ function releaseOnEnd(
           controller.enqueue(chunk.value);
         }
       } catch (error) {
-        settle();
+        // A cancel that lands first already logged the disconnect and ended this exchange.
+        if (!settle()) return;
+        onError();
         controller.error(error);
       }
     },
     async cancel(reason) {
-      settle();
+      if (settle()) onCancel();
       await reader.cancel(reason);
     },
   });
@@ -218,7 +222,7 @@ export function createEgress(deps: EgressDeps): (request: EgressRequest) => Prom
   return async request => {
     const startedAt = now();
     const given = request.headers.get(GITHUB_EGRESS_REQUEST_ID_HEADER);
-    const requestId = given !== null && REQUEST_ID_PATTERN.test(given) ? given : requestIdOf();
+    const requestId = given !== null && UUID_PATTERN.test(given) ? given : requestIdOf();
     const line: Omit<EgressLogLine, 'event'> = {
       egress_request_id: requestId,
       caller: null,
@@ -263,19 +267,17 @@ export function createEgress(deps: EgressDeps): (request: EgressRequest) => Prom
     if (!target.ok) {
       return refuse(target.status, target.reason, target.code);
     }
-    line.caller = target.caller;
     line.host = target.host;
 
     const organizationHeader = request.headers.get(GITHUB_EGRESS_ORGANIZATION_HEADER);
     if (organizationHeader === null) {
       return refuse(400, 'egress_invalid_request', 'org_missing');
     }
-    if (!ORGANIZATION_ID_PATTERN.test(organizationHeader)) {
+    if (!UUID_PATTERN.test(organizationHeader)) {
       return refuse(400, 'egress_invalid_request', 'org_malformed');
     }
     // One key per organization whatever its case; the client sends lowercase.
     const organizationId = organizationHeader.toLowerCase();
-    line.org = organizationId;
 
     const authorization = request.headers.get(GITHUB_EGRESS_AUTHORIZATION_HEADER);
     const verifier = pickVerifier(deps.verifiers, target.audience, bearerIssuer(authorization));
@@ -305,6 +307,9 @@ export function createEgress(deps: EgressDeps): (request: EgressRequest) => Prom
     if (verified.caller.kind !== 'service' || verified.caller.workload !== target.caller) {
       return refuse(403, 'egress_auth_rejected', 'caller_mismatch');
     }
+    // Only an authenticated caller and its organization reach the log; neither is trusted before.
+    line.caller = target.caller;
+    line.org = organizationId;
     line.environment = verifier.environment;
 
     const callerDecision = limits.takeCaller(target.caller);
@@ -335,6 +340,7 @@ export function createEgress(deps: EgressDeps): (request: EgressRequest) => Prom
     const contentLength = request.headers.get('content-length');
     if (contentLength !== null) forwardHeaders.set('content-length', contentLength);
 
+    let tooLargeLogged = false;
     let upstream: Response;
     try {
       upstream = await deps.forward(
@@ -346,7 +352,12 @@ export function createEgress(deps: EgressDeps): (request: EgressRequest) => Prom
           body: request.body,
           signal: request.signal,
         },
-        { responseTooLarge: () => emitDenied('egress_response_too_large', 'response_too_large') }
+        {
+          responseTooLarge: () => {
+            tooLargeLogged = true;
+            emitDenied('egress_response_too_large', 'response_too_large');
+          },
+        }
       );
     } catch (error) {
       release();
@@ -386,9 +397,17 @@ export function createEgress(deps: EgressDeps): (request: EgressRequest) => Prom
       release();
       return new Response(null, { status: upstream.status, headers: responseHeaders });
     }
-    return new Response(releaseOnEnd(upstream.body, release), {
-      status: upstream.status,
-      headers: responseHeaders,
-    });
+    return new Response(
+      releaseOnEnd(
+        upstream.body,
+        release,
+        () => {
+          // The size cap already wrote its own denial for this exchange.
+          if (!tooLargeLogged) emitDenied('egress_unavailable', 'response_reset');
+        },
+        () => emitDenied('egress_unavailable', 'client_closed')
+      ),
+      { status: upstream.status, headers: responseHeaders }
+    );
   };
 }

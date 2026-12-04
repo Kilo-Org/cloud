@@ -33,6 +33,7 @@ const NON_PUBLIC = [
   '::ffff:8.8.8.8',
   '64:ff9b::a00:1',
   'fe80::1',
+  'fec0::1',
   'fd00:ec2::254',
   'fc00::1',
   'ff02::1',
@@ -78,17 +79,22 @@ describe('resolveDestination', () => {
     ).resolves.toBe('2606:50c0::153');
   });
 
-  it.each(['10.0.0.1', '127.0.0.1', '169.254.169.254', 'fd00:ec2::254', 'fe80::1', '::1'])(
-    'refuses the resolution to %s',
-    async address => {
-      await expect(
-        resolveDestination(
-          'api.github.com',
-          lookupOf({ address: '140.82.112.3', family: 4 }, { address, family: 6 })
-        )
-      ).rejects.toMatchObject({ code: 'destination_denied' });
-    }
-  );
+  it.each([
+    '10.0.0.1',
+    '127.0.0.1',
+    '169.254.169.254',
+    'fd00:ec2::254',
+    'fe80::1',
+    'fec0::1',
+    '::1',
+  ])('refuses the resolution to %s', async address => {
+    await expect(
+      resolveDestination(
+        'api.github.com',
+        lookupOf({ address: '140.82.112.3', family: 4 }, { address, family: 6 })
+      )
+    ).rejects.toMatchObject({ code: 'destination_denied' });
+  });
 
   it('refuses a mixed answer that contains one non-public address', async () => {
     await expect(

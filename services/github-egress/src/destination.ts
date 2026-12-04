@@ -5,8 +5,10 @@ import { BlockList, isIP } from 'node:net';
  * Addresses the egress never connects to: every IPv4 and IPv6 special-purpose, private,
  * loopback, link-local and metadata range. `169.254.169.254` and `169.254.170.2` (instance and
  * container metadata) are inside `169.254.0.0/16`; `fd00:ec2::254` (instance metadata IPv6) is
- * inside `fc00::/7`. IPv4-mapped IPv6 is blocked whole: a resolved answer is never one, and the
- * mapping would otherwise let a mapped form bypass the IPv4 rules.
+ * inside `fc00::/7`. IPv6 must also be global unicast (`2000::/3`) before those exclusions:
+ * site-local `fec0::/10`, IPv4-mapped and other non-global forms are refused even when no
+ * special-purpose range names them. IPv4-mapped IPv6 is blocked whole: a resolved answer is never
+ * one, and the mapping would otherwise let a mapped form bypass the IPv4 rules.
  *
  * The families use separate lists: Node's block list maps an IPv4 address into a listed
  * `::ffff:0:0/96` subnet, so one combined list would refuse every IPv4 address.
@@ -31,6 +33,9 @@ for (const [address, prefix] of [
 ] as const)
   blockedIpv4.addSubnet(address, prefix, 'ipv4');
 
+const globalIpv6 = new BlockList();
+globalIpv6.addSubnet('2000::', 3, 'ipv6');
+
 const blockedIpv6 = new BlockList();
 for (const [address, prefix] of [
   ['::', 128],
@@ -54,7 +59,9 @@ for (const [address, prefix] of [
 export function isPublicAddress(address: string): boolean {
   const family = isIP(address);
   if (family === 4) return !blockedIpv4.check(address, 'ipv4');
-  if (family === 6) return !blockedIpv6.check(address, 'ipv6');
+  if (family === 6) {
+    return globalIpv6.check(address, 'ipv6') && !blockedIpv6.check(address, 'ipv6');
+  }
   return false;
 }
 

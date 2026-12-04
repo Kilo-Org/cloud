@@ -1626,7 +1626,11 @@ describe.each([
 
   it('handles an unclassified installation-token 403 for capability issuance only', async () => {
     const error = new GitHubTokenGenerationError(403);
-    serviceMocks.getTokenForRepo.mockRejectedValueOnce(error);
+    const tokenMock =
+      method === 'getTokenForRepo'
+        ? serviceMocks.getTokenForRepo
+        : serviceMocks.getRepositoryOnlyToken;
+    tokenMock.mockRejectedValueOnce(error);
 
     const result = createService()[method](params);
     if (method === 'issueGitHubSessionCapability') {
@@ -1637,7 +1641,7 @@ describe.each([
     } else {
       await expect(result).rejects.toBe(error);
     }
-    expect(serviceMocks.getTokenForRepo).toHaveBeenCalledOnce();
+    expect(tokenMock).toHaveBeenCalledOnce();
     expect(serviceMocks.getToken).not.toHaveBeenCalled();
     expect(serviceMocks.selectUserAuthorization).not.toHaveBeenCalled();
   });

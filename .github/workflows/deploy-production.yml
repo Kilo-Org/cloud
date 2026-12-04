@@ -251,8 +251,7 @@ jobs:
         needs.db-gate.result == 'success'
       }}
     # The ceiling of the called jobs: only its `-sts` deploy jobs request id-token, and their
-    # tokens name deploy-workers.yml, so they match the ci-deploy-cloud policy and never this
-    # workflow's trigger-only ci-db-migrate.
+    # tokens name deploy-workers.yml, so they match the ci-deploy-cloud policy.
     permissions:
       contents: read
       actions: read

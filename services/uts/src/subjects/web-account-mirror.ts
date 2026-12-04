@@ -336,11 +336,12 @@ export async function reconcileWebAccount(
       WHERE ${o.eventVersion} < excluded.event_version
     `);
   }
-  const mailboxChanged = account !== undefined && account.primaryEmail !== email;
-  // The hold drain delivers its own mailbox operation. A conflicting snapshot retries until then.
-  if (mailboxChanged) {
+  if (account && account.primaryEmail !== email) {
+    // The hold drain delivers its own mailbox operation. A conflicting snapshot retries until then.
     const result = await syncPrimaryEmail(tx, {
-      ...operation, primaryEmail: email, revokeEmailAccess: true,
+      ...operation,
+      primaryEmail: email,
+      revokeEmailAccess: true,
     });
     if (result.outcome === 'retry_later') rejectAuthorityEffect('40001');
     if (result.outcome === 'refused') {
@@ -349,12 +350,7 @@ export async function reconcileWebAccount(
     }
   }
   if (account) {
-    await tx.update(a).set({
-      statusVersion: version,
-      emailVersion: mailboxChanged ? undefined : version,
-      credentialImportVersion: version,
-      updatedAt: now,
-    })
+    await tx.update(a).set({ statusVersion: version, credentialImportVersion: version, updatedAt: now })
       .where(eq(a.id, subject));
   }
   let recovery = false;

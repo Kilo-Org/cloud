@@ -44,7 +44,9 @@ const WEB_STAGING_UTS_SCOPES = [
   'uts:api-credentials.revoke',
 ];
 const WEB_STAGING_SCOPES = [
-  ...WEB_BASE_SCOPES, 'uts-feed:revocation.read', ...WEB_STAGING_UTS_SCOPES,
+  ...WEB_BASE_SCOPES,
+  'uts-feed:revocation.read',
+  ...WEB_STAGING_UTS_SCOPES,
 ];
 
 /** The shipped ai-gateway policy's grants in every environment. */
@@ -1965,7 +1967,6 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
   const ACCOUNT_SCOPES = [STS_UTS_ACCOUNTS_IMPORT.scope, STS_UTS_ACCOUNTS_READ.scope];
   const CI_BOT_PROVISION_SCOPE = 'uts:ci-bot-account.provision';
   const WEB_UTS_SCOPES = [...WEB_STAGING_UTS_SCOPES, CI_BOT_PROVISION_SCOPE];
-  const WEB_PREVIEW = { customEnvironmentId: 'env_AWLwIFdyYSjUqXEoh7aH9E8Kg39b' } as const;
 
   it('registers both scopes under the uts audience', () => {
     expect(STS_UTS_ACCOUNTS_IMPORT.audience).toBe('uts');
@@ -2024,12 +2025,10 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
   });
 
   it('grants the copy and lifecycle scopes, but no other UTS scopes, in custom staging', () => {
-    for (const environment of ['preview', WEB_PREVIEW] as const) {
-      expect(vercelStsEnvironments(environment)).toEqual(['staging']);
-      const staging = policyFor('staging', 'web');
-      expect(staging?.audiences).toContain('uts');
-      expect(staging?.scopes.filter(scope => scope.startsWith('uts:'))).toEqual(WEB_STAGING_UTS_SCOPES);
-    }
+    const staging = policyIndex.get('staging', 'web', 'custom:env_AWLwIFdyYSjUqXEoh7aH9E8Kg39b');
+    expect(staging?.audiences).toContain('uts');
+    expect(staging?.scopes.filter(scope => scope.startsWith('uts:'))).toEqual(WEB_STAGING_UTS_SCOPES);
+    expect(policyIndex.get('staging', 'web', 'preview')).toBeNull();
   });
 });
 

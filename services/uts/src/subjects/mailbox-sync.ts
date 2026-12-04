@@ -303,7 +303,11 @@ async function syncMailboxRows(
   const before = BigInt(version);
   const target = eq(a.id, subject);
   const [account] = await tx
-    .select({ email: a.primaryEmail, version: a.emailVersion })
+    .select({
+      email: a.primaryEmail,
+      // A mirror snapshot also orders mailbox effects, without writing an email operation.
+      version: sql<string>`greatest(${a.emailVersion}, ${a.credentialImportVersion})`,
+    })
     .from(a)
     .where(target)
     .for('update');

@@ -1,5 +1,9 @@
 import 'server-only';
-import { createUtsAccountOperator, UTS_ENDPOINTS, type WebAuthorityHeartbeatRequest } from '@kilocode/uts-contracts';
+import {
+  createUtsAccountOperator,
+  UTS_ENDPOINTS,
+  type WebAuthorityHeartbeatRequest,
+} from '@kilocode/uts-contracts';
 import { stsServiceToken, stsServiceTokenFrom } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { STS_URL } from '@kilocode/web-shared/lib/config.server';
 import { stsIssuerOfDeployment } from '@kilocode/web-shared/lib/sts-secret-transport';
@@ -27,7 +31,10 @@ export const utsImportAuthorityReady = createUtsImportReadiness(
   request => stsServiceToken('production', request)
 );
 
-export async function sendUtsAuthorityHeartbeat(signal: AbortSignal, request: WebAuthorityHeartbeatRequest) {
+export async function sendUtsAuthorityHeartbeat(
+  signal: AbortSignal,
+  request: WebAuthorityHeartbeatRequest
+) {
   const config = webAuthorityTransportConfig();
   if (!config) return 'refused' as const;
   return createUtsAuthorityHeartbeat(config.issuer, ({ scope }) => config.mint(scope))(signal, request);

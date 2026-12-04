@@ -185,6 +185,7 @@ export function createWebAuthorityHoldTransport({
 
 async function prepareHold(
   transport: WebAuthorityHoldTransport,
+  requireReadiness: boolean,
   request: AuthorityHoldPrepare,
   multipart: Multipart | undefined,
   stage: (nextOffset: number) => Promise<boolean>
@@ -192,7 +193,7 @@ async function prepareHold(
   const { effects, ...reference } = request;
   const signal = AbortSignal.timeout(45_000);
   const send = async <T>(call: (deadline: AbortSignal) => Promise<T>) =>
-    transport === production
+    requireReadiness
       ? ((await withWebAuthorityReadiness(signal, call, {
           stream: 'user',
           intentId: request.intent_id,
@@ -388,7 +389,7 @@ export async function runHeldWebAuthorityMutation<Result>(
         subject: request.subject,
         batch_digest: batchDigest,
       })
-    : await prepareHold(transport, request, multipart, async nextOffset => {
+    : await prepareHold(transport, !suppliedTransport, request, multipart, async nextOffset => {
         if (!multipart) return false;
         const saved = await db
           .update(uts_web_authority_intents)

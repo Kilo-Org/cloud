@@ -107,7 +107,9 @@ it.each([
   ['production', 'account_deleted'],
   ['staging', 'access_block'],
   ['staging', 'account_deleted'],
-] as const)('sends %s %s after commit and retries the same operation', async (environment, reason) => {
+] as const)(
+  'sends %s %s after commit and retries the same operation',
+  async (environment, reason) => {
     jest.replaceProperty(process, 'env', {
       ...process.env,
       VERCEL_ENV: environment === 'production' ? 'production' : 'preview',
@@ -181,7 +183,8 @@ it.each([
     });
     expect(stsServiceToken).toHaveBeenCalledTimes(2);
     expect(stsServiceToken).toHaveBeenCalledWith(environment, {
-      audience: 'uts', scope: 'uts:subjects.revoke',
+      audience: 'uts',
+      scope: 'uts:subjects.revoke',
     });
     expect(calls).toEqual([calls[0], calls[0]]);
     expect(
@@ -189,7 +192,8 @@ it.each([
         where: eq(authorityOutbox.operation_id, operation_id),
       })
     ).toBeUndefined();
-});
+  }
+);
 
 it('keeps the invalidation floor when a later positive mutation reopens the copy', async () => {
   const user = await insertTestUser();

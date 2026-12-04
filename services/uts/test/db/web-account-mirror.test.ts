@@ -12,14 +12,17 @@ import { insertBrowserSession, insertGatePass, sqlStateOf, TestDatabase } from '
 type Snapshot = Exclude<WebMirrorImportRequest, { status: 'deleted' }>;
 const linkedAt = '2024-01-01T00:00:00.000Z';
 const rpId = 'example.test';
+const caller = { environment: 'development', workload: 'web' } as const;
 let db: TestDatabase;
 let owner: pg.Client;
 let app: SubjectStore;
+let authority: SubjectStore;
 
 beforeAll(async () => {
   db = await TestDatabase.create();
   owner = await db.connectAsOwner();
   app = identityStoreSubjects(new IdentityStore(await db.connect('uts_import')));
+  authority = identityStoreSubjects(new IdentityStore(await db.connect('uts_app_a')));
 });
 afterAll(() => db?.drop());
 
@@ -56,11 +59,27 @@ it('adds and removes exact keys, without treating an older or changed equal rece
     .toEqual([{ status: 'revoked' }]);
 });
 
+it('does not let a delayed mailbox move replace a newer unchanged snapshot', async () => {
+  const first = account();
+  const subject = first.app_user_id;
+  expect(await write(first)).toMatchObject({ outcome: 'imported' });
+  expect(await write({ ...first, source_version: 102 })).toMatchObject({ outcome: 'imported' });
+  expect(await authority.syncPrimaryEmail({
+    ...caller,
+    subject,
+    operationId: randomUUID(),
+    actor: 'system:web',
+    sourceVersion: 101,
+    primaryEmail: `older-${first.primary_email}`,
+    revokeEmailAccess: true,
+    move: 'unconfirmed',
+  })).toMatchObject({ outcome: 'already_applied' });
+  expect(await write({ ...first, source_version: 102 })).toMatchObject({ outcome: 'already_imported' });
+});
+
 it('reconciles an unchanged mailbox after a committed hold and a changed mailbox after its planned effect settles', async () => {
   const first = account();
   const subject = first.app_user_id;
-  const caller = { environment: 'development', workload: 'web' } as const;
-  const authority = identityStoreSubjects(new IdentityStore(await db.connect('uts_app_a')));
   const prepareMailbox = async (predecessor: number, primaryEmail: string) => {
     const effect = {
       ...caller,

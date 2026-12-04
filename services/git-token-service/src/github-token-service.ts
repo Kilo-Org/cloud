@@ -88,7 +88,7 @@ const GitHubTokenErrorSchema = z.object({
  * `forbidden` unless the response identifies a narrower cause, and any other
  * 429 is `rate_limit`. The GitHub response message is classified and discarded.
  */
-type GitHubTokenFailureCause =
+export type GitHubTokenFailureCause =
   | 'rate_limit'
   | 'secondary_rate_limit'
   | 'installation_suspended'
@@ -116,7 +116,9 @@ export class GitHubTokenGenerationError extends Error {
   constructor(
     readonly status: number | undefined,
     readonly reason?: 'no_installation_found' | 'repository_not_installed',
-    readonly rejectionProvenance?: GitHubBrokerRejectionProvenance
+    readonly rejectionProvenance?: GitHubBrokerRejectionProvenance,
+    /** The provider response cause the token service already classified. */
+    readonly causeCode?: GitHubTokenFailureCause
   ) {
     super('Failed to generate GitHub installation token');
     this.name = 'GitHubTokenGenerationError';
@@ -450,6 +452,7 @@ export class GitHubTokenService {
       const parsed = GitHubTokenErrorSchema.safeParse(error);
       const status = parsed.success ? parsed.data.status : undefined;
       const message = parsed.success ? parsed.data.response?.data.message : undefined;
+      const causeCode = classifyGitHubTokenFailure(status, message);
       const reason =
         status === 404
           ? 'no_installation_found'
@@ -464,13 +467,14 @@ export class GitHubTokenService {
           message: 'Failed to generate GitHub installation token',
           status,
           reason,
-          causeCode: classifyGitHubTokenFailure(status, message),
+          causeCode,
         })
       );
       throw new GitHubTokenGenerationError(
         status,
         reason,
-        status === 404 ? 'installation_token_http404' : undefined
+        status === 404 ? 'installation_token_http404' : undefined,
+        causeCode
       );
     }
   }

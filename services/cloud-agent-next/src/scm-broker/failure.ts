@@ -1,8 +1,19 @@
+import {
+  GITHUB_INSTALLATION_TOKEN_REJECTED,
+  GITHUB_IP_ALLOW_LIST,
+} from '@kilocode/worker-utils/github-authorization';
+
 type ScmPlatform = 'github' | 'gitlab' | 'bitbucket';
 export type ScmFailureKind = 'denied' | 'transient';
 
+/** A GitHub capability reason that names the provider's own access refusal. */
+export type GitHubCapabilityDenialReason =
+  | typeof GITHUB_INSTALLATION_TOKEN_REJECTED
+  | typeof GITHUB_IP_ALLOW_LIST;
+
 // Only known access refusals prove denial. Service, configuration and unknown
-// failures remain retryable within the caller's existing deadline.
+// failures remain retryable within the caller's existing deadline. An IP
+// allow-list exclusion persists until the organization changes its list.
 const DENIED: Record<ScmPlatform, ReadonlySet<string>> = {
   github: new Set([
     'invalid_repo_format',
@@ -10,6 +21,7 @@ const DENIED: Record<ScmPlatform, ReadonlySet<string>> = {
     'repository_not_installed',
     'integration_mismatch',
     'invalid_org_id',
+    GITHUB_IP_ALLOW_LIST,
   ]),
   gitlab: new Set([
     'no_integration_found',
@@ -41,8 +53,11 @@ export function scmFailureKind(platform: ScmPlatform, reason: string): ScmFailur
 /** Preserve broker refusal semantics without carrying credentials or raw responses. */
 export class ScmCapabilityIssueError extends Error {
   readonly kind: ScmFailureKind;
-  /** The provider answered and refused the installation token; a later attempt may succeed. */
-  readonly githubInstallationTokenRejected: boolean;
+  /**
+   * The provider refused the installation token for a reason the caller can
+   * name. Absent for every other failure, which keeps its existing handling.
+   */
+  readonly githubCapabilityDenialReason?: GitHubCapabilityDenialReason;
 
   constructor(platform: ScmPlatform, reason: string) {
     const kind = scmFailureKind(platform, reason);
@@ -51,7 +66,10 @@ export class ScmCapabilityIssueError extends Error {
     );
     this.name = 'ScmCapabilityIssueError';
     this.kind = kind;
-    this.githubInstallationTokenRejected =
-      platform === 'github' && reason === 'github_installation_token_rejected';
+    this.githubCapabilityDenialReason =
+      platform === 'github' &&
+      (reason === GITHUB_INSTALLATION_TOKEN_REJECTED || reason === GITHUB_IP_ALLOW_LIST)
+        ? reason
+        : undefined;
   }
 }

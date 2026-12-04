@@ -53,10 +53,14 @@ One command proves the documented local stack can complete a Cloud Agent turn an
 browser, using the same rollback-safe credential paths as production:
 
 ```bash
+pnpm --filter web exec playwright install chromium   # once per machine
 KILO_PORT_OFFSET=auto pnpm dev:start --no-attach cloud-agent
 pnpm dev:seed cloud-agent:billing-skus   # once per local database
 pnpm dev:check:cloud-agent
 ```
+
+`pnpm install` adds the Playwright package but not its Chromium binary. The check verifies the
+binary before it starts a session and stops with the install command if it is missing.
 
 The check waits for the Worker, the Web app, and the fake model to answer, so it can run
 immediately after `dev:start` returns. It then starts a fake-model session, completes a cold turn

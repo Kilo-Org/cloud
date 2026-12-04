@@ -18,10 +18,22 @@ void test('accepts the default port when the URL omits it and the stack uses 543
   assert.equal(assertLocalStackDatabase(url, 5432), url);
 });
 
+void test('accepts an empty path when it resolves to the postgres database', () => {
+  const url = 'postgres://postgres@localhost:6732';
+  assert.equal(assertLocalStackDatabase(url, 6732), url);
+});
+
 void test('refuses a port that belongs to another stack', () => {
   assert.throws(
     () => assertLocalStackDatabase('postgres://localhost:5432/postgres', 6732),
     /targets port 5432, but this worktree's stack reports Postgres on port 6732/
+  );
+});
+
+void test('refuses another database on the same stack port', () => {
+  assert.throws(
+    () => assertLocalStackDatabase('postgres://localhost:6732/other', 6732),
+    /must name the "postgres" database/
   );
 });
 

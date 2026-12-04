@@ -130,14 +130,33 @@ type PlaywrightModule = {
   chromium: { launch(options: { headless: boolean }): Promise<CheckBrowser> };
 };
 
+const PLAYWRIGHT_INSTALL = 'pnpm --filter web exec playwright install chromium';
+
 function requirePlaywright(): PlaywrightModule {
   try {
     const webRequire = createRequire(path.join(webDir, 'package.json'));
     return webRequire('@playwright/test') as PlaywrightModule;
   } catch {
+    throw new Error(`Playwright is not installed. Run \`${PLAYWRIGHT_INSTALL}\`.`);
+  }
+}
+
+/**
+ * `pnpm install` adds the Playwright package but not its browser. A real
+ * headless launch is the only check that covers the headless-shell binary the
+ * later launch uses, so probe before a session exists and close the probe.
+ */
+async function requireChromium(playwright: PlaywrightModule): Promise<void> {
+  let browser: CheckBrowser | undefined;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
     throw new Error(
-      'Playwright is not installed. Run `pnpm --filter web exec playwright install chromium`.'
+      `Playwright Chromium cannot start: ${detail}. Run \`${PLAYWRIGHT_INSTALL}\` and rerun the check.`
     );
+  } finally {
+    await browser?.close();
   }
 }
 
@@ -241,7 +260,7 @@ async function deleteCheckSession(
   if (!deleted) {
     throw new Error(
       `The remote session ${cloudAgentSessionId} was not deleted. Its local row is kept so the ` +
-        'next run retries the delete.'
+        "next run retries the delete. If it persists, delete the session in this stack's Web app."
     );
   }
   await deleteSessionRow(userId, kiloSessionId);
@@ -362,6 +381,32 @@ function assistantMessage(page: CheckPage, text: string): CheckLocator {
   return page.locator(`[data-message-role="assistant"]:has-text(${JSON.stringify(text)})`);
 }
 
+/**
+ * The boundary reports one stable event and code for any failure, so a run can
+ * be counted by stage. The human message keeps the detail.
+ */
+type CheckStage =
+  | 'startup'
+  | 'database'
+  | 'readiness'
+  | 'chromium'
+  | 'fixture'
+  | 'previous_cleanup'
+  | 'session_start'
+  | 'cold_turn'
+  | 'warm_turn'
+  | 'session_row'
+  | 'transcript'
+  | 'relay_socket'
+  | 'relay_roster'
+  | 'relay_heartbeat'
+  | 'relay_rename'
+  | 'relay_assertion'
+  | 'cleanup'
+  | 'unexpected';
+
+let checkStage: CheckStage = 'startup';
+
 async function main(): Promise<void> {
   loadRepoEnvFiles(serviceDir);
   const manifest = readManifest();
@@ -371,6 +416,7 @@ async function main(): Promise<void> {
   const sessionIngestPort = portOf(manifest, 'cloudflare-session-ingest');
   // The check creates and funds a user and deletes rows. Refuse any database
   // that is not this worktree's stack before the first write.
+  checkStage = 'database';
   databaseUrl = assertLocalStackDatabase(
     process.env.POSTGRES_URL ?? process.env.DATABASE_URL,
     portOf(manifest, 'postgres')
@@ -381,6 +427,7 @@ async function main(): Promise<void> {
   console.log(`web ${webUrl}`);
   console.log(`session ingest :${sessionIngestPort}`);
 
+  checkStage = 'readiness';
   if (stackSessionState(manifest.session) === 'stopped') {
     throw new Error(
       `The local stack session "${manifest.session}" is not running. Start it with ${START_COMMAND}.`
@@ -391,6 +438,11 @@ async function main(): Promise<void> {
   await requireReady(`${webUrl}/`, 'the web app', false);
   await requireReady(fakeLlmUrl, 'fake-llm', false);
 
+  checkStage = 'chromium';
+  const playwright = requirePlaywright();
+  await requireChromium(playwright);
+
+  checkStage = 'fixture';
   const devVars = loadDevVars(serviceDir);
   const user = await ensureTestUser(databaseUrl, CHECK_EMAIL, { funded: true });
   await markUserVerified(user.id);
@@ -406,6 +458,7 @@ async function main(): Promise<void> {
     internalApiSecret: devVars.INTERNAL_API_SECRET,
   };
 
+  checkStage = 'previous_cleanup';
   for (const previous of await listCheckSessions(user.id)) {
     console.log(`cleaning previous check session ${previous.cloudAgentSessionId}`);
     await deleteCheckSession(config, user.id, previous.cloudAgentSessionId, previous.sessionId);
@@ -413,6 +466,7 @@ async function main(): Promise<void> {
 
   const coldToken = `cold-${Date.now().toString(36)}`;
   const warmToken = `warm-${Date.now().toString(36)}`;
+  checkStage = 'session_start';
   const session = await startSession(config, { prompt: fakeDirective(`echo:${coldToken}`) });
   console.log(`cold session ${session.cloudAgentSessionId} / ${session.kiloSessionId}`);
 
@@ -420,20 +474,22 @@ async function main(): Promise<void> {
   let primaryError: unknown;
   let cleanupError: unknown;
   try {
+    checkStage = 'cold_turn';
     let coldStream: Awaited<ReturnType<typeof openConnectedStream>> | undefined;
     try {
       coldStream = await openConnectedStream(config, session.cloudAgentSessionId);
       const cold = await collectUntilTerminal(coldStream, session.messageId, TURN_BUDGET_MS);
+      // Read the type before the predicate narrows the terminal to `null`.
+      const coldEventType = cold.terminal?.streamEventType ?? 'no terminal event';
       if (!isMessageCompleted(cold.terminal, session.messageId)) {
-        throw new Error(
-          `Cold turn did not complete: ${cold.terminal?.streamEventType ?? 'no terminal event'}.`
-        );
+        throw new Error(`Cold turn did not complete: ${coldEventType}.`);
       }
       console.log('cold turn completed');
     } finally {
       coldStream?.close();
     }
 
+    checkStage = 'warm_turn';
     const warm = await sendMessage(config, {
       cloudAgentSessionId: session.cloudAgentSessionId,
       prompt: fakeDirective(`echo:${warmToken}`),
@@ -442,10 +498,9 @@ async function main(): Promise<void> {
     try {
       warmStream = await openConnectedStream(config, session.cloudAgentSessionId);
       const hot = await collectUntilTerminal(warmStream, warm.messageId, TURN_BUDGET_MS);
+      const warmEventType = hot.terminal?.streamEventType ?? 'no terminal event';
       if (!isMessageCompleted(hot.terminal, warm.messageId)) {
-        throw new Error(
-          `Warm turn did not complete: ${hot.terminal?.streamEventType ?? 'no terminal event'}.`
-        );
+        throw new Error(`Warm turn did not complete: ${warmEventType}.`);
       }
       if (hasPreparationForMessage(hot.events, warm.messageId)) {
         throw new Error('Warm turn prepared a new workspace instead of reusing the cold one.');
@@ -455,7 +510,9 @@ async function main(): Promise<void> {
       warmStream?.close();
     }
 
+    checkStage = 'session_row';
     kiloSessionId = await findKiloSessionId(user.id, session.cloudAgentSessionId);
+    checkStage = 'transcript';
     mkdirSync(evidenceDir, { recursive: true });
     writeFileSync(
       path.join(evidenceDir, 'session.json'),
@@ -472,7 +529,7 @@ async function main(): Promise<void> {
     const titleAfter = `Relay after ${coldToken}`;
     await setSessionTitle(user.id, relaySessionId, titleBefore);
 
-    const browser = await requirePlaywright().chromium.launch({ headless: true });
+    const browser = await playwright.chromium.launch({ headless: true });
     try {
       const contextA = await browser.newContext({ viewport: { width: 1400, height: 900 } });
       await contextA.addInitScript(INSTALL_RELAY_RECORDER);
@@ -497,6 +554,7 @@ async function main(): Promise<void> {
       await pageB.waitForURL(url => url.pathname.startsWith('/cloud'), { timeout: 60_000 });
 
       const relayUrl = `:${sessionIngestPort}/api/user/web`;
+      checkStage = 'relay_socket';
       await waitFor(
         async () => (await relaySnapshot(pageA)).urls.some(url => url.includes(relayUrl)),
         'the first browser relay socket',
@@ -507,6 +565,7 @@ async function main(): Promise<void> {
         'the second browser relay socket',
         30_000
       );
+      checkStage = 'relay_roster';
       await waitFor(
         async () =>
           (await relaySnapshot(pageA)).frames.some(frame => frame.includes('sessions.list')),
@@ -551,6 +610,7 @@ async function main(): Promise<void> {
         // A failure before the await must not surface this timeout as an unhandled rejection.
         void renamed.catch(() => {});
 
+        checkStage = 'relay_heartbeat';
         sendHeartbeat(cliSocket, relaySessionId, titleBefore);
         const hasTitle = (snapshot: RelaySnapshot, title: string) =>
           snapshot.frames.some(frame => frame.includes(title));
@@ -565,6 +625,7 @@ async function main(): Promise<void> {
           30_000
         );
 
+        checkStage = 'relay_rename';
         const rename = await pageA.evaluate(
           async ({ sessionId, title }) => {
             const response = await fetch('/api/trpc/cliSessionsV2.rename', {
@@ -572,12 +633,15 @@ async function main(): Promise<void> {
               headers: { 'content-type': 'application/json' },
               body: JSON.stringify({ session_id: sessionId, title }),
             });
-            return { status: response.status, body: await response.text() };
+            return {
+              status: response.status,
+              isError: (await response.text()).includes('"error"'),
+            };
           },
           { sessionId: relaySessionId, title: titleAfter }
         );
-        if (rename.status !== 200 || rename.body.includes('"error"')) {
-          throw new Error(`Renaming from the browser failed: ${rename.status} ${rename.body}`);
+        if (rename.status !== 200 || rename.isError) {
+          throw new Error(`Renaming from the browser failed with HTTP ${rename.status}.`);
         }
         const relayedTitle = await renamed;
         if (relayedTitle !== titleAfter) {
@@ -596,19 +660,8 @@ async function main(): Promise<void> {
           'the renamed title in the second browser',
           30_000
         );
-        try {
-          await pageB.getByText(titleAfter, { exact: false }).first().waitFor({ timeout: 30_000 });
-        } catch (error) {
-          const heartbeats = [
-            ...(await relaySnapshot(pageA)).frames,
-            ...(await relaySnapshot(pageB)).frames,
-          ].filter(frame => frame.includes('sessions.heartbeat'));
-          console.error(
-            `page B text:\n${(await pageB.locator('body').innerText()).slice(0, 2000)}`
-          );
-          console.error(`last heartbeat: ${heartbeats.at(-1)?.slice(0, 2000) ?? '(none)'}`);
-          throw error;
-        }
+        checkStage = 'relay_assertion';
+        await pageB.getByText(titleAfter, { exact: false }).first().waitFor({ timeout: 30_000 });
         const pageBStillLoaded = await pageB.evaluate(
           origin => performance.timeOrigin === origin,
           pageBTimeOrigin
@@ -620,8 +673,14 @@ async function main(): Promise<void> {
       } finally {
         cliSocket.close();
       }
-      await pageA.screenshot({ path: path.join(evidenceDir, 'relay-browser-a.png') });
-      await pageB.screenshot({ path: path.join(evidenceDir, 'relay-browser-b.png') });
+      await pageA.screenshot({
+        path: path.join(evidenceDir, 'relay-browser-a.png'),
+        fullPage: false,
+      });
+      await pageB.screenshot({
+        path: path.join(evidenceDir, 'relay-browser-b.png'),
+        fullPage: false,
+      });
     } finally {
       await browser.close();
     }
@@ -641,6 +700,7 @@ async function main(): Promise<void> {
             `Cleanup also failed: ${error instanceof Error ? error.message : String(error)}`
           );
         } else {
+          checkStage = 'cleanup';
           cleanupError = error;
         }
       }
@@ -652,5 +712,6 @@ async function main(): Promise<void> {
 
 main().catch(error => {
   console.error(error instanceof Error ? error.message : String(error));
+  console.error(`cloud_agent_check_failed code=${checkStage}_failed`);
   process.exitCode = 1;
 });

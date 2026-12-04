@@ -5,9 +5,12 @@ import {
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
 
-/** Names read from the STS bundle. */
+/**
+ * Names read from the STS bundle. `O11Y_KILO_GATEWAY_CLIENT_SECRET` is not one of them: the admin
+ * routes became STS-only (#13678), so the policy keeps that grant for the previous deployment's
+ * rollback while nothing here asks STS for it.
+ */
 export type O11ySecretName =
-  | 'O11Y_KILO_GATEWAY_CLIENT_SECRET'
   | 'CF_ANALYTICS_ENGINE_TOKEN'
   | 'O11Y_CF_AE_API_TOKEN'
   | 'O11Y_SLACK_WEBHOOK_PAGE'

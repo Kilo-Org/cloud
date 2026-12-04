@@ -13,7 +13,11 @@ import type { Env } from '../types.js';
 import { readCloudAgentNextSecret, readCloudAgentNextStoreSecret } from '../secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { logger } from '../logger.js';
-import { WEB_BYOC_CREDENTIALS_READ, webInternalCredential } from '../web-internal-auth.js';
+import {
+  WEB_BYOC_CREDENTIALS_READ,
+  webInternalCredential,
+  webSenderAuth,
+} from '../web-internal-auth.js';
 
 export { ByocAwsProviderError } from './aws-errors.js';
 export { assumeAwsKiloRole } from './aws-account-access.js';
@@ -53,7 +57,7 @@ export async function fetchAwsByocConnection(
   });
   const url = `${base}/api/internal/byoc/connections?${query.toString()}`;
   const credential = await webInternalCredential({
-    auth: env.BYOC_LOOKUP_SENDER_AUTH,
+    auth: webSenderAuth(env, 'BYOC_LOOKUP_SENDER_AUTH'),
     sts: env.STS,
     url,
     token: WEB_BYOC_CREDENTIALS_READ,

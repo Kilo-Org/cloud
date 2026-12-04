@@ -62,6 +62,9 @@ export const CloudAgentRunContainerSchema = z
     allocationId: OperationalIdentifierSchema.optional(),
     instanceId: OperationalIdentifierSchema.optional(),
     instanceType: OperationalIdentifierSchema.optional(),
+    /** The instance size, when the provider reports a fixed one. */
+    vcpus: z.number().int().positive().optional(),
+    memoryGib: z.number().int().positive().optional(),
     region: OperationalIdentifierSchema.optional(),
     imageRef: z.string().min(1).max(1024).optional(),
     snapshotId: OperationalIdentifierSchema.optional(),

@@ -10,6 +10,7 @@ import { byocVercelOwnerFields, VERCEL_BYOC_REQUIRED_MESSAGE } from '../byoc/ver
  * across call sites.
  */
 import {
+  getAwsEc2AllocationInstanceType,
   getSandboxAllocationInstance,
   getSandboxAllocationResources,
 } from '@kilocode/worker-utils/sandbox-allocation';
@@ -216,9 +217,10 @@ export function buildControlPlaneSandboxSelection(
   }
   if (provider === 'aws-ec2') {
     if (!byoc) throw new ControlPlaneRegistrationError('AWS requires a customer connection');
+    const instanceType = getAwsEc2AllocationInstanceType(allocation);
     return {
       provider,
-      configuration: { provider },
+      configuration: instanceType === undefined ? { provider } : { provider, instanceType },
       byoc,
       ...(sandboxKind ? { sandboxKind } : {}),
       ...egress,

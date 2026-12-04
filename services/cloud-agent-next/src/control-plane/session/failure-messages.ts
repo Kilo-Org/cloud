@@ -62,6 +62,8 @@ const CONTROL_REASON_MESSAGES: Record<ControlPlaneFailureReason, string> = {
     'The AWS stack needs an update. Contact Kilo to update the existing connection.',
   byoc_aws_stack_unavailable:
     'The AWS stack is updating or could not be read. Try again in a few minutes.',
+  byoc_aws_stack_update_required:
+    'The AWS stack needs an update before this sandbox size can start. Update the existing connection, then try again.',
   byoc_aws_proxy_unavailable:
     'The AWS security proxy is unavailable. Try again. If it remains unavailable, contact Kilo.',
   byoc_aws_proxy_expired:

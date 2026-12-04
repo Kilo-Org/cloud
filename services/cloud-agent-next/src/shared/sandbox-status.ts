@@ -107,6 +107,10 @@ export const SandboxRuntimeMetadataSchema = z.object({
       'unknown',
     ])
     .nullable(),
+  /** The fixed instance type, for a provider that runs one. */
+  instanceType: z.string().max(64).optional(),
+  vcpus: z.number().int().positive().optional(),
+  memoryGib: z.number().int().positive().optional(),
   kiloCliVersion: SandboxRuntimeVersionSchema.nullable(),
   wrapperVersion: SandboxRuntimeVersionSchema.nullable(),
   startedAt: timestampSchema.nullable(),

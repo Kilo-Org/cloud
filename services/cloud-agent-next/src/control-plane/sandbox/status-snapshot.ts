@@ -7,6 +7,7 @@
  * This is a passive snapshot: `observedAt` is creation time, not a fresh probe.
  */
 import { CLOUDFLARE_CONTAINERS_DEFAULT_INSTANCE } from '@kilocode/worker-utils/sandbox-allocation';
+import { AWS_EC2_INSTANCE_TYPE, awsEc2InstanceCapacity } from '@kilocode/worker-utils/aws-ec2';
 import { CODE_REVIEW_CONTAINERS_INSTANCE } from '../../sandbox-containers/instance-size.js';
 import { PROVIDER_DESCRIPTORS } from '../../shared/sandbox-provider.js';
 import {
@@ -48,9 +49,20 @@ function observedRuntime(
     configuration?.provider === 'cloudflare-containers'
       ? (configuration.instance ?? CLOUDFLARE_CONTAINERS_DEFAULT_INSTANCE)
       : CLOUDFLARE_CONTAINERS_DEFAULT_INSTANCE;
+  const awsInstanceType =
+    allocation.provider === 'aws-ec2'
+      ? configuration?.provider === 'aws-ec2'
+        ? (configuration.instanceType ?? AWS_EC2_INSTANCE_TYPE)
+        : AWS_EC2_INSTANCE_TYPE
+      : undefined;
+  const size =
+    awsInstanceType === undefined
+      ? undefined
+      : { instanceType: awsInstanceType, ...awsEc2InstanceCapacity(awsInstanceType) };
   return {
     sandboxType:
       allocation.provider === 'cloudflare-containers' ? containersSandboxType(instance) : 'unknown',
+    ...(size === undefined ? {} : size),
     kiloCliVersion: matched?.kiloCliVersion ?? null,
     wrapperVersion: matched?.wrapperVersion ?? null,
     startedAt: null,

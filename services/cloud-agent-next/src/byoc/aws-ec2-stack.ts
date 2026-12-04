@@ -1,10 +1,21 @@
 import { AwsRequestError } from '@kilocode/worker-utils/aws-client';
 import {
   AWS_EC2_STACK_VERSION,
+  AWS_EC2_TIER_SUPPORT_OUTPUT,
+  AWS_EC2_TIER_SUPPORT_VERSION,
   type AwsEc2ByocConfiguration,
 } from '@kilocode/worker-utils/aws-ec2';
 import type { AwsStack } from '@kilocode/worker-utils/aws-cloudformation';
 import { ByocAwsProviderError } from './aws-errors.js';
+
+/**
+ * An updated stack advertises the sandbox size tiers its launch role allows.
+ * A stack created before tiers has no output and keeps the launch template size,
+ * so its absence is not an error here: only a new size fails, before RunInstances.
+ */
+export function awsEc2StackSupportsTiers(stack: AwsStack): boolean {
+  return stack.outputs[AWS_EC2_TIER_SUPPORT_OUTPUT] === AWS_EC2_TIER_SUPPORT_VERSION;
+}
 
 export function assertAwsEc2Stack(stack: AwsStack, config: AwsEc2ByocConfiguration) {
   if (stack.status.endsWith('_IN_PROGRESS'))

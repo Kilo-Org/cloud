@@ -83,6 +83,7 @@ describe('EC2 sandbox query client', () => {
       MinCount: '1',
       MaxCount: '1',
       ImageId: imageId,
+      InstanceType: 'm7i.large',
       'LaunchTemplate.Version': '4',
       'LaunchTemplate.LaunchTemplateId': config.launchTemplateId,
       'TagSpecification.1.ResourceType': 'instance',
@@ -91,6 +92,24 @@ describe('EC2 sandbox query client', () => {
     });
     expect(requests[0].has('UserData')).toBe(false);
     expect([...requests[0].keys()].some(key => key.startsWith('BlockDeviceMapping'))).toBe(false);
+  });
+
+  it('overrides the launch template instance type and requires the VM to match it', async () => {
+    const larger = vm.replace(
+      '<instanceType>m7i.large</instanceType>',
+      '<instanceType>c7i.xlarge</instanceType>'
+    );
+    const { client, requests } = fixture(() => reservation(larger));
+    const observed = await client.runInstance(config, generation, undefined, 'c7i.xlarge');
+    expect(observed.type).toBe('c7i.xlarge');
+    expect(requests[0].get('InstanceType')).toBe('c7i.xlarge');
+  });
+
+  it('rejects a VM whose instance type differs from the allocation', async () => {
+    const { client } = fixture(() => reservation(vm));
+    await expect(
+      client.runInstance(config, generation, undefined, 'c7i.xlarge')
+    ).rejects.toMatchObject({ code: 'Ec2ConfigurationMismatch' });
   });
 
   it('rejects a VM that can reach the metadata service', async () => {

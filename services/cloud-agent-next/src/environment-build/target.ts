@@ -211,7 +211,7 @@ export async function resolveEnvironmentBuildTarget(args: {
     ...(args.egressMode === 'allowlist' ? { runtime: { egressMode: 'allowlist' } } : {}),
   });
 
-  if (allocation === 'aws-ec2-8g') {
+  if (allocation !== undefined && getSandboxAllocationProvider(allocation) === 'aws-ec2') {
     return resolveAwsEc2EnvironmentBuildTarget(env, reference, args.ctx);
   }
 

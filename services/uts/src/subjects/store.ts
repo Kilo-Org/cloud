@@ -5,8 +5,6 @@ import {
   type AuthorityHoldAnswer,
   type AuthorityHoldPrepare,
   type AuthorityHoldReference,
-  AuthorityHoldRefusalSchema,
-  AuthorityHoldStateSchema,
   type CredentialRemovalRequest,
   type ImportReplayMode,
   type GuidedImportEvidence,
@@ -34,6 +32,7 @@ import { type FeedEntry, StatementFeedEntriesSchema } from '../revocation/entrie
 import { ssoConnection } from '../signin/guided-store';
 import type { ImportContinuity } from './import-continuity';
 import { lockSubject } from './authority-locks';
+import { authorityHold } from './hold-store';
 import { syncOrgMembership } from './membership-sync';
 import { freshReadiness } from './readiness-store';
 import { syncSsoOrganization } from './sso-sync';
@@ -458,11 +457,6 @@ const MembershipRowSchema = z.object({
   feed_entries: StatementFeedEntriesSchema,
 });
 
-const HoldRowSchema = z.union([
-  AuthorityHoldStateSchema.strip(),
-  AuthorityHoldRefusalSchema.strip(),
-]);
-
 const CredentialRemovalRowSchema = z.discriminatedUnion('outcome', [
   MembershipRowSchema,
   z.object({
@@ -784,109 +778,7 @@ export function identityStoreSubjects(
 
     syncSsoOrganization: input => syncSsoOrganization(store, input),
 
-    async authorityHold(input) {
-      const { environment, workload, action, request } = input;
-      if (action === 'prepare') {
-        if (requireFreshHold) {
-          try {
-            return await store.transaction(async tx => {
-              await lockSubject(tx, request.subject);
-              const [prior] = await tx
-                .select({ intent: authorityHolds.intentId })
-                .from(authorityHolds)
-                .where(
-                  and(
-                    eq(authorityHolds.intentId, request.intent_id),
-                    eq(authorityHolds.subject, request.subject)
-                  )
-                );
-              if (prior === undefined && (await freshReadiness(tx, environment)).length === 0) {
-                return {
-                  outcome: 'refused',
-                  error: 'heartbeat_stale',
-                  intent_id: request.intent_id.toLowerCase(),
-                };
-              }
-              // Masking, intent/effect insertion and audit stay coupled inside the guarded writer.
-              const { rows } = await tx.execute(sql`
-                SELECT result.*, ${request.intent_id}::uuid AS intent_id FROM uts.prepare_authority_hold(
-                  ${environment}, ${workload}, ${request.intent_id}::uuid, ${request.subject},
-                  ${request.predecessor_version}::bigint, ${request.mutation_digest},
-                  ${JSON.stringify(request.effects)}::jsonb
-                ) AS result
-              `);
-              const result = HoldRowSchema.parse(rows[0]);
-              if (
-                prior === undefined &&
-                result.outcome === 'prepared' &&
-                (await freshReadiness(tx, environment)).length === 0
-              )
-                throw READINESS_EXPIRED;
-              return result;
-            });
-          } catch (error) {
-            if (error === READINESS_EXPIRED) {
-              return {
-                outcome: 'refused',
-                error: 'heartbeat_stale',
-                intent_id: request.intent_id.toLowerCase(),
-              };
-            }
-            throw error;
-          }
-        }
-        return await guardedRow(
-          sql`SELECT result.*, ${request.intent_id}::uuid AS intent_id FROM uts.prepare_authority_hold(
-            ${environment}, ${workload}, ${request.intent_id}::uuid, ${request.subject},
-            ${request.predecessor_version}::bigint, ${request.mutation_digest}, ${JSON.stringify(request.effects)}::jsonb
-          ) AS result`,
-          HoldRowSchema
-        );
-      }
-      if (action === 'status') {
-        if (workload !== 'web') {
-          throw new IdentityStoreError('permanent', {
-            sqlState: '22004',
-            constraint: undefined,
-            table: undefined,
-            systemCode: undefined,
-          });
-        }
-        return await store.transaction(async tx => {
-          await lockSubject(tx, request.subject);
-          const [held] = await tx
-            .select({
-              outcome: authorityHolds.state,
-              applied_count: authorityHolds.appliedCount,
-            })
-            .from(authorityHolds)
-            .where(
-              and(
-                eq(authorityHolds.intentId, request.intent_id),
-                eq(authorityHolds.subject, request.subject),
-                eq(authorityHolds.batchDigest, Buffer.from(request.batch_digest, 'hex'))
-              )
-            );
-          return held === undefined
-            ? {
-                outcome: 'refused',
-                error: 'intent_unknown',
-                intent_id: request.intent_id.toLowerCase(),
-              }
-            : AuthorityHoldStateSchema.parse({
-                ...held,
-                intent_id: request.intent_id.toLowerCase(),
-                batch_digest: request.batch_digest,
-              });
-        });
-      }
-      return await guardedRow(
-        sql`SELECT result.*, ${request.intent_id}::uuid AS intent_id FROM uts.resolve_authority_hold(
-          ${environment}, ${workload}, ${action}, ${request.intent_id}::uuid, ${request.subject}, ${request.batch_digest}
-        ) AS result`,
-        HoldRowSchema
-      );
-    },
+    authorityHold: input => authorityHold(store, input, requireFreshHold),
 
     async readAppEvents(limit) {
       const rows = await store.drizzle(db =>

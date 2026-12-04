@@ -8,6 +8,7 @@ import { and, eq, gt, isNotNull, sql } from 'drizzle-orm';
 import { auditClientId, writeAuditEvent } from '../audit/write';
 import type { UtsDb } from '../db/client';
 import { accounts, authorizationCodes, deviceSessions, orgMemberships, orgSsoPolicies, refreshGrants, thirdPartyClients, thirdPartyConsents, thirdPartyGrantFamilies, thirdPartyRefreshTokens } from '../db/schema';
+import { recordDeviceSignIn } from '../notices/sign-in';
 import { feedEntriesOfTransaction } from '../revocation/store';
 import { selectedOrgSsoFromBrowser, selectedOrgSsoIsCurrent } from '../subjects/selected-sso';
 import { base64url } from '../token/credentials';
@@ -179,6 +180,12 @@ export async function exchangeCode(tx: UtsDb, input: ExchangeCodeInput): Promise
         ${binding.proof.jkt}, ${sql.param(code.scopes)}::text[], ${code.orgId}, now() + make_interval(days => ${idleDays}),
         now() + make_interval(days => ${maxDays}), ${source?.selectedSsoConnection ?? null},
         ${source?.selectedSsoOrganization ?? null}, ${source?.selectedSsoActivation ?? null}) RETURNING idle_expires_at::text AS deadline`);
+      await recordDeviceSignIn(tx, {
+        accountId: code.accountId,
+        deviceSessionId: sessionId,
+        parentGrantId: null,
+        dpopJkt: Buffer.from(binding.proof.jkt),
+      });
       const idleExpiry: unknown = inserted.rows[0]?.deadline;
       if (typeof idleExpiry !== 'string') throw new Error('refresh grant insert returned no deadline');
       deadline = idleExpiry;

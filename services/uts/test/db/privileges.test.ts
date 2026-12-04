@@ -169,7 +169,7 @@ const UPDATE_COLUMN: Partial<Record<string, string>> = {
 const RETENTION_TABLES = ['known_devices', 'known_networks', 'notices', 'revocations', 'sign_ins'];
 
 const SSO_COLUMN_GRANTS = {
-  accounts: { UPDATE: ['id'] },
+  accounts: { UPDATE: ['id', 'status', 'blocked_at'] },
   sso_connections: {
     INSERT: ['org_id', 'workos_connection_id', 'workos_organization_id'],
     UPDATE: ['org_id', 'workos_organization_id', 'status', 'updated_at'],
@@ -179,7 +179,26 @@ const SSO_COLUMN_GRANTS = {
     INSERT: ['org_id', 'enforcement', 'event_version', 'updated_at'],
     UPDATE: ['enforcement', 'event_version', 'updated_at'],
   },
-  org_memberships: { UPDATE: ['account_id'] },
+  org_memberships: {
+    INSERT: ['org_id', 'account_id', 'role', 'status', 'removed_at', 'event_version'],
+    UPDATE: ['account_id', 'role', 'status', 'removed_at', 'event_version', 'updated_at'],
+  },
+  org_bot_keys: { UPDATE: ['flagged_at'] },
+  subject_tombstones: { INSERT: ['subject', 'operation', 'source_version', 'operation_id'] },
+  absent_membership_receipts: {
+    SELECT: ['operation_id', 'subject', 'effect_digest'],
+    INSERT: ['operation_id', 'subject', 'effect_digest'],
+  },
+  authority_holds: {
+    SELECT: ['predecessor_version', 'last_version', 'saved_status', 'saved_blocked_at'],
+    INSERT: ['intent_id', 'subject', 'predecessor_version', 'last_version', 'batch_digest', 'state'],
+    UPDATE: ['state', 'resolved_at', 'applied_count', 'saved_status', 'saved_blocked_at'],
+  },
+  authority_hold_effects: {
+    SELECT: ['operation_id', 'intent_id', 'position', 'effect_kind', 'effect_digest', 'settled_result'],
+    INSERT: ['operation_id', 'intent_id', 'position', 'effect_kind', 'effect_digest'],
+    UPDATE: ['settled_result'],
+  },
   web_organization_authority_holds: { UPDATE: ['state', 'effect'] },
 };
 
@@ -516,7 +535,7 @@ describe.each(['uts_app_a', 'uts_app_b'] as const)('app login %s', login => {
         await app.query(`SELECT 1 FROM uts.${table} LIMIT 1`);
         const column = UPDATE_COLUMN[table] ?? 'status';
         const statements = [`UPDATE uts.${table} SET ${column} = ${column} WHERE false`];
-        if (!SIGN_IN_RETENTION_TABLES.includes(table) && !RETENTION_TABLES.includes(table)) {
+        if (!SIGN_IN_RETENTION_TABLES.includes(table) && !RETENTION_TABLES.includes(table) && table !== 'tickets' && table !== 'browser_sessions') {
           statements.push(`DELETE FROM uts.${table} WHERE false`);
         }
         for (const statement of statements) {

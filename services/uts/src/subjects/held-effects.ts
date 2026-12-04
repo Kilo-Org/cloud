@@ -27,6 +27,11 @@ type EffectResult = {
   mailboxAction?: string | null;
 };
 
+// Match the canonical PostgreSQL JSONB encoding of pre-cutover holds.
+export function authorityEffectDigest(kind: string, body: Record<string, unknown>) {
+  return sql`sha256(convert_to(jsonb_build_object('kind', ${kind}::text, 'body', ${JSON.stringify(body)}::jsonb)::text, 'UTF8'))`;
+}
+
 export async function beginAuthorityEffect(
   tx: UtsDb,
   input: {
@@ -39,8 +44,7 @@ export async function beginAuthorityEffect(
 ) {
   const h = authorityHolds;
   const e = authorityHoldEffects;
-  // Use the database's canonical JSONB encoding: pre-cutover holds already store this digest.
-  const digest = sql`sha256(convert_to(jsonb_build_object('kind', ${input.kind}::text, 'body', ${JSON.stringify(input.body)}::jsonb)::text, 'UTF8'))`;
+  const digest = authorityEffectDigest(input.kind, input.body);
   const [planned] = await tx
     .select({
       intentId: h.intentId,

@@ -10,6 +10,7 @@ import {
   signInMethods,
   ssoDomains,
 } from '../db/schema';
+import { recordBrowserSignIn } from '../notices/sign-in';
 import type { AccountRefusal, SignedIn } from './providers/store';
 import type { AuthMethod, NetworkContext } from './store';
 import { claimAccountDeniedAudit } from './rate-store';
@@ -120,14 +121,27 @@ export async function openBrowserSession(
 ) {
   const b = browserSessions;
   const { userAgent, clientIp, asn, country, city } = input.network;
+  const tokenHash = bytes(input.sessionTokenHash);
   const { rows } = await tx.execute<{ id: string; auth_time: Date }>(sql`
     insert into ${b} (${col(b.accountId)}, ${col(b.tokenHash)}, ${col(b.authTime)}, ${col(b.amr)},
       ${col(b.idleExpiresAt)}, ${col(b.expiresAt)}, ${col(b.userAgent)}, ${col(b.clientIp)},
       ${col(b.asn)}, ${col(b.country)}, ${col(b.city)})
-    values (${accountId}, ${bytes(input.sessionTokenHash)}, now(), array[${method}::uts.auth_method],
+    values (${accountId}, ${tokenHash}, now(), array[${method}::uts.auth_method],
       now() + interval '14 days', now() + interval '30 days', ${userAgent}, ${clientIp}, ${asn}, ${country}, ${city})
     returning ${b.id}, ${b.authTime}
   `);
+  await recordBrowserSignIn(tx, {
+    id: rows[0].id,
+    accountId,
+    tokenHash,
+    deviceKeyHash: null,
+    amr: [method],
+    userAgent,
+    clientIp,
+    asn,
+    country,
+    city,
+  });
   await writeSignInAudit(
     tx,
     input.environment,

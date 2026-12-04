@@ -155,7 +155,7 @@ function buildAutoModels(): OpenRouterCatalogModel[] {
 export function formatName(
   model: OpenRouterCatalogModel,
   preferredIndex: number,
-  isExpensive = false
+  isExpensive: boolean
 ) {
   const name =
     model.id.startsWith('openrouter/') && !model.name.includes('OpenRouter')

@@ -172,7 +172,7 @@ describe('formatName', () => {
 
   it('does not derive a price marker from the catalog price', () => {
     const model = buildModel({ pricing: { prompt: '0.00003', completion: '0' } });
-    expect(formatName(model, NOT_PREFERRED)).toBe('Test Model');
+    expect(formatName(model, NOT_PREFERRED, false)).toBe('Test Model');
   });
 
   it('appends ($$$$) to configured expensive models', () => {
@@ -197,71 +197,71 @@ describe('formatName', () => {
       name: 'Test Model (free)',
       expiration_date: '2099-01-15',
     });
-    expect(formatName(model, NOT_PREFERRED)).toBe('Test Model (free)');
+    expect(formatName(model, NOT_PREFERRED, false)).toBe('Test Model (free)');
     expect(retirementDate(model, NOT_PREFERRED)).toBeUndefined();
   });
 
   it('appends (new) for recently created preferred models', () => {
     const recentlyCreated = Math.floor(Date.now() / 1000) - 24 * 3600;
     const model = buildModel({ created: recentlyCreated });
-    expect(formatName(model, 0)).toBe('Test Model (new)');
+    expect(formatName(model, 0, false)).toBe('Test Model (new)');
   });
 
   it('does not mark recent models as new when they are not preferred', () => {
     const recentlyCreated = Math.floor(Date.now() / 1000) - 24 * 3600;
     const model = buildModel({ created: recentlyCreated });
-    expect(formatName(model, NOT_PREFERRED)).toBe('Test Model');
+    expect(formatName(model, NOT_PREFERRED, false)).toBe('Test Model');
   });
 
   it('does not mark older preferred models as new', () => {
     const createdLongAgo = Math.floor(Date.now() / 1000) - 30 * 24 * 3600;
     const model = buildModel({ created: createdLongAgo });
-    expect(formatName(model, 0)).toBe('Test Model');
+    expect(formatName(model, 0, false)).toBe('Test Model');
   });
 
   it('reports the retirement date when it is within one month', () => {
     const model = buildModel({ expiration_date: '2026-07-01' });
     expect(retirementDate(model, NOT_PREFERRED)).toBe('2026-07-01');
-    expect(formatName(model, NOT_PREFERRED)).toBe('Test Model');
+    expect(formatName(model, NOT_PREFERRED, false)).toBe('Test Model');
   });
 
   it('reports no retirement date when it is more than one month away', () => {
     const model = buildModel({ expiration_date: '2026-07-18' });
     expect(retirementDate(model, NOT_PREFERRED)).toBeUndefined();
-    expect(formatName(model, NOT_PREFERRED)).toBe('Test Model');
+    expect(formatName(model, NOT_PREFERRED, false)).toBe('Test Model');
   });
 
   it('prefers the (new) marker over the retirement date', () => {
     const recentlyCreated = Math.floor(Date.now() / 1000) - 24 * 3600;
     const model = buildModel({ created: recentlyCreated, expiration_date: '2026-07-01' });
-    expect(formatName(model, 0)).toBe('Test Model (new)');
+    expect(formatName(model, 0, false)).toBe('Test Model (new)');
     expect(retirementDate(model, 0)).toBeUndefined();
   });
 
   it('returns the name unchanged when no markers apply', () => {
     const model = buildModel({ created: 0 });
-    expect(formatName(model, NOT_PREFERRED)).toBe('Test Model');
+    expect(formatName(model, NOT_PREFERRED, false)).toBe('Test Model');
   });
 
   it('prefixes the name with OpenRouter for openrouter/ models without it', () => {
     const model = buildModel({ id: 'openrouter/auto', created: 0 });
-    expect(formatName(model, NOT_PREFERRED)).toBe('OpenRouter Test Model');
+    expect(formatName(model, NOT_PREFERRED, false)).toBe('OpenRouter Test Model');
   });
 
   it('does not prefix the name when it already contains OpenRouter', () => {
     const model = buildModel({ id: 'openrouter/auto', name: 'OpenRouter Test Model', created: 0 });
-    expect(formatName(model, NOT_PREFERRED)).toBe('OpenRouter Test Model');
+    expect(formatName(model, NOT_PREFERRED, false)).toBe('OpenRouter Test Model');
   });
 
   it('does not prefix the name for non-openrouter/ models', () => {
     const model = buildModel({ id: 'vendor/model', created: 0 });
-    expect(formatName(model, NOT_PREFERRED)).toBe('Test Model');
+    expect(formatName(model, NOT_PREFERRED, false)).toBe('Test Model');
   });
 
   it('prefixes the name before appending markers', () => {
     const recentlyCreated = Math.floor(Date.now() / 1000) - 24 * 3600;
     const model = buildModel({ id: 'openrouter/auto', created: recentlyCreated });
-    expect(formatName(model, 0)).toBe('OpenRouter Test Model (new)');
+    expect(formatName(model, 0, false)).toBe('OpenRouter Test Model (new)');
   });
 });
 

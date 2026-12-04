@@ -4,6 +4,8 @@ import {
   CloudflareTokenIdSchema,
   DEPLOY_TOKEN_DENIED_REASONS,
   DEPLOY_TOKEN_LIMITED_REASONS,
+  GITHUB_APP_TOKEN_DENIED_REASONS,
+  GITHUB_APP_TOKEN_LIMITED_REASONS,
   GITHUB_RUN_ATTESTATION_DENIED_REASONS,
   LEASE_DENIED_REASONS,
   LEASE_LIMITED_REASONS,
@@ -56,6 +58,15 @@ export const DEPLOY_TOKEN_DENIAL_REASONS = [
 ] as const;
 export type DeployTokenDenialReason = (typeof DEPLOY_TOKEN_DENIAL_REASONS)[number];
 
+/**
+ * Why STS refused a GitHub App installation token: the caller's answer (`denied` or `limited`).
+ */
+export const GITHUB_APP_TOKEN_DENIAL_REASONS = [
+  ...GITHUB_APP_TOKEN_DENIED_REASONS,
+  ...GITHUB_APP_TOKEN_LIMITED_REASONS,
+] as const;
+export type GithubAppTokenDenialReason = (typeof GITHUB_APP_TOKEN_DENIAL_REASONS)[number];
+
 type DenialBase = {
   /** `migration-attest`: an `attestGithubRun` call, from the migration proxy's binding. */
   channel: 'worker-binding' | 'http' | 'migration-attest';
@@ -96,6 +107,12 @@ export type DeployTokenDenial = DenialBase & {
   tokenId?: string;
 };
 
+/** A refused GitHub App installation token from an identified caller. */
+export type GithubAppTokenDenial = DenialBase & {
+  kind: 'github_app_token';
+  reason: GithubAppTokenDenialReason;
+};
+
 /**
  * A refused migration run attestation: a props caller other than the migration proxy
  * (`caller_not_allowed`, the caller as actor), or a GitHub token whose signature verified but
@@ -111,6 +128,7 @@ export type Denial =
   | TokenDenial
   | LeaseDenial
   | DeployTokenDenial
+  | GithubAppTokenDenial
   | MigrationAttestDenial;
 
 /** The longest actor, claim value, audience or scope a denial row holds. */
@@ -149,6 +167,11 @@ export const DenialSchema: z.ZodType<Denial> = z.union([
     kind: z.literal('deploy_token'),
     reason: z.enum(DEPLOY_TOKEN_DENIAL_REASONS),
     tokenId: CloudflareTokenIdSchema.optional(),
+  }),
+  z.strictObject({
+    ...DenialBaseSchema,
+    kind: z.literal('github_app_token'),
+    reason: z.enum(GITHUB_APP_TOKEN_DENIAL_REASONS),
   }),
   z.strictObject({
     ...DenialBaseSchema,
@@ -194,6 +217,15 @@ export function denialKey(denial: Denial): string {
       claims,
     ]);
   }
+  if (denial.kind === 'github_app_token') {
+    return JSON.stringify([
+      'github_app_token',
+      denial.channel,
+      denial.reason,
+      denial.actor,
+      claims,
+    ]);
+  }
   if (denial.kind === 'migration_attest') {
     return JSON.stringify([
       'migration_attest',
@@ -225,6 +257,8 @@ export function overflowDenial(denial: Denial): Denial {
       return { ...base, kind: 'lease', reason: denial.reason };
     case 'deploy_token':
       return { ...base, kind: 'deploy_token', reason: denial.reason };
+    case 'github_app_token':
+      return { ...base, kind: 'github_app_token', reason: denial.reason };
     default:
       return { ...base, reason: denial.reason };
   }

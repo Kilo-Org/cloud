@@ -31,6 +31,8 @@ type Expected = {
   workflow: string;
   events: string[];
   secrets: string[];
+  /** The top-level workflows whose runs may call the job, when the policy pins them. */
+  callers?: string[];
   mint?: { audience: string; scope: string };
   /** Inside D53_M112_CI_BUNDLE_CARVE_OUT. */
   carveOut: boolean;
@@ -39,16 +41,22 @@ type Expected = {
 /** The stage job's GitHub environment for each Vercel environment and project, and its token. */
 const VERCEL_STAGE = (
   [
-    ['production', 'app', 'VERCEL_TOKEN_APP'],
-    ['production', 'ai-gateway', 'VERCEL_TOKEN_AI_GATEWAY'],
-    ['production', 'ai-gateway-secure-proxy', 'VERCEL_TOKEN_AI_GATEWAY_SECURE_PROXY'],
-    ['staging', 'app', 'VERCEL_TOKEN_APP'],
-    ['staging', 'ai-gateway', 'VERCEL_TOKEN_AI_GATEWAY'],
+    ['production', 'app', 'VERCEL_TOKEN_APP', 'deploy-production.yml'],
+    ['production', 'ai-gateway', 'VERCEL_TOKEN_AI_GATEWAY', 'deploy-production.yml'],
+    [
+      'production',
+      'ai-gateway-secure-proxy',
+      'VERCEL_TOKEN_AI_GATEWAY_SECURE_PROXY',
+      'deploy-ai-gateway-secure-proxy.yml',
+    ],
+    ['staging', 'app', 'VERCEL_TOKEN_APP', 'deploy-staging.yml'],
+    ['staging', 'ai-gateway', 'VERCEL_TOKEN_AI_GATEWAY', 'deploy-staging.yml'],
   ] as const
-).map(([target, project, token]) => ({
+).map(([target, project, token, caller]) => ({
   environment: `${target}-vercel-${project}`,
   workload: `ci-vercel-stage-${target}-${project}`,
   token,
+  caller,
 }));
 const VERCEL_PROJECT_TOKENS = [
   'VERCEL_TOKEN_APP',
@@ -67,6 +75,7 @@ const EXPECTED: Expected[] = [
         ? ['workflow_dispatch']
         : CARVE_OUT_EVENTS,
     secrets: [stage.token],
+    callers: [stage.caller],
     carveOut: true,
   })),
   {
@@ -76,6 +85,7 @@ const EXPECTED: Expected[] = [
     workflow: 'promote-vercel-deployment.yml',
     events: CARVE_OUT_EVENTS,
     secrets: ['VERCEL_TOKEN', 'AXIOM_ANNOTATION_TOKEN'],
+    callers: ['deploy-production.yml', 'redeploy-web.yml', 'deploy-ai-gateway-secure-proxy.yml'],
     carveOut: true,
   },
   {
@@ -85,6 +95,7 @@ const EXPECTED: Expected[] = [
     workflow: 'decide-vercel-apps.yml',
     events: CARVE_OUT_EVENTS,
     secrets: ['VERCEL_TOKEN_APP', 'VERCEL_TOKEN_AI_GATEWAY'],
+    callers: ['deploy-production.yml', 'deploy-staging.yml'],
     carveOut: false,
   },
   {
@@ -94,6 +105,7 @@ const EXPECTED: Expected[] = [
     workflow: 'promote-vercel-deployment.yml',
     events: ['workflow_dispatch'],
     secrets: ['VERCEL_TOKEN'],
+    callers: ['deploy-ai-gateway-secure-proxy.yml'],
     carveOut: true,
   },
   {
@@ -239,11 +251,24 @@ const GITHUB_ENVIRONMENTS = [
 
 const pinned = (file: string, ref = MAIN) => `${WORKFLOWS}/${file}@${ref}`;
 
+/**
+ * The top-level workflow a job file runs under, for the pinned policies: the first listed caller
+ * of the policy that runs that job in that environment. A file no expected policy names runs
+ * itself, as a directly dispatched workflow does.
+ */
+function callerFor(environment: string | undefined, file: string): string {
+  return (
+    EXPECTED.find(policy => policy.workflow === file && policy.environment === environment)
+      ?.callers?.[0] ?? file
+  );
+}
+
 function claims(
   environment: string | undefined,
   file: string,
   event: string,
-  ref = MAIN
+  ref = MAIN,
+  callerFile = callerFor(environment, file)
 ): Record<string, string> {
   const repository = `repo:Kilo-Org@${OWNER_ID}/cloud@${REPOSITORY_ID}`;
   return {
@@ -259,7 +284,7 @@ function claims(
     ref,
     event_name: event,
     job_workflow_ref: pinned(file, ref),
-    workflow_ref: pinned(file, ref),
+    workflow_ref: pinned(callerFile, ref),
     run_id: '4242',
   };
 }
@@ -423,6 +448,37 @@ describe('shipped Kilo-Org/cloud CI bundle policies', () => {
           `${policy.workload} in ${environment ?? 'no environment'}`
         ).toBe(true);
       }
+    }
+  });
+
+  it('refuses a caller the policy does not pin, and a missing caller', async () => {
+    const { verify } = await fixture('production');
+    for (const [workload, file, event, environment] of [
+      ['ci-vercel-promote', 'promote-vercel-deployment.yml', 'workflow_run', 'production'],
+      [
+        'ci-vercel-decision',
+        'decide-vercel-apps.yml',
+        'workflow_run',
+        'production-vercel-decision',
+      ],
+    ] as const) {
+      const base = claims(environment, file, event);
+      expect(base.workflow_ref).not.toBe(pinned(file));
+      const wrong = await verify({
+        ...base,
+        workflow_ref: pinned('stale-prs', 'refs/heads/main'),
+      });
+      expect(wrong, workload).toMatchObject({
+        status: 'denied',
+        reason: 'identity_rejected',
+        subject: { actor: workload, claims: { caller_workflow: 'mismatch' } },
+      });
+      const { workflow_ref: _missing, ...withoutCaller } = base;
+      expect(await verify(withoutCaller), workload).toMatchObject({
+        status: 'denied',
+        reason: 'identity_rejected',
+        subject: { actor: workload, claims: { caller_workflow: 'missing' } },
+      });
     }
   });
 

@@ -4,6 +4,7 @@ import { SecretsBroker } from '../../src/broker';
 import { BundleDO } from '../../src/dos/BundleDO';
 import { DenialDO } from '../../src/dos/DenialDO';
 import { DeployTokenDO } from '../../src/dos/DeployTokenDO';
+import { GithubAppTokenDO } from '../../src/dos/GithubAppTokenDO';
 import { LeaseDO } from '../../src/dos/LeaseDO';
 import { RefresherDO } from '../../src/dos/RefresherDO';
 import { SignerDO } from '../../src/dos/SignerDO';
@@ -14,6 +15,7 @@ import {
   getBundleStub,
   getDenialStub,
   getDeployTokenStub,
+  getGithubAppTokenStub,
   getLeaseStub,
   getRefresherStub,
   getSignerStub,
@@ -88,6 +90,12 @@ const surfaces: Record<string, Surface> = {
     rpc: ['alarm', 'mint', 'revoke'],
     stub: () => getDeployTokenStub(env, config),
     internal: [['mintingCredential', []]],
+  },
+  GithubAppTokenDO: {
+    prototype: GithubAppTokenDO.prototype,
+    rpc: ['alarm', 'mint'],
+    stub: () => getGithubAppTokenStub(env, config),
+    internal: [['privateKeyForMint', []]],
   },
   TokenSignerDO: {
     prototype: TokenSignerDO.prototype,

@@ -84,6 +84,11 @@ export async function resetLeaseObject(stub: DurableObjectStub): Promise<void> {
   await resetObject(stub, ['lease', 'lease_replica_sweep']);
 }
 
+/** The aborted instance also forgets its app key and installation, and its manager access token. */
+export async function resetGithubAppTokenObject(stub: DurableObjectStub): Promise<void> {
+  await resetObject(stub, ['github_app_token']);
+}
+
 /** The aborted instance also forgets its minting credential and manager access token. */
 export async function resetDeployTokenObject(stub: DurableObjectStub): Promise<void> {
   await resetObject(stub, [

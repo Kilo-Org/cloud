@@ -3,8 +3,10 @@
 STS serves each workload one bundle of runtime secrets read from Infisical Cloud EU, it mints
 short-lived service tokens (Ed25519 JWTs, one audience and one scope each) for the audiences a
 workload's policy grants, it brokers database leases from Infisical's dynamic PostgreSQL engine
-for the lease grants a policy lists, and it mints Cloudflare deploy tokens of up to 1 hour for the GitHub
-deploy jobs a policy names. It records every delivery, mint, lease, deploy token and key change in
+for the lease grants a policy lists, it mints Cloudflare deploy tokens of up to 1 hour for the GitHub
+deploy jobs a policy names, and it mints GitHub App installation tokens (GitHub's own one-hour
+life) for the repositories and permissions a policy grants, signing the App JWT itself so the App
+private key never reaches a job. It records every delivery, mint, lease, deploy token and key change in
 audit logs that a queue relays to the audit pipeline. The audit queue consumer is not part of this
 Worker.
 
@@ -60,7 +62,9 @@ Worker.
   first-load window.
 
 Routes: `POST /v1/bundle`, `POST /v1/token` (service tokens), `POST /v1/lease` and
-`POST /v1/lease/revoke` (database leases), `GET /.well-known/jwks.json` (the service-token key
+`POST /v1/lease/revoke` (database leases), `POST /v1/ci/cloudflare-deploy-token` and its `/revoke`
+(Cloudflare deploy tokens), `POST /v1/ci/github-app-token` (GitHub App installation tokens),
+`GET /.well-known/jwks.json` (the service-token key
 set), `GET /manager-auth/.well-known/jwks.json` (the manager login key set), `POST /manager-webhook`
 (Infisical `secrets.modified`). Production is `https://sts.kiloapps.io`, staging is
 `https://sts-staging.kiloapps.io`.
@@ -402,16 +406,17 @@ Before downgrading to an STS version without reference support:
 
 ### Internal Durable Objects
 
-`BundleDO`, `RefresherDO`, `SignerDO`, `DenialDO`, `TokenSignerDO`, `TokenKeySetDO`, `LeaseDO` and
-`DeployTokenDO` are internal. Their methods skip the policy check and the audit row that `SecretsBroker` performs
+`BundleDO`, `RefresherDO`, `SignerDO`, `DenialDO`, `TokenSignerDO`, `TokenKeySetDO`, `LeaseDO`,
+`DeployTokenDO` and `GithubAppTokenDO` are internal. Their methods skip the policy check and the
+audit row that `SecretsBroker` performs
 (the token signer signs what STS's policy check allowed, the lease and deploy-token objects lease
 and mint what it allowed), so no other Worker may reach them: a
 `durable_objects.bindings[].script_name`, workflow `script_name`, migration `from_script` or export
 `transfer_from` naming `sts`, `sts-staging` or `sts-local`, an `unsafe` binding, or an STS service
 binding at any entrypoint other than `SecretsBroker` fails `test/repo/worker-configs.test.ts`. A
 config outside `services/sts/` that binds a class named `BundleDO`, `RefresherDO`, `DenialDO`,
-`TokenSignerDO`, `TokenKeySetDO`, `LeaseDO` or `DeployTokenDO` fails too (`SignerDO` is also the
-audit relay's own class name).
+`TokenSignerDO`, `TokenKeySetDO`, `LeaseDO`, `DeployTokenDO` or `GithubAppTokenDO` fails too
+(`SignerDO` is also the audit relay's own class name).
 
 ## Configuration
 
@@ -427,8 +432,8 @@ at the start of each entry.
 | `MANAGER_PROJECT_SLUG` | The same project's slug, which the lease API takes instead of its id. Empty: this environment has no lease, and every lease request answers `unavailable` ([Database leases](#database-leases)). |
 | `MANAGER_ENVIRONMENT_SLUG` | `staging` or `production`. |
 | `MANAGER_IDENTITY_ID` | The Infisical machine identity STS logs in as, one per environment. |
-| `MINTING_MANAGER_IDENTITY_ID` | The Infisical machine identity the deploy-token object reads `/ci/minting` as, one per environment (`sts-minting-production`, `sts-minting-staging`). Non-empty: `SignerDO` signs for that identity from the deploy that sets it, even while the mode below is `off`. Empty: those reads log in as `MANAGER_IDENTITY_ID` with the refresher subject, the pre-split behavior ([Cloudflare deploy tokens](#cloudflare-deploy-tokens)). |
-| `MINTING_MANAGER_IDENTITY_MODE` | `off` or `on`: whether the deploy-token object logs in as `MINTING_MANAGER_IDENTITY_ID`. `off` keeps the refresher login while the minting one is already staged, so the id and the switch are separate deploys ([deploy-token cutover](#cloudflare-deploy-tokens)). `on` with an empty id is refused at config load. |
+| `MINTING_MANAGER_IDENTITY_ID` | The Infisical machine identity the deploy-token and GitHub App token objects read `/ci/minting` as, one per environment (`sts-minting-production`, `sts-minting-staging`). Non-empty: `SignerDO` signs for that identity from the deploy that sets it, even while the mode below is `off`. Empty: those reads log in as `MANAGER_IDENTITY_ID` with the refresher subject, the pre-split behavior ([Cloudflare deploy tokens](#cloudflare-deploy-tokens)). |
+| `MINTING_MANAGER_IDENTITY_MODE` | `off` or `on`: whether the mint objects log in as `MINTING_MANAGER_IDENTITY_ID`. `off` keeps the refresher login while the minting one is already staged, so the id and the switch are separate deploys ([deploy-token cutover](#cloudflare-deploy-tokens)). `on` with an empty id is refused at config load. |
 | `DO_JURISDICTION` | `eu` in production and staging, `none` locally. |
 | `TOKEN_SIGNING_KIDS_REVOKED` | Comma list of service-token signing kids taken out of service; empty by default (runbook above). |
 | `MIGRATION_PROXY_AUDIENCE` | The audience a GitHub job's token for the migration proxy carries, `https://migration-proxy.kiloapps.io` (staging `https://migration-proxy-staging.kiloapps.io`); only `attestGithubRun` verifies with it ([Migration run attestation](#migration-run-attestation)). Empty: this environment attests no run. Must differ from `STS_ISSUER`. |
@@ -441,7 +446,8 @@ uses and that its `STS_ISSUER` equals `STS_ISSUERS` in `@kilocode/sts-contracts`
 
 Bindings: `AUDIT_QUEUE` (queue producer), the Hyperdrive bindings `LEASE_REPLICA_SWEEP_BINDINGS` names, `STS_BUNDLE_DO`, `STS_REFRESHER_DO`, `STS_SIGNER_DO`,
 `STS_DENIAL_DO`, `STS_TOKEN_SIGNER_DO` (migration `v3`), `STS_LEASE_DO` (migration `v4`),
-`STS_DEPLOY_TOKEN_DO` (migration `v5`), `STS_TOKEN_KEY_SET_DO` (migration `v6`). Trigger: cron
+`STS_DEPLOY_TOKEN_DO` (migration `v5`), `STS_TOKEN_KEY_SET_DO` (migration `v6`),
+`STS_GITHUB_APP_TOKEN_DO` (migration `v7`). Trigger: cron
 `*/5 * * * *` in production and staging, `[]` in the local block.
 
 **Rolling back the key-set object.** Once migration `v6` has run, a plain revert of the change
@@ -481,8 +487,9 @@ Identity kinds:
   as the names, so a recreated app with the same name is refused
   (https://fly.io/docs/security/openid-connect/).
 - `github-oidc`: `repository`, `repositoryId`, `repositoryOwnerId`, `environment`, `refs`,
-  `jobWorkflowRefs`, `events`, optional `jobWorkflowEvents`. Several policies may share a
-  repository. See [GitHub Actions callers](#github-actions-callers).
+  `jobWorkflowRefs`, `events`, optional `jobWorkflowEvents` and optional `callerWorkflowRefs`
+  (the top-level workflows whose runs may call a listed reusable workflow). Several policies may
+  share a repository. See [GitHub Actions callers](#github-actions-callers).
 
 - `vercel-oidc`: `teamSlug`, `teamId`, `projectId`, `projectName`, and `environments`
   (`production`, `preview`, or `{ customEnvironmentId: env_... }`). See
@@ -506,10 +513,12 @@ itself. A reserved scope
 (`STS_RESERVED_SCOPES`, today `canary:denied-probe`) and its audience fail the load whatever the
 registry says: no policy may grant them (see [Alerts on token denials](#alerts-on-token-denials)).
 `dynamic` lists the database lease grants the workload may request
-([Database leases](#database-leases)) and its Cloudflare deploy-token grant
-([Cloudflare deploy tokens](#cloudflare-deploy-tokens)); it defaults to empty, so a policy without
-it leases and mints nothing. No policy may name a minting credential (`CLOUDFLARE_MINTING_TOKEN`)
-in `secrets`, whatever its identity.
+([Database leases](#database-leases)), its Cloudflare deploy-token grant
+([Cloudflare deploy tokens](#cloudflare-deploy-tokens)) and its GitHub App installation-token
+grant ([GitHub App installation tokens](#github-app-installation-tokens)); it defaults to empty,
+so a policy without it leases and mints nothing. No policy may name a minting credential
+(`CLOUDFLARE_MINTING_TOKEN`, `KILOCODE_MAINTAINER_APP_PRIVATE_KEY`) in `secrets`, whatever its
+identity.
 
 ```yaml
 audiences: [web]
@@ -1095,10 +1104,19 @@ Rules the loader enforces:
   calling run, so a run on one listed ref that calls a workflow pinned to another listed ref is
   refused. Desktop's `repoContextRef.callerWorkflowRef` pins the top-level caller at the same
   single ref; it is available only for Desktop's exact repository name and ids, with an
-  environment and without `legacySubject`. Other policies do not check `workflow_ref`: any
-  caller on a listed ref that calls a listed reusable workflow there, with a listed event and in
-  the policy's environment, gets the bundle. Neither format compares `workflow_sha` or
-  `job_workflow_sha`.
+  environment and without `legacySubject`. Any other policy may pin the top-level caller with
+  `callerWorkflowRefs`, a list of `<owner>/<repo>/.github/workflows/<file>@<ref>` entries in the
+  policy's own repository and refs (no wildcard): the token's `workflow_ref` must equal one, and a
+  missing or other caller is refused `identity_rejected` with `caller_workflow` `missing` or
+  `mismatch` in its denial claims. It cannot be combined with `repoContextRef` or
+  `directWorkflow`. The Kilo-Org/cloud deploy and Vercel policies set it: `ci-deploy-cloud`
+  (deploy-production.yml, worker-version-deploy.yml, a manual deploy-workers.yml),
+  `ci-deploy-cloud-staging` (deploy-staging.yml, a manual deploy-workers.yml), every
+  `ci-vercel-stage-*` (the workflow that stages that project), every `ci-vercel-promote*`
+  (deploy-production.yml, redeploy-web.yml, the secure-proxy deploy) and `ci-vercel-decision`
+  (deploy-production.yml, deploy-staging.yml). A policy without it accepts any caller on a listed
+  ref that calls a listed reusable workflow there, with a listed event and in the policy's
+  environment. Neither format compares `workflow_sha` or `job_workflow_sha`.
 - `events` is an allowlist of `push`, `schedule`, `workflow_dispatch`, `workflow_run` and
   `issue_comment`. `issue_comment` is admitted for exactly one policy,
   `ci-meta-janitor-approve`, and only when the whole policy equals
@@ -1708,6 +1726,76 @@ rest. A workload at its limits on its one grant has two distinct refusals (`too_
 `rate_limited`), so at most 2 hops per isolate per minute. The worst case is a caller that revokes
 many unknown lease ids: one hop per distinct id, until 100 distinct denials in the minute, after
 which the isolate counts the rest as one overflow row per reason.
+
+## GitHub App installation tokens
+
+`POST /v1/ci/github-app-token`: a GitHub Actions job posts its GitHub OIDC token (audience: this
+STS) and gets a GitHub App installation token for the repositories and permissions its policy
+grants. STS reads the App private key from
+`/ci/minting/KILOCODE_MAINTAINER_APP_PRIVATE_KEY` as the `minting` identity, signs the RS256 App
+JWT itself (GitHub allows at most 10 minutes), resolves the App's installation on its org once per
+object, and calls `POST /app/installations/<id>/access_tokens` with the grant's exact
+`repositories` and `permissions`. The key stays in STS; the App JWT and the token are never logged
+or stored. GitHub caps the token at one hour, so the grant has no lifetime field.
+
+```yaml
+dynamic:
+  - grant: github-app-token
+    installation: kilo-maintainer
+    repositories: [Kilo-Org/kilocode]
+    permissions:
+      contents: write
+      pull_requests: write
+    maxPerHour: 4
+    maxPerRun: 8
+```
+
+Rules the loader enforces:
+
+- Only a `github-oidc` policy bound to a GitHub environment, accepting `refs/heads/main` alone, in
+  every STS environment.
+- `repositories` and `permissions` are explicit lists; no wildcard is expressible. Permission
+  names are GitHub's own (`GITHUB_APP_PERMISSION_NAMES` in `@kilocode/sts-contracts`), each `read`
+  or `write`; `metadata` is read-only. `write` on `secrets`, `dependabot_secrets`,
+  `organization_secrets`, `administration`, `members`, `organization_administration`,
+  `organization_custom_roles`, `organization_user_blocking`, `keys` or `gpg_keys` fails the load:
+  it can mint or grant a credential that outlives the token.
+- `maxPerHour` is at most 12, `maxPerRun` at most 64. Without `maxPerRun`, the workload's mints in
+  the last hour count. Under `maxPerRun`, each other run attempt counts once against `maxPerHour`
+  and the caller's own run attempt may make `maxPerRun` mints (`run_limit` beyond), as for
+  Cloudflare deploy tokens.
+
+Request and answer:
+
+- The body `{}` takes the whole grant. `{repositories, permissions}` takes a subset: every name
+  must be in the grant and a `write` grant may be narrowed to `read`; anything else answers
+  `denied` `request_exceeds_grant` (403) and is audited, before any GitHub call.
+- `ok` answers `{ token, expiresAt }` with GitHub's own expiry. `denied` carries
+  `grant_not_allowed`, `request_exceeds_grant`, `not_configured` or an identity reason; `limited`
+  `rate_limited` or `run_limit` with `Retry-After`; `invalid_request` (400) and `unavailable`
+  (503, `Retry-After`) as on the other mint routes. Every answer is `no-store`.
+- GitHub's answer is validated: `repository_selection` must be `selected`, `repositories` exactly
+  the effective list, every permission exactly as asked plus GitHub's implicit `metadata: read`,
+  and `expires_at` within one hour. A token that fails a check is revoked
+  (`DELETE /installation/token`) and never returned; `github_app_token.mint_failed` records the
+  problem without the token.
+- GitHub 401 or 404 answers `not_configured`; 422 (the installation does not cover a repository or
+  permission) answers `grant_not_allowed`; 429, 5xx and transport failures answer `unavailable`.
+  A token is returned only with its `github_app_token.minted` row committed; a failed append
+  revokes it and answers `unavailable`.
+- `GithubAppTokenDO`, one per environment, holds the hour's mint rows and the
+  `sts:<environment>:github-app-tokens` stream; denials are `github_app_token.denied` rows.
+
+Setup and migration (callers switch first, then the key leaves the bundles):
+
+1. Store the Kilo Maintainer App's PEM private key at
+   `/ci/minting/KILOCODE_MAINTAINER_APP_PRIVATE_KEY`, readable by the `minting` identity. It is
+   the same value as `/shared/KILOCODE_MAINTAINER_APP_KEY`, which stays until step 4.
+2. Add the grant to a workload's policy and deploy STS.
+3. A follow-up PR moves each caller to this route (and to the subset it needs). No caller uses it
+   yet in this change.
+4. Once every caller holds an installation token, remove `KILOCODE_MAINTAINER_APP_KEY` from the
+   policies and bundles, then delete the `/shared` secret.
 
 ## Cloudflare deploy tokens
 

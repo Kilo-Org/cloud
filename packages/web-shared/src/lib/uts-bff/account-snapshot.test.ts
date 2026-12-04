@@ -436,6 +436,7 @@ it('composes live OpenAI registration and production origin with the durable mai
 it('copies Apple and LinkedIn rows without a proof when UTS attests Web registration', async () => {
   const user = await insertTestUserAndGoogleAuth({
     google_user_email: 'registration-proof@example.test',
+    hosted_domain: 'example.test',
   });
   await db.insert(user_auth_provider).values([
     {

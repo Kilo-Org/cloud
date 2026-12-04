@@ -210,7 +210,8 @@ function utsPair(
     return { status: 'refused', reason: 'uts_registration_unavailable' };
   if (result?.status === 'invalid')
     return { status: 'refused', reason: 'uts_registration_evidence_invalid' };
-  if (result?.status === 'mismatch') return { status: 'refused', reason: 'uts_registration_mismatch' };
+  if (result?.status === 'mismatch')
+    return { status: 'refused', reason: 'uts_registration_mismatch' };
   if (result?.status !== 'attested') return { status: 'unattested' };
   if (
     !registration.issuer ||
@@ -254,7 +255,9 @@ function importedIdentity(
     // Web stores and removes credentials by the exact row key. When normalization changed
     // the exported subject, keep that exact key so UTS stamps its provenance and matches
     // the removal Web sends.
-    ...(subject === row.providerAccountId ? {} : { legacy_provider_subject: row.providerAccountId }),
+    ...(subject === row.providerAccountId
+      ? {}
+      : { legacy_provider_subject: row.providerAccountId }),
     verified_email: verifiedEmail,
     workos_connection_id: workosConnectionId,
     linked_at: new Date(linkedAt).toISOString(),

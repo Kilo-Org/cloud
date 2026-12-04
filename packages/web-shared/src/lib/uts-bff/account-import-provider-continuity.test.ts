@@ -579,7 +579,10 @@ it('waits for the UTS registration before deciding a row without a proof', () =>
       null,
       context(['apple'], { uts: undefined })
     )
-  ).toMatchObject({ status: 'needs_registration', identity: { provider_subject: 'apple-subject' } });
+  ).toMatchObject({
+    status: 'needs_registration',
+    identity: { provider_subject: 'apple-subject' },
+  });
 });
 
 it('still needs a proof when UTS does not attest Web registration as the proof', () => {

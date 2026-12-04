@@ -95,22 +95,20 @@ async function capture(issueArm: 'legacy' | 'drizzle', endArms: ['legacy' | 'dri
     expect(next.outcome).toBe('issued');
     expect(next.grantId).not.toBe(first.grantId);
 
-    const [grants, retired, feed, audit] = await Promise.all([
-      owner.query(`SELECT sandbox_session_id, account_id, org_id, authorization_id, allocation_id,
-        allowed_scopes, status, ended_at IS NOT NULL AS ended,
-        extract(epoch FROM expires_at - date_trunc('second', created_at)) BETWEEN 600 AND 601 AS lifetime_bounded
-        FROM uts.sandbox_grants WHERE account_id = $1 ORDER BY sandbox_session_id`, [account]),
-      owner.query(`SELECT sandbox_session_id, authorization_id, allocation_id
-        FROM uts.retired_sandbox_sessions WHERE sandbox_session_id = $1`, [binding.sessionId]),
-      owner.query(`SELECT kind, revoked_before IS NULL AS no_cutoff,
-        extract(epoch FROM r.feed_expires_at - g.expires_at)::int AS padding
-        FROM uts.revocations r JOIN uts.sandbox_grants g ON r.subject_id = g.id::text
-        WHERE g.account_id = $1`, [account]),
-      owner.query(`SELECT event_type, event->'data'->'actor' AS actor,
-        event->'data'->>'outcome' AS outcome, event->'data'->'attributes'->>'reason' AS reason,
-        event->'data'->'attributes'->>'grantId' = $2 AS bound
-        FROM uts.audit_events WHERE account_id = $1`, [account, first.grantId]),
-    ]);
+    const grants = await owner.query(`SELECT sandbox_session_id, account_id, org_id, authorization_id, allocation_id,
+      allowed_scopes, status, ended_at IS NOT NULL AS ended,
+      extract(epoch FROM expires_at - date_trunc('second', created_at)) BETWEEN 600 AND 601 AS lifetime_bounded
+      FROM uts.sandbox_grants WHERE account_id = $1 ORDER BY sandbox_session_id`, [account]);
+    const retired = await owner.query(`SELECT sandbox_session_id, authorization_id, allocation_id
+      FROM uts.retired_sandbox_sessions WHERE sandbox_session_id = $1`, [binding.sessionId]);
+    const feed = await owner.query(`SELECT kind, revoked_before IS NULL AS no_cutoff,
+      extract(epoch FROM r.feed_expires_at - g.expires_at)::int AS padding
+      FROM uts.revocations r JOIN uts.sandbox_grants g ON r.subject_id = g.id::text
+      WHERE g.account_id = $1`, [account]);
+    const audit = await owner.query(`SELECT event_type, event->'data'->'actor' AS actor,
+      event->'data'->>'outcome' AS outcome, event->'data'->'attributes'->>'reason' AS reason,
+      event->'data'->'attributes'->>'grantId' = $2 AS bound
+      FROM uts.audit_events WHERE account_id = $1`, [account, first.grantId]);
     expect(grants.rowCount).toBe(2);
     expect(grants.rows).toMatchObject([{ status: 'ended', lifetime_bounded: true }, { status: 'active', lifetime_bounded: true }]);
     expect(retired.rowCount).toBe(1);

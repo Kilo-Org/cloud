@@ -304,9 +304,15 @@ it('derives an exact idempotent child from an active root, never from another ch
   };
   const run = { ...review, target: `review-attempt:${randomUUID()}` };
   const root = await enrolled(hash, installation);
+  expect(await sqlStateOf(() => app.query(
+    `UPDATE uts.workflow_grants SET status = 'revoked', revoked_at = now() WHERE id = $1`, [root]
+  ))).toBe('23514');
+  expect((await owner.query('SELECT kind FROM uts.revocations WHERE subject_id = $1', [root])).rows)
+    .toEqual([]);
   const store = workSources(db.url('uts_app_a'), { waitUntil: () => undefined });
-  const rule = UTS_EXCHANGE_POLICY[review.actor]?.find(rule => rule.source !== 'access_token' && rule.targetScope === review.scope);
-  if (rule === undefined || rule.source === 'access_token') throw new Error('Missing review exchange rule');
+  const candidate = UTS_EXCHANGE_POLICY[review.actor]?.find(rule => rule.source !== 'access_token' && rule.targetScope === review.scope);
+  if (candidate === undefined || candidate.source === 'access_token') throw new Error('Missing review exchange rule');
+  const rule = candidate;
   async function derive(grant: string, source = run, env: 'development' | 'production' = environment) {
     return store.derive({ environment: env, grantId: grant, actor: source.actor,
       rule: { ...rule, targetScope: source.scope }, target: source.target });
@@ -326,7 +332,14 @@ it('derives an exact idempotent child from an active root, never from another ch
     outcome: 'validate_link',
     parent_grant_id: root,
   });
-  const lookup = { environment, grantId: child, actor: review.actor, rule, target: run.target, resolvedSubject: null };
+  const lookup: Omit<Parameters<typeof store.exchange>[0], 'linkValidated'> = {
+    environment,
+    grantId: child,
+    actor: review.actor,
+    rule,
+    target: run.target,
+    resolvedSubject: null,
+  };
   expect(await store.findRoot({ ...lookup, grantId: root })).toEqual({ target: installation.target, org_id: null });
   expect(await store.exchange({ ...lookup, linkValidated: false })).toMatchObject({ outcome: 'validate_link', parent_grant_id: root });
   expect(await store.exchange({ ...lookup, linkValidated: true })).toMatchObject({ outcome: 'issued', parent_grant_id: root });

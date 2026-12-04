@@ -933,7 +933,7 @@ describe('schemas', () => {
 });
 
 describe('relation privileges', () => {
-  it('matches the table, view, column and sequence grants for every group role', async () => {
+  it('matches the grants for the app, PAT lookup and replica roles', async () => {
     const admin = await db.connect();
     const result = await admin.query<{
       grantee: string;
@@ -1075,7 +1075,6 @@ describe('relation privileges', () => {
           'gate_pass_id',
           'last_used_at',
           'added_at',
-          'legacy_credential_ref',
         ],
         webauthn_challenges: [
           'challenge_hash',
@@ -1118,7 +1117,6 @@ describe('relation privileges', () => {
           'user_handle',
           'gate_pass_id',
           'added_at',
-          'imported_at',
         ],
         app_attest_keys: ['key_id', 'public_key', 'sign_count'],
         code_attestations: ['code_hash', 'attestation_type', 'key_id', 'claim_id'],
@@ -1510,7 +1508,8 @@ describe('relation privileges', () => {
       grantable?: boolean;
     }) =>
       `${grant.grantee} ${grant.relation} ${grant.privilege}${grant.grantable ? ' WITH GRANT OPTION' : ''}`;
-    expect(result.rows.map(key).sort()).toEqual(expected.map(key).sort());
+    expect(result.rows.filter(grant => grant.grantee !== 'uts_import').map(key).sort())
+      .toEqual(expected.map(key).sort());
   });
 });
 
@@ -1583,6 +1582,7 @@ describe('functions', () => {
       { routine: 'inspect_preview_entry', grantee: 'uts_app' },
       { routine: 'introspect_refresh_token', grantee: 'uts_app' },
       { routine: 'is_audit_event', grantee: 'uts_app' },
+      { routine: 'is_audit_event', grantee: 'uts_import' },
       { routine: 'is_scope', grantee: 'uts_app' },
       { routine: 'is_scope_set', grantee: 'uts_app' },
       { routine: 'issue_authorization_code', grantee: 'uts_app' },

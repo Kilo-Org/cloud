@@ -208,7 +208,9 @@ ${extra}`;
     maxPerHour: 6
     maxPerRun: 4`;
     expect(problems(pinnedMcp(`secrets: []\n${exactGrant}`))).toEqual([]);
-    expect(problems(pinnedMcp(`secrets: [KILOCODE_MAINTAINER_APP_KEY]\n${exactGrant}`))).toEqual([]);
+    expect(problems(pinnedMcp(`secrets: [KILOCODE_MAINTAINER_APP_KEY]\n${exactGrant}`))).toEqual(
+      []
+    );
     expect(
       problems(
         pinnedMcp(

@@ -323,7 +323,7 @@ it('migration 0384 keeps insert-triggered autovacuum frequent on microdollar_usa
   );
 });
 
-it('migration 0428 freezes early and throttles vacuum on append-mostly tables', async () => {
+it('migration 0431 freezes early and throttles vacuum on append-mostly tables', async () => {
   const result = await schemaTestDb.db.execute<{
     relname: string;
     reloptions: string[] | null;
@@ -362,7 +362,7 @@ it('migration 0428 freezes early and throttles vacuum on append-mostly tables', 
     'autovacuum_vacuum_cost_delay=20',
   ]);
 
-  // Migration 0372 creates the first partitions; 0428 must reach every one of them.
+  // Migration 0372 creates the first partitions; 0431 must reach every one of them.
   const partitions = result.rows.filter(row => row.relname.startsWith('webhook_events_v2_'));
   expect(partitions.length).toBeGreaterThan(0);
   for (const partition of partitions) {

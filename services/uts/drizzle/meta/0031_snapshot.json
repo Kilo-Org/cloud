@@ -1,5 +1,5 @@
 {
-  "id": "53862210-db85-4989-b322-84d646f42f87",
+  "id": "9a697e3e-8e93-4170-8cce-949c874c52fc",
   "prevId": "ccf3b9d9-d778-498f-8560-690fb43a6d2e",
   "version": "7",
   "dialect": "postgresql",
@@ -1801,7 +1801,7 @@
         },
         "code_attestations_release_shape": {
           "name": "code_attestations_release_shape",
-          "value": "(released_at IS NULL OR state = 'verifying')"
+          "value": "((released_at IS NULL) OR (state = 'verifying'::uts.attestation_state))"
         },
         "code_attestations_type_shape": {
           "name": "code_attestations_type_shape",

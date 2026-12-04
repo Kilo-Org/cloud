@@ -2119,7 +2119,10 @@ export const codeAttestations = uts.table(
       'code_attestations_settled_shape',
       sql`((state = 'verifying'::uts.attestation_state) = (settled_at IS NULL))`
     ),
-    check('code_attestations_release_shape', sql`(released_at IS NULL OR state = 'verifying')`),
+    check(
+      'code_attestations_release_shape',
+      sql`((released_at IS NULL) OR (state = 'verifying'::uts.attestation_state))`
+    ),
     check(
       'code_attestations_type_shape',
       sql`((state = 'exempt'::uts.attestation_state) = (attestation_type IS NULL))`

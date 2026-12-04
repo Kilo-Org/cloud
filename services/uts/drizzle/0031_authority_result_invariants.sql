@@ -2,7 +2,7 @@ SET LOCAL ROLE uts_owner;
 --> statement-breakpoint
 
 ALTER TABLE "uts"."code_attestations" ADD COLUMN "released_at" timestamp with time zone;--> statement-breakpoint
-ALTER TABLE "uts"."code_attestations" ADD CONSTRAINT "code_attestations_release_shape" CHECK ((released_at IS NULL OR state = 'verifying'));
+ALTER TABLE "uts"."code_attestations" ADD CONSTRAINT "code_attestations_release_shape" CHECK (((released_at IS NULL) OR (state = 'verifying'::uts.attestation_state)));
 --> statement-breakpoint
 
 CREATE FUNCTION uts.guard_hold_revoke_result() RETURNS trigger

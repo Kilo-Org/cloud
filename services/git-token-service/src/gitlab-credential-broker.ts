@@ -23,7 +23,8 @@ export type GitLabCredentialBrokerResult =
 type GitLabCredentialBrokerDependencies = {
   getEncryptedCredential(
     actor: GitLabCredentialActor,
-    selector: GitLabCredentialSelector
+    selector: GitLabCredentialSelector,
+    workflowGrantId?: string
   ): Promise<GitLabCredentialResult>;
   hasProjectCredentialCandidates(
     actor: GitLabCredentialActor,
@@ -43,9 +44,14 @@ export class GitLabCredentialBroker {
 
   async resolveCredential(
     actor: GitLabCredentialActor,
-    selector: GitLabCredentialSelector
+    selector: GitLabCredentialSelector,
+    workflowGrantId?: string
   ): Promise<GitLabCredentialBrokerResult> {
-    const encrypted = await this.dependencies.getEncryptedCredential(actor, selector);
+    const encrypted = await this.dependencies.getEncryptedCredential(
+      actor,
+      selector,
+      workflowGrantId
+    );
     if (encrypted.status === 'available') {
       return {
         status: 'available',

@@ -39,6 +39,7 @@ async function setup(mode = 'legacy-and-uts') {
         org: 'forbidden',
         actorWorkloads: ['web'],
       },
+      refresh: { scope: READ, requiresSession: true, org: 'forbidden', feed: 'refresh' },
     },
     scopeRegistry: fixtureScopeRegistry({
       [READ]: { allowedClients: [FIXTURE_CLIENT], delegable: true },
@@ -50,7 +51,7 @@ async function setup(mode = 'legacy-and-uts') {
   const pending: Promise<unknown>[] = [];
   const decide = async (
     token: string | null,
-    route: 'read' | 'write' | 'org' | 'workflow' = 'read',
+    route: 'read' | 'write' | 'org' | 'workflow' | 'refresh' = 'read',
     overrides: Partial<UserBearerEnv> = {},
     requestOrg?: string
   ) => {
@@ -210,6 +211,54 @@ describe('signed feed fixtures', () => {
     fixture.setHeadAgeSeconds(601);
     expect((await refusal(decide(await read(fixture)))).status).toBe(503);
     expect(fixture.calls.bootstrap).toBe(1);
+  });
+});
+
+describe('a route that requires a fresh feed', () => {
+  // The fixture dates a signed head at one-second resolution and adopt takes only a strictly
+  // newer head, so the setup admits on a head signed two seconds ago; the refresh then signs its
+  // head in the current second and always counts, with no wall-clock wait.
+  const setupTwoSecondHead = async () => {
+    const prepared = await setup();
+    prepared.fixture.setHeadAgeSeconds(2);
+    return prepared;
+  };
+
+  it('refuses an already-issued bearer once the refreshed head lists its session', async () => {
+    const { fixture, decide } = await setupTwoSecondHead();
+    const token = await read(fixture);
+    expect((await decide(token, 'refresh')).kind).toBe('uts');
+
+    fixture.setHeadAgeSeconds(0);
+    await fixture.setRevokedSessions([FIXTURE_SESSION]);
+    const refused = await refusal(decide(token, 'refresh'));
+    expect([refused.status, refused.reason]).toEqual([401, 'revoked_session']);
+  });
+
+  it('admits the bearer while the refreshed head lists no revocation', async () => {
+    const { fixture, decide } = await setupTwoSecondHead();
+    const token = await read(fixture);
+    expect((await decide(token, 'refresh')).kind).toBe('uts');
+    const heads = fixture.calls.head;
+    fixture.setHeadAgeSeconds(0);
+    expect((await decide(token, 'refresh')).kind).toBe('uts');
+    expect(fixture.calls.head).toBeGreaterThan(heads);
+  });
+
+  it('fails closed by the 30 s bound when the served head does not count', async () => {
+    const { fixture, decide } = await setupTwoSecondHead();
+    const token = await read(fixture);
+    expect((await decide(token, 'refresh')).kind).toBe('uts');
+    fixture.setHeadAgeSeconds(31);
+    expect((await refusal(decide(token, 'refresh'))).status).toBe(503);
+  });
+
+  it('fails closed when the feed offers no head at all', async () => {
+    const { fixture, decide } = await setupTwoSecondHead();
+    const token = await read(fixture);
+    expect((await decide(token, 'refresh')).kind).toBe('uts');
+    fixture.setAvailable(false);
+    expect((await refusal(decide(token, 'refresh'))).status).toBe(503);
   });
 });
 

@@ -18,6 +18,12 @@ export const BitbucketWorkspaceSchema = z
 export const BitbucketWorkspaceAccessTokenMetadataSchema = z
   .object({
     displayName: NonEmptyMetadataStringSchema,
+    /**
+     * The durable `git-forge` workflow grant the connecting member gave at connect. Only a
+     * release token minted from exactly this grant, for its subject, is admitted; disconnect
+     * deletes the row and with it the grant's eligibility.
+     */
+    workflowGrantId: z.uuid().optional(),
   })
   .strict();
 

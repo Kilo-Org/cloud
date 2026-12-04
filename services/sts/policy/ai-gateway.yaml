@@ -28,11 +28,12 @@ scopes:
   - usage-ingest:usage.publish
   - o11y:api-metrics.write
   - ai-gateway-secure-proxy:request.forward
-# Each grant belongs to one environment. In production, the UTS HTTPS feed requires a read-only
-# STS service token. Bouncer (repo Kilo-Org/bouncer) also runs in production only and accepts only
-# production STS tokens: the shared Bouncer client sends a bouncer:decide token with decide and
-# release and a bouncer:usage.write token with usage events. Bouncer verifies STS tokens only; its
-# STS_AUTH selector is gone. The gateway sends no signup call, so it holds neither signup scope. In the US
+# Each grant belongs to one environment. The UTS HTTPS feed and hash-only PAT lookup require STS
+# service tokens in staging and production. Bouncer (repo Kilo-Org/bouncer) runs in production only
+# and accepts only production STS tokens: the shared Bouncer client sends a bouncer:decide token
+# with decide and release and a bouncer:usage.write token with usage events. Bouncer verifies STS
+# tokens only; its STS_AUTH selector is gone. The gateway sends no signup call, so it holds neither
+# signup scope. In the US
 # region (sfo1; the web app runs in Frankfurt only) the gateway hands usage writes to the web app
 # and reads Claude payer states from it in staging and production: STS refuses the web workload
 # its own audience, so only the gateway holds these two web scopes. It also asks Auto Routing for
@@ -56,12 +57,16 @@ environmentGrants:
       - o11y
       - ai-gateway-secure-proxy
       - web
+      - uts-feed
+      - uts
     scopes:
       - usage-ingest:usage.publish
       - o11y:api-metrics.write
       - ai-gateway-secure-proxy:request.forward
       - web:usage.region-handoff.record
       - web:claude-billing.payer-state.read
+      - uts-feed:revocation.read
+      - uts:pats.lookup
     secrets:
       - INTERNAL_API_SECRET
       - POSTGRES_URL
@@ -77,6 +82,7 @@ environmentGrants:
       - auto-routing-benchmark
       - notifications
       - uts-feed
+      - uts
     scopes:
       - byok-kms:envelope.create
       - byok-kms:envelope.decrypt
@@ -90,6 +96,7 @@ environmentGrants:
       - auto-routing-benchmark:case-inference
       - notifications:low-balance.dispatch
       - uts-feed:revocation.read
+      - uts:pats.lookup
     secrets:
       - INTERNAL_API_SECRET
       - POSTGRES_URL

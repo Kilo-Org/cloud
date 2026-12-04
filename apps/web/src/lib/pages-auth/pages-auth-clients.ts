@@ -1,10 +1,7 @@
 import 'server-only';
 import crypto from 'node:crypto';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
-import {
-  PAGES_AUDIENCE,
-  PAGES_DEV_AUDIENCE,
-} from '@kilocode/worker-utils/internal-service-token-audiences';
+import { PAGES_DEV_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 
 /**
  * Where a Pages deployment receives the browser back, on its own site. The
@@ -29,28 +26,19 @@ type PagesAuthClient = {
 };
 
 /**
- * The Pages deployments that may sign people in with their Kilo session. A
- * deployment is live only while its secret is configured: without one, its
- * audience is refused at both the sign-in page and the exchange.
+ * The Pages deployment that may sign people in with their Kilo session. It is
+ * live only while its secret is configured: without one, its audience is
+ * refused at both the sign-in page and the exchange.
  */
-const PAGES_AUTH_CLIENTS: readonly Omit<PagesAuthClient, 'secret'>[] = [
-  {
-    audience: PAGES_AUDIENCE,
-    baseUrl: 'https://pages.kiloapps.io',
-  },
-  {
-    audience: PAGES_DEV_AUDIENCE,
-    baseUrl: 'https://pages-dev.kiloapps.io',
-  },
-];
+const PAGES_DEV_CLIENT: Omit<PagesAuthClient, 'secret'> = {
+  audience: PAGES_DEV_AUDIENCE,
+  baseUrl: 'https://pages-dev.kiloapps.io',
+};
 
 async function findPagesAuthClient(audience: string): Promise<PagesAuthClient | null> {
-  const client = PAGES_AUTH_CLIENTS.find(candidate => candidate.audience === audience);
-  if (!client) return null;
-  const secret = await readServerSecret(
-    audience === PAGES_DEV_AUDIENCE ? 'PAGES_DEV_AUTH_SECRET' : 'PAGES_AUTH_SECRET'
-  );
-  return secret.length >= MIN_SECRET_LENGTH ? { ...client, secret } : null;
+  if (audience !== PAGES_DEV_CLIENT.audience) return null;
+  const secret = await readServerSecret('PAGES_DEV_AUTH_SECRET');
+  return secret.length >= MIN_SECRET_LENGTH ? { ...PAGES_DEV_CLIENT, secret } : null;
 }
 
 /** Whether `audience` names a Pages deployment that people may sign in to. */

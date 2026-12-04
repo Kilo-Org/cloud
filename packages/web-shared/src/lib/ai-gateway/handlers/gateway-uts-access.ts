@@ -1,4 +1,10 @@
-import { inspectBearerScope, type Verifier, type VerifyContext } from '@kilocode/verify';
+import {
+  inspectBearerScope,
+  type BearerInspection,
+  type Verifier,
+  type VerifyContext,
+  type VerifyResult,
+} from '@kilocode/verify';
 import {
   BOUNCER_WATCH_BOT,
   GATEWAY_CI_INFERENCE,
@@ -82,6 +88,20 @@ export type GatewayChatContext = {
   watch?: boolean;
 };
 
+/**
+ * The scope a request selects: the bot hints when the route admits them, else the inference scope.
+ * A PAT carries no hint, so it always reaches the inference scope.
+ */
+export function gatewayUtsRequest(
+  authorization: string,
+  chat?: GatewayChatContext
+): { scope: string; inspection: BearerInspection | null } {
+  const inspection = chat?.allowBot ? inspectBearerScope(authorization) : null;
+  const hint = inspection?.scopeHint;
+  const scope = hint === SLACK_SCOPE || hint === GITHUB_SCOPE ? hint : SCOPE;
+  return { scope, inspection };
+}
+
 export async function verifyGatewayUtsAccess(
   authorization: string,
   verifier: Verifier<false>,
@@ -92,15 +112,29 @@ export async function verifyGatewayUtsAccess(
     attest: (subject: string, delegationId: string, workspace: string) => Promise<boolean>;
   }
 ) {
-  const inspection = ci?.allowBot ? inspectBearerScope(authorization) : null;
-  const hint = inspection?.scopeHint;
-  const scope = hint === SLACK_SCOPE || hint === GITHUB_SCOPE ? hint : SCOPE;
+  const { scope, inspection } = gatewayUtsRequest(authorization, ci);
   const result = await verifier.verify(
     authorization,
     { issuer: 'uts', scope },
     context,
     inspection ?? undefined
   );
+  return decideGatewayUtsAccess(result, scope, ci, automation);
+}
+
+/**
+ * The access-token policy over one verification result, for a verifier that has already decided
+ * whether the credential is its own kind (a PAT is decided before this runs).
+ */
+export async function decideGatewayUtsAccess(
+  result: VerifyResult,
+  scope: string,
+  ci?: GatewayChatContext & { payer: string | undefined },
+  automation?: {
+    requestedOrganizationId: string | null;
+    attest: (subject: string, delegationId: string, workspace: string) => Promise<boolean>;
+  }
+) {
   if (!result.ok) {
     return {
       kind: 'refused',

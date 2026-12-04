@@ -57,6 +57,7 @@ export type CompleteFlowInput = {
   sessionTokenHash: Uint8Array;
   network: NetworkContext;
   /** The id an account created by this sign-in takes (`newAccountId`, src/signin/flows.ts). */
+  expectedAccount?: string;
   newAccountId: string;
 };
 
@@ -148,6 +149,11 @@ export type EmailLinkRead = { email: string; binderHash: Uint8Array; returnTo: s
 
 export type ProviderSignInStore = {
   startFlow(input: StartFlowInput): Promise<StartFlowResult>;
+  readFlow(
+    stateHash: Uint8Array,
+    binderHash: Uint8Array,
+    provider: FlowProvider
+  ): Promise<{ intent: 'sign_in' | 'link'; returnTo: string; connection: string | null } | null>;
   completeFlow(input: CompleteFlowInput): Promise<CompleteFlowResult>;
   startEmail(input: StartEmailInput): Promise<StartEmailResult>;
   verifyEmailCode(input: VerifyCodeInput): Promise<VerifyCodeResult>;

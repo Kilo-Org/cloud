@@ -56,7 +56,7 @@
     "MANAGER_IDENTITY_ID": "c531ad9b-eec9-4f93-b173-e14d3d94f6ef",
     // The identity that reads /ci/minting (README "Cloudflare deploy tokens"); empty logs in as
     // MANAGER_IDENTITY_ID with the refresher subject.
-    "MINTING_MANAGER_IDENTITY_ID": "",
+    "MINTING_MANAGER_IDENTITY_ID": "8b68c33e-49fe-4588-9fe8-9c4242337b42",
     // Whether that read uses the identity above; staged here and flipped in a later deploy.
     "MINTING_MANAGER_IDENTITY_MODE": "off",
     // Durable Objects hold secret material, so production and staging pin them to the EU.
@@ -117,7 +117,7 @@
         "MANAGER_ENVIRONMENT_SLUG": "staging",
         "MANAGER_IDENTITY_ID": "5bb6ddef-1c61-4bb2-ba3f-8af511fed4f4",
         // The identity that reads /ci/minting (README "Cloudflare deploy tokens").
-        "MINTING_MANAGER_IDENTITY_ID": "",
+        "MINTING_MANAGER_IDENTITY_ID": "bf38ee5d-6a46-4f64-8536-f40dbbe126b6",
         "MINTING_MANAGER_IDENTITY_MODE": "off",
         "DO_JURISDICTION": "eu",
         "TOKEN_SIGNING_KIDS_REVOKED": "",

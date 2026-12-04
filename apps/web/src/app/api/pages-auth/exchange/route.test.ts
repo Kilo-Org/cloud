@@ -154,7 +154,8 @@ describe('POST /api/pages-auth/exchange', () => {
     expect(await response.json()).toEqual({
       user: { id: 'user-1', name: 'Ada Lovelace', verified_email: 'ada@kilo.test' },
       organizations,
-      directory: { capabilities: [] },
+      directory: { capabilities: ['member_search'] },
+      member_search_proof: expect.any(String),
     });
     expect(mockedFindUserById).toHaveBeenCalledWith('user-1');
     expect(mockedGetProfileOrganizations).toHaveBeenCalledWith('user-1', {
@@ -164,8 +165,22 @@ describe('POST /api/pages-auth/exchange', () => {
   });
 
   describe('member search', () => {
-    test.each([undefined, '', 'false', 'TRUE', '1'])(
-      'advertises nothing and mints no proof while the setting is %j',
+    test('advertises nothing and mints no proof while the setting is "false"', async () => {
+      process.env.PAGES_MEMBER_SEARCH_ENABLED = 'false';
+
+      const response = await exchange({
+        code: await codeFor(),
+        audience: PAGES_DEV,
+        state: STATE,
+      });
+      const body = await response.json();
+
+      expect(body.directory).toEqual({ capabilities: [] });
+      expect(body).not.toHaveProperty('member_search_proof');
+    });
+
+    test.each([undefined, '', 'true', 'FALSE', '0'])(
+      'advertises member_search with a proof bound to the person and deployment while the setting is %j',
       async value => {
         process.env.PAGES_MEMBER_SEARCH_ENABLED = value;
         if (value === undefined) delete process.env.PAGES_MEMBER_SEARCH_ENABLED;
@@ -175,37 +190,23 @@ describe('POST /api/pages-auth/exchange', () => {
           audience: PAGES_DEV,
           state: STATE,
         });
-        const body = await response.json();
+        const { directory, member_search_proof: proof } = await response.json();
 
-        expect(body.directory).toEqual({ capabilities: [] });
-        expect(body).not.toHaveProperty('member_search_proof');
+        expect(directory).toEqual({ capabilities: ['member_search'] });
+        expect(
+          await isPagesMemberSearchProofFor(proof, { userId: 'user-1', audience: PAGES_DEV })
+        ).toBe(true);
+        expect(
+          await isPagesMemberSearchProofFor(proof, { userId: 'user-1', audience: PAGES_RETIRED })
+        ).toBe(false);
+        expect(
+          await isPagesMemberSearchProofFor(proof, { userId: 'user-2', audience: PAGES_DEV })
+        ).toBe(false);
       }
     );
 
-    test('advertises member_search with a proof bound to the person and deployment', async () => {
-      process.env.PAGES_MEMBER_SEARCH_ENABLED = 'true';
-
-      const response = await exchange({
-        code: await codeFor(),
-        audience: PAGES_DEV,
-        state: STATE,
-      });
-      const { directory, member_search_proof: proof } = await response.json();
-
-      expect(directory).toEqual({ capabilities: ['member_search'] });
-      expect(
-        await isPagesMemberSearchProofFor(proof, { userId: 'user-1', audience: PAGES_DEV })
-      ).toBe(true);
-      expect(
-        await isPagesMemberSearchProofFor(proof, { userId: 'user-1', audience: PAGES_RETIRED })
-      ).toBe(false);
-      expect(
-        await isPagesMemberSearchProofFor(proof, { userId: 'user-2', audience: PAGES_DEV })
-      ).toBe(false);
-    });
-
     test('mints the proof on the token flow too', async () => {
-      process.env.PAGES_MEMBER_SEARCH_ENABLED = 'true';
+      delete process.env.PAGES_MEMBER_SEARCH_ENABLED;
 
       const response = await exchange({ token: tokenFor(), audience: PAGES_DEV });
       const { directory, member_search_proof: proof } = await response.json();
@@ -486,7 +487,8 @@ describe('POST /api/pages-auth/exchange', () => {
       expect(await response.json()).toEqual({
         user: { id: 'user-1', name: 'Ada Lovelace', verified_email: 'ada@kilo.test' },
         organizations,
-        directory: { capabilities: [] },
+        directory: { capabilities: ['member_search'] },
+        member_search_proof: expect.any(String),
       });
       expect(mockedFindUserById).toHaveBeenCalledWith('user-1');
       expect(mockedGetProfileOrganizations).toHaveBeenCalledWith('user-1', {
@@ -718,7 +720,8 @@ describe('POST /api/pages-auth/exchange', () => {
       expect(await response.json()).toEqual({
         user: { id: 'user-1', name: 'Ada Lovelace', verified_email: 'ada@kilo.test' },
         organizations,
-        directory: { capabilities: [] },
+        directory: { capabilities: ['member_search'] },
+        member_search_proof: expect.any(String),
       });
       expect(mockedFindUserById).toHaveBeenCalledWith('user-1');
       expect((await exchangeUts(tokenFor({ audience: PAGES_DEV }))).status).toBe(200);

@@ -14,6 +14,22 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-table-cache', () => 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-model/resolution', () => ({
   getAutoFreeCandidates: jest.fn(),
 }));
+jest.mock('./gateway-bearer', () => ({
+  resolveGatewayBearer: jest.fn(),
+  getGatewayUserFromAuth: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/drizzle', () => {
+  const limit = jest.fn(async () => [] as Array<{ role: string }>);
+  const chain = { from: () => chain, where: () => chain, limit };
+  const select = jest.fn(() => chain);
+  return { readDb: { select, __limit: limit }, db: { select } };
+});
+jest.mock(
+  '@kilocode/web-shared/routers/organizations/organization-available-models-procedure',
+  () => ({
+    loadAvailableModelsForOrganization: jest.fn(async () => ({ data: [] })),
+  })
+);
 
 const mockedHandleTRPCRequest = jest.mocked(handleTRPCRequest);
 const { getCachedRoutingTable } = jest.requireMock(
@@ -25,6 +41,44 @@ const { getAutoFreeCandidates } = jest.requireMock(
 const mockedGetCachedRoutingTable = jest.mocked(getCachedRoutingTable);
 const mockedGetAutoFreeCandidates = jest.mocked(getAutoFreeCandidates);
 const listAvailableModels = jest.fn();
+const { resolveGatewayBearer, getGatewayUserFromAuth } = jest.requireMock('./gateway-bearer') as {
+  resolveGatewayBearer: jest.Mock;
+  getGatewayUserFromAuth: jest.Mock;
+};
+const { loadAvailableModelsForOrganization } = jest.requireMock(
+  '@kilocode/web-shared/routers/organizations/organization-available-models-procedure'
+) as { loadAvailableModelsForOrganization: jest.Mock };
+const { readDb } = jest.requireMock('@kilocode/web-shared/lib/drizzle') as {
+  readDb: { select: jest.Mock; __limit: jest.Mock };
+};
+const KILO_ORG = '9d278969-5453-4ae3-a51f-a8d2274a7b56';
+function ciBotRequest() {
+  const header = Buffer.from('{"alg":"EdDSA","typ":"at+jwt"}').toString('base64url');
+  const payload = Buffer.from(
+    JSON.stringify({
+      client_id: 'ci-kilocode-docs-sync',
+      req: 'ci-kilocode-docs-sync',
+      sub: 'bot-internal-ci-kilocode-docs-sync',
+      scope: 'kilo-gateway:inference',
+    })
+  ).toString('base64url');
+  return request({ authorization: `Bearer ${header}.${payload}.signature` });
+}
+function admitCiBotAs(role: string | null) {
+  resolveGatewayBearer.mockResolvedValue({
+    kind: 'uts-ci-bot',
+    subject: 'bot-internal-ci-kilocode-docs-sync',
+    organizationId: KILO_ORG,
+  });
+  getGatewayUserFromAuth.mockResolvedValue({
+    user: { id: 'bot-internal-ci-kilocode-docs-sync' },
+    authFailedResponse: null,
+  });
+  const chain = { from: () => chain, where: () => chain, limit: readDb.__limit };
+  readDb.select.mockImplementation(() => chain);
+  readDb.__limit.mockResolvedValue(role === null ? [] : [{ role }]);
+  loadAvailableModelsForOrganization.mockResolvedValue({ data: [] });
+}
 
 function makeModel(id: string): OpenRouterCatalogModel {
   return {
@@ -161,4 +215,70 @@ describe('GET /api/organizations/[id]/models', () => {
       selector.restore();
     }
   });
+
+  test('an unverified CI bot credential is refused and never falls through to the legacy catalog', async () => {
+    resolveGatewayBearer.mockResolvedValue({
+      kind: 'refused',
+      auth: {
+        authFailedResponse: NextResponse.json({ error: 'insufficient_scope' }, { status: 403 }),
+      },
+    });
+    const response = await handleOrganizationModelsRequest(ciBotRequest(), {
+      params: Promise.resolve({ id: KILO_ORG }),
+    });
+    expect(response.status).toBe(403);
+    expect(response.headers.get('cache-control')).toBe('private, no-store');
+    expect(mockedHandleTRPCRequest).not.toHaveBeenCalled();
+    expect(listAvailableModels).not.toHaveBeenCalled();
+  });
+
+  test('a verifier outage stays a 503 with its Retry-After and the per-caller cache policy', async () => {
+    resolveGatewayBearer.mockResolvedValue({
+      kind: 'refused',
+      auth: {
+        authFailedResponse: NextResponse.json(
+          { error: 'temporarily_unavailable' },
+          { status: 503, headers: { 'retry-after': '60' } }
+        ),
+      },
+    });
+    const response = await handleOrganizationModelsRequest(ciBotRequest(), {
+      params: Promise.resolve({ id: KILO_ORG }),
+    });
+    expect(response.status).toBe(503);
+    expect(response.headers.get('retry-after')).toBe('60');
+    expect(response.headers.get('cache-control')).toBe('private, no-store');
+    expect(loadAvailableModelsForOrganization).not.toHaveBeenCalled();
+    expect(mockedHandleTRPCRequest).not.toHaveBeenCalled();
+  });
+
+  test('a CI bot with the literal member role reads its payer catalog', async () => {
+    admitCiBotAs('member');
+    const response = await handleOrganizationModelsRequest(ciBotRequest(), {
+      params: Promise.resolve({ id: KILO_ORG }),
+    });
+    expect(response.status).toBe(200);
+    expect(loadAvailableModelsForOrganization).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userId: 'bot-internal-ci-kilocode-docs-sync',
+        organizationId: KILO_ORG,
+        audience: 'member',
+        allowNonMember: false,
+      })
+    );
+    expect(mockedHandleTRPCRequest).not.toHaveBeenCalled();
+  });
+
+  test.each(['owner', 'admin', null])(
+    'a CI bot whose Cloud role is %s is refused the payer catalog',
+    async role => {
+      admitCiBotAs(role);
+      const response = await handleOrganizationModelsRequest(ciBotRequest(), {
+        params: Promise.resolve({ id: KILO_ORG }),
+      });
+      expect(response.status).toBe(403);
+      expect(loadAvailableModelsForOrganization).not.toHaveBeenCalled();
+      expect(mockedHandleTRPCRequest).not.toHaveBeenCalled();
+    }
+  );
 });

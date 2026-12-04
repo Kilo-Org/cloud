@@ -131,6 +131,9 @@ export function resolveGatewayBearer(
       allowBot: route === 'bot-chat' && process.env.KILO_GATEWAY_BOT_INFERENCE === 'true',
       allowBotRuntime: process.env.KILO_GATEWAY_BOT_INFERENCE === 'true',
       allowCi: route === 'ci-chat' || route === 'bot-chat',
+      // The per-job CI bot grant serves every inference route (chat, messages, responses);
+      // the direct OIDC CI grant above stays on chat only, as do the other bot grants.
+      allowCiBot: true,
       proof: headers.get(RUNTIME_PROXY_ATTESTATION_HEADER),
       bearer: token,
       watch: route === 'ci-chat' || route === 'responses',

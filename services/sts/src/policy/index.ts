@@ -8,8 +8,10 @@ import ciCloudAgentSentryStagingPolicy from '../../policy/ci-cloud-agent-sentry-
 import ciCloudAgentSentryPolicy from '../../policy/ci-cloud-agent-sentry.yaml';
 import ciCloudCatalogMergePolicy from '../../policy/ci-cloud-catalog-merge.yaml';
 import ciCloudExtensionReleasePolicy from '../../policy/ci-cloud-extension-release.yaml';
+import ciCommunityDashboardCronPolicy from '../../policy/ci-community-dashboard-cron.yaml';
 import ciDeployBouncerPolicy from '../../policy/ci-deploy-bouncer.yaml';
 import ciDeployCloudMcpCatalogPolicy from '../../policy/ci-deploy-cloud-mcp-catalog.yaml';
+import ciDeployCommunityDashboardPolicy from '../../policy/ci-deploy-community-dashboard.yaml';
 import ciDeployCloudRuntimePolicy from '../../policy/ci-deploy-cloud-runtime.yaml';
 import ciDeployCloudStagingPolicy from '../../policy/ci-deploy-cloud-staging.yaml';
 import ciDeployCloudPolicy from '../../policy/ci-deploy-cloud.yaml';
@@ -68,6 +70,7 @@ import kiloOpsPolicy from '../../policy/kilo-ops.yaml';
 import kiloclawBillingPolicy from '../../policy/kiloclaw-billing.yaml';
 import kiloclawInboundEmailPolicy from '../../policy/kiloclaw-inbound-email.yaml';
 import kilocodeLandingPolicy from '../../policy/kilocode-landing.yaml';
+import communityContributionsDashboardPolicy from '../../policy/community-contributions-dashboard.yaml';
 import kiloclawPolicy from '../../policy/kiloclaw.yaml';
 import migrationProxyPolicy from '../../policy/migration-proxy.yaml';
 import modelEvalIngestPolicy from '../../policy/model-eval-ingest.yaml';
@@ -108,6 +111,7 @@ const sources: Record<PolicyFile, string> = {
   'ci-cloud-agent-sentry-staging.yaml': ciCloudAgentSentryStagingPolicy,
   'ci-cloud-catalog-merge.yaml': ciCloudCatalogMergePolicy,
   'ci-cloud-extension-release.yaml': ciCloudExtensionReleasePolicy,
+  'ci-community-dashboard-cron.yaml': ciCommunityDashboardCronPolicy,
   'ci-kilo-app-release.yaml': ciKiloAppReleasePolicy,
   'ci-kilo-mcp-release.yaml': ciKiloMcpReleasePolicy,
   'ci-kilo-app-release-preflight.yaml': ciKiloAppReleasePreflightPolicy,
@@ -123,6 +127,7 @@ const sources: Record<PolicyFile, string> = {
   'ci-deploy-cloud-staging.yaml': ciDeployCloudStagingPolicy,
   'ci-deploy-cloud-runtime.yaml': ciDeployCloudRuntimePolicy,
   'ci-deploy-cloud-mcp-catalog.yaml': ciDeployCloudMcpCatalogPolicy,
+  'ci-deploy-community-dashboard.yaml': ciDeployCommunityDashboardPolicy,
   'ci-deploy-kilocode-landing.yaml': ciDeployKilocodeLandingPolicy,
   'ci-deploy-pages-dev.yaml': ciDeployPagesDevPolicy,
   'ci-handbook-kilo-review.yaml': ciHandbookKiloReviewPolicy,
@@ -161,6 +166,7 @@ const sources: Record<PolicyFile, string> = {
   'kiloclaw-billing.yaml': kiloclawBillingPolicy,
   'kiloclaw-inbound-email.yaml': kiloclawInboundEmailPolicy,
   'kilocode-landing.yaml': kilocodeLandingPolicy,
+  'community-contributions-dashboard.yaml': communityContributionsDashboardPolicy,
   'migration-proxy.yaml': migrationProxyPolicy,
   'model-eval-ingest.yaml': modelEvalIngestPolicy,
   'models-health-check.yaml': modelsHealthCheckPolicy,

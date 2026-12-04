@@ -2909,8 +2909,12 @@ describe('recordCodeReviewAttemptPublicationStatus', () => {
   it('stores the first publication status and leaves it on a later write', async () => {
     const attempt = await insertReviewWithAttempt();
 
-    await recordCodeReviewAttemptPublicationStatus(attempt.id, 'published');
-    await recordCodeReviewAttemptPublicationStatus(attempt.id, 'unknown');
+    await expect(recordCodeReviewAttemptPublicationStatus(attempt.id, 'published')).resolves.toBe(
+      'recorded'
+    );
+    await expect(recordCodeReviewAttemptPublicationStatus(attempt.id, 'unknown')).resolves.toBe(
+      'already_recorded'
+    );
 
     const stored = await db.query.cloud_agent_code_review_attempts.findFirst({
       where: eq(cloud_agent_code_review_attempts.id, attempt.id),
@@ -2918,7 +2922,7 @@ describe('recordCodeReviewAttemptPublicationStatus', () => {
     expect(stored?.publication_status).toBe('published');
   });
 
-  it('resolves and leaves publication status null when the write fails the check constraint', async () => {
+  it('reports a failed write and leaves publication status null when the check constraint rejects it', async () => {
     const attempt = await insertReviewWithAttempt();
 
     await expect(
@@ -2926,7 +2930,7 @@ describe('recordCodeReviewAttemptPublicationStatus', () => {
         attempt.id,
         'not-a-status' as CodeReviewPublicationStatus
       )
-    ).resolves.toBeUndefined();
+    ).resolves.toBe('write_failed');
 
     const stored = await db.query.cloud_agent_code_review_attempts.findFirst({
       where: eq(cloud_agent_code_review_attempts.id, attempt.id),

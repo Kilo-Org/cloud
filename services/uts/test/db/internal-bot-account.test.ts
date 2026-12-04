@@ -2,7 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { AuditEventSchema } from '@kilocode/sts-contracts';
 import {
   BOUNCER_WATCH_BOT,
+  GATEWAY_CI_BOTS,
   InternalBotAccountResponseSchema,
+  KILO_CI_BOT_PAYER_ORGANIZATION_ID,
   UTS_INTERNAL_BOT_ACCOUNT_PATH,
   type EnsurableInternalBot,
 } from '@kilocode/uts-contracts';
@@ -13,9 +15,10 @@ import { ensureInternalBotAccount, handleInternalBotAccount } from '../../src/bo
 import { TestDatabase, sqlStateOf } from './harness';
 
 /**
- * `uts.ensure_internal_bot_account` (the internal bot ensure migration) run as the app login: only
- * the two fixed bots, exactly one active direct `member` membership, no change to any conflicting
- * row, and one audit event per call.
+ * The internal bot ensure (`src/bot-token/ci-account.ts`) run as the app login: only the fixed
+ * bots (the two internal bots and the ten per-job CI bots), exactly one active direct `member`
+ * membership, no change to any conflicting row, and one audit event per call. The RLS policies
+ * admit only those exact identities, so this also proves the custom migration.
  */
 
 let db: TestDatabase;
@@ -35,6 +38,19 @@ const BENCHMARK = {
   userId: 'bot-internal-benchmark',
   organizationId: '9d278969-5453-4ae3-a51f-a8d2274a7b56',
 } as const;
+const BOTS: ReadonlyArray<{
+  bot: EnsurableInternalBot;
+  userId: string;
+  organizationId: string;
+}> = [
+  WATCH,
+  BENCHMARK,
+  ...Object.values(GATEWAY_CI_BOTS).map(bot => ({
+    bot: bot.slug,
+    userId: bot.accountId,
+    organizationId: KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+  })),
+];
 
 async function ensure(bot: EnsurableInternalBot, mode = 'on') {
   const pending: Promise<unknown>[] = [];
@@ -73,7 +89,7 @@ async function auditTypes(accountId: string) {
 }
 
 async function reset() {
-  for (const { userId } of [WATCH, BENCHMARK]) {
+  for (const { userId } of BOTS) {
     await owner.query('DELETE FROM uts.org_memberships WHERE account_id = $1', [userId]);
     await owner.query('DELETE FROM uts.subject_tombstones WHERE subject = $1', [userId]);
     await owner.query('DELETE FROM uts.revocations WHERE subject_id = $1', [userId]);
@@ -84,35 +100,32 @@ async function reset() {
 describe('uts.ensure_internal_bot_account', () => {
   beforeEach(reset);
 
-  it.each([WATCH, BENCHMARK])(
-    'creates $bot once as a direct member and retries safely',
-    async bot => {
-      expect((await ensure(bot.bot, 'off')).status).toBe(404);
-      expect(await memberships(bot.userId)).toEqual([]);
-      expect(await auditTypes(bot.userId)).toEqual([]);
-      const first = await ensure(bot.bot);
-      expect(first.status).toBe(200);
-      expect(InternalBotAccountResponseSchema.parse(await first.json())).toEqual({
-        outcome: 'ensured',
-        accountCreated: true,
-        membershipCreated: true,
-      });
-      const retry = await ensure(bot.bot);
-      expect(retry.status).toBe(200);
-      expect(InternalBotAccountResponseSchema.parse(await retry.json())).toEqual({
-        outcome: 'ensured',
-        accountCreated: false,
-        membershipCreated: false,
-      });
-      expect(await memberships(bot.userId)).toEqual([
-        { org_id: bot.organizationId, role: 'member', status: 'active' },
-      ]);
-      expect(await auditTypes(bot.userId)).toEqual([
-        'ai.kilo.uts.internal_bot_account.ensured',
-        'ai.kilo.uts.internal_bot_account.ensured',
-      ]);
-    }
-  );
+  it.each(BOTS)('creates $bot once as a direct member and retries safely', async bot => {
+    expect((await ensure(bot.bot, 'off')).status).toBe(404);
+    expect(await memberships(bot.userId)).toEqual([]);
+    expect(await auditTypes(bot.userId)).toEqual([]);
+    const first = await ensure(bot.bot);
+    expect(first.status).toBe(200);
+    expect(InternalBotAccountResponseSchema.parse(await first.json())).toEqual({
+      outcome: 'ensured',
+      accountCreated: true,
+      membershipCreated: true,
+    });
+    const retry = await ensure(bot.bot);
+    expect(retry.status).toBe(200);
+    expect(InternalBotAccountResponseSchema.parse(await retry.json())).toEqual({
+      outcome: 'ensured',
+      accountCreated: false,
+      membershipCreated: false,
+    });
+    expect(await memberships(bot.userId)).toEqual([
+      { org_id: bot.organizationId, role: 'member', status: 'active' },
+    ]);
+    expect(await auditTypes(bot.userId)).toEqual([
+      'ai.kilo.uts.internal_bot_account.ensured',
+      'ai.kilo.uts.internal_bot_account.ensured',
+    ]);
+  });
 
   it('refuses any third selector or raw account id before touching a row', async () => {
     const third = 'bot-internal-other';

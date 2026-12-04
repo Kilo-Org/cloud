@@ -253,6 +253,13 @@
       "when": 1796369382098,
       "tag": "0035_sign_in_method_proofs",
       "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1796389861198,
+      "tag": "0036_per_job_ci_bots",
+      "breakpoints": true
     }
   ]
 }

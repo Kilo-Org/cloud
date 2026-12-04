@@ -539,7 +539,7 @@ beforeEach(async () => {
   mockBackfillCodeReviewUsage.mockResolvedValue(undefined);
   mockUpdateCodeReviewStatusIfNonTerminal.mockResolvedValue(true);
   mockSetCodeReviewCouncilResult.mockResolvedValue(undefined);
-  mockRecordCodeReviewAttemptPublicationStatus.mockResolvedValue(undefined);
+  mockRecordCodeReviewAttemptPublicationStatus.mockResolvedValue('recorded');
   mockRecordCodeReviewPublicationOutcome.mockResolvedValue('recorded');
   mockClassifyCodeReviewPublication.mockImplementation((observation: { kind: string }) => {
     if (observation.kind === 'not_applicable') return 'not_applicable';
@@ -5274,6 +5274,148 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       );
     });
 
+    it('logs one published event for a verified GitLab note', async () => {
+      const review = makeReview({
+        platform: 'gitlab',
+        platform_project_id: 42,
+        check_run_id: null,
+        previous_summary_body: '<!-- kilo-review -->\n## Code Review Summary\n\nOld findings',
+        previous_summary_observed: true,
+      });
+      mockGetCodeReviewById.mockResolvedValue(review);
+      mockGitLabReviewIntegration();
+
+      await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+
+      const logExceptInTest = (
+        jest.requireMock('@kilocode/web-shared/lib/utils.server') as {
+          logExceptInTest: jest.Mock;
+        }
+      ).logExceptInTest;
+      expect(logExceptInTest).toHaveBeenCalledWith(
+        '[code-review-status] code_review_gitlab_publication_published',
+        expect.objectContaining({
+          event: 'code_review_gitlab_publication_published',
+          provider: 'gitlab',
+          outcome: 'published',
+          publicationStatus: 'published',
+          reviewId: REVIEW_ID,
+          attemptId,
+        })
+      );
+    });
+
+    it('records the verified GitLab publication before a rejected reaction', async () => {
+      const review = makeReview({
+        platform: 'gitlab',
+        platform_project_id: 42,
+        check_run_id: null,
+        previous_summary_body: '<!-- kilo-review -->\n## Code Review Summary\n\nOld findings',
+        previous_summary_observed: true,
+      });
+      mockGetCodeReviewById.mockResolvedValue(review);
+      mockGitLabReviewIntegration();
+      mockAddReactionToMR.mockRejectedValueOnce(new Error('reaction failed'));
+
+      const response = await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+
+      expect(response.status).toBe(200);
+      expect(mockRecordCodeReviewAttemptPublicationStatus).toHaveBeenCalledWith(
+        attemptId,
+        'published'
+      );
+      expect(mockRecordCodeReviewAttemptPublicationStatus).not.toHaveBeenCalledWith(
+        attemptId,
+        'unknown'
+      );
+      expect(mockRecordCodeReviewAttemptPublicationStatus.mock.invocationCallOrder[0]).toBeLessThan(
+        mockAddReactionToMR.mock.invocationCallOrder[0]
+      );
+      expect(mockFindKiloReviewNote).not.toHaveBeenCalled();
+
+      const logExceptInTest = (
+        jest.requireMock('@kilocode/web-shared/lib/utils.server') as {
+          logExceptInTest: jest.Mock;
+        }
+      ).logExceptInTest;
+      expect(logExceptInTest).toHaveBeenCalledWith(
+        '[code-review-status] code_review_gitlab_publication_published',
+        expect.objectContaining({
+          outcome: 'published',
+          publicationStatus: 'published',
+          reviewId: REVIEW_ID,
+          attemptId,
+        })
+      );
+      expect(
+        logExceptInTest.mock.calls.filter(([message]) =>
+          String(message).includes('code_review_gitlab_publication_unknown')
+        )
+      ).toHaveLength(0);
+    });
+
+    it('does not log a publication event when the status was already recorded', async () => {
+      const review = makeReview({
+        platform: 'gitlab',
+        platform_project_id: 42,
+        check_run_id: null,
+        previous_summary_body: '<!-- kilo-review -->\n## Code Review Summary\n\nOld findings',
+        previous_summary_observed: true,
+      });
+      mockGetCodeReviewById.mockResolvedValue(review);
+      mockGitLabReviewIntegration();
+      mockRecordCodeReviewAttemptPublicationStatus.mockResolvedValue('already_recorded');
+
+      await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+
+      const logExceptInTest = (
+        jest.requireMock('@kilocode/web-shared/lib/utils.server') as {
+          logExceptInTest: jest.Mock;
+        }
+      ).logExceptInTest;
+      expect(
+        logExceptInTest.mock.calls.filter(([message]) =>
+          String(message).includes('code_review_gitlab_publication_')
+        )
+      ).toHaveLength(0);
+    });
+
+    it('logs a skipped event when provider publication is disabled', async () => {
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({
+          platform: 'gitlab',
+          platform_project_id: 42,
+          check_run_id: null,
+          manual_config: {
+            instructions: null,
+            outputMode: 'kilo',
+            agentConfig: {
+              review_style: 'balanced',
+              focus_areas: [],
+              model_slug: 'base/model',
+            },
+          },
+        })
+      );
+
+      await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+
+      const logExceptInTest = (
+        jest.requireMock('@kilocode/web-shared/lib/utils.server') as {
+          logExceptInTest: jest.Mock;
+        }
+      ).logExceptInTest;
+      expect(logExceptInTest).toHaveBeenCalledWith(
+        '[code-review-status] code_review_gitlab_publication_skipped',
+        expect.objectContaining({
+          outcome: 'skipped',
+          reason: 'provider_publication_disabled',
+          reviewId: REVIEW_ID,
+          attemptId,
+        })
+      );
+    });
+
     it('leaves the GitHub publication outcome to the helper when the summary lookup rejects', async () => {
       mockGetCodeReviewById.mockResolvedValue(makeReview());
       mockFindKiloReviewComment.mockRejectedValue(new Error('summary lookup failed'));
@@ -5367,6 +5509,20 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       );
       expect(mockFindKiloReviewComment).not.toHaveBeenCalled();
       expect(mockFindKiloReviewNote).not.toHaveBeenCalled();
+      const logExceptInTest = (
+        jest.requireMock('@kilocode/web-shared/lib/utils.server') as {
+          logExceptInTest: jest.Mock;
+        }
+      ).logExceptInTest;
+      expect(logExceptInTest).toHaveBeenCalledWith(
+        '[code-review-status] code_review_bitbucket_publication_unknown',
+        expect.objectContaining({
+          outcome: 'unknown',
+          reason: 'verification_unavailable',
+          reviewId: REVIEW_ID,
+          attemptId,
+        })
+      );
     });
 
     it('still runs provider effects then returns 500 when the publication write fails', async () => {
@@ -5658,9 +5814,13 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         ([message]) => message === '[code-review-status] code_review_gitlab_summary_missing'
       );
       expect(missingEventCall?.[1]).toEqual({
+        event: 'code_review_gitlab_summary_missing',
+        provider: 'gitlab',
+        outcome: 'failed',
+        publicationStatus: 'missing',
+        reason: 'summary_missing',
         reviewId: REVIEW_ID,
         attemptId,
-        terminalReason: 'review_summary_not_published',
       });
       expect(JSON.stringify(missingEventCall?.[1])).not.toMatch(/mock-token|ses_[A-Za-z0-9]/);
       // The transaction owns both claims, so neither completion path runs, no

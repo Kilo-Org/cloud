@@ -1,7 +1,14 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import * as z from 'zod';
+import { and, eq } from 'drizzle-orm';
+import { organization_memberships } from '@kilocode/db/schema';
 import { ORGANIZATION_MODEL_AUDIENCES } from '@kilocode/app-shared/organizations';
-import { KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE } from '@kilocode/uts-contracts';
+import {
+  isGatewayCiBotAccountId,
+  isGatewayCiBotWorkload,
+  KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE,
+  KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+} from '@kilocode/uts-contracts';
 import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify/limits';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { decodeJwt } from 'jose';
@@ -39,6 +46,104 @@ function isRuntimeCatalogAttempt(authorization: string | null): boolean {
         }
       }) ?? false
   );
+}
+
+// Unverified claims only select the CI bot verifier path, never admit a request.
+function isCiBotCatalogAttempt(authorization: string | null): boolean {
+  return (
+    authorization
+      ?.slice(0, MAX_AUTHORIZATION_LENGTH)
+      .split(',')
+      .some(value => {
+        const token = extractBearerToken(value);
+        if (token === null || kiloApiBearerFamily(token) !== 'uts') return false;
+        try {
+          const { sub, client_id: clientId, req } = decodeJwt(token);
+          return (
+            (typeof clientId === 'string' && isGatewayCiBotWorkload(clientId)) ||
+            (typeof req === 'string' && isGatewayCiBotWorkload(req)) ||
+            (typeof sub === 'string' && isGatewayCiBotAccountId(sub))
+          );
+        } catch {
+          return false;
+        }
+      }) ?? false
+  );
+}
+
+// The per-job CI bot's inference grant also reads its own payer's model catalog, so the Kilo
+// CLI's startup catalog fetch succeeds with the same token. Same payer, member only: the
+// Gateway bearer decision pins the exact workload, subject and Kilo organization, and the
+// account check and catalog loader both require the bot's live membership.
+async function handleCiBotCatalog(
+  request: NextRequest,
+  organizationId: string,
+  audience: z.infer<typeof AudienceSchema>
+) {
+  const headers = CATALOG_CACHE_HEADERS.perCaller;
+  if (audience !== undefined && audience !== 'member') {
+    return NextResponse.json(
+      { error: 'Unsupported CI bot catalog audience' },
+      { status: 403, headers }
+    );
+  }
+  // Lazy, like the bearer's own verifier: keep the STS/feed transport unloaded on catalog
+  // routes until a CI bot bearer actually arrives.
+  const { resolveGatewayBearer, getGatewayUserFromAuth } = await import('./gateway-bearer');
+  const bearer = await resolveGatewayBearer(request.headers, 'ci-chat');
+  if (bearer.kind === 'refused') {
+    // Preserve the verifier's refusal as-is (in particular a 503 with its Retry-After hint),
+    // only pinning the per-caller cache policy for this catalog route.
+    bearer.auth.authFailedResponse.headers.set('Cache-Control', headers['Cache-Control']);
+    return bearer.auth.authFailedResponse;
+  }
+  if (
+    bearer.kind !== 'uts-ci-bot' ||
+    bearer.organizationId !== KILO_CI_BOT_PAYER_ORGANIZATION_ID ||
+    organizationId.toLowerCase() !== KILO_CI_BOT_PAYER_ORGANIZATION_ID
+  ) {
+    return NextResponse.json({ error: 'insufficient_scope' }, { status: 403, headers });
+  }
+  const auth = await getGatewayUserFromAuth(request.headers, bearer);
+  if (!auth.user) {
+    auth.authFailedResponse.headers.set('Cache-Control', headers['Cache-Control']);
+    return auth.authFailedResponse;
+  }
+  // The CI grant is member-only in Cloud too: an owner/admin (or inherited) membership of the
+  // payer organization is not the direct `member` role the bot was provisioned with.
+  try {
+    const [membership] = await readDb
+      .select({ role: organization_memberships.role })
+      .from(organization_memberships)
+      .where(
+        and(
+          eq(organization_memberships.organization_id, bearer.organizationId),
+          eq(organization_memberships.kilo_user_id, auth.user.id)
+        )
+      )
+      .limit(1);
+    if (membership?.role !== 'member') {
+      return NextResponse.json({ error: 'insufficient_scope' }, { status: 403, headers });
+    }
+  } catch {
+    return NextResponse.json({ error: 'CI bot catalog unavailable' }, { status: 503, headers });
+  }
+  try {
+    const result = await loadAvailableModelsForOrganization({
+      userId: auth.user.id,
+      organizationId: bearer.organizationId,
+      audience: 'member',
+      allowNonMember: false,
+      headersList: request.headers,
+      fromDb: readDb,
+    });
+    return NextResponse.json(
+      { ...result, data: await addAutoRoutingModels(result.data) },
+      { headers }
+    );
+  } catch {
+    return NextResponse.json({ error: 'CI bot catalog unavailable' }, { status: 503, headers });
+  }
 }
 
 async function handleRuntimeCatalog(
@@ -93,6 +198,9 @@ export async function handleOrganizationModelsRequest(
   }
   if (isRuntimeCatalogAttempt(request.headers.get('authorization'))) {
     return handleRuntimeCatalog(request, organizationId, audience.data);
+  }
+  if (isCiBotCatalogAttempt(request.headers.get('authorization'))) {
+    return handleCiBotCatalog(request, organizationId, audience.data);
   }
   const bot = await authorizeBotCatalog(request, {
     kind: 'organization',

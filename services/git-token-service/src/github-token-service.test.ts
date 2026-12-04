@@ -34,6 +34,12 @@ function createTokenCache() {
   };
 }
 
+function expectNoUpstreamDetail(error: unknown, values: string[]) {
+  expect(error).not.toHaveProperty('cause');
+  const fields = JSON.stringify(error, Object.getOwnPropertyNames(error as object));
+  for (const value of values) expect(fields).not.toContain(value);
+}
+
 describe('GitHubTokenService', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
@@ -527,8 +533,8 @@ describe('GitHubTokenService', () => {
         rejectionProvenance: status === 404 ? 'installation_token_http404' : undefined,
         message: 'Failed to generate GitHub installation token',
       });
-      expect(error).not.toHaveProperty('cause');
-      expect(JSON.stringify({ error, logs: consoleError.mock.calls })).not.toContain(secret);
+      expectNoUpstreamDetail(error, [secret, message]);
+      expect(JSON.stringify(consoleError.mock.calls)).not.toContain(secret);
       expect(consoleError).toHaveBeenCalledOnce();
       expect(consoleError).toHaveBeenCalledWith(
         JSON.stringify({
@@ -630,6 +636,7 @@ describe('GitHubTokenService', () => {
 
     expect(error).toBeInstanceOf(GitHubTokenGenerationError);
     expect((error as Error).message).toBe('Failed to generate GitHub installation token');
+    expectNoUpstreamDetail(error, [repositoryName, secret, message]);
     expect(JSON.stringify(consoleError.mock.calls)).not.toContain(repositoryName);
     expect(JSON.stringify(consoleError.mock.calls)).not.toContain(secret);
     expect(consoleError).toHaveBeenCalledWith(
@@ -678,8 +685,8 @@ describe('GitHubTokenService', () => {
         reason: undefined,
         message: 'Failed to generate GitHub installation token',
       });
-      expect(error).not.toHaveProperty('cause');
-      expect(JSON.stringify({ error, logs: consoleError.mock.calls })).not.toContain('secret-');
+      expectNoUpstreamDetail(error, ['secret-provider-detail', 'secret-token']);
+      expect(JSON.stringify(consoleError.mock.calls)).not.toContain('secret-');
     }
   );
 

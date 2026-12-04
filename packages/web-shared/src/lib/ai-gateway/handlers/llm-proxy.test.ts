@@ -966,13 +966,15 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
         expect((await send(randomUUID())).status).toBe(200);
         expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
           kiloUserId: user.id,
+          organizationId: undefined,
         });
         expect((await send(revokedGrantId)).status).toBe(401);
       });
     });
 
-    it('routes CIMD inference through the organization’s Auto and custom router', async () => {
-      await runWithDualMode(async () => {
+    it.each([false, true])(
+      'routes and bills CIMD Organization Auto to the signed payer (header present: %s)',
+      async withHeader => runWithDualMode(async () => {
         const organizationId = randomUUID();
         const pick = 'openai/gpt-4o';
         const router: CustomRouterDefinition = {
@@ -1022,11 +1024,12 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
             ...target,
             sub: user.id,
             client_id: 'https://client.example.com/oauth/client.json',
+            org: organizationId,
           });
           const response = await handleLlmProxyRequest(
             makeRequest(makeBody(autoModel), {
               authorization: `Bearer ${bearer}`,
-              'x-kilocode-organizationid': organizationId,
+              ...(withHeader && { 'x-kilocode-organizationid': organizationId.toUpperCase() }),
               'x-kilocode-mode': 'code',
             })
           );
@@ -1037,8 +1040,32 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
           });
           expect(mockedUpstreamRequest.mock.calls[0]?.[0].body.model).toBe(pick);
         });
-      });
-    });
+      })
+    );
+
+    it.each([false, true])(
+      'refuses a CIMD request that names another payer (org-bound token: %s)',
+      async orgBound => {
+        await runWithDualMode(async () => {
+          const bearer = await fixture.token({
+            ...target,
+            sub: user.id,
+            client_id: 'https://client.example.com/oauth/client.json',
+            ...(orgBound && { org: randomUUID() }),
+          });
+          const response = await handleLlmProxyRequest(
+            makeRequest(makeBody(model), {
+              authorization: `Bearer ${bearer}`,
+              'x-kilocode-organizationid': randomUUID(),
+            })
+          );
+          expect(response.status).toBe(403);
+          await expect(response.json()).resolves.toMatchObject({ error: 'org_mismatch' });
+          expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+          expect(mockedAccountForMicrodollarUsage).not.toHaveBeenCalled();
+        });
+      }
+    );
 
     it('checks the balance and charges personal delegated inference to the subject', async () => {
       await runWithDualMode(async () => {

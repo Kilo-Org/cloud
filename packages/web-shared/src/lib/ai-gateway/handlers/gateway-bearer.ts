@@ -39,6 +39,7 @@ export type GatewayBearer =
   | { kind: 'legacy' }
   | { kind: 'legacy-in-dual' }
   | { kind: 'uts'; subject: string; boundOrganizationId?: string }
+  | { kind: 'uts-cimd'; subject: string; organizationId: string | null }
   | { kind: 'uts-ci'; subject: string; organizationId: string }
   | { kind: 'uts-watch'; subject: string; organizationId: string }
   | { kind: 'uts-ci-bot'; subject: string; organizationId: string }
@@ -304,6 +305,14 @@ async function authorizePresentedBearer(
   }
   if (bearer.kind === 'uts-benchmark') {
     return getGatewayUtsAccount(bearer.subject, bearer.organizationId, BENCHMARK_BOT_REFUSAL);
+  }
+  if (bearer.kind === 'uts-cimd') {
+    const requested = headers.get(ORGANIZATION_ID_HEADER);
+    const organizationId = bearer.organizationId?.toLowerCase();
+    if (requested !== null && requested.toLowerCase() !== organizationId) {
+      return refuse({ status: 403, error: 'org_mismatch', reason: 'org_in_token' });
+    }
+    return getGatewayUtsAccount(bearer.subject, organizationId);
   }
   if (bearer.kind === 'uts') {
     const requested = headers.get(ORGANIZATION_ID_HEADER) ?? undefined;

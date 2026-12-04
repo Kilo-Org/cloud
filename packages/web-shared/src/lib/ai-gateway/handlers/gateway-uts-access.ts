@@ -393,16 +393,15 @@ export async function decideGatewayUtsAccess(
     return { kind: 'uts-ci', subject, organizationId: payerOrganizationId } as const;
   }
   // The issuer's canonical HTTPS client IDs name consent-based CIMD clients.
+  const cimd = actor === null && clientId.startsWith('https://');
   if (
     !scopeEntry ||
-    (actor === null &&
-      !scopeEntry.allowedClients.some(client =>
-        client === THIRD_PARTY_CLIENTS ? clientId.startsWith('https://') : client === clientId
-      ))
+    (actor === null && !scopeEntry.allowedClients.includes(cimd ? THIRD_PARTY_CLIENTS : clientId))
   ) {
     return insufficientScope('client_not_allowed');
   }
   if (claims.exp - claims.iat > scopeEntry.maxLifetimeSeconds) return insufficientScope('lifetime');
+  if (cimd) return { kind: 'uts-cimd', subject, organizationId: org } as const;
   if (actor === null && org !== null) {
     return { kind: 'refused', status: 403, error: 'org_mismatch', reason: 'org_in_token' } as const;
   }

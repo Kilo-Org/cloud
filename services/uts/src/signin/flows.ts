@@ -563,9 +563,9 @@ export async function finishFlow(
     return withCleared(upstreamFailurePage(identity.failure.kind === 'retryable', null));
   }
   let expectedAccount: string | undefined;
-  if (flow?.intent === 'sign_in') {
-    const proved = identity.identity;
-    const email = proved.emailProven ? proved.email ?? undefined : undefined;
+  const proved = identity.identity;
+  const email = proved.emailProven ? proved.email ?? undefined : undefined;
+  if (flow?.intent === 'sign_in' && (resolve !== undefined || email !== undefined)) {
     try {
       const local = await methods.store(store => store.localSignInOwner(provider, proved.subject, email));
       if (resolve === undefined) {

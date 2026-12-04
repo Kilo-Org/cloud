@@ -926,6 +926,7 @@ describe('schemas', () => {
     );
     expect(result.rows).toEqual([
       { schema: 'uts', grantee: 'uts_app', privilege: 'USAGE' },
+      { schema: 'uts', grantee: 'uts_import', privilege: 'USAGE' },
       { schema: 'uts', grantee: 'uts_pat', privilege: 'USAGE' },
       { schema: 'uts_read', grantee: 'uts_reader', privilege: 'USAGE' },
     ]);

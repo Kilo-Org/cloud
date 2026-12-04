@@ -262,7 +262,7 @@ it('adopts an exact overlapping method and republishes subject revocation for ea
     ...first.verified_identities[0], provider: 'github', provider_subject: github,
   }] })).toMatchObject({ outcome: 'imported' });
   await owner.query(`insert into uts.sign_in_methods (account_id, provider, provider_subject)
-    values ($1, 'google', $1), ($1, 'discord', $1)`, [subject]);
+    values ($1, 'google', $2), ($1, 'discord', $2)`, [subject, subject]);
   expect(await write({ ...first, source_version: 101, verified_identities: [...first.verified_identities, {
     ...first.verified_identities[0], provider: 'github', provider_subject: github,
   }] })).toMatchObject({ outcome: 'imported' });

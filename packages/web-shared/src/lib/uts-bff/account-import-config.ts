@@ -1,5 +1,6 @@
 import { AccountCheckRequestSchema } from '@kilocode/uts-contracts';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
+import { utsBrowserSessionEnvironment } from './browser-session-config';
 
 export type UtsImportScope = { mode: 'all' } | { mode: 'canary'; userId: string };
 export type UtsImportScan = (UtsImportScope | { mode: 'dry-run' }) & { scan: string };
@@ -10,7 +11,7 @@ const off: UtsImportConfig = { scan: null, drain: null };
 export function webAccountCopyEnabled(
   env: Readonly<Record<string, string | undefined>> = process.env
 ): boolean {
-  return env.UTS_WEB_ACCOUNT_COPY === 'on';
+  return env.UTS_WEB_ACCOUNT_COPY === 'on' || utsBrowserSessionEnvironment(env) !== null;
 }
 
 export function getWebCopyRpId(): string {

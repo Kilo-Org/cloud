@@ -286,6 +286,34 @@ describe('provider routes', () => {
     expect(calls).toEqual([]);
   });
 
+  it.each(['uts', 'web'] as const)('prompts on a verified %s mailbox collision with Web copy disabled', async owner => {
+    const state = 'S'.repeat(43);
+    const flowCookie = flowCookieName(await sha256(state));
+    const email = 'matched-user@example.test';
+    const { methods, calls } = methodsWith({
+      readFlow: async () => ({ intent: 'sign_in', returnTo: webReturnTo(), connection: null }),
+      localSignInOwner: async () => ({ emailInUse: owner === 'uts' }),
+    });
+    const collision = vi.fn(async () => true);
+    const response = await finishFlow(
+      new Request(`${ISSUER}/signin/oauth/google/callback`, {
+        headers: { Cookie: `${flowCookie}=${'B'.repeat(43)}` },
+      }),
+      { ...methods, config: { ...methods.config, webBrowserSignIn: false }, checkWebEmailCollision: collision },
+      'google',
+      state,
+      async () => ({ status: 'ok', identity: { subject: 'unknown-google-subject', email,
+        emailProven: true, workosConnectionId: null, workosOrganizationId: null } })
+    );
+    expect(response.status).toBe(409);
+    const html = await response.text();
+    expect(html).toContain('an email link to m…@example.test');
+    expect(html).not.toContain(email);
+    expect(calls).toEqual([]);
+    if (owner === 'uts') expect(collision).not.toHaveBeenCalled();
+    else expect(collision).toHaveBeenCalledExactlyOnceWith(email);
+  });
+
   it('turns a stored query-form device return path into a continuation at the callback', async () => {
     // A flow started before return paths to the device page lost their query stored the code.
     const state = 'S'.repeat(43);

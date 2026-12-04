@@ -299,15 +299,6 @@ describe('provider sign-in', () => {
     expect(methods.rowCount).toBe(0);
   });
 
-  it('refuses to link when several accounts hold the address', async () => {
-    const email = address();
-    await accountWithEmail(email);
-    await accountWithEmail(email);
-    expect(await signIn('google', { email, emailProven: true })).toMatchObject({
-      outcome: 'link_required',
-    });
-  });
-
   it('creates no account for an unproven or missing address', async () => {
     expect(await signIn('anthropic', { email: address(), emailProven: false })).toMatchObject({
       outcome: 'email_unverified',
@@ -320,7 +311,10 @@ describe('provider sign-in', () => {
   it('refuses a blocked account', async () => {
     const email = address();
     const accountId = await accountWithEmail(email, 'blocked');
-    expect(await signIn('google', { email, emailProven: true })).toMatchObject({
+    const subject = randomUUID();
+    await owner.query(`insert into uts.sign_in_methods (account_id, provider, provider_subject)
+      values ($1, 'google', $2)`, [accountId, subject]);
+    expect(await signIn('google', { subject, email, emailProven: true })).toMatchObject({
       outcome: 'account_blocked',
     });
     expect(await auditTypes(accountId)).toEqual(['ai.kilo.uts.sign_in.denied']);

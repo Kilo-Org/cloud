@@ -10,6 +10,7 @@ import { recordBrowserSignIn, recordDeviceSignIn } from '../../src/notices/sign-
 import { identityStoreNotices, type FinishInput } from '../../src/notices/store';
 import { StatementFeedEntriesSchema } from '../../src/revocation/entries';
 import { feedEntriesOfTransaction, liveFeedEntries } from '../../src/revocation/store';
+import { identityStoreSubjects } from '../../src/subjects/store';
 import { TestDatabase, insertAudit, sqlStateOf } from './harness';
 const accountId = 'oauth/feed-differential';
 const noticeId = 'f131d879-db37-46bf-8cf0-0bc136467dda';
@@ -408,7 +409,18 @@ it('matches sign-in history, new-network notices and bounded retention against t
           ${browser.userAgent}, ${browser.clientIp}, now(), now() + interval '1 hour',
           now() + interval '1 day') RETURNING id
       `);
-        if (!legacy) await recordBrowserSignIn(tx, { ...browser, id });
+        if (!legacy) {
+          await recordBrowserSignIn(tx, { ...browser, id });
+          await writeAuditEvent(tx, {
+            environment: 'development',
+            type: 'ai.kilo.uts.session.created',
+            classUid: 3002,
+            activityId: 1,
+            outcome: 'success',
+            accountId,
+            attributes: { method: 'oauth', sessionKind: 'browser', sessionId: id },
+          });
+        }
       });
       await sessionWriter.transaction(async tx => {
         const {
@@ -420,19 +432,35 @@ it('matches sign-in history, new-network notices and bounded retention against t
         RETURNING id
       `);
         const dpopJkt = Buffer.alloc(32, 3);
-        await tx.execute(sql`
+        const {
+          rows: [grant],
+        } = await tx.execute<{ id: string }>(sql`
         INSERT INTO uts.refresh_grants (account_id, device_session_id, client_id, client_class,
           token_hash, dpop_jkt, allowed_scopes, idle_expires_at, expires_at)
         VALUES (${accountId}, ${id}, 'kilo-cli', 'desktop', ${Buffer.alloc(32, 4)}, ${dpopJkt},
-          '{gateway:models.read}', now() + interval '1 hour', now() + interval '1 day')
+          '{gateway:models.read}', now() + interval '1 hour', now() + interval '1 day') RETURNING id
       `);
-        if (!legacy)
+        if (!legacy) {
           await recordDeviceSignIn(tx, {
             accountId,
             deviceSessionId: id,
             dpopJkt,
             parentGrantId: null,
           });
+          await writeAuditEvent(tx, {
+            environment: 'development',
+            type: 'ai.kilo.uts.grant.created',
+            classUid: 3002,
+            activityId: 1,
+            outcome: 'success',
+            accountId,
+            attributes: {
+              grantId: grant.id,
+              grantType: 'authorization_code',
+              clientKind: 'first_party',
+            },
+          });
+        }
       });
       for (const name of ['known_devices', 'known_networks', 'notices', 'sign_ins']) {
         expect(await sqlStateOf(() => app.query(`DELETE FROM uts.${name}`))).toBe('23514');
@@ -518,13 +546,29 @@ it('keeps live revocations monotonic and requires a covering unblock before shor
     await expect(
       new IdentityStore(app).transaction(tx => tx.execute(shorten))
     ).rejects.toMatchObject({ sqlState: '23514' });
-    await new IdentityStore(app).transaction(async tx => {
-      await tx.execute(sql`INSERT INTO uts.revocations (kind, subject_id, feed_expires_at)
-        VALUES ('unblocked_account', ${accountId}, now() + interval '20 minutes')`);
-      const result = await tx.execute(shorten);
-      expect(result.rowCount).toBe(1);
-      const entries = await feedEntriesOfTransaction(tx);
-      expect(entries.map(entry => entry.kind)).toEqual(['blocked_account', 'unblocked_account']);
-      expect(entries[1].expiresAt - entries[0].expiresAt).toBe(600_000);
+    await expect(
+      new IdentityStore(app).transaction(async tx => {
+        await tx.execute(sql`INSERT INTO uts.revocations (kind, subject_id, feed_expires_at)
+          VALUES ('unblocked_account', ${accountId}, now() + interval '20 minutes')`);
+        await tx.execute(shorten);
+      })
+    ).rejects.toMatchObject({ sqlState: '23514' });
+    await owner.query(
+      "UPDATE uts.accounts SET status = 'blocked', blocked_at = now() - interval '61 seconds' WHERE id = $1",
+      [accountId]
+    );
+    const result = await identityStoreSubjects(new IdentityStore(app)).applyOperation({
+      environment: 'development',
+      workload: 'web',
+      operation: 'unblock',
+      operationId: 'c35fe7f3-d5db-4a21-983f-01054f960add',
+      actor: 'system:test',
+      reason: 'access_unblock',
+      sourceVersion: 1,
+      subject: accountId,
     });
+    if (result.outcome !== 'applied') throw new Error('expected authority unblock');
+    const entries = result.feedEntries.toSorted((a, b) => a.kind.localeCompare(b.kind));
+    expect(entries.map(entry => entry.kind)).toEqual(['blocked_account', 'unblocked_account']);
+    expect(entries[1].expiresAt - entries[0].expiresAt).toBe(600_000);
   }));

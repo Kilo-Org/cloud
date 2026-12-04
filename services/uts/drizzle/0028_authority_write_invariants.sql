@@ -223,6 +223,15 @@ BEGIN
           WHERE effect.intent_id = hold.intent_id AND effect.operation_id = receipt.operation_id
             AND effect.settled_result IS NOT NULL))
     ) AND (
+      (audit.event_type = 'ai.kilo.uts.subject.status_version_advanced'
+        AND receipt.source_version = NEW.status_version AND NEW.status_version > OLD.status_version
+        AND (NEW.status, NEW.blocked_at, NEW.revoked_before, NEW.credential_recovery_required)
+          IS NOT DISTINCT FROM (OLD.status, OLD.blocked_at, OLD.revoked_before, OLD.credential_recovery_required)
+        AND ((receipt.operation = 'unblock' AND NEW.status = 'active'
+            AND audit.event #>> '{data,attributes,reason}' = 'access_unblock')
+          OR (receipt.operation = 'revoke' AND NEW.status = 'blocked'
+            AND audit.event #>> '{data,attributes,reason}' = 'access_block')))
+      OR
       (receipt.operation = 'unblock' AND audit.event_type = 'ai.kilo.uts.subject.unblocked'
         AND audit.event #>> '{data,attributes,reason}' = 'access_unblock'
         AND receipt.source_version = NEW.status_version AND NOT NEW.credential_recovery_required
@@ -517,3 +526,175 @@ $$;
 CREATE TRIGGER revocations_guard_operator_key BEFORE INSERT OR UPDATE ON uts.revocations
 FOR EACH ROW WHEN (current_user <> 'uts_owner' AND NEW.kind = 'kid')
 EXECUTE FUNCTION uts.guard_operator_key_revocation();
+--> statement-breakpoint
+
+CREATE FUNCTION uts.guard_unblock_feed_evidence() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  IF NEW.feed_expires_at <> now() + interval '20 minutes' OR NOT EXISTS (
+    SELECT 1 FROM uts.subject_operations AS receipt
+    JOIN uts.accounts AS account ON account.id = receipt.target AND account.status_version = receipt.source_version
+    JOIN uts.audit_events AS audit ON audit.account_id = receipt.target AND audit.created_at = now()
+      AND audit.txid = pg_current_xact_id() AND audit.event_type = 'ai.kilo.uts.subject.unblocked'
+      AND audit.event #>> '{data,attributes,operationId}' = receipt.operation_id::text
+      AND audit.event #>> '{data,attributes,reason}' = 'access_unblock'
+    WHERE receipt.target = NEW.subject_id AND receipt.operation = 'unblock' AND receipt.created_at = now()
+      AND (account.status = 'active' OR EXISTS (
+        SELECT 1 FROM uts.authority_holds AS hold JOIN uts.authority_hold_effects AS effect USING (intent_id)
+        WHERE hold.subject = account.id AND hold.state = 'prepared' AND hold.saved_status = 'active'
+          AND effect.operation_id = receipt.operation_id AND effect.settled_result IS NOT NULL))
+  ) THEN
+    RAISE EXCEPTION 'unblock feed requires its account authority operation' USING ERRCODE = '23514';
+  END IF;
+  RETURN NULL;
+END
+$$;
+--> statement-breakpoint
+CREATE CONSTRAINT TRIGGER revocations_guard_unblock AFTER INSERT OR UPDATE ON uts.revocations
+DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (current_user <> 'uts_owner' AND NEW.kind = 'unblocked_account')
+EXECUTE FUNCTION uts.guard_unblock_feed_evidence();
+--> statement-breakpoint
+
+CREATE FUNCTION uts.guard_sign_in_history_source() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  source_device bytea;
+  source_network text := uts.network_key(NEW.client_ip, NEW.asn);
+  device_is_new boolean;
+  network_is_new boolean;
+BEGIN
+  IF NEW.session_kind = 'browser' THEN
+    SELECT session.device_key_hash INTO source_device FROM uts.browser_sessions AS session
+    JOIN uts.audit_events AS audit ON audit.account_id = session.account_id AND audit.created_at = now()
+      AND audit.txid = pg_current_xact_id() AND audit.event_type = 'ai.kilo.uts.session.created'
+      AND audit.event #>> '{data,attributes,sessionId}' = session.id::text
+      AND audit.event #>> '{data,outcome}' = 'success'
+    WHERE session.id = NEW.browser_session_id AND session.account_id = NEW.account_id
+      AND session.created_at = now() AND session.token_hash IS NOT NULL AND NEW.platform IS NULL
+      AND (NEW.amr, NEW.device_label, NEW.client_ip, NEW.asn, NEW.country, NEW.city) IS NOT DISTINCT FROM
+        (session.amr, nullif(left(session.user_agent, 128), ''), session.client_ip, session.asn, session.country, session.city);
+  ELSE
+    SELECT grant_row.dpop_jkt INTO source_device FROM uts.device_sessions AS session
+    JOIN uts.refresh_grants AS grant_row ON grant_row.device_session_id = session.id
+      AND grant_row.account_id = session.account_id AND grant_row.parent_grant_id IS NULL AND grant_row.created_at = now()
+    JOIN uts.audit_events AS audit ON audit.account_id = session.account_id AND audit.created_at = now()
+      AND audit.txid = pg_current_xact_id() AND audit.event_type = 'ai.kilo.uts.grant.created'
+      AND audit.event #>> '{data,attributes,grantId}' = grant_row.id::text
+      AND audit.event #>> '{data,outcome}' = 'success'
+    WHERE session.id = NEW.device_session_id AND session.account_id = NEW.account_id AND session.created_at = now()
+      AND (NEW.amr, NEW.device_label, NEW.platform, NEW.client_ip, NEW.asn, NEW.country, NEW.city) IS NOT DISTINCT FROM
+        (session.amr, session.device_label, session.platform, session.client_ip, session.asn, session.country, session.city);
+  END IF;
+  IF NOT FOUND OR EXISTS (
+    SELECT 1 FROM uts.sign_ins AS history WHERE history.account_id = NEW.account_id AND history.id <> NEW.id
+      AND (history.browser_session_id = NEW.browser_session_id OR history.device_session_id = NEW.device_session_id)
+  ) THEN
+    RAISE EXCEPTION 'sign-in history requires a matching new audited session' USING ERRCODE = '23514';
+  END IF;
+
+  device_is_new := source_device IS NULL OR (SELECT known.first_seen_at = now() FROM uts.known_devices AS known
+    WHERE known.account_id = NEW.account_id AND known.device_key = source_device AND known.last_seen_at = now());
+  network_is_new := source_network IS NOT NULL AND (SELECT known.first_seen_at = now() FROM uts.known_networks AS known
+    WHERE known.account_id = NEW.account_id AND known.network_key = source_network AND known.last_seen_at = now());
+  IF (NEW.new_device, NEW.new_network) IS DISTINCT FROM (device_is_new, network_is_new) THEN
+    RAISE EXCEPTION 'sign-in history must preserve device and network novelty' USING ERRCODE = '23514';
+  END IF;
+  IF NEW.notice_id IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM uts.notices AS notice WHERE notice.id = NEW.notice_id AND notice.account_id = NEW.account_id
+      AND notice.created_at = now() AND notice.kind = 'new_device_network'
+  ) THEN
+    RAISE EXCEPTION 'sign-in history requires its own new-device notice' USING ERRCODE = '23514';
+  END IF;
+  RETURN NULL;
+END
+$$;
+--> statement-breakpoint
+CREATE CONSTRAINT TRIGGER sign_ins_guard_source AFTER INSERT ON uts.sign_ins
+DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (current_user <> 'uts_owner')
+EXECUTE FUNCTION uts.guard_sign_in_history_source();
+--> statement-breakpoint
+
+CREATE FUNCTION uts.guard_known_sign_in_source() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  observed boolean;
+BEGIN
+  IF TG_TABLE_NAME = 'known_devices' THEN
+    SELECT EXISTS (
+      SELECT 1 FROM uts.sign_ins AS history
+      LEFT JOIN uts.browser_sessions AS browser ON browser.id = history.browser_session_id
+      LEFT JOIN uts.refresh_grants AS grant_row ON grant_row.device_session_id = history.device_session_id
+        AND grant_row.account_id = history.account_id AND grant_row.parent_grant_id IS NULL AND grant_row.created_at = now()
+      WHERE history.account_id = NEW.account_id AND history.signed_in_at = now()
+        AND NEW.device_key = coalesce(browser.device_key_hash, grant_row.dpop_jkt)
+    ) INTO observed;
+  ELSE
+    SELECT EXISTS (
+      SELECT 1 FROM uts.sign_ins AS history WHERE history.account_id = NEW.account_id AND history.signed_in_at = now()
+        AND NEW.network_key = uts.network_key(history.client_ip, history.asn)
+    ) INTO observed;
+  END IF;
+  IF NOT observed THEN
+    RAISE EXCEPTION 'known device or network requires its matching current sign-in' USING ERRCODE = '23514';
+  END IF;
+  RETURN NULL;
+END
+$$;
+--> statement-breakpoint
+CREATE CONSTRAINT TRIGGER known_devices_guard_source AFTER INSERT OR UPDATE ON uts.known_devices
+DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (current_user <> 'uts_owner')
+EXECUTE FUNCTION uts.guard_known_sign_in_source();
+--> statement-breakpoint
+CREATE CONSTRAINT TRIGGER known_networks_guard_source AFTER INSERT OR UPDATE ON uts.known_networks
+DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (current_user <> 'uts_owner')
+EXECUTE FUNCTION uts.guard_known_sign_in_source();
+--> statement-breakpoint
+
+CREATE FUNCTION uts.guard_security_notice_source() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  IF (CASE NEW.kind
+    WHEN 'new_device_network' THEN EXISTS (
+      SELECT 1 FROM uts.sign_ins AS history
+      LEFT JOIN uts.device_sessions AS device ON device.id = history.device_session_id
+      WHERE history.notice_id = NEW.id AND history.account_id = NEW.account_id AND history.signed_in_at = now()
+        AND NEW.details = jsonb_strip_nulls(jsonb_build_object(
+          'sessionKind', history.session_kind, 'deviceKind', coalesce(device.client_class::text, 'browser'),
+          'country', history.country, 'city', history.city, 'methods', history.amr)))
+    WHEN 'sign_in_method_changed' THEN EXISTS (
+      SELECT 1 FROM uts.audit_events AS audit JOIN uts.subject_operations AS receipt
+        ON receipt.operation_id::text = audit.event #>> '{data,attributes,operationId}'
+      WHERE audit.event_id = NEW.audit_event_id AND audit.account_id = NEW.account_id AND audit.created_at = now()
+        AND audit.txid = pg_current_xact_id() AND audit.event_type = 'ai.kilo.uts.credential_removal.synced'
+        AND audit.event #>> '{data,attributes,removed}' = 'true'
+        AND receipt.target = NEW.account_id AND receipt.operation = 'credential_removal_sync' AND receipt.created_at = now()
+        AND NEW.details = jsonb_build_object('method', audit.event #>> '{data,attributes,method}', 'change', 'removed'))
+    WHEN 'third_party_client_approved' THEN EXISTS (
+      SELECT 1 FROM uts.audit_events AS audit JOIN uts.third_party_consents AS consent
+        ON consent.id::text = audit.event #>> '{data,attributes,consentId}' AND consent.account_id = NEW.account_id
+      WHERE audit.event_id = NEW.audit_event_id AND audit.account_id = NEW.account_id AND audit.created_at = now()
+        AND audit.txid = pg_current_xact_id() AND audit.event_type = 'ai.kilo.uts.consent.granted'
+        AND consent.granted_at = now()
+        AND NEW.details = jsonb_build_object('clientId', audit.event #>> '{data,attributes,clientId}'))
+    WHEN 'bot_key_flagged' THEN EXISTS (
+      SELECT 1 FROM uts.org_memberships AS member
+      WHERE member.account_id = NEW.account_id AND member.status = 'active' AND member.role IN ('owner', 'admin')
+        AND member.org_id::text = lower(NEW.details ->> 'org')
+        AND (SELECT count(*) FROM uts.org_bot_keys AS key JOIN uts.audit_events AS audit
+          ON audit.created_at = now() AND audit.txid = pg_current_xact_id()
+            AND audit.event_type = 'ai.kilo.uts.bot_key.flagged'
+            AND audit.event #>> '{data,attributes,botKeyId}' = key.id::text
+            AND audit.event #>> '{data,attributes,stopsAt}' = NEW.details ->> 'stopsAt'
+          WHERE key.org_id = member.org_id AND key.status = 'flagged' AND key.flagged_at = now()
+        )::text = NEW.details ->> 'flaggedKeys' AND NEW.details ->> 'flaggedKeys' <> '0')
+    ELSE false
+  END) THEN
+    RETURN NULL;
+  END IF;
+  RAISE EXCEPTION 'security notice requires its matching security event' USING ERRCODE = '23514';
+END
+$$;
+--> statement-breakpoint
+CREATE CONSTRAINT TRIGGER notices_guard_source AFTER INSERT ON uts.notices
+DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (current_user <> 'uts_owner')
+EXECUTE FUNCTION uts.guard_security_notice_source();

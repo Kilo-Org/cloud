@@ -364,6 +364,36 @@ describe('sign-in recording and new-device-and-network detection', () => {
       )
     ).toBe('42501');
   });
+
+  it('refuses security history and trusted sign-in keys without a matching new audited session', async () => {
+    const accountId = await insertAccount(owner);
+    const sessionId = await browserSignIn(accountId, null, BERLIN);
+    await expect(
+      app.query(
+        `INSERT INTO uts.sign_ins (account_id, session_kind, browser_session_id, amr,
+           new_device, new_network)
+         VALUES ($1, 'browser', $2, '{oauth}', false, false)`,
+        [accountId, sessionId]
+      )
+    ).rejects.toThrow('sign-in history requires a matching new audited session');
+    await expect(
+      app.query(
+        `INSERT INTO uts.known_devices (account_id, device_key, first_seen_at, last_seen_at)
+         VALUES ($1, $2, now(), now())`,
+        [accountId, randomHash()]
+      )
+    ).rejects.toThrow('known device or network requires its matching current sign-in');
+    await expect(
+      app.query("UPDATE uts.known_networks SET last_seen_at = now() WHERE account_id = $1", [
+        accountId,
+      ])
+    ).rejects.toThrow('known device or network requires its matching current sign-in');
+    await expect(
+      app.query("INSERT INTO uts.notices (account_id, kind) VALUES ($1, 'new_device_network')", [
+        accountId,
+      ])
+    ).rejects.toThrow('security notice requires its matching security event');
+  });
 });
 
 describe('notice delivery statements', () => {

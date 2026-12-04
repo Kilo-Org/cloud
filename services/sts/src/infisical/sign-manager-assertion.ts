@@ -12,7 +12,12 @@ export function signManagerAssertion(
   principal: ManagerPrincipal = 'refresher'
 ): Promise<string> {
   const now = Date.now();
-  const identity = { jti: crypto.randomUUID(), issuedAt: Math.floor(now / 1000), principal };
+  const issuedAt = Math.floor(now / 1000);
+  const jti = crypto.randomUUID();
+  // A pre-PR2 `SignerDO` validates the payload as a strict `{ jti, issuedAt }`: the refresher's
+  // call must stay exactly that during version skew and rollback, so only the minting one names
+  // its principal (README "Cloudflare deploy tokens").
+  const identity = principal === 'refresher' ? { jti, issuedAt } : { jti, issuedAt, principal };
   return withDORetry(
     () => getSignerStub(env, config),
     stub => stub.signManagerAssertion(identity),

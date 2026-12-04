@@ -76,6 +76,13 @@ export const EnvVarsSchema = z.object({
    * "Cloudflare deploy tokens").
    */
   MINTING_MANAGER_IDENTITY_ID: z.union([z.literal(''), z.string().min(1)]),
+  /**
+   * Whether the deploy-token object logs in as `MINTING_MANAGER_IDENTITY_ID`. `off` keeps it on
+   * the refresher identity while `SignerDO` already signs for the minting one, so a deploy that
+   * stages the id changes no login; a later deploy flips this to `on`. `on` with an empty id is
+   * refused (README "Cloudflare deploy tokens").
+   */
+  MINTING_MANAGER_IDENTITY_MODE: z.enum(['off', 'on']).default('off'),
   DO_JURISDICTION: z.enum(['eu', 'none']),
   TOKEN_SIGNING_KIDS_REVOKED: RevokedKidsSchema,
   /**
@@ -101,6 +108,9 @@ export const EnvVarsSchema = z.object({
  */
 export type ManagerPrincipal = 'refresher' | 'minting';
 
+/** Whether the deploy-token object logs in as its own `minting` identity. */
+export type MintingIdentityMode = 'off' | 'on';
+
 /** The claims Infisical JWT Auth checks on the login JWT; every value is exact (design 4.2). */
 export type ManagerLoginClaims = {
   issuer: string;
@@ -124,8 +134,14 @@ export type StsConfig = {
   jurisdiction: 'eu' | 'none';
   /** The refresher identity's login: every folder read but `/ci/minting`. */
   manager: ManagerConfig;
-  /** The deploy-token object's login: the `/ci/minting` read alone. */
+  /**
+   * The deploy-token object's own login, the `/ci/minting` read alone. Staged whenever
+   * `MINTING_MANAGER_IDENTITY_ID` is set, even while `mintingIdentityMode` is `off`, so
+   * `SignerDO` signs for it before any deploy switches the read to it.
+   */
   minting: ManagerConfig;
+  /** Whether the deploy-token object logs in as `minting` rather than the refresher. */
+  mintingIdentityMode: MintingIdentityMode;
   /** Token-signing key ids never used again and dropped from the key set (emergency removal). */
   revokedTokenKids: readonly string[];
   /** The audience `attestGithubRun` verifies with, or null when this environment attests none. */
@@ -155,6 +171,7 @@ export type Env = {
   MANAGER_ENVIRONMENT_SLUG: string;
   MANAGER_IDENTITY_ID: string;
   MINTING_MANAGER_IDENTITY_ID: string;
+  MINTING_MANAGER_IDENTITY_MODE: string;
   DO_JURISDICTION: string;
   TOKEN_SIGNING_KIDS_REVOKED: string;
   MIGRATION_PROXY_AUDIENCE: string;
@@ -206,17 +223,24 @@ export function readConfig(env: Env): StsConfig {
   if (vars.MIGRATION_PROXY_AUDIENCE === vars.STS_ISSUER) {
     throw new Error('MIGRATION_PROXY_AUDIENCE must differ from STS_ISSUER');
   }
+  if (vars.MINTING_MANAGER_IDENTITY_MODE === 'on' && vars.MINTING_MANAGER_IDENTITY_ID === '') {
+    throw new Error(
+      'MINTING_MANAGER_IDENTITY_MODE is on but MINTING_MANAGER_IDENTITY_ID is empty'
+    );
+  }
   const manager = managerConfig(vars, vars.MANAGER_IDENTITY_ID, 'refresher');
   return {
     environment: vars.STS_ENVIRONMENT,
     issuer: vars.STS_ISSUER,
     jurisdiction: vars.DO_JURISDICTION,
     manager,
-    // Empty: one identity and login subject for both reads, the pre-split behavior.
+    // Empty: one identity and login subject for both reads, the pre-split behavior. Non-empty
+    // stages the minting login in `SignerDO` whether the mode below is on or off.
     minting:
       vars.MINTING_MANAGER_IDENTITY_ID === ''
         ? manager
         : managerConfig(vars, vars.MINTING_MANAGER_IDENTITY_ID, 'minting'),
+    mintingIdentityMode: vars.MINTING_MANAGER_IDENTITY_MODE,
     revokedTokenKids: vars.TOKEN_SIGNING_KIDS_REVOKED,
     migrationProxyAudience:
       vars.MIGRATION_PROXY_AUDIENCE === '' ? null : vars.MIGRATION_PROXY_AUDIENCE,

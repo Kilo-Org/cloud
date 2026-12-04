@@ -76,6 +76,8 @@ export class SignerDO extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     const config = readConfig(env);
+    // Both logins from the first deploy that sets MINTING_MANAGER_IDENTITY_ID, before any deploy
+    // switches the deploy-token read to it (README "Cloudflare deploy tokens").
     this.#logins = { refresher: config.manager.login, minting: config.minting.login };
     this.#db = drizzle(ctx.storage, { schema });
     void ctx.blockConcurrencyWhile(async () => {

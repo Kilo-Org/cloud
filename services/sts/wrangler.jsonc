@@ -57,6 +57,8 @@
     // The identity that reads /ci/minting (README "Cloudflare deploy tokens"); empty logs in as
     // MANAGER_IDENTITY_ID with the refresher subject.
     "MINTING_MANAGER_IDENTITY_ID": "",
+    // Whether that read uses the identity above; staged here and flipped in a later deploy.
+    "MINTING_MANAGER_IDENTITY_MODE": "off",
     // Durable Objects hold secret material, so production and staging pin them to the EU.
     "DO_JURISDICTION": "eu",
     // Emergency removal of a service-token signing key: comma list of kids (README runbook).
@@ -116,6 +118,7 @@
         "MANAGER_IDENTITY_ID": "5bb6ddef-1c61-4bb2-ba3f-8af511fed4f4",
         // The identity that reads /ci/minting (README "Cloudflare deploy tokens").
         "MINTING_MANAGER_IDENTITY_ID": "",
+        "MINTING_MANAGER_IDENTITY_MODE": "off",
         "DO_JURISDICTION": "eu",
         "TOKEN_SIGNING_KIDS_REVOKED": "",
         "MIGRATION_PROXY_AUDIENCE": "https://migration-proxy-staging.kiloapps.io",
@@ -155,6 +158,7 @@
         "MANAGER_ENVIRONMENT_SLUG": "local",
         "MANAGER_IDENTITY_ID": "sts-local",
         "MINTING_MANAGER_IDENTITY_ID": "",
+        "MINTING_MANAGER_IDENTITY_MODE": "off",
         // workerd enforces no data residency, so local development keeps objects unscoped.
         "DO_JURISDICTION": "none",
         "TOKEN_SIGNING_KIDS_REVOKED": "",

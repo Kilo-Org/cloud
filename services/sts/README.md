@@ -427,7 +427,8 @@ at the start of each entry.
 | `MANAGER_PROJECT_SLUG` | The same project's slug, which the lease API takes instead of its id. Empty: this environment has no lease, and every lease request answers `unavailable` ([Database leases](#database-leases)). |
 | `MANAGER_ENVIRONMENT_SLUG` | `staging` or `production`. |
 | `MANAGER_IDENTITY_ID` | The Infisical machine identity STS logs in as, one per environment. |
-| `MINTING_MANAGER_IDENTITY_ID` | The Infisical machine identity the deploy-token object reads `/ci/minting` as, one per environment (`sts-minting-production`, `sts-minting-staging`). Empty: those reads log in as `MANAGER_IDENTITY_ID` with the refresher subject, the pre-split behavior ([Cloudflare deploy tokens](#cloudflare-deploy-tokens)). |
+| `MINTING_MANAGER_IDENTITY_ID` | The Infisical machine identity the deploy-token object reads `/ci/minting` as, one per environment (`sts-minting-production`, `sts-minting-staging`). Non-empty: `SignerDO` signs for that identity from the deploy that sets it, even while the mode below is `off`. Empty: those reads log in as `MANAGER_IDENTITY_ID` with the refresher subject, the pre-split behavior ([Cloudflare deploy tokens](#cloudflare-deploy-tokens)). |
+| `MINTING_MANAGER_IDENTITY_MODE` | `off` or `on`: whether the deploy-token object logs in as `MINTING_MANAGER_IDENTITY_ID`. `off` keeps the refresher login while the minting one is already staged, so the id and the switch are separate deploys ([deploy-token cutover](#cloudflare-deploy-tokens)). `on` with an empty id is refused at config load. |
 | `DO_JURISDICTION` | `eu` in production and staging, `none` locally. |
 | `TOKEN_SIGNING_KIDS_REVOKED` | Comma list of service-token signing kids taken out of service; empty by default (runbook above). |
 | `MIGRATION_PROXY_AUDIENCE` | The audience a GitHub job's token for the migration proxy carries, `https://migration-proxy.kiloapps.io` (staging `https://migration-proxy-staging.kiloapps.io`); only `attestGithubRun` verifies with it ([Migration run attestation](#migration-run-attestation)). Empty: this environment attests no run. Must differ from `STS_ISSUER`. |
@@ -2103,7 +2104,10 @@ it stores or resolves anything, a bundle resolves only `/ci/<workload>` (a GitHu
 any policy's `secrets`. The value is never written to storage, a log or an audit row: it lives in
 the object's memory and in the `Authorization` header of its Cloudflare calls. Error details carry
 status codes only, never a response body. Both identities are served by the same `SignerDO` key
-set, and the minting identity's access token is cached in the deploy-token object alone.
+set, and the minting identity's access token is cached in the deploy-token object alone. The login
+follows `MINTING_MANAGER_IDENTITY_MODE`: `SignerDO` prepares the minting login from the first deploy
+that sets `MINTING_MANAGER_IDENTITY_ID`, and the read keeps using the refresher's until a later
+deploy sets the mode to `on` ([cutover](#infisical-setup-per-environment)).
 
 **Audit.** On the `sts:<environment>:deploy-tokens` stream, with flat attributes and never a
 token value or the minting credential: `ai.kilo.sts.deploy_token.minted` (workload, identity,
@@ -2166,9 +2170,24 @@ first; the production deploy policy (step 5) follows the staging proof.
    ([Infisical setup](#infisical-setup-per-environment)); the refresher identity keeps the `/ci/**`
    grant every GitHub policy needs with a deny on `/ci/minting/**`, so its recursive `/ci` read no
    longer carries the value. No other identity, role or person except the break-glass owner may
-   read `/ci/minting`; the STS deploy job's identity reads `/sts-deploy` only. Set
-   `MINTING_MANAGER_IDENTITY_ID` in the same change that adds the deny: a deployed empty value
-   keeps the pre-split login and the deny then breaks minting.
+   read `/ci/minting`; the STS deploy job's identity reads `/sts-deploy` only. The deny lands only
+   after STS serves minting from `sts-minting-<environment>`, and is removed again before a
+   rollback to `MINTING_MANAGER_IDENTITY_MODE=off`: the zero-downtime order is below.
+
+   **Minting identity cutover.** No step may leave a login that the deployed `MINTING_*` pair does
+   not match, in either order of Worker versions:
+   1. Create `sts-minting-{staging,production}` with their roles, set
+      `MINTING_MANAGER_IDENTITY_ID` to the environment's id and keep
+      `MINTING_MANAGER_IDENTITY_MODE="off"`, then deploy. `SignerDO` now signs both logins; the
+      deploy-token object still logs in as the refresher, so a new or old `DeployTokenDO` works
+      against either `SignerDO` version and minting never stops.
+   2. Flip `MINTING_MANAGER_IDENTITY_MODE="on"` and deploy. A new `DeployTokenDO` now logs in as
+      `sts-minting-<environment>` and reads `/ci/minting` with it; confirm a fresh mint succeeds
+      and the Infisical audit log shows `sts-minting-<environment>` reading `/ci/minting`, not the
+      refresher.
+   3. Only then apply the inverted `/ci/minting` deny to `sts-runtime-reader-<environment>`. To
+      roll back, restore that grant first, deploy `MINTING_MANAGER_IDENTITY_MODE="off"`, and keep
+      `MINTING_MANAGER_IDENTITY_ID` set: every order of the two versions still has a working login.
 5. **STS.** `CF_DEPLOY_ACCOUNT_ID` and the pins went in with step 3, in one change with two
    throwaway proof policies. After the staging proof passed, the production deploy policy
    (`ci-deploy-bouncer`) lands in its own change and deploys. The proof policies were removed
@@ -2431,7 +2450,10 @@ and token lifetimes; only its audience and subject differ:
 | Subject | `sts:production:minting` (staging: `sts:staging:minting`) |
 
 Its project role grants `describeSecret` and `readValue` on `/ci/minting` of its own environment,
-and nothing else.
+and nothing else. The identity and `MINTING_MANAGER_IDENTITY_ID` deploy first with
+`MINTING_MANAGER_IDENTITY_MODE=off`; a second deploy flips the mode to `on` once the staging mint
+works, and the refresher's `/ci/minting` deny lands only after that
+([cutover](#infisical-setup-per-environment)).
 
 Every value is exact, with no `*`. STS signs the login JWT (2-minute lifetime, a fresh `jti`) with an
 ECDSA P-256 (`ES256`) key generated inside `SignerDO`; the private half never leaves that object.

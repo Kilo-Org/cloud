@@ -1107,7 +1107,7 @@ describe('the UTS configs themselves', () => {
     expect(mint.env?.staging?.vars?.SIGNIN_APPLE_ENABLED).toBeUndefined();
   });
 
-  it('attests the four shared registrations for account copy, each at its evidence digest', async () => {
+  it('attests the five shared registrations for account copy, each at its evidence digest', async () => {
     const vars = Object.fromEntries(
       Object.entries(
         z.record(z.string(), z.unknown()).parse(configAt(MINT_CONFIG).config.vars)
@@ -1138,11 +1138,12 @@ describe('the UTS configs themselves', () => {
           SIGNIN_ANTHROPIC_ASSERTION_PRIVATE_KEY: 'fixture',
           SIGNIN_OPENAI_CLIENT_SECRET: 'fixture',
           SIGNIN_ANACONDA_CLIENT_SECRET: 'fixture',
+          SIGNIN_LINKEDIN_CLIENT_SECRET: 'fixture',
         },
       })
     );
     const read = await continuity.read();
-    for (const provider of ['apple', 'anthropic', 'openai', 'anaconda'] as const) {
+    for (const provider of ['apple', 'anthropic', 'openai', 'anaconda', 'linkedin'] as const) {
       const digest = createHash('sha256').update(JSON.stringify(evidence[provider])).digest('hex');
       const result = read[provider];
       expect(result).toMatchObject({

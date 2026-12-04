@@ -422,7 +422,10 @@ function readSnapshot(
       const checks = { needsRegistration: false, refreshesPrimary: false, primaryEmail };
       const preserveLegacySubjects = mirror || webAuthorityEnabled();
       for (const row of methods) {
-        if (mirror && row.provider === 'linkedin') continue;
+        // Until LinkedIn is approved, the mirror leaves its methods out as before, rather than
+        // refusing every account that has one; once approved it maps like any continuity provider.
+        if (mirror && row.provider === 'linkedin' && !continuity.approvedProviders.has('linkedin'))
+          continue;
         if (
           mirror &&
           row.provider === 'workos' &&

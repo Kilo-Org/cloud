@@ -38,5 +38,15 @@
     },
     "subjectNamespace": "Web and UTS sign in through the same Anaconda client and issuer, so the ID token sub is the same.",
     "evidence": "cloud-pr-13939"
+  },
+  "linkedin": {
+    "basis": "same_registration",
+    "registration": {
+      "issuer": "https://www.linkedin.com/oauth",
+      "clientId": "78089xi7ptev4z",
+      "teamId": null
+    },
+    "subjectNamespace": "Web and UTS sign in through the same LinkedIn app and issuer, so the ID token sub is the same. LinkedIn issues a different sub to each app.",
+    "evidence": "web-linkedin-authorize-20261204"
   }
 }

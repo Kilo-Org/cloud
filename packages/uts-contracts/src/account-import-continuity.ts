@@ -8,6 +8,7 @@ export const ImportContinuityProviderSchema = z.enum([
   'openai',
   'anaconda',
   'gitlab',
+  'linkedin',
 ]);
 export type ImportContinuityProvider = z.infer<typeof ImportContinuityProviderSchema>;
 

@@ -15,7 +15,11 @@ import {
   insertTestUserAndGoogleAuth,
 } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { utsAccountOperator } from './account-operator';
-import { isUtsAccountCanary, loadUtsAccountSnapshot } from './account-snapshot';
+import {
+  isUtsAccountCanary,
+  loadUtsAccountSnapshot,
+  loadWebAccountMirror,
+} from './account-snapshot';
 
 jest.mock('./account-operator', () => ({
   utsAccountOperator: { readImportContinuity: jest.fn() },
@@ -417,6 +421,114 @@ it('composes live OpenAI registration and production origin with the durable mai
           }),
         ]),
       },
+    });
+  } finally {
+    read.mockReset();
+    for (const [name, value] of saved) {
+      if (value === undefined) Reflect.deleteProperty(process.env, name);
+      else Reflect.set(process.env, name, value);
+    }
+    await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));
+    await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+  }
+});
+
+it('copies Apple and LinkedIn rows without a proof when UTS attests Web registration', async () => {
+  const user = await insertTestUserAndGoogleAuth({
+    google_user_email: 'registration-proof@example.test',
+  });
+  await db.insert(user_auth_provider).values([
+    {
+      kilo_user_id: user.id,
+      provider: 'apple',
+      provider_account_id: 'apple-fixture-subject',
+      email: 'relay@privaterelay.appleid.com',
+      avatar_url: '',
+    },
+    {
+      kilo_user_id: user.id,
+      provider: 'linkedin',
+      provider_account_id: 'linkedin-fixture-subject',
+      email: user.google_user_email,
+      avatar_url: '',
+    },
+  ]);
+  const names = [
+    'NODE_ENV',
+    'VERCEL',
+    'VERCEL_ENV',
+    'VERCEL_TARGET_ENV',
+    'UTS_ACCOUNT_IMPORT_PROVIDERS',
+    'APPLE_CLIENT_ID',
+    'APPLE_TEAM_ID',
+    'LINKEDIN_CLIENT_ID',
+  ] as const;
+  const saved = names.map(name => [name, process.env[name]] as const);
+  Object.assign(process.env, {
+    NODE_ENV: 'production',
+    VERCEL: '1',
+    VERCEL_ENV: 'production',
+    VERCEL_TARGET_ENV: 'production',
+    UTS_ACCOUNT_IMPORT_PROVIDERS: 'apple,linkedin',
+    APPLE_CLIENT_ID: 'apple.fixture',
+    APPLE_TEAM_ID: 'TEAMFIXTURE',
+    LINKEDIN_CLIENT_ID: 'linkedin-fixture',
+  });
+  const same = (registration: { issuer: string; clientId: string; teamId: string | null }) =>
+    ({
+      status: 'attested',
+      pair: {
+        sourceEnvironment: 'production',
+        basis: 'same_registration',
+        legacy: registration,
+        uts: registration,
+        evidence: 'fixture',
+        utsRegistrationVersion: `sha256:${'b'.repeat(64)}`,
+      },
+    }) as const;
+  const apple = same({
+    issuer: 'https://appleid.apple.com',
+    clientId: 'apple.fixture',
+    teamId: 'TEAMFIXTURE',
+  });
+  const linkedin = same({
+    issuer: 'https://www.linkedin.com/oauth',
+    clientId: 'linkedin-fixture',
+    teamId: null,
+  });
+  const read = jest.mocked(utsAccountOperator.readImportContinuity);
+  read.mockResolvedValue({ status: 'read', registrations: { apple, linkedin } });
+  try {
+    const expected = expect.arrayContaining([
+      expect.objectContaining({
+        provider: 'apple',
+        provider_subject: 'apple-fixture-subject',
+        verified_email: null,
+        continuity: apple.pair,
+      }),
+      expect.objectContaining({
+        provider: 'linkedin',
+        provider_subject: 'linkedin-fixture-subject',
+        verified_email: null,
+        continuity: linkedin.pair,
+      }),
+    ]);
+    expect(await loadUtsAccountSnapshot(user.id)).toMatchObject({
+      outcome: 'snapshot',
+      snapshot: { verified_identities: expected },
+    });
+    expect(await loadWebAccountMirror(user.id)).toMatchObject({
+      outcome: 'snapshot',
+      snapshot: { verified_identities: expected },
+    });
+
+    read.mockResolvedValueOnce({
+      status: 'read',
+      registrations: { apple, linkedin: { status: 'unattested' } },
+    });
+    expect(await loadUtsAccountSnapshot(user.id)).toEqual({
+      outcome: 'unsupported_snapshot',
+      reason: 'proof_missing',
     });
   } finally {
     read.mockReset();

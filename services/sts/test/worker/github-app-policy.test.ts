@@ -183,8 +183,33 @@ describe('github-app-token grant schema', () => {
     }
   });
 
-  it('admits workflow_run only for the pinned ci-kilo-mcp-release grant and refuses any widening', () => {
-    const pinnedMcp = (extra: string) => `
+  it('allows multiple github-app-token entries with disjoint repositories and refuses overlap', () => {
+    const disjoint = policy(`dynamic:
+  - grant: github-app-token
+    installation: kilo-maintainer
+    repositories: [Kilo-Org/kilocode]
+    permissions:
+      contents: write
+      metadata: read
+    maxPerHour: 6
+  - grant: github-app-token
+    installation: kilo-maintainer
+    repositories: [Kilo-Org/cloud]
+    permissions:
+      metadata: read
+    maxPerHour: 6`);
+    expect(problems(disjoint)).toEqual([]);
+    const overlapping = disjoint.replace(
+      'repositories: [Kilo-Org/cloud]',
+      'repositories: [kilo-org/kilocode]'
+    );
+    expect(problems(overlapping)).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: repository kilo-org/kilocode appears in more than one grant`
+    );
+  });
+
+  it('admits workflow_run only for the pinned ci-kilo-mcp-release grant and refuses any widening or unpinned caller', () => {
+    const pinnedMcp = (extra: string, identityExtra = '') => `
 workload: ci-kilo-mcp-release
 environments: [production]
 identity:
@@ -195,8 +220,10 @@ identity:
   environment: release-kilo-mcp
   refs: [refs/heads/main]
   jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/kilo-mcp-release.yml@refs/heads/main]
-  events: [workflow_run, schedule, workflow_dispatch]
+${identityExtra}  events: [workflow_run, schedule, workflow_dispatch]
 ${extra}`;
+    const callerPin =
+      '  callerWorkflowRefs: [Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main]\n';
     const exactGrant = `dynamic:
   - grant: github-app-token
     installation: kilo-maintainer
@@ -207,14 +234,19 @@ ${extra}`;
       workflows: write
     maxPerHour: 6
     maxPerRun: 4`;
-    expect(problems(pinnedMcp(`secrets: []\n${exactGrant}`))).toEqual([]);
-    expect(problems(pinnedMcp(`secrets: [KILOCODE_MAINTAINER_APP_KEY]\n${exactGrant}`))).toEqual(
-      []
+    expect(problems(pinnedMcp(`secrets: []\n${exactGrant}`, callerPin))).toEqual([]);
+    expect(
+      problems(pinnedMcp(`secrets: [KILOCODE_MAINTAINER_APP_KEY]\n${exactGrant}`, callerPin))
+    ).toEqual([]);
+    // Missing callerWorkflowRefs or a different caller workflow is refused.
+    expect(problems(pinnedMcp(`secrets: []\n${exactGrant}`))).toContain(
+      `a github-oidc policy with dynamic ${GITHUB_APP_TOKEN_GRANT} cannot accept workflow_run`
     );
     expect(
       problems(
         pinnedMcp(
-          `secrets: []\n${exactGrant.replace('repositories: [Kilo-Org/cloud]', 'repositories: [Kilo-Org/cloud, Kilo-Org/kilocode]')}`
+          `secrets: []\n${exactGrant}`,
+          '  callerWorkflowRefs: [Kilo-Org/cloud/.github/workflows/ci.yml@refs/heads/main]\n'
         )
       )
     ).toContain(
@@ -223,7 +255,18 @@ ${extra}`;
     expect(
       problems(
         pinnedMcp(
-          `secrets: []\n${exactGrant.replace('workflows: write', 'workflows: write\n      issues: write')}`
+          `secrets: []\n${exactGrant.replace('repositories: [Kilo-Org/cloud]', 'repositories: [Kilo-Org/cloud, Kilo-Org/kilocode]')}`,
+          callerPin
+        )
+      )
+    ).toContain(
+      `a github-oidc policy with dynamic ${GITHUB_APP_TOKEN_GRANT} cannot accept workflow_run`
+    );
+    expect(
+      problems(
+        pinnedMcp(
+          `secrets: []\n${exactGrant.replace('workflows: write', 'workflows: write\n      issues: write')}`,
+          callerPin
         )
       )
     ).toContain(

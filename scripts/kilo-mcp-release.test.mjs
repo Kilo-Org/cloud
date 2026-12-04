@@ -601,6 +601,9 @@ test('the release key policy pins the workflow, environment and events', () => {
       environment: 'release-kilo-mcp',
       refs: ['refs/heads/main'],
       jobWorkflowRefs: ['Kilo-Org/cloud/.github/workflows/kilo-mcp-release.yml@refs/heads/main'],
+      callerWorkflowRefs: [
+        'Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main',
+      ],
       events: ['workflow_run', 'schedule', 'workflow_dispatch'],
     },
     secrets: ['KILOCODE_MAINTAINER_APP_KEY'],

@@ -1754,8 +1754,10 @@ Rules the loader enforces:
 
 - Only a `github-oidc` policy bound to a GitHub environment, accepting `refs/heads/main` alone, in
   every STS environment. `workflow_run` is refused except for the pinned `ci-kilo-mcp-release`
-  exception, and `issue_comment` is refused except for the pinned `ci-meta-janitor-approve`
-  exception.
+  exception (which also pins `callerWorkflowRefs` to `deploy-production.yml@refs/heads/main`), and
+  `issue_comment` is refused except for the pinned `ci-meta-janitor-approve` exception. A policy
+  may list up to 4 `github-app-token` entries with disjoint repositories; each request matches at
+  most one entry and never unions repositories or permissions across entries.
 - `repositories` and `permissions` are explicit lists; no wildcard is expressible. Permission
   names are GitHub's own (`GITHUB_APP_PERMISSION_NAMES` in `@kilocode/sts-contracts`), each `read`
   or `write`; `metadata` is read-only. `write` on `secrets`, `dependabot_secrets`,

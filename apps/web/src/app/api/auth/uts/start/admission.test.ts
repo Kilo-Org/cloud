@@ -85,6 +85,7 @@ beforeEach(() => {
   state.mockReset();
   state.mockResolvedValue({ status: 'signed_out' });
   auth.mockReset();
+  auth.mockResolvedValue({ user: null } as never);
   store.mockReset();
   authority.mockReset();
   authority.mockResolvedValue({ kind: 'unbound' });
@@ -134,6 +135,7 @@ describe('ordinary start liveness', () => {
       expires: new Date(Date.now() + 60_000).toISOString(),
       isNewUser: false,
     });
+    auth.mockResolvedValue({ user: { id: 'user-1', google_user_email: 'tester@kilocode.ai' } } as never);
     const response = await GET(
       start('/api/auth/uts/start?callbackPath=%2Fprofile&entry=internal', 'kilo-web-session=handle')
     );

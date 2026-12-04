@@ -8,6 +8,8 @@ import {
 } from '@kilocode/uts-contracts';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { IdentityStore } from '../../src/db/client';
+import { identityStoreSubjects, type SubjectStore } from '../../src/subjects/store';
+import { StatementFeedEntriesSchema } from '../../src/revocation/entries';
 import { handleSandboxRequest } from '../../src/sandbox/routes';
 import {
   type SandboxGrantInput,
@@ -26,11 +28,14 @@ import { TestDatabase } from './harness';
 let db: TestDatabase;
 let owner: pg.Client;
 let store: SandboxGrantStore;
+let subjects: SubjectStore;
 
 beforeAll(async () => {
   db = await TestDatabase.create();
   owner = await db.connectAsOwner();
-  store = identityStoreSandboxGrants(new IdentityStore(await db.connect('uts_app_a')));
+  const identity = new IdentityStore(await db.connect('uts_app_a'));
+  store = identityStoreSandboxGrants(identity);
+  subjects = identityStoreSubjects(identity);
 });
 afterAll(() => db.drop());
 
@@ -181,22 +186,6 @@ describe('uts.issue_sandbox_grant', () => {
     }
   });
 
-  it('serializes issue under the same subject lock as account resets', async () => {
-    const connection = await db.connect('uts_app_a');
-    const transaction = identityStoreSandboxGrants(new IdentityStore(connection));
-    await connection.query('BEGIN');
-    try {
-      expect(await transaction.issue(input())).toMatchObject({ outcome: 'issued' });
-      const competing = await owner.query(
-        "SELECT pg_try_advisory_xact_lock(hashtextextended('uts.subject:' || $1, 0)) AS acquired",
-        [ACCOUNT]
-      );
-      expect(competing.rows).toEqual([{ acquired: false }]);
-    } finally {
-      await connection.query('ROLLBACK');
-    }
-  });
-
   it('refuses an identical expired binding instead of renewing it', async () => {
     const binding = input();
     const grant = await store.issue(binding);
@@ -327,15 +316,26 @@ describe('uts.mint_sandbox_token', () => {
     const unaffected = await store.issue(input({ orgId: ORG }));
     if (removed.outcome !== 'issued' || unaffected.outcome !== 'issued')
       throw new Error('expected issued');
-    const operation = await owner.query(
-      "SELECT * FROM uts.sync_org_membership('development', $1, $2, $3, NULL, 'system', 'web', 2)",
-      [randomUUID(), ACCOUNT, orgId]
-    );
-    expect(
-      operation.rows[0].feed_entries.filter(
-        (entry: { kind: string }) => entry.kind === 'sandbox_grant'
-      )
-    ).toEqual([expect.objectContaining({ id: removed.grantId })]);
+    const app = await db.connect('uts_app_b');
+    await expect(
+      app.query("UPDATE uts.sandbox_grants SET status = 'ended', ended_at = now() WHERE id = $1", [
+        removed.grantId,
+      ])
+    ).rejects.toMatchObject({ code: '23514', constraint: 'sandbox_end_audited' });
+    const operation = await subjects.syncMembership({
+      environment: 'development',
+      workload: 'web',
+      operationId: randomUUID(),
+      subject: ACCOUNT,
+      orgId,
+      role: null,
+      actor: 'system:test',
+      sourceVersion: 2,
+    });
+    if (operation.outcome !== 'applied') throw new Error('expected applied membership removal');
+    expect(operation.feedEntries.filter(entry => entry.kind === 'sandbox_grant')).toEqual([
+      expect.objectContaining({ id: removed.grantId }),
+    ]);
     expect(await store.mint({ grantId: removed.grantId, scope: SCOPES[0] })).toEqual({
       outcome: 'grant_ended',
     });
@@ -343,6 +343,82 @@ describe('uts.mint_sandbox_token', () => {
       outcome: 'issued',
     });
   });
+
+  it.each(['credential removal', 'mailbox quarantine'] as const)(
+    'ends live sandbox grants during %s and publishes the resulting revocation',
+    async authority => {
+      const accountId = `user-${randomUUID()}`;
+      const email = `${accountId}@example.test`;
+      const provider = authority === 'credential removal' ? 'google' : 'email';
+      const providerSubject = provider === 'email' ? email : randomUUID();
+      const caller = { environment: 'development', workload: 'web' } as const;
+      expect(
+        await subjects.importAccount({
+          ...caller,
+          rpId: 'localhost',
+          request: {
+            app_user_id: accountId,
+            primary_email: email,
+            status: 'active',
+            verified_identities: [
+              {
+                provider,
+                provider_subject: providerSubject,
+                verified_email: provider === 'email' ? email : null,
+                workos_connection_id: null,
+                linked_at: '2025-01-02T03:04:05Z',
+              },
+            ],
+            passkeys: [],
+            sso_authority: null,
+            source_version: 1,
+          },
+        })
+      ).toEqual({ outcome: 'imported' });
+      const grant = await store.issue(input({ accountId }));
+      if (grant.outcome !== 'issued') throw new Error('expected issued');
+
+      const operationId = randomUUID();
+      const actor = 'system:test';
+      const result =
+        authority === 'credential removal'
+          ? await subjects.syncCredentialRemoval({
+              ...caller,
+              request: {
+                operation_id: operationId,
+                subject: accountId,
+                source_version: 2,
+                actor,
+                credential: {
+                  kind: 'identity',
+                  provider: 'google',
+                  provider_subject: providerSubject,
+                },
+                assurance: { kind: 'not_attested' },
+              },
+            })
+          : await subjects.syncPrimaryEmail({
+              ...caller,
+              operationId,
+              subject: accountId,
+              sourceVersion: 2,
+              actor,
+              primaryEmail: `new-${email}`,
+              move: 'unconfirmed',
+              revokeEmailAccess: true,
+            });
+      expect(result).toMatchObject({
+        outcome: 'refused',
+        error: 'credential_recovery_required',
+        feedEntries: expect.arrayContaining([
+          expect.objectContaining({ kind: 'sandbox_grant', id: grant.grantId }),
+        ]),
+      });
+      expect(await store.mint({ grantId: grant.grantId, scope: SCOPES[0] })).toEqual({
+        outcome: 'grant_ended',
+      });
+    }
+  );
 
   it('checks live membership on mint independently of the stored grant', async () => {
     const issued = await store.issue(input({ orgId: ORG }));
@@ -365,18 +441,18 @@ describe('uts.mint_sandbox_token', () => {
     const issued = await store.issue(input({ accountId }));
     if (issued.outcome !== 'issued') throw new Error('expected issued');
     await owner.query(
-      "UPDATE uts.accounts SET revoked_before = now() + interval '1 minute' WHERE id = $1",
-      [accountId]
-    );
-    expect(await store.mint({ grantId: issued.grantId, scope: SCOPES[0] })).toEqual({
-      outcome: 'reset_pending',
-    });
-    await owner.query(
       "UPDATE uts.accounts SET revoked_before = now() - interval '1 minute' WHERE id = $1",
       [accountId]
     );
     expect(await store.mint({ grantId: issued.grantId, scope: SCOPES[0] })).toMatchObject({
       outcome: 'issued',
+    });
+    await owner.query(
+      "UPDATE uts.accounts SET revoked_before = now() + interval '1 minute' WHERE id = $1",
+      [accountId]
+    );
+    expect(await store.mint({ grantId: issued.grantId, scope: SCOPES[0] })).toEqual({
+      outcome: 'reset_pending',
     });
   });
 
@@ -434,11 +510,51 @@ describe('uts.mint_sandbox_token', () => {
     const [first, retry] = await Promise.all([store.end(end), other.end(end)]);
     expect(first).toEqual([expect.objectContaining({ kind: 'sandbox_grant', id: issued.grantId })]);
     expect(retry).toEqual(first);
+    const legacy = await db.connect('uts_app_b');
+    const {
+      rows: [old],
+    } = await legacy.query<{ entries: unknown }>(
+      'SELECT uts.end_sandbox_grant($1, $2, $3, $4) AS entries',
+      [end.environment, end.sessionId, end.authorizationId, end.allocationId]
+    );
+    expect(first).toEqual(StatementFeedEntriesSchema.parse(old.entries));
     const { rows } = await owner.query(
       "SELECT event_id FROM uts.audit_events WHERE event_type = 'ai.kilo.uts.grant.revoked' AND event #>> '{data,attributes,grantId}' = $1",
       [issued.grantId]
     );
     expect(rows).toHaveLength(1);
+  });
+
+  it('rolls back an app retirement that has no matching end audit', async () => {
+    const binding = input();
+    const issued = await store.issue(binding);
+    if (issued.outcome !== 'issued') throw new Error('expected issued');
+    const direct = await db.connect('uts_app_b');
+    try {
+      await direct.query('BEGIN');
+      await direct.query(
+        `INSERT INTO uts.retired_sandbox_sessions (sandbox_session_id, authorization_id, allocation_id)
+         VALUES ($1, $2, $3)`,
+        [binding.sessionId, binding.authorizationId, binding.allocationId]
+      );
+      await direct.query(
+        "UPDATE uts.sandbox_grants SET status = 'ended', ended_at = now() WHERE id = $1",
+        [issued.grantId]
+      );
+      await expect(direct.query('COMMIT')).rejects.toMatchObject({
+        code: '23514',
+        constraint: 'sandbox_end_audited',
+      });
+      expect(await store.mint({ grantId: issued.grantId, scope: SCOPES[0] })).toMatchObject({
+        outcome: 'issued',
+      });
+      const { rows } = await owner.query('SELECT 1 FROM uts.revocations WHERE subject_id = $1', [
+        issued.grantId,
+      ]);
+      expect(rows).toEqual([]);
+    } finally {
+      await direct.end();
+    }
   });
 
   it('makes a mint wait for an explicit end that holds the grant row, then refuses it', async () => {

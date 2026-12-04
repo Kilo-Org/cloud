@@ -1,11 +1,18 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { expect, it } from 'vitest';
 import { applyMigrations, loadMigrations } from '../../scripts/migrator';
+import { maintainRows } from '../../src/audit/outbox';
+import { IdentityStore } from '../../src/db/client';
 import { TestDatabase, renewWebReadiness } from './harness';
 
-it.each(['fresh', 'upgraded'] as const)(
-  'reaps unlocked stale attempts without waiting for an expired import (%s database)',
-  async mode => {
+it.each([
+  ['fresh', 'old'],
+  ['fresh', 'new'],
+  ['upgraded', 'old'],
+  ['upgraded', 'new'],
+] satisfies ['fresh' | 'upgraded', 'old' | 'new'][])(
+  'reaps unlocked stale attempts without waiting for an expired import (%s database, %s writer)',
+  async (mode, arm) => {
     const db = await TestDatabase.create(mode === 'fresh' ? 'template' : 'empty');
     try {
       const upgrade = mode === 'upgraded' ? await loadMigrations() : undefined;
@@ -83,7 +90,10 @@ it.each(['fresh', 'upgraded'] as const)(
       const cleaner = await db.connect('uts_app_b');
       await importer.query("SET lock_timeout = '750ms'");
       await cleaner.query("SET lock_timeout = '750ms'");
-      const maintain = 'SELECT * FROM uts.maintain_guided_attempts()';
+      const maintain = async () =>
+        arm === 'old'
+          ? (await cleaner.query('SELECT * FROM uts.maintain_guided_attempts()')).rows
+          : await maintainRows(new IdentityStore(cleaner), 'guided_attempts');
       const ingest = `SELECT * FROM uts.import_bound_guided_account('development', 'web', $1,
           'cleanup@example.test', 'active', $2, NULL, '[]', 'localhost', 1, true,
           ARRAY['linkedin', 'openai'], 'exact_active_mailbox', $3)`;
@@ -126,7 +136,7 @@ it.each(['fresh', 'upgraded'] as const)(
           expect((await importer.query(ingest, args)).rows).toEqual([
             { outcome: 'refused', error: 'provider_continuity_mismatch' },
           ]);
-          expect((await cleaner.query(maintain)).rows).toEqual([
+          expect(await maintain()).toEqual([
             { kind: 'guided_provider_attempts', deleted: 1 },
             { kind: 'guided_signin_continuations', deleted: 1 },
           ]);
@@ -155,10 +165,11 @@ it.each(['fresh', 'upgraded'] as const)(
         await owner.query('ROLLBACK');
       }
 
-      expect((await cleaner.query(maintain)).rows).toEqual([
+      expect(await maintain()).toEqual([
         { kind: 'guided_provider_attempts', deleted: 1 },
         { kind: 'guided_signin_continuations', deleted: 0 },
       ]);
+      expect((await cleaner.query('DELETE FROM uts.guided_provider_attempts')).rowCount).toBe(0);
       expect((await owner.query(remaining)).rows).toEqual([{ intent_id: live }]);
     } finally {
       await db.drop();

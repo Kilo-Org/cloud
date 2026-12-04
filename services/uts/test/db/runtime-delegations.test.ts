@@ -6,6 +6,7 @@ import {
   KILO_GATEWAY_AUDIENCE,
   automationWorkspaceId,
   AutomationRuntimeSourceSchema,
+  BotRuntimeLinkSchema,
   KILO_GATEWAY_INFERENCE_SCOPE,
   TokenExchangeResponseSchema,
   UTS_ACCESS_TOKEN_TYPE_URN,
@@ -55,6 +56,8 @@ import {
   issueBotRuntime,
   type BotRuntime,
 } from '../../src/exchange/bot-runtime';
+import { liveBotRuntimeLease } from '../../src/exchange/bot-runtime-authority';
+import { maintainRows } from '../../src/audit/outbox';
 import { runMaintenance } from '../../src/audit/maintenance';
 import { withIdentityStore } from '../../src/db/client';
 import { handleRuntimeDelegation } from '../../src/exchange/delegation-route';
@@ -86,6 +89,22 @@ import {
   insertDeviceSession,
   randomHash,
 } from './harness';
+
+async function waitForAppLock(type: 'advisory' | 'transactionid') {
+  await vi.waitFor(
+    async () => {
+      await owner.query('SELECT pg_stat_clear_snapshot()');
+      const pending = await owner.query(
+        `SELECT 1 FROM pg_locks AS lock JOIN pg_stat_activity AS backend USING (pid)
+       WHERE backend.datname = current_database() AND backend.usename = 'uts_app_a'
+         AND NOT lock.granted AND lock.locktype = $1`,
+        [type]
+      );
+      expect(pending.rowCount).toBe(1);
+    },
+    { timeout: 700, interval: 5 }
+  );
+}
 
 let db: TestDatabase;
 let owner: pg.Client;
@@ -344,6 +363,34 @@ it('binds a signed worktree launch to one renewable allocation and refuses revok
     payer: { type: 'personal', userId: account },
   };
   const issueAt = Math.floor(Date.now() / 1000);
+  const app = await db.connect('uts_app_a');
+  for (const [destinationSessionId, lifetime, constraint] of [
+    [`workspace_${randomUUID()}`, '1 minute', 'worktree_grant_binding_coherent'],
+    [binding.destinationSessionId, '25 hours', 'worktree_grant_deadline'],
+  ] as const) {
+    await expect(
+      app.query(
+        `INSERT INTO uts.worktree_runtime_grants
+        (id, account_id, browser_session_id, subject_issued_at, subject_kid, destination, binding, issued_at, deadline)
+       VALUES ($1, $2, $3, now(), $4, $5, $6, date_trunc('second', now()), now() + $7::interval)`,
+        [
+          binding.grantId,
+          account,
+          session,
+          kid,
+          {
+            grantId: binding.grantId,
+            ownerId: account,
+            organizationId: null,
+            destinationSessionId,
+            destinationKiloSessionId: binding.destinationKiloSessionId,
+          },
+          binding,
+          lifetime,
+        ]
+      )
+    ).rejects.toMatchObject({ code: '23514', constraint });
+  }
   const admission = await new SignJWT({
     iss: config.endpoints.issuer,
     aud: actor,
@@ -389,7 +436,15 @@ it('binds a signed worktree launch to one renewable allocation and refuses revok
     `${binding.destinationSessionId}:${binding.destinationKiloSessionId}`
   );
   const renew = { action: 'renew', binding } as const;
-  expect((await call(renew)).status).toBe(200);
+  const renewed = await call(renew);
+  expect(renewed.status).toBe(200);
+  const refreshed = WorktreeGrantLeaseSchema.parse(await renewed.json());
+  expect(refreshed.destination).toEqual(lease.destination);
+  expect(await verify(refreshed.token, Math.floor(Date.now() / 1000), actor)).toMatchObject({
+    sub: account,
+    sid: binding.grantId,
+    target: payload.target,
+  });
   // A personal grant has no organization catalog to read.
   expect((await call({ ...renew, audience: 'kilo-api' })).status).toBe(403);
   expect(
@@ -522,6 +577,26 @@ it('derives and verifies only the exact sidebar operation from a signed live wor
     authorizationId: randomUUID(),
     deadline: issueAt + 120,
   };
+  const app = await db.connect('uts_app_a');
+  await expect(
+    app.query(
+      `INSERT INTO uts.workspace_sidebar_grants
+      (id, authorization_id, account_id, browser_session_id, subject_issued_at, subject_kid, parent_binding, expires_at)
+     VALUES ($1, $2, $3, $4, now(), $5, $6, to_timestamp($7))`,
+      [
+        parent.grantId,
+        parent.authorizationId,
+        account,
+        sessionId,
+        kid,
+        {
+          ...parent,
+          ownerId: `other-${randomUUID()}`,
+        },
+        parent.deadline,
+      ]
+    )
+  ).rejects.toMatchObject({ code: '23514', constraint: 'sidebar_grant_binding_coherent' });
   const admit = (session: string, iat: number) =>
     new SignJWT({
       iss: config.endpoints.issuer,
@@ -562,6 +637,11 @@ it('derives and verifies only the exact sidebar operation from a signed live wor
   const derived = await call({ action: 'derive', parent, operation });
   expect(derived.status).toBe(200);
   const { token: proof } = SidebarGrantProofSchema.parse(await derived.json());
+  expect(await verify(proof, Math.floor(Date.now() / 1000), actor)).toMatchObject({
+    sub: account,
+    sid: parent.grantId,
+    target: `${parent.workspaceSessionId}:${parent.authorizationId}:${operation.childSessionId}:${operation.worktreeId}`,
+  });
   const request = { action: 'verify', parent, operation, proof };
   expect((await call(request)).status).toBe(204);
   // A proof that lapses while the identity store answers is refused: the first clock read is
@@ -599,6 +679,13 @@ it('derives and verifies only the exact sidebar operation from a signed live wor
   // A fresh admission from a new live browser session of the same owner renews the identical
   // binding; a different binding on the same grant id cannot ride on it.
   const renewed = await signIn('2 seconds');
+  await expect(
+    app.query(
+      `UPDATE uts.workspace_sidebar_grants SET browser_session_id = $2, expires_at = expires_at - interval '1 second'
+     WHERE id = $1`,
+      [parent.grantId, renewed]
+    )
+  ).rejects.toMatchObject({ code: '23514', constraint: 'sidebar_grant_admission_order' });
   const fresh = await admit(renewed, issueAt);
   const mismatched = { ...parent, deadline: issueAt + 600 };
   const refused = await call({ action: 'register', parent: mismatched, admission: fresh });
@@ -730,6 +817,26 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
 
   await invalidGrant(await register({ scope: 'cloud-agent-next:slack.session.continue' }));
   await invalidGrant(await register({ sessionId: `workspace_${randomUUID()}` }));
+  const rootProof = await pepper(grant);
+  if (rootProof === null) throw new Error('missing test pepper');
+  expect(
+    await botRuntime.store.register({
+      environment,
+      id: grant,
+      scope: launchScope,
+      issuedAt: new Date(now * 1000),
+      kid,
+      deadline: new Date(botDeadline * 1000),
+      pepper: rootProof,
+      link: BotRuntimeLinkSchema.parse({
+        grantId: grant.toUpperCase(),
+        subject: account,
+        organizationId: null,
+        purpose: 'slack-bot',
+        target,
+      }),
+    })
+  ).toEqual({ status: 'invalid_grant' });
   const first = await register();
   expect(first.status).toBe(200);
   const reply = TokenExchangeResponseSchema.parse(await first.json());
@@ -745,6 +852,63 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
     act: { sub: 'cloud-agent-next' },
     exp: now + 300,
   });
+  const compareLiveLease = async () => {
+    const {
+      rows: [legacy],
+    } = await owner.query(
+      'SELECT grant_id AS "grantId", subject, organization_id AS "organizationId", purpose, target FROM uts.read_bot_runtime_delegation($1, $2)',
+      [environment, id]
+    );
+    const modern = await withIdentityStore(db.url('uts_app_a'), context, store =>
+      store.transaction(tx => liveBotRuntimeLease(tx, environment, id))
+    );
+    if (legacy === undefined) {
+      expect(modern).toBeNull();
+    } else {
+      expect(modern).toMatchObject(legacy);
+    }
+    return modern;
+  };
+  expect(await compareLiveLease()).toMatchObject({ grantId: grant, subject: account, target });
+  await expect(
+    app.query('UPDATE uts.bot_runtime_delegations SET id = id WHERE id = $1', [id])
+  ).rejects.toMatchObject({ code: '42501' });
+  await expect(
+    app.query(
+      'UPDATE uts.runtime_delegation_pepper_generations SET generation = generation WHERE environment = $1',
+      [environment]
+    )
+  ).rejects.toMatchObject({ code: '42501' });
+  const reader = await db.connect('uts_app_b');
+  const {
+    rows: [{ pid }],
+  } = await reader.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+  const rotation = await db.connectAsOwner();
+  await rotation.query('BEGIN');
+  await rotation.query(
+    'UPDATE uts.runtime_delegation_pepper_generations SET generation = generation + 1 WHERE environment = $1',
+    [environment]
+  );
+  const pending = new IdentityStore(reader).transaction(tx =>
+    liveBotRuntimeLease(tx, environment, id)
+  );
+  try {
+    await expect
+      .poll(
+        async () => {
+          const { rowCount } = await owner.query(
+            'SELECT 1 FROM pg_locks WHERE pid = $1 AND NOT granted',
+            [pid]
+          );
+          return rowCount;
+        },
+        { timeout: 750, interval: 10 }
+      )
+      .toBe(1);
+  } finally {
+    await rotation.query('ROLLBACK');
+  }
+  expect(await pending).toMatchObject({ grantId: grant, subject: account });
   const retry = await register();
   expect(TokenExchangeResponseSchema.parse(await retry.json()).delegation_id).toBe(id);
   await invalidGrant(await register({ cutoff: botDeadline + 1 }));
@@ -774,7 +938,11 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
   publish.mockClear();
   expect((await act(id, { operation: 'revoke', botRuntime })).status).toBe(204);
   expect(publish.mock.calls).toEqual([initialFeedBatch]);
+  await expect(
+    app.query('UPDATE uts.bot_runtime_delegations SET revoked_at = NULL WHERE id = $1', [id])
+  ).rejects.toHaveProperty('code', expect.stringMatching(/^(23514|42501)$/));
   await invalidGrant(await act(id, { botRuntime }));
+  expect(await compareLiveLease()).toBeNull();
   await invalidGrant(await register());
 
   // With the Cloud Agent runtime selector off, a lease still stops; it cannot renew.
@@ -811,6 +979,25 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
   expect((await register({ jti: otherEnvId, sessionId: `workspace_${otherEnvId}` })).status).toBe(
     200
   );
+  const stoppedLaunch = { jti: stoppedId, sessionId: `workspace_${stoppedId}` };
+  await owner.query('BEGIN');
+  await owner.query(
+    `SELECT pg_advisory_xact_lock(hashtextextended('bot_runtime:' || $1 || ':' || $2::uuid::text, 0))`,
+    [environment, stoppedId]
+  );
+  await owner.query(
+    `INSERT INTO uts.bot_runtime_stops (environment, id, expires_at)
+     VALUES ($1, $2, now() + interval '20 minutes')`,
+    [environment, stoppedId]
+  );
+  const launchWaitingForStop = register(stoppedLaunch);
+  try {
+    await waitForAppLock('advisory');
+    await owner.query('COMMIT');
+  } finally {
+    await owner.query('ROLLBACK');
+  }
+  await invalidGrant(await launchWaitingForStop);
   expect((await act(stoppedId, { operation: 'revoke', botRuntime })).status).toBe(204);
   await invalidGrant(await act(ordinary.id, { botRuntime }));
   expect(publish).not.toHaveBeenCalled();
@@ -827,7 +1014,9 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
     stoppedId,
   ]);
   expect(
-    (await app.query('SELECT * FROM uts.maintain_bot_runtime_delegations()')).rows
+    await withIdentityStore(db.url('uts_app_a'), context, store =>
+      maintainRows(store, 'bot_runtime_delegations')
+    )
   ).toContainEqual({ kind: 'bot_runtime_stops', deleted: 1 });
 
   const oldId = randomUUID();
@@ -1090,6 +1279,29 @@ it.each(
   await invalidGrant(await act(id, { botRuntime }));
   valid = true;
   expect((await act(id, { botRuntime })).status).toBe(200);
+  if (job.root) {
+    const proof = await pepper(id);
+    if (proof === null) throw new Error('missing test pepper');
+    await owner.query('BEGIN');
+    await owner.query(
+      `UPDATE uts.workflow_grants SET status = 'revoked', revoked_at = now() WHERE id = $1`,
+      [enrollment]
+    );
+    const renewal = store.issue({
+      id,
+      environment,
+      pepper: proof,
+      issuedAt: new Date(now * 1000),
+      automation: true,
+    });
+    try {
+      await waitForAppLock('transactionid');
+      await owner.query('COMMIT');
+    } finally {
+      await owner.query('ROLLBACK');
+    }
+    expect(await renewal).toBeNull();
+  }
   const disabledSigner = vi.fn(sign);
   const disabledAutomation: BotRuntime = {
     config,
@@ -1431,6 +1643,29 @@ describe('Cloud Agent runtime delegation', () => {
     await invalidGrant(await act(id));
   });
 
+  it('does not renew a personal lease deleted while renewal waits for its row', async () => {
+    const { id } = await issue();
+    const proof = await pepper(id);
+    if (proof === null) throw new Error('missing test pepper');
+    await owner.query('BEGIN');
+    await owner.query('DELETE FROM uts.runtime_delegations WHERE id = $1', [id]);
+    const renewal = store.renew({
+      id,
+      environment,
+      actor,
+      pepper: proof,
+      issuedAt: new Date(now * 1000),
+      maxLifetimeSeconds: 300,
+    });
+    try {
+      await waitForAppLock('transactionid');
+      await owner.query('COMMIT');
+    } finally {
+      await owner.query('ROLLBACK');
+    }
+    expect(await renewal).toBeNull();
+  });
+
   it('refuses renewal after a signing-key revocation has left the feed', async () => {
     const subjectKid = kid.replace('uts-token-05-', 'uts-token-04-');
     const { id } = await issue(undefined, subjectKid);
@@ -1550,25 +1785,45 @@ describe('Cloud Agent runtime delegation', () => {
         "INSERT INTO uts.dpop_proofs (jkt, jti, expires_at) VALUES ($1, $2, now() - interval '1 second')",
         [proof, id]
       );
-      const statements: string[] = [];
-      await withIdentityStore(db.url('uts_app_a'), context, async store => {
-        const rows = store.rows.bind(store);
-        vi.spyOn(store, 'rows').mockImplementation((query, schema) => {
-          statements.push(query.text);
-          return rows(query, schema);
-        });
-        await runMaintenance(store, { runtimeDelegations });
-      });
-      expect(statements.some(text => text.includes('maintain_runtime_delegations'))).toBe(
-        runtimeDelegations
+      await withIdentityStore(db.url('uts_app_a'), context, store =>
+        runMaintenance(store, { runtimeDelegations })
       );
-      expect(statements.some(text => text.includes('maintain_oauth_rows'))).toBe(true);
       const left = await owner.query('SELECT 1 FROM uts.runtime_delegations WHERE id = $1', [id]);
       expect(left.rowCount).toBe(runtimeDelegations ? 0 : 1);
       const proofs = await owner.query('SELECT 1 FROM uts.dpop_proofs WHERE jti = $1', [id]);
       expect(proofs.rowCount).toBe(0);
     }
   );
+
+  it('matches legacy personal cleanup while an expired lease is locked', async () => {
+    await owner.query('DELETE FROM uts.runtime_delegations WHERE deadline <= now()');
+    const app = await db.connect('uts_app_b');
+    for (const legacy of [true, true, false]) {
+      const [held, eligible] = [await issue(), await issue()];
+      const ids = [held.id, eligible.id];
+      await owner.query('UPDATE uts.runtime_delegations SET deadline = now() WHERE id = ANY($1)', [
+        ids,
+      ]);
+      await owner.query('BEGIN');
+      try {
+        await owner.query('SELECT 1 FROM uts.runtime_delegations WHERE id = $1 FOR UPDATE', [
+          held.id,
+        ]);
+        const steps = legacy
+          ? (await app.query('SELECT * FROM uts.maintain_runtime_delegations()')).rows
+          : await maintainRows(new IdentityStore(app), 'runtime_delegations');
+        expect(steps).toEqual([{ kind: 'runtime_delegations', deleted: 1 }]);
+        const { rows } = await owner.query(
+          'SELECT id FROM uts.runtime_delegations WHERE id = ANY($1)',
+          [ids]
+        );
+        expect(rows).toEqual([{ id: held.id }]);
+      } finally {
+        await owner.query('ROLLBACK');
+        await owner.query('DELETE FROM uts.runtime_delegations WHERE id = ANY($1)', [ids]);
+      }
+    }
+  });
 
   it('serves no Cloud Agent delegation surface and runs no SQL while the selector is off', async () => {
     const off = await exchange(subjectScope, undefined, kid, cachedBundle, false);

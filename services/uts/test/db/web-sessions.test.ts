@@ -458,11 +458,11 @@ describe('kilo-web code exchange', () => {
       before.handle_issued_at.getTime()
     );
     for (const call of [
-      sessions.read({ handleHash: sha256(handle), assertion: assertion() }),
-      sessions.mint({ ...handleInput(handle), scope: SCOPE, stepUp: false, orgId: null }),
-      sessions.revokeDevice({ ...handleInput(handle), sid: randomUUID() }),
+      () => sessions.read({ handleHash: sha256(handle), assertion: assertion() }),
+      () => sessions.mint({ ...handleInput(handle), scope: SCOPE, stepUp: false, orgId: null }),
+      () => sessions.revokeDevice({ ...handleInput(handle), sid: randomUUID() }),
     ]) {
-      expect((await call).outcome).toBe('invalid_session');
+      expect((await call()).outcome).toBe('invalid_session');
     }
     expect(
       (await sessions.read({ handleHash: sha256(newHandle), assertion: assertion() })).outcome

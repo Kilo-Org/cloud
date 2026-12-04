@@ -13,7 +13,7 @@ import {
   fakeTransports,
 } from '../../src/notices/fake-transports';
 import type { NoticeKind } from '../../src/notices/kinds';
-import { type NoticeStore, identityStoreNotices } from '../../src/notices/store';
+import { type NoticeStore, identityStoreNotices, noticesAccess } from '../../src/notices/store';
 import { readSecurityView } from '../../src/notices/security-view';
 import {
   TestDatabase,
@@ -149,7 +149,7 @@ async function insertNotice(
 
 function noticeDeps(answers: FakeAnswers, outbox: RecordedMessage[]): NoticeDeps {
   return {
-    notices: work => work(notices),
+    notices: noticesAccess(db.url('uts_app_a'), { waitUntil: () => undefined }),
     transports: fakeTransports(answers, outbox),
     now: () => new Date(),
   };
@@ -352,17 +352,47 @@ describe('sign-in recording and new-device-and-network detection', () => {
     expect(await signIns(accountId)).toHaveLength(50);
   });
 
-  it('lets only the session triggers write sign-in rows, not the app login', async () => {
+  it('does not let the app login backdate a sign-in record', async () => {
     const accountId = await insertAccount(owner);
     expect(
       await sqlStateOf(() =>
         app.query(
-          `INSERT INTO uts.sign_ins (account_id, session_kind, amr, new_device, new_network)
-           VALUES ($1, 'device', '{passkey}', true, true)`,
+          `INSERT INTO uts.sign_ins (account_id, session_kind, amr, new_device, new_network, signed_in_at)
+           VALUES ($1, 'device', '{passkey}', true, true, now() - interval '90 days')`,
           [accountId]
         )
       )
     ).toBe('42501');
+  });
+
+  it('refuses security history and trusted sign-in keys without a matching new audited session', async () => {
+    const accountId = await insertAccount(owner);
+    const sessionId = await browserSignIn(accountId, null, BERLIN);
+    await expect(
+      app.query(
+        `INSERT INTO uts.sign_ins (account_id, session_kind, browser_session_id, amr,
+           new_device, new_network)
+         VALUES ($1, 'browser', $2, '{oauth}', false, false)`,
+        [accountId, sessionId]
+      )
+    ).rejects.toThrow('sign-in history requires a matching new audited session');
+    await expect(
+      app.query(
+        `INSERT INTO uts.known_devices (account_id, device_key, first_seen_at, last_seen_at)
+         VALUES ($1, $2, now(), now())`,
+        [accountId, randomHash()]
+      )
+    ).rejects.toThrow('known device or network requires its matching current sign-in');
+    await expect(
+      app.query('UPDATE uts.known_networks SET last_seen_at = now() WHERE account_id = $1', [
+        accountId,
+      ])
+    ).rejects.toThrow('known device or network requires its matching current sign-in');
+    await expect(
+      app.query("INSERT INTO uts.notices (account_id, kind) VALUES ($1, 'new_device_network')", [
+        accountId,
+      ])
+    ).rejects.toThrow('security notice requires its matching security event');
   });
 });
 
@@ -478,6 +508,38 @@ describe('notice delivery statements', () => {
       })
     ).toEqual({ outcome: 'stale_claim' });
     expect(await attempts(noticeId)).toEqual([]);
+  });
+
+  it('requires a current claim and a recorded send before finalizing a notice as delivered', async () => {
+    const noticeId = await insertNotice(await insertAccount(owner), 'new_device_network');
+    const finalize = `UPDATE uts.notices SET delivery = 'delivered', delivered_at = now(),
+      recipient_email = NULL, claim_id = NULL, claimed_at = NULL WHERE id = $1`;
+    await expect(app.query(finalize, [noticeId])).rejects.toMatchObject({ code: '23514' });
+    const insertAttempt = `INSERT INTO uts.notice_attempts (notice_id, round, position, channel, outcome, attempted_at)
+      VALUES ($1, 1, 1, 'email', 'sent', now())`;
+    await expect(app.query(insertAttempt, [noticeId])).rejects.toMatchObject({ code: '23514' });
+
+    const claim = await notices.claimNotice(noticeId);
+    if (!claim) throw new Error('expected a delivery claim');
+    await expect(app.query(finalize, [noticeId])).rejects.toMatchObject({ code: '23514' });
+    await expect(app.query(insertAttempt, [noticeId])).rejects.toThrow(
+      'notice attempt must finish its claimed round'
+    );
+    await expect(
+      app.query(
+        `UPDATE uts.notices SET delivery = 'pending', claim_id = NULL, claimed_at = NULL,
+           next_attempt_at = now() + interval '1 day' WHERE id = $1`,
+        [noticeId]
+      )
+    ).rejects.toThrow('notice retry requires the next delivery window');
+    expect(
+      await notices.finishNotice({
+        noticeId,
+        claimId: claim.claimId,
+        planned: ['email'],
+        attempts: [{ channel: 'email', outcome: 'sent', attemptedAt: new Date() }],
+      })
+    ).toEqual({ outcome: 'finished', delivery: 'delivered' });
   });
 
   it('sends an email change to the previous address too, then forgets both addresses', async () => {
@@ -693,15 +755,11 @@ describe('notice delivery statements', () => {
     // attempts go.
     expect(left.rows).toEqual([{ devices: 0, networks: ['as3320'], notices: [kept] }]);
     expect(await attempts(old)).toEqual([]);
-    expect(await sqlStateOf(() => app.query('SELECT * FROM uts.maintain_notice_rows(5001)'))).toBe(
-      '22023'
-    );
+    await expect(notices.maintainNoticeRows(5001)).rejects.toMatchObject({ sqlState: '22023' });
   });
 
   it('refuses a claim of more than 100 notices', async () => {
-    expect(await sqlStateOf(() => app.query('SELECT * FROM uts.claim_due_notices(101)'))).toBe(
-      '22023'
-    );
+    await expect(notices.claimDueNotices(101)).rejects.toMatchObject({ sqlState: '22023' });
   });
 });
 

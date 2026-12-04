@@ -1,31 +1,30 @@
 import {
-  SelectedOrganizationCurrentResponseSchema,
+  KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   type SelectedOrganizationMcpCurrentRequest,
 } from '@kilocode/uts-contracts';
 import { type WaitUntil, withIdentityStore } from '../db/client';
-import type { Env } from '../env';
 import { identityStoreBinding } from '../grants/binding';
+import { selectedOrgMcpGrantIsCurrent } from '../grants/third-party-refresh';
 
-export function selectedOrganizationMcpCurrent(env: Env, ctx: WaitUntil) {
+export function selectedOrganizationMcpCurrent(
+  env: { IDENTITY_STORE?: Pick<Hyperdrive, 'connectionString'> },
+  ctx: WaitUntil
+) {
   const binding = identityStoreBinding(env);
   if (binding.kind !== 'ready') return undefined;
-  return async (request: SelectedOrganizationMcpCurrentRequest) => {
-    const result = await withIdentityStore(binding.connectionString, ctx, store =>
-      store.maybeOne(
-        {
-          text: 'SELECT uts.selected_org_mcp_grant_is_current($1, $2, $3, $4, $5) AS current',
-          values: [
+  return async (request: SelectedOrganizationMcpCurrentRequest) => ({
+    current:
+      request.scope === KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE &&
+      (await withIdentityStore(binding.connectionString, ctx, store =>
+        store.transaction(tx =>
+          selectedOrgMcpGrantIsCurrent(
+            tx,
             request.subject,
             request.grantId,
             request.clientId,
-            request.organizationId,
-            request.scope,
-          ],
-        },
-        SelectedOrganizationCurrentResponseSchema
-      )
-    );
-    if (result === null) throw new Error('Selected organization grant lookup returned no row');
-    return result;
-  };
+            request.organizationId
+          )
+        )
+      )),
+  });
 }

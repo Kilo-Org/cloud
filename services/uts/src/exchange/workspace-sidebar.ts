@@ -8,15 +8,13 @@ import {
   UTS_RUNTIME_DELEGATION_ACTOR,
   UTS_RUNTIME_DELEGATION_STS_SCOPE,
 } from '@kilocode/uts-contracts';
-import { z } from 'zod';
 import { withIdentityStore } from '../db/client';
 import { failureResponse, oauthError, temporarilyUnavailable } from '../oauth/errors';
 import { readBoundedText } from '../request-body';
 import { jsonResponse } from '../responses';
 import { verifySubject } from './endpoint';
+import { sidebarGrant } from './workspace-grant-store';
 import { readWorkspaceBrowserAdmission, type WorkspaceGrantDeps } from './worktree-runtime';
-
-const deadlineSchema = z.object({ deadline: z.number().int().positive() });
 
 export async function handleWorkspaceSidebarGrant(
   request: Request,
@@ -87,20 +85,7 @@ export async function handleWorkspaceSidebarGrant(
     )
       return oauthError('invalid_grant', 403);
     const row = await withIdentityStore(deps.connectionString, deps.ctx, store =>
-      store.maybeOne(
-        {
-          text: 'SELECT * FROM uts.workspace_sidebar_grant($1, $2, $3, $4, $5, $6)',
-          values: [
-            deps.config.environment,
-            input.action,
-            parent,
-            source?.id ?? null,
-            source?.issuedAt ?? null,
-            source?.kid ?? null,
-          ],
-        },
-        deadlineSchema
-      )
+      sidebarGrant(store, deps.config.environment, input, source)
     );
     if (input.action === 'revoke') return new Response(null, { status: 204 });
     const issuedAt = Math.floor(Date.now() / 1000);
@@ -112,19 +97,20 @@ export async function handleWorkspaceSidebarGrant(
     )
       return oauthError('invalid_grant', 403);
     if (input.action !== 'derive') return new Response(null, { status: 204 });
-    const signed = await deps.sign(parent.grantId, [
+    const checkedParent = row.parent;
+    const signed = await deps.sign(checkedParent.grantId, [
       {
         iss: deps.config.endpoints.issuer,
         aud: UTS_RUNTIME_DELEGATION_ACTOR,
-        sub: parent.ownerId,
-        ...(parent.organizationId === null ? {} : { org: parent.organizationId }),
+        sub: checkedParent.ownerId,
+        ...(checkedParent.organizationId === null ? {} : { org: checkedParent.organizationId }),
         client_id: UTS_RUNTIME_DELEGATION_ACTOR,
         scope: SIDEBAR_OPERATION_SCOPES[input.operation.type],
-        sid: parent.grantId,
+        sid: checkedParent.grantId,
         workflow_grant: true,
         act: { sub: UTS_RUNTIME_DELEGATION_ACTOR },
         req: UTS_RUNTIME_DELEGATION_ACTOR,
-        target: sidebarOperationTarget(parent, input.operation),
+        target: sidebarOperationTarget(checkedParent, input.operation),
         jti: crypto.randomUUID(),
         iat: issuedAt,
         exp: Math.min(row.deadline, issuedAt + 30),

@@ -8,8 +8,56 @@ import {
   type UtsEnvironment,
   type UtsGuidedProvider,
 } from '@kilocode/uts-contracts';
-import { z } from 'zod';
-import type { IdentityStore } from '../db/client';
+import { and, eq, exists, gt, isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
+import { IdentityStoreError, type IdentityStore, type UtsDb } from '../db/client';
+import {
+  accounts,
+  guidedProviderAttempts as attempts,
+  guidedResumeGrants as grants,
+  guidedSigninContinuations as continuations,
+  orgSsoPolicies,
+  signInMethods,
+  ssoConnections,
+  ssoDomains,
+} from '../db/schema';
+
+function bytea(bytes: Uint8Array) {
+  return Buffer.isBuffer(bytes)
+    ? bytes
+    : Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+}
+
+export function ssoConnection(db: UtsDb, org: SQL, workosOrg: SQL, domain: SQL = sql`NULL::text`) {
+  return db
+    .select({
+      connection: sql<
+        string | null
+      >`CASE WHEN count(*) = 1 THEN min(${ssoConnections.workosConnectionId}) FILTER (WHERE ${ssoConnections.workosOrganizationId} = ${workosOrg}) END`.as(
+        'connection'
+      ),
+    })
+    .from(ssoConnections)
+    .innerJoin(orgSsoPolicies, eq(orgSsoPolicies.orgId, ssoConnections.orgId))
+    .where(
+      and(
+        sql`${ssoConnections.orgId} = ${org}`,
+        eq(ssoConnections.status, 'active'),
+        sql`${orgSsoPolicies.enforcement} IN ('required', 'optional')`,
+        exists(
+          db
+            .select({ domain: ssoDomains.domain })
+            .from(ssoDomains)
+            .where(
+              and(
+                eq(ssoDomains.orgId, ssoConnections.orgId),
+                eq(ssoDomains.status, 'verified'),
+                sql`(${domain} IS NULL OR ${ssoDomains.domain} = ${domain})`
+              )
+            )
+        )
+      )
+    );
+}
 
 export type GuidedCallbackObservation = {
   subject: string;
@@ -85,151 +133,317 @@ export function identityStoreGuidedSignIn(
       flowId,
       binding
     ) {
-      const result = await store.maybeOne(
-        {
-          text: binding
-            ? 'SELECT * FROM uts.begin_bound_guided_provider_attempt($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)'
-            : 'SELECT * FROM uts.begin_guided_provider_attempt($1, $2, $3, $4, $5, $6, $7, $8, $9)',
-          values: [
-            environment,
-            intentId,
-            provider,
-            registration,
-            launchHash,
-            expiresAt,
-            authority?.app_organization_id ?? null,
-            authority?.workos_organization_id ?? null,
-            flowId ?? null,
-            ...(binding
-              ? [binding.app_user_id, binding.web_flow_id, binding.legacy_provider_subject]
-              : []),
-          ],
-        },
-        z.object({ created: z.boolean(), workos_connection_id: z.string().nullable() })
-      );
-      return result?.created === true
-        ? { workos_connection_id: result.workos_connection_id }
-        : null;
+      if (
+        binding &&
+        (binding.app_user_id.startsWith('uts_') ||
+          !/^[\s\S]{1,512}$/u.test(binding.legacy_provider_subject))
+      ) {
+        throw new IdentityStoreError('permanent', {
+          sqlState: '22004',
+          constraint: undefined,
+          table: undefined,
+          systemCode: undefined,
+        });
+      }
+      return await store.transaction(async tx => {
+        const appOrg = authority?.app_organization_id ?? null;
+        const workosOrg = authority?.workos_organization_id ?? null;
+        const flow = flowId ?? null;
+        const connection = ssoConnection(tx, sql`${appOrg}::uuid`, sql`${workosOrg}::text`);
+        const liveFlow = tx
+          .select({ id: continuations.flowId })
+          .from(continuations)
+          .where(
+            and(
+              eq(continuations.environment, environment),
+              sql`${continuations.flowId} = ${flow}::uuid`,
+              gt(continuations.expiresAt, sql`now()`)
+            )
+          );
+        const { rows } = await tx.execute<{ workos_connection_id: string | null }>(sql`
+          WITH authority AS MATERIALIZED (${connection})
+          INSERT INTO ${attempts} (
+            environment, intent_id, provider, registration, launch_hash, expires_at,
+            app_organization_id, workos_organization_id, workos_connection_id, flow_id,
+            import_account_id, import_web_flow_id, import_legacy_provider_subject
+          )
+          SELECT ${environment}, ${intentId}, ${provider}, ${registration}, ${bytea(launchHash)},
+            ${expiresAt}, ${appOrg}, ${workosOrg}, authority.connection, ${flow},
+            ${binding?.app_user_id ?? null}, ${binding?.web_flow_id ?? null},
+            ${binding?.legacy_provider_subject ?? null}
+          FROM authority
+          WHERE ${expiresAt}::timestamptz > now()
+            AND ${expiresAt}::timestamptz <= now() + interval '10 minutes'
+            AND (${provider} <> 'workos' OR authority.connection IS NOT NULL)
+            AND (${flow}::uuid IS NULL OR ${exists(liveFlow)})
+          ON CONFLICT (environment, intent_id) DO NOTHING
+          RETURNING workos_connection_id
+        `);
+        return rows[0] ?? null;
+      });
     },
     async launch(launchHash, stateHash, binderHash, flowId, flowBinderHash) {
-      return await store.maybeOne(
-        {
-          text: 'SELECT * FROM uts.launch_guided_provider_attempt($1, $2, $3, $4, $5, $6)',
-          values: [
-            environment,
-            launchHash,
-            stateHash,
-            binderHash,
-            flowId ?? null,
-            flowBinderHash ?? null,
-          ],
-        },
-        z.object({
-          provider: UtsGuidedProviderSchema,
-          registration: z.string(),
-          workos_connection_id: z.string().nullable(),
-        })
-      );
+      return await store.transaction(async tx => {
+        const flow = flowId ?? null;
+        const currentConnection = ssoConnection(
+          tx,
+          sql`${attempts.appOrganizationId}`,
+          sql`${attempts.workosOrganizationId}`
+        );
+        const continuation = tx
+          .select({ id: continuations.flowId })
+          .from(continuations)
+          .where(
+            and(
+              eq(continuations.environment, environment),
+              sql`${continuations.flowId} = ${flow}::uuid`,
+              sql`${continuations.binderHash} = ${flowBinderHash === undefined ? null : bytea(flowBinderHash)}`,
+              gt(continuations.expiresAt, sql`now()`)
+            )
+          );
+        const [row] = await tx
+          .update(attempts)
+          .set({ stateHash: bytea(stateHash), binderHash: bytea(binderHash) })
+          .where(
+            and(
+              eq(attempts.environment, environment),
+              eq(attempts.launchHash, bytea(launchHash)),
+              isNull(attempts.stateHash),
+              gt(attempts.expiresAt, sql`now()`),
+              sql`${attempts.flowId} IS NOT DISTINCT FROM ${flow}::uuid`,
+              flow === null ? undefined : exists(continuation),
+              sql`(${attempts.provider} <> 'workos' OR ${attempts.workosConnectionId} = (${currentConnection}))`
+            )
+          )
+          .returning({
+            provider: attempts.provider,
+            registration: attempts.registration,
+            workos_connection_id: attempts.workosConnectionId,
+          });
+        return row === undefined
+          ? null
+          : {
+              ...row,
+              provider: UtsGuidedProviderSchema.parse(row.provider),
+            };
+      });
     },
     async takeCallback(provider, registration, stateHash, binderHash) {
-      return await store.maybeOne(
-        {
-          text: 'SELECT * FROM uts.take_guided_provider_callback($1, $2, $3, $4, $5)',
-          values: [environment, provider, registration, stateHash, binderHash],
-        },
-        z.object({ intent_id: z.uuid(), flow_id: z.uuid().nullable() })
-      );
+      return await store.transaction(async tx => {
+        const [row] = await tx
+          .update(attempts)
+          .set({ callbackStartedAt: sql`now()` })
+          .where(
+            and(
+              eq(attempts.environment, environment),
+              eq(attempts.provider, provider),
+              eq(attempts.registration, registration),
+              eq(attempts.stateHash, bytea(stateHash)),
+              eq(attempts.binderHash, bytea(binderHash)),
+              isNull(attempts.callbackStartedAt),
+              gt(attempts.expiresAt, sql`now()`)
+            )
+          )
+          .returning({ intent_id: attempts.intentId, flow_id: attempts.flowId });
+        return row ?? null;
+      });
     },
     async settle(intentId, observation, completionHash) {
-      const result = await store.maybeOne(
-        {
-          text: 'SELECT * FROM uts.settle_guided_provider_callback($1, $2, $3, $4, $5, $6, $7, $8)',
-          values: [
-            environment,
-            intentId,
-            observation?.subject ?? null,
-            observation?.issuer ?? null,
-            observation?.email ?? null,
-            observation?.workosOrganizationId ?? null,
-            observation?.workosConnectionId ?? null,
-            completionHash,
-          ],
-        },
-        z.object({ settled: z.boolean() })
-      );
-      return result?.settled === true;
+      if (completionHash.byteLength !== 32) return false;
+      return await store.transaction(async tx => {
+        const workosOrg = observation?.workosOrganizationId ?? null;
+        const connection = observation?.workosConnectionId ?? null;
+        const email = observation?.email ?? null;
+        const issuer = observation?.issuer ?? null;
+        const domain = sql`split_part(${email}::text, '@', 2)`;
+        const currentConnection = ssoConnection(
+          tx,
+          sql`${attempts.appOrganizationId}`,
+          sql`${workosOrg}::text`,
+          domain
+        );
+        const accepted = sql`CASE WHEN ${issuer}::text IS NULL THEN NULL
+          WHEN ${attempts.provider} <> 'workos' THEN ${observation?.subject ?? null}::text
+          WHEN ${attempts.workosOrganizationId} = ${workosOrg}
+            AND ${attempts.workosConnectionId} = ${connection}
+            AND ${email}::text IS NOT NULL AND ${connection}::text = (${currentConnection})
+          THEN ${observation?.subject ?? null}::text END`;
+        const { rowCount } = await tx.execute(sql`
+          WITH accepted AS MATERIALIZED (
+            SELECT ${attempts.intentId} AS intent_id, ${attempts.provider} AS provider, ${accepted} AS subject
+            FROM ${attempts}
+            WHERE ${attempts.environment} = ${environment} AND ${attempts.intentId} = ${intentId}
+          )
+          UPDATE ${attempts} SET settled_at = now(), subject = accepted.subject,
+            completion_hash = ${bytea(completionHash)},
+            issuer = CASE WHEN accepted.subject IS NOT NULL THEN ${issuer}::text END,
+            verified_email = CASE WHEN accepted.subject IS NOT NULL AND accepted.provider <> 'workos' THEN ${email}::text END,
+            sso_verified_domain = CASE WHEN accepted.subject IS NOT NULL AND accepted.provider = 'workos' THEN ${domain} END
+          FROM accepted
+          WHERE ${attempts.environment} = ${environment} AND ${attempts.intentId} = accepted.intent_id
+            AND ${isNotNull(attempts.callbackStartedAt)} AND ${isNull(attempts.settledAt)}
+            AND ${gt(attempts.expiresAt, sql`now()`)}
+        `);
+        return rowCount === 1;
+      });
     },
     async claim(intentId, completionHash) {
-      const row = await store.maybeOne(
-        {
-          text: 'SELECT * FROM uts.claim_guided_provider_attempt($1, $2, $3)',
-          values: [environment, intentId, completionHash],
-        },
-        z
-          .object({
-            status: z.enum(['verified', 'pending', 'denied', 'invalid_receipt']),
-            observed_at: z.date().nullable(),
-            workos_connection_id: z.string().nullable(),
-            workos_organization_id: z.string().nullable(),
+      return await store.transaction(async tx => {
+        const key = and(eq(attempts.environment, environment), eq(attempts.intentId, intentId));
+        const [attempt] = await tx
+          .select({
+            expired: sql<boolean>`${attempts.expiresAt} <= now()`,
+            completionMatches: sql<boolean>`${attempts.completionHash} IS NOT DISTINCT FROM ${bytea(completionHash)}::bytea`,
+            settledAt: attempts.settledAt,
+            claimedAt: attempts.claimedAt,
+            provider: attempts.provider,
+            registration: attempts.registration,
+            subject: attempts.subject,
+            issuer: attempts.issuer,
+            email: attempts.verifiedEmail,
+            appOrg: attempts.appOrganizationId,
+            workosOrg: attempts.workosOrganizationId,
+            connection: attempts.workosConnectionId,
+            domain: attempts.ssoVerifiedDomain,
           })
-          .loose()
-      );
-      if (row === null) throw new Error('A guided claim returned no result.');
-      const { status, observed_at, workos_connection_id, workos_organization_id, ...result } = row;
-      if (status !== 'verified') return { status };
-      return GuidedClaimAnswerSchema.parse({
-        status,
-        ...result,
-        observed_at: observed_at?.toISOString(),
-        ...(workos_connection_id === null ? {} : { workos_connection_id }),
-        ...(workos_organization_id === null ? {} : { workos_organization_id }),
+          .from(attempts)
+          .where(key)
+          .for('update');
+        if (attempt === undefined || attempt.expired) return { status: 'invalid_receipt' };
+        if (attempt.settledAt === null) return { status: 'pending' };
+        if (!attempt.completionMatches) return { status: 'invalid_receipt' };
+        if (attempt.subject === null) return { status: 'denied' };
+        if (attempt.provider === 'workos') {
+          const [current] = await ssoConnection(
+            tx,
+            sql`${attempt.appOrg}::uuid`,
+            sql`${attempt.workosOrg}::text`,
+            sql`${attempt.domain}::text`
+          );
+          if (current.connection !== attempt.connection) return { status: 'denied' };
+        }
+        if (attempt.claimedAt === null) {
+          await tx
+            .update(attempts)
+            .set({ claimedAt: sql`now()` })
+            .where(key);
+        }
+        return GuidedClaimAnswerSchema.parse({
+          status: 'verified',
+          provider: attempt.provider,
+          registration: attempt.registration,
+          subject: attempt.subject,
+          issuer: attempt.issuer,
+          verified_email: attempt.email,
+          observed_at: new Date(attempt.settledAt).toISOString(),
+          ...(attempt.connection === null ? {} : { workos_connection_id: attempt.connection }),
+          ...(attempt.workosOrg === null ? {} : { workos_organization_id: attempt.workosOrg }),
+        });
       });
     },
     async saveContinuation(flowId, binderHash, returnTo) {
-      await store.maybeOne(
-        {
-          text: 'SELECT uts.save_guided_signin_continuation($1, $2, $3, $4)',
-          values: [environment, flowId, binderHash, returnTo],
-        },
-        z.object({})
+      await store.transaction(tx =>
+        tx.insert(continuations).values({
+          environment,
+          flowId,
+          binderHash: bytea(binderHash),
+          returnTo,
+          expiresAt: sql`now() + interval '10 minutes'`,
+        })
       );
     },
     async prepareResume(input, resumeHash) {
-      const result = await store.maybeOne(
-        {
-          text: 'SELECT * FROM uts.prepare_guided_signin_resume($1, $2, $3, $4, $5, $6)',
-          values: [
-            environment,
-            input.flow_id,
-            input.intent_id,
-            input.app_user_id,
-            resumeHash,
-            input.kind,
-          ],
-        },
-        z.object({ prepared: z.boolean() })
-      );
-      return result?.prepared === true;
+      if (resumeHash.byteLength !== 32) return false;
+      return await store.transaction(async tx => {
+        const attempt = tx.select({ id: attempts.intentId }).from(attempts);
+        const key = and(
+          eq(attempts.environment, environment),
+          eq(attempts.intentId, input.intent_id)
+        );
+        const proof =
+          input.kind === 'mailbox'
+            ? sql`NOT ${exists(attempt.where(key))}`
+            : exists(
+                attempt
+                  .innerJoin(
+                    signInMethods,
+                    and(
+                      eq(signInMethods.provider, attempts.provider),
+                      eq(signInMethods.providerSubject, attempts.subject),
+                      eq(signInMethods.accountId, accounts.id)
+                    )
+                  )
+                  .where(
+                    and(
+                      key,
+                      eq(attempts.flowId, input.flow_id),
+                      isNotNull(attempts.claimedAt),
+                      gt(attempts.expiresAt, sql`now()`)
+                    )
+                  )
+              );
+        const { rowCount } = await tx.execute(sql`
+          INSERT INTO ${grants} (environment, intent_id, flow_id, account_id, resume_hash)
+          SELECT ${environment}, ${input.intent_id}, ${continuations.flowId}, ${accounts.id}, ${bytea(resumeHash)}
+          FROM ${continuations}
+          JOIN ${accounts} ON ${accounts.id} = ${input.app_user_id}
+          WHERE ${continuations.environment} = ${environment} AND ${continuations.flowId} = ${input.flow_id}
+            AND ${gt(continuations.expiresAt, sql`now()`)}
+            AND ${accounts.status} = 'active' AND ${isNotNull(accounts.importedAt)} AND ${proof}
+          ON CONFLICT (environment, intent_id) DO UPDATE SET resume_hash = excluded.resume_hash
+          WHERE ${grants.flowId} = excluded.flow_id AND ${grants.accountId} = excluded.account_id
+            AND ${grants.resumeHash} = excluded.resume_hash
+        `);
+        return rowCount === 1;
+      });
     },
     async takeContinuation(flowId, intentId, binderHash, resumeHash) {
-      const row = await store.maybeOne(
-        {
-          text: 'SELECT * FROM uts.take_guided_signin_continuation($1, $2, $3, $4, $5)',
-          values: [environment, flowId, intentId, binderHash, resumeHash],
-        },
-        z.object({ return_to: z.string() })
-      );
-      return row?.return_to ?? null;
+      return await store.transaction(async tx => {
+        const {
+          rows: [continuation],
+        } = await tx.execute<{ return_to: string }>(sql`
+          UPDATE ${continuations} SET expires_at = now()
+          FROM ${grants}, ${accounts}
+          WHERE ${continuations.environment} = ${environment} AND ${continuations.flowId} = ${flowId}
+            AND ${continuations.binderHash} = ${bytea(binderHash)} AND ${continuations.expiresAt} > now()
+            AND ${grants.environment} = ${environment} AND ${grants.intentId} = ${intentId}
+            AND ${grants.flowId} = ${flowId} AND ${grants.resumeHash} = ${bytea(resumeHash)}
+            AND ${accounts.id} = ${grants.accountId} AND ${accounts.status} = 'active'
+            AND ${accounts.importedAt} IS NOT NULL
+          RETURNING ${continuations.returnTo}
+        `);
+        if (!continuation) return null;
+        await tx
+          .delete(continuations)
+          .where(and(eq(continuations.flowId, flowId), eq(continuations.environment, environment)));
+        return continuation.return_to;
+      });
     },
     async readContinuationReturn(flowId) {
-      const row = await store.maybeOne(
-        {
-          text: 'SELECT * FROM uts.read_guided_signin_return($1, $2)',
-          values: [environment, flowId],
-        },
-        z.object({ return_to: z.string() })
-      );
-      return row?.return_to ?? null;
+      return await store.drizzle(async db => {
+        const [row] = await db
+          .select({ returnTo: continuations.returnTo })
+          .from(continuations)
+          .where(
+            and(
+              eq(continuations.environment, environment),
+              eq(continuations.flowId, flowId),
+              gt(continuations.expiresAt, sql`now()`),
+              exists(
+                db
+                  .select({ id: grants.intentId })
+                  .from(grants)
+                  .where(
+                    and(
+                      eq(grants.environment, environment),
+                      eq(grants.flowId, continuations.flowId)
+                    )
+                  )
+              )
+            )
+          );
+        return row?.returnTo ?? null;
+      });
     },
   };
 }

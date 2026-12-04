@@ -1,16 +1,25 @@
-import type { UtsEnvironment } from '@kilocode/uts-contracts';
+import {
+  KILO_GATEWAY_INFERENCE_SCOPE,
+  UTS_RUNTIME_DELEGATION_ACTOR,
+  type UtsEnvironment,
+} from '@kilocode/uts-contracts';
+import { and, eq, gt, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { type WaitUntil, withIdentityStore } from '../db/client';
+import { deviceSessions, refreshGrants, runtimeDelegations as leases } from '../db/schema';
 import type { DelegatedExchangeInput, DelegatedExchangeResult } from '../grants/store';
 import type { UtsSecrets } from '../secrets';
+import { exchangeDelegated } from '../token/delegated-store';
 
-const CreatedSchema = z.discriminatedUnion('outcome', [
-  z.object({ outcome: z.literal('issued'), token_id: z.uuid() }),
-  z.object({
-    outcome: z.enum(['invalid_scope', 'invalid_grant', 'pepper_unavailable']),
-    token_id: z.null(),
-  }),
-]);
+import { lockRuntimePepper } from './bot-runtime-authority';
+import {
+  activeGrant,
+  grantAuthority,
+  grantIdentity,
+  leaseAuthority,
+  selectedOrgCurrent,
+} from './personal-runtime-authority';
+
 const RenewedSchema = z.discriminatedUnion('outcome', [
   z.object({
     outcome: z.literal('issued'),
@@ -49,67 +58,144 @@ export function runtimeDelegations(
   context: WaitUntil
 ): RuntimeDelegations {
   return {
-    async create(input) {
-      const row = await withIdentityStore(connectionString, context, store =>
-        store.maybeOne(
-          {
-            text: `SELECT * FROM uts.create_runtime_delegation(
-              $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`,
-            values: [
-              input.environment,
-              input.accountId,
-              input.clientId,
-              input.grantId,
-              input.orgId,
-              input.subjectScope,
-              input.subjectIssuedAt,
-              input.subjectTokenId,
-              input.subjectKid,
-              input.scope,
-              input.actor,
-              input.lifetimeSeconds,
-              input.id,
-              input.deadline,
-              input.pepper.generation,
-              input.pepper.tag,
-              input.tokenExpiresAt,
-            ],
-          },
-          CreatedSchema
-        )
-      );
-      if (row === null) throw new Error('uts.create_runtime_delegation returned no row');
-      if (row.outcome === 'pepper_unavailable') return { outcome: 'pepper_unavailable' };
-      return row.outcome === 'issued'
-        ? { outcome: 'issued', tokenId: row.token_id }
-        : { outcome: row.outcome };
-    },
-    renew: input =>
+    create: input =>
       withIdentityStore(connectionString, context, store =>
-        store.maybeOne(
-          {
-            text: 'SELECT * FROM uts.renew_runtime_delegation($1, $2, $3, $4, $5, $6, $7)',
-            values: [
-              input.environment,
-              input.actor,
-              input.id,
-              input.pepper.generation,
-              input.pepper.tag,
-              input.issuedAt,
-              input.maxLifetimeSeconds,
-            ],
-          },
-          RenewedSchema
-        )
+        store.transaction(async tx => {
+          if (
+            input.actor !== UTS_RUNTIME_DELEGATION_ACTOR ||
+            input.scope !== KILO_GATEWAY_INFERENCE_SCOPE ||
+            input.subjectScope !== 'kilo-api:cloud-agent.sessions.write'
+          )
+            return { outcome: 'invalid_scope' };
+          if ((await lockRuntimePepper(tx, input.environment)) !== input.pepper.generation) {
+            return { outcome: 'pepper_unavailable' };
+          }
+          const [current] = await tx
+            .select({
+              deadline: sql<string>`least(${input.deadline.toISOString()}::timestamptz, now() + interval '24 hours', ${refreshGrants.expiresAt})::text`,
+            })
+            .from(refreshGrants)
+            .innerJoin(deviceSessions, eq(deviceSessions.id, refreshGrants.deviceSessionId))
+            .where(and(grantIdentity(input), activeGrant()));
+          const subjectIssuedAt = input.subjectIssuedAt.toISOString();
+          if (
+            current === undefined ||
+            Date.parse(current.deadline) < input.tokenExpiresAt.getTime() ||
+            !(await leaseAuthority(
+              tx,
+              input.accountId,
+              subjectIssuedAt,
+              input.subjectKid,
+              input.tokenExpiresAt.toISOString()
+            ))
+          ) {
+            return { outcome: 'invalid_grant' };
+          }
+          const issuance = await exchangeDelegated(tx, input);
+          if (issuance.outcome !== 'issued') return issuance;
+          await tx.insert(leases).values({
+            id: input.id,
+            actor: input.actor,
+            environment: input.environment,
+            accountId: input.accountId,
+            grantId: input.grantId,
+            clientId: input.clientId,
+            orgId: input.orgId,
+            subjectScope: input.subjectScope,
+            subjectIssuedAt,
+            subjectTokenId: input.subjectTokenId,
+            subjectKid: input.subjectKid,
+            scope: input.scope,
+            deadline: current.deadline,
+            pepperGeneration: input.pepper.generation,
+            pepperTag: Buffer.from(input.pepper.tag),
+          });
+          return issuance;
+        })
       ),
-    async revoke(input) {
+    renew: ({ environment, actor, id, pepper, issuedAt, maxLifetimeSeconds }) =>
+      withIdentityStore(connectionString, context, store =>
+        store.transaction(async tx => {
+          const generation = await lockRuntimePepper(tx, environment);
+          if (generation === null) return null;
+          const issued = issuedAt.toISOString();
+          const [lease] = await tx
+            .select({
+              accountId: leases.accountId,
+              clientId: leases.clientId,
+              grantId: leases.grantId,
+              orgId: leases.orgId,
+              subjectScope: leases.subjectScope,
+              subjectIssuedAt: leases.subjectIssuedAt,
+              subjectTokenId: leases.subjectTokenId,
+              subjectKid: leases.subjectKid,
+              scope: leases.scope,
+              deadline: leases.deadline,
+              lifetimeSeconds:
+                sql`least(${maxLifetimeSeconds}::integer, floor(extract(epoch from ${leases.deadline} - ${issued}::timestamptz)))::integer`.mapWith(
+                  Number
+                ),
+              tagMatches: sql<boolean>`${leases.pepperTag} = ${Buffer.from(pepper.tag)}::bytea`,
+            })
+            .from(leases)
+            .where(
+              and(
+                eq(leases.id, id),
+                eq(leases.actor, actor),
+                eq(leases.environment, environment),
+                eq(leases.pepperGeneration, generation),
+                gt(leases.deadline, sql`greatest(now(), ${issued}::timestamptz)`)
+              )
+            )
+            .for('update');
+          if (
+            lease === undefined ||
+            lease.lifetimeSeconds < 1 ||
+            !(await leaseAuthority(
+              tx,
+              lease.accountId,
+              lease.subjectIssuedAt,
+              lease.subjectKid,
+              lease.deadline
+            ))
+          )
+            return null;
+          if (generation !== pepper.generation) {
+            const current = await grantAuthority(tx, lease);
+            return current?.live &&
+              current.scopeHeld &&
+              (await selectedOrgCurrent(tx, lease, current))
+              ? { outcome: 'pepper_unavailable' }
+              : null;
+          }
+          if (!lease.tagMatches) return null;
+          const issuance = await exchangeDelegated(tx, {
+            ...lease,
+            environment,
+            actor,
+            clientKind: 'first_party',
+            subjectIssuedAt: new Date(lease.subjectIssuedAt),
+          });
+          if (issuance.outcome !== 'issued') return null;
+          return RenewedSchema.parse({
+            outcome: 'issued',
+            token_id: issuance.tokenId,
+            account_id: lease.accountId,
+            client_id: lease.clientId,
+            grant_id: lease.grantId,
+            org_id: lease.orgId,
+            lifetime_seconds: lease.lifetimeSeconds,
+          });
+        })
+      ),
+    async revoke({ environment, actor, id }) {
       await withIdentityStore(connectionString, context, store =>
-        store.maybeOne(
-          {
-            text: 'SELECT uts.revoke_runtime_delegation($1, $2, $3)',
-            values: [input.environment, input.actor, input.id],
-          },
-          z.object({})
+        store.drizzle(tx =>
+          tx
+            .delete(leases)
+            .where(
+              and(eq(leases.id, id), eq(leases.environment, environment), eq(leases.actor, actor))
+            )
         )
       );
     },

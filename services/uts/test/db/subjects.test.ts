@@ -463,6 +463,58 @@ describe('credential removal authority', () => {
     ).toEqual([{ provider_subject: stripped.provider_subject }]);
   });
 
+  it('preserves credential removal fence provenance as authority advances the version', async () => {
+    const method = identity('openai', 'fence-fixture');
+    const exact = 'https://auth.openai.com#fence-fixture';
+    const request = importRequest({
+      verified_identities: [imported(identity('google')), imported(method, exact)],
+    });
+    const subject = request.app_user_id;
+    const gone = identity('openai', exact);
+    expect(await importAccount(request)).toEqual({ outcome: 'imported' });
+    expect(await removal(subject, gone, 2)).toMatchObject({ outcome: 'applied' });
+    const login = await db.connect('uts_app_a');
+    for (const change of [
+      'effective_ref = NULL',
+      "effective_ref = sha256('other'::bytea)",
+      'source_version = 1',
+    ]) {
+      await expect(
+        login.query(`UPDATE uts.credential_removal_fences SET ${change} WHERE subject = $1`, [
+          subject,
+        ])
+      ).rejects.toMatchObject({ code: '23514' });
+    }
+    expect(await removal(subject, gone, 3)).toMatchObject({ outcome: 'already_applied' });
+    const saved = await owner.query(
+      `SELECT source_version, effective_ref = sha256(convert_to('identity:openai:fence-fixture', 'UTF8')) AS exact
+       FROM uts.credential_removal_fences WHERE subject = $1`,
+      [subject]
+    );
+    expect(saved.rows).toEqual([{ source_version: 3n, exact: true }]);
+
+    const absent = randomUUID();
+    const removedKey = { kind: 'passkey', credential_id: passkey().credential_id } as const;
+    expect(await removal(absent, removedKey, 1)).toMatchObject({ outcome: 'no_subject' });
+    for (const value of [null, 'sso']) {
+      await expect(
+        login.query(
+          'UPDATE uts.credential_removal_fences SET legacy_class = $2 WHERE subject = $1',
+          [absent, value]
+        )
+      ).rejects.toMatchObject({ code: '23514' });
+    }
+    expect(await removal(absent, removedKey, 2)).toMatchObject({ outcome: 'no_subject' });
+    expect(
+      (
+        await owner.query(
+          'SELECT source_version, legacy_class FROM uts.credential_removal_fences WHERE subject = $1',
+          [absent]
+        )
+      ).rows
+    ).toEqual([{ source_version: 2n, legacy_class: 'passkey' }]);
+  });
+
   it('does not let an old passkey removal delete a newer import or a UTS-added key', async () => {
     const key = passkey();
     const request = importRequest({ source_version: 9, passkeys: [key] });
@@ -475,6 +527,21 @@ describe('credential removal authority', () => {
        VALUES ($1, $2, $3, false, false, 'localhost', 'UTS key', $4, $5)`,
       [id, native, randomBytes(77), randomBytes(32), await insertGatePass(owner, id, 'passkey_add')]
     );
+    const login = await db.connect('uts_app_a');
+    await expect(
+      login.query(
+        'DELETE FROM uts.passkey_credentials WHERE account_id = $1 AND credential_id = $2',
+        [id, Buffer.from(key.credential_id, 'base64url')]
+      )
+    ).rejects.toMatchObject({ code: '23514' });
+    expect(
+      (
+        await login.query(
+          'DELETE FROM uts.passkey_credentials WHERE account_id = $1 AND credential_id = $2',
+          [id, native]
+        )
+      ).rowCount
+    ).toBe(0);
     const importedKey = { kind: 'passkey', credential_id: key.credential_id } as const;
     expect(await removal(id, importedKey, 8)).toMatchObject({ outcome: 'already_applied' });
     expect(
@@ -1607,6 +1674,53 @@ describe('uts.apply_subject_operation', () => {
     });
   });
 
+  it('requires an authority operation for a direct access block or version change', async () => {
+    const accountId = await insertAccount(owner);
+    await expect(
+      app.query("UPDATE uts.accounts SET status = 'blocked', blocked_at = now() WHERE id = $1", [
+        accountId,
+      ])
+    ).rejects.toMatchObject({ code: '23514', constraint: 'accounts_guard_access_block_cutoff' });
+    await expect(
+      app.query('UPDATE uts.accounts SET status_version = 4 WHERE id = $1', [accountId])
+    ).rejects.toMatchObject({ code: '23514' });
+    expect(await operation('revoke', accountId, 'access_block', 4)).toMatchObject({
+      outcome: 'applied',
+    });
+  });
+
+  it('does not erase an account with only a tombstone and subject cutoff', async () => {
+    const accountId = await insertAccount(owner);
+    await owner.query(
+      "UPDATE uts.accounts SET revoked_before = now() - interval '1 minute' WHERE id = $1",
+      [accountId]
+    );
+    await app.query('BEGIN');
+    try {
+      await app.query(
+        `INSERT INTO uts.subject_tombstones (subject, operation, reason, source_version, operation_id)
+         VALUES ($1, 'revoke', 'account_deleted', 4, $2)`,
+        [accountId, randomUUID()]
+      );
+      await app.query(
+        `INSERT INTO uts.revocations (kind, subject_id, revoked_before, feed_expires_at)
+         VALUES ('subject', $1, now(), now() + interval '1 day')`,
+        [accountId]
+      );
+      await app.query('DELETE FROM uts.accounts WHERE id = $1', [accountId]);
+      // Check the account's own erasure barrier independently of the tombstone INSERT guard.
+      await expect(
+        app.query('SET CONSTRAINTS uts.accounts_guard_erasure_evidence IMMEDIATE')
+      ).rejects.toThrow('account erasure requires its deletion operation receipt and audit');
+    } finally {
+      await app.query('ROLLBACK');
+    }
+    expect(await operation('revoke', accountId, 'account_deleted', 4)).toMatchObject({
+      outcome: 'applied',
+    });
+    expect(await accountRow(accountId)).toBeNull();
+  });
+
   it('deletes: revokes, lists the subject for 24 hours, flags bot keys, removes the row for good', async () => {
     const accountId = await insertAccount(owner);
     const adminId = await insertAccount(owner);
@@ -1738,12 +1852,37 @@ describe('authority sync', () => {
     expect((await sync('member', 1)).outcome).toBe('applied');
     expect((await sync('admin', 1)).outcome).toBe('already_applied');
     expect((await sync('admin', 2)).outcome).toBe('applied');
+    await expect(
+      app.query(
+        "UPDATE uts.org_memberships SET role = 'owner' WHERE account_id = $1 AND org_id = $2",
+        [accountId, orgId]
+      )
+    ).rejects.toMatchObject({ code: '23514' });
+    await expect(
+      app.query(
+        "UPDATE uts.org_memberships SET role = 'owner', event_version = 3 WHERE account_id = $1 AND org_id = $2",
+        [accountId, orgId]
+      )
+    ).rejects.toThrow('membership change requires its authority operation receipt and audit');
     await owner.query(
       `INSERT INTO uts.personal_access_tokens (account_id, name, token_hash, last_four, audience,
          scope, org_id, gate_pass_id, expires_at)
        VALUES ($1, 'org', $2, 'efgh', 'uts', 'uts:probe.read', $3, $4, now() + interval '30 days')`,
       [accountId, randomBytes(32), orgId, await insertGatePass(owner, accountId, 'pat_create')]
     );
+    await app.query('BEGIN');
+    try {
+      await app.query(
+        `UPDATE uts.org_memberships SET status = 'removed', removed_at = now(), event_version = 3
+         WHERE account_id = $1 AND org_id = $2`,
+        [accountId, orgId]
+      );
+      await expect(
+        app.query('SET CONSTRAINTS uts.org_memberships_guard_removal_result IMMEDIATE')
+      ).rejects.toMatchObject({ constraint: 'org_memberships_guard_removal_result' });
+    } finally {
+      await app.query('ROLLBACK');
+    }
     const removed = await sync(null, 3);
     if (removed.outcome !== 'applied') throw new Error(`removal answered ${removed.outcome}`);
     expect(kindsOf(removed.feedEntries)).toEqual(['pat']);
@@ -2273,7 +2412,7 @@ describe('the user-created event', () => {
     });
     expect(await subjects.ackAppEvents([event?.event_id ?? randomUUID(), randomUUID()])).toBe(1);
     expect((await subjects.readAppEvents(100)).some(item => item.account.id === id)).toBe(false);
-    expect(await sqlStateOf(() => app.query('SELECT 1 FROM uts.app_account_events LIMIT 1'))).toBe(
+    expect(await sqlStateOf(() => app.query('SELECT event_type FROM uts.app_account_events'))).toBe(
       '42501'
     );
   });
@@ -2286,6 +2425,28 @@ describe('the user-created event', () => {
     );
     await operation('revoke', id, 'account_deleted', 0);
     expect((await subjects.readAppEvents(100)).some(item => item.account.id === id)).toBe(false);
+  });
+
+  it('rejects an oversized acknowledgement without losing any queued events', async () => {
+    await owner.query(`INSERT INTO uts.accounts (id, primary_email)
+      SELECT 'uts_' || repeat('c', 22) || chr(97 + n / 26) || chr(97 + n % 26) || 'zz',
+        'event-batch-' || n || '@example.test' FROM generate_series(1, 101) AS n`);
+    const { rows } = await owner.query<{ event_id: string }>(
+      `SELECT event_id FROM uts.app_account_events WHERE primary_email LIKE 'event-batch-%@example.test'`
+    );
+    expect(rows).toHaveLength(101);
+    await expect(subjects.ackAppEvents(rows.map(row => row.event_id))).rejects.toMatchObject({
+      sqlState: '22023',
+    });
+    expect(
+      await sqlStateOf(() =>
+        app.query(
+          `DELETE FROM uts.app_account_events WHERE primary_email LIKE 'event-batch-%@example.test'`
+        )
+      )
+    ).toBe('22023');
+    expect(await subjects.ackAppEvents(rows.slice(0, 100).map(row => row.event_id))).toBe(100);
+    expect(await subjects.ackAppEvents([rows[100].event_id])).toBe(1);
   });
 });
 

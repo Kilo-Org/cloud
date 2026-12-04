@@ -278,6 +278,7 @@ export async function handleEmailRequest(
     try {
       stored = await methods.store(async store =>
         store.startEmail({
+          environment,
           email,
           emailHash,
           linkHash,

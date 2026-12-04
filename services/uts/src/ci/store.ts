@@ -1,13 +1,13 @@
 import type { UtsEnvironment } from '@kilocode/uts-contracts';
-import { z } from 'zod';
-import { type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
-
-/**
- * The CI exchange's one statement, `uts.exchange_ci_token` (migration
- * `0023_ci_token_exchange.sql`). It issues or refuses and writes the audit row in the same
- * statement: `ai.kilo.uts.ci_token.issued` with the new token's id, or
- * `ai.kilo.uts.ci_token.denied` with the reason.
- */
+import { eq } from 'drizzle-orm';
+import { writeAuditEvent } from '../audit/write';
+import {
+  IdentityStoreError,
+  type IdentityStore,
+  type WaitUntil,
+  withIdentityStore,
+} from '../db/client';
+import { accounts } from '../db/schema';
 
 /** The GitHub run a verified OIDC token came from: bounded strings from its claims. */
 export type CiRun = {
@@ -49,43 +49,61 @@ export type CiTokenAccess = <Result>(
   work: (store: CiTokenStore) => Promise<Result>
 ) => Promise<Result>;
 
-const RowSchema = z.discriminatedUnion('outcome', [
-  z.object({ outcome: z.literal('issued'), token_id: z.uuid() }),
-  z.object({ outcome: z.enum(['refused', 'account_inactive']), token_id: z.null() }),
-]);
-
 export function identityStoreCiTokens(store: IdentityStore): CiTokenStore {
   return {
-    async exchange(input) {
-      const { run } = input;
-      const row = await store.maybeOne(
-        {
-          text: `SELECT * FROM uts.exchange_ci_token(
-                   $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
-          values: [
-            input.environment,
-            input.policy,
-            input.accountId,
-            input.scope,
-            input.lifetimeSeconds,
-            input.refusal,
-            run.repositoryId,
-            run.githubEnvironment,
-            run.ref,
-            run.sha,
-            run.eventName,
-            run.jobWorkflowRef,
-            run.runId,
-            run.runAttempt,
-            run.subjectTokenId,
-          ],
-        },
-        RowSchema
-      );
-      if (row === null) throw new Error('uts.exchange_ci_token returned no row');
-      return row.outcome === 'issued'
-        ? { outcome: 'issued', tokenId: row.token_id }
-        : { outcome: row.outcome };
+    exchange(input) {
+      return store.transaction<CiExchangeResult>(async tx => {
+        if (
+          !Number.isInteger(input.lifetimeSeconds) ||
+          input.lifetimeSeconds < 60 ||
+          input.lifetimeSeconds > 3600 ||
+          !/^[a-z][a-z0-9-]{0,62}:[a-z][a-z0-9_.-]{0,62}$/.test(input.scope)
+        ) {
+          throw new IdentityStoreError('permanent', {
+            sqlState: '22023',
+            constraint: undefined,
+            table: undefined,
+            systemCode: undefined,
+          });
+        }
+        const { subjectTokenId, ...run } = input.run;
+        const attributes = {
+          grantType: 'ci_token_exchange',
+          policy: input.policy,
+          ...run,
+          subjectTokenRef: subjectTokenId,
+          scopes: [input.scope],
+          audiences: [input.scope.slice(0, input.scope.indexOf(':'))],
+        };
+        let outcomeDetail: string | null = input.refusal;
+        if (outcomeDetail === null) {
+          const [account] = await tx
+            .select({ status: accounts.status })
+            .from(accounts)
+            .where(eq(accounts.id, input.accountId));
+          if (account?.status !== 'active') outcomeDetail = 'account_inactive';
+        }
+        const tokenId = outcomeDetail === null ? crypto.randomUUID() : null;
+        await writeAuditEvent(tx, {
+          environment: input.environment,
+          type: tokenId === null ? 'ai.kilo.uts.ci_token.denied' : 'ai.kilo.uts.ci_token.issued',
+          classUid: 6003,
+          activityId: 1,
+          outcome: tokenId === null ? 'denied' : 'success',
+          outcomeDetail,
+          accountId: input.accountId,
+          attributes:
+            tokenId === null
+              ? attributes
+              : {
+                  ...attributes,
+                  tokenRefs: [tokenId],
+                  tokenLifetimeSeconds: [String(input.lifetimeSeconds)],
+                },
+        });
+        if (tokenId !== null) return { outcome: 'issued', tokenId };
+        return { outcome: input.refusal === null ? 'account_inactive' : 'refused' };
+      });
     },
   };
 }

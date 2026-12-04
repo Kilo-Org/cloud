@@ -3,19 +3,23 @@ import { AuditEventSchema } from '@kilocode/sts-contracts';
 import {
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  type SelectedOrganizationMcpCurrentRequest,
   UTS_SCOPE_REGISTRY,
 } from '@kilocode/uts-contracts';
 import type pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { IdentityStore } from '../../src/db/client';
+import { writeAuditEvent } from '../../src/audit/write';
+import { createUtsDb, IdentityStore } from '../../src/db/client';
 import {
   type DelegatedExchangeInput,
   type GrantStore,
   identityStoreGrants,
 } from '../../src/grants/store';
+import { refreshThirdParty } from '../../src/grants/third-party-refresh';
+import { selectedOrganizationMcpCurrent } from '../../src/subjects/selected-organization-mcp';
 import { type ThirdPartyStore, identityStoreThirdParty } from '../../src/third-party/store';
-import { TestDatabase, insertAccount, insertGatePass, sqlStateOf } from './harness';
+import { TestDatabase, insertAccount, insertGatePass } from './harness';
 
 /**
  * Third-party clients, consent and the broker exchange (migration 0012) through the Worker's own
@@ -84,6 +88,82 @@ async function client(): Promise<string> {
   });
   return clientId;
 }
+
+it.each([
+  ['open gate', 'third_party_consent_authority'],
+  ['stale sign-in', 'third_party_consent_authority'],
+  ['missing audit', 'third_party_consent_approval_effects'],
+  ['missing notice', 'third_party_consent_approval_effects'],
+] as const)('rolls back direct consent with %s', async (failure, constraint) => {
+  const accountId = await insertAccount(owner);
+  const clientId = await client();
+  const hash = await browserSession(accountId, failure === 'stale sign-in' ? 30 : 1);
+  const {
+    rows: [{ id: sessionId }],
+  } = await owner.query<{ id: string }>(
+    'SELECT id FROM uts.browser_sessions WHERE token_hash = $1',
+    [hash]
+  );
+  const consentId = randomUUID();
+  await app.query('BEGIN');
+  try {
+    const {
+      rows: [{ id: gatePassId }],
+    } = await app.query<{ id: string }>(
+      `INSERT INTO uts.gate_passes
+         (account_id, browser_session_id, tier, action, satisfied_by, expires_at, status, consumed_at)
+       VALUES ($1, $2, 'b', 'third_party_approve', '{recent_sign_in}', now() + interval '10 minutes',
+         $3::uts.gate_pass_status, CASE WHEN $3 = 'consumed' THEN now() END)
+       RETURNING id`,
+      [accountId, sessionId, failure === 'open gate' ? 'open' : 'consumed']
+    );
+    const insert = app.query(
+      `INSERT INTO uts.third_party_consents (id, account_id, client_id, scopes, gate_pass_id)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [consentId, accountId, clientId, [SCOPE], gatePassId]
+    );
+    if (failure === 'open gate' || failure === 'stale sign-in') {
+      await expect(insert).rejects.toMatchObject({ code: '23514', constraint });
+    } else {
+      await insert;
+      if (failure === 'missing notice') {
+        await writeAuditEvent(createUtsDb(app), {
+          environment,
+          type: 'ai.kilo.uts.consent.granted',
+          classUid: 3002,
+          activityId: 1,
+          outcome: 'success',
+          accountId,
+          attributes: {
+            clientId,
+            clientKind: 'third_party',
+            consentId,
+            gatePassId,
+            gateChecks: ['recent_sign_in'],
+            scopes: [SCOPE],
+            sessionId,
+          },
+        });
+      }
+      await expect(app.query('COMMIT')).rejects.toMatchObject({ code: '23514', constraint });
+    }
+  } finally {
+    await app.query('ROLLBACK');
+  }
+  expect(
+    (await owner.query('SELECT id FROM uts.gate_passes WHERE account_id = $1', [accountId])).rows
+  ).toEqual([]);
+  expect(await auditRows(accountId)).toEqual([]);
+  expect(
+    await thirdParty.grantConsent({
+      environment,
+      sessionTokenHash: hash,
+      clientId,
+      scopes: [SCOPE],
+      orgId: null,
+    })
+  ).toMatchObject({ outcome: failure === 'stale sign-in' ? 'gate_required' : 'granted' });
+});
 
 /** A consent family through the real statements: consent, code, code exchange. */
 async function consentFamily(accountId: string, clientId: string, consentId: string) {
@@ -236,26 +316,21 @@ describe('client metadata cache', () => {
     expect(await thirdParty.readClient(`https://client.example.com/${randomUUID()}`)).toBeNull();
   });
 
-  it('writes a client only through its functions, which bound the cache time', async () => {
+  it('rejects cache times outside the registration window without writing a client', async () => {
     const clientId = `https://client.example.com/${randomUUID()}/client.json`;
-    expect(
-      await sqlStateOf(() =>
-        app.query(
-          `INSERT INTO uts.third_party_clients (client_id, client_name, redirect_uris, document,
-             fetched_at, cache_expires_at)
-           VALUES ($1, 'Direct', '{https://client.example.com/callback}', '{}', now(), now())`,
-          [clientId]
-        )
-      )
-    ).toBe('42501');
-    expect(
-      await sqlStateOf(() =>
-        app.query(
-          `SELECT * FROM uts.save_third_party_client($1, 'Long', '{https://client.example.com/callback}', '{}', NULL, 86401)`,
-          [clientId]
-        )
-      )
-    ).toBe('22023');
+    await expect(
+      thirdParty.saveClient({
+        clientId,
+        metadata: {
+          client_id: clientId,
+          client_name: 'Long',
+          redirect_uris: ['https://client.example.com/callback'],
+        },
+        etag: null,
+        cacheSeconds: 86401,
+      })
+    ).rejects.toMatchObject({ sqlState: '22023' });
+    expect(await thirdParty.readClient(clientId)).toBeNull();
   });
 
   it('prunes an active client that no consent names a day after its cache time, and keeps the rest', async () => {
@@ -565,11 +640,12 @@ describe('the broker exchange statement', () => {
     });
     expect((await grants.exchangeDelegated(input)).outcome).toBe('issued');
 
-    await owner.query(
-      `INSERT INTO uts.revocations (kind, subject_id, feed_expires_at)
-       VALUES ('kid', $1, now() + interval '1 hour')`,
-      [input.subjectKid]
-    );
+    const app = await db.connect('uts_app_b');
+    const revokeKey = `INSERT INTO uts.revocations (kind, subject_id, feed_expires_at)
+       VALUES ('kid', $1, now() + interval '1 hour')`;
+    await expect(app.query(revokeKey, [input.subjectKid])).rejects.toMatchObject({ code: '42501' });
+
+    await owner.query(revokeKey, [input.subjectKid]);
     expect(await grants.exchangeDelegated(input)).toEqual({ outcome: 'invalid_grant' });
     const otherKid = { ...input, subjectKid: `uts-token-07-${'Q'.repeat(43)}` };
     expect((await grants.exchangeDelegated(otherKid)).outcome).toBe('issued');
@@ -705,16 +781,55 @@ describe('selected organization MCP delegation', () => {
       subjectKid: `uts-token-04-${randomBytes(32).toString('base64url')}`,
       scope,
     });
-    const current = async () => {
-      const row = await app.query<{ current: boolean }>(
+    const legacy = await db.connectAsOwner();
+    const request: SelectedOrganizationMcpCurrentRequest = {
+      subject: accountId,
+      grantId,
+      clientId,
+      organizationId: orgId,
+      scope,
+    };
+    const currentPort = selectedOrganizationMcpCurrent(
+      { IDENTITY_STORE: { connectionString: db.url('uts_app_a') } },
+      { waitUntil: () => undefined }
+    );
+    if (!currentPort) throw new Error('Missing selected MCP current store');
+    const legacyCurrent = () =>
+      legacy.query<{ current: boolean }>(
         'SELECT uts.selected_org_mcp_grant_is_current($1, $2, $3, $4, $5) AS current',
         [accountId, grantId, clientId, orgId, scope]
       );
-      return row.rows[0]?.current;
+    const current = async () => {
+      const result = await currentPort(request);
+      const row = await legacyCurrent();
+      expect(result).toEqual(row.rows[0]);
+      return result.current;
     };
     const exchange = (overrides: Partial<DelegatedExchangeInput> = {}) =>
       grants.exchangeDelegated({ ...input, ...overrides });
     await expect(current()).resolves.toBe(true);
+    for (const [lock, values, code] of [
+      ['SELECT 1 FROM uts.browser_sessions WHERE id = $1 FOR UPDATE', [browserSessionId], '55P03'],
+      [
+        'SELECT 1 FROM uts.org_memberships WHERE account_id = $1 AND org_id = $2 FOR UPDATE',
+        [accountId, orgId],
+        '55P03',
+      ],
+      [
+        "SELECT pg_advisory_xact_lock(hashtextextended('uts.subject:' || $1, 0))",
+        [accountId],
+        '40001',
+      ],
+    ] as const) {
+      await owner.query('BEGIN');
+      try {
+        await owner.query(lock, [...values]);
+        await expect(legacyCurrent()).rejects.toMatchObject({ code });
+        await expect(currentPort(request)).rejects.toMatchObject({ sqlState: code });
+      } finally {
+        await owner.query('ROLLBACK');
+      }
+    }
     await expect(exchange()).resolves.toMatchObject({ outcome: 'issued' });
     for (const overrides of [
       { orgId: randomUUID() },
@@ -849,63 +964,47 @@ describe('selected organization MCP delegation', () => {
     const withdrawer = await db.connectAsOwner();
     const pidOf = async (connection: pg.Client) =>
       z.number().parse((await connection.query('SELECT pg_backend_pid() AS pid')).rows[0]?.pid);
-    const blockedBy = async (waiter: number, holder: number) => {
-      for (let attempt = 0; attempt < 2000; attempt += 1) {
-        const waiting = await owner.query(
-          'SELECT 1 FROM pg_stat_activity WHERE pid = $1 AND $2 = ANY(pg_blocking_pids(pid))',
-          [waiter, holder]
-        );
-        if (waiting.rowCount === 1) return true;
-      }
-      return false;
-    };
     const rotated = token();
-    let refreshing: Promise<unknown> = Promise.resolve();
     try {
       const [refresherPid, withdrawerPid] = [await pidOf(refresher), await pidOf(withdrawer)];
       await withdrawer.query('BEGIN');
       await withdrawer.query('SELECT 1 FROM uts.third_party_consents WHERE id = $1 FOR UPDATE', [
         freshConsent.consentId,
       ]);
-      await refresher.query('BEGIN');
-      let refreshed: unknown;
-      let refreshSettled = false;
-      refreshing = identityStoreGrants(new IdentityStore(refresher))
-        .refreshThirdParty({
-          environment,
-          tokenHash: freshRefresh,
-          clientId,
-          newTokenHash: sha256(rotated),
-          selectedMcpEnabled: true,
-          scopes: null,
-          resources: null,
-        })
-        .then(result => {
-          refreshed = result;
-        })
-        .finally(() => {
-          refreshSettled = true;
-        });
-      let refreshWaited = false;
-      for (let attempt = 0; attempt < 2000 && !refreshSettled && !refreshWaited; attempt += 1) {
-        refreshWaited = await blockedBy(refresherPid, withdrawerPid);
-      }
-      expect(refreshWaited).toBe(false);
-      await refreshing;
+      await refresher.query("BEGIN; SET LOCAL lock_timeout = '1s'");
+      const refreshed = await refreshThirdParty(createUtsDb(refresher), {
+        environment,
+        tokenHash: freshRefresh,
+        clientId,
+        newTokenHash: sha256(rotated),
+        selectedMcpEnabled: true,
+        scopes: null,
+        resources: null,
+      });
       expect(refreshed).toMatchObject({ outcome: 'issued', familyId: freshGrantId });
 
       const withdrawing = withdrawer.query(
         'SELECT * FROM uts.withdraw_third_party_consent($1, $2, $3)',
         [environment, freshBrowserToken, freshConsent.consentId]
       );
-      expect(await blockedBy(withdrawerPid, refresherPid)).toBe(true);
+      void withdrawing.catch(() => undefined);
+      await vi.waitFor(
+        async () => {
+          const blocked = await owner.query('SELECT $2 = ANY(pg_blocking_pids($1)) AS blocked', [
+            withdrawerPid,
+            refresherPid,
+          ]);
+          expect(blocked.rows).toEqual([{ blocked: true }]);
+        },
+        { timeout: 1_000, interval: 10 }
+      );
       await refresher.query('COMMIT');
       expect((await withdrawing).rows).toEqual([{ outcome: 'withdrawn', ended_families: 1 }]);
       await withdrawer.query('COMMIT');
     } finally {
-      await withdrawer.query('ROLLBACK');
-      await refreshing.catch(() => undefined);
+      // Release the family before rolling back a withdrawal that may still be waiting for it.
       await refresher.query('ROLLBACK');
+      await withdrawer.query('ROLLBACK');
       await Promise.all([refresher.end(), withdrawer.end()]);
     }
 

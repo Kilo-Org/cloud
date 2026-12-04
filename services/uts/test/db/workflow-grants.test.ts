@@ -4,6 +4,8 @@ import { BITBUCKET_CODE_REVIEW_SCOPES } from '@kilocode/uts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import { eq, sql } from 'drizzle-orm';
+import { writeAuditEvent } from '../../src/audit/write';
 import type { JtiUse } from '../../src/bff/client-auth';
 import {
   type DeviceRevokeResult,
@@ -11,6 +13,7 @@ import {
   identityStoreWebSessions,
 } from '../../src/bff/store';
 import { IdentityStore } from '../../src/db/client';
+import { workflowGrants } from '../../src/db/schema';
 import {
   type CreateWorkflowGrantResult,
   type WorkflowGrantStore,
@@ -545,6 +548,50 @@ describe('POST /account/devices/revoke of a workflow grant', () => {
         result.grantId,
       ])
     ).rejects.toThrow(/cannot change status/);
+    await expect(
+      owner.query(
+        "UPDATE uts.workflow_grants SET revoked_at = revoked_at - interval '1 second' WHERE id = $1",
+        [result.grantId]
+      )
+    ).rejects.toMatchObject({ code: '23514', constraint: 'workflow_grant_revocation_immutable' });
+  });
+
+  it('rolls back a revocation with matching audit evidence but no feed entry', async () => {
+    const accountId = await insertAccount(owner);
+    const { result } = await created(accountId);
+    if (result.outcome !== 'created') throw new Error('the grant was not created');
+    const { grantId } = result;
+    const writer = new IdentityStore(await db.connect('uts_app_b'));
+    await expect(
+      writer.transaction(async tx => {
+        await tx
+          .update(workflowGrants)
+          .set({ status: 'revoked', revokedAt: sql`now()` })
+          .where(eq(workflowGrants.id, grantId));
+        await writeAuditEvent(tx, {
+          environment,
+          type: 'ai.kilo.uts.workflow_grant.revoked',
+          classUid: 3002,
+          activityId: 2,
+          outcome: 'success',
+          accountId,
+          attributes: { grantId },
+        });
+      })
+    ).rejects.toMatchObject({ sqlState: '23514', constraint: 'workflow_grant_revocation_feed' });
+    expect(
+      await grants.mint({
+        environment,
+        workload: 'web',
+        grantId,
+        scope: SCOPE,
+        purposes: ['code-review'],
+        lifetimeSeconds: 300,
+      })
+    ).toMatchObject({ outcome: 'issued' });
+    expect(
+      (await auditRows(accountId)).filter(row => row.type === 'ai.kilo.uts.workflow_grant.revoked')
+    ).toEqual([]);
   });
 
   it('audits only the winning workflow revocation when requests overlap', async () => {

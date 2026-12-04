@@ -11,16 +11,17 @@ import {
 } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir, userInfo } from 'node:os';
-import { join, relative, sep } from 'node:path';
+import { join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 import pg from 'pg';
 import { z } from 'zod';
 import { operatorClientConfig } from './connection.ts';
 import {
+  type Migration,
   applyMigrations,
   loadMigrations,
-  MIGRATIONS_DIR,
+  migrationName,
   MigrationLockTimeoutError,
   readAppliedPrefixLength,
 } from './migrator.ts';
@@ -37,63 +38,52 @@ const deadlineSchema = z
 /** `--main-url`: the repository whose `main` must carry the checkout's migration files. */
 const mainUrlSchema = z.string().regex(/^(https:\/\/|\/)[^\s]+$/);
 
-/**
- * Whether `main` at `url` still allows this run's pending files, in order: each one must be
- * `main`'s file, byte for byte, and a migration `main` added must not sort before one of them
- * (otherwise that migration would have to run first). A newer migration on `main` sorts after
- * this run's last file and waits for its own run.
- */
+/** Automatic runs may apply an unchanged prefix when main has added later migrations. */
 async function mainMigrationsMatch(
   url: string,
   timeout: number,
-  known: readonly string[],
-  pending: readonly string[]
+  local: readonly Migration[]
 ): Promise<boolean> {
-  const git = promisify(execFile);
   const dir = await mkdtemp(join(tmpdir(), 'uts-main-'));
-  try {
-    await git('git', ['init', '--bare', '--quiet', dir], { timeout });
-    await git(
-      'git',
-      ['--git-dir', dir, 'fetch', '--quiet', '--no-tags', '--depth=1', url, 'main'],
-      {
-        timeout,
-      }
-    );
-    const tip = (
-      await git('git', ['--git-dir', dir, 'rev-parse', 'FETCH_HEAD'], { timeout })
-    ).stdout.trim();
-    const prefix = relative(checkout, MIGRATIONS_DIR);
-    const tree = await git('git', ['--git-dir', dir, 'ls-tree', '-r', tip, '--', prefix], {
-      timeout,
+  const repo = join(dir, 'git');
+  const git = promisify(execFile);
+  const end = Date.now() + timeout;
+  const run = (args: string[]) =>
+    git('git', args, {
+      timeout: Math.max(1, end - Date.now()),
+      env: { PATH: process.env.PATH },
     });
-    const remote = new Map<string, string>();
-    for (const line of tree.stdout.split('\n')) {
-      const entry = /^[0-7]{6} blob ([0-9a-f]+)\t(.+)$/.exec(line);
-      if (entry === null || entry[1] === undefined || entry[2] === undefined) continue;
-      remote.set(entry[2].slice(prefix.length + 1), entry[1]);
-    }
-    if (pending.length > 0) {
-      // The working files are what the run applies, so compare their object ids, not HEAD's.
-      const local = await git(
-        'git',
-        ['-C', checkout, 'hash-object', '--', ...pending.map(name => join(MIGRATIONS_DIR, name))],
-        { timeout }
-      );
-      const ids = local.stdout.trim().split('\n');
-      if (ids.length !== pending.length) return false;
-      if (!pending.every((name, index) => remote.get(name) === ids[index])) return false;
-    }
-    const last = pending[pending.length - 1];
-    if (last !== undefined) {
-      // Only a migration main added beyond this checkout can require an earlier run.
-      const checkoutNames = new Set(known);
-      for (const name of remote.keys()) {
-        if (!name.endsWith('.sql') || checkoutNames.has(name)) continue;
-        if (name < last) return false;
-      }
-    }
-    return true;
+  try {
+    await run([
+      'clone',
+      '--quiet',
+      '--bare',
+      '--depth=1',
+      '--filter=blob:none',
+      '--no-local',
+      '--single-branch',
+      '--branch=main',
+      '--',
+      url,
+      repo,
+    ]);
+    const args = [`--git-dir=${repo}`, `--work-tree=${dir}`];
+    const migrations = 'services/uts/migrations';
+    const drizzle = 'services/uts/drizzle';
+    const trees = await run([...args, 'ls-tree', '-d', '--name-only', 'HEAD', '--', drizzle]);
+    await run([
+      ...args,
+      'restore',
+      '--source=HEAD',
+      '--worktree',
+      '--',
+      migrations,
+      ...(trees.stdout.trim() === drizzle ? [drizzle] : []),
+    ]);
+    const main = await loadMigrations(join(dir, migrations), join(dir, drizzle));
+    return local.every(
+      (entry, index) => entry.name === main[index]?.name && entry.checksum === main[index].checksum
+    );
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -179,9 +169,9 @@ try {
     throw new Error('Use --status alone or supply --expect with optional --apply');
   }
   if (!values.apply && (values.deadline !== undefined || values['main-url'] !== undefined)) {
-    throw new Error('--deadline and --main-url bound an apply');
+    throw new Error('Invalid migration approval options');
   }
-  const expected = values.expect ? values.expect.split(',') : [];
+  const expected = values.expect ? z.array(migrationName).parse(values.expect.split(',')) : [];
   const deadline =
     values.deadline === undefined ? undefined : deadlineSchema.parse(values.deadline);
   const mainUrl =
@@ -257,12 +247,8 @@ try {
         if (!matchesExpected(pending)) return false;
         if (windowOver()) return refuse('The migration window has ended; nothing was applied.');
         if (mainUrl !== undefined) {
-          const timeout = deadline === undefined ? 30_000 : Math.max(1_000, deadline - Date.now());
-          const names = migrations.map(({ name }) => name);
-          const fresh = await mainMigrationsMatch(mainUrl, timeout, names, pending).catch(
-            () => false
-          );
-          if (!fresh) {
+          const timeout = deadline === undefined ? 30_000 : Math.max(1, deadline - Date.now());
+          if (!(await mainMigrationsMatch(mainUrl, timeout, migrations).catch(() => false))) {
             return refuse(
               'main has changed the migrations since this commit; nothing was applied.'
             );

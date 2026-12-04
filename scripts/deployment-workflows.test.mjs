@@ -40,6 +40,108 @@ const blacksmithCheckout = 'useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd
 const blacksmithRunner =
   /^(?:blacksmith-[a-z0-9-]+|\$\{\{ vars\.RUNNER_(?:DEFAULT|MEDIUM|LARGE)_LABEL \|\| 'blacksmith-[a-z0-9-]+' \}\})$/;
 
+test('either manual Worker deploy refuses UTS without the exact SHA migration result', () => {
+  const cwd = fileURLToPath(new URL('../', import.meta.url));
+  const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd, encoding: 'utf8' }).trim();
+  const fixture = mkdtempSync(join(tmpdir(), 'uts-deploy-gate-'));
+  try {
+    writeFileSync(
+      join(fixture, 'gh'),
+      `#!/usr/bin/env bash
+set -euo pipefail
+[[ "$1" == api && "$GH_TOKEN" == fixture ]]
+case " $* " in
+  *" repos/fixture/repo/actions/workflows/ci.yml/runs "*)
+    [[ " $* " == *" branch=main "* && " $* " == *" event=push "* &&
+       " $* " == *" status=success "* && " $* " == *" head_sha=$FIXTURE_SHA "* ]]
+    response=$RUNS
+    ;;
+  *" repos/fixture/repo/actions/runs/12/attempts/2/jobs?per_page=100 "*)
+    response=$JOBS
+    ;;
+  *) exit 99 ;;
+esac
+while [[ "$1" != --jq ]]; do shift; done
+jq -r "$2" <<< "$response"
+`,
+      { mode: 0o700 }
+    );
+    const run = {
+      id: 12,
+      run_attempt: 2,
+      head_sha: sha,
+      head_branch: 'main',
+      event: 'push',
+      conclusion: 'success',
+    };
+    const migration = { name: 'uts-migrations / migrate', conclusion: 'success', head_sha: sha };
+
+    for (const [jobName, worker] of [
+      ['deploy-manual', 'services/./uts/'],
+      ['deploy-manual-sts', 'services/uts-feed'],
+    ]) {
+      const { steps, permissions } = workers.jobs[jobName];
+      assert.equal(permissions.actions, 'read');
+      const step = steps.find(
+        item => item.name === 'Require UTS migrations for the checked-out SHA'
+      );
+      assert.ok(step);
+      assert.equal(step.env.GH_TOKEN, '${{ github.token }}');
+      const dispatch = (runs, jobs, selectedWorker = worker) =>
+        spawnSync('bash', ['-e', '-c', step.run], {
+          cwd,
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            PATH: `${fixture}:${process.env.PATH}`,
+            GH_TOKEN: 'fixture',
+            GITHUB_REPOSITORY: 'fixture/repo',
+            GITHUB_WORKSPACE: cwd,
+            WORKER: selectedWorker,
+            FIXTURE_SHA: sha,
+            RUNS: JSON.stringify({ workflow_runs: runs }),
+            JOBS: JSON.stringify({ jobs }),
+          },
+        });
+
+      for (const [runs, jobs] of [
+        [[], [migration]],
+        [[{ ...run, event: 'workflow_dispatch' }], [migration]],
+        [[{ ...run, head_branch: 'other' }], [migration]],
+        [[{ ...run, conclusion: 'failure' }], [migration]],
+        [[{ ...run, head_sha: '0'.repeat(40) }], [migration]],
+        [[run], []],
+        [[run], [{ ...migration, conclusion: 'skipped' }]],
+        [[run], [{ ...migration, head_sha: '0'.repeat(40) }]],
+        [[run], [{ ...migration, name: 'other / migrate' }]],
+      ]) {
+        const denied = dispatch(runs, jobs);
+        assert.equal(denied.status, 1, denied.stderr);
+        assert.match(denied.stderr, /requires a successful uts-migrations/);
+      }
+
+      const allowed = dispatch([run], [migration]);
+      assert.equal(allowed.status, 0, allowed.stderr);
+      assert.match(allowed.stdout, /Verified UTS migrations/);
+      for (const descendant of [
+        'services/uts/src/../package.json',
+        join(cwd, 'services/uts-feed/src/child'),
+      ]) {
+        const denied = dispatch([], [], descendant);
+        assert.equal(denied.status, 1, denied.stderr);
+        assert.match(denied.stderr, /requires a successful uts-migrations/);
+        const allowed = dispatch([run], [migration], descendant);
+        assert.equal(allowed.status, 0, allowed.stderr);
+        assert.match(allowed.stdout, /Verified UTS migrations/);
+      }
+      assert.equal(dispatch([], [], 'services/uts-feed-other/src').status, 0);
+      assert.equal(dispatch([], [], 'services/session-ingest').status, 0);
+    }
+  } finally {
+    rmSync(fixture, { recursive: true, force: true });
+  }
+});
+
 test('workflows use Blacksmith and only reference valid local actions', () => {
   const workflowDirectory = new URL('../.github/workflows/', import.meta.url);
   const actionDirectory = new URL('../.github/actions/', import.meta.url);

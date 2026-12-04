@@ -5,36 +5,197 @@ import {
   type AuthorityHoldAnswer,
   type AuthorityHoldPrepare,
   type AuthorityHoldReference,
-  AuthorityHoldRefusalSchema,
-  AuthorityHoldStateSchema,
   type CredentialRemovalRequest,
   type ImportReplayMode,
   type GuidedImportEvidence,
   type SubjectOperation,
   type UtsEnvironment,
+  UTS_EXACT_IMPORT_REPLAY,
   UTS_EXACT_MAILBOX_REPLAY,
   UTS_EXACT_PORTABLE_REPLAY,
 } from '@kilocode/uts-contracts';
-import { z } from 'zod';
-import type { IdentityStore } from '../db/client';
-import { type FeedEntry, StatementFeedEntriesSchema } from '../revocation/entries';
+import { and, eq, exists, inArray, isNotNull, sql } from 'drizzle-orm';
+import { IdentityStoreError, type IdentityStore, type UtsDb } from '../db/client';
+import { accounts, appAccountEvents, guidedProviderAttempts, signInMethods } from '../db/schema';
+import type { FeedEntry } from '../revocation/entries';
+import { ssoConnection } from '../signin/guided-store';
 import type { ImportContinuity } from './import-continuity';
+import { abortedImport, importAccountRows } from './account-import';
+import { lockSsoDomain, lockSubject } from './authority-locks';
+import { mailboxDomain } from './credential-authority';
+import { syncCredentialRemoval } from './credential-removal';
+import { authorityHold } from './hold-store';
+import { syncPrimaryEmail } from './mailbox-sync';
+import { syncOrgMembership } from './membership-sync';
+import { freshReadiness } from './readiness-store';
+import { applySubjectOperation } from './revoke-store';
+import { syncSsoOrganization } from './sso-sync';
 
-/**
- * The identity-import, authority-sync and subject-operation statements (migration
- * `0014_identity_import_subject_operations.sql`). Each call is one SQL statement: a SECURITY
- * DEFINER function that writes its rows, its tombstone or operation record and its audit row
- * together, and returns the feed entries it wrote, which the caller publishes.
- */
+const BOUND_REPLACEMENT_LOST = Symbol('bound replacement no longer attested');
 
-/** The database spelling of each operation (`uts.subject_operation`). */
-const DB_OPERATION: Readonly<Record<SubjectOperation, string>> = {
-  revoke: 'revoke',
-  unblock: 'unblock',
-  'end-browser-sessions': 'end_browser_sessions',
-  'end-device-sessions': 'end_device_sessions',
-  'revoke-api-credentials': 'revoke_api_credentials',
-};
+async function boundGuidedImport(
+  tx: UtsDb,
+  input: ImportInput,
+  evidence: GuidedImportEvidence,
+  bulk: boolean
+): Promise<ImportRow> {
+  const { environment, workload, request, replayMode } = input;
+  if (
+    workload !== 'web' ||
+    (replayMode !== UTS_EXACT_IMPORT_REPLAY && replayMode !== UTS_EXACT_MAILBOX_REPLAY)
+  ) {
+    throw new IdentityStoreError('permanent', {
+      sqlState: '22004',
+      constraint: undefined,
+      table: undefined,
+      systemCode: undefined,
+    });
+  }
+  await lockSubject(tx, request.app_user_id);
+  if (bulk && (await freshReadiness(tx, environment)).length === 0) return { outcome: 'not_ready' };
+
+  const intentKey = (ref: GuidedImportEvidence['attempts'][number]) => ref.intent_id.toLowerCase();
+  const aliasKey = (provider: string, subject: string) => `${provider}\0${subject}`;
+  const aliases = new Set(
+    evidence.attempts.map(ref => aliasKey(ref.provider, ref.legacy_provider_subject))
+  );
+  const mismatch: ImportRow = { outcome: 'refused', error: 'provider_continuity_mismatch' };
+  if (
+    aliases.size !== evidence.attempts.length ||
+    new Set(evidence.attempts.map(intentKey)).size !== evidence.attempts.length ||
+    request.verified_identities.some(
+      identity =>
+        identity.legacy_provider_subject !== undefined &&
+        identity.continuity === undefined &&
+        !aliases.has(aliasKey(identity.provider, identity.legacy_provider_subject))
+    )
+  ) {
+    return mismatch;
+  }
+
+  const domain = mailboxDomain(request.primary_email);
+  await lockSsoDomain(tx, domain, 'shared');
+  const attempts = guidedProviderAttempts;
+  const locked = [];
+  for (const ref of evidence.attempts.toSorted((first, second) => {
+    const a = intentKey(first);
+    const b = intentKey(second);
+    return a < b ? -1 : a > b ? 1 : 0;
+  })) {
+    const identity = request.verified_identities.find(
+      candidate =>
+        candidate.provider === ref.provider &&
+        candidate.legacy_provider_subject === ref.legacy_provider_subject
+    );
+    const [attempt] = await tx
+      .select({
+        provider: attempts.provider,
+        subject: attempts.subject,
+        registration: attempts.registration,
+        issuer: attempts.issuer,
+        claimedAt: attempts.claimedAt,
+        settledAt: attempts.settledAt,
+        expiresAt: attempts.expiresAt,
+        accountId: attempts.importAccountId,
+        webFlowId: attempts.importWebFlowId,
+        legacySubject: attempts.importLegacyProviderSubject,
+        appOrg: attempts.appOrganizationId,
+        workosOrg: attempts.workosOrganizationId,
+        connection: attempts.workosConnectionId,
+        domain: attempts.ssoVerifiedDomain,
+      })
+      .from(attempts)
+      .where(and(eq(attempts.environment, environment), eq(attempts.intentId, ref.intent_id)))
+      .for('share');
+    if (
+      attempt === undefined ||
+      identity === undefined ||
+      identity.verified_email !== null ||
+      attempt.claimedAt === null ||
+      attempt.settledAt === null ||
+      attempt.accountId !== request.app_user_id ||
+      attempt.webFlowId !== evidence.web_flow_id.toLowerCase() ||
+      attempt.legacySubject !== ref.legacy_provider_subject ||
+      attempt.provider !== ref.provider ||
+      attempt.registration !== ref.registration ||
+      attempt.issuer !== ref.issuer ||
+      attempt.subject !== identity.provider_subject
+    )
+      return mismatch;
+    const {
+      rows: [clock],
+    } = await tx.execute<{ live: boolean }>(
+      sql`SELECT ${attempt.expiresAt}::timestamptz > clock_timestamp() AS live`
+    );
+    if (!clock.live) return mismatch;
+    if (attempt.provider === 'workos') {
+      const sso = request.sso_authority;
+      const [current] = await ssoConnection(
+        tx,
+        sql`${attempt.appOrg}::uuid`,
+        sql`${attempt.workosOrg}::text`,
+        sql`${domain}::text`
+      );
+      if (
+        sso === null ||
+        attempt.appOrg !== sso.app_organization_id.toLowerCase() ||
+        attempt.workosOrg !== sso.workos_organization_id ||
+        attempt.connection !== sso.workos_connection_id ||
+        attempt.connection !== identity.workos_connection_id ||
+        attempt.domain !== domain ||
+        attempt.connection !== current.connection
+      )
+        return { outcome: 'refused', error: 'sso_authority_mismatch' };
+    }
+    locked.push({
+      provider: attempt.provider,
+      subject: identity.provider_subject,
+      legacySubject: ref.legacy_provider_subject,
+    });
+  }
+
+  const result = await importAccountRows(tx, input, bulk);
+  if (
+    result.outcome === 'imported' ||
+    result.outcome === 'imported_mailbox' ||
+    result.outcome === 'replayed_exact' ||
+    result.outcome === 'replayed_mailbox'
+  ) {
+    for (const attempt of locked) {
+      const [method] = await tx
+        .select({ accountId: signInMethods.accountId })
+        .from(signInMethods)
+        .where(
+          and(
+            eq(signInMethods.accountId, request.app_user_id),
+            eq(signInMethods.provider, attempt.provider),
+            eq(signInMethods.providerSubject, attempt.subject),
+            eq(
+              signInMethods.legacyCredentialRef,
+              sql`sha256(convert_to('identity:' || ${attempt.provider}::text || ':' || ${attempt.legacySubject}::text, 'UTF8'))`
+            )
+          )
+        );
+      if (method === undefined) throw BOUND_REPLACEMENT_LOST;
+    }
+    const [expired] = await tx
+      .select({ intent: attempts.intentId })
+      .from(attempts)
+      .where(
+        and(
+          eq(attempts.environment, environment),
+          inArray(
+            attempts.intentId,
+            evidence.attempts.map(ref => ref.intent_id)
+          ),
+          sql`${attempts.expiresAt} <= clock_timestamp()`
+        )
+      )
+      .limit(1);
+    if (expired !== undefined) throw BOUND_REPLACEMENT_LOST;
+  }
+  return result;
+}
 
 /** Who called and what the app said, for every statement here. */
 type Caller = { environment: UtsEnvironment; workload: string };
@@ -154,101 +315,6 @@ export type SubjectAccess = <Result>(
   work: (store: SubjectStore) => Promise<Result>
 ) => Promise<Result>;
 
-const OperationRowSchema = z.discriminatedUnion('outcome', [
-  z.object({
-    outcome: z.enum(['applied', 'already_applied', 'no_subject']),
-    feed_entries: StatementFeedEntriesSchema,
-  }),
-  z.object({
-    outcome: z.literal('retry_later'),
-    retry_after_seconds: z.number().int().min(1).max(60),
-  }),
-  z.object({
-    outcome: z.literal('refused'),
-    error: z.enum(['account_deleted', 'credential_recovery_required']),
-  }),
-]);
-
-const ImportRowSchema = z.discriminatedUnion('outcome', [
-  z.object({
-    outcome: z.enum([
-      'imported',
-      'already_imported',
-      'replayed_exact',
-      'imported_mailbox',
-      'replayed_mailbox',
-    ]),
-  }),
-  z.object({ outcome: z.literal('retry_later'), error: z.literal('sso_connection_unknown') }),
-  z.object({ outcome: z.literal('not_ready') }),
-  z.object({
-    outcome: z.literal('refused'),
-    error: z.enum([
-      'deleted',
-      'stale',
-      'credential_recovery_required',
-      'identity_taken',
-      'email_taken',
-      'passkey_taken',
-      'sso_authority_mismatch',
-      'provider_continuity_mismatch',
-      'unsupported_provider',
-      'unverified_primary_email',
-    ]),
-  }),
-]);
-
-const MembershipRowSchema = z.object({
-  outcome: z.enum(['applied', 'already_applied', 'no_subject']),
-  feed_entries: StatementFeedEntriesSchema,
-});
-
-const HoldRowSchema = z.union([
-  AuthorityHoldStateSchema.strip(),
-  AuthorityHoldRefusalSchema.strip(),
-]);
-
-const CredentialRemovalRowSchema = z.discriminatedUnion('outcome', [
-  MembershipRowSchema,
-  z.object({
-    outcome: z.literal('refused'),
-    error: z.literal('credential_recovery_required'),
-    feed_entries: StatementFeedEntriesSchema,
-  }),
-]);
-
-const EmailRowSchema = z.union([
-  MembershipRowSchema.extend({
-    mailbox_action: z.literal('confirm_with_existing_method').nullable(),
-    mailbox_move: z.literal('unconfirmed').nullable(),
-  }),
-  z.object({
-    outcome: z.literal('refused'),
-    error: z.literal('credential_recovery_required'),
-    feed_entries: StatementFeedEntriesSchema,
-    mailbox_action: z.literal('assisted_recovery').nullable(),
-    mailbox_move: z.literal('unconfirmed').nullable(),
-  }),
-  z.object({ outcome: z.literal('retry_later'), error: z.literal('email_taken') }),
-]);
-
-const SsoRowSchema = z.discriminatedUnion('outcome', [
-  z.object({ outcome: z.enum(['applied', 'already_applied']) }),
-  z.object({
-    outcome: z.literal('retry_later'),
-    error: z.enum(['connection_conflict', 'domain_conflict']),
-  }),
-]);
-
-const AppEventRowSchema = z.object({
-  event_id: z.uuid(),
-  account_id: z.string(),
-  primary_email: z.string(),
-  occurred_at: z.date(),
-});
-
-const CountSchema = z.object({ acknowledged: z.number().int().nonnegative() });
-
 /** The providers the bulk import statement admits without an additional-provider setting. */
 const BULK_BASE_PROVIDERS: Readonly<Record<string, true>> = {
   google: true,
@@ -258,9 +324,6 @@ const BULK_BASE_PROVIDERS: Readonly<Record<string, true>> = {
   email: true,
 };
 
-const ReadinessRowSchema = z.object({ ready: z.boolean() });
-const GuidedStatusRowSchema = z.object({ imported: z.boolean().nullable() });
-
 /** Every subject statement over one identity-store connection. */
 export function identityStoreSubjects(
   store: IdentityStore,
@@ -268,52 +331,26 @@ export function identityStoreSubjects(
   additionalBulkProviders?: readonly string[],
   requireFreshHold = false
 ): SubjectStore {
-  async function one<Row extends z.ZodType>(
-    text: string,
-    values: readonly unknown[],
-    row: Row
-  ): Promise<z.output<Row>> {
-    const result = await store.maybeOne({ text, values }, row);
-    if (result === null) throw new Error('a subject function returned no row');
-    return result;
-  }
-
   return {
-    async applyOperation(input) {
-      const row = await one(
-        `SELECT result.outcome, result.error, result.retry_after_seconds, result.feed_entries
-         FROM uts.apply_subject_operation($1, $2, $3, $4, $5, $6, $7, $8) AS result`,
-        [
-          input.environment,
-          input.operationId,
-          DB_OPERATION[input.operation],
-          input.subject,
-          input.reason,
-          input.actor,
-          input.workload,
-          input.sourceVersion,
-        ],
-        OperationRowSchema
-      );
-      switch (row.outcome) {
-        case 'retry_later':
-          return { outcome: 'retry_later', retryAfterSeconds: row.retry_after_seconds };
-        case 'refused':
-          return { outcome: 'refused', error: row.error };
-        default:
-          return { outcome: row.outcome, feedEntries: row.feed_entries };
-      }
-    },
+    applyOperation: input => store.transaction(tx => applySubjectOperation(tx, input)),
 
     async readGuidedImportStatus(appUserId, environment) {
-      const { imported } = await one(
-        `SELECT CASE WHEN $2::text IS NULL OR uts.bulk_import_ready($2, false) THEN EXISTS (
-           SELECT 1 FROM uts.accounts WHERE id = $1 AND imported_at IS NOT NULL
-         ) END AS imported`,
-        [appUserId, additionalBulkProviders === undefined ? null : environment],
-        GuidedStatusRowSchema
-      );
-      return imported;
+      return await store.drizzle(async db => {
+        const imported = exists(
+          db
+            .select({ id: accounts.id })
+            .from(accounts)
+            .where(and(eq(accounts.id, appUserId), isNotNull(accounts.importedAt)))
+        );
+        const expression =
+          additionalBulkProviders === undefined
+            ? imported
+            : sql`CASE WHEN ${exists(freshReadiness(db, environment))} THEN ${imported} END`;
+        const { rows } = await db.execute<{ imported: boolean | null }>(
+          sql`SELECT ${expression} AS imported`
+        );
+        return rows[0].imported;
+      });
     },
 
     async importAccount({
@@ -337,12 +374,10 @@ export function identityStoreSubjects(
             !additionalBulkProviders.includes(identity.provider)
         )
       ) {
-        const readiness = await one(
-          'SELECT uts.bulk_import_ready($1, false) AS ready',
-          [environment],
-          ReadinessRowSchema
+        const ready = await store.drizzle(
+          async db => (await freshReadiness(db, environment)).length !== 0
         );
-        return readiness.ready
+        return ready
           ? { outcome: 'refused', error: 'unsupported_provider' }
           : { outcome: 'not_ready' };
       }
@@ -364,204 +399,76 @@ export function identityStoreSubjects(
       if (admission === 'unavailable') return { outcome: 'unavailable' };
       if (admission === 'refused')
         return { outcome: 'refused', error: 'provider_continuity_mismatch' };
-      const values: unknown[] = [
+      const input = {
         environment,
         workload,
-        request.app_user_id,
-        request.primary_email,
-        request.status,
-        JSON.stringify(request.verified_identities),
-        request.sso_authority === null ? null : JSON.stringify(request.sso_authority),
-        JSON.stringify(request.passkeys),
+        request,
         rpId,
-        request.source_version,
-      ];
-      if (replayMode === UTS_EXACT_PORTABLE_REPLAY) {
-        values.push(additionalBulkProviders ?? null);
-        return await one(
-          'SELECT result.outcome, result.error FROM uts.import_portable_account_attested($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) AS result',
-          values,
-          ImportRowSchema
+        ...(enforceSsoPolicy === undefined ? {} : { enforceSsoPolicy }),
+        ...(replayMode === undefined ? {} : { replayMode }),
+      };
+      const bulk = additionalBulkProviders !== undefined;
+      try {
+        return await store.transaction(tx =>
+          guidedImport === undefined
+            ? importAccountRows(tx, input, bulk)
+            : boundGuidedImport(tx, input, guidedImport, bulk)
         );
-      }
-      if (replayMode !== undefined) {
-        values.push(enforceSsoPolicy ?? false, additionalBulkProviders ?? null, replayMode);
-        if (guidedImport !== undefined) {
-          values.push(JSON.stringify(guidedImport));
-          return await one(
-            'SELECT result.outcome, result.error FROM uts.import_bound_guided_account($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) AS result',
-            values,
-            ImportRowSchema
-          );
-        }
-        return await one(
-          'SELECT result.outcome, result.error FROM uts.import_account_attested($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) AS result',
-          values,
-          ImportRowSchema
-        );
-      }
-      if (additionalBulkProviders !== undefined) {
-        values.push(additionalBulkProviders);
-        return await one(
-          'SELECT result.outcome, result.error FROM uts.import_bulk_account($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) AS result',
-          values,
-          ImportRowSchema
-        );
-      }
-      return await one(
-        enforceSsoPolicy
-          ? 'SELECT result.outcome, result.error FROM uts.import_account_guarded($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) AS result'
-          : 'SELECT result.outcome, result.error FROM uts.import_account($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) AS result',
-        values,
-        ImportRowSchema
-      );
-    },
-
-    async syncPrimaryEmail(input) {
-      const row = await one(
-        input.move === 'unconfirmed'
-          ? 'SELECT result.outcome, result.error, result.feed_entries, result.mailbox_action, result.mailbox_move FROM uts.sync_unconfirmed_mailbox_move($1, $2, $3, $4, $5, $6, $7, $8) AS result'
-          : 'SELECT result.outcome, result.error, result.feed_entries, NULL::text AS mailbox_action, NULL::text AS mailbox_move FROM uts.sync_primary_email($1, $2, $3, $4, $5, $6, $7, $8) AS result',
-        [
-          input.environment,
-          input.operationId,
-          input.subject,
-          input.primaryEmail,
-          input.actor,
-          input.workload,
-          input.sourceVersion,
-          input.revokeEmailAccess ?? false,
-        ],
-        EmailRowSchema
-      );
-      switch (row.outcome) {
-        case 'retry_later':
-          return row;
-        case 'refused':
-          return {
-            outcome: row.outcome,
-            error: row.error,
-            feedEntries: row.feed_entries,
-            ...(row.mailbox_action === null ? {} : { mailboxAction: row.mailbox_action }),
-            ...(row.mailbox_move === null ? {} : { mailboxMove: row.mailbox_move }),
-          };
-        default:
-          return {
-            outcome: row.outcome,
-            feedEntries: row.feed_entries,
-            ...(row.mailbox_action === null ? {} : { mailboxAction: row.mailbox_action }),
-            ...(row.mailbox_move === null ? {} : { mailboxMove: row.mailbox_move }),
-          };
+      } catch (error) {
+        if (error === BOUND_REPLACEMENT_LOST)
+          return { outcome: 'refused', error: 'provider_continuity_mismatch' };
+        const aborted = abortedImport(error);
+        if (aborted) return aborted;
+        throw error;
       }
     },
 
-    async syncCredentialRemoval({ request, environment, workload }) {
-      const row = await one(
-        'SELECT result.outcome, result.error, result.feed_entries FROM uts.sync_credential_removal($1, $2, $3, $4, $5, $6, $7) AS result',
-        [
-          environment,
-          request.operation_id,
-          request.subject,
-          JSON.stringify(request.credential),
-          request.actor,
-          workload,
-          request.source_version,
-        ],
-        CredentialRemovalRowSchema
-      );
-      return row.outcome === 'refused'
-        ? { outcome: row.outcome, error: row.error, feedEntries: row.feed_entries }
-        : { outcome: row.outcome, feedEntries: row.feed_entries };
-    },
+    syncPrimaryEmail: input => store.transaction(tx => syncPrimaryEmail(tx, input)),
 
-    async syncMembership(input) {
-      const row = await one(
-        'SELECT result.outcome, result.feed_entries FROM uts.sync_org_membership($1, $2, $3, $4, $5, $6, $7, $8) AS result',
-        [
-          input.environment,
-          input.operationId,
-          input.subject,
-          input.orgId,
-          input.role,
-          input.actor,
-          input.workload,
-          input.sourceVersion,
-        ],
-        MembershipRowSchema
-      );
-      return { outcome: row.outcome, feedEntries: row.feed_entries };
-    },
+    syncCredentialRemoval: input => store.transaction(tx => syncCredentialRemoval(tx, input)),
 
-    async syncSsoOrganization(input) {
-      const row = await one(
-        'SELECT result.outcome, result.error FROM uts.sync_sso_organization($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) AS result',
-        [
-          input.environment,
-          input.operationId,
-          input.orgId,
-          input.workosOrganizationId,
-          input.workosConnectionIds,
-          input.verifiedDomains,
-          input.enforcement,
-          input.actor,
-          input.workload,
-          input.sourceVersion,
-        ],
-        SsoRowSchema
-      );
-      return row.outcome === 'retry_later' ? row : { outcome: row.outcome, feedEntries: [] };
-    },
+    syncMembership: input => store.transaction(tx => syncOrgMembership(tx, input)),
 
-    async authorityHold(input) {
-      const { environment, workload, action, request } = input;
-      if (action === 'prepare') {
-        const prepare = requireFreshHold
-          ? 'prepare_fresh_authority_hold'
-          : 'prepare_authority_hold';
-        return await one(
-          `SELECT result.*, $3::uuid AS intent_id FROM uts.${prepare}($1, $2, $3, $4, $5, $6, $7) AS result`,
-          [
-            environment,
-            workload,
-            request.intent_id,
-            request.subject,
-            request.predecessor_version,
-            request.mutation_digest,
-            JSON.stringify(request.effects),
-          ],
-          HoldRowSchema
-        );
-      }
-      return await one(
-        `SELECT result.*, $4::uuid AS intent_id FROM uts.resolve_authority_hold($1, $2, $3, $4, $5, $6) AS result`,
-        [environment, workload, action, request.intent_id, request.subject, request.batch_digest],
-        HoldRowSchema
-      );
-    },
+    syncSsoOrganization: input => syncSsoOrganization(store, input),
+
+    authorityHold: input => authorityHold(store, input, requireFreshHold),
 
     async readAppEvents(limit) {
-      const rows = await store.rows(
-        {
-          text: 'SELECT event_id, account_id, primary_email, occurred_at FROM uts.read_app_account_events($1)',
-          values: [limit],
-        },
-        AppEventRowSchema
+      const rows = await store.drizzle(db =>
+        db
+          .select({
+            eventId: appAccountEvents.eventId,
+            accountId: appAccountEvents.accountId,
+            primaryEmail: appAccountEvents.primaryEmail,
+            occurredAt: appAccountEvents.occurredAt,
+          })
+          .from(appAccountEvents)
+          .orderBy(appAccountEvents.occurredAt, appAccountEvents.eventId)
+          .limit(Math.min(Math.max(limit, 1), 100))
       );
       return rows.map((row): AppUserCreatedEvent => ({
-        event_id: row.event_id,
+        event_id: row.eventId,
         type: 'user.created',
-        occurred_at: row.occurred_at.toISOString(),
-        account: { id: row.account_id, primary_email: row.primary_email },
+        occurred_at: new Date(row.occurredAt).toISOString(),
+        account: { id: row.accountId, primary_email: row.primaryEmail },
       }));
     },
 
     async ackAppEvents(eventIds) {
-      const row = await one(
-        'SELECT uts.ack_app_account_events($1::uuid[]) AS acknowledged',
-        [eventIds],
-        CountSchema
-      );
-      return row.acknowledged;
+      if (eventIds.length > 100) {
+        throw new IdentityStoreError('permanent', {
+          sqlState: '22023',
+          constraint: undefined,
+          table: undefined,
+          systemCode: undefined,
+        });
+      }
+      return await store.transaction(async tx => {
+        const deleted = await tx
+          .delete(appAccountEvents)
+          .where(inArray(appAccountEvents.eventId, eventIds));
+        return deleted.rowCount ?? 0;
+      });
     },
   };
 }

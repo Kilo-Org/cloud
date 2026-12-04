@@ -759,6 +759,11 @@ export const STS_CLOUD_AGENT_NEXT_WIDGET_APPROVAL_KEY_READ = {
   scope: 'cloud-agent-next:widget-approval-key.read',
 } as const;
 
+export const STS_CLOUD_AGENT_NEXT_ORG_PENDING_INTERACTIONS_FORWARD = {
+  audience: 'cloud-agent-next',
+  scope: 'cloud-agent-next:org-pending-interactions.forward',
+} as const;
+
 /**
  * A GitHub Actions job asks the web app to mint the one-hour catalog API token
  * (`POST /api/internal/mcp-catalog/token`): the MCP catalog dump and the kilo-app changelog jobs.
@@ -842,6 +847,11 @@ export const STS_UTS_ACCOUNTS_GUIDED_RESUME = {
 
 /** Hash-only PAT lookup on the UTS issuer; workload grants are separate. */
 export const STS_UTS_PAT_LOOKUP = { audience: 'uts', scope: 'uts:pats.lookup' } as const;
+
+export const STS_UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT = {
+  audience: 'uts',
+  scope: 'uts:selected-organization-grants.current',
+} as const;
 
 /**
  * The Cloud Agent workload issues one sandbox grant at launch
@@ -979,6 +989,7 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_UTS_PREVIEW_SESSION_ISSUE.scope,
       STS_UTS_PREVIEW_SESSION_VERIFY.scope,
       STS_UTS_PAT_LOOKUP.scope,
+      STS_UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT.scope,
     ],
   },
   [STS_SECURE_PROXY_FORWARD.audience]: { scopes: [STS_SECURE_PROXY_FORWARD.scope] },
@@ -1092,6 +1103,7 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_CLOUD_AGENT_NEXT_BYOC_SNAPSHOT_BUILD_CLEANUP.scope,
       STS_CLOUD_AGENT_NEXT_STREAMS_CLOSE.scope,
       STS_CLOUD_AGENT_NEXT_WIDGET_APPROVAL_KEY_READ.scope,
+      STS_CLOUD_AGENT_NEXT_ORG_PENDING_INTERACTIONS_FORWARD.scope,
     ],
   },
   'community-contributions-dashboard': {

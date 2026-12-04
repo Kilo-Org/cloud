@@ -1,4 +1,5 @@
 import {
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   UTS_GRANT_TYPES,
   UTS_ID_TOKEN_TYPE_URN,
   UTS_MAX_TOKENS_PER_CALL,
@@ -532,6 +533,7 @@ async function refresh(request: Request, params: Params, deps: TokenDeps): Promi
       tokenHash: await sha256(token),
       clientId: identity.clientId,
       newTokenHash: await sha256(rotated),
+      selectedMcpEnabled: deps.scopes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE) !== null,
       ...selection,
     })
   );

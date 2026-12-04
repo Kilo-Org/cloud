@@ -166,6 +166,10 @@ export const KILO_MCP_CATALOG_INVOKE_SCOPE = 'kilo-mcp:catalog.invoke';
 export const KILO_API_MCP_CALL_SCOPE = 'kilo-api:mcp.call';
 export const KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE =
   'kilo-api:cloud-agent.pending-interactions.read';
+export const KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE =
+  'kilo-mcp:cloud-agent.pending-interactions.read';
+export const KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE =
+  'kilo-api:mcp.cloud-agent.pending-interactions.read';
 
 /**
  * The UTS scope each opted-in Kilo API route requires. A route names one of these in code; no
@@ -221,6 +225,8 @@ export type KiloApiUtsScope =
   | (typeof KILO_API_UTS_SCOPES)[keyof typeof KILO_API_UTS_SCOPES]
   | typeof KILO_API_MCP_READ_SCOPE
   | typeof KILO_API_MCP_CALL_SCOPE
+  | typeof KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE
+  | typeof KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE
   | typeof KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE;
 
 /**
@@ -287,6 +293,7 @@ export const KILO_API_UTS_PROCEDURE_SCOPES: Readonly<Record<string, KiloApiUtsSc
   'modelPreferences.removeFavorite': KILO_API_UTS_SCOPES.modelPreferencesWrite,
   'modelPreferences.setFavorites': KILO_API_UTS_SCOPES.modelPreferencesWrite,
 };
+
 /**
  * The web app's Kilo Chat credential: the browser session mints it for the Kilo Chat service
  * origin, and that service takes it on every chat read and write.
@@ -878,6 +885,25 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     delegatesTo: [],
     consentText: null,
   },
+  [KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE]: {
+    ...firstPartyScope(KILO_MCP_AUDIENCE, [THIRD_PARTY_CLIENTS], {
+      requiresSession: false,
+      orgRoles: 'any',
+    }),
+    thirdPartySafe: true,
+    delegatesTo: [KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE],
+    consentText: 'Read pending Cloud Agent interactions in the selected organization',
+  },
+  [KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE]: {
+    ...firstPartyScope(KILO_API_AUDIENCE, [THIRD_PARTY_CLIENTS], {
+      requiresSession: false,
+      lifetimeSeconds: SHORT_LIFETIME_SECONDS,
+      orgRoles: 'any',
+    }),
+    thirdPartySafe: true,
+    delegable: true,
+    issuance: 'token_exchange',
+  },
   'cloud-agent-next:review-session.start': workGrantScope('cloud-agent-next:review-session.start'),
   'cloud-agent-next:review-session.resume': workGrantScope(
     'cloud-agent-next:review-session.resume'
@@ -967,6 +993,13 @@ export const UTS_EXCHANGE_POLICY: Readonly<Partial<Record<string, readonly Excha
       source: 'access_token',
       subjectAudience: KILO_MCP_AUDIENCE,
       targetScope: KILO_API_MCP_CALL_SCOPE,
+      renewable: false,
+      environments: ['production', 'staging', 'development'],
+    },
+    {
+      source: 'access_token',
+      subjectAudience: KILO_MCP_AUDIENCE,
+      targetScope: KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
       renewable: false,
       environments: ['production', 'staging', 'development'],
     },

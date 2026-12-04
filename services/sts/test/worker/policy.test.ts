@@ -1757,6 +1757,8 @@ describe('phase 2 C1 grants of the shipped policies', () => {
       'receiver contract only; the Web grant is separate',
     'git-token-service:bitbucket.webhooks.delete':
       'receiver contract only; the Web grant is separate',
+    'cloud-agent-next:org-pending-interactions.forward': 'dormant organization read receiver',
+    'uts:selected-organization-grants.current': 'dormant organization grant lookup',
   };
 
   it('addresses Security Sync notification dispatch only to Web', () => {

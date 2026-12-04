@@ -3,12 +3,14 @@ import {
   KILO_API_WATCH_CATALOG_SCOPE,
   KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
   KILO_API_MCP_CALL_SCOPE,
+  KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_MCP_READ_SCOPE,
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_PROFILE_READ_SCOPE,
   KILO_GATEWAY_INFERENCE_SCOPE,
   KILO_MCP_CATALOG_INVOKE_SCOPE,
   KILO_MCP_CATALOG_READ_SCOPE,
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   PAGES_DEV_TOOLS_USE_SCOPE,
   KILO_WEB_CALLBACK_PATH,
   UTS_ACCOUNT_AUDIENCE,
@@ -477,6 +479,7 @@ describe('the UTS scope registry', () => {
       'kilo-api:feedback.write',
       'kilo-api:home-widget.use',
       'kilo-api:mcp.call',
+      KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
       'kilo-api:mcp.read',
       'kilo-api:model-preferences.read',
       'kilo-api:model-preferences.write',
@@ -530,7 +533,21 @@ describe('the UTS scope registry', () => {
       ['kilo-api:cloud-agent.sessions.write', ['kilo-gateway:inference']],
       [KILO_MCP_CATALOG_READ_SCOPE, [KILO_API_MCP_READ_SCOPE]],
       [KILO_MCP_CATALOG_INVOKE_SCOPE, [KILO_API_MCP_CALL_SCOPE]],
+      [KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE, [KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE]],
     ]);
+    expect(utsScopeEntry(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE)).toMatchObject({
+      allowedClients: ['third_party'],
+      requiresOrgClaim: true,
+      patEligible: false,
+      issuance: 'grant',
+    });
+    expect(utsScopeEntry(KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE)).toMatchObject({
+      allowedClients: ['third_party'],
+      maxLifetimeSeconds: 300,
+      requiresOrgClaim: true,
+      patEligible: false,
+      issuance: 'token_exchange',
+    });
     expect(credentialScopeCheck(KILO_MCP_CATALOG_READ_SCOPE, null)).toEqual({
       status: 'not_pat_eligible',
     });
@@ -618,7 +635,11 @@ describe('the UTS scope registry', () => {
     const consentable = Object.entries(UTS_SCOPE_REGISTRY)
       .filter(([, entry]) => entry.consentText !== null)
       .map(([scope]) => scope);
-    expect(consentable).toEqual([KILO_MCP_CATALOG_READ_SCOPE, KILO_MCP_CATALOG_INVOKE_SCOPE]);
+    expect(consentable).toEqual([
+      KILO_MCP_CATALOG_READ_SCOPE,
+      KILO_MCP_CATALOG_INVOKE_SCOPE,
+      KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+    ]);
   });
 
   it('names the membership roles of the identity store', () => {

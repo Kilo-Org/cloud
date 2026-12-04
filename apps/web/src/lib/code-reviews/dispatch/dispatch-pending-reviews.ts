@@ -197,11 +197,14 @@ type DispatchFailureKind = 'timeout' | 'connection_refused' | 'other';
  * `terminal` mean the Worker has the review; `released` means the Worker has
  * no Durable Object state and the queued claim was released for another
  * attempt. `claim_changed` means the Worker has no state but the guarded
- * release matched no row, because the claim was superseded or reclaimed while
- * the probe ran. `unrecovered` means the probe could not answer, so the review
- * keeps its queued claim for the stale-queued recovery run.
+ * release matched no row, so this dispatch no longer holds the claim; the
+ * release cannot tell why. `unrecovered` means the probe could not answer, so
+ * the review keeps its queued claim for the stale-queued recovery run.
  */
 type DispatchProbeOutcome = 'queued' | 'terminal' | 'released' | 'claim_changed' | 'unrecovered';
+
+/** The Sentry operation of a database write that follows a successful probe. */
+const PROBE_RECONCILE_OPERATION = 'dispatch-review-probe-reconcile';
 
 function classifyDispatchFailure(error: unknown): DispatchFailureKind {
   if (isCodeReviewWorkerTimeout(error)) return 'timeout';
@@ -958,10 +961,13 @@ async function dispatchReservedReview(reservation: ReservedReview, owner: Owner)
 /**
  * One structured line when a successful status response cannot be reconciled
  * into the database, so a write failure is countable without being reported as
- * a dispatch timeout.
+ * a dispatch timeout. The line keeps only classification fields: Drizzle query
+ * errors carry the SQL and its bound values in their message, so the message is
+ * never logged.
  */
 function logDispatchReconcileFailure(
   review: CloudAgentCodeReview,
+  dispatchError: unknown,
   workerStatus: ReviewStatusResponse | null,
   error: unknown
 ): void {
@@ -971,7 +977,8 @@ function logDispatchReconcileFailure(
       reviewId: review.id,
       platform: review.platform,
       probeObservation: workerStatus === null ? 'no_state' : workerStatus.status,
-      error: getErrorMessage(error),
+      dispatchFailure: classifyDispatchFailure(dispatchError),
+      errorName: error instanceof Error ? error.name : typeof error,
     })
   );
 }
@@ -1011,18 +1018,12 @@ async function handleAmbiguousDispatchFailure(
       workerStatus
     );
   } catch (reconcileError) {
-    // The Worker answered the probe, but the database writes failed. That is a
-    // reconciliation failure, not an unrecovered dispatch outcome: report the
-    // database error and leave the review queued for stale-queued recovery.
-    logDispatchReconcileFailure(review, workerStatus, reconcileError);
-    captureException(reconcileError, {
-      tags: { operation: 'dispatch-review-probe-reconcile' },
-      extra: {
-        reviewId: review.id,
-        owner,
-        probeObservation: workerStatus === null ? 'no_state' : workerStatus.status,
-      },
-    });
+    // The Worker answered the probe, but a database write failed. The write's
+    // helper captures the error once under `PROBE_RECONCILE_OPERATION`, so this
+    // path only logs the result: a second capture would be deduplicated and
+    // lose that operation tag. The review keeps its claim for stale-queued
+    // recovery.
+    logDispatchReconcileFailure(review, dispatchError, workerStatus, reconcileError);
     return false;
   }
 }
@@ -1115,7 +1116,11 @@ async function reconcileProbedDispatch(
   workerStatus: ReviewStatusResponse | null
 ): Promise<boolean> {
   if (!workerStatus) {
-    const released = await releaseQueuedReviewClaim(review.id, dispatchReservationId);
+    const released = await releaseQueuedReviewClaim(
+      review.id,
+      dispatchReservationId,
+      PROBE_RECONCILE_OPERATION
+    );
     logExceptInTest('[dispatchReview] Worker has no DO state after dispatch failure', {
       reviewId: review.id,
       released,
@@ -1169,16 +1174,19 @@ async function reconcileProbedDispatch(
     }
   }
 
-  await updateCodeReviewAttemptForCallback({
-    codeReviewId: review.id,
-    attemptId,
-    status: workerStatus.status,
-    sessionId: workerStatus.sessionId,
-    cliSessionId: workerStatus.cliSessionId,
-    errorMessage: workerStatus.errorMessage,
-    terminalReason,
-    completedAt,
-  });
+  await updateCodeReviewAttemptForCallback(
+    {
+      codeReviewId: review.id,
+      attemptId,
+      status: workerStatus.status,
+      sessionId: workerStatus.sessionId,
+      cliSessionId: workerStatus.cliSessionId,
+      errorMessage: workerStatus.errorMessage,
+      terminalReason,
+      completedAt,
+    },
+    PROBE_RECONCILE_OPERATION
+  );
   const parentUpdated = await updateCodeReviewStatusIfNonTerminal(
     review.id,
     workerStatus.status,
@@ -1189,7 +1197,8 @@ async function reconcileProbedDispatch(
       terminalReason,
       completedAt,
     },
-    dispatchReservationId
+    dispatchReservationId,
+    PROBE_RECONCILE_OPERATION
   );
 
   logExceptInTest('[dispatchReview] Worker returned terminal status for fresh dispatch', {

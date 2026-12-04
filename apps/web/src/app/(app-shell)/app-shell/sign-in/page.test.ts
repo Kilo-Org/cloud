@@ -1,5 +1,3 @@
-import React from 'react';
-
 const mockHeaders = jest.fn();
 const mockRedirect = jest.fn((path: string) => {
   throw new Error(`NEXT_REDIRECT:${path}`);
@@ -20,16 +18,9 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/browser-signin-ramp', () => ({
   utsCallbackMayPublish: jest.fn(),
   utsSignInEntry: jest.fn(),
 }));
-jest.mock('@/components/auth/SignInForm', () => ({
-  SignInForm: () => React.createElement('h1', null, 'sso form'),
-}));
-jest.mock('@/components/auth/UtsSignInButton', () => ({
-  UtsSignInButton: ({ children }: { children: React.ReactNode }) =>
-    React.createElement('button', null, children),
-}));
-jest.mock('../components/shell-outcome', () => ({
-  ShellOutcome: () => React.createElement('main', null, 'failure'),
-}));
+jest.mock('@/components/auth/SignInForm', () => ({ SignInForm: () => null }));
+jest.mock('@/components/auth/UtsSignInButton', () => ({ UtsSignInButton: () => null }));
+jest.mock('../components/shell-outcome', () => ({ ShellOutcome: () => null }));
 
 import { getBrowserSessionState, getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import {

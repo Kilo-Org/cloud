@@ -36,7 +36,8 @@ const recoveryError = 'credential_recovery_required';
 
 export async function syncCredentialRemoval(
   tx: UtsDb,
-  input: CredentialRemovalInput
+  input: CredentialRemovalInput,
+  mirroredLegacyRef?: Buffer
 ): Promise<SyncRow> {
   const { request, workload, environment } = input;
   const { subject, actor, credential, source_version: version } = request;
@@ -49,7 +50,7 @@ export async function syncCredentialRemoval(
     if (passkey.length < 16 || passkey.length > 1023) rejectAuthorityEffect('22023');
     ref = passkeyRef(passkey);
   } else {
-    ref = identityRef(credential.provider, credential.provider_subject);
+    ref = mirroredLegacyRef ?? identityRef(credential.provider, credential.provider_subject);
   }
   const method = credential.kind === 'identity' ? credential.provider : 'passkey';
   await lockSubject(tx, subject);

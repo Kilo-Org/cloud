@@ -12,12 +12,15 @@ import type { FeedEntry } from '../revocation/entries';
 import { feedEntriesOfTransaction } from '../revocation/store';
 import { lockSsoDomain, lockSubject, tryLockOrganizationAuthorityShared } from './authority-locks';
 import { identityRef, importBytes, lockMailboxes, mailboxDomain, passkeyRef, requiredSsoOrganization } from './credential-authority';
+import { syncCredentialRemoval } from './credential-removal';
+import { syncPrimaryEmail } from './mailbox-sync';
 import { rejectAuthorityEffect } from './held-effects';
 import { applySubjectOperation, revokeEverything } from './revoke-store';
 
 export type MirrorImportRow =
   | { outcome: 'imported' | 'already_imported'; feedEntries: FeedEntry[] }
-  | Extract<AccountImportAnswer, { outcome: 'refused' | 'retry_later' }>
+  | (Extract<AccountImportAnswer, { outcome: 'refused' }> & { feedEntries?: FeedEntry[] })
+  | Extract<AccountImportAnswer, { outcome: 'retry_later' }>
   | { outcome: 'unavailable' }
   | { outcome: 'not_ready' };
 
@@ -86,22 +89,29 @@ export async function reconcileWebAccount(
   if (replay && !replay.snapshotHash.equals(hash)) return conflict;
   if (previous?.deleted && request.status !== 'deleted') return deleted;
 
-  const tombstones = await tx.select().from(t).where(eq(t.subject, subject))
+  const tombstones = await tx.select({ operation: t.operation, reason: t.reason,
+    sourceVersion: t.sourceVersion, createdAt: t.createdAt }).from(t).where(eq(t.subject, subject))
     .orderBy(desc(t.sourceVersion), desc(t.id));
   const absentPermanently = tombstones.some(row => row.reason === 'account_deleted');
   if (absentPermanently && request.status !== 'deleted') return deleted;
   if (tombstones[0] && BigInt(tombstones[0].sourceVersion) > BigInt(version)) return stale;
   if (request.status !== 'deleted') await lockMirrorAuthority(tx, subject, request);
-  const [account] = await tx.select().from(a).where(eq(a.id, subject)).for('update');
+  const [account] = await tx.select({ status: a.status, primaryEmail: a.primaryEmail,
+    statusVersion: a.statusVersion, emailVersion: a.emailVersion,
+    credentialImportVersion: a.credentialImportVersion, credentialRecoveryRequired: a.credentialRecoveryRequired,
+    importedAt: a.importedAt }).from(a).where(eq(a.id, subject)).for('update');
   if (account && (BigInt(account.statusVersion) > BigInt(version) ||
     BigInt(account.emailVersion) > BigInt(version) ||
     BigInt(account.credentialImportVersion ?? 0) > BigInt(version))) return stale;
 
   const operation = { environment, workload: 'web', operationId: randomUUID(), subject, actor: 'system:web', sourceVersion };
-  const save = async (): Promise<MirrorImportRow> => {
-    const feedEntries = await feedEntriesOfTransaction(tx);
+  const mark = async (feedEntries: FeedEntry[]) => {
     const values = { sourceVersion: version, snapshotHash: hash, deleted: request.status === 'deleted', feedEntries };
     await tx.insert(w).values({ subject, ...values }).onConflictDoUpdate({ target: w.subject, set: values });
+  };
+  const save = async (): Promise<MirrorImportRow> => {
+    const feedEntries = await feedEntriesOfTransaction(tx);
+    await mark(feedEntries);
     return { outcome: 'imported', feedEntries };
   };
   if (request.status === 'deleted') {
@@ -118,7 +128,8 @@ export async function reconcileWebAccount(
   const { primary_email: email, sso_authority: sso, verified_identities: identities, passkeys } = request;
   const domain = mailboxDomain(email);
   const p = pendingMailboxMoves;
-  const pending = await tx.select().from(p).where(or(eq(p.subject, subject), eq(p.primaryEmail, email)));
+  const pending = await tx.select({ subject: p.subject }).from(p)
+    .where(or(eq(p.subject, subject), eq(p.primaryEmail, email)));
   if (pending.some(row => row.subject !== subject)) return refuse('email_taken');
   if (pending.length !== 0) return refuse('credential_recovery_required');
   const [holder] = await tx.select({ id: a.id }).from(a)
@@ -144,7 +155,8 @@ export async function reconcileWebAccount(
       .where(and(eq(d.orgId, connection.org), eq(d.domain, domain), eq(d.status, 'verified')));
     if (!verified) return ssoMismatch;
     const o = orgMemberships;
-    const [membership] = await tx.select().from(o).where(and(eq(o.orgId, connection.org), eq(o.accountId, subject)));
+    const [membership] = await tx.select({ status: o.status, role: o.role, eventVersion: o.eventVersion })
+      .from(o).where(and(eq(o.orgId, connection.org), eq(o.accountId, subject)));
     if (membership && (BigInt(membership.eventVersion) > BigInt(version) ||
       (membership.eventVersion === version && (membership.status !== 'active' || membership.role !== sso.role)))) return stale;
     if (replay && (!membership || membership.status !== 'active' || membership.role !== sso.role)) return conflict;
@@ -179,26 +191,31 @@ export async function reconcileWebAccount(
   if (fences.some(fence => BigInt(fence.version) > BigInt(version) ||
     (fence.version === version && refs.some(ref => ref.equals(fence.ref))))) return stale;
 
-  const methods = await tx.select().from(m).where(or(eq(m.accountId, subject), ...identities.map(identity =>
+  const methods = await tx.select({ id: m.id, accountId: m.accountId, provider: m.provider,
+    providerSubject: m.providerSubject, legacyCredentialRef: m.legacyCredentialRef,
+    verifiedEmail: m.verifiedEmail, ssoConnectionId: m.ssoConnectionId,
+  }).from(m).where(or(eq(m.accountId, subject), ...identities.map(identity =>
     and(eq(m.provider, identity.provider), eq(m.providerSubject, identity.provider_subject)))));
-  const keys = await tx.select().from(k).where(or(eq(k.accountId, subject), wantedKeys.size === 0 ? undefined :
+  const keys = await tx.select({ id: k.id, accountId: k.accountId, credentialId: k.credentialId,
+    publicKey: k.publicKey, userHandle: k.userHandle, rpId: k.rpId, importedAt: k.importedAt,
+  }).from(k).where(or(eq(k.accountId, subject), wantedKeys.size === 0 ? undefined :
     inArray(k.credentialId, [...wantedKeys.values()].map(row => row.credentialId))));
   if (methods.some(row => row.accountId !== subject)) return refuse('identity_taken');
   if (keys.some(row => row.accountId !== subject)) return refuse('passkey_taken');
-  const removeMethods: string[] = [];
-  const removeKeys: string[] = [];
+  const removeMethods: typeof methods = [];
+  const removeKeys: typeof keys = [];
   for (const row of methods) {
     const desired = wantedMethods.get(methodKey(row.provider, row.providerSubject));
     if (row.legacyCredentialRef === null || (desired && !row.legacyCredentialRef.equals(desired.legacyCredentialRef))) return conflict;
     if (replay && (!desired || row.verifiedEmail !== desired.verifiedEmail ||
       row.ssoConnectionId !== desired.ssoConnectionId)) return conflict;
-    if (!desired) removeMethods.push(row.id);
+    if (!desired) removeMethods.push(row);
   }
   for (const row of keys) {
     const desired = wantedKeys.get(row.credentialId.toString('hex'));
     if (row.importedAt === null || row.rpId !== rpId ||
       (desired && (!row.publicKey.equals(desired.publicKey) || !row.userHandle.equals(desired.userHandle)))) return conflict;
-    if (!desired) removeKeys.push(row.id);
+    if (!desired) removeKeys.push(row);
   }
   if (replay) {
     if (!account || account.status !== request.status || account.primaryEmail !== email ||
@@ -230,14 +247,10 @@ export async function reconcileWebAccount(
       return desired && (row.ssoConnectionId !== desired.ssoConnectionId ||
         (row.verifiedEmail !== null && row.verifiedEmail !== desired.verifiedEmail));
     });
-    if (account.status === 'active' && request.status === 'active' &&
-      (removeMethods.length !== 0 || removeKeys.length !== 0 || methodNarrowed || account.primaryEmail !== email))
+    if (methodNarrowed && account.status === 'active' && request.status === 'active')
       await revokeEverything(tx, subject, 'account_recovery', 70);
-    await tx.update(a).set({ primaryEmail: email, statusVersion: version, emailVersion: version,
-      credentialImportVersion: version, updatedAt: now }).where(eq(a.id, subject));
   }
-  if (removeMethods.length !== 0) await tx.delete(m).where(inArray(m.id, removeMethods));
-  if (removeKeys.length !== 0) await tx.delete(k).where(inArray(k.id, removeKeys));
+  await mark([]);
   for (const row of methods) {
     const key = methodKey(row.provider, row.providerSubject);
     const desired = wantedMethods.get(key);
@@ -250,7 +263,7 @@ export async function reconcileWebAccount(
     const key = row.credentialId.toString('hex');
     const desired = wantedKeys.get(key);
     if (!desired) continue;
-    await tx.update(k).set({ name: desired.name, aaguid: desired.aaguid, transports: desired.transports,
+    await tx.update(k).set({ name: desired.name,
       signCount: sql`greatest(${k.signCount}, ${desired.signCount}::bigint)`,
     }).where(eq(k.id, row.id));
     wantedKeys.delete(key);
@@ -262,6 +275,37 @@ export async function reconcileWebAccount(
     await tx.insert(o).values({ orgId, accountId: subject, role: sso.role, eventVersion: version })
       .onConflictDoUpdate({ target: [o.orgId, o.accountId], setWhere: sql`${o.eventVersion} < ${version}::bigint`,
         set: { role: sso.role, status: 'active', removedAt: null, eventVersion: version, updatedAt: now } });
+  }
+  if (account && account.primaryEmail !== email) {
+    const result = await syncPrimaryEmail(tx, { ...operation, operationId: randomUUID(),
+      primaryEmail: email, revokeEmailAccess: true });
+    if (result.outcome === 'retry_later') rejectAuthorityEffect('40001');
+    if (result.outcome === 'refused') {
+      await mark(result.feedEntries);
+      return { ...refuse('credential_recovery_required'), feedEntries: result.feedEntries };
+    }
+  }
+  let recovery = false;
+  for (const row of removeMethods) {
+    const result = await syncCredentialRemoval(tx, { workload: 'web', environment,
+      request: { operation_id: randomUUID(), subject, actor: operation.actor, source_version: sourceVersion,
+        credential: { kind: 'identity', provider: row.provider, provider_subject: row.providerSubject },
+        assurance: { kind: 'not_attested' } },
+    }, row.legacyCredentialRef ?? undefined);
+    if (result.outcome === 'refused') recovery = true;
+  }
+  for (const row of removeKeys) {
+    const result = await syncCredentialRemoval(tx, { workload: 'web', environment,
+      request: { operation_id: randomUUID(), subject, actor: operation.actor, source_version: sourceVersion,
+        credential: { kind: 'passkey', credential_id: row.credentialId.toString('base64url') },
+        assurance: { kind: 'not_attested' } },
+    });
+    if (result.outcome === 'refused') recovery = true;
+  }
+  if (recovery) {
+    const feedEntries = await feedEntriesOfTransaction(tx);
+    await mark(feedEntries);
+    return { ...refuse('credential_recovery_required'), feedEntries };
   }
   await writeAuditEvent(tx, { environment, accountId: subject, type: 'ai.kilo.uts.account.imported',
     actor: { kind: 'workload', id: 'web' }, classUid: 3001, activityId: 1, outcome: 'success',

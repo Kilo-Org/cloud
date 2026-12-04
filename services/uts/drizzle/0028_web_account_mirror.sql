@@ -11,3 +11,23 @@ CREATE TABLE "uts"."web_account_mirrors" (
 --> statement-breakpoint
 GRANT SELECT, INSERT, UPDATE (source_version, snapshot_hash, deleted, feed_entries)
   ON uts.web_account_mirrors TO uts_app;
+--> statement-breakpoint
+GRANT UPDATE (verified_email, sso_connection_id) ON uts.sign_in_methods TO uts_app;
+--> statement-breakpoint
+GRANT UPDATE (name) ON uts.passkey_credentials TO uts_app;
+--> statement-breakpoint
+CREATE POLICY sign_in_methods_mirror_insert ON uts.sign_in_methods FOR INSERT TO uts_app
+  WITH CHECK (legacy_credential_ref IS NOT NULL AND EXISTS (
+    SELECT 1 FROM uts.web_account_mirrors AS receipt
+    JOIN uts.accounts AS account ON account.id = receipt.subject
+    WHERE receipt.subject = account_id AND NOT receipt.deleted AND account.imported_at IS NOT NULL
+      AND receipt.xmin = pg_current_xact_id()::xid
+  ));
+--> statement-breakpoint
+CREATE POLICY passkey_credentials_mirror_insert ON uts.passkey_credentials FOR INSERT TO uts_app
+  WITH CHECK (imported_at = now() AND EXISTS (
+    SELECT 1 FROM uts.web_account_mirrors AS receipt
+    JOIN uts.accounts AS account ON account.id = receipt.subject
+    WHERE receipt.subject = account_id AND NOT receipt.deleted AND account.imported_at IS NOT NULL
+      AND receipt.xmin = pg_current_xact_id()::xid
+  ));

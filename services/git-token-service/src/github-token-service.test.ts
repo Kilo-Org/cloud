@@ -34,10 +34,21 @@ function createTokenCache() {
   };
 }
 
+const ALLOWED_TOKEN_ERROR_FIELDS = [
+  'message',
+  'name',
+  'reason',
+  'rejectionProvenance',
+  'stack',
+  'status',
+];
+
 function expectNoUpstreamDetail(error: unknown, values: string[]) {
-  expect(error).not.toHaveProperty('cause');
-  const fields = JSON.stringify(error, Object.getOwnPropertyNames(error as object));
-  for (const value of values) expect(fields).not.toContain(value);
+  expect(error).toBeInstanceOf(Error);
+  expect(Object.getOwnPropertyNames(error).sort()).toEqual(ALLOWED_TOKEN_ERROR_FIELDS);
+  const { message, stack, ...ownFields } = error as Error & Record<string, unknown>;
+  const serialized = JSON.stringify({ message, stack, ownFields });
+  for (const value of values) expect(serialized).not.toContain(value);
 }
 
 describe('GitHubTokenService', () => {

@@ -14,10 +14,41 @@ import {
   thirdPartyGrantFamilies as thirdPartyGrantFamiliesTable,
   thirdPartyRefreshTokens as thirdPartyRefreshTokensTable,
 } from '../db/schema';
+import { orgRequirementMet } from '../subjects/selected-sso';
 
 const refreshGrants = alias(refreshGrantsTable, 'grant_row');
 const thirdPartyGrantFamilies = alias(thirdPartyGrantFamiliesTable, 'family');
 const thirdPartyRefreshTokens = alias(thirdPartyRefreshTokensTable, 'token');
+
+export async function grantAuthority(
+  tx: UtsDb,
+  accountId: string,
+  orgId: string | null,
+  amr: readonly string[]
+) {
+  const [account] = await tx
+    .select({ status: accounts.status })
+    .from(accounts)
+    .where(eq(accounts.id, accountId));
+  const [member] =
+    orgId === null
+      ? []
+      : await tx
+          .select({
+            status: orgMemberships.status,
+            role: orgMemberships.role,
+            enforcement: orgSsoPolicies.enforcement,
+          })
+          .from(orgMemberships)
+          .leftJoin(orgSsoPolicies, eq(orgSsoPolicies.orgId, orgMemberships.orgId))
+          .where(and(eq(orgMemberships.accountId, accountId), eq(orgMemberships.orgId, orgId)));
+  return {
+    active:
+      account?.status === 'active' &&
+      orgRequirementMet(orgId, member?.status ?? null, member?.enforcement ?? null, amr),
+    role: member?.role ?? null,
+  };
+}
 
 export type ScopedRefresh = {
   scopes: readonly string[] | null;

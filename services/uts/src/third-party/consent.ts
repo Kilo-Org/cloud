@@ -2,16 +2,18 @@ import {
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   UTS_APPS_PAGE_PATH,
 } from '@kilocode/uts-contracts';
+import { z } from 'zod';
 import type { UtsConfig } from '../env';
 import type { HandoffResult, PendingAuthorization } from '../oauth/authorize';
 import { classifyFailure } from '../oauth/errors';
 import { readForm } from '../oauth/params';
 import type { FeedPublish } from '../revocation/publish';
-import type { ScopeRegistry } from '../scopes/policy';
+import { type ScopeRegistry, accountOnlyRefusal, orgScopeRefusal } from '../scopes/policy';
 import { returnPathOf, signInChoices, type SignInMethods } from '../signin/flows';
 import {
   type AppListing,
   type ConsentView,
+  type OrganizationPicker,
   appsPage,
   confirmAppPage,
   consentPage,
@@ -44,6 +46,7 @@ export type ConsentDeps = {
   config: UtsConfig;
   thirdParty: ThirdPartyAccess;
   scopes: ScopeRegistry;
+  organizationPickerEnabled?: boolean;
 };
 
 /** The consent part of the hand-off, for a request of a third-party client with a session. */
@@ -54,7 +57,7 @@ export type ConsentStep = (
 ) => Promise<HandoffResult>;
 
 /** The consent line of each scope; null when a scope has none (the registry check forbids it). */
-function consentLines(
+export function consentLines(
   scopes: readonly string[],
   registry: ScopeRegistry
 ): { scope: string; text: string }[] | null {
@@ -69,6 +72,26 @@ function consentLines(
 
 function interaction(response: Response): HandoffResult {
   return { status: 'interaction', response };
+}
+
+export async function consentOrganizationPicker(
+  store: ThirdPartyAccess,
+  accountId: string,
+  clientId: string,
+  scopes: readonly string[],
+  registry: ScopeRegistry,
+  hint: string | null,
+  submitted?: string | null
+): Promise<OrganizationPicker> {
+  const allowPersonal = orgScopeRefusal(scopes, null, null, registry) === null;
+  const organizations = scopes.some(scope => registry(scope)?.accountOnly === true)
+    ? []
+    : await store(access => access.consentOrganizations(accountId, clientId));
+  const selected =
+    submitted !== undefined
+      ? submitted
+      : (organizations.find(org => org.lastConsented)?.id ?? hint);
+  return { organizations, selected, allowPersonal };
 }
 
 export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentStep {
@@ -86,19 +109,40 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
             binding: await authorizationFormBinding(session.sessionId, request),
           }
         : undefined;
-    const view = (state: ConsentView['state']): HandoffResult =>
-      interaction(
-        consentPage({
-          clientName: client.name,
-          clientId: client.clientId,
-          lines,
-          orgId: pending.orgHint,
-          redirectUri: pending.redirectUri,
-          rpId: deps.config.relyingParty.rpId,
-          confirmation: selected?.binding,
-          state,
-        })
-      );
+    const view = async (
+      state: ConsentView['state'],
+      submitted?: string | null
+    ): Promise<HandoffResult> => {
+      try {
+        const picker =
+          deps.organizationPickerEnabled === true && selected === undefined
+            ? await consentOrganizationPicker(
+                deps.thirdParty,
+                session.accountId,
+                client.clientId,
+                pending.scopes,
+                deps.scopes,
+                pending.orgHint,
+                submitted
+              )
+            : undefined;
+        return interaction(
+          consentPage({
+            clientName: client.name,
+            clientId: client.clientId,
+            lines,
+            orgId: picker === undefined ? pending.orgHint : null,
+            picker,
+            redirectUri: pending.redirectUri,
+            rpId: deps.config.relyingParty.rpId,
+            confirmation: selected?.binding,
+            state,
+          })
+        );
+      } catch (error) {
+        return failed(error);
+      }
+    };
     const failed = (error: unknown): HandoffResult =>
       interaction(unavailablePage(classifyFailure(error, 'consent') === 'retryable'));
 
@@ -125,7 +169,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
       } catch (error) {
         return failed(error);
       }
-      if (consentId === null) return view('ask');
+      if (consentId === null) return await view('ask');
       // RFC 8252 section 8.6: another app can claim a private-use scheme, and any local process
       // can listen on a loopback port, so a request that returns to either completes only from
       // the confirm page's same-origin POST, never a GET.
@@ -158,7 +202,29 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
       } catch (error) {
         return failed(error);
       }
-      return consentId === null ? view('ask') : approved(session, pending, consentId);
+      return consentId === null ? await view('ask') : approved(session, pending, consentId);
+    }
+    const orgField = form.params.one('organization');
+    const submittedOrg =
+      orgField.status === 'present' && orgField.value !== ''
+        ? z.uuid().safeParse(orgField.value).data
+        : null;
+    if (
+      orgField.status === 'repeated' ||
+      submittedOrg === undefined ||
+      (orgField.status !== 'absent' &&
+        (selected !== undefined || deps.organizationPickerEnabled !== true))
+    ) {
+      return { status: 'denied' };
+    }
+    const orgId =
+      selected?.organizationId ?? (orgField.status === 'present' ? submittedOrg : pending.orgHint);
+    if (
+      deps.organizationPickerEnabled === true &&
+      (accountOnlyRefusal(pending.scopes, orgId, deps.scopes) !== null ||
+        (orgId === null && orgScopeRefusal(pending.scopes, null, null, deps.scopes) !== null))
+    ) {
+      return { status: 'denied' };
     }
     const ticked = new Set(form.params.all('consent'));
     if (
@@ -167,7 +233,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
       ticked.size !== pending.scopes.length ||
       !pending.scopes.every(scope => ticked.has(scope))
     ) {
-      return view('untick');
+      return await view('untick', orgField.status === 'present' ? submittedOrg : undefined);
     }
     const cookie = sessionCookieValue(request);
     if (cookie === null) return { status: 'denied' };
@@ -179,7 +245,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
           environment: deps.config.environment,
           sessionTokenHash,
           clientId: client.clientId,
-          orgId: pending.orgHint,
+          orgId,
           scopes: pending.scopes,
         })
       );
@@ -188,9 +254,9 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
     }
     switch (granted.outcome) {
       case 'granted':
-        return approved(session, pending, granted.consentId);
+        return approved(session, { ...pending, orgHint: orgId }, granted.consentId);
       case 'gate_required':
-        return view('gate');
+        return await view('gate', orgId);
       case 'no_session': {
         const { pathname, search } = new URL(request.url);
         return interaction(

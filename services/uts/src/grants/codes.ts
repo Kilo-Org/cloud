@@ -11,13 +11,9 @@ import {
   accounts,
   authorizationCodes,
   deviceSessions,
-  orgMemberships,
-  orgSsoPolicies,
   refreshGrants,
   thirdPartyClients,
   thirdPartyConsents,
-  thirdPartyGrantFamilies,
-  thirdPartyRefreshTokens,
 } from '../db/schema';
 import { recordDeviceSignIn } from '../notices/sign-in';
 import { feedEntriesOfTransaction } from '../revocation/store';
@@ -25,40 +21,14 @@ import { selectedOrgSsoFromBrowser, selectedOrgSsoIsCurrent } from '../subjects/
 import { base64url } from '../token/credentials';
 import { accessTokenLifetimeSeconds } from '../token/mint';
 import { endGrant } from './end';
-import { consumeProof, roleAllowsScopes, selectTokenScopes } from './refresh-queries';
+import {
+  consumeProof,
+  grantAuthority,
+  roleAllowsScopes,
+  selectTokenScopes,
+} from './refresh-queries';
 import type { ExchangeCodeInput, ExchangeResult, IssueCodeInput, IssueCodeResult } from './store';
-
-async function authority(
-  tx: UtsDb,
-  accountId: string,
-  orgId: string | null,
-  amr: readonly string[]
-) {
-  const [account] = await tx
-    .select({ status: accounts.status })
-    .from(accounts)
-    .where(eq(accounts.id, accountId));
-  const [member] =
-    orgId === null
-      ? []
-      : await tx
-          .select({
-            status: orgMemberships.status,
-            role: orgMemberships.role,
-            enforcement: orgSsoPolicies.enforcement,
-          })
-          .from(orgMemberships)
-          .leftJoin(orgSsoPolicies, eq(orgSsoPolicies.orgId, orgMemberships.orgId))
-          .where(and(eq(orgMemberships.accountId, accountId), eq(orgMemberships.orgId, orgId)));
-  return {
-    active:
-      account?.status === 'active' &&
-      (orgId === null ||
-        (member?.status === 'active' &&
-          (member.enforcement !== 'required' || amr.includes('sso')))),
-    role: member?.role ?? null,
-  };
-}
+import { createThirdPartyFamily, createThirdPartyRefresh } from './third-party-family';
 
 export async function issueCode(tx: UtsDb, input: IssueCodeInput): Promise<IssueCodeResult> {
   const { accountId, orgId, client, scopes, audiences, browserSessionId, redirectUri } = input;
@@ -121,7 +91,7 @@ export async function issueCode(tx: UtsDb, input: IssueCodeInput): Promise<Issue
   if ((mcp || mobile || extension) && proof === null) return { outcome: 'access_denied' };
   if (mcp && proof?.activation !== consentActivation) return { outcome: 'consent_required' };
 
-  const { active, role } = await authority(tx, accountId, orgId, input.amr);
+  const { active, role } = await grantAuthority(tx, accountId, orgId, input.amr);
   if (!active) return { outcome: 'access_denied' };
   if (!roleAllowsScopes(scopes, role)) return { outcome: 'invalid_scope' };
   if (consentId !== null) {
@@ -277,32 +247,12 @@ export async function exchangeCode(tx: UtsDb, input: ExchangeCodeInput): Promise
   }
   const chosen = selectTokenScopes(code.scopes, input);
   if (chosen.outcome !== 'ok') return { outcome: chosen.outcome, feedEntries: [] };
-  const { active, role } = await authority(tx, code.accountId, code.orgId, code.amr);
+  const { active, role } = await grantAuthority(tx, code.accountId, code.orgId, code.amr);
   if (!active) return { outcome: 'invalid_grant', feedEntries: [] };
-  if (binding.kind === 'third_party') {
-    if (code.consentId === null) return { outcome: 'invalid_grant', feedEntries: [] };
-    const [consent] = await tx
-      .select({ id: thirdPartyConsents.id })
-      .from(thirdPartyConsents)
-      .innerJoin(thirdPartyClients, eq(thirdPartyClients.clientId, thirdPartyConsents.clientId))
-      .where(
-        and(
-          eq(thirdPartyConsents.id, code.consentId),
-          eq(thirdPartyConsents.status, 'active'),
-          eq(thirdPartyClients.status, 'active'),
-          sql`${thirdPartyConsents.scopes} @> ${sql.param(code.scopes)}::text[]`
-        )
-      );
-    if (!consent) return { outcome: 'invalid_grant', feedEntries: [] };
-  }
   if (!roleAllowsScopes(chosen.scopes, role)) return { outcome: 'invalid_scope', feedEntries: [] };
 
   let deadline: string;
   if (!retry) {
-    await tx
-      .update(authorizationCodes)
-      .set({ status: 'consumed', consumedAt: sql`now()`, grantId })
-      .where(key);
     if (binding.kind === 'first_party') {
       const { clientClass, device } = binding;
       const idleDays = clientClass === 'desktop' ? 30 : 60;
@@ -332,20 +282,40 @@ export async function exchangeCode(tx: UtsDb, input: ExchangeCodeInput): Promise
         throw new Error('refresh grant insert returned no deadline');
       deadline = idleExpiry;
     } else {
-      await tx.execute(sql`INSERT INTO ${thirdPartyGrantFamilies} (
-        id, account_id, client_id, consent_id, scopes, org_id, auth_time, amr, expires_at,
-        selected_sso_browser_session_id, selected_sso_connection, selected_sso_organization
-      ) VALUES (${grantId}, ${code.accountId}, ${clientId}, ${code.consentId}, ${sql.param(code.scopes)}::text[],
-        ${code.orgId}, ${code.authTime}, ${sql.param(code.amr)}::uts.auth_method[], now() + interval '90 days',
-        ${source?.browserSessionId ?? null}, ${source?.selectedSsoConnection ?? null}, ${source?.selectedSsoOrganization ?? null})`);
-      const inserted =
-        await tx.execute(sql`INSERT INTO ${thirdPartyRefreshTokens} (family_id, token_hash, idle_expires_at)
-        VALUES (${grantId}, ${refreshTokenHash}, now() + interval '30 days') RETURNING idle_expires_at::text AS deadline`);
-      const idleExpiry: unknown = inserted.rows[0]?.deadline;
-      if (typeof idleExpiry !== 'string')
-        throw new Error('refresh token insert returned no deadline');
-      deadline = idleExpiry;
+      if (code.consentId === null) return { outcome: 'invalid_grant', feedEntries: [] };
+      const [consent] = await tx
+        .select({ id: thirdPartyConsents.id })
+        .from(thirdPartyConsents)
+        .innerJoin(thirdPartyClients, eq(thirdPartyClients.clientId, thirdPartyConsents.clientId))
+        .where(
+          and(
+            eq(thirdPartyConsents.id, code.consentId),
+            eq(thirdPartyConsents.status, 'active'),
+            eq(thirdPartyClients.status, 'active'),
+            sql`${thirdPartyConsents.scopes} @> ${sql.param(code.scopes)}::text[]`
+          )
+        )
+        .for('share');
+      if (!consent) return { outcome: 'invalid_grant', feedEntries: [] };
+      await createThirdPartyFamily(tx, {
+        id: grantId,
+        accountId: code.accountId,
+        clientId,
+        consentId: consent.id,
+        scopes: code.scopes,
+        orgId: code.orgId,
+        authTime: code.authTime,
+        amr: code.amr,
+        selectedSsoBrowserSessionId: source?.browserSessionId ?? null,
+        selectedSsoConnection: source?.selectedSsoConnection ?? null,
+        selectedSsoOrganization: source?.selectedSsoOrganization ?? null,
+      });
+      deadline = await createThirdPartyRefresh(tx, grantId, refreshTokenHash);
     }
+    await tx
+      .update(authorizationCodes)
+      .set({ status: 'consumed', consumedAt: sql`now()`, grantId })
+      .where(key);
   } else {
     const [grant] = await tx
       .select({

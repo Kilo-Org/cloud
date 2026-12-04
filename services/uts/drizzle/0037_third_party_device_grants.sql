@@ -1,0 +1,4 @@
+ALTER TABLE "uts"."device_codes" DROP CONSTRAINT "device_codes_grant_shape";--> statement-breakpoint
+ALTER TABLE "uts"."third_party_clients" DROP CONSTRAINT "third_party_clients_redirect_uris_check";--> statement-breakpoint
+ALTER TABLE "uts"."device_codes" ADD CONSTRAINT "device_codes_grant_shape" CHECK ((((status = 'consumed'::uts.device_code_status) = (grant_id IS NOT NULL)) AND ((dpop_jkt IS NOT NULL) = (grant_id IS NOT NULL AND client_id NOT LIKE 'https://%'))));--> statement-breakpoint
+ALTER TABLE "uts"."third_party_clients" ADD CONSTRAINT "third_party_clients_redirect_uris_check" CHECK ((cardinality(redirect_uris) <= 32 AND array_position(redirect_uris, NULL::text) IS NULL AND (cardinality(redirect_uris) >= 1 OR (document @> '{"grant_types":["urn:ietf:params:oauth:grant-type:device_code"]}'::jsonb AND NOT document @> '{"grant_types":["authorization_code"]}'::jsonb))));

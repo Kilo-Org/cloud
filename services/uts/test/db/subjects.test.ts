@@ -2505,11 +2505,13 @@ function deviceExchange(code: string) {
     environment,
     deviceCodeHash: sha256(code),
     clientId: 'kilo-cli',
-    clientClass: 'desktop',
-    proof: { jkt: randomBytes(32), jti: randomUUID() },
-    grantId: randomUUID(),
+    firstParty: {
+      clientClass: 'desktop',
+      proof: { jkt: randomBytes(32), jti: randomUUID() },
+      grantId: randomUUID(),
+      device,
+    },
     refreshTokenHash: sha256(token()),
-    device,
     scopes: null,
     resources: null,
   });

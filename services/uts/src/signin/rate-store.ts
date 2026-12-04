@@ -9,7 +9,6 @@ import {
   isNotNull,
   isNull,
   lte,
-  not,
   or,
   sql,
 } from 'drizzle-orm';
@@ -99,69 +98,55 @@ function nextWindow(expired: SQL, startedAt: SQLWrapper) {
   return sql`case when ${expired} then ${now} else ${startedAt} end`;
 }
 
-export async function countUserCodeFailure(tx: UtsDb, accountId: string, clientIp: string | null) {
+async function reserveUserCodeAttempt(tx: UtsDb, accountId: string, clientIp: string | null) {
   const account = accountUserCodeFailures;
   const expired = lte(account.windowStartedAt, hourAgo);
-  await tx
+  const [reserved] = await tx
     .insert(account)
     .values({ accountId, failures: 1, windowStartedAt: now })
     .onConflictDoUpdate({
       target: account.accountId,
       set: {
-        failures: sql`case when ${expired} then 1 else least(${accountCodeLimit}, ${account.failures} + 1) end`,
+        failures: sql`case when ${expired} then 1 else ${account.failures} + 1 end`,
         windowStartedAt: nextWindow(expired, account.windowStartedAt),
       },
-    });
-  if (clientIp === null) return;
+      setWhere: or(expired, sql`${account.failures} < ${accountCodeLimit}`),
+    })
+    .returning({ failures: account.failures });
+  if (reserved === undefined || clientIp === null) return reserved !== undefined;
 
   const network = networkUserCodeFailures;
   const networkExpired = lte(network.windowStartedAt, hourAgo);
-  await tx
+  const [networkAttempt] = await tx
     .insert(network)
     .values({ clientNetwork: clientNetwork(clientIp), failures: 1, windowStartedAt: now })
     .onConflictDoUpdate({
       target: network.clientNetwork,
       set: {
-        failures: sql`case when ${networkExpired} then 1 else least(${networkCodeLimit}, ${network.failures} + 1) end`,
+        failures: sql`case when ${networkExpired} then 1 else ${network.failures} + 1 end`,
         windowStartedAt: nextWindow(networkExpired, network.windowStartedAt),
       },
-    });
+      setWhere: or(networkExpired, sql`${network.failures} < ${networkCodeLimit}`),
+    })
+    .returning({ failures: network.failures });
+  return networkAttempt !== undefined;
 }
 
-export async function userCodeEntriesLeft(tx: UtsDb, accountId: string, clientIp: string | null) {
-  const account = accountUserCodeFailures;
-  const network = networkUserCodeFailures;
-  const accountAtLimit = exists(
-    tx
-      .select({ one: sql`1` })
-      .from(account)
-      .where(
-        and(
-          eq(account.accountId, accountId),
-          gte(account.failures, accountCodeLimit),
-          gt(account.windowStartedAt, hourAgo)
-        )
-      )
-  );
-  const networkAtLimit =
-    clientIp === null
-      ? sql`false`
-      : exists(
-          tx
-            .select({ one: sql`1` })
-            .from(network)
-            .where(
-              and(
-                eq(network.clientNetwork, clientNetwork(clientIp)),
-                gte(network.failures, networkCodeLimit),
-                gt(network.windowStartedAt, hourAgo)
-              )
-            )
-        );
-  const { rows } = await tx.execute<{ allowed: boolean }>(
-    sql`select ${not(accountAtLimit)} and ${not(networkAtLimit)} as allowed`
-  );
-  return rows[0].allowed;
+export async function checkUserCode<Row>(
+  tx: UtsDb,
+  accountId: string,
+  clientIp: string | null,
+  lookup: () => Promise<Row[]>
+): Promise<{ outcome: 'found'; row: Row } | { outcome: 'unknown_code' | 'too_many_attempts' }> {
+  // Reserve both counters before checking. A hit (or a refusal from either limit) must not
+  // consume an attempt or reset a window, which the counter tables do not let the app undo by UPDATE.
+  await tx.execute(sql`SAVEPOINT user_code_attempt`);
+  const allowed = await reserveUserCodeAttempt(tx, accountId, clientIp);
+  const row = allowed ? (await lookup())[0] : undefined;
+  if (!allowed || row !== undefined) await tx.execute(sql`ROLLBACK TO SAVEPOINT user_code_attempt`);
+  await tx.execute(sql`RELEASE SAVEPOINT user_code_attempt`);
+  if (!allowed) return { outcome: 'too_many_attempts' };
+  return row === undefined ? { outcome: 'unknown_code' } : { outcome: 'found', row };
 }
 
 export async function emailNetworkAtLimit(tx: UtsDb, clientIp: string) {

@@ -507,9 +507,9 @@ export const STS_NOTIFICATIONS_INTERNAL_CALL = {
  * `packages/web-shared/src/lib/ai-gateway/enkrypt-guardrail/usage.ts`) calls it through
  * `sendOrganizationLowBalanceAlert` in
  * `packages/web-shared/src/lib/organizations/organization-usage.ts` when an organization crosses its
- * minimum balance. At cutover the receiver must accept it for kind `low_balance` only; today the
- * route checks only `X-Internal-Secret`. The web app's own low-balance dispatches stay under
- * `notifications:internal.call`.
+ * minimum balance. The receiver admits it on its own STS-only contract, for kind `low_balance`
+ * only, with exactly the `ai-gateway` workload. The web app's own low-balance dispatches stay
+ * under `notifications:internal.call`.
  */
 export const STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH = {
   audience: 'notifications',

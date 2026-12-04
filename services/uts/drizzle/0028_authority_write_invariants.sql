@@ -485,6 +485,15 @@ $$;
 CREATE FUNCTION uts.guard_notice_finish() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
+  IF NEW.delivery = 'pending' THEN
+    IF NEW.next_attempt_at IS DISTINCT FROM
+      now() + CASE OLD.rounds WHEN 1 THEN interval '1 minute' ELSE interval '5 minutes' END
+    THEN
+      RAISE EXCEPTION 'notice retry requires the next delivery window' USING ERRCODE = '23514';
+    END IF;
+    RETURN NEW;
+  END IF;
+
   IF (OLD.delivery <> 'sending' AND NOT (OLD.delivery = 'pending' AND OLD.next_attempt_at <= now()
     AND OLD.created_at < now() - interval '24 hours'))
     OR (NEW.delivery = 'delivered') <> EXISTS (SELECT 1 FROM uts.notice_attempts
@@ -498,7 +507,7 @@ END
 $$;
 --> statement-breakpoint
 CREATE TRIGGER notices_guard_finish BEFORE UPDATE OF delivery ON uts.notices
-FOR EACH ROW WHEN (current_user <> 'uts_owner' AND NEW.delivery IN ('delivered', 'failed'))
+FOR EACH ROW WHEN (current_user <> 'uts_owner' AND NEW.delivery IN ('pending', 'delivered', 'failed'))
 EXECUTE FUNCTION uts.guard_notice_finish();
 --> statement-breakpoint
 
@@ -515,6 +524,21 @@ $$;
 --> statement-breakpoint
 CREATE TRIGGER notice_attempts_guard_claim BEFORE INSERT ON uts.notice_attempts
 FOR EACH ROW WHEN (current_user <> 'uts_owner') EXECUTE FUNCTION uts.guard_notice_attempt_claim();
+--> statement-breakpoint
+
+CREATE FUNCTION uts.guard_notice_attempt_completion() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM uts.notices WHERE id = NEW.notice_id AND delivery = 'sending' AND rounds = NEW.round) THEN
+    RAISE EXCEPTION 'notice attempt must finish its claimed round' USING ERRCODE = '23514';
+  END IF;
+  RETURN NULL;
+END
+$$;
+--> statement-breakpoint
+CREATE CONSTRAINT TRIGGER notice_attempts_guard_completion AFTER INSERT ON uts.notice_attempts
+DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (current_user <> 'uts_owner')
+EXECUTE FUNCTION uts.guard_notice_attempt_completion();
 --> statement-breakpoint
 
 CREATE FUNCTION uts.guard_operator_key_revocation() RETURNS trigger

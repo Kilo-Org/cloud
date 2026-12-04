@@ -515,17 +515,23 @@ describe('notice delivery statements', () => {
     const finalize = `UPDATE uts.notices SET delivery = 'delivered', delivered_at = now(),
       recipient_email = NULL, claim_id = NULL, claimed_at = NULL WHERE id = $1`;
     await expect(app.query(finalize, [noticeId])).rejects.toMatchObject({ code: '23514' });
-    await expect(
-      app.query(
-        `INSERT INTO uts.notice_attempts (notice_id, round, position, channel, outcome, attempted_at)
-         VALUES ($1, 1, 1, 'email', 'sent', now())`,
-        [noticeId]
-      )
-    ).rejects.toMatchObject({ code: '23514' });
+    const insertAttempt = `INSERT INTO uts.notice_attempts (notice_id, round, position, channel, outcome, attempted_at)
+      VALUES ($1, 1, 1, 'email', 'sent', now())`;
+    await expect(app.query(insertAttempt, [noticeId])).rejects.toMatchObject({ code: '23514' });
 
     const claim = await notices.claimNotice(noticeId);
     if (!claim) throw new Error('expected a delivery claim');
     await expect(app.query(finalize, [noticeId])).rejects.toMatchObject({ code: '23514' });
+    await expect(app.query(insertAttempt, [noticeId])).rejects.toThrow(
+      'notice attempt must finish its claimed round'
+    );
+    await expect(
+      app.query(
+        `UPDATE uts.notices SET delivery = 'pending', claim_id = NULL, claimed_at = NULL,
+           next_attempt_at = now() + interval '1 day' WHERE id = $1`,
+        [noticeId]
+      )
+    ).rejects.toThrow('notice retry requires the next delivery window');
     expect(
       await notices.finishNotice({
         noticeId,

@@ -95,21 +95,19 @@ export function AIAdoptionChart({
   // The last 7 days with activity left in, so the sparklines connect across gaps.
   const last7ScoredDays = useMemo(
     () =>
-      chartData
-        .slice(-7)
-        .flatMap(d =>
-          d.Frequency !== null && d.Depth !== null && d.Coverage !== null && d.total !== null
-            ? [
-                {
-                  ...d,
-                  Frequency: d.Frequency,
-                  Depth: d.Depth,
-                  Coverage: d.Coverage,
-                  total: d.total,
-                },
-              ]
-            : []
-        ),
+      chartData.slice(-7).flatMap(d =>
+        d.Frequency !== null && d.Depth !== null && d.Coverage !== null && d.total !== null
+          ? [
+              {
+                ...d,
+                Frequency: d.Frequency,
+                Depth: d.Depth,
+                Coverage: d.Coverage,
+                total: d.total,
+              },
+            ]
+          : []
+      ),
     [chartData]
   );
 

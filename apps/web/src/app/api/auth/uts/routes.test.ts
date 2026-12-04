@@ -41,12 +41,13 @@ import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import {
   createBrowserBinding,
-  type publishBrowserAuthority,
+  publishBrowserAuthority,
   readBrowserAuthority,
   carryGuidedWebSignIn,
   readBrowserContinuation,
   reserveBrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import { credentialSessionRef } from '@kilocode/web-shared/lib/uts-bff/credential-issuer';
 import { publishLegacyBrowserSignIn } from '@/lib/auth/legacy-browser-publication';
 import {
   createFakeUts,
@@ -417,6 +418,59 @@ describe('UTS browser session routes', () => {
     const location = new URL(started.headers.get('Location') ?? '');
     expect(location.searchParams.get('sso')).toBe('true');
     expect(location.searchParams.get('domain')).toBeNull();
+  });
+
+  test('a failed reauth publication keeps the old session usable', async () => {
+    const user = await insertTestUser();
+    const { cookie, completed, authority } = await signIn(user.id);
+    const sessionPair = completed.headers
+      .getSetCookie()
+      .map(firstPair)
+      .find(pair => pair.startsWith('kilo-web-session='));
+    if (sessionPair === undefined) throw new Error('Expected an issued session cookie');
+    const generation = authority.slice(
+      'kilo-web-authority-'.length,
+      authority.indexOf('=')
+    );
+    const recovery = await start(
+      navigation(
+        `${APP}/api/auth/uts/start?callbackPath=/profile&reauth=${encodeURIComponent(
+          credentialSessionRef(generation)
+        )}`,
+        { cookie }
+      )
+    );
+    expect(recovery.status).toBe(303);
+    const transaction = firstPair(recovery.headers.getSetCookie()[0] ?? '');
+    const { verifier } = JSON.parse(
+      Buffer.from(transaction.slice(transaction.indexOf('=') + 1), 'base64url').toString('utf8')
+    ) as { verifier: string };
+    const location = new URL(recovery.headers.get('Location') ?? '');
+    const code = uts.issueCode(
+      user.id,
+      REDIRECT_URI,
+      createHash('sha256').update(verifier).digest('base64url')
+    );
+    jest.mocked(publishBrowserAuthority).mockResolvedValueOnce(null);
+    const failed = await callback(
+      new NextRequest(
+        `${REDIRECT_URI}?${new URLSearchParams({
+          code,
+          state: location.searchParams.get('state') ?? '',
+          iss: uts.issuer,
+        })}`,
+        {
+          headers: {
+            cookie: `${cookie}; ${sessionPair}; ${transaction}`,
+            'sec-fetch-site': 'cross-site',
+          },
+        }
+      )
+    );
+    expect(failed.status).toBe(503);
+    browserSends(sessionPair);
+    const old = await session();
+    expect(old.status).toBe(200);
   });
 
   test('the callback publishes the scoped session and retires legacy cookies only on success', async () => {

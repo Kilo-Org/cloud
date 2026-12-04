@@ -8,6 +8,7 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/browser-signin-hint';
 import { SIGNIN_BUCKET_HEADER } from '@kilocode/web-shared/lib/uts-bff/browser-signin-bucket';
 import { utsSignInEntry } from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
+import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
 import { getAuthPageProps } from '@/lib/auth/auth-page-wrapper';
 import getSignInCallbackUrl from '@/lib/getSignInCallbackUrl';
 import { AuthPageLayout } from '@/components/auth/AuthPageLayout';
@@ -65,11 +66,13 @@ function utsStartPath(
 /**
  * The one browser sign-in entry. The ramp decides the surface per browser: the NextAuth form
  * (stage `off`, a stage the browser is outside of, or an unreadable flag) or the UTS sign-in,
- * which goes to `/api/auth/uts/start` for a PKCE authorization flow. A browser holding a UTS
- * session always keeps UTS, even after a rollback. At stage `internal` only `?uts=1` opts in, and
- * the entry carries `entry=internal` so the start route admits the internal tester. An arrival
- * from another site gets an app-origin Continue action, because the start route admits only
- * app-origin, direct and same-origin-submission starts. A UTS error is shown with a retry.
+ * which goes to `/api/auth/uts/start` for a PKCE authorization flow. A browser holding a verified
+ * UTS session is signed in and is redirected to the app only when the actual session read
+ * succeeds; an ended, refused or missing session clears its stale UTS cookie through
+ * `/api/auth/uts/reset` and lands here on the NextAuth form, so a dead handle can never bounce
+ * between the app and this page. At stage `internal` only `?uts=1` opts in, and the entry carries
+ * `entry=internal` so the start route admits the internal tester. An arrival from another site
+ * gets an app-origin Continue action. A UTS error is shown with a retry.
  */
 export default async function SignInPage({
   searchParams,
@@ -77,18 +80,29 @@ export default async function SignInPage({
   searchParams: Promise<NextAppSearchParams>;
 }) {
   const params = await searchParams;
+  // The reset route clears a stale UTS cookie and returns here. Force the NextAuth form: the
+  // browser's UTS session was ended or refused, so another UTS entry would only rotate a dead
+  // handle.
+  if (params.uts_reset === '1') return NextAuthSignInPage({ searchParams: Promise.resolve(params) });
+
   const headersList = await headers();
+  const cookieHeader = headersList.get('cookie');
   const entry = await utsSignInEntry(
-    headersList.get('cookie'),
+    cookieHeader,
     params.uts === '1',
     headersList.get(SIGNIN_BUCKET_HEADER)
   );
   if (entry.surface === 'nextauth') return NextAuthSignInPage({ searchParams });
-  // A browser that already holds a verified UTS session is signed in; the sign-in page must not
-  // start a new flow (its exchange rotates the session handle). An explicit reauth or the stage-0
-  // opt-in is the exception.
+
+  // The family hint is not a session. Only the actual UTS read may redirect a signed-in browser
+  // into the app; a dead handle goes to the reset route, which clears the cookie and shows the
+  // sign-in form. An explicit reauth or the stage-0 opt-in skips this branch.
   if (entry.alreadySignedIn && params.reauth === undefined && params.uts !== '1') {
-    redirect(getSignInCallbackUrl(params));
+    const state = await getBrowserSessionState();
+    if (state.status === 'signed_in') redirect(getSignInCallbackUrl(params));
+    if (state.status === 'ended' || state.status === 'signed_out' || state.status === 'refused') {
+      redirect('/api/auth/uts/reset');
+    }
   }
 
   const hint = signInRoutingHintFromSearch(params);

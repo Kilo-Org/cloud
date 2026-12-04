@@ -776,7 +776,7 @@ export async function completeBrowserSignIn(
   const priorHandles = (
     prior.status === 'one' ? [prior.cookie.handle] : prior.status === 'invalid' ? prior.handles : []
   ).filter(priorHandle => !sameValue(priorHandle, handle));
-  const deferPriorEnd = expectedSubject !== undefined && reauthSubject === undefined;
+  const deferPriorEnd = expectedSubject !== undefined || reauthSubject !== undefined;
   if (!deferPriorEnd) {
     for (const priorHandle of priorHandles) {
       const ended = await setup.client.endSession(priorHandle);

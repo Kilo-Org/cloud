@@ -346,6 +346,33 @@ describe('completeBrowserSignIn', () => {
     expect((await readBrowserSession(setup, prior.sessionCookie)).status).toBe('active');
   });
 
+  test('a reauth defers the prior end, so a failed publication leaves the old session usable', async () => {
+    const prior = await signIn();
+    const signed = await startBrowserRecovery(setup, '/profile');
+    if (signed === null) throw new Error('expected a signed recovery start');
+    const pending = pendingOf(signed);
+    const outcome = await completeBrowserSignIn(
+      setup,
+      callbackRequest({
+        requestUrl: callbackUrl({ code: codeFor(pending), state: pending.state, iss: uts.issuer }),
+        cookieHeader: `${pending.cookieHeader}; ${prior.sessionCookie}`,
+      }),
+      admitAll,
+      async () => ({
+        kind: 'ready',
+        priorCookieHeader: prior.sessionCookie,
+        scoped: true,
+        reauthSubject: SUBJECT,
+      })
+    );
+    expect(outcome.kind).toBe('signed_in');
+    if (outcome.kind !== 'signed_in') throw new Error('expected signed_in');
+    const priorHandle = parseSetCookie(prior.sessionCookie).value.split('.')[0];
+    expect(outcome.priorHandlesToEnd).toEqual([priorHandle]);
+    // Publication has not happened yet; the old session is still the live one.
+    expect((await readBrowserSession(setup, prior.sessionCookie)).status).toBe('active');
+  });
+
   test('exchanges the code and sets only an HTTP-only session cookie with the pepper binding', async () => {
     const { outcome, session, pending } = await signIn();
     expect(outcome.location).toBe('http://localhost:3000/profile');

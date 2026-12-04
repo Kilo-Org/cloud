@@ -485,5 +485,17 @@ describe('utsSignInEntry verified family', () => {
       internal: false,
       alreadySignedIn: false,
     });
+    flagValue.mockResolvedValue('100');
+    await expect(utsSignInEntry(scoped, false)).resolves.toEqual({
+      surface: 'uts',
+      internal: false,
+      alreadySignedIn: true,
+    });
+    flagValue.mockResolvedValue('10');
+    await expect(utsSignInEntry(scoped, false, '5')).resolves.toEqual({
+      surface: 'uts',
+      internal: false,
+      alreadySignedIn: true,
+    });
   });
 });

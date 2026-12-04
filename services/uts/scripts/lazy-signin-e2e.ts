@@ -28,7 +28,7 @@ const web = 'http://localhost:3000';
 const uts = UTS_ENDPOINTS.development.issuer;
 const sts = 'http://localhost:8825';
 const gateway = 'http://localhost:3010';
-const protectedPath = '/connected-accounts';
+const protectedPath = '/organizations/new';
 assert(!process.env.VERCEL && !process.env.VERCEL_ENV && !process.env.VERCEL_TARGET_ENV);
 const webDatabase = localDatabaseUrl('UTS_E2E_WEB_DB_URL');
 const utsDatabase = localDatabaseUrl('UTS_E2E_ADMIN_URL');
@@ -207,7 +207,7 @@ async function signedInAs(context: BrowserContext, id: string) {
   assert.equal(issued.rowCount, 1, 'UTS session belongs to the original Kilo user');
 }
 
-async function openProtectedAccounts(
+async function openProtectedPage(
   page: Page,
   context: BrowserContext,
   id: string,
@@ -222,13 +222,12 @@ async function openProtectedAccounts(
   ]);
   assert.equal(callback.status(), 303, 'the BFF completed the issuer authorization');
   await signedInAs(context, id);
-  const accounts = await page.goto(`${web}${protectedPath}`, {
+  const protectedPage = await page.goto(`${web}${protectedPath}`, {
     waitUntil: 'domcontentloaded',
     timeout: 60_000,
   });
-  assert.equal(accounts?.status(), 200, 'the authenticated browser reached the protected page');
+  assert.equal(protectedPage?.status(), 200, 'the authenticated browser reached the protected page');
   assert.equal(new URL(page.url()).pathname, protectedPath);
-  await page.getByRole('heading', { name: 'Connected Accounts', exact: true }).waitFor();
 }
 
 async function noLink(context: BrowserContext, identity: Identity, expectedOwners: number, storedWebLink = 0) {
@@ -340,6 +339,14 @@ try {
     signal: AbortSignal.timeout(60_000),
   });
   assert.equal(start.status, 403, 'the local sign-in entry refuses an unapproved origin');
+  await Promise.all([
+    fetch(`${web}/users/sign_in?signup=true`, { signal: AbortSignal.timeout(90_000) })
+      .then(response => assert.equal(response.status, 200)),
+    fetch(`${web}/api/auth/uts/session`, { signal: AbortSignal.timeout(90_000) })
+      .then(response => assert.equal(response.status, 401)),
+    fetch(`${web}${protectedPath}`, { redirect: 'manual', signal: AbortSignal.timeout(90_000) })
+      .then(response => assert(response.status < 500, 'the protected page compiled')),
+  ]);
 
   const google = { provider: 'google', subject: randomUUID(), email: email('google') } as const;
   const googleId = await seed(google);
@@ -387,7 +394,7 @@ try {
     }
 
     await scenario('exact Google link signs in as the same Kilo user', async (page, context) => {
-      await openProtectedAccounts(page, context, googleId, async () => {
+      await openProtectedPage(page, context, googleId, async () => {
         assert.equal(await open(page, google), 303);
       });
     });
@@ -419,7 +426,7 @@ try {
       const message = z.object({ link: z.url() }).parse(await outbox.json());
       assert.equal(new URL(message.link).origin, uts);
       await page.goto(message.link);
-      await openProtectedAccounts(page, context, linkedinId, () =>
+      await openProtectedPage(page, context, linkedinId, () =>
         page.getByRole('button', { name: /^Sign in as / }).click()
       );
     });

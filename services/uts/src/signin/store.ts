@@ -4,6 +4,8 @@ import { type IdentityStore, type WaitUntil, withIdentityStore } from '../db/cli
 import { AUTH_METHODS, type WEBAUTHN_CEREMONIES } from '../db/enums';
 import type { DeviceContext, ProofBinding } from '../grants/store';
 import { type FeedEntry, StatementFeedEntriesSchema } from '../revocation/entries';
+import { exchangeDeviceCode } from './device/exchange-store';
+import { createDeviceCode, decideDeviceCode, readDeviceCode } from './device/store';
 import { completeSignIn, completeStepUp, createChallenge, readAssertion, recordPasskeyFailure, registerPasskey } from './passkey/store';
 
 export type AuthMethod = (typeof AUTH_METHODS)[number];
@@ -252,7 +254,6 @@ export function signInAccess(connectionString: string, context: WaitUntil): Sign
     withIdentityStore(connectionString, context, store => work(identityStoreSignIn(store)));
 }
 
-const bytes = z.instanceof(Uint8Array);
 const amr = z.array(z.enum(AUTH_METHODS)).min(1);
 
 const SessionRowSchema = z.object({
@@ -263,67 +264,6 @@ const SessionRowSchema = z.object({
 });
 
 const SessionEndRowSchema = z.object({ feed_entries: StatementFeedEntriesSchema });
-
-const DeviceCodeCreatedRowSchema = z.discriminatedUnion('outcome', [
-  z.object({
-    outcome: z.literal('created'),
-    code_expires_at: z.date(),
-    interval_seconds: z.number().int().positive(),
-  }),
-  z.object({ outcome: z.literal('user_code_taken') }),
-  z.object({ outcome: z.literal('too_many_pending') }),
-]);
-
-const DeviceCodeReadRowSchema = z.discriminatedUnion('outcome', [
-  z.object({
-    outcome: z.literal('pending'),
-    account_email: z.string(),
-    code_client_id: z.string(),
-    code_scopes: z.array(z.string()).min(1),
-    code_created_at: z.date(),
-    code_expires_at: z.date(),
-    code_user_agent: z.string().nullable(),
-    code_country: z.string().nullable(),
-    code_city: z.string().nullable(),
-  }),
-  z.object({ outcome: z.enum(['no_session', 'unknown_code', 'too_many_attempts']) }),
-]);
-
-const DeviceDecisionRowSchema = z.object({
-  outcome: z.enum([
-    'approved',
-    'denied',
-    'no_session',
-    'unknown_code',
-    'too_many_attempts',
-    'gate_required',
-  ]),
-});
-
-const DeviceExchangeRowSchema = z.discriminatedUnion('outcome', [
-  z.object({
-    outcome: z.literal('issued'),
-    subject_id: z.string(),
-    bound_org_id: z.uuid().nullable(),
-    signed_in_at: z.date(),
-    sign_in_methods: z.array(z.string()).min(1),
-    token_ids: z.array(z.uuid()).min(1),
-    token_scopes: z.array(z.string()).min(1),
-    refresh_expires_at: z.date(),
-  }),
-  z.object({
-    outcome: z.enum([
-      'authorization_pending',
-      'slow_down',
-      'access_denied',
-      'expired_token',
-      'invalid_grant',
-      'invalid_scope',
-      'invalid_target',
-      'dpop_replay',
-    ]),
-  }),
-]);
 
 /** Every sign-in statement over one identity-store connection. */
 export function identityStoreSignIn(store: IdentityStore): SignInStore {
@@ -375,96 +315,9 @@ export function identityStoreSignIn(store: IdentityStore): SignInStore {
       store.transaction(tx => recordPasskeyFailure(tx, environment, id, ceremony, reason)),
     registerPasskey: input => store.transaction(tx => registerPasskey(tx, input)),
 
-    async createDeviceCode(input) {
-      const row = await one(
-        'SELECT * FROM uts.create_device_code($1, $2, $3, $4, $5, $6, $7, $8, $9)',
-        [
-          input.deviceCodeHash,
-          input.userCodeHash,
-          input.clientId,
-          input.scopes,
-          input.network.userAgent,
-          input.network.clientIp,
-          input.network.asn,
-          input.network.country,
-          input.network.city,
-        ],
-        DeviceCodeCreatedRowSchema
-      );
-      if (row.outcome !== 'created') return { outcome: row.outcome };
-      return { outcome: 'created', expiresAt: row.code_expires_at, interval: row.interval_seconds };
-    },
-
-    async readDeviceCode(entry) {
-      const row = await one(
-        'SELECT * FROM uts.read_device_code($1, $2, $3)',
-        [entry.userCodeHash, entry.sessionTokenHash, entry.clientIp],
-        DeviceCodeReadRowSchema
-      );
-      if (row.outcome !== 'pending') return { outcome: row.outcome };
-      return {
-        outcome: 'pending',
-        accountEmail: row.account_email,
-        clientId: row.code_client_id,
-        scopes: row.code_scopes,
-        createdAt: row.code_created_at,
-        expiresAt: row.code_expires_at,
-        userAgent: row.code_user_agent,
-        country: row.code_country,
-        city: row.code_city,
-      };
-    },
-
-    async decideDeviceCode(input) {
-      const row = await one(
-        'SELECT * FROM uts.decide_device_code($1, $2, $3, $4, $5, $6)',
-        [
-          input.environment,
-          input.userCodeHash,
-          input.sessionTokenHash,
-          input.clientIp,
-          input.source === 'typed',
-          input.approve,
-        ],
-        DeviceDecisionRowSchema
-      );
-      return row.outcome;
-    },
-
-    async exchangeDeviceCode(input) {
-      const row = await one(
-        'SELECT * FROM uts.exchange_device_code($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)',
-        [
-          input.environment,
-          input.deviceCodeHash,
-          input.clientId,
-          input.clientClass,
-          input.proof.jkt,
-          input.proof.jti,
-          input.grantId,
-          input.refreshTokenHash,
-          input.device.label,
-          input.device.platform,
-          input.device.clientIp,
-          input.device.asn,
-          input.device.country,
-          input.device.city,
-          input.scopes,
-          input.resources,
-        ],
-        DeviceExchangeRowSchema
-      );
-      if (row.outcome !== 'issued') return { outcome: row.outcome };
-      return {
-        outcome: 'issued',
-        subjectId: row.subject_id,
-        orgId: row.bound_org_id,
-        authTime: row.signed_in_at,
-        amr: row.sign_in_methods,
-        tokenIds: row.token_ids,
-        scopes: row.token_scopes,
-        refreshExpiresAt: row.refresh_expires_at,
-      };
-    },
+    createDeviceCode: input => store.transaction(tx => createDeviceCode(tx, input)),
+    readDeviceCode: entry => store.transaction(tx => readDeviceCode(tx, entry)),
+    decideDeviceCode: input => store.transaction(tx => decideDeviceCode(tx, input)),
+    exchangeDeviceCode: input => store.transaction(tx => exchangeDeviceCode(tx, input)),
   };
 }

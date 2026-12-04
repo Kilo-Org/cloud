@@ -60,7 +60,6 @@ const CLIENT_METADATA_COLUMNS = ['client_name', 'redirect_uris', 'document', 'et
 
 /** Tables without a table-level SELECT grant to the app. */
 const FUNCTION_ONLY_TABLES = [
-  'sign_in_flows',
   'guided_provider_attempts',
   'guided_signin_continuations',
   'guided_resume_grants',
@@ -102,6 +101,11 @@ const UPDATE_COLUMN: Partial<Record<string, string>> = {
   revocations: 'kind',
   dpop_proofs: 'jti',
   gate_passes: 'account_id',
+  device_codes: 'device_code_hash',
+  refresh_grants: 'id',
+  device_sessions: 'account_id',
+  authorization_codes: 'account_id',
+  third_party_grant_families: 'account_id',
   webauthn_challenges: 'challenge_hash',
   passkey_credentials: 'name',
   guided_provider_attempts: 'expires_at',
@@ -415,8 +419,7 @@ describe.each(['uts_app_a', 'uts_app_b'] as const)('app login %s', login => {
     ],
     ['call the PAT lookup', `SELECT * FROM uts.lookup_pat('\\x00')`],
     ['read the migration record', 'SELECT * FROM uts_migrations.applied'],
-    ['write a gate pass', `INSERT INTO uts.gate_passes (tier) VALUES ('b')`],
-    ['reopen a gate pass', `UPDATE uts.gate_passes SET status = 'open', consumed_at = NULL`],
+    ['supply a gate pass creation time', 'INSERT INTO uts.gate_passes (passed_at) VALUES (now())'],
     ['delete a gate pass', 'DELETE FROM uts.gate_passes'],
     ['insert a PAT', `INSERT INTO uts.personal_access_tokens (name) VALUES ('ci')`],
     ['insert an org bot key', `INSERT INTO uts.org_bot_keys (name) VALUES ('bot')`],
@@ -426,7 +429,7 @@ describe.each(['uts_app_a', 'uts_app_b'] as const)('app login %s', login => {
       'insert an approved device code',
       `INSERT INTO uts.device_codes (status, approved_at) VALUES ('approved', now())`,
     ],
-    ['approve a device code', `UPDATE uts.device_codes SET approved_at = now()`],
+    ['replace the user-code hash', 'UPDATE uts.device_codes SET user_code_hash = user_code_hash'],
     ['detach a bot key from its pass', 'UPDATE uts.org_bot_keys SET gate_pass_id = NULL'],
     ['give a PAT another hash', `UPDATE uts.personal_access_tokens SET token_hash = token_hash`],
     ['extend a PAT', `UPDATE uts.personal_access_tokens SET expires_at = expires_at`],
@@ -446,6 +449,17 @@ describe.each(['uts_app_a', 'uts_app_b'] as const)('app login %s', login => {
     expect(await sqlStateOf(() => app.query(statement))).toBe(INSUFFICIENT_PRIVILEGE);
   });
 
+  it('cannot reopen a consumed gate pass', async () => {
+    const owner = await db.connectAsOwner();
+    const app = await db.connect(login);
+    const account = await insertAccount(owner);
+    const pass = await insertGatePass(owner, account, 'passkey_add');
+    await owner.query("UPDATE uts.gate_passes SET status = 'consumed', consumed_at = now() WHERE id = $1", [pass]);
+    expect(await sqlStateOf(() => app.query(
+      "UPDATE uts.gate_passes SET status = 'open', consumed_at = NULL WHERE id = $1", [pass],
+    ))).toBe('23514');
+  });
+
   it('cannot read an audit partition directly', async () => {
     const app = await db.connect(login);
     expect(await sqlStateOf(() => app.query(`SELECT * FROM uts.${todayPartition}`))).toBe(
@@ -461,10 +475,11 @@ describe.each(['uts_app_a', 'uts_app_b'] as const)('app login %s', login => {
       try {
         await app.query(`SELECT 1 FROM uts.${table} LIMIT 1`);
         const column = UPDATE_COLUMN[table] ?? 'status';
-        for (const statement of [
-          `UPDATE uts.${table} SET ${column} = ${column} WHERE false`,
-          `DELETE FROM uts.${table} WHERE false`,
-        ]) {
+        const statements = [`UPDATE uts.${table} SET ${column} = ${column} WHERE false`];
+        if (!['email_codes', 'email_code_limits', 'network_email_code_failures'].includes(table)) {
+          statements.push(`DELETE FROM uts.${table} WHERE false`);
+        }
+        for (const statement of statements) {
           expect(await sqlStateOf(() => app.query(statement))).toBe(INSUFFICIENT_PRIVILEGE);
         }
       } finally {
@@ -690,7 +705,8 @@ describe('table privileges', () => {
         !(table in gatedUpdates) &&
         !FUNCTION_ONLY_TABLES.includes(table) &&
         table !== 'app_attest_keys' &&
-        table !== 'code_attestations'
+        table !== 'code_attestations' &&
+        table !== 'sign_in_flows'
     );
     const views = await admin.query<{ relname: string }>(
       `SELECT relname FROM pg_class WHERE relnamespace = 'uts_read'::regnamespace AND relkind = 'v'`
@@ -714,7 +730,7 @@ describe('table privileges', () => {
       ]),
       ...Object.entries({
         accounts: ['sign_in_denied_audited_at'],
-        browser_sessions: ['denied_audited_at'],
+        browser_sessions: ['denied_audited_at', 'sso_connection_id', 'sso_organization_id', 'selected_sso_activation'],
         refresh_grants: ['denied_audited_at'],
         third_party_grant_families: ['denied_audited_at'],
         account_user_code_failures: ['failures', 'window_started_at'],
@@ -728,6 +744,8 @@ describe('table privileges', () => {
         passkey_credentials: ['sign_count', 'backed_up', 'last_used_at', 'denied_audited_at'],
         app_attest_keys: ['sign_count', 'last_used_at'],
         code_attestations: ['attestation_type', 'key_id', 'claim_id', 'claimed_at', 'state', 'settled_at'],
+        sign_in_flows: ['status', 'consumed_at'],
+        device_codes: ['status', 'account_id', 'gate_pass_id', 'approved_at', 'denied_at', 'auth_time', 'amr', 'consumed_at', 'grant_id', 'dpop_jkt', 'last_polled_at', 'poll_interval_seconds'],
       }).flatMap(([table, columns]) =>
         columns.map(column => app(`uts.${table}(${column})`, 'UPDATE'))
       ),
@@ -741,15 +759,18 @@ describe('table privileges', () => {
         sign_in_methods: ['account_id', 'provider', 'provider_subject', 'verified_email', 'sso_connection_id', 'gate_pass_id', 'last_used_at'],
         browser_sessions: ['account_id', 'token_hash', 'auth_time', 'amr', 'idle_expires_at', 'expires_at', 'user_agent', 'client_ip', 'asn', 'country', 'city'],
         webauthn_challenges: ['challenge_hash', 'ceremony', 'rp_id', 'account_id', 'browser_session_id', 'user_handle', 'expires_at'],
-        gate_passes: ['account_id', 'browser_session_id', 'device_session_id', 'tier', 'action', 'satisfied_by', 'expires_at'],
+        gate_passes: ['account_id', 'browser_session_id', 'device_session_id', 'tier', 'action', 'satisfied_by', 'expires_at', 'status', 'consumed_at'],
         step_ups: ['account_id', 'browser_session_id', 'purpose', 'passkey_credential_id', 'expires_at'],
         passkey_credentials: ['account_id', 'credential_id', 'public_key', 'sign_count', 'aaguid', 'transports', 'backup_eligible', 'backed_up', 'rp_id', 'name', 'user_handle', 'gate_pass_id'],
         app_attest_keys: ['key_id', 'public_key', 'sign_count'],
         code_attestations: ['code_hash', 'attestation_type', 'key_id', 'claim_id'],
+        sign_in_flows: ['state_hash', 'provider', 'binder_hash', 'intent', 'link_session_id', 'gate_pass_id', 'sso_connection_id', 'return_to', 'expires_at'],
+        device_codes: ['device_code_hash', 'user_code_hash', 'client_id', 'scopes', 'expires_at', 'user_agent', 'client_ip', 'asn', 'country', 'city'],
       }).flatMap(([table, columns]) =>
         columns.map(column => app(`uts.${table}(${column})`, 'INSERT'))
       ),
-      ...['app_attest_keys', 'code_attestations'].flatMap(table => [app(`uts.${table}`, 'SELECT'), app(`uts.${table}`, 'DELETE')]),
+      ...['app_attest_keys', 'code_attestations', 'sign_in_flows'].flatMap(table => [app(`uts.${table}`, 'SELECT'), app(`uts.${table}`, 'DELETE')]),
+      ...['email_codes', 'email_code_limits', 'network_email_code_failures'].map(table => app(`uts.${table}`, 'DELETE')),
       ...['subject', 'primary_email'].map(column => app(`uts.pending_mailbox_moves(${column})`, 'SELECT')),
       ...['subject', 'target_ref', 'effective_ref'].map(column => app(`uts.credential_removal_fences(${column})`, 'SELECT')),
       ...['client_id', ...CLIENT_METADATA_COLUMNS].map(column =>

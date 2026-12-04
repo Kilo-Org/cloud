@@ -9,7 +9,6 @@ GRANT INSERT (client_network, failures, window_started_at), UPDATE (failures, wi
 GRANT SELECT ON uts.network_email_code_failures TO uts_app;
 GRANT UPDATE (day_started_at, failures_in_day, status, stopped_until) ON uts.email_code_limits TO uts_app;
 GRANT UPDATE (status, attempts) ON uts.email_codes TO uts_app;
-GRANT INSERT (account_id, kind, details) ON uts.notices TO uts_app;
 
 CREATE FUNCTION uts.guard_email_code_progress() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp

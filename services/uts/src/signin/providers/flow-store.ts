@@ -1,0 +1,115 @@
+import { and, eq, gt, sql } from 'drizzle-orm';
+import type { UtsDb } from '../../db/client';
+import { accounts, browserSessions, gatePasses, signInFlows, signInMethods, ssoConnections, ssoDomains } from '../../db/schema';
+import { addSignInMethod, bytes, col, requireInputs, signInWithMethod, ssoDomain } from '../identity-settlement';
+import { auditSessionGateRefusal, liveBrowserSession } from '../passkey/store';
+import { claimAccountDeniedAudit } from '../rate-store';
+import { writeSignInAudit } from '../store-effects';
+import type { CompleteFlowInput, CompleteFlowResult, StartFlowInput, StartFlowResult } from './store';
+
+const now = sql<string>`now()`;
+const f = signInFlows;
+const g = gatePasses;
+
+function linkPass(id: string, accountId: string, sessionId: string) {
+  return and(eq(g.id, id), eq(g.accountId, accountId), eq(g.browserSessionId, sessionId),
+    eq(g.tier, 'a'), eq(g.action, 'method_add'), eq(g.status, 'open'), gt(g.expiresAt, now));
+}
+
+export async function startFlow(tx: UtsDb, input: StartFlowInput): Promise<StartFlowResult> {
+  let connection: { id: string; externalId: string } | undefined;
+  if (input.provider === 'workos') {
+    const matches = await tx.select({ id: ssoConnections.id, externalId: ssoConnections.workosConnectionId })
+      .from(ssoDomains).innerJoin(ssoConnections, and(eq(ssoConnections.orgId, ssoDomains.orgId), eq(ssoConnections.status, 'active')))
+      .where(and(eq(ssoDomains.domain, sql`${input.ssoDomain}`), eq(ssoDomains.status, 'verified'))).limit(2);
+    if (matches.length !== 1) return { outcome: 'no_sso_connection' };
+    connection = matches[0];
+  }
+  let sessionId: string | null = null;
+  let gatePassId: string | null = null;
+  if (input.intent.kind === 'link') {
+    const live = await liveBrowserSession(tx, input.intent.sessionTokenHash);
+    if (!live) return { outcome: 'no_session' };
+    const pass = await tx.select({ id: g.id }).from(g).where(linkPass(input.intent.gatePassId, live.accountId, live.id));
+    if (pass.length === 0) {
+      await auditSessionGateRefusal(tx, input.environment, live, 'method_add', 'tier A pass required');
+      return { outcome: 'gate_required' };
+    }
+    sessionId = live.id;
+    gatePassId = input.intent.gatePassId;
+  }
+  await tx.execute(sql`
+    insert into ${f} (${col(f.stateHash)}, ${col(f.provider)}, ${col(f.binderHash)}, ${col(f.intent)},
+      ${col(f.linkSessionId)}, ${col(f.gatePassId)}, ${col(f.ssoConnectionId)}, ${col(f.returnTo)}, ${col(f.expiresAt)})
+    values (${bytes(input.stateHash)}, ${input.provider}, ${bytes(input.binderHash)}, ${input.intent.kind},
+      ${sessionId}, ${gatePassId}, ${connection?.id ?? null}, ${input.returnTo}, now() + interval '10 minutes')
+  `);
+  return { outcome: 'started', workosConnectionId: connection?.externalId ?? null };
+}
+
+export async function completeFlow(tx: UtsDb, input: CompleteFlowInput): Promise<CompleteFlowResult> {
+  const { provider, identity, environment } = input;
+  requireInputs(environment, input.stateHash, input.binderHash, provider, identity.subject, identity.emailProven,
+    input.sessionTokenHash, input.newAccountId);
+  const [flow] = await tx.update(f).set({ status: 'consumed', consumedAt: now }).where(and(
+    eq(f.stateHash, bytes(input.stateHash)), eq(f.status, 'issued'), gt(f.expiresAt, now),
+  )).returning({
+    provider: f.provider, binderHash: f.binderHash, connectionId: f.ssoConnectionId, returnTo: f.returnTo,
+    intent: f.intent, linkSessionId: f.linkSessionId, gatePassId: f.gatePassId, activation: f.selectedSsoActivation,
+  });
+  if (!flow || flow.provider !== provider || !flow.binderHash.equals(input.binderHash)) return { outcome: 'invalid_state' };
+
+  const { returnTo } = flow;
+  let activation: string | null = null;
+  if (provider === 'workos') {
+    const s = ssoConnections;
+    const d = ssoDomains;
+    const [connection] = await tx.select({
+      activation: s.selectedSsoActivation,
+      orgMatches: sql<boolean>`(${s.workosOrganizationId} = ${identity.workosOrganizationId}) is true`,
+    }).from(s).innerJoin(d, and(eq(d.orgId, s.orgId), eq(d.status, 'verified'), eq(d.domain, ssoDomain(identity.email))))
+      .where(and(eq(s.id, sql`${flow.connectionId}`), eq(s.workosConnectionId, sql`${identity.workosConnectionId}`), eq(s.status, 'active')));
+    if (!connection) return { outcome: 'sso_refused', returnTo };
+    if (connection.orgMatches && connection.activation === flow.activation) activation = flow.activation;
+  }
+
+  if (flow.intent === 'link') {
+    if (flow.linkSessionId === null || flow.gatePassId === null) throw new Error('a link flow has no session or pass');
+    const b = browserSessions;
+    const [live] = await tx.select({ id: b.id, accountId: b.accountId }).from(b)
+      .innerJoin(accounts, eq(accounts.id, b.accountId)).where(and(eq(b.id, flow.linkSessionId),
+        eq(b.status, 'active'), gt(b.idleExpiresAt, now), gt(b.expiresAt, now), eq(accounts.status, 'active')));
+    if (!live) return { outcome: 'no_session', returnTo };
+    const m = signInMethods;
+    const [owner] = await tx.select({ id: m.accountId }).from(m)
+      .where(and(eq(m.provider, provider), eq(m.providerSubject, identity.subject)));
+    if (owner?.id === live.accountId) return { outcome: 'linked', returnTo };
+    if (owner) {
+      if (await claimAccountDeniedAudit(tx, live.accountId)) {
+        await writeSignInAudit(tx, environment, 'ai.kilo.uts.sign_in_method.linked', 3001, 99, 'denied', 'method_in_use',
+          live.accountId, { provider, reason: 'method_in_use' });
+      }
+      return { outcome: 'method_in_use', returnTo };
+    }
+    const [pass] = await tx.update(g).set({ status: 'consumed', consumedAt: now })
+      .where(linkPass(flow.gatePassId, live.accountId, live.id)).returning({ id: g.id });
+    if (!pass) {
+      await auditSessionGateRefusal(tx, environment, live, 'method_add', 'tier A pass required');
+      return { outcome: 'gate_required', returnTo };
+    }
+    await addSignInMethod(tx, environment, { accountId: live.accountId, provider, providerSubject: identity.subject,
+      verifiedEmail: identity.emailProven ? identity.email : null, ssoConnectionId: flow.connectionId, gatePassId: pass.id,
+    }, 'gate_pass');
+    return { outcome: 'linked', returnTo };
+  }
+
+  const result = await signInWithMethod(tx, input, { provider, subject: identity.subject, email: identity.email,
+    emailProven: identity.emailProven, connectionId: flow.connectionId,
+  }, provider === 'workos' ? 'sso' : 'oauth', input.newAccountId);
+  if (result.outcome === 'signed_in' && provider === 'workos') {
+    await tx.update(browserSessions).set({ ssoConnectionId: identity.workosConnectionId,
+      ssoOrganizationId: identity.workosOrganizationId, selectedSsoActivation: activation,
+    }).where(eq(browserSessions.id, result.signedIn.sessionId));
+  }
+  return { ...result, returnTo };
+}

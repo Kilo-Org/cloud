@@ -1,0 +1,70 @@
+SET LOCAL ROLE uts_owner;
+
+GRANT SELECT, DELETE ON uts.sign_in_flows TO uts_app;
+GRANT INSERT (state_hash, provider, binder_hash, intent, link_session_id, gate_pass_id, sso_connection_id, return_to, expires_at),
+  UPDATE (status, consumed_at) ON uts.sign_in_flows TO uts_app;
+GRANT UPDATE (sso_connection_id, sso_organization_id, selected_sso_activation) ON uts.browser_sessions TO uts_app;
+GRANT INSERT (status, consumed_at) ON uts.gate_passes TO uts_app;
+GRANT INSERT (device_code_hash, user_code_hash, client_id, scopes, expires_at, user_agent, client_ip, asn, country, city),
+  UPDATE (status, account_id, gate_pass_id, approved_at, denied_at, auth_time, amr, consumed_at, grant_id, dpop_jkt,
+    last_polled_at, poll_interval_seconds) ON uts.device_codes TO uts_app;
+GRANT DELETE ON uts.email_codes, uts.email_code_limits, uts.network_email_code_failures TO uts_app;
+
+-- The row fence is also used by the legacy function. Its narrow privileges cover the shared
+-- organization lock, without granting the Worker general writes on the SSO connection.
+ALTER FUNCTION uts.fence_workos_callback_during_organization_hold() SECURITY DEFINER;
+
+CREATE TRIGGER sign_in_flows_guard_consumed BEFORE UPDATE ON uts.sign_in_flows
+  FOR EACH ROW EXECUTE FUNCTION uts.guard_consumed_proof();
+
+CREATE FUNCTION uts.guard_device_code_progress() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF (OLD.status = 'denied' AND NEW.status <> 'denied')
+    OR (OLD.status = 'consumed' AND (NEW.status, NEW.grant_id, NEW.dpop_jkt, NEW.consumed_at)
+      IS DISTINCT FROM (OLD.status, OLD.grant_id, OLD.dpop_jkt, OLD.consumed_at))
+    OR (OLD.status IN ('approved', 'consumed') AND (NEW.status NOT IN ('approved', 'consumed')
+      OR (NEW.account_id, NEW.gate_pass_id, NEW.auth_time, NEW.amr, NEW.approved_at)
+        IS DISTINCT FROM (OLD.account_id, OLD.gate_pass_id, OLD.auth_time, OLD.amr, OLD.approved_at)))
+  THEN
+    RAISE EXCEPTION 'a decided device code cannot be reopened or rebound' USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END
+$$;
+REVOKE ALL ON FUNCTION uts.guard_device_code_progress() FROM PUBLIC;
+CREATE TRIGGER device_codes_guard_progress BEFORE UPDATE ON uts.device_codes
+  FOR EACH ROW EXECUTE FUNCTION uts.guard_device_code_progress();
+
+CREATE FUNCTION uts.guard_sign_in_retention() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  eligible boolean;
+BEGIN
+  IF NOT pg_has_role(current_user, 'uts_app', 'USAGE') THEN RETURN OLD; END IF;
+  CASE TG_TABLE_NAME
+    WHEN 'sign_in_flows' THEN eligible := OLD.expires_at < now() - interval '1 hour';
+    WHEN 'email_codes' THEN eligible := OLD.purpose = 'sign_in' AND OLD.expires_at < now() - interval '1 hour';
+    WHEN 'email_code_limits' THEN eligible := OLD.purpose = 'sign_in'
+      AND OLD.hour_started_at < now() - interval '1 hour'
+      AND OLD.day_started_at < now() - interval '1 day'
+      AND (OLD.status = 'open' OR OLD.stopped_until < now());
+    WHEN 'network_email_code_failures' THEN eligible := OLD.window_started_at <= now() - interval '1 hour';
+  END CASE;
+  IF eligible IS NOT TRUE THEN
+    RAISE EXCEPTION 'a sign-in row is still within retention' USING ERRCODE = '23514';
+  END IF;
+  RETURN OLD;
+END
+$$;
+REVOKE ALL ON FUNCTION uts.guard_sign_in_retention() FROM PUBLIC;
+CREATE TRIGGER sign_in_flows_guard_retention BEFORE DELETE ON uts.sign_in_flows
+  FOR EACH ROW EXECUTE FUNCTION uts.guard_sign_in_retention();
+CREATE TRIGGER email_codes_guard_retention BEFORE DELETE ON uts.email_codes
+  FOR EACH ROW EXECUTE FUNCTION uts.guard_sign_in_retention();
+CREATE TRIGGER email_code_limits_guard_retention BEFORE DELETE ON uts.email_code_limits
+  FOR EACH ROW EXECUTE FUNCTION uts.guard_sign_in_retention();
+CREATE TRIGGER network_email_code_failures_guard_retention BEFORE DELETE ON uts.network_email_code_failures
+  FOR EACH ROW EXECUTE FUNCTION uts.guard_sign_in_retention();

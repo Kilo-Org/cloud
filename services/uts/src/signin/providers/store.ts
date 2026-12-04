@@ -1,8 +1,8 @@
 import type { UtsEnvironment, UtsOAuthProvider } from '@kilocode/uts-contracts';
-import { z } from 'zod';
 import { type IdentityStore, type WaitUntil, withIdentityStore } from '../../db/client';
 import { completeEmailLink, readEmailLink, startEmail, verifyEmailCode } from '../email/store';
 import type { NetworkContext } from '../store';
+import { completeFlow, startFlow } from './flow-store';
 
 /** Persistence for provider callbacks and email sign-in. */
 
@@ -168,125 +168,10 @@ export function providerSignInAccess(
     withIdentityStore(connectionString, context, store => work(identityStoreProviderSignIn(store)));
 }
 
-const ACCOUNT_REFUSALS = [
-  'link_required',
-  'email_required',
-  'migration_required',
-  'email_unverified',
-  'sso_required',
-  'account_blocked',
-] as const;
-
-const SignedInColumns = {
-  session_id: z.uuid(),
-  session_account: z.string(),
-  account_created: z.boolean(),
-};
-
-const StartFlowRowSchema = z.discriminatedUnion('outcome', [
-  z.object({ outcome: z.literal('started'), workos_connection_id: z.string().nullable() }),
-  z.object({ outcome: z.enum(['no_session', 'gate_required', 'no_sso_connection']) }),
-]);
-
-const CompleteFlowRowSchema = z.discriminatedUnion('outcome', [
-  z.object({
-    outcome: z.literal('signed_in'),
-    flow_return_to: z.string(),
-    ...SignedInColumns,
-    method_linked: z.boolean(),
-  }),
-  z.object({ outcome: z.literal('invalid_state') }),
-  z.object({
-    outcome: z.enum([
-      'linked',
-      ...ACCOUNT_REFUSALS,
-      'sso_refused',
-      'no_session',
-      'gate_required',
-      'method_in_use',
-    ]),
-    flow_return_to: z.string(),
-  }),
-]);
-
-function signedInOf(
-  row: z.output<z.ZodObject<typeof SignedInColumns>>,
-  methodLinked = false
-): SignedIn {
-  return {
-    sessionId: row.session_id,
-    accountId: row.session_account,
-    accountCreated: row.account_created,
-    methodLinked,
-  };
-}
-
-function networkValues(network: NetworkContext): unknown[] {
-  return [network.userAgent, network.clientIp, network.asn, network.country, network.city];
-}
-
 export function identityStoreProviderSignIn(store: IdentityStore): ProviderSignInStore {
-  async function one<Row extends z.ZodType>(
-    text: string,
-    values: readonly unknown[],
-    row: Row
-  ): Promise<z.output<Row>> {
-    const result = await store.maybeOne({ text, values }, row);
-    if (result === null) throw new Error('a sign-in function returned no row');
-    return result;
-  }
-
   return {
-    async startFlow(input) {
-      const link = input.intent.kind === 'link' ? input.intent : null;
-      const row = await one(
-        'SELECT * FROM uts.start_sign_in_flow($1, $2, $3, $4, $5, $6, $7, $8, $9)',
-        [
-          input.environment,
-          input.stateHash,
-          input.provider,
-          input.binderHash,
-          input.intent.kind,
-          link?.sessionTokenHash ?? null,
-          link?.gatePassId ?? null,
-          input.ssoDomain,
-          input.returnTo,
-        ],
-        StartFlowRowSchema
-      );
-      if (row.outcome !== 'started') return { outcome: row.outcome };
-      return { outcome: 'started', workosConnectionId: row.workos_connection_id };
-    },
-
-    async completeFlow(input) {
-      const row = await one(
-        'SELECT * FROM uts.complete_provider_sign_in($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)',
-        [
-          input.environment,
-          input.stateHash,
-          input.binderHash,
-          input.provider,
-          input.identity.subject,
-          input.identity.email,
-          input.identity.emailProven,
-          input.identity.workosConnectionId,
-          input.identity.workosOrganizationId,
-          input.sessionTokenHash,
-          ...networkValues(input.network),
-          input.newAccountId,
-        ],
-        CompleteFlowRowSchema
-      );
-      if (row.outcome === 'signed_in') {
-        return {
-          outcome: 'signed_in',
-          returnTo: row.flow_return_to,
-          signedIn: signedInOf(row, row.method_linked),
-        };
-      }
-      if (row.outcome === 'invalid_state') return { outcome: 'invalid_state' };
-      return { outcome: row.outcome, returnTo: row.flow_return_to };
-    },
+    startFlow: input => store.transaction(tx => startFlow(tx, input)),
+    completeFlow: input => store.transaction(tx => completeFlow(tx, input)),
 
     startEmail: input => store.transaction(tx => startEmail(tx, input)),
     verifyEmailCode: input => store.transaction(tx => verifyEmailCode(tx, input)),

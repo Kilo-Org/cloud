@@ -1,0 +1,273 @@
+import type { ClientRequest, IncomingMessage } from 'node:http';
+import { Agent, request as httpsRequest, type RequestOptions } from 'node:https';
+import { Readable, Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { DestinationError, isPublicAddress } from './destination';
+
+/** The one request function the transport uses; a test injects a local one. */
+export type HttpsRequestFactory = (options: RequestOptions) => ClientRequest;
+
+export type UpstreamRequest = {
+  /** One of the contract hosts, such as `api.github.com`. */
+  host: string;
+  /** The absolute path and query, exactly as received after the host segment. */
+  path: string;
+  method: string;
+  /** The allowlisted request headers; the transport adds `Host`. */
+  headers: Headers;
+  body: Readable | null;
+  signal: AbortSignal;
+};
+
+export type UpstreamErrorCode =
+  | 'destination_denied'
+  | 'dns_unavailable'
+  | 'connection_failed'
+  | 'tls_failed'
+  | 'timeout'
+  | 'aborted';
+
+export class UpstreamError extends Error {
+  constructor(readonly code: UpstreamErrorCode) {
+    super(code);
+    this.name = 'UpstreamError';
+  }
+}
+
+export type UpstreamHooks = {
+  /** Called once when the response body passes the configured limit. */
+  responseTooLarge: () => void;
+};
+
+export type Upstream = (request: UpstreamRequest, hooks: UpstreamHooks) => Promise<Response>;
+
+export type UpstreamDeps = {
+  /** Resolves a host to one checked address; the process wires `resolveDestination`. */
+  resolve: (hostname: string) => Promise<string>;
+  request?: HttpsRequestFactory;
+  /** Bounds a stalled connect, handshake or first response byte. */
+  connectTimeoutMs?: number;
+  /** Bounds the wait for response headers, after a body is sent. */
+  upstreamTimeoutMs?: number;
+  /** Bounds one streamed response body. */
+  maxResponseBytes?: number;
+};
+
+export const DEFAULT_CONNECT_TIMEOUT_MS = 10_000;
+export const DEFAULT_UPSTREAM_TIMEOUT_MS = 25_000;
+export const DEFAULT_MAX_RESPONSE_BYTES = 64 * 1024 * 1024;
+
+const TLS_ERROR_CODES = new Set([
+  'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+  'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+  'SELF_SIGNED_CERT_IN_CHAIN',
+  'DEPTH_ZERO_SELF_SIGNED_CERT',
+  'CERT_HAS_EXPIRED',
+  'CERT_NOT_YET_VALID',
+  'EPROTO',
+]);
+
+function isTlsError(error: Error): boolean {
+  const code = (error as NodeJS.ErrnoException).code ?? '';
+  return (
+    TLS_ERROR_CODES.has(code) ||
+    code.startsWith('ERR_TLS_') ||
+    code.startsWith('ERR_SSL_') ||
+    /certificate/i.test(error.message)
+  );
+}
+
+/** A response body that fails once it passes the limit; the source is destroyed with it. */
+function limitedBody(incoming: IncomingMessage, maxBytes: number, tooLarge: () => void): Readable {
+  let received = 0;
+  let reported = false;
+  const counter = new Transform({
+    transform(chunk: Buffer, _encoding, done) {
+      received += chunk.length;
+      if (received > maxBytes) {
+        if (!reported) {
+          reported = true;
+          tooLarge();
+        }
+        done(new Error('response_too_large'));
+        return;
+      }
+      done(null, chunk);
+    },
+  });
+  void pipeline(incoming, counter).catch(() => undefined);
+  return counter;
+}
+
+/** Resolves the host within the request deadline and stops waiting when the caller aborts. */
+async function resolveWithDeadline(
+  resolve: (hostname: string) => Promise<string>,
+  hostname: string,
+  signal: AbortSignal,
+  deadlineAt: number
+): Promise<string> {
+  const remaining = deadlineAt - Date.now();
+  if (remaining <= 0) throw new UpstreamError('timeout');
+  const combined = AbortSignal.any([signal, AbortSignal.timeout(remaining)]);
+  let removeListener = (): void => undefined;
+  const aborted = new Promise<never>((_resolve, reject) => {
+    const onAbort = (): void => reject(new UpstreamError(signal.aborted ? 'aborted' : 'timeout'));
+    if (combined.aborted) {
+      onAbort();
+      return;
+    }
+    combined.addEventListener('abort', onAbort, { once: true });
+    removeListener = () => combined.removeEventListener('abort', onAbort);
+  });
+  try {
+    return await Promise.race([resolve(hostname), aborted]);
+  } finally {
+    removeListener();
+  }
+}
+
+/**
+ * Forwards one request to a GitHub host over TLS, pinned to a checked public address and verifying
+ * the certificate against the host name. It never follows a redirect: a 3xx is returned as it came.
+ * Request and response bodies stream through; neither is read to the end first.
+ */
+export function createUpstream(deps: UpstreamDeps): Upstream {
+  const request = deps.request ?? httpsRequest;
+  // One agent per host: a pooled TLS socket is reused only for the host it was verified for.
+  const agents = new Map<string, Agent>();
+  const agentFor = (host: string): Agent => {
+    const existing = agents.get(host);
+    if (existing !== undefined) return existing;
+    const created = new Agent({ keepAlive: true, maxSockets: 64 });
+    agents.set(host, created);
+    return created;
+  };
+  const connectTimeoutMs = deps.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
+  const upstreamTimeoutMs = deps.upstreamTimeoutMs ?? DEFAULT_UPSTREAM_TIMEOUT_MS;
+  const maxResponseBytes = deps.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES;
+
+  return async (input, hooks) => {
+    // DNS is part of the same upstream deadline; a late answer must never start a connection.
+    const deadlineAt = Date.now() + upstreamTimeoutMs;
+    let address: string;
+    try {
+      address = await resolveWithDeadline(deps.resolve, input.host, input.signal, deadlineAt);
+    } catch (error) {
+      if (error instanceof UpstreamError) throw error;
+      if (error instanceof DestinationError) throw new UpstreamError(error.code);
+      throw new UpstreamError('dns_unavailable');
+    }
+    if (!isPublicAddress(address)) throw new UpstreamError('destination_denied');
+    if (input.signal.aborted) throw new UpstreamError('aborted');
+    const remaining = deadlineAt - Date.now();
+    if (remaining <= 0) throw new UpstreamError('timeout');
+
+    return await new Promise<Response>((resolve, reject) => {
+      let settled = false;
+      let upstream: ClientRequest | null = null;
+      let deadline: NodeJS.Timeout | null = null;
+
+      function clean(): void {
+        if (deadline !== null) clearTimeout(deadline);
+        input.signal.removeEventListener('abort', onAbort);
+      }
+      function fail(code: UpstreamErrorCode): void {
+        if (settled) return;
+        settled = true;
+        clean();
+        upstream?.destroy();
+        reject(new UpstreamError(code));
+      }
+      function succeed(response: Response): void {
+        if (settled) return;
+        settled = true;
+        clean();
+        resolve(response);
+      }
+      function onAbort(): void {
+        fail('aborted');
+      }
+
+      input.signal.addEventListener('abort', onAbort, { once: true });
+      // An abort between the check above and the listener must not start an exchange.
+      if (input.signal.aborted) {
+        fail('aborted');
+        return;
+      }
+
+      const headers: Record<string, string> = Object.fromEntries(input.headers);
+      headers.host = input.host;
+
+      const created = (() => {
+        try {
+          return request({
+            hostname: address,
+            port: 443,
+            servername: input.host,
+            path: input.path,
+            method: input.method,
+            headers,
+            agent: agentFor(input.host),
+            minVersion: 'TLSv1.2',
+            maxHeaderSize: 32_768,
+          });
+        } catch {
+          return null;
+        }
+      })();
+      if (created === null) {
+        fail('connection_failed');
+        return;
+      }
+      upstream = created;
+
+      deadline = setTimeout(() => fail('timeout'), remaining);
+      created.setTimeout(connectTimeoutMs, () => fail('timeout'));
+      created.once('error', error => {
+        if (input.signal.aborted) {
+          fail('aborted');
+          return;
+        }
+        fail(isTlsError(error) ? 'tls_failed' : 'connection_failed');
+      });
+      created.once('upgrade', () => fail('connection_failed'));
+      created.once('response', incoming => {
+        try {
+          if (settled) {
+            incoming.destroy();
+            return;
+          }
+          created.setTimeout(0);
+          const status = incoming.statusCode ?? 0;
+          if (status < 200 || status > 599) {
+            incoming.destroy();
+            fail('connection_failed');
+            return;
+          }
+          const responseHeaders = new Headers();
+          for (let index = 0; index < incoming.rawHeaders.length; index += 2)
+            responseHeaders.append(incoming.rawHeaders[index], incoming.rawHeaders[index + 1]);
+          if (input.method === 'HEAD' || [204, 205, 304].includes(status)) {
+            incoming.resume();
+            succeed(new Response(null, { status, headers: responseHeaders }));
+            return;
+          }
+          succeed(
+            new Response(
+              Readable.toWeb(
+                limitedBody(incoming, maxResponseBytes, hooks.responseTooLarge)
+              ) as ReadableStream<Uint8Array>,
+              { status, headers: responseHeaders }
+            )
+          );
+        } catch {
+          incoming.destroy();
+          fail('connection_failed');
+        }
+      });
+
+      if (input.body === null) created.end();
+      else void pipeline(input.body, created).catch(() => created.destroy());
+    });
+  };
+}

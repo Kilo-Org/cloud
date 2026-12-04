@@ -57,7 +57,8 @@ export type GitHubEgressClientOptions = {
   fetch?: GitHubEgressTransport;
   /** Keeps an STS renewal alive after a Worker or Vercel request ends. */
   waitUntil?: (promise: Promise<unknown>) => void;
-  /** Generates `Kilo-Egress-Request-Id`; `crypto.randomUUID` by default. */
+  /** Generates `Kilo-Egress-Request-Id`; `crypto.randomUUID` by default. Use a UUID: the egress
+   * logs and echoes the id only when it is one. */
   requestId?: () => string;
   /** Bound on the time to the egress response headers; `GITHUB_EGRESS_TIMEOUT_MS` by default. */
   timeoutMs?: number;

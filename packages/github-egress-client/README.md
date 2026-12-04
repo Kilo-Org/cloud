@@ -46,7 +46,7 @@ When the egress refuses the call, Octokit wraps the `GitHubEgressError` as the c
 | URL | `https://<egress-origin>/<caller>/<github-host>/<path>?<query>` |
 | `Kilo-Egress-Authorization` | `Bearer <STS service token>` |
 | `X-Kilo-Org` | the Kilo organization UUID, for egress logging and rate limits |
-| `Kilo-Egress-Request-Id` | one new id per call |
+| `Kilo-Egress-Request-Id` | one new UUID per call |
 | every other header | copied from the caller, `Authorization` included |
 
 The client overwrites `Kilo-Egress-Authorization`, `X-Kilo-Org` and `Kilo-Egress-Request-Id` when
@@ -56,7 +56,7 @@ installation token.
 The audience is `github-egress-rest` for `api.github.com` and `github-egress-git` for `github.com`.
 The scope is `<audience>:<caller>`. Any other host, a non-https URL or a non-default port is
 refused as `egress_host_denied` before a token is minted. v1 uses `X-Kilo-Org` for logging and rate
-limits; it does not bind the STS token to the organization.
+limits; the egress checks only that it is a UUID, and does not bind the STS token to it.
 
 The client sets `redirect: 'manual'`: it never follows a redirect, and a 3xx response reaches the
 caller unchanged. The caller's abort signal stays linked to the response body until the body ends,
@@ -66,11 +66,14 @@ so a cancel also stops a streamed transfer.
 
 The egress puts `Kilo-Egress-Refusal: <reason>` on a refusal it produces, and echoes
 `Kilo-Egress-Request-Id` with this call's id on every response, a forwarded GitHub response
-included. The client throws `GitHubEgressError` with one of these reasons:
+included, when the id is a UUID. A caller that replaces the default id must keep the UUID form, or
+the egress logs and echoes its own id and the caller's line does not correlate. The client throws
+`GitHubEgressError` with one of these reasons:
 
 | Reason | Meaning |
 |:---|:---|
 | `egress_auth_rejected` | the egress rejected the STS token |
+| `egress_invalid_request` | the egress refused the request shape: an invalid caller segment, or a missing or malformed `X-Kilo-Org` |
 | `egress_host_denied` | the destination host is not allowed (also a local host check) |
 | `egress_unavailable` | no response, or a load-balancer 502/503 without this call's request id echo |
 | `egress_timeout` | no response headers before `timeoutMs`, or a load-balancer 504 |

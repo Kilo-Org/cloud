@@ -11,12 +11,17 @@ const mockSetCommitStatus = jest.fn();
 const mockCreateMRNote = jest.fn();
 const mockHasMRNoteWithMarker = jest.fn();
 
-jest.mock('@/lib/code-reviews/client/code-review-worker-client', () => ({
-  codeReviewWorkerClient: {
-    dispatchReview: (...args: unknown[]) => mockDispatchReview(...args),
-    getReviewStatus: (...args: unknown[]) => mockGetReviewStatus(...args),
-  },
-}));
+jest.mock('@/lib/code-reviews/client/code-review-worker-client', () => {
+  const timeoutCode = 'CODE_REVIEW_WORKER_TIMEOUT';
+  return {
+    isCodeReviewWorkerTimeout: (error: unknown) =>
+      error instanceof Error && (error as { code?: unknown }).code === timeoutCode,
+    codeReviewWorkerClient: {
+      dispatchReview: (...args: unknown[]) => mockDispatchReview(...args),
+      getReviewStatus: (...args: unknown[]) => mockGetReviewStatus(...args),
+    },
+  };
+});
 
 jest.mock('@/lib/agent-config/db/agent-configs', () => ({
   getAgentConfigForOwner: (...args: unknown[]) => mockGetAgentConfigForOwner(...args),
@@ -54,7 +59,16 @@ jest.mock('@sentry/nextjs', () => ({
   captureException: jest.fn(),
 }));
 
+jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
+  logExceptInTest: jest.fn(),
+  warnExceptInTest: jest.fn(),
+  errorExceptInTest: jest.fn(),
+  sentryLogger: jest.fn(() => jest.fn()),
+}));
+
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import { captureException } from '@sentry/nextjs';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   agent_configs,
@@ -111,6 +125,22 @@ function workerConnectionRefused() {
     syscall: 'connect',
   });
   return new TypeError('fetch failed', { cause });
+}
+
+/** The error the client throws when a Worker call passes its deadline. */
+function workerTimeout() {
+  return Object.assign(new Error('Request timeout after 10000ms'), {
+    code: 'CODE_REVIEW_WORKER_TIMEOUT',
+  });
+}
+
+/** The structured lines the dispatch path emits for a probed dispatch failure. */
+function dispatchProbeEvents(): Array<Record<string, unknown>> {
+  return jest
+    .mocked(logExceptInTest)
+    .mock.calls.map(([line]) => String(line))
+    .filter(line => line.includes('"event":"code_review.dispatch_ambiguous_failure"'))
+    .map(line => JSON.parse(line) as Record<string, unknown>);
 }
 
 function createDeferred<T>() {
@@ -180,6 +210,8 @@ describe('tryDispatchPendingReviews', () => {
   });
 
   beforeEach(() => {
+    jest.mocked(captureException).mockClear();
+    jest.mocked(logExceptInTest).mockClear();
     mockDispatchReview.mockResolvedValue(undefined);
     mockGetReviewStatus.mockResolvedValue(null);
     mockGetAgentConfigForOwner.mockResolvedValue({
@@ -1546,7 +1578,7 @@ describe('tryDispatchPendingReviews', () => {
     const recentTimestamp = minutesAgo(1);
     const owner = { type: 'user', id: testUser.id } satisfies ReviewOwner;
     await setTestUserBalance(DEFAULT_TIER_BALANCE_MICRODOLLARS);
-    mockDispatchReview.mockRejectedValue(new Error('Request timeout after 10000ms'));
+    mockDispatchReview.mockRejectedValue(workerTimeout());
     mockGetReviewStatus.mockResolvedValue({ reviewId: 'unused', status: 'queued' });
 
     const [review] = await db
@@ -1587,13 +1619,27 @@ describe('tryDispatchPendingReviews', () => {
       .limit(1);
     expect(mockGetReviewStatus).toHaveBeenCalledWith(review.id, attempt?.id);
     expect(storedReview?.status).toBe('queued');
+
+    // The worker accepted the review, so the timeout was recovered: it is
+    // countable in the log pipeline and is not a Sentry error.
+    expect(captureException).not.toHaveBeenCalled();
+    expect(dispatchProbeEvents()).toEqual([
+      expect.objectContaining({
+        event: 'code_review.dispatch_ambiguous_failure',
+        reviewId: review.id,
+        platform: 'github',
+        manual: false,
+        dispatchFailure: 'timeout',
+        probeOutcome: 'queued',
+      }),
+    ]);
   });
 
   it('releases a dispatch timeout claim when the Worker status probe finds no DO state', async () => {
     const recentTimestamp = minutesAgo(1);
     const owner = { type: 'user', id: testUser.id } satisfies ReviewOwner;
     await setTestUserBalance(DEFAULT_TIER_BALANCE_MICRODOLLARS);
-    mockDispatchReview.mockRejectedValue(new Error('Request timeout after 10000ms'));
+    mockDispatchReview.mockRejectedValue(workerTimeout());
     mockGetReviewStatus.mockResolvedValue(null);
 
     const [review] = await db
@@ -1634,13 +1680,27 @@ describe('tryDispatchPendingReviews', () => {
       .limit(1);
     expect(mockGetReviewStatus).toHaveBeenCalledWith(review.id, attempt?.id);
     expect(storedReview?.status).toBe('pending');
+
+    // The worker held no state, so the claim was released for another attempt:
+    // recovered, countable, and not a Sentry error.
+    expect(captureException).not.toHaveBeenCalled();
+    expect(dispatchProbeEvents()).toEqual([
+      expect.objectContaining({
+        event: 'code_review.dispatch_ambiguous_failure',
+        reviewId: review.id,
+        platform: 'github',
+        manual: false,
+        dispatchFailure: 'timeout',
+        probeOutcome: 'released',
+      }),
+    ]);
   });
 
   it('keeps a dispatch timeout claim when the Worker status probe also fails', async () => {
     const recentTimestamp = minutesAgo(1);
     const owner = { type: 'user', id: testUser.id } satisfies ReviewOwner;
     await setTestUserBalance(DEFAULT_TIER_BALANCE_MICRODOLLARS);
-    mockDispatchReview.mockRejectedValue(new Error('Request timeout after 10000ms'));
+    mockDispatchReview.mockRejectedValue(workerTimeout());
     mockGetReviewStatus.mockRejectedValue(new Error('status probe timeout'));
 
     const [review] = await db
@@ -1681,6 +1741,31 @@ describe('tryDispatchPendingReviews', () => {
       .limit(1);
     expect(mockGetReviewStatus).toHaveBeenCalledWith(review.id, attempt?.id);
     expect(storedReview?.status).toBe('queued');
+
+    // The probe could not answer, so the timeout was not recovered: it stays a
+    // Sentry error and the log line records the unrecovered outcome.
+    expect(captureException).toHaveBeenCalledTimes(1);
+    expect(captureException).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'Request timeout after 10000ms' }),
+      expect.objectContaining({
+        tags: { operation: 'dispatch-review-worker-call' },
+        extra: expect.objectContaining({
+          reviewId: review.id,
+          probeOutcome: 'unrecovered',
+          statusProbeError: 'status probe timeout',
+        }),
+      })
+    );
+    expect(dispatchProbeEvents()).toEqual([
+      expect.objectContaining({
+        event: 'code_review.dispatch_ambiguous_failure',
+        reviewId: review.id,
+        platform: 'github',
+        manual: false,
+        dispatchFailure: 'timeout',
+        probeOutcome: 'unrecovered',
+      }),
+    ]);
   });
 
   it('fails a manual review when the worker refuses both the dispatch and the status probe', async () => {
@@ -1732,6 +1817,24 @@ describe('tryDispatchPendingReviews', () => {
       })
     );
     expect(storedReview?.errorMessage).toContain('could not reach the code review service');
+
+    // A refusal proves the worker never accepted the review, so the dispatch
+    // failure is not recovered and still reaches Sentry.
+    expect(captureException).toHaveBeenCalledTimes(1);
+    expect(captureException).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'fetch failed' }),
+      expect.objectContaining({
+        tags: { operation: 'dispatch-review-worker-call' },
+        extra: expect.objectContaining({ reviewId: review.id }),
+      })
+    );
+    expect(dispatchProbeEvents()).toEqual([
+      expect.objectContaining({
+        manual: true,
+        dispatchFailure: 'connection_refused',
+        probeOutcome: 'unrecovered',
+      }),
+    ]);
   });
 
   it('keeps a webhook review queued when the worker refuses both the dispatch and the status probe', async () => {

@@ -34,7 +34,10 @@ import {
 } from '../db/code-reviews';
 import { captureException } from '@sentry/nextjs';
 import { errorExceptInTest, logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
-import { codeReviewWorkerClient } from '../client/code-review-worker-client';
+import {
+  codeReviewWorkerClient,
+  isCodeReviewWorkerTimeout,
+} from '../client/code-review-worker-client';
 import { CodeReviewPlatformSchema, type CodeReviewPlatform } from '../core/schemas';
 import { DEFAULT_CODE_REVIEW_MODEL } from '../core/constants';
 import { resolveEffectiveModel } from '../core/model-selection';
@@ -180,6 +183,49 @@ function isWorkerConnectionRefused(error: unknown): boolean {
     current = (current as Error & { cause?: unknown }).cause;
   }
   return false;
+}
+
+/**
+ * The class of a failed dispatch call. A timeout is ambiguous and can be
+ * recovered; a connection refusal proves no request reached the Worker.
+ */
+type DispatchFailureKind = 'timeout' | 'connection_refused' | 'other';
+
+/**
+ * What the status probe found after a dispatch call failed. `queued` and
+ * `terminal` mean the Worker has the review; `released` means the Worker has
+ * no Durable Object state and the queued claim was released for another
+ * attempt. `unrecovered` means the probe could not answer, so the review keeps
+ * its queued claim for the stale-queued recovery run.
+ */
+type DispatchProbeOutcome = 'queued' | 'terminal' | 'released' | 'unrecovered';
+
+function classifyDispatchFailure(error: unknown): DispatchFailureKind {
+  if (isCodeReviewWorkerTimeout(error)) return 'timeout';
+  if (isWorkerConnectionRefused(error)) return 'connection_refused';
+  return 'other';
+}
+
+/**
+ * One structured line per probed dispatch failure, so a timeout that the status
+ * probe recovered is countable without a Sentry error.
+ */
+function logDispatchProbe(
+  review: CloudAgentCodeReview,
+  isManualReview: boolean,
+  dispatchError: unknown,
+  probeOutcome: DispatchProbeOutcome
+): void {
+  logExceptInTest(
+    JSON.stringify({
+      event: 'code_review.dispatch_ambiguous_failure',
+      reviewId: review.id,
+      platform: review.platform,
+      manual: isManualReview,
+      dispatchFailure: classifyDispatchFailure(dispatchError),
+      probeOutcome,
+    })
+  );
 }
 
 function getActionRequiredReasonFromError(error: unknown): CodeReviewActionRequiredReason | null {
@@ -859,10 +905,15 @@ async function dispatchReservedReview(reservation: ReservedReview, owner: Owner)
       reviewId: review.id,
       error: dispatchError,
     });
-    captureException(dispatchError, {
-      tags: { operation: 'dispatch-review-worker-call' },
-      extra: { reviewId: review.id, owner },
-    });
+    // A timeout is ambiguous, not a failure: the Worker may have accepted the
+    // review. The status probe below decides that, and reports the timeout to
+    // Sentry only when the probe cannot recover it.
+    if (!isCodeReviewWorkerTimeout(dispatchError)) {
+      captureException(dispatchError, {
+        tags: { operation: 'dispatch-review-worker-call' },
+        extra: { reviewId: review.id, owner },
+      });
+    }
     return handleAmbiguousDispatchFailure(
       review,
       owner,
@@ -908,6 +959,7 @@ async function handleAmbiguousDispatchFailure(
   dispatchReservationId: string,
   dispatchError: unknown
 ): Promise<boolean> {
+  const isManualReview = getManualCodeReviewConfig(review) !== null;
   try {
     const workerStatus = await codeReviewWorkerClient.getReviewStatus(review.id, attemptId);
 
@@ -917,6 +969,7 @@ async function handleAmbiguousDispatchFailure(
         reviewId: review.id,
         released,
       });
+      logDispatchProbe(review, isManualReview, dispatchError, 'released');
       return false;
     }
 
@@ -925,6 +978,7 @@ async function handleAmbiguousDispatchFailure(
         reviewId: review.id,
         status: workerStatus.status,
       });
+      logDispatchProbe(review, isManualReview, dispatchError, 'queued');
       return true;
     }
 
@@ -936,7 +990,7 @@ async function handleAmbiguousDispatchFailure(
       ? workerTerminalReason
       : classifiedReason;
 
-    if (actionRequiredReason && getManualCodeReviewConfig(review) === null) {
+    if (actionRequiredReason && !isManualReview) {
       try {
         await disableCodeReviewForActionRequiredFailure({
           owner,
@@ -988,10 +1042,11 @@ async function handleAmbiguousDispatchFailure(
       status: workerStatus.status,
       parentUpdated,
     });
+    logDispatchProbe(review, isManualReview, dispatchError, 'terminal');
     return true;
   } catch (statusError) {
     if (
-      getManualCodeReviewConfig(review) !== null &&
+      isManualReview &&
       isWorkerConnectionRefused(dispatchError) &&
       isWorkerConnectionRefused(statusError)
     ) {
@@ -1026,6 +1081,7 @@ async function handleAmbiguousDispatchFailure(
           error: dispatchError,
         }
       );
+      logDispatchProbe(review, isManualReview, dispatchError, 'unrecovered');
       return false;
     }
 
@@ -1033,10 +1089,26 @@ async function handleAmbiguousDispatchFailure(
       reviewId: review.id,
       error: statusError,
     });
-    captureException(statusError, {
-      tags: { operation: 'dispatch-review-worker-status-probe' },
-      extra: { reviewId: review.id, owner },
-    });
+    logDispatchProbe(review, isManualReview, dispatchError, 'unrecovered');
+    if (isCodeReviewWorkerTimeout(dispatchError)) {
+      // The dispatch call timed out and the probe could not say whether the
+      // Worker took the review, so this timeout is not recovered: report it,
+      // with the probe failure as context.
+      captureException(dispatchError, {
+        tags: { operation: 'dispatch-review-worker-call' },
+        extra: {
+          reviewId: review.id,
+          owner,
+          probeOutcome: 'unrecovered',
+          statusProbeError: getErrorMessage(statusError),
+        },
+      });
+    } else {
+      captureException(statusError, {
+        tags: { operation: 'dispatch-review-worker-status-probe' },
+        extra: { reviewId: review.id, owner },
+      });
+    }
     return false;
   }
 }

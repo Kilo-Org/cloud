@@ -14,21 +14,32 @@ REVOKE ALL ON FUNCTION uts.lock_sandbox_mint_membership(text, uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION uts.lock_sandbox_mint_membership(text, uuid) TO uts_app;
 GRANT SELECT ON uts.retired_sandbox_sessions TO uts_app;
 
--- Insert an immutable retirement only for the grant's own binding, or before its first issue.
-CREATE FUNCTION uts.record_sandbox_retirement(p_session text, p_authorization text, p_allocation text)
-RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+GRANT INSERT (sandbox_session_id, authorization_id, allocation_id) ON uts.retired_sandbox_sessions TO uts_app;
+REVOKE DELETE, UPDATE ON uts.sandbox_grants FROM uts_app;
+GRANT UPDATE (status, ended_at) ON uts.sandbox_grants TO uts_app;
+ALTER FUNCTION uts.feed_ended_sandbox_grant() SECURITY DEFINER;
+
+-- A retirement cannot take the session key of a differently bound grant.
+CREATE FUNCTION uts.check_sandbox_retirement_binding() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
-  PERFORM uts.lock_sandbox_session(p_session);
-  INSERT INTO uts.retired_sandbox_sessions (sandbox_session_id, authorization_id, allocation_id)
-  SELECT p_session, p_authorization, p_allocation
-  WHERE NOT EXISTS (
+  PERFORM uts.lock_sandbox_session(NEW.sandbox_session_id);
+  IF EXISTS (
     SELECT 1 FROM uts.sandbox_grants AS grant_row
-    WHERE grant_row.sandbox_session_id = p_session
-      AND (grant_row.authorization_id <> p_authorization OR grant_row.allocation_id <> p_allocation)
-  )
-  ON CONFLICT (sandbox_session_id) DO NOTHING;
+    WHERE grant_row.sandbox_session_id = NEW.sandbox_session_id
+      AND (grant_row.authorization_id, grant_row.allocation_id)
+        IS DISTINCT FROM (NEW.authorization_id, NEW.allocation_id)
+  ) THEN
+    RAISE EXCEPTION 'sandbox retirement does not match the grant binding'
+      USING ERRCODE = '23514', CONSTRAINT = 'sandbox_retirement_binding';
+  END IF;
+  RETURN NEW;
 END
 $$;
+REVOKE ALL ON FUNCTION uts.check_sandbox_retirement_binding() FROM PUBLIC;
+CREATE TRIGGER sandbox_retirement_binding
+BEFORE INSERT ON uts.retired_sandbox_sessions
+FOR EACH ROW EXECUTE FUNCTION uts.check_sandbox_retirement_binding();
 
 -- A retirement of an existing grant cannot commit without ending that grant.
 CREATE FUNCTION uts.check_sandbox_retirement_ended() RETURNS trigger
@@ -49,31 +60,65 @@ CREATE CONSTRAINT TRIGGER sandbox_retirement_ended
 AFTER INSERT ON uts.retired_sandbox_sessions DEFERRABLE INITIALLY DEFERRED
 FOR EACH ROW EXECUTE FUNCTION uts.check_sandbox_retirement_ended();
 
-REVOKE ALL ON FUNCTION uts.record_sandbox_retirement(text, text, text) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION uts.record_sandbox_retirement(text, text, text) TO uts_app;
+REVOKE ALL ON FUNCTION uts.check_sandbox_retirement_ended() FROM PUBLIC;
 
--- The transition must write its feed and audit row, including when invoked directly.
-CREATE FUNCTION uts.end_retired_sandbox_grant(p_environment text, p_id uuid, p_ended_at timestamptz)
-RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-DECLARE
-  grant_row uts.sandbox_grants%ROWTYPE;
+-- Only an audited retirement can end a grant by direct app-role update.
+CREATE FUNCTION uts.check_sandbox_end_audited() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
-  UPDATE uts.sandbox_grants AS sandbox
-  SET status = 'ended', ended_at = p_ended_at
-  FROM uts.retired_sandbox_sessions AS retired
-  WHERE sandbox.id = p_id AND sandbox.status = 'active'
-    AND retired.sandbox_session_id = sandbox.sandbox_session_id
-    AND retired.authorization_id = sandbox.authorization_id
-    AND retired.allocation_id = sandbox.allocation_id
-  RETURNING sandbox.* INTO grant_row;
-  IF FOUND THEN
-    PERFORM uts.write_system_audit_event(
-      p_environment, 'ai.kilo.uts.grant.revoked', 3002, 2, grant_row.account_id,
-      jsonb_build_object('grantId', grant_row.id, 'reason', 'sandbox_ended', 'org', grant_row.org_id)
-    );
+  IF NOT EXISTS (
+    SELECT 1 FROM uts.audit_events AS audit
+    WHERE audit.created_at = now() AND audit.txid = pg_current_xact_id()
+      AND audit.shard = ANY(ARRAY[0, 1, 2, 3, 4, 5, 6, 7]::smallint[])
+      AND audit.event_type = 'ai.kilo.uts.grant.revoked' AND audit.account_id = NEW.account_id
+      AND audit.event #>> '{data,attributes,grantId}' = NEW.id::text
+      AND audit.event #>> '{data,attributes,reason}' = 'sandbox_ended'
+  ) THEN
+    RAISE EXCEPTION 'sandbox end must write its audit event'
+      USING ERRCODE = '23514', CONSTRAINT = 'sandbox_end_audited';
   END IF;
+  RETURN NEW;
 END
 $$;
+REVOKE ALL ON FUNCTION uts.check_sandbox_end_audited() FROM PUBLIC;
+CREATE CONSTRAINT TRIGGER sandbox_end_audited
+AFTER UPDATE OF status ON uts.sandbox_grants DEFERRABLE INITIALLY DEFERRED
+FOR EACH ROW WHEN (OLD.status = 'active' AND NEW.status = 'ended' AND current_user <> 'uts_owner')
+EXECUTE FUNCTION uts.check_sandbox_end_audited();
 
-REVOKE ALL ON FUNCTION uts.end_retired_sandbox_grant(text, uuid, timestamptz) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION uts.end_retired_sandbox_grant(text, uuid, timestamptz) TO uts_app;
+CREATE FUNCTION uts.check_sandbox_end_transition() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  IF OLD.status <> 'active' OR NEW.status <> 'ended' OR NOT EXISTS (
+    SELECT 1 FROM uts.retired_sandbox_sessions AS retired
+    WHERE (retired.sandbox_session_id, retired.authorization_id, retired.allocation_id)
+      = (NEW.sandbox_session_id, NEW.authorization_id, NEW.allocation_id)
+  ) THEN
+    RAISE EXCEPTION 'sandbox grants may only transition from active to retired'
+      USING ERRCODE = '23514', CONSTRAINT = 'sandbox_end_transition';
+  END IF;
+  RETURN NEW;
+END
+$$;
+REVOKE ALL ON FUNCTION uts.check_sandbox_end_transition() FROM PUBLIC;
+CREATE TRIGGER sandbox_end_transition
+BEFORE UPDATE OF status, ended_at ON uts.sandbox_grants
+FOR EACH ROW WHEN (current_user <> 'uts_owner' AND NEW IS DISTINCT FROM OLD)
+EXECUTE FUNCTION uts.check_sandbox_end_transition();
+
+-- Legacy issue and direct inserts share the retirement lock.
+CREATE FUNCTION uts.check_sandbox_issue_not_retired() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  PERFORM uts.lock_sandbox_session(NEW.sandbox_session_id);
+  IF EXISTS (SELECT 1 FROM uts.retired_sandbox_sessions WHERE sandbox_session_id = NEW.sandbox_session_id) THEN
+    RAISE EXCEPTION 'sandbox session is already retired'
+      USING ERRCODE = '23514', CONSTRAINT = 'sandbox_issue_not_retired';
+  END IF;
+  RETURN NEW;
+END
+$$;
+REVOKE ALL ON FUNCTION uts.check_sandbox_issue_not_retired() FROM PUBLIC;
+CREATE TRIGGER sandbox_issue_not_retired
+BEFORE INSERT ON uts.sandbox_grants
+FOR EACH ROW EXECUTE FUNCTION uts.check_sandbox_issue_not_retired();

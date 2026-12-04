@@ -1,5 +1,6 @@
 import { BOT_LAUNCH_PURPOSES, utsScopeEntry } from '@kilocode/uts-contracts';
 import { and, eq, gt, isNull, notExists, or, sql } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import type { UtsDb } from '../db/client';
 import {
   accounts,
@@ -11,9 +12,11 @@ import {
   runtimeDelegationRevokedKeys as revokedKeys,
   ssoConnections,
   webOrganizationAuthorityHolds as holds,
-  workflowGrants as grants,
+  workflowGrants,
   workSources,
 } from '../db/schema';
+
+const grants = alias(workflowGrants, 'grant_row');
 
 export async function lockBotRuntime(tx: UtsDb, environment: string, id: string) {
   await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('bot_runtime:' || ${environment} || ':' || ${id}::uuid::text, 0))`);

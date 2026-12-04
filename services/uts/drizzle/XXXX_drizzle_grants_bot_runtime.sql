@@ -19,10 +19,10 @@ REVOKE ALL ON FUNCTION uts.deny_runtime_lock_column_update() FROM PUBLIC;
 
 CREATE TRIGGER runtime_pepper_generation_read_only
 BEFORE UPDATE OF generation ON uts.runtime_delegation_pepper_generations
-FOR EACH ROW WHEN (current_user = 'uts_app')
+FOR EACH ROW WHEN (current_user <> 'uts_owner')
 EXECUTE FUNCTION uts.deny_runtime_lock_column_update();
 
 CREATE TRIGGER bot_runtime_lease_id_read_only
 BEFORE UPDATE OF id ON uts.bot_runtime_delegations
-FOR EACH ROW WHEN (current_user = 'uts_app')
+FOR EACH ROW WHEN (current_user <> 'uts_owner')
 EXECUTE FUNCTION uts.deny_runtime_lock_column_update();

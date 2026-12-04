@@ -52,6 +52,8 @@ import {
   issueBotRuntime,
   type BotRuntime,
 } from '../../src/exchange/bot-runtime';
+import { liveBotRuntimeLease } from '../../src/exchange/bot-runtime-authority';
+import { maintainRows } from '../../src/audit/outbox';
 import { runMaintenance } from '../../src/audit/maintenance';
 import { withIdentityStore } from '../../src/db/client';
 import { handleRuntimeDelegation } from '../../src/exchange/delegation-route';
@@ -739,6 +741,33 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
     act: { sub: 'cloud-agent-next' },
     exp: now + 300,
   });
+  const compareLiveLease = async () => {
+    const {
+      rows: [legacy],
+    } = await owner.query(
+      'SELECT grant_id AS "grantId", subject, organization_id AS "organizationId", purpose, target FROM uts.read_bot_runtime_delegation($1, $2)',
+      [environment, id]
+    );
+    const modern = await withIdentityStore(db.url('uts_app_a'), context, store =>
+      store.transaction(tx => liveBotRuntimeLease(tx, environment, id))
+    );
+    if (legacy === undefined) {
+      expect(modern).toBeNull();
+    } else {
+      expect(modern).toMatchObject(legacy);
+    }
+    return modern;
+  };
+  expect(await compareLiveLease()).toMatchObject({ grantId: grant, subject: account, target });
+  await expect(
+    app.query('UPDATE uts.bot_runtime_delegations SET id = id WHERE id = $1', [id])
+  ).rejects.toMatchObject({ code: '42501' });
+  await expect(
+    app.query(
+      'UPDATE uts.runtime_delegation_pepper_generations SET generation = generation WHERE environment = $1',
+      [environment]
+    )
+  ).rejects.toMatchObject({ code: '42501' });
   const retry = await register();
   expect(TokenExchangeResponseSchema.parse(await retry.json()).delegation_id).toBe(id);
   await invalidGrant(await register({ cutoff: botDeadline + 1 }));
@@ -769,6 +798,7 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
   expect((await act(id, { operation: 'revoke', botRuntime })).status).toBe(204);
   expect(publish.mock.calls).toEqual([initialFeedBatch]);
   await invalidGrant(await act(id, { botRuntime }));
+  expect(await compareLiveLease()).toBeNull();
   await invalidGrant(await register());
 
   // With the Cloud Agent runtime selector off, a lease still stops; it cannot renew.
@@ -821,7 +851,9 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
     stoppedId,
   ]);
   expect(
-    (await app.query('SELECT * FROM uts.maintain_bot_runtime_delegations()')).rows
+    await withIdentityStore(db.url('uts_app_a'), context, store =>
+      maintainRows(store, 'bot_runtime_delegations')
+    )
   ).toContainEqual({ kind: 'bot_runtime_stops', deleted: 1 });
 
   const oldId = randomUUID();
@@ -1322,19 +1354,9 @@ describe('Cloud Agent runtime delegation', () => {
         "INSERT INTO uts.dpop_proofs (jkt, jti, expires_at) VALUES ($1, $2, now() - interval '1 second')",
         [proof, id]
       );
-      const statements: string[] = [];
-      await withIdentityStore(db.url('uts_app_a'), context, async store => {
-        const rows = store.rows.bind(store);
-        vi.spyOn(store, 'rows').mockImplementation((query, schema) => {
-          statements.push(query.text);
-          return rows(query, schema);
-        });
-        await runMaintenance(store, { runtimeDelegations });
-      });
-      expect(statements.some(text => text.includes('maintain_runtime_delegations'))).toBe(
-        runtimeDelegations
+      await withIdentityStore(db.url('uts_app_a'), context, store =>
+        runMaintenance(store, { runtimeDelegations })
       );
-      expect(statements.some(text => text.includes('maintain_oauth_rows'))).toBe(true);
       const left = await owner.query('SELECT 1 FROM uts.runtime_delegations WHERE id = $1', [id]);
       expect(left.rowCount).toBe(runtimeDelegations ? 0 : 1);
       const proofs = await owner.query('SELECT 1 FROM uts.dpop_proofs WHERE jti = $1', [id]);

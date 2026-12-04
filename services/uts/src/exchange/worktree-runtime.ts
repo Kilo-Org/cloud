@@ -22,12 +22,7 @@ import { jsonResponse } from '../responses';
 import type { ServiceTokenVerifier } from '../subjects/service-tokens';
 import type { SignerAccess } from '../token/mint';
 import { verifySubject } from './endpoint';
-
-const rowSchema = z.object({
-  browser_session_id: z.uuid(),
-  issued_at: z.number().int().positive(),
-  deadline: z.number().int().positive(),
-});
+import { worktreeGrant } from './workspace-grant-store';
 
 export type WorkspaceGrantDeps = {
   callers: ServiceTokenVerifier;
@@ -106,21 +101,7 @@ export async function handleWorktreeRuntimeGrant(
       source = verified.source;
     }
     const row = await withIdentityStore(deps.connectionString, deps.ctx, store =>
-      store.maybeOne(
-        {
-          text: 'SELECT * FROM uts.worktree_runtime_grant($1, $2, $3, $4, $5, $6, $7)',
-          values: [
-            deps.config.environment,
-            input.action,
-            destination,
-            binding,
-            source?.id ?? null,
-            source?.issuedAt ?? null,
-            source?.kid ?? null,
-          ],
-        },
-        rowSchema
-      )
+      worktreeGrant(store, deps.config.environment, input, destination, source)
     );
     if (input.action === 'revoke') return new Response(null, { status: 204 });
     const now = Math.floor(Date.now() / 1000);

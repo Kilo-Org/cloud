@@ -183,7 +183,11 @@ export function workSources(connectionString: string, context: WaitUntil): WorkS
       const { environment, grantId, actor, rule, target } = input;
       return withIdentityStore(connectionString, context, store => store.transaction(async tx => {
         const g = grantRow;
-        const [root] = await tx.select({ id: g.id }).from(g)
+        const [root] = await tx.select({
+          accountId: g.accountId, purpose: g.purpose, orgId: g.orgId, clientId: g.clientId,
+          audience: sources.audience, principal: sources.principal,
+          ssoConnectionId: sources.ssoConnectionId, ssoOrganizationId: sources.ssoOrganizationId,
+        }).from(g)
           .innerJoin(sources, and(eq(sources.grantId, g.id), eq(sources.kind, 'root')))
           .where(and(eq(g.id, grantId), eq(g.requestingWorkload, actor))).for('update', { of: g });
         if (root === undefined || await liveSource(tx, input) === null) return null;
@@ -194,11 +198,25 @@ export function workSources(connectionString: string, context: WaitUntil): WorkS
             eq(sources.derivationScope, rule.targetScope)));
         if (existing !== undefined) return existing.status === 'active' ? existing.id : null;
 
-        const { rows: [created] } = await tx.execute<{ grant_id: string | null }>(sql`
-          select uts.insert_bound_work_source_child(${grantId}::uuid, ${environment}, ${actor},
-            ${rule.targetScope}, ${rule.source}, ${target}) as grant_id
+        const { rows: [child] } = await tx.execute<{ id: string }>(sql`
+          insert into ${workflowGrants} (account_id, purpose, org_id, requesting_workload, client_id, allowed_scopes, source_bound)
+          values (${root.accountId}, ${root.purpose}, ${root.orgId}, ${actor}, ${root.clientId}, array[${rule.targetScope}]::text[], true)
+          returning id
         `);
-        return created.grant_id;
+        await tx.insert(sources).values({
+          grantId: child.id, environment, kind: rule.source, audience: root.audience, target,
+          principal: root.principal, ssoConnectionId: root.ssoConnectionId,
+          ssoOrganizationId: root.ssoOrganizationId, parentGrantId: grantId,
+          derivationScope: rule.targetScope,
+        });
+        await writeAuditEvent(tx, {
+          environment, type: 'ai.kilo.uts.workflow_grant.created', classUid: 3002, activityId: 1,
+          outcome: 'success', accountId: root.accountId, attributes: {
+            grantId: child.id, parentGrantId: grantId, purpose: root.purpose, requestingWorkload: actor,
+            org: root.orgId, scopes: [rule.targetScope],
+          },
+        });
+        return child.id;
       }));
     },
     exchange(input) {

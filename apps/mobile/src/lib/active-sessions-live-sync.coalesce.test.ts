@@ -21,14 +21,33 @@ setupTimers();
 
 /** An already-fetched row: enriched, so no enrichment refresh competes here. */
 const enriched = makeCached({ id: 'a1', createdAt: '2026-07-20T00:00:00.000Z' });
-const heartbeat: SystemEvent = {
-  event: 'sessions.heartbeat',
-  data: { connectionId: 'c1', sessions: [] },
-};
 const statusUpdate: SystemEvent = {
   event: 'session.status.updated',
-  data: { sessionId: 'a1', status: 'idle', statusUpdatedAt: '2026-12-03T20:55:26.000Z' },
+  data: {
+    source: 'v2',
+    sessionId: 'a1',
+    previousStatus: 'running',
+    status: 'idle',
+    statusUpdatedAt: '2026-12-03T20:55:26.000Z',
+    changedAt: '2026-12-03T20:55:26.000Z',
+  },
 };
+
+/** One status write per index, with a distinct change time the cache keeps. */
+function statusEvent(index: number): SystemEvent {
+  const changedAt = `2026-12-03T20:55:26.${String(index).padStart(3, '0')}Z`;
+  return {
+    event: 'session.status.updated',
+    data: {
+      source: 'v2',
+      sessionId: 'a1',
+      previousStatus: 'running',
+      status: index % 2 === 0 ? 'idle' : 'running',
+      statusUpdatedAt: changedAt,
+      changedAt,
+    },
+  };
+}
 
 let sync: ActiveSessionsLiveSync | null = null;
 
@@ -121,7 +140,7 @@ describe('ActiveSessionsLiveSync — refresh storms', () => {
     expect(owner.getPendingReasons()).toEqual(new Set());
   });
 
-  it('collapses 150 socket writes against one read into one replacement', async () => {
+  it('publishes the first write at once and the last queued write after one replacement', async () => {
     const { qc, connection, owner } = makeOwner();
     await acceptScope(qc, owner, { sessions: [enriched] });
     const settledCalls = qc.fetchQueryCalls;
@@ -129,11 +148,20 @@ describe('ActiveSessionsLiveSync — refresh storms', () => {
     await owner.getFetchQueue();
     expect(qc.fetchQueryCalls).toBe(settledCalls + 1);
 
+    connection.__fireSystem(statusEvent(0));
+    await owner.getWriteQueue();
+    // The first write cancels the read and publishes at once.
+    expect(qc.__getCached()?.sessions[0]?.status).toBe('idle');
+    expect(qc.__getCached()?.sessions[0]?.statusUpdatedAt).toBe('2026-12-03T20:55:26.000Z');
+    await owner.getFetchQueue();
+    // Its cancel started exactly one replacement.
+    expect(qc.fetchQueryCalls).toBe(settledCalls + 2);
+    expect(qc.__hasPendingFetch()).toBe(true);
+
     await deliverStorm(index => {
-      connection.__fireSystem(index % 2 === 0 ? heartbeat : statusUpdate);
-    }, 150);
-    // The first write cancels the read and its replacement starts; every
-    // later write waits for that replacement instead of restarting it.
+      connection.__fireSystem(statusEvent(index + 1));
+    }, 149);
+    // Every later write waits for that replacement instead of restarting it.
     expect(qc.fetchQueryCalls).toBe(settledCalls + 2);
 
     qc.__triggerFetchResolve({ sessions: [enriched] });
@@ -142,7 +170,40 @@ describe('ActiveSessionsLiveSync — refresh storms', () => {
     await flushQueryUpdates();
 
     expect(qc.fetchQueryCalls).toBe(settledCalls + 2);
-    expect(qc.__getCached()).toBeDefined();
+    // The late writes applied on top of the replacement's result; the last
+    // writer wins.
+    expect(qc.__getCached()?.sessions[0]?.statusUpdatedAt).toBe('2026-12-03T20:55:26.149Z');
+    expect(qc.__getCached()?.sessions[0]?.status).toBe('running');
+    expect(
+      getActiveSessionsQueryMetadata(qc.getQueryCache().find({ queryKey: QUERY_KEY, exact: true }))
+        .acceptedRevision
+    ).toBe(2);
+    expect(owner.getPendingReasons()).toEqual(new Set());
+  });
+
+  it('lets a first write cancel a refresh-only replacement and publish at once', async () => {
+    const { qc, connection, owner } = makeOwner();
+    await acceptScope(qc, owner, { sessions: [enriched] });
+    const settledCalls = qc.fetchQueryCalls;
+    owner.scheduleRefresh('foreground');
+    await owner.getFetchQueue();
+    // A second trigger during the read makes its tail start a refresh-only
+    // replacement: no socket write canceled that read.
+    owner.scheduleRefresh('reconnect');
+    qc.__triggerFetchResolve({ sessions: [enriched] });
+    await owner.getFetchCompletion();
+    await owner.getFetchQueue();
+    expect(qc.fetchQueryCalls).toBe(settledCalls + 2);
+
+    // The later status change must not wait for a read no write canceled.
+    connection.__fireSystem(statusUpdate);
+    await owner.getWriteQueue();
+    expect(qc.__getCached()?.sessions[0]?.status).toBe('idle');
+    await owner.getFetchQueue();
+    expect(qc.fetchQueryCalls).toBe(settledCalls + 3);
+
+    qc.__triggerFetchResolve({ sessions: [enriched] });
+    await owner.getFetchCompletion();
     expect(owner.getPendingReasons()).toEqual(new Set());
   });
 

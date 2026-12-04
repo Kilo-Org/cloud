@@ -3,6 +3,7 @@ import type { ErrorEvent, EventHint } from '@sentry/nextjs';
 import { captureMessage, init } from '@sentry/nextjs';
 import { initServerSentry } from '@kilocode/web-shared/lib/observability/sentry-server';
 import { ANSWER_BUDGET_ERROR_NAME } from '@kilocode/web-shared/lib/observability/answer-budget-error';
+import { ControlPlaneReadBudgetExceededError } from '@kilocode/web-shared/lib/trpc/control-plane-budget';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import {
   expectScrubbedServerEvent,
@@ -193,6 +194,29 @@ describe('server Sentry beforeSend', () => {
     });
 
     expect(beforeSend(leakyServerEvent(), { originalException: outage })).not.toBeNull();
+  });
+
+  test('drops only the typed read-budget expiry and keeps every other 5xx', () => {
+    const expiry = new ControlPlaneReadBudgetExceededError(
+      'Session details took too long to load. Try again.'
+    );
+
+    expect(beforeSend(leakyServerEvent(), { originalException: expiry })).toBeNull();
+
+    const otherServiceUnavailable = Object.assign(new Error('upstream unavailable'), {
+      code: 'SERVICE_UNAVAILABLE',
+    });
+    expect(
+      beforeSend(leakyServerEvent(), { originalException: otherServiceUnavailable })
+    ).not.toBeNull();
+
+    // The same retryable copy behind another error type is a defect, not the
+    // budget expiry, so the filter must not match on the message.
+    const sameMessage = Object.assign(
+      new Error('Session details took too long to load. Try again.'),
+      { code: 'SERVICE_UNAVAILABLE' }
+    );
+    expect(beforeSend(leakyServerEvent(), { originalException: sameMessage })).not.toBeNull();
   });
 
   test('still rewrites Drizzle query errors and keeps only the parameterized query', () => {

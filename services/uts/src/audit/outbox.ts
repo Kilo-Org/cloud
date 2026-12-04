@@ -103,11 +103,12 @@ const ROW_MAINTENANCE = {
   attestation_rows: maintainAttestationRows,
   oauth_rows: maintainOAuthRows,
   third_party_client_rows: maintainThirdPartyClients,
-  runtime_delegations: 'SELECT kind, deleted FROM uts.maintain_runtime_delegations()',
-  bot_runtime_delegations: 'SELECT kind, deleted FROM uts.maintain_bot_runtime_delegations()',
 } as const;
 
-export type RowMaintenance = keyof typeof ROW_MAINTENANCE;
+export type RowMaintenance =
+  | keyof typeof ROW_MAINTENANCE
+  | 'runtime_delegations'
+  | 'bot_runtime_delegations';
 
 /** Ends every UTS session whose transaction passed 30 seconds; one row per ended session. */
 const END_LONG_TRANSACTIONS = `SELECT pid, login,
@@ -190,15 +191,38 @@ export async function partitionRunwayDays(store: IdentityStore): Promise<number>
   return rows[0] ? RunwaySchema.parse(rows[0]).days : 0;
 }
 
+const expireRuntimeRows = {
+  runtime_delegations: sql`delete from uts.runtime_delegations where id in (
+    select id from uts.runtime_delegations where deadline <= now()
+    order by deadline limit 5000 for update skip locked
+  )`,
+  bot_runtime_delegations: sql`delete from uts.bot_runtime_delegations where id in (
+    select id from uts.bot_runtime_delegations where deadline <= now()
+    order by deadline limit 5000 for update skip locked
+  )`,
+  bot_runtime_stops: sql`delete from uts.bot_runtime_stops where (environment, id) in (
+    select environment, id from uts.bot_runtime_stops where expires_at <= now()
+    order by expires_at limit 5000 for update skip locked
+  )`,
+};
+
 /** One call of a row-maintenance function. */
 export async function maintainRows(
   store: IdentityStore,
   which: RowMaintenance
 ): Promise<OAuthStep[]> {
-  const maintenance = ROW_MAINTENANCE[which];
-  return typeof maintenance === 'string'
-    ? store.rows({ text: maintenance, values: [] }, OAuthStepSchema)
-    : store.transaction(maintenance);
+  if (which === 'runtime_delegations' || which === 'bot_runtime_delegations') {
+    return store.transaction(async tx => {
+      const { rowCount } = await tx.execute(expireRuntimeRows[which]);
+      const steps: OAuthStep[] = [{ kind: which, deleted: rowCount ?? 0 }];
+      if (which === 'bot_runtime_delegations') {
+        const stops = await tx.execute(expireRuntimeRows.bot_runtime_stops);
+        steps.push({ kind: 'bot_runtime_stops', deleted: stops.rowCount ?? 0 });
+      }
+      return steps;
+    });
+  }
+  return store.transaction(ROW_MAINTENANCE[which]);
 }
 
 const EndedSessionSchema = z.strictObject({

@@ -42,7 +42,6 @@ const FUNCTION_WRITTEN_TABLES = [
   'webauthn_challenges',
   'workflow_grants',
   'session_ingest_runtime_parents',
-  'retired_sandbox_sessions',
   'work_sources',
   'sign_in_methods',
   'email_codes',
@@ -766,7 +765,7 @@ describe('table privileges', () => {
         table !== 'audit_relay_watermarks' &&
         !(table in gatedUpdates) &&
         !FUNCTION_ONLY_TABLES.includes(table) &&
-        !['app_attest_keys', 'code_attestations', 'sign_in_flows', 'runtime_handles', 'preview_sessions', 'discord_run_streams', 'discord_run_stream_tickets'].includes(table)
+        !['app_attest_keys', 'code_attestations', 'sign_in_flows', 'runtime_handles', 'preview_sessions', 'discord_run_streams', 'discord_run_stream_tickets', 'sandbox_grants', 'retired_sandbox_sessions'].includes(table)
     );
     const views = await admin.query<{ relname: string }>(
       `SELECT relname FROM pg_class WHERE relnamespace = 'uts_read'::regnamespace AND relkind = 'v'`
@@ -1025,6 +1024,53 @@ describe('table privileges', () => {
       ),
       app('uts.workflow_grants(status)', 'UPDATE'),
       app('uts.workflow_grants(revoked_at)', 'UPDATE'),
+      app('uts.retired_sandbox_sessions', 'SELECT'),
+      app('uts.sandbox_grants', 'SELECT'),
+      app('uts.sandbox_grants', 'INSERT'),
+      ...['status', 'ended_at'].map(col => app(`uts.sandbox_grants(${col})`, 'UPDATE')),
+      ...['sandbox_session_id', 'authorization_id', 'allocation_id'].map(col =>
+        app(`uts.retired_sandbox_sessions(${col})`, 'INSERT')
+      ),
+      app('uts.runtime_delegations', 'DELETE'),
+      app('uts.runtime_delegations(id)', 'UPDATE'),
+      ...['id', 'deadline'].map(col => app(`uts.runtime_delegations(${col})`, 'SELECT')),
+      app('uts.bot_runtime_delegations', 'DELETE'),
+      app('uts.bot_runtime_delegations(id)', 'UPDATE'),
+      ...[
+        'id',
+        'environment',
+        'work_grant_id',
+        'launch_scope',
+        'launch_issued_at',
+        'launch_kid',
+        'deadline',
+        'pepper_generation',
+        'revoked_at',
+        'automation_source',
+      ].map(col => app(`uts.bot_runtime_delegations(${col})`, 'SELECT')),
+      app('uts.bot_runtime_stops', 'DELETE'),
+      app('uts.bot_runtime_stops(id)', 'UPDATE'),
+      ...['environment', 'id', 'expires_at'].map(col =>
+        app(`uts.bot_runtime_stops(${col})`, 'SELECT')
+      ),
+      app('uts.runtime_delegation_pepper_generations(generation)', 'UPDATE'),
+      ...['environment', 'generation'].map(col =>
+        app(`uts.runtime_delegation_pepper_generations(${col})`, 'SELECT')
+      ),
+      app('uts.runtime_delegation_revoked_keys(kid)', 'SELECT'),
+      ...['org_id', 'state'].map(col =>
+        app(`uts.web_organization_authority_holds(${col})`, 'SELECT')
+      ),
+      app('uts.worktree_runtime_grants', 'SELECT'),
+      app('uts.worktree_runtime_grants', 'INSERT'),
+      app('uts.worktree_runtime_grants(id)', 'UPDATE'),
+      app('uts.worktree_runtime_grant_revocations(id)', 'SELECT'),
+      app('uts.worktree_runtime_grant_revocations', 'INSERT'),
+      app('uts.workspace_sidebar_grants', 'SELECT'),
+      app('uts.workspace_sidebar_grants', 'INSERT'),
+      ...['browser_session_id', 'subject_issued_at', 'subject_kid', 'expires_at', 'ended_at'].map(
+        col => app(`uts.workspace_sidebar_grants(${col})`, 'UPDATE')
+      ),
       ...views.rows.map(view => ({
         grantee: 'uts_reader',
         relation: `uts_read.${view.relname}`,
@@ -1081,7 +1127,6 @@ describe('functions', () => {
       { routine: 'end_all_web_sessions', grantee: 'uts_app' },
       { routine: 'end_issuer_browser_session', grantee: 'uts_app' },
       { routine: 'end_long_transactions', grantee: 'uts_app' },
-      { routine: 'end_retired_sandbox_grant', grantee: 'uts_app' },
       { routine: 'end_sandbox_grant', grantee: 'uts_app' },
       { routine: 'end_web_session', grantee: 'uts_app' },
       { routine: 'ensure_ci_bot_account', grantee: 'uts_app' },
@@ -1107,7 +1152,6 @@ describe('functions', () => {
       { routine: 'import_bound_guided_account', grantee: 'uts_app' },
       { routine: 'import_bulk_account', grantee: 'uts_app' },
       { routine: 'import_portable_account_attested', grantee: 'uts_app' },
-      { routine: 'insert_bound_work_source_child', grantee: 'uts_app' },
       { routine: 'inspect_preview_entry', grantee: 'uts_app' },
       { routine: 'introspect_refresh_token', grantee: 'uts_app' },
       { routine: 'is_audit_event', grantee: 'uts_app' },
@@ -1171,7 +1215,6 @@ describe('functions', () => {
       { routine: 'read_workspace_runtime_link', grantee: 'uts_app' },
       { routine: 'record_passkey_failure', grantee: 'uts_app' },
       { routine: 'redeem_discord_stream_ticket', grantee: 'uts_app' },
-      { routine: 'record_sandbox_retirement', grantee: 'uts_app' },
       { routine: 'redeem_ticket', grantee: 'uts_app' },
       { routine: 'refresh_first_party', grantee: 'uts_app' },
       { routine: 'refresh_third_party', grantee: 'uts_app' },

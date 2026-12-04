@@ -440,6 +440,28 @@ it('derives an exact idempotent child from an active root, never from another ch
   const child = await derive(root);
   if (!child) throw new Error('Expected a derived grant');
   expect(await derive(root)).toBe(child);
+  for (const legacyFirst of [true, false]) {
+    const competing = { ...run, target: `review-attempt:${randomUUID()}` };
+    const legacy = async () => {
+      const { rows: [row] } = await app.query<{ grant_id: string | null }>(
+        'SELECT uts.derive_work_source($1, $2, $3, $4, $5, $6, $7) AS grant_id',
+        [environment, root, review.actor, rule.purpose, rule.targetScope, rule.source, competing.target]
+      );
+      return row.grant_id;
+    };
+    const modern = () => derive(root, competing);
+    const calls = legacyFirst ? [legacy(), modern()] : [modern(), legacy()];
+    const [first, retry] = await Promise.all(calls);
+    expect(first).not.toBeNull();
+    expect(first).toBe(retry);
+    const { rows } = await owner.query(
+      `SELECT source.parent_grant_id, grant_row.allowed_scopes, count(audit.id)::int AS audit_count
+       FROM uts.work_sources AS source JOIN uts.workflow_grants AS grant_row ON grant_row.id = source.grant_id
+       JOIN uts.audit_events AS audit ON audit.event #>> '{data,attributes,grantId}' = grant_row.id::text
+       WHERE source.target = $1 GROUP BY source.parent_grant_id, grant_row.allowed_scopes`, [competing.target]
+    );
+    expect(rows).toEqual([{ parent_grant_id: root, allowed_scopes: [rule.targetScope], audit_count: 1 }]);
+  }
   expect(await derive(child)).toBeNull();
   expect(await exchange(child, run)).toMatchObject({
     outcome: 'validate_link',

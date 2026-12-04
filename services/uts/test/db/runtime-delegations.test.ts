@@ -55,6 +55,8 @@ import {
   issueBotRuntime,
   type BotRuntime,
 } from '../../src/exchange/bot-runtime';
+import { liveBotRuntimeLease } from '../../src/exchange/bot-runtime-authority';
+import { maintainRows } from '../../src/audit/outbox';
 import { runMaintenance } from '../../src/audit/maintenance';
 import { withIdentityStore } from '../../src/db/client';
 import { handleRuntimeDelegation } from '../../src/exchange/delegation-route';
@@ -745,6 +747,63 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
     act: { sub: 'cloud-agent-next' },
     exp: now + 300,
   });
+  const compareLiveLease = async () => {
+    const {
+      rows: [legacy],
+    } = await owner.query(
+      'SELECT grant_id AS "grantId", subject, organization_id AS "organizationId", purpose, target FROM uts.read_bot_runtime_delegation($1, $2)',
+      [environment, id]
+    );
+    const modern = await withIdentityStore(db.url('uts_app_a'), context, store =>
+      store.transaction(tx => liveBotRuntimeLease(tx, environment, id))
+    );
+    if (legacy === undefined) {
+      expect(modern).toBeNull();
+    } else {
+      expect(modern).toMatchObject(legacy);
+    }
+    return modern;
+  };
+  expect(await compareLiveLease()).toMatchObject({ grantId: grant, subject: account, target });
+  await expect(
+    app.query('UPDATE uts.bot_runtime_delegations SET id = id WHERE id = $1', [id])
+  ).rejects.toMatchObject({ code: '42501' });
+  await expect(
+    app.query(
+      'UPDATE uts.runtime_delegation_pepper_generations SET generation = generation WHERE environment = $1',
+      [environment]
+    )
+  ).rejects.toMatchObject({ code: '42501' });
+  const reader = await db.connect('uts_app_b');
+  const {
+    rows: [{ pid }],
+  } = await reader.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+  const rotation = await db.connectAsOwner();
+  await rotation.query('BEGIN');
+  await rotation.query(
+    'UPDATE uts.runtime_delegation_pepper_generations SET generation = generation + 1 WHERE environment = $1',
+    [environment]
+  );
+  const pending = new IdentityStore(reader).transaction(tx =>
+    liveBotRuntimeLease(tx, environment, id)
+  );
+  try {
+    await expect
+      .poll(
+        async () => {
+          const { rowCount } = await owner.query(
+            'SELECT 1 FROM pg_locks WHERE pid = $1 AND NOT granted',
+            [pid]
+          );
+          return rowCount;
+        },
+        { timeout: 750, interval: 10 }
+      )
+      .toBe(1);
+  } finally {
+    await rotation.query('ROLLBACK');
+  }
+  expect(await pending).toMatchObject({ grantId: grant, subject: account });
   const retry = await register();
   expect(TokenExchangeResponseSchema.parse(await retry.json()).delegation_id).toBe(id);
   await invalidGrant(await register({ cutoff: botDeadline + 1 }));
@@ -775,6 +834,7 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
   expect((await act(id, { operation: 'revoke', botRuntime })).status).toBe(204);
   expect(publish.mock.calls).toEqual([initialFeedBatch]);
   await invalidGrant(await act(id, { botRuntime }));
+  expect(await compareLiveLease()).toBeNull();
   await invalidGrant(await register());
 
   // With the Cloud Agent runtime selector off, a lease still stops; it cannot renew.
@@ -827,7 +887,9 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
     stoppedId,
   ]);
   expect(
-    (await app.query('SELECT * FROM uts.maintain_bot_runtime_delegations()')).rows
+    await withIdentityStore(db.url('uts_app_a'), context, store =>
+      maintainRows(store, 'bot_runtime_delegations')
+    )
   ).toContainEqual({ kind: 'bot_runtime_stops', deleted: 1 });
 
   const oldId = randomUUID();
@@ -1550,25 +1612,45 @@ describe('Cloud Agent runtime delegation', () => {
         "INSERT INTO uts.dpop_proofs (jkt, jti, expires_at) VALUES ($1, $2, now() - interval '1 second')",
         [proof, id]
       );
-      const statements: string[] = [];
-      await withIdentityStore(db.url('uts_app_a'), context, async store => {
-        const rows = store.rows.bind(store);
-        vi.spyOn(store, 'rows').mockImplementation((query, schema) => {
-          statements.push(query.text);
-          return rows(query, schema);
-        });
-        await runMaintenance(store, { runtimeDelegations });
-      });
-      expect(statements.some(text => text.includes('maintain_runtime_delegations'))).toBe(
-        runtimeDelegations
+      await withIdentityStore(db.url('uts_app_a'), context, store =>
+        runMaintenance(store, { runtimeDelegations })
       );
-      expect(statements.some(text => text.includes('maintain_oauth_rows'))).toBe(true);
       const left = await owner.query('SELECT 1 FROM uts.runtime_delegations WHERE id = $1', [id]);
       expect(left.rowCount).toBe(runtimeDelegations ? 0 : 1);
       const proofs = await owner.query('SELECT 1 FROM uts.dpop_proofs WHERE jti = $1', [id]);
       expect(proofs.rowCount).toBe(0);
     }
   );
+
+  it('matches legacy personal cleanup while an expired lease is locked', async () => {
+    await owner.query('DELETE FROM uts.runtime_delegations WHERE deadline <= now()');
+    const app = await db.connect('uts_app_b');
+    for (const legacy of [true, true, false]) {
+      const [held, eligible] = [await issue(), await issue()];
+      const ids = [held.id, eligible.id];
+      await owner.query('UPDATE uts.runtime_delegations SET deadline = now() WHERE id = ANY($1)', [
+        ids,
+      ]);
+      await owner.query('BEGIN');
+      try {
+        await owner.query('SELECT 1 FROM uts.runtime_delegations WHERE id = $1 FOR UPDATE', [
+          held.id,
+        ]);
+        const steps = legacy
+          ? (await app.query('SELECT * FROM uts.maintain_runtime_delegations()')).rows
+          : await maintainRows(new IdentityStore(app), 'runtime_delegations');
+        expect(steps).toEqual([{ kind: 'runtime_delegations', deleted: 1 }]);
+        const { rows } = await owner.query(
+          'SELECT id FROM uts.runtime_delegations WHERE id = ANY($1)',
+          [ids]
+        );
+        expect(rows).toEqual([{ id: held.id }]);
+      } finally {
+        await owner.query('ROLLBACK');
+        await owner.query('DELETE FROM uts.runtime_delegations WHERE id = ANY($1)', [ids]);
+      }
+    }
+  });
 
   it('serves no Cloud Agent delegation surface and runs no SQL while the selector is off', async () => {
     const off = await exchange(subjectScope, undefined, kid, cachedBundle, false);

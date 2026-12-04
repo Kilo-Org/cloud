@@ -268,7 +268,7 @@ export function identityStoreThirdParty(store: IdentityStore): ThirdPartyStore {
           .innerJoin(accounts, eq(accounts.id, browserSessions.accountId))
           .leftJoin(consents, eq(consents.accountId, browserSessions.accountId))
           .where(and(
-            eq(browserSessions.tokenHash, sessionTokenHash),
+            sql`${browserSessions.tokenHash} = ${sessionTokenHash}`,
             eq(browserSessions.status, 'active'),
             gt(browserSessions.idleExpiresAt, sql`now()`),
             gt(browserSessions.expiresAt, sql`now()`),

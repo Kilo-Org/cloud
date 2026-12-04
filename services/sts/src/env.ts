@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { BundleDO } from './dos/BundleDO';
 import type { DenialDO } from './dos/DenialDO';
 import type { DeployTokenDO } from './dos/DeployTokenDO';
+import type { GithubAppTokenDO } from './dos/GithubAppTokenDO';
 import type { LeaseDO } from './dos/LeaseDO';
 import type { RefresherDO } from './dos/RefresherDO';
 import type { SignerDO } from './dos/SignerDO';
@@ -190,6 +191,7 @@ export type Env = {
   STS_TOKEN_KEY_SET_DO: DurableObjectNamespace<TokenKeySetDO>;
   STS_LEASE_DO: DurableObjectNamespace<LeaseDO>;
   STS_DEPLOY_TOKEN_DO: DurableObjectNamespace<DeployTokenDO>;
+  STS_GITHUB_APP_TOKEN_DO: DurableObjectNamespace<GithubAppTokenDO>;
   AUDIT_QUEUE: Queue;
 };
 

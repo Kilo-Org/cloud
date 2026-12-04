@@ -8,6 +8,7 @@ import { parse } from 'yaml';
 import { DEPLOY_TOKEN_ACCOUNT_MAX_OUTSTANDING, type CloudflareDeployPins } from '../constants';
 import { sha256Base64Url } from '../crypto/hash';
 import {
+  GITHUB_APP_TOKEN_GRANT,
   PolicySchema,
   RegistrationSchema,
   cloudflareDeployGrant,
@@ -51,6 +52,15 @@ function dynamicKey(entry: DynamicGrant): string {
   }
   if (entry.grant === MIGRATION_RUN_GRANT) {
     return entry.grant;
+  }
+  if (entry.grant === GITHUB_APP_TOKEN_GRANT) {
+    const repositories = [...entry.repositories].sort().join('+');
+    const permissions = Object.entries(entry.permissions)
+      .map(([name, level]) => `${name}:${level}`)
+      .sort()
+      .join('+');
+    const perRun = entry.maxPerRun === undefined ? '' : `:run${entry.maxPerRun}`;
+    return `${entry.grant}:${entry.installation}:${entry.maxPerHour}:${repositories}:${permissions}${perRun}`;
   }
   const short = (ids: string[]) =>
     [...ids]
@@ -117,7 +127,11 @@ function canonicalIdentity(policy: Policy): string {
         identity.repoContextRef === undefined
           ? ''
           : `|repo-context-ref:${identity.repoContextRef.callerWorkflowRef}`;
-      return `github-oidc|${identity.repository}|${identity.repositoryId}|${identity.repositoryOwnerId}|${identity.environment ?? ''}|${sortedList(identity.refs)}|${sortedList(identity.jobWorkflowRefs)}|${sortedList(identity.events)}${identity.legacySubject === true ? '|legacy-subject' : ''}${identity.directWorkflow === true ? '|direct-workflow' : ''}${repoContextRef}${overrides}`;
+      const callerWorkflowRefs =
+        identity.callerWorkflowRefs === undefined
+          ? ''
+          : `|caller-workflows:${sortedList(identity.callerWorkflowRefs)}`;
+      return `github-oidc|${identity.repository}|${identity.repositoryId}|${identity.repositoryOwnerId}|${identity.environment ?? ''}|${sortedList(identity.refs)}|${sortedList(identity.jobWorkflowRefs)}|${sortedList(identity.events)}${identity.legacySubject === true ? '|legacy-subject' : ''}${identity.directWorkflow === true ? '|direct-workflow' : ''}${repoContextRef}${callerWorkflowRefs}${overrides}`;
     }
     case 'vercel-oidc':
       return `vercel-oidc|${identity.teamSlug}|${identity.teamId}|${identity.projectId}|${identity.projectName}|${sortedList(identity.environments.map(vercelEnvironmentKey))}`;

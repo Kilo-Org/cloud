@@ -48,6 +48,7 @@
       { "name": "STS_TOKEN_KEY_SET_DO", "class_name": "TokenKeySetDO" },
       { "name": "STS_LEASE_DO", "class_name": "LeaseDO" },
       { "name": "STS_DEPLOY_TOKEN_DO", "class_name": "DeployTokenDO" },
+      { "name": "STS_GITHUB_APP_TOKEN_DO", "class_name": "GithubAppTokenDO" },
       { "name": "LEGACY_PUSH_BUNDLE_DO", "class_name": "LegacyBundleReceiverDO" },
       { "name": "COMPAT_REFRESHER_DO", "class_name": "CompatRefresherDO" },
     ],
@@ -60,5 +61,6 @@
     { "tag": "v5", "new_sqlite_classes": ["DeployTokenDO"] },
     { "tag": "v6", "new_sqlite_classes": ["TokenKeySetDO"] },
     { "tag": "v7", "new_sqlite_classes": ["LegacyBundleReceiverDO", "CompatRefresherDO"] },
+    { "tag": "v8", "new_sqlite_classes": ["GithubAppTokenDO"] },
   ],
 }

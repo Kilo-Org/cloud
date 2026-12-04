@@ -2,6 +2,8 @@ import {
   AudienceSchema,
   CLOUDFLARE_DEPLOY_MAX_TTL_SECONDS,
   CLOUDFLARE_DEPLOY_MIN_TTL_SECONDS,
+  GithubAppPermissionMapSchema,
+  GithubRepositoryNameSchema,
   LEASE_GRANT_MAX_TTL_SECONDS,
   LEASE_MIN_TTL_SECONDS,
   LeaseGrantSchema,
@@ -33,7 +35,7 @@ const StableIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
 const NumericIdSchema = z.string().regex(/^[0-9]{1,20}$/);
 const RefSchema = z.string().regex(/^refs\/[A-Za-z0-9._/-]{1,200}$/);
 /** GitHub's own limits: an owner name of up to 39 characters, a repository name of up to 100. */
-const GithubRepositorySchema = z.string().regex(/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/);
+const GithubRepositorySchema = GithubRepositoryNameSchema;
 /** Plain names only, so the token's `sub` carries the name as written, with nothing escaped. */
 const GithubEnvironmentSchema = z.string().regex(/^[A-Za-z0-9._-]{1,255}$/);
 /**
@@ -132,6 +134,12 @@ export const GithubIdentitySchema = z.strictObject({
   events: GithubEventListSchema,
   /** Require the listed workflow to run directly, not as or through a reusable workflow. */
   directWorkflow: z.literal(true).optional(),
+  /**
+   * The top-level workflows whose runs may call a listed `jobWorkflowRefs` entry: the token's
+   * `workflow_ref` must equal one of them. For a directly dispatched workflow the two are the
+   * same file. Absent: any caller on a listed ref may use the policy.
+   */
+  callerWorkflowRefs: z.array(JobWorkflowRefSchema).min(1).max(32).optional(),
   /** Replaces `events` for the named entries in `jobWorkflowRefs`. */
   jobWorkflowEvents: z.record(JobWorkflowRefSchema, GithubEventListSchema).optional(),
   /** Accept GitHub's default (name-only) subject too; see `GITHUB_LEGACY_SUBJECT_REPOSITORY`. */
@@ -503,6 +511,52 @@ export const CloudflareDeployGrantSchema = z.strictObject({
 
 export type CloudflareDeployGrant = z.infer<typeof CloudflareDeployGrantSchema>;
 
+export const GITHUB_APP_TOKEN_GRANT = 'github-app-token';
+
+/** The most mints a grant may allow per hour, and per GitHub run attempt under `maxPerRun`. */
+export const GITHUB_APP_TOKEN_MAX_PER_HOUR_CEILING = 12;
+export const GITHUB_APP_TOKEN_MAX_PER_RUN_CEILING = 64;
+
+/** The GitHub App installations STS signs for, by the name a policy uses. */
+export const GITHUB_APP_INSTALLATION_NAMES = ['kilo-maintainer'] as const;
+export type GithubAppInstallationName = (typeof GITHUB_APP_INSTALLATION_NAMES)[number];
+
+/**
+ * A permission whose `write` level lets its holder create a credential or grant that outlives the
+ * one-hour token (API-token and secret stores, member and role administration, account keys), so
+ * no grant may ask for it. Reads of these names are allowed.
+ */
+export const FORBIDDEN_GITHUB_APP_WRITE_PERMISSIONS: readonly string[] = [
+  'administration',
+  'dependabot_secrets',
+  'gpg_keys',
+  'keys',
+  'members',
+  'organization_administration',
+  'organization_custom_roles',
+  'organization_secrets',
+  'organization_user_blocking',
+  'secrets',
+];
+
+/**
+ * One GitHub App installation-token grant: the installation STS signs for, the exact repositories
+ * the token may reach and the exact permissions it may carry. A caller may request a subset,
+ * never more, and GitHub caps the token's life at one hour. No wildcard is expressible: the
+ * repository list is explicit and the permission names come from GitHub's own list.
+ */
+export const GithubAppTokenGrantSchema = z.strictObject({
+  grant: z.literal(GITHUB_APP_TOKEN_GRANT),
+  installation: z.enum(GITHUB_APP_INSTALLATION_NAMES),
+  repositories: z.array(GithubRepositoryNameSchema).min(1).max(32),
+  permissions: GithubAppPermissionMapSchema,
+  maxPerHour: z.number().int().min(1).max(GITHUB_APP_TOKEN_MAX_PER_HOUR_CEILING),
+  /** Counts each GitHub run attempt instead, and allows it this many mints per hour. */
+  maxPerRun: z.number().int().min(1).max(GITHUB_APP_TOKEN_MAX_PER_RUN_CEILING).optional(),
+});
+
+export type GithubAppTokenGrant = z.infer<typeof GithubAppTokenGrantSchema>;
+
 /**
  * The grant of a trigger-only policy (design Q64a): its GitHub job may start a migration run
  * through the migration proxy, which asks `attestGithubRun`, and nothing else. No other field: the
@@ -515,6 +569,7 @@ export type MigrationRunGrant = z.infer<typeof MigrationRunGrantSchema>;
 const DynamicGrantSchema = z.discriminatedUnion('grant', [
   LeaseDynamicGrantSchema,
   CloudflareDeployGrantSchema,
+  GithubAppTokenGrantSchema,
   MigrationRunGrantSchema,
 ]);
 
@@ -544,6 +599,13 @@ export function cloudflareDeployGrant(policy: Policy): CloudflareDeployGrant | u
   );
 }
 
+/** The policy's GitHub App installation-token entry, or undefined when it lists none. */
+export function githubAppTokenGrant(policy: Policy): GithubAppTokenGrant | undefined {
+  return policy.dynamic.find(
+    (entry): entry is GithubAppTokenGrant => entry.grant === GITHUB_APP_TOKEN_GRANT
+  );
+}
+
 export type SecretAliases = Readonly<Record<string, string>>;
 
 /** Grants for one STS environment or one non-production Vercel target. */
@@ -570,7 +632,7 @@ export const PolicySchema = z.strictObject({
    */
   dynamic: z
     .array(DynamicGrantSchema)
-    .max(LeaseGrantSchema.options.length + 2)
+    .max(LeaseGrantSchema.options.length + 3)
     .default([]),
   environmentGrants: z
     .partialRecord(
@@ -683,6 +745,10 @@ function dynamicProblems(policy: Policy, pins: CloudflareDeployPins): string[] {
       problems.push(...cloudflareDeployProblems(policy, entry, pins));
       continue;
     }
+    if (entry.grant === GITHUB_APP_TOKEN_GRANT) {
+      problems.push(...githubAppTokenProblems(policy, entry));
+      continue;
+    }
     if (entry.grant === MIGRATION_RUN_GRANT) {
       problems.push(...migrationRunProblems(policy));
       continue;
@@ -701,6 +767,44 @@ function dynamicProblems(policy: Policy, pins: CloudflareDeployPins): string[] {
     }
     if (entry.grant === 'replica-read' && policy.identity.kind !== 'worker-binding') {
       problems.push('dynamic replica-read is only for a worker-binding policy');
+    }
+  }
+  return problems;
+}
+
+/**
+ * A GitHub App installation-token grant serves only a GitHub job bound to a protected GitHub
+ * environment on `main`: the token can write where the App is installed, so the same main-only
+ * gate as every deploy grant applies in every STS environment. No grant may hold a permission
+ * whose write level can mint or grant a credential that outlives the one-hour token, and every
+ * list is explicit (the schema refuses a wildcard).
+ */
+function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): string[] {
+  const problems: string[] = [];
+  const { identity } = policy;
+  if (identity.kind !== 'github-oidc') {
+    problems.push(`dynamic ${GITHUB_APP_TOKEN_GRANT} is only for a github-oidc policy`);
+  } else {
+    if (identity.environment === undefined) {
+      problems.push(
+        `a github-oidc policy with dynamic ${GITHUB_APP_TOKEN_GRANT} must bind identity.environment`
+      );
+    }
+    if (identity.refs.length !== 1 || identity.refs[0] !== GITHUB_PRODUCTION_REF) {
+      problems.push(
+        `a github-oidc policy with dynamic ${GITHUB_APP_TOKEN_GRANT} accepts only ${GITHUB_PRODUCTION_REF}`
+      );
+    }
+  }
+  if (hasDuplicates(entry.repositories)) {
+    problems.push(`dynamic ${GITHUB_APP_TOKEN_GRANT}: repositories contains a duplicate`);
+  }
+  const permissions: Readonly<Record<string, 'read' | 'write'>> = entry.permissions;
+  for (const [name, level] of Object.entries(permissions)) {
+    if (level === 'write' && FORBIDDEN_GITHUB_APP_WRITE_PERMISSIONS.includes(name)) {
+      problems.push(
+        `dynamic ${GITHUB_APP_TOKEN_GRANT}: permission ${name} at write can outlive the token`
+      );
     }
   }
   return problems;
@@ -937,6 +1041,12 @@ function githubProblems(policy: Policy, identity: GithubIdentity): string[] {
   if (hasDuplicates(identity.jobWorkflowRefs)) {
     problems.push('identity.jobWorkflowRefs contains a duplicate');
   }
+  if (
+    identity.callerWorkflowRefs !== undefined &&
+    hasDuplicates(identity.callerWorkflowRefs)
+  ) {
+    problems.push('identity.callerWorkflowRefs contains a duplicate');
+  }
   if (hasDuplicates(identity.events)) problems.push('identity.events contains a duplicate');
   if (identity.jobWorkflowEvents !== undefined) {
     const overrides = Object.entries(identity.jobWorkflowEvents);
@@ -986,6 +1096,22 @@ function githubProblems(policy: Policy, identity: GithubIdentity): string[] {
     problems.push('a github-oidc policy that accepts workflow_run cannot grant production');
   }
   const workflowPrefix = `${identity.repository}/.github/workflows/`;
+  if (identity.callerWorkflowRefs !== undefined) {
+    if (identity.repoContextRef !== undefined || identity.directWorkflow === true) {
+      problems.push(
+        'identity.callerWorkflowRefs cannot be combined with repoContextRef or directWorkflow'
+      );
+    }
+    for (const entry of identity.callerWorkflowRefs) {
+      if (!entry.startsWith(workflowPrefix)) {
+        problems.push(`caller workflow ${entry} is not a workflow file of ${identity.repository}`);
+      }
+      const ref = entry.slice(entry.indexOf('@') + 1);
+      if (!identity.refs.includes(ref)) {
+        problems.push(`caller workflow ${entry} runs on a ref that identity.refs does not list`);
+      }
+    }
+  }
   if (identity.repoContextRef !== undefined) {
     if (identity.directWorkflow === true) {
       problems.push('identity.repoContextRef cannot be combined with directWorkflow');

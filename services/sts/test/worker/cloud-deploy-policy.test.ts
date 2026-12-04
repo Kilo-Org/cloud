@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { resolveWorkloadSecrets, type FolderCopy } from '../../src/bundle/resolve';
+import { IdentityVerifier } from '../../src/identity/verify';
 import { policyIndex } from '../../src/policy';
 import { loadPolicies } from '../../src/policy/load';
 import { bundleFolder, Q71_CLOUDFLARE_DEPLOY_CARVE_OUT } from '../../src/policy/schema';
+import { createProvider, providerFetch, signToken } from './support';
 
 const DEPLOY_WORKERS = 'Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main';
 const RUNTIME_PUBLISH =
@@ -325,4 +327,74 @@ dynamic:
     // The shipped set fits: 2 x 40 + bouncer 2 + runtime 1 + catalog 1 in production.
     expect(policyIndex.has('ci-deploy-cloud')).toBe(true);
   });
+});
+
+describe('deploy-workers.yml caller pins', () => {
+  const STS_ISSUER = 'https://sts.test';
+  const GITHUB_ISSUER = 'https://token.actions.githubusercontent.com';
+  const WORKFLOWS = 'Kilo-Org/cloud/.github/workflows';
+
+  function claims(environment: string, caller: string): Record<string, string> {
+    return {
+      sub: `repo:Kilo-Org@201822503/cloud@1145038391:environment:${environment}`,
+      repository: 'Kilo-Org/cloud',
+      repository_id: '1145038391',
+      repository_owner_id: '201822503',
+      environment,
+      ref: 'refs/heads/main',
+      event_name: 'workflow_dispatch',
+      job_workflow_ref: DEPLOY_WORKERS,
+      workflow_ref: `${WORKFLOWS}/${caller}.yml@refs/heads/main`,
+      run_id: '4242',
+    };
+  }
+
+  it.each([
+    [
+      'ci-deploy-cloud',
+      'production',
+      'production',
+      ['deploy-production', 'worker-version-deploy', 'deploy-workers'],
+    ],
+    ['ci-deploy-cloud-staging', 'staging', 'staging', ['deploy-staging', 'deploy-workers']],
+  ] as const)(
+    'admits only the pinned callers of %s, and refuses any other workflow',
+    async (workload, stsEnvironment, githubEnvironment, callers) => {
+      expect(
+        policyIndex.get(stsEnvironment, workload)?.identity,
+        workload
+      ).toMatchObject({
+        callerWorkflowRefs: callers.map(caller => `${WORKFLOWS}/${caller}.yml@refs/heads/main`),
+      });
+      const github = await createProvider(GITHUB_ISSUER, STS_ISSUER);
+      const verifier = new IdentityVerifier({
+        policies: policyIndex.all(),
+        environment: stsEnvironment,
+        audience: STS_ISSUER,
+        fetch: providerFetch([github]).fetch,
+      });
+      for (const caller of callers) {
+        expect(
+          await verifier.verify(await signToken(github, claims(githubEnvironment, caller))),
+          caller
+        ).toMatchObject({ status: 'verified', workload });
+      }
+      for (const caller of ['stale-prs', 'ci', 'deploy-production-staging']) {
+        expect(
+          await verifier.verify(await signToken(github, claims(githubEnvironment, caller))),
+          caller
+        ).toMatchObject({
+          status: 'denied',
+          reason: 'identity_rejected',
+          subject: { actor: workload, claims: { caller_workflow: 'mismatch' } },
+        });
+      }
+      const { workflow_ref: _missing, ...withoutCaller } = claims(githubEnvironment, 'deploy-workers');
+      expect(await verifier.verify(await signToken(github, withoutCaller))).toMatchObject({
+        status: 'denied',
+        reason: 'identity_rejected',
+        subject: { actor: workload, claims: { caller_workflow: 'missing' } },
+      });
+    }
+  );
 });

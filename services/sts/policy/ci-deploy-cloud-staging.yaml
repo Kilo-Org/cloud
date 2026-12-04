@@ -14,6 +14,10 @@ identity:
   environment: staging
   refs: [refs/heads/main]
   jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main]
+  # deploy-staging.yml calls it; a manual dispatch with target_environment staging runs it itself.
+  callerWorkflowRefs:
+    - Kilo-Org/cloud/.github/workflows/deploy-staging.yml@refs/heads/main
+    - Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main
   events: [workflow_run, schedule, workflow_dispatch]
 secrets: []
 dynamic:

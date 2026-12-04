@@ -660,10 +660,9 @@ describe('UTS browser session routes', () => {
     // The released reservation lets the second callback finish the sign-in it just started.
     const retryTransaction = firstPair(retry.headers.getSetCookie()[0] ?? '');
     const { verifier: retryVerifier } = JSON.parse(
-      Buffer.from(
-        retryTransaction.slice(retryTransaction.indexOf('=') + 1),
-        'base64url'
-      ).toString('utf8')
+      Buffer.from(retryTransaction.slice(retryTransaction.indexOf('=') + 1), 'base64url').toString(
+        'utf8'
+      )
     ) as { verifier: string };
     const retryLocation = new URL(retry.headers.get('Location') ?? '');
     // Publication of the retry carries the predecessor handles into a retirement receipt.

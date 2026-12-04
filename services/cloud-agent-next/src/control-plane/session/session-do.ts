@@ -1678,7 +1678,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
 
   async admitDiscordRunStream(initialMessageId: string, binding: BotGrantBinding): Promise<string> {
     await this.initialized;
-    return this.enqueue(async () => {
+    return this.enqueue('admitDiscordRunStream', async () => {
       const bot = await this.botRuntime.read();
       if (
         !this.metadata?.auth.botRuntime ||

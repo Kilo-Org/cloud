@@ -58,7 +58,7 @@ export const organizationAIAdoptionRedisKey = (input: {
   endDate: string;
 }) =>
   redisKey(
-    `organization:ai-adoption:v1:${input.organizationId}:${input.startDate}:${input.endDate}`
+    `organization:ai-adoption:v2:${input.organizationId}:${input.startDate}:${input.endDate}`
   );
 
 /** Whether a user made a successful autocomplete request in November 2026; see `notifications.ts`. */

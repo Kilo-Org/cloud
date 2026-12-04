@@ -299,4 +299,100 @@ describe('validateStreamTicket', () => {
       error: 'Invalid ticket audience',
     });
   });
+
+  it.each(['abc', 'aaa.bbb', 'aaaa.bbbb.cccc'])(
+    'reports a value that is not a JWT as malformed: %s',
+    ticket => {
+      expect(validateStreamTicket(ticket, secret, 'cloud-agent-stream')).toEqual({
+        success: false,
+        error: 'Ticket malformed',
+      });
+    }
+  );
+
+  it('reports a ticket clipped after the second dot as malformed', () => {
+    const ticket = jwt.sign(
+      {
+        type: 'stream_ticket',
+        userId: 'user-1',
+        cloudAgentSessionId: 'session-1',
+      },
+      secret,
+      { algorithm: 'HS256', expiresIn: '1 minute', audience: 'cloud-agent-stream' }
+    );
+    const clipped = `${ticket.split('.').slice(0, 2).join('.')}.`;
+
+    expect(validateStreamTicket(clipped, secret, 'cloud-agent-stream')).toEqual({
+      success: false,
+      error: 'Ticket malformed',
+    });
+  });
+
+  it('reports a JWT header with a payload that is not JSON as malformed', () => {
+    const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+    const payload = Buffer.from('not json').toString('base64url');
+    const ticket = `${header}.${payload}.signature`;
+
+    expect(validateStreamTicket(ticket, secret, 'cloud-agent-stream')).toEqual({
+      success: false,
+      error: 'Ticket malformed',
+    });
+  });
+
+  it('reports a ticket signed with another secret as an invalid signature', () => {
+    const ticket = jwt.sign(
+      {
+        type: 'stream_ticket',
+        userId: 'user-1',
+        cloudAgentSessionId: 'session-1',
+      },
+      secret,
+      { algorithm: 'HS256', expiresIn: '1 minute', audience: 'cloud-agent-stream' }
+    );
+
+    expect(validateStreamTicket(ticket, 'another-secret', 'cloud-agent-stream')).toEqual({
+      success: false,
+      error: 'Invalid ticket signature',
+    });
+  });
+
+  it('reports a token with a disallowed algorithm as an invalid algorithm', () => {
+    const header = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url');
+    const payload = Buffer.from(
+      JSON.stringify({
+        type: 'stream_ticket',
+        userId: 'user-1',
+        cloudAgentSessionId: 'session-1',
+        exp: Math.floor(Date.now() / 1000) + 60,
+      })
+    ).toString('base64url');
+    const ticket = `${header}.${payload}.signature`;
+
+    expect(validateStreamTicket(ticket, secret, 'cloud-agent-stream')).toEqual({
+      success: false,
+      error: 'Invalid ticket algorithm',
+    });
+  });
+
+  it('reports a ticket that is not yet valid as not active', () => {
+    const ticket = jwt.sign(
+      {
+        type: 'stream_ticket',
+        userId: 'user-1',
+        cloudAgentSessionId: 'session-1',
+      },
+      secret,
+      {
+        algorithm: 'HS256',
+        notBefore: '1 hour',
+        expiresIn: '2 hours',
+        audience: 'cloud-agent-stream',
+      }
+    );
+
+    expect(validateStreamTicket(ticket, secret, 'cloud-agent-stream')).toEqual({
+      success: false,
+      error: 'Ticket not active',
+    });
+  });
 });

@@ -695,6 +695,7 @@ describe('/api/trpc with a UTS token', () => {
       sub: user.id,
       org: organization.id,
       scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+      sid: crypto.randomUUID(),
     });
 
     const response = await trpcBatch(['organizations.cloudAgentNext.getSession'], token);
@@ -735,6 +736,7 @@ describe('/api/trpc with a UTS token', () => {
       sub: user.id,
       client_id: KILO_EXTENSION_CLIENT_ID,
       scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+      sid: crypto.randomUUID(),
     };
     const personal = await fixture.token(claims);
     const organizationToken = await fixture.token({ ...claims, org: organization.id });
@@ -811,6 +813,8 @@ describe('/api/trpc with a UTS token', () => {
       const writeToken = await fixture.token({
         sub: user.id,
         scope: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+        client_id: KILO_EXTENSION_CLIENT_ID,
+        sid: crypto.randomUUID(),
       });
       expect((await trpcMutation(path, readToken)).status).toBe(403);
       expect((await trpcMutation(path, writeToken)).status).toBe(400);
@@ -826,7 +830,7 @@ describe('/api/trpc with a UTS token', () => {
     const fetch = jest.spyOn(globalThis, 'fetch');
     try {
       const response = await trpcMutation('activeSessions.createWebTicket', token);
-      expect(response.status).toBe(403);
+      expect(response.status).toBe(401);
       expect(fetch).not.toHaveBeenCalled();
     } finally {
       fetch.mockRestore();

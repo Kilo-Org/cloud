@@ -328,6 +328,13 @@ describe('kiloApiUtsProcedurePolicy', () => {
     ).toMatchObject({ scope: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite, organizationId });
   });
 
+  test('a declaration does not by itself admit an organization-bound credential', () => {
+    const path = 'organizations.cloudAgentNext.getSandboxStatus';
+    const policy = kiloApiUtsProcedurePolicy(calls('query', path), KILO_API_UTS_SCOPES.cloudAgentSessionsRead, crypto.randomUUID());
+    expect(policy).toMatchObject({ scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead });
+    expect(policy).not.toHaveProperty('organizationId');
+  });
+
   test('a personal procedure keeps no organization, so the gate refuses a signed one', () => {
     expect(
       kiloApiUtsProcedurePolicy(

@@ -17,7 +17,6 @@ import {
 } from '@kilocode/web-shared/lib/trpc/transport';
 import {
   KILO_API_UTS_MIXED_SCOPES,
-  KILO_API_UTS_SCOPES,
   type KiloApiUtsPolicy,
   type KiloApiUtsScope,
 } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
@@ -26,7 +25,10 @@ import { utsSignedOrganizationId } from './uts-signed-organization';
 
 // The root router uses TRPCMeta; tRPC erases it from its flattened procedure collection.
 function procedureMeta(path: string): TRPCMeta | undefined {
-  return rootRouter._def.procedures[path]?._def.meta as TRPCMeta | undefined;
+  const procedures = rootRouter._def.procedures;
+  return Object.hasOwn(procedures, path)
+    ? (procedures[path]?._def.meta as TRPCMeta | undefined)
+    : undefined;
 }
 
 /** The primary scope of each procedure that opts in to the UTS bearer transport. */
@@ -79,22 +81,10 @@ function invokePolicy(info: ControlPlaneRequestInfo | undefined): KiloApiUtsPoli
   };
 }
 
-/** The one procedure family whose input names an organization the credential may be bound to. */
-const TARGET_BOUND_ORGANIZATION_PREFIX = 'organizations.cloudAgentNext.';
-
 /** Whether every call of this request is a target-bound Cloud Agent organization procedure. */
 function kiloApiUtsProcedureIsTargetBound(info: ControlPlaneRequestInfo | undefined): boolean {
   const calls = info?.calls ?? [];
-  return (
-    calls.length > 0 &&
-    calls.every(
-      ({ path }) =>
-        path.startsWith(TARGET_BOUND_ORGANIZATION_PREFIX) &&
-        // The selected-organization pending scope has its own exact request and SSO gate.
-        KILO_API_UTS_PROCEDURE_SCOPES[path] !== KILO_API_UTS_SCOPES.cloudAgentPendingInteractionsRead &&
-        Object.hasOwn(KILO_API_UTS_PROCEDURE_SCOPES, path)
-    )
-  );
+  return calls.length > 0 && calls.every(({ path }) => procedureMeta(path)?.utsOrganizationBound === true);
 }
 
 /**
@@ -163,12 +153,13 @@ export async function kiloApiUtsRequestPolicy(
   info: ControlPlaneRequestInfo | undefined,
   authorization: string | null
 ) {
-  const isTargetBound = kiloApiUtsProcedureIsTargetBound(info);
   const token = extractBearerToken(authorization);
   return kiloApiUtsProcedurePolicy(
     info,
     token === null ? null : presentedUtsScope(token),
-    isTargetBound ? await utsSignedOrganizationId(authorization) : undefined
+    token !== null && kiloApiUtsProcedureIsTargetBound(info)
+      ? await utsSignedOrganizationId(authorization)
+      : undefined
   );
 }
 

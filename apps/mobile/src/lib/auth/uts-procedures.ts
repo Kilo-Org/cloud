@@ -9,8 +9,7 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'organizations.list': KILO_API_UTS_SCOPES.organizationsRead,
 } as const;
 
-/** The mobile link's opted-in procedures, grouped by the scope its grant holds.
- */
+/** The mobile link's opted-in procedures, grouped by the scope its grant holds. */
 export function mobileUtsProcedureScopes(): ReadonlyMap<string, ReadonlySet<string>> {
   const grantScopes = new Set<string>(MOBILE_SCOPES);
   const groups = new Map<string, Set<string>>();

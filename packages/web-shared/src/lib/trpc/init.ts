@@ -497,6 +497,8 @@ export type TRPCMeta = {
   adminAudit?: AdminAuditSpec;
   uts?: KiloApiUtsScope;
   utsAlternate?: KiloApiUtsScope;
+  /** The procedure compares its input organization with the verified token before access. */
+  utsOrganizationBound?: true;
 };
 
 // Avoid exporting the entire t-object

@@ -51,7 +51,7 @@ function launch(name: string, dir: string, bin: string, args: string[], env: Nod
   const trace = (chunk: Buffer) => {
     const text = chunk.toString().replace(/\x1b\[[\d;]*m/g, '');
     for (const line of text.split('\n')) {
-      const request = line.match(/POST (\/api\/internal\/uts\/sign-in\/resolve|\/internal\/accounts\/import) (\d{3})\b/);
+      const request = line.match(/\b(?:GET|POST) (\/(?:api\/internal\/uts\/sign-in\/resolve|internal\/accounts\/import|api\/auth\/uts\/(?:callback|session)|users\/(?:after-sign-in|continue)|organizations\/new))(?:\?\S*)? (\d{3})\b/);
       if (request) console.log(`${name} ${request[1]} ${request[2]}`);
       if (/"event":"uts\.(signin|subjects|internal)\./.test(line)) {
         const fields = line.match(/"(event|outcome|reason|failure|sqlState)":"[A-Za-z0-9_.-]+"/g);
@@ -184,12 +184,13 @@ async function open(page: Page, identity: Identity) {
     waitUntil: 'domcontentloaded',
     timeout: 60_000,
   });
+  const name = identity.provider === 'google' ? 'Continue with Google' : 'Continue with LinkedIn';
   const [callback] = await Promise.all([
     page.waitForResponse(response => {
       const url = new URL(response.url());
       return url.origin === uts && url.pathname === `/signin/oauth/${identity.provider}/callback`;
     }),
-    page.getByRole('link', { name: identity.provider === 'google' ? 'Continue with Google' : 'Continue with LinkedIn' }).click(),
+    page.getByRole('link', { name }).click({ noWaitAfter: true }),
   ]);
   assert.equal(tokenExchanges, prior + 1, 'real Worker exchanged the fixture provider code');
   return callback.status();
@@ -386,9 +387,11 @@ try {
         assert(![...seen].some(path => path.startsWith('/users/move-account') || path.startsWith('/signin/guided')));
         console.log(`PASS ${label}`);
       } catch (error) {
+        const operation =
+          error instanceof Error ? error.message.match(/^[a-zA-Z]+\.[a-zA-Z]+:/)?.[0] : undefined;
         const kind = error instanceof Error ? error.name : 'Error';
         failed += 1;
-        console.error(`FAIL ${label} (${kind}); ${responses.join(', ')}`);
+        console.error(`FAIL ${label} (${kind}${operation ? ` ${operation}` : ''}); ${responses.join(', ')}`);
       } finally {
         await context.close();
       }
@@ -428,7 +431,7 @@ try {
       assert.equal(new URL(message.link).origin, uts);
       await page.goto(message.link);
       await openProtectedPage(page, context, linkedinId, () =>
-        page.getByRole('button', { name: /^Sign in as / }).click()
+        page.getByRole('button', { name: /^Sign in as / }).click({ noWaitAfter: true })
       );
     });
     assert.equal(failed, 0, 'all browser scenarios passed');

@@ -750,6 +750,132 @@ describe('organization Bitbucket router', () => {
     expect(mockDisconnect).not.toHaveBeenCalled();
   });
 
+  it('rejects every integration mutation for an admin and reports canManage false', async () => {
+    const integration = await insertStaticIntegration(organization.id, owner.id);
+    const admin = await insertTestUser();
+    await db.insert(organization_memberships).values({
+      organization_id: organization.id,
+      kilo_user_id: admin.id,
+      role: 'admin',
+    });
+    const caller = await createCallerForUser(admin.id);
+    const refusal = {
+      code: 'UNAUTHORIZED',
+      message: 'You do not have the required organizational role to access this feature',
+    };
+
+    await expect(
+      caller.organizations.bitbucket.connect({
+        organizationId: organization.id,
+        accessToken: 'ATCT-admin-secret',
+      })
+    ).rejects.toMatchObject(refusal);
+    await expect(
+      caller.organizations.bitbucket.replaceToken({
+        organizationId: organization.id,
+        integrationId: integration.id,
+        accessToken: 'ATCT-admin-secret',
+      })
+    ).rejects.toMatchObject(refusal);
+    await expect(
+      caller.organizations.bitbucket.refreshRepositories({
+        organizationId: organization.id,
+        integrationId: integration.id,
+      })
+    ).rejects.toMatchObject(refusal);
+    await expect(
+      caller.organizations.bitbucket.disconnect({
+        organizationId: organization.id,
+        integrationId: integration.id,
+      })
+    ).rejects.toMatchObject(refusal);
+    await expect(
+      caller.organizations.bitbucket.selectWorkspace({
+        organizationId: organization.id,
+        workspaceUuid: WORKSPACE_UUID,
+        workspaceSlug: 'acme',
+      })
+    ).rejects.toMatchObject(refusal);
+    await expect(
+      caller.organizations.bitbucket.getStatus({ organizationId: organization.id })
+    ).resolves.toMatchObject({ canManage: false });
+
+    expect(mockConnect).not.toHaveBeenCalled();
+    expect(mockRotate).not.toHaveBeenCalled();
+    expect(mockDisconnect).not.toHaveBeenCalled();
+  });
+
+  const ROLE_REFUSAL = {
+    code: 'UNAUTHORIZED',
+    message: 'You do not have the required organizational role to access this feature',
+  };
+
+  it.each([
+    ['owner', true],
+    ['admin', false],
+    ['billing_manager', true],
+    ['member', false],
+  ] as const)('lets a %s manage the integration: %s', async (role, allowed) => {
+    const user = await insertTestUser();
+    await db.insert(organization_memberships).values({
+      organization_id: organization.id,
+      kilo_user_id: user.id,
+      role,
+    });
+    const caller = await createCallerForUser(user.id);
+
+    await expect(
+      caller.organizations.bitbucket.getStatus({ organizationId: organization.id })
+    ).resolves.toMatchObject({ canManage: allowed });
+    // An unknown integration id separates the role gate from the work behind it.
+    await expect(
+      caller.organizations.bitbucket.disconnect({
+        organizationId: organization.id,
+        integrationId: crypto.randomUUID(),
+      })
+    ).rejects.toMatchObject(allowed ? { code: 'NOT_FOUND' } : ROLE_REFUSAL);
+    await expect(
+      caller.organizations.bitbucket.refreshRepositories({
+        organizationId: organization.id,
+        integrationId: crypto.randomUUID(),
+      })
+    ).rejects.toMatchObject(allowed ? { code: 'NOT_FOUND' } : ROLE_REFUSAL);
+  });
+
+  it.each([
+    ['owner', true],
+    ['admin', false],
+    ['billing_manager', true],
+  ] as const)(
+    'applies a parent organization %s role at the gate of a child organization',
+    async (role, allowed) => {
+      const parentOwner = await insertTestUser();
+      const parent = await createTestOrganization('Bitbucket Role Parent', parentOwner.id, 0);
+      const child = await createTestOrganization('Bitbucket Role Child', owner.id, 0);
+      await db
+        .update(organizations)
+        .set({ parent_organization_id: parent.id })
+        .where(eq(organizations.id, child.id));
+      const user = await insertTestUser();
+      await db.insert(organization_memberships).values({
+        organization_id: parent.id,
+        kilo_user_id: user.id,
+        role,
+      });
+      const caller = await createCallerForUser(user.id);
+
+      await expect(
+        caller.organizations.bitbucket.getStatus({ organizationId: child.id })
+      ).resolves.toMatchObject({ canManage: allowed });
+      await expect(
+        caller.organizations.bitbucket.disconnect({
+          organizationId: child.id,
+          integrationId: crypto.randomUUID(),
+        })
+      ).rejects.toMatchObject(allowed ? { code: 'NOT_FOUND' } : ROLE_REFUSAL);
+    }
+  );
+
   it('refuses Workspace Access Token issue to a platform admin without a membership', async () => {
     const integration = await insertStaticIntegration(organization.id, owner.id);
     const admin = await insertTestUser({ is_admin: true });

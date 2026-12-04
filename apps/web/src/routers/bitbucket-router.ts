@@ -13,6 +13,10 @@ import {
 } from '@/lib/integrations/resolve-owner';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  BITBUCKET_MANAGE_ROLES,
+  canManageBitbucket,
+} from '@/lib/integrations/platforms/bitbucket/manage-roles';
 
 const SelectWorkspaceInputSchema = z
   .object({
@@ -27,7 +31,7 @@ export const bitbucketRouter = createTRPCRouter({
     let canManage = true;
     if (input?.organizationId) {
       const role = await ensureOrganizationAccess(ctx, input.organizationId);
-      canManage = role === 'owner' || role === 'billing_manager';
+      canManage = canManageBitbucket(role);
     }
     const owner = resolveOwner(ctx, input?.organizationId);
     const status = await getBitbucketOAuthIntegrationStatus(owner, canManage);
@@ -78,7 +82,7 @@ export const bitbucketRouter = createTRPCRouter({
   selectWorkspace: baseProcedure
     .input(SelectWorkspaceInputSchema)
     .mutation(async ({ ctx, input }) => {
-      const owner = await resolveAuthorizedOwner(ctx, input.organizationId);
+      const owner = await resolveAuthorizedOwner(ctx, input.organizationId, BITBUCKET_MANAGE_ROLES);
       return selectBitbucketOAuthWorkspace({
         owner,
         kiloUserId: ctx.user.id,
@@ -88,7 +92,7 @@ export const bitbucketRouter = createTRPCRouter({
     }),
 
   disconnect: baseProcedure.input(optionalOrgInput).mutation(async ({ ctx, input }) => {
-    const owner = await resolveAuthorizedOwner(ctx, input?.organizationId);
+    const owner = await resolveAuthorizedOwner(ctx, input?.organizationId, BITBUCKET_MANAGE_ROLES);
     await disconnectBitbucketOAuthIntegration({ owner });
     return { success: true };
   }),

@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, test } from '@jest/globals';
-import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import { NextRequest } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { verifyOAuthState } from '@/lib/integrations/oauth-state';
 import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import { BITBUCKET_MANAGE_ROLES } from '@/lib/integrations/platforms/bitbucket/manage-roles';
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   BITBUCKET_CLIENT_ID: 'bitbucket-client-id',
@@ -68,7 +68,7 @@ describe('GET /api/integrations/bitbucket/connect', () => {
     expect(mockedEnsureMemberOrganizationAccess).toHaveBeenCalledWith(
       expect.objectContaining({ id: USER_ID }),
       ORGANIZATION_ID,
-      ORGANIZATION_BILLING_ROLES
+      BITBUCKET_MANAGE_ROLES
     );
   });
 });

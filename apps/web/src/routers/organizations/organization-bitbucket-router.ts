@@ -33,12 +33,15 @@ import { cleanupBitbucketCodeReviewerForIntegration } from '@/lib/integrations/p
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import {
   OrganizationIdInputSchema,
+  ensureMemberOrganizationAccess,
   ensureOrganizationAccess,
-  organizationBillingMemberProcedure,
-  organizationBillingProcedure,
+  resolveOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { platform_integrations } from '@kilocode/db/schema';
-import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
+import {
+  BITBUCKET_MANAGE_ROLES,
+  canManageBitbucket,
+} from '@/lib/integrations/platforms/bitbucket/manage-roles';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import {
   addAdminAuditMetadata,
@@ -59,7 +62,7 @@ function runBitbucketWrite<TResult>(
     ctx,
     {
       organizationId,
-      requiredRoles: ORGANIZATION_BILLING_ROLES,
+      requiredRoles: BITBUCKET_MANAGE_ROLES,
       action: 'organization.bitbucket.update',
       message: `Bitbucket: ${operation}`,
       metadata: { operation, ...metadata },
@@ -179,10 +182,30 @@ function rethrowBitbucketMutationError(error: unknown): never {
   throw error;
 }
 
+// Bitbucket writes answer the roles the status read reports as `canManage`
+// (BITBUCKET_MANAGE_ROLES), which is narrower than the shared billing
+// procedures: an admin is refused here as the clients already show.
+const bitbucketManageProcedure = baseProcedure
+  .input(OrganizationIdInputSchema)
+  .use(async ({ ctx, next, input }) => {
+    const organizationAccess = await resolveOrganizationAccess(ctx, input.organizationId, {
+      roles: BITBUCKET_MANAGE_ROLES,
+    });
+    return next({ ctx: { organizationAccess } });
+  });
+
+// Credential writes take a real membership: no staff admission stands in.
+const bitbucketManageMemberProcedure = baseProcedure
+  .input(OrganizationIdInputSchema)
+  .use(async ({ ctx, next, input }) => {
+    await ensureMemberOrganizationAccess(ctx.user, input.organizationId, BITBUCKET_MANAGE_ROLES);
+    return next();
+  });
+
 export const organizationBitbucketRouter = createTRPCRouter({
   getStatus: baseProcedure.input(OrganizationIdInputSchema).query(async ({ ctx, input }) => {
     const role = await ensureOrganizationAccess(ctx, input.organizationId);
-    const canManage = role === 'owner' || role === 'billing_manager';
+    const canManage = canManageBitbucket(role);
     const workspaceAccessTokenStatus = await getBitbucketWorkspaceAccessTokenStatus(
       input.organizationId
     );
@@ -200,7 +223,7 @@ export const organizationBitbucketRouter = createTRPCRouter({
     return oauthStatus ?? { ...workspaceAccessTokenStatus, canManage };
   }),
 
-  connect: organizationBillingMemberProcedure
+  connect: bitbucketManageMemberProcedure
     .input(ConnectInputSchema)
     .mutation(async ({ ctx, input }) => {
       try {
@@ -238,7 +261,7 @@ export const organizationBitbucketRouter = createTRPCRouter({
       }
     }),
 
-  replaceToken: organizationBillingMemberProcedure
+  replaceToken: bitbucketManageMemberProcedure
     .input(ReplaceTokenInputSchema)
     .mutation(async ({ ctx, input }) => {
       try {
@@ -253,7 +276,7 @@ export const organizationBitbucketRouter = createTRPCRouter({
       }
     }),
 
-  selectWorkspace: organizationBillingProcedure
+  selectWorkspace: bitbucketManageProcedure
     .input(SelectWorkspaceInputSchema)
     .mutation(({ ctx, input }) => {
       // Only a browser request through a UTS session carries the mint context.
@@ -283,7 +306,7 @@ export const organizationBitbucketRouter = createTRPCRouter({
       );
     }),
 
-  refreshRepositories: organizationBillingProcedure
+  refreshRepositories: bitbucketManageProcedure
     .input(ExistingIntegrationInputSchema)
     .mutation(async ({ ctx, input }) => {
       try {
@@ -321,7 +344,7 @@ export const organizationBitbucketRouter = createTRPCRouter({
       }
     }),
 
-  disconnect: organizationBillingProcedure
+  disconnect: bitbucketManageProcedure
     .input(ExistingIntegrationInputSchema)
     .mutation(({ ctx, input }) =>
       runBitbucketWrite(

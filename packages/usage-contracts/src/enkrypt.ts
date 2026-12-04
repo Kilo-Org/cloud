@@ -12,6 +12,9 @@ export const MAX_ENKRYPT_CREDITS_PER_CALL = 1_000;
 
 export const ENKRYPT_USAGE_WRITE_PATH = '/api/internal/enkrypt-usage/record';
 
+/** The `usage_model` dictionary's cap, which the gateway applies before publishing. */
+export const ENKRYPT_REQUESTED_MODEL_MAX_LENGTH = 256;
+
 /**
  * `ENKRYPT_DETECTOR_IDS` from `@kilocode/db/schema-types`, which this package cannot import;
  * `usage-record-contract-alignment.ts` checks that they match.
@@ -58,7 +61,7 @@ export const EnkryptUsageWriteSchema = z.strictObject({
    * The model id the client requested, lowercased. Optional so writes from a gateway deployed
    * before it stay valid; the ledger stores those without a requested model.
    */
-  requestedModel: z.string().min(1).optional(),
+  requestedModel: z.string().min(1).max(ENKRYPT_REQUESTED_MODEL_MAX_LENGTH).optional(),
   /** The request's project id. Optional like `requestedModel`. */
   projectId: z.string().min(1).nullable().optional(),
   /**

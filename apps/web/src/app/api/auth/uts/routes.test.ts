@@ -784,6 +784,10 @@ describe('UTS browser session routes', () => {
     uts.failNext('/token', 503, { error: 'temporarily_unavailable' });
     const retryable = await request();
     expect(retryable.status).toBe(503);
+    // A newer unclaimed conversion must not hide the claimed one from a fresh start.
+    browserSends(cookie);
+    const newer = await start(navigation(url, { cookie }));
+    expect(newer.status).toBe(303);
     await revokeWebSessions(owner.id);
     browserSends(cookie);
     const refused = await request();
@@ -926,6 +930,10 @@ describe('UTS browser session routes', () => {
       })
     );
     expect(retryable.status).toBe(503);
+    // A newer unclaimed conversion must not hide the claimed one from a fresh start.
+    browserSends(cookie);
+    const newer = await start(navigation(url, { cookie }));
+    expect(newer.status).toBe(303);
     await revokeWebSessions(owner.id);
     browserSends(cookie);
     // The abandoned callback is never called: the fresh start supersedes its reservation.

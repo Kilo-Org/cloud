@@ -296,22 +296,21 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
     let staleConversionReservation = false;
     if (authority !== undefined && browserReservationIsLive(authority)) {
       const reservation = browserReservation(authority);
-      const staleConversion = await readBrowserContinuationForAuthority(authority, 'conversion');
-      if (staleConversion !== undefined && reservation.kind === 'issue') {
-        const facts = staleConversion.facts;
-        const fact = (name: string): string | null => {
-          if (typeof facts !== 'object' || facts === null || !(name in facts)) return null;
-          const value = (facts as Record<string, unknown>)[name];
-          return typeof value === 'string' ? value : null;
-        };
-        const claimHash = fact('claim_hash');
-        // Release only this conversion's own claim: an unclaimed proof or an unrelated
-        // ordinary flow's reservation is left to its callback and normal lease handling.
-        if (
-          claimHash !== null &&
-          authority.reservation_hash !== null &&
-          claimHash === authority.reservation_hash
-        ) {
+      // Release only the conversion whose own claim this reservation is, selected in SQL so a
+      // newer unclaimed proof cannot hide it; anything else is left to its callback.
+      if (reservation.kind === 'issue' && authority.reservation_hash !== null) {
+        const claimedConversion = await readBrowserContinuationForAuthority(
+          authority,
+          'conversion',
+          authority.reservation_hash
+        );
+        if (claimedConversion !== undefined) {
+          const facts = claimedConversion.facts;
+          const fact = (name: string): string | null => {
+            if (typeof facts !== 'object' || facts === null || !(name in facts)) return null;
+            const value = (facts as Record<string, unknown>)[name];
+            return typeof value === 'string' ? value : null;
+          };
           const expected = fact('expected_subject');
           const webSessionId = fact('nextauth_web_session_id');
           const auth = await getUserFromSessionForCredentialIssuance();

@@ -714,7 +714,8 @@ export async function readBrowserContinuation(
 /** The live continuation of one kind stored for this browser authority, if any. */
 export async function readBrowserContinuationForAuthority(
   authority: Pick<BrowserAuthority, 'binding_hash' | 'generation'>,
-  kind: BrowserContinuation['kind']
+  kind: BrowserContinuation['kind'],
+  claimHash?: string
 ): Promise<BrowserContinuation | undefined> {
   const [row] = await db
     .select()
@@ -724,7 +725,10 @@ export async function readBrowserContinuationForAuthority(
         eq(web_browser_continuations.binding_hash, authority.binding_hash),
         eq(web_browser_continuations.generation, authority.generation),
         eq(web_browser_continuations.kind, kind),
-        gt(web_browser_continuations.expires_at, sql`now()`)
+        gt(web_browser_continuations.expires_at, sql`now()`),
+        ...(claimHash === undefined
+          ? []
+          : [sql`${web_browser_continuations.facts}->>'claim_hash' = ${claimHash}`])
       )
     )
     .orderBy(desc(web_browser_continuations.expires_at))

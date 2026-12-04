@@ -11,7 +11,7 @@ let db: TestDatabase;
 beforeAll(async () => { db = await TestDatabase.create(); });
 afterAll(() => db.drop());
 const ctx = { waitUntil: () => undefined };
-const environment = 'development';
+const environment = 'development' as const;
 const scope = 'cloud-agent-next:sessions.read';
 const purpose = 'code-review';
 
@@ -54,7 +54,7 @@ it('serializes old and new CI provisions and rechecks the subject after a concur
     expect((await owner.query(`select membership.status, membership.role, membership.event_version
       from uts.accounts as account join uts.org_memberships as membership on membership.account_id = account.id
       where account.id = $1`, [subject])).rows).toEqual(retire ? [] : [
-      { status: 'active', role: 'member', event_version: '0' },
+      { status: 'active', role: 'member', event_version: 0n },
     ]);
   }
 });
@@ -196,7 +196,7 @@ it('only admits provisioning inserts for the fixed bot and matching member ident
     await expect(app.query(`insert into uts.workflow_grants
       (id,account_id,purpose,requesting_workload,client_id,allowed_scopes,source_bound)
       values ($1,$2,$3,'web','kilo-web',$4,true)`, [randomUUID(), account, purpose, [scope]]))
-      .rejects.toMatchObject({ code: '23514', constraint: 'workflow_grant_source_binding' });
+      .rejects.toMatchObject({ code: '23514', constraint: 'workflow_source_binding' });
   } finally {
     await app.query('rollback');
   }

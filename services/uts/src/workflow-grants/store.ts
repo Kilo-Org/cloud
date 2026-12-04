@@ -176,7 +176,8 @@ export function identityStoreWorkflowGrants(store: IdentityStore): WorkflowGrant
   return {
     create: input => store.transaction(tx => createWorkflowGrant(tx, input, false)),
     mint: input => store.transaction<MintWorkflowTokenResult>(async tx => {
-      const { grantId, workload, scope, purposes, lifetimeSeconds } = input;
+      const { workload, scope, purposes, lifetimeSeconds } = input;
+      const grantId = input.grantId.toLowerCase();
       const [grant] = await tx.select({
         accountId: workflowGrants.accountId, orgId: workflowGrants.orgId, purpose: workflowGrants.purpose,
         requestingWorkload: workflowGrants.requestingWorkload, scopes: workflowGrants.allowedScopes,

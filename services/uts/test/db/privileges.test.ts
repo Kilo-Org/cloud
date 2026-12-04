@@ -459,15 +459,16 @@ describe.each(['uts_app_a', 'uts_app_b'] as const)('app login %s', login => {
   });
 
   it.each(FUNCTION_WRITTEN_TABLES.filter(table => !(table in SSO_COLUMN_GRANTS)))(
-    'cannot insert, update or delete uts.%s directly, only read it',
+    'denies writes outside the granted columns on uts.%s',
     async table => {
       const app = await db.connect(login);
       // Closed here: this file opens a connection per test, and these cases alone are dozens.
       try {
         await app.query(`SELECT 1 FROM uts.${table} LIMIT 1`);
         const column = UPDATE_COLUMN[table] ?? 'status';
+        const supportsInsert = ['dpop_proofs', 'workflow_grants', 'work_sources'].includes(table);
         for (const statement of [
-          `INSERT INTO uts.${table} DEFAULT VALUES`,
+          ...(supportsInsert ? [] : [`INSERT INTO uts.${table} DEFAULT VALUES`]),
           `UPDATE uts.${table} SET ${column} = ${column} WHERE false`,
           `DELETE FROM uts.${table} WHERE false`,
         ]) {

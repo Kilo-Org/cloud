@@ -1,3 +1,5 @@
+# O11Y_KILO_GATEWAY_CLIENT_SECRET stays for the previous deployment's rollback: the admin routes
+# became STS-only (#13678), and the reader no longer asks STS for it.
 workload: o11y
 environments:
   - staging

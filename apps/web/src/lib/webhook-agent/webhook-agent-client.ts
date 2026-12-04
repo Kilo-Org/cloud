@@ -191,12 +191,13 @@ export function webhookTriggersUnavailable(): TRPCError {
 
 /**
  * `WEBHOOK_AGENT_INGEST_SENDER_AUTH` (`service-sender-auth.ts`), the credential of every call to the
- * worker's `/api/*` routes: `legacy` sends the internal API secret in `x-internal-api-key`, as
- * before (also when unset); explicit `sts` sends only a `webhook-agent-ingest:internal.call` STS
- * token.
+ * worker's `/api/*` routes: Vercel production always sends only a
+ * `webhook-agent-ingest:internal.call` STS token. The switch governs the other deployments only:
+ * `legacy` sends the internal API secret in `x-internal-api-key`, as before (also when unset), and
+ * explicit `sts` sends the token.
  */
 const webhookAgentSender = resolveServiceSenderAuth({
-  auth: WEBHOOK_AGENT_INGEST_SENDER_AUTH,
+  auth: process.env.VERCEL_ENV === 'production' ? 'sts' : WEBHOOK_AGENT_INGEST_SENDER_AUTH,
   url: WEBHOOK_AGENT_URL,
   runtime: process.env,
 });

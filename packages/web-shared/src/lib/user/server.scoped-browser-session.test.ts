@@ -134,17 +134,6 @@ test('where UTS is selected the retired NextAuth cookie signs no browser in', as
   expect(mockGetServerSession).not.toHaveBeenCalled();
 });
 
-test('an initial binding does not authorize the retired credential for guided migration', async () => {
-  mockHeaders.mockResolvedValue(new Headers({ cookie: bindingOnly }));
-  mockReadBrowserAuthority.mockResolvedValue({
-    kind: 'initial',
-    authority: { ...row(), state: 'initial', family: null, user_id: null, credential_hash: null },
-  });
-  mockGetServerSession.mockResolvedValue({ kiloUserId: 'legacy-fixture' });
-  expect(await server.readLegacyMigrationSession()).toBeNull();
-  expect(mockGetServerSession).not.toHaveBeenCalled();
-});
-
 test('scoped legacy identity, pepper, and provenance come from primary authority and strict claims', async () => {
   const original = { ...row(), family: 'nextauth' as const };
   const user = defineTestUser({
@@ -190,6 +179,19 @@ test('scoped legacy identity, pepper, and provenance come from primary authority
   const calls = mockFindUserById.mock.calls;
   expect(calls.some(([id, conn]) => id === user.id && conn === db)).toBe(true);
 
+  const guidedWorkos = {
+    appOrganizationId: 'd63955f6-4253-4dd1-8977-71b147c46258',
+    workosOrganizationId: 'org_fixture',
+  };
+  for (const extras of [{ guidedMethodKey: 'a'.repeat(64) }, { guidedWorkos }]) {
+    await present(extras);
+    expect(await server.getBrowserSignInOrRedirect('/users/sign_in')).toEqual({
+      user,
+      authProvider: 'workos',
+      ssoSourceOrganizationId: 'fixture-sso-org',
+    });
+  }
+
   mockFindUserById.mockResolvedValueOnce({ ...user, web_session_pepper: 'rotated-pepper' });
   expect(await server.getUserFromSession()).toBeNull();
   mockFindUserById.mockResolvedValueOnce({
@@ -198,8 +200,17 @@ test('scoped legacy identity, pepper, and provenance come from primary authority
   });
   expect(await server.getUserFromSession()).toBeNull();
   mockFindUserById.mockClear();
-  await present({ sub: 'forged-subject', email: 'older@example.test' });
-  expect(await server.getUserFromSession()).toBeNull();
+  for (const extras of [
+    { guidedWorkos, sub: 'unrecognized-subject' },
+    { guidedMethodKey: 'invalid' },
+    { guidedWorkos: { ...guidedWorkos, appOrganizationId: 'invalid' } },
+  ]) {
+    await present(extras);
+    expect(await server.getUserFromAuth({ adminOnly: false })).toMatchObject({
+      user: null,
+      authFailedResponse: { status: 401 },
+    });
+  }
   await present({ webBridgeGeneration: 'aac859f3-d8bc-4236-9852-47a390534f43' });
   expect(await server.getUserFromSession()).toBeNull();
   expect(mockFindUserById).not.toHaveBeenCalled();

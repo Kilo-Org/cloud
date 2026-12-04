@@ -10,6 +10,7 @@ import {
   applyProviderSpecificLogic,
   applyReasoningDetailsTransform,
   getIgnoredProviders,
+  remainingOnlyProviders,
   removeModelsFallback,
   removeUnsupportedRequestServiceTier,
   withIgnoredProviders,
@@ -47,7 +48,7 @@ const USER_GATEWAY_TEST_ORDER = ['google-vertex', 'amazon-bedrock'];
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-pricing-config', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/lib/ai-gateway/custom-pricing-config'),
-  getCustomPricingConfig: jest.fn(async () => ({ free_models: [] })),
+  getCustomPricingConfig: jest.fn(async () => ({ free_models: [], expensive_models: [] })),
 }));
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-order-config', () => ({
@@ -1557,7 +1558,7 @@ describe('applyPreferredProvider', () => {
 
       applyPreferredProvider(config, model, request.body, true);
 
-      expect(request.body.provider).toEqual({ order: ['openai'] });
+      expect(request.body.provider).toEqual({ order: ['openai'], ignore: ['amazon-bedrock'] });
     }
   );
 
@@ -1571,7 +1572,7 @@ describe('applyPreferredProvider', () => {
   });
 
   it('does not set a provider order without a stored config', () => {
-    const model = 'openai/gpt-5.5';
+    const model = 'moonshotai/kimi-k3';
     const request = makeRequest(model);
 
     applyPreferredProvider(EMPTY_PREFERRED_PROVIDER_ORDER_CONFIG, model, request.body, true);
@@ -1636,12 +1637,12 @@ describe('applyPreferredProvider', () => {
     expect(request.body.provider).toEqual({ order: ['openai'], ignore: ['amazon-bedrock'] });
   });
 
-  it('does not ignore Amazon Bedrock for OpenAI models when the organization is a non-trial enterprise', () => {
+  it('ignores Amazon Bedrock for OpenAI models even when the organization is a non-trial enterprise', () => {
     const request = makeRequest('openai/gpt-5.5');
 
     applyPreferredProvider(config, 'openai/gpt-5.5', request.body, true);
 
-    expect(request.body.provider).toEqual({ order: ['openai'] });
+    expect(request.body.provider).toEqual({ order: ['openai'], ignore: ['amazon-bedrock'] });
   });
 
   it('does not ignore Amazon Bedrock for gpt-oss', () => {
@@ -1767,7 +1768,7 @@ describe('getIgnoredProviders', () => {
     ['anthropic/claude-opus-5', false, ['anthropic']],
     ['anthropic/claude-opus-5', true, []],
     ['openai/gpt-5.5', false, ['amazon-bedrock']],
-    ['openai/gpt-5.5', true, []],
+    ['openai/gpt-5.5', true, ['amazon-bedrock']],
     ['openai/gpt-oss-120b', false, []],
     ['moonshotai/kimi-k3', false, []],
   ] as const)(
@@ -1776,4 +1777,17 @@ describe('getIgnoredProviders', () => {
       expect(getIgnoredProviders(model, isNonTrialEnterprise)).toEqual(expected);
     }
   );
+});
+
+describe('remainingOnlyProviders', () => {
+  it.each([
+    ['no only list', undefined, ['amazon-bedrock'], null],
+    ['an empty only list', [], ['amazon-bedrock'], null],
+    ['an only list of ignored providers', ['amazon-bedrock'], ['amazon-bedrock'], []],
+    ['a non-canonical ignored slug', ['Amazon-Bedrock/fp8'], ['amazon-bedrock'], []],
+    ['another provider', ['amazon-bedrock', 'azure'], ['amazon-bedrock'], ['azure']],
+    ['nothing ignored', ['amazon-bedrock'], [], ['amazon-bedrock']],
+  ] as const)('with %s', (_name, only, ignored, expected) => {
+    expect(remainingOnlyProviders(only, ignored)).toEqual(expected);
+  });
 });

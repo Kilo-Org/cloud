@@ -1866,6 +1866,19 @@ jobs:
       - name: Run session-sync account database tests
         run: NODE_ENV=development pnpm drizzle migrate && pnpm --filter cloudflare-session-sync test:postgres
 
+  # Applies every pending UTS identity-store migration on each push to main, before CI can report
+  # success. The production deploy starts only from a successful main CI run, so a Worker or web
+  # release can never go live before the migrations of its commit; a failed apply fails CI, and
+  # with it the deploy. The called workflow binds the environment and reads the credential; this
+  # job only grants its permission ceiling. Dispatch `UTS production migrations` on main to read
+  # the ledger or to apply by hand.
+  uts-migrations:
+    if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/uts-production-migrations.yml
+
   # The UTS identity-store suite needs a Postgres server; the `test (cloudflare-uts)`
   # row of workspace-tests runs only the suites that need none. The image is
   # the release services/uts/scripts/local-db.sh pins, and the server keeps
@@ -1953,12 +1966,14 @@ jobs:
           CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE: postgres://uts_app_a:uts-fixture-app@127.0.0.1:5432/uts
           CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_PAT: postgres://uts_pat_a:uts-fixture-pat@127.0.0.1:5432/uts
           CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_REPLICA: postgres://uts_reader_a:uts-fixture-reader@127.0.0.1:5432/uts
+          CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_IMPORT: postgres://uts_import:uts-fixture-import@127.0.0.1:5432/uts
         run: |
           pnpm --filter cloudflare-uts db:migrate:local --apply
           docker exec -i "$UTS_PG_CONTAINER" psql -qX -v ON_ERROR_STOP=1 -U postgres -d uts <<'SQL'
           ALTER ROLE uts_app_a PASSWORD 'uts-fixture-app';
           ALTER ROLE uts_pat_a PASSWORD 'uts-fixture-pat';
           ALTER ROLE uts_reader_a PASSWORD 'uts-fixture-reader';
+          ALTER ROLE uts_import PASSWORD 'uts-fixture-import';
           SQL
           pnpm --filter cloudflare-uts test:issuance-receipts
 

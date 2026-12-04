@@ -8,6 +8,7 @@ bash scripts/local-db.sh up >/dev/null
 docker exec --interactive "$UTS_PG_CONTAINER" \
   psql --quiet --set ON_ERROR_STOP=1 --username postgres --dbname uts <<'SQL'
 ALTER ROLE uts_app_a PASSWORD 'uts-local-app';
+ALTER ROLE uts_import PASSWORD 'uts-local-import';
 ALTER ROLE uts_pat_a PASSWORD 'uts-local-pat';
 ALTER ROLE uts_reader_a PASSWORD 'uts-local-reader';
 INSERT INTO uts.accounts (id, primary_email)

@@ -260,6 +260,24 @@ export async function readAppliedPrefixLength(
   return appliedPrefixLength(migrations, await recordedChecksums(client));
 }
 
+async function assertOwnerDefaults(client: pg.Client, identityInstalled: boolean) {
+  const { rows } = await client.query<{ matches: boolean; global: boolean }>(`
+    SELECT defaclnamespace = 0 AS global,
+      (defaclobjtype = 'f' AND defaclacl::text = '{uts_owner=X/uts_owner}') AS matches
+    FROM pg_catalog.pg_default_acl
+    WHERE defaclrole = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = 'uts_owner')
+      AND (defaclnamespace = 0 OR defaclnamespace IN (
+        SELECT oid FROM pg_catalog.pg_namespace WHERE nspname IN ('uts', 'uts_read')
+      ))
+  `);
+  if (rows.some(row => !row.global)) {
+    throw new MigrationStateError('UTS owner per-schema default ACLs differ from the baseline');
+  }
+  if (rows.length > 1 || (rows[0]?.matches !== true && (identityInstalled || rows.length !== 0))) {
+    throw new MigrationStateError('UTS owner global default ACLs differ from the baseline');
+  }
+}
+
 /**
  * Applies the pending migrations under the migration lock. With `lockDeadline` (epoch
  * milliseconds) it waits for the lock only until then. `approvePending` sees the pending names
@@ -269,24 +287,20 @@ export async function applyMigrations(
   client: pg.Client,
   migrations: readonly Migration[],
   approvePending?: (names: readonly string[]) => boolean | Promise<boolean>,
-  lockDeadline?: number,
-  through?: string
+  lockDeadline?: number
 ): Promise<MigrationRun> {
   await takeLock(client, lockDeadline);
   try {
     const prefixLength = await readAppliedPrefixLength(client, migrations);
     const alreadyApplied = migrations.slice(0, prefixLength).map(({ name }) => name);
-    const end =
-      through === undefined
-        ? migrations.length
-        : migrations.findIndex(({ name }, index) => name === through && index >= prefixLength) + 1;
-    if (end === 0 && through !== undefined) {
-      throw new MigrationStateError('The selected migration is not pending');
-    }
-    const pending = migrations.slice(prefixLength, end);
+    const pending = migrations.slice(prefixLength);
     const approved = !approvePending || (await approvePending(pending.map(({ name }) => name)));
     if (!approved || pending.length === 0) {
       return { alreadyApplied, applied: [] };
+    }
+
+    if (migrations.some(({ name }) => name.endsWith(BASELINE_MARKER))) {
+      await assertOwnerDefaults(client, alreadyApplied.includes('0001_identity.sql'));
     }
 
     await client.query('CREATE SCHEMA IF NOT EXISTS uts_migrations');
@@ -319,7 +333,7 @@ export async function applyMigrations(
       }
     }
     const recorded = await recordedChecksums(client);
-    if (appliedPrefixLength(migrations, recorded) !== end) {
+    if (appliedPrefixLength(migrations, recorded) !== migrations.length) {
       throw new MigrationStateError('The migration ledger does not contain every migration');
     }
     return { alreadyApplied, applied: pending.map(({ name }) => name) };

@@ -12,7 +12,9 @@ import {
   RuntimeProxyAttestationAudienceSchema,
   verifyRuntimeProxyAttestation,
 } from '@kilocode/worker-utils/runtime-proxy-attestation';
-import { NextResponse } from 'next/server';
+import { IncomingMessage, ServerResponse } from 'node:http';
+import { Socket } from 'node:net';
+import { NextRequest, NextResponse } from 'next/server';
 import { headers } from 'next/headers';
 
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
@@ -77,10 +79,6 @@ import type {
   AdminNetworkRefusal,
 } from '@kilocode/web-shared/lib/admin/admin-network';
 import { z } from 'zod';
-import {
-  guidedWorkosBinding,
-  type GuidedWorkosBinding,
-} from '@kilocode/web-shared/lib/uts-bff/guided-method-key';
 import { v5 as uuidv5 } from 'uuid';
 import {
   isWebSessionCurrent,
@@ -225,7 +223,8 @@ function acceptsBrowserSessions(): boolean {
  */
 async function readSession(
   cookieHeader: string | null,
-  onVerifiedToken?: (token: Record<string, unknown>) => void
+  onVerifiedToken?: (token: Record<string, unknown>) => void,
+  requestHeaders?: Headers
 ): Promise<Session | null> {
   if (
     !acceptsBrowserSessions() ||
@@ -248,7 +247,20 @@ async function readSession(
       }
     : options;
   try {
-    return await getServerSession(selectedOptions);
+    if (requestHeaders === undefined) return await getServerSession(selectedOptions);
+    // NextAuth's one-argument overload reads ambient request headers and cookies. Give it
+    // the caller's captured snapshot instead, so a read that outlives the response never
+    // touches the request store that Next.js forbids inside `after()`.
+    const request = new NextRequest(NEXTAUTH_URL, { headers: requestHeaders });
+    const legacyRequest = Object.assign(new IncomingMessage(new Socket()), {
+      headers: Object.fromEntries(request.headers),
+      cookies: Object.fromEntries(request.cookies.getAll().map(({ name, value }) => [name, value])),
+    });
+    return await getServerSession(
+      legacyRequest,
+      new ServerResponse(legacyRequest),
+      selectedOptions
+    );
   } catch (error) {
     if (!isCookieValidationError(error)) throw error;
     warnExceptInTest(
@@ -271,14 +283,21 @@ function isCookieValidationError(error: unknown): boolean {
  * `exp` is when the presented session ends. It is captured for this read only; NextAuth still
  * encodes its rolling token internally, but this read sends no renewed cookie.
  */
-async function readSessionWithVerifiedExpiry(cookieHeader: string | null): Promise<{
+async function readSessionWithVerifiedExpiry(
+  cookieHeader: string | null,
+  requestHeaders?: Headers
+): Promise<{
   session: Session;
   expires: string;
 } | null> {
   let verifiedExp: unknown;
-  const session = await readSession(cookieHeader, token => {
-    verifiedExp = token.exp;
-  });
+  const session = await readSession(
+    cookieHeader,
+    token => {
+      verifiedExp = token.exp;
+    },
+    requestHeaders
+  );
   if (session === null) return null;
   if (typeof verifiedExp !== 'number' || !Number.isFinite(verifiedExp)) {
     throw new Error('NextAuth session read returned a session without a verified expiry');
@@ -516,8 +535,6 @@ type ScopedBrowserSession = {
   handle: string | null;
   ended?: 'none' | 'pending' | null;
   authProvider?: string;
-  guidedMethodKey?: string;
-  guidedWorkos?: GuidedWorkosBinding;
 };
 
 const ScopedLegacyClaims = z.strictObject({
@@ -527,12 +544,18 @@ const ScopedLegacyClaims = z.strictObject({
   authenticatedAt: z.int().nonnegative(),
   isNewUser: z.boolean(),
   authProvider: z.string(),
+  ssoSourceOrganizationId: z.string().optional(),
+  // Previously issued cookies may carry these claims; they no longer grant any authority.
   guidedMethodKey: z
     .string()
     .regex(/^[a-f0-9]{64}$/)
     .optional(),
-  guidedWorkos: guidedWorkosBinding.optional(),
-  ssoSourceOrganizationId: z.string().optional(),
+  guidedWorkos: z
+    .strictObject({
+      appOrganizationId: z.uuid(),
+      workosOrganizationId: z.string().min(1).max(255),
+    })
+    .optional(),
   iat: z.int(),
   exp: z.int(),
   jti: z.string(),
@@ -624,8 +647,6 @@ async function resolveScopedBrowserSession(
     expires: new Date(current.expires_at).toISOString(),
     handle: null,
     authProvider: token.data.authProvider,
-    guidedMethodKey: token.data.guidedMethodKey,
-    guidedWorkos: token.data.guidedWorkos,
   };
 }
 
@@ -1059,6 +1080,8 @@ export async function getUserFromAuth(opts: RequiredPermissions): Promise<GetAut
   return result;
 }
 
+type SessionReadOptions = { includeVerifiedExpiry?: true; requestHeaders?: Headers };
+
 /**
  * Reads the browser session only. A request that presents a credential is
  * refused, never downgraded to its session, because these callers mint or
@@ -1071,14 +1094,14 @@ export async function getUserFromAuth(opts: RequiredPermissions): Promise<GetAut
  */
 async function resolveSessionOnly(
   opts: RequiredPermissions,
-  includeVerifiedExpiry = false
+  options?: SessionReadOptions
 ): Promise<GetAuthResponse & { verifiedExpiresAt?: string }> {
-  const headersList = await headers();
+  const headersList = options?.requestHeaders ?? (await headers());
   if (authViaTokenFromHeaders(headersList)) {
     return authError(401, 'Unauthorized', '?');
   }
 
-  return resolveUserFromSession(opts, db, headersList.get('cookie'), includeVerifiedExpiry);
+  return resolveUserFromSession(opts, db, headersList.get('cookie'), options);
 }
 
 /**
@@ -1109,30 +1132,10 @@ function requestProof(
   };
 }
 
-export async function getUserFromSessionForCredentialIssuance(options?: {
-  includeVerifiedExpiry: true;
-}): Promise<GetAuthResponse & { verifiedExpiresAt?: string }> {
-  return resolveSessionOnly({ adminOnly: false }, options?.includeVerifiedExpiry);
-}
-
-/** The login time and method come from the same live legacy browser credential. */
-export async function readLegacyMigrationSession() {
-  const requestHeaders = await headers();
-  if (authViaTokenFromHeaders(requestHeaders)) return null;
-  const scoped = await resolveScopedBrowserSession(
-    { adminOnly: false },
-    db,
-    requestHeaders.get('cookie')
-  );
-  if (scoped === null) return null;
-  throwIfSessionCheckUnavailable(scoped.auth);
-  if (scoped.family !== 'nextauth' || !scoped.auth.user) return null;
-  return {
-    auth: scoped.auth,
-    provider: scoped.authProvider,
-    methodKey: scoped.guidedMethodKey,
-    workos: scoped.guidedWorkos,
-  };
+export async function getUserFromSessionForCredentialIssuance(
+  options?: SessionReadOptions
+): Promise<GetAuthResponse & { verifiedExpiresAt?: string }> {
+  return resolveSessionOnly({ adminOnly: false }, options);
 }
 
 /**
@@ -1644,7 +1647,6 @@ async function resolveKiloApiBearer(
       verified.headers
     );
   }
-  // The verifier has no STS issuer and no PAT port, so a success is a UTS user token.
   if (verified.credential !== 'access_token' || verified.caller.kind !== 'user') {
     return bearerGateRefusal(
       401,
@@ -1656,7 +1658,8 @@ async function resolveKiloApiBearer(
   if (uts.refuseVerified === true) {
     return utsInsufficientScope('procedure_not_allowed', verifierState.resource, null);
   }
-  const { subject, org, actor, sessionId } = verified.caller;
+  const { subject, org, sessionId, clientId, actor } = verified.caller;
+  const { claims } = verified;
   const mcpCall = uts.scope === KILO_API_MCP_CALL_SCOPE;
   const mcpRead = uts.scope === KILO_API_MCP_READ_SCOPE;
   const mcpDelegation = mcpCall || mcpRead;
@@ -1664,15 +1667,15 @@ async function resolveKiloApiBearer(
     uts.runtimeActor !== undefined
       ? actor?.sub === uts.runtimeActor &&
         actor.act === undefined &&
-        verified.caller.clientId === uts.runtimeActor &&
-        verified.claims.req === uts.runtimeActor &&
-        verified.claims.workflow_grant === true &&
-        verified.claims.workflow_root !== undefined
+        clientId === uts.runtimeActor &&
+        claims.req === uts.runtimeActor &&
+        claims.workflow_grant === true &&
+        claims.workflow_root !== undefined
       : mcpDelegation
         ? actor?.sub === UTS_TOKEN_EXCHANGE_ACTOR &&
           actor.client_id === undefined &&
           actor.act === undefined &&
-          verified.claims.req === UTS_TOKEN_EXCHANGE_ACTOR
+          claims.req === UTS_TOKEN_EXCHANGE_ACTOR
         : actor === null;
   let pendingGrant: (OrgPendingInteractionsGrant & { environment: UtsEnvironment }) | undefined;
   if (uts.orgPendingInteractions === true) {
@@ -1696,23 +1699,23 @@ async function resolveKiloApiBearer(
   // or a raw actor value can never substitute one.
   if (
     mcpCall
-      ? typeof verified.claims.target !== 'string' ||
+      ? typeof claims.target !== 'string' ||
         uts.target === undefined ||
-        verified.claims.target !== uts.target
-      : uts.runtimeActor === undefined && verified.claims.target !== undefined
+        claims.target !== uts.target
+      : uts.runtimeActor === undefined && claims.target !== undefined
   ) {
     return utsInsufficientScope('target_not_allowed', verifierState.resource, uts.scope);
   }
   const benchmarkGrant =
     uts.scope === KILO_API_AUTO_ROUTING_READ_SCOPE &&
-    (verified.claims.req !== undefined || verified.claims.bot_user !== undefined);
-  if (uts.benchmarkBotOnly ? !isBenchmarkBotGrant(verified.claims) : benchmarkGrant) {
+    (claims.req !== undefined || claims.bot_user !== undefined);
+  if (uts.benchmarkBotOnly ? !isBenchmarkBotGrant(claims) : benchmarkGrant) {
     return utsInsufficientScope('benchmark_grant_not_allowed', verifierState.resource, uts.scope);
   }
   // The receiver's own client allow-list, after verification and before any account read. Only
   // the receivers that name one enforce it; the shared verifier does not, because a scope's
   // registry clients do not bound every receiver (the Gateway applies its own CI policy).
-  if (uts.allowedClients !== undefined && !uts.allowedClients.includes(verified.caller.clientId)) {
+  if (uts.allowedClients !== undefined && !uts.allowedClients.includes(clientId)) {
     return utsInsufficientScope('client_not_allowed', verifierState.resource, uts.scope);
   }
   // MCP delegates from the signed tenant and checks membership below. For all other scopes the
@@ -1797,12 +1800,8 @@ async function resolveKiloApiBearer(
     userBearerFamily: 'uts',
     ...(pendingGrant !== undefined && { orgPendingInteractionsGrant: pendingGrant }),
     ...(sessionId !== null && { userBearerSid: sessionId }),
-    ...(typeof verified.claims.sid === 'string' && {
-      utsGrant: {
-        sid: verified.claims.sid,
-        issuedAt: verified.claims.iat,
-        expiresAt: verified.claims.exp,
-      },
+    ...(typeof claims.sid === 'string' && {
+      utsGrant: { sid: claims.sid, issuedAt: claims.iat, expiresAt: claims.exp },
     }),
   };
 }
@@ -2039,13 +2038,10 @@ async function resolveUserFromAuth(
   // An admin request reads the row from the primary: the staff admission needs
   // the current role and pepper, and this read then serves both.
   const cookieHeader = headersList.get('cookie');
-  return resolveUserFromSession(
-    opts,
-    opts.adminOnly ? db : readDb,
-    cookieHeader,
-    false,
-    opts.uts !== undefined && !('benchmarkBotOnly' in opts.uts) ? cookieHeader : undefined
-  );
+  return resolveUserFromSession(opts, opts.adminOnly ? db : readDb, cookieHeader, {
+    discoveryCookieHeader:
+      opts.uts !== undefined && !('benchmarkBotOnly' in opts.uts) ? cookieHeader : undefined,
+  });
 }
 
 /**
@@ -2057,8 +2053,11 @@ async function resolveUserFromSession(
   opts: RequiredPermissions,
   fromDb: typeof db,
   cookieHeader: string | null,
-  includeVerifiedExpiry = false,
-  discoveryCookieHeader?: string | null
+  {
+    includeVerifiedExpiry,
+    discoveryCookieHeader,
+    requestHeaders,
+  }: SessionReadOptions & { discoveryCookieHeader?: string | null } = {}
 ): Promise<GetAuthResponse & { verifiedExpiresAt?: string }> {
   try {
     const scoped = await resolveScopedBrowserSession(opts, fromDb, cookieHeader);
@@ -2089,13 +2088,13 @@ async function resolveUserFromSession(
     // Where UTS is selected `readSession` reads no bare NextAuth cookie: it is the retired
     // credential and never authenticates, so such a request is anonymous.
     if (includeVerifiedExpiry) {
-      const legacy = await readSessionWithVerifiedExpiry(cookieHeader);
+      const legacy = await readSessionWithVerifiedExpiry(cookieHeader, requestHeaders);
       const auth = await resolveNextAuthSession(legacy?.session ?? null, opts, fromDb);
       return auth.user && legacy !== null ? { ...auth, verifiedExpiresAt: legacy.expires } : auth;
     }
 
     return resolveNextAuthSession(
-      await readSession(cookieHeader),
+      await readSession(cookieHeader, undefined, requestHeaders),
       opts,
       fromDb,
       discoveryCookieHeader

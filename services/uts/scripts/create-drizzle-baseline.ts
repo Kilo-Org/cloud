@@ -12,8 +12,11 @@ import {
 } from './migrator.ts';
 
 const tag = '0000_baseline';
-const journal = z.object({ entries: z.tuple([z.object({ tag: z.literal(tag) })]) });
-journal.parse(JSON.parse(await readFile(path.join(DRIZZLE_DIR, 'meta', '_journal.json'), 'utf8')));
+const journal = z.object({ entries: z.array(z.object({ tag: z.string() })).nonempty() });
+const { entries } = journal.parse(
+  JSON.parse(await readFile(path.join(DRIZZLE_DIR, 'meta', '_journal.json'), 'utf8'))
+);
+if (entries[0].tag !== tag) throw new Error('The Drizzle journal must start with the baseline');
 const legacy = (await loadLegacyMigrations()).filter(
   ({ name }) => !name.endsWith('_drizzle_baseline.sql')
 );

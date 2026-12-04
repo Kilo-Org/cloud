@@ -27,7 +27,7 @@ import {
 import { webClientKeys } from '../../src/bff/client-auth';
 import { botTokenPolicies } from '../../src/bot-token/policy';
 import { ciPolicies } from '../../src/ci/policy';
-import { HYPERDRIVE_CONFIG_IDS } from '../../src/rotation/config';
+import { HYPERDRIVE_CONFIG_IDS, IMPORT_HYPERDRIVE_CONFIG_IDS } from '../../src/rotation/config';
 import { TICKET_REDEEMERS } from '../../src/tickets/routes';
 
 /**
@@ -957,7 +957,7 @@ describe('the UTS configs themselves', () => {
           .object({
             BOT_TOKEN_POLICIES: z.string().optional(),
             CI_BOT_PAYER_ORGANIZATION_ID: z.string().optional(),
-            RELEASE_SMOKE_PAYER_ORGANIZATION_ID: z.string().optional(),
+            BENCH_BOT_PAYER_ORGANIZATION_ID: z.string().optional(),
           })
           .optional(),
       })
@@ -979,6 +979,13 @@ describe('the UTS configs themselves', () => {
           ],
           lifetimeSeconds: 600,
         },
+        {
+          workload: 'bouncer-watch',
+          account: 'bot-internal-bouncer-watch',
+          org: '9d278969-5453-4ae3-a51f-a8d2274a7b56',
+          scopes: ['kilo-gateway:inference', 'kilo-api:bouncer-watch-catalog.read'],
+          lifetimeSeconds: 600,
+        },
       ]),
     });
     const staging = z.object({ env: z.object({ staging: z.unknown() }) }).parse(mint).env.staging;
@@ -993,7 +1000,7 @@ describe('the UTS configs themselves', () => {
     }
   });
 
-  it('leave the login rotation off in every deployed block, and name the configs it switches', () => {
+  it('leave login rotation off and bind the rotation pools and separate import config', () => {
     const raw = experimental_readRawConfig({ config: join(repoRoot, MINT_CONFIG) }).rawConfig;
     const BlockSchema = z.object({
       vars: z.object({ LOGIN_ROTATION: z.literal('off') }).loose(),
@@ -1013,6 +1020,7 @@ describe('the UTS configs themselves', () => {
       expect(ids(block)).toEqual({
         IDENTITY_STORE: configs.app,
         IDENTITY_STORE_PAT: configs.pat,
+        IDENTITY_STORE_IMPORT: IMPORT_HYPERDRIVE_CONFIG_IDS[environment],
         IDENTITY_STORE_REPLICA: configs.reader,
       });
     }

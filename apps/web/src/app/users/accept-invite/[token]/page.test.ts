@@ -34,7 +34,7 @@ jest.mock('@kilocode/web-shared/lib/organizations/organizations', () => ({
 import * as React from 'react';
 import { createHash, randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
-import { organizations, uts_web_authority_versions, type User } from '@kilocode/db/schema';
+import { organizations, type User } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   acceptOrganizationInvite,
@@ -126,14 +126,8 @@ async function ssoMember() {
   const organization = await createTestOrganization(`SSO ${domain}`, owner.id, 0);
   await db
     .update(organizations)
-    .set({ sso_domain: domain })
+    .set({ sso_domain: domain, external_org_id: workOsOrganization })
     .where(eq(organizations.id, organization.id));
-  await db.insert(uts_web_authority_versions).values({
-    stream: 'organization',
-    subject: organization.id.toLowerCase(),
-    source_version: 1,
-    workos_organization_id: workOsOrganization,
-  });
   const member = await insertTestUser({ google_user_email: `person@${domain}` });
   const signIn: FakeSignIn = {
     amr: ['sso'],

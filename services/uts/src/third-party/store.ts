@@ -1,6 +1,14 @@
-import { KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE, type UtsEnvironment } from '@kilocode/uts-contracts';
+import {
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  type UtsEnvironment,
+} from '@kilocode/uts-contracts';
 import { and, desc, eq, gt, sql } from 'drizzle-orm';
-import { IdentityStoreError, type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
+import {
+  IdentityStoreError,
+  type IdentityStore,
+  type WaitUntil,
+  withIdentityStore,
+} from '../db/client';
 import { accounts, browserSessions, thirdPartyClients, thirdPartyConsents } from '../db/schema';
 import type { FeedEntry } from '../revocation/entries';
 import { selectedOrgSsoFromBrowser } from '../subjects/selected-sso';
@@ -175,7 +183,8 @@ export function identityStoreThirdParty(store: IdentityStore): ThirdPartyStore {
           });
         }
 
-        const [blocked] = await tx.select({ status: thirdPartyClients.status })
+        const [blocked] = await tx
+          .select({ status: thirdPartyClients.status })
           .from(thirdPartyClients)
           .where(eq(thirdPartyClients.clientId, clientId));
         if (blocked?.status !== 'blocked') throw new Error('client upsert returned no row');
@@ -186,8 +195,12 @@ export function identityStoreThirdParty(store: IdentityStore): ThirdPartyStore {
     async extendClient(clientId, cacheSeconds) {
       const window = cacheWindow(cacheSeconds);
       await store.transaction(async tx => {
-        await tx.update(thirdPartyClients).set(window)
-          .where(and(eq(thirdPartyClients.clientId, clientId), eq(thirdPartyClients.status, 'active')));
+        await tx
+          .update(thirdPartyClients)
+          .set(window)
+          .where(
+            and(eq(thirdPartyClients.clientId, clientId), eq(thirdPartyClients.status, 'active'))
+          );
       });
     },
 
@@ -197,7 +210,13 @@ export function identityStoreThirdParty(store: IdentityStore): ThirdPartyStore {
         const orgId = input.orgId;
         if (input.scopes.length !== 1 || orgId === null || browser === undefined) return null;
         return store.transaction(async tx => {
-          const proof = await selectedOrgSsoFromBrowser(tx, browser.sessionId, input.accountId, orgId, browser.authTime.toISOString());
+          const proof = await selectedOrgSsoFromBrowser(
+            tx,
+            browser.sessionId,
+            input.accountId,
+            orgId,
+            browser.authTime.toISOString()
+          );
           if (!proof) return null;
           const { rows } = await tx.execute(sql`SELECT id FROM ${thirdPartyConsents}
             WHERE account_id = ${input.accountId} AND client_id = ${input.clientId} AND org_id = ${orgId}
@@ -207,15 +226,18 @@ export function identityStoreThirdParty(store: IdentityStore): ThirdPartyStore {
         });
       }
       return store.drizzle(async db => {
-        const [row] = await db.select({ id: thirdPartyConsents.id })
+        const [row] = await db
+          .select({ id: thirdPartyConsents.id })
           .from(thirdPartyConsents)
-          .where(and(
-            eq(thirdPartyConsents.accountId, input.accountId),
-            eq(thirdPartyConsents.clientId, input.clientId),
-            sql`${thirdPartyConsents.orgId} IS NOT DISTINCT FROM ${input.orgId}::uuid`,
-            sql`${thirdPartyConsents.scopes} @> ${sql.param(input.scopes)}::text[]`,
-            eq(thirdPartyConsents.status, 'active')
-          ))
+          .where(
+            and(
+              eq(thirdPartyConsents.accountId, input.accountId),
+              eq(thirdPartyConsents.clientId, input.clientId),
+              sql`${thirdPartyConsents.orgId} IS NOT DISTINCT FROM ${input.orgId}::uuid`,
+              sql`${thirdPartyConsents.scopes} @> ${sql.param(input.scopes)}::text[]`,
+              eq(thirdPartyConsents.status, 'active')
+            )
+          )
           .orderBy(desc(thirdPartyConsents.grantedAt))
           .limit(1);
         return row?.id ?? null;
@@ -226,37 +248,43 @@ export function identityStoreThirdParty(store: IdentityStore): ThirdPartyStore {
 
     async listConsents(sessionTokenHash) {
       return store.drizzle(async db => {
-        const consents = db.select({
-          consentId: thirdPartyConsents.id,
-          accountId: thirdPartyConsents.accountId,
-          clientId: thirdPartyConsents.clientId,
-          clientName: thirdPartyClients.clientName,
-          scopes: thirdPartyConsents.scopes,
-          orgId: thirdPartyConsents.orgId,
-          grantedAt: thirdPartyConsents.grantedAt,
-        }).from(thirdPartyConsents)
+        const consents = db
+          .select({
+            consentId: thirdPartyConsents.id,
+            accountId: thirdPartyConsents.accountId,
+            clientId: thirdPartyConsents.clientId,
+            clientName: thirdPartyClients.clientName,
+            scopes: thirdPartyConsents.scopes,
+            orgId: thirdPartyConsents.orgId,
+            grantedAt: thirdPartyConsents.grantedAt,
+          })
+          .from(thirdPartyConsents)
           .innerJoin(thirdPartyClients, eq(thirdPartyClients.clientId, thirdPartyConsents.clientId))
           .where(eq(thirdPartyConsents.status, 'active'))
           .as('active_consents');
-        const rows = await db.select({
-          consent: {
-            consentId: consents.consentId,
-            clientId: consents.clientId,
-            clientName: consents.clientName,
-            scopes: consents.scopes,
-            orgId: consents.orgId,
-            grantedAt: consents.grantedAt,
-          },
-        }).from(browserSessions)
+        const rows = await db
+          .select({
+            consent: {
+              consentId: consents.consentId,
+              clientId: consents.clientId,
+              clientName: consents.clientName,
+              scopes: consents.scopes,
+              orgId: consents.orgId,
+              grantedAt: consents.grantedAt,
+            },
+          })
+          .from(browserSessions)
           .innerJoin(accounts, eq(accounts.id, browserSessions.accountId))
           .leftJoin(consents, eq(consents.accountId, browserSessions.accountId))
-          .where(and(
-            sql`${browserSessions.tokenHash} = ${sessionTokenHash}`,
-            eq(browserSessions.status, 'active'),
-            gt(browserSessions.idleExpiresAt, sql`now()`),
-            gt(browserSessions.expiresAt, sql`now()`),
-            eq(accounts.status, 'active')
-          ))
+          .where(
+            and(
+              sql`${browserSessions.tokenHash} = ${sessionTokenHash}`,
+              eq(browserSessions.status, 'active'),
+              gt(browserSessions.idleExpiresAt, sql`now()`),
+              gt(browserSessions.expiresAt, sql`now()`),
+              eq(accounts.status, 'active')
+            )
+          )
           .orderBy(sql`${consents.grantedAt} DESC NULLS LAST`, consents.consentId)
           .limit(200);
         if (rows.length === 0) return null;

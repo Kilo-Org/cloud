@@ -1,4 +1,4 @@
--- Drizzle baseline: 0000_baseline da8077344a0d7a2daf59ab65e4cfe6b34b0f44feadd292eff83ebaaa3180fe24
+-- Drizzle baseline: 0000_baseline f91af71b774b29de1a9a734840a10bda2dca2eabda516a4c61c684a2f722818a
 -- Legacy prefix: 3eb5ebd69d4ef4ffc538abb5a0bf4a46d02ec12b871b8afde63bfa506a1d29c8
 -- This marker asserts the legacy catalog; the Drizzle reference DDL is never executed.
 SET LOCAL search_path = pg_catalog;
@@ -66,11 +66,15 @@ WITH namespaces AS (
   SELECT 'default ACL', n.nspname || '.' || pg_get_userbyid(a.defaclrole) || '.' || a.defaclobjtype::text,
          to_jsonb(a.defaclacl)
   FROM pg_default_acl a JOIN namespaces n ON n.oid = a.defaclnamespace
+  UNION ALL
+  SELECT 'default ACL', 'global.uts_owner.f', to_jsonb(a.defaclacl)
+  FROM pg_default_acl a WHERE a.defaclnamespace = 0 AND a.defaclobjtype = 'f'
+    AND a.defaclrole = (SELECT oid FROM pg_roles WHERE rolname = 'uts_owner')
 )
 SELECT encode(sha256(convert_to(jsonb_agg(jsonb_build_array(kind, name, data)
   ORDER BY kind COLLATE "C", name COLLATE "C")::text, 'UTF8')), 'hex') AS fingerprint FROM facts
   ) AS catalog;
-  IF actual IS DISTINCT FROM '9bcd35e34a8c07d9c3255c7bab5638438e27bcf78959f58749e9e2c801b015f4' THEN
+  IF actual IS DISTINCT FROM 'bffbde0af3a35148dae47d9817b9968d31bbf958e4917d9f0572f46111dfe806' THEN
     RAISE EXCEPTION 'UTS legacy catalog differs from the Drizzle baseline';
   END IF;
 END

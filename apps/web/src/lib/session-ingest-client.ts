@@ -17,6 +17,7 @@ import {
   ServiceFetchTimeoutError,
   fetchWithinBudget,
   readJsonWithinBudget,
+  readTextWithinBudget,
   withinBudget,
 } from '@/lib/bounded-service-fetch';
 import {
@@ -100,12 +101,14 @@ const SESSION_INGEST_PRODUCTION_ORIGIN = 'https://ingest.kilosessions.ai';
 
 /**
  * `SESSION_INGEST_SENDER_AUTH` (`service-sender-auth.ts`), the credential of
- * web's service-only calls to Session Ingest: `legacy` sends the internal API
- * secret in `X-Internal-Secret`, as before (also when unset); explicit `sts`
- * sends only a `SESSION_INGEST_INVALIDATE_SCOPE` token.
+ * web's service-only calls to Session Ingest: Vercel production always sends
+ * only a `SESSION_INGEST_INVALIDATE_SCOPE` token. The switch governs the other
+ * deployments only: `legacy` sends the internal API secret in
+ * `X-Internal-Secret`, as before (also when unset), and explicit `sts` sends
+ * the token.
  */
 const sessionIngestSender = resolveServiceSenderAuth({
-  auth: SESSION_INGEST_SENDER_AUTH,
+  auth: process.env.VERCEL_ENV === 'production' ? 'sts' : SESSION_INGEST_SENDER_AUTH,
   url: SESSION_INGEST_WORKER_URL,
   productionOrigin: SESSION_INGEST_PRODUCTION_ORIGIN,
   runtime: process.env,
@@ -243,7 +246,8 @@ async function sessionIngestFailure(
   endpoint: SessionIngestFailureEndpoint,
   label: string,
   sessionId: string,
-  uts: boolean
+  uts: boolean,
+  readLegacyErrorText = () => response.text()
 ): Promise<Error> {
   if (uts) {
     void response.body?.cancel().catch(() => undefined);
@@ -260,7 +264,10 @@ async function sessionIngestFailure(
     return error;
   }
 
-  const errorText = await response.text().catch(() => '');
+  const errorText = await readLegacyErrorText().catch((error: unknown) => {
+    if (error instanceof ServiceFetchTimeoutError) throw error;
+    return '';
+  });
   const error = new Error(
     `${label} failed: ${response.status} ${response.statusText}${errorText ? ` - ${errorText}` : ''}`
   );
@@ -439,21 +446,22 @@ export async function fetchSessionMessagesPage(
     query ? `?${query}` : ''
   }`;
 
-  const { token, ...transport } = await sessionIngestUserBearer(credential);
   const { progress } = options;
-  // The headers and the body share the caller's deadline: the fetch timer
-  // disarms when the headers arrive, so an upstream that stalls the body must
-  // be bounded by what is left of the same budget.
   const budgetMs = options.budgetMs ?? CONTROL_PLANE_UPSTREAM_BUDGET_MS;
   const deadlineAt = Date.now() + budgetMs;
+  const { token, ...transport } = await withinBudget(
+    sessionIngestUserBearer(credential),
+    deadlineAt - Date.now(),
+    'credential'
+  );
   if (progress) progress.pendingPhase = 'session_ingest_history_headers';
-  const response = await fetchSessionIngest(
+  const response = await fetchWithinBudget(
     url,
     {
       headers: { Authorization: `Bearer ${token}` },
       ...transport,
     },
-    deadlineAt - Date.now()
+    { budgetMs: deadlineAt - Date.now() }
   );
 
   if (response.status === 404) {
@@ -467,7 +475,8 @@ export async function fetchSessionMessagesPage(
       'messagesPage',
       'Session ingest messages page',
       sessionId,
-      typeof credential !== 'string'
+      typeof credential !== 'string',
+      () => readTextWithinBudget(response, deadlineAt - Date.now(), budgetMs)
     );
   }
 

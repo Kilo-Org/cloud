@@ -59,7 +59,7 @@ const CONTROL_REASON_MESSAGES: Record<ControlPlaneFailureReason, string> = {
   byoc_aws_forbidden:
     'AWS rejected access to your compute account. Check the customer role and ExternalId.',
   byoc_aws_stack_outdated:
-    'The AWS stack needs an update. Contact Kilo to update the existing connection.',
+    'The AWS stack needs an update before this sandbox can start. Update the existing CloudFormation stack, then try again.',
   byoc_aws_stack_unavailable:
     'The AWS stack is updating or could not be read. Try again in a few minutes.',
   byoc_aws_proxy_unavailable:
@@ -80,6 +80,21 @@ const CONTROL_REASON_MESSAGES: Record<ControlPlaneFailureReason, string> = {
 
 export function isControlPlaneFailureReason(value: string): value is ControlPlaneFailureReason {
   return (CONTROL_PLANE_FAILURE_REASON_VALUES as readonly string[]).includes(value);
+}
+
+/**
+ * Reasons that must show their actionable copy before a message settles,
+ * because the preparation row and live chat status show the reason directly.
+ * Other reasons keep their legacy raw code until settlement, which maps it.
+ */
+const IMMEDIATE_FAILURE_COPY: ReadonlySet<ControlPlaneFailureReason> = new Set([
+  'byoc_aws_stack_outdated',
+]);
+
+export function immediateFailureText(reason: string): string {
+  return isControlPlaneFailureReason(reason) && IMMEDIATE_FAILURE_COPY.has(reason)
+    ? CONTROL_REASON_MESSAGES[reason]
+    : reason;
 }
 
 /**

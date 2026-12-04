@@ -62,12 +62,22 @@ export async function beginAuthorityEffect(
     const [active] = await tx
       .select({ id: h.intentId })
       .from(h)
-      .where(and(eq(h.subject, input.subject), inArray(h.state, input.workload === 'web' ? ['prepared', 'committed'] : ['prepared'])))
+      .where(
+        and(
+          eq(h.subject, input.subject),
+          inArray(h.state, input.workload === 'web' ? ['prepared', 'committed'] : ['prepared'])
+        )
+      )
       .limit(1);
     if (active) rejectAuthorityEffect('40001');
     return { kind: 'unheld' } as const;
   }
-  if (planned.subject !== input.subject || input.workload !== 'web' || !planned.matches || planned.state === 'aborted') {
+  if (
+    planned.subject !== input.subject ||
+    input.workload !== 'web' ||
+    !planned.matches ||
+    planned.state === 'aborted'
+  ) {
     rejectAuthorityEffect('22023');
   }
   if (planned.settled !== null) {
@@ -102,7 +112,10 @@ export async function maskHeldAccount(tx: UtsDb, subject: string, intentId: stri
     UPDATE ${h} SET saved_status = ${a.status}, saved_blocked_at = ${a.blockedAt}
     FROM ${a} WHERE ${h.intentId} = ${intentId} AND ${a.id} = ${subject}
   `);
-  await tx.update(a).set({ status: 'blocked', blockedAt: sql`coalesce(${a.blockedAt}, now())` }).where(eq(a.id, subject));
+  await tx
+    .update(a)
+    .set({ status: 'blocked', blockedAt: sql`coalesce(${a.blockedAt}, now())` })
+    .where(eq(a.id, subject));
 }
 
 export async function settleAuthorityEffect(
@@ -119,21 +132,34 @@ export async function settleAuthorityEffect(
   await maskHeldAccount(tx, subject, hold.intentId);
   const { outcome, error = null, mailboxAction = null, feedEntries } = result;
   if (
-    outcome !== 'applied' && outcome !== 'already_applied' &&
+    outcome !== 'applied' &&
+    outcome !== 'already_applied' &&
     !(outcome === 'no_subject' && effectKind !== 'membership') &&
-    !(outcome === 'refused' && (error === 'credential_recovery_required' || error === 'account_deleted'))
-  ) return;
-  await tx.update(authorityHoldEffects).set({ settledResult: {
-    outcome,
-    error,
-    mailbox_action: mailboxAction,
-    feed_entries: feedEntries.map(entry => ({
-      kind: entry.kind,
-      id: entry.id,
-      revoked_before: entry.revokedBefore,
-      revoked_at: entry.revokedAt,
-      expires_at: entry.expiresAt,
-    })),
-  } }).where(eq(authorityHoldEffects.operationId, operationId));
-  await tx.update(authorityHolds).set({ appliedCount: hold.position }).where(eq(authorityHolds.intentId, hold.intentId));
+    !(
+      outcome === 'refused' &&
+      (error === 'credential_recovery_required' || error === 'account_deleted')
+    )
+  )
+    return;
+  await tx
+    .update(authorityHoldEffects)
+    .set({
+      settledResult: {
+        outcome,
+        error,
+        mailbox_action: mailboxAction,
+        feed_entries: feedEntries.map(entry => ({
+          kind: entry.kind,
+          id: entry.id,
+          revoked_before: entry.revokedBefore,
+          revoked_at: entry.revokedAt,
+          expires_at: entry.expiresAt,
+        })),
+      },
+    })
+    .where(eq(authorityHoldEffects.operationId, operationId));
+  await tx
+    .update(authorityHolds)
+    .set({ appliedCount: hold.position })
+    .where(eq(authorityHolds.intentId, hold.intentId));
 }

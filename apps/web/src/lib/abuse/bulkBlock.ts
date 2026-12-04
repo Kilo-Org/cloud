@@ -1,9 +1,11 @@
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users } from '@kilocode/db/schema';
+import { goneOrDeletingBlockedReasonSql } from '@kilocode/db/user-soft-delete';
 import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import { successResult, type CustomResult } from '@kilocode/web-shared/lib/maybe-result';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { ACCOUNT_BLOCK_BATCH_SIZE, blockUsers } from '@/lib/user/block';
+import { webAccountCopyEnabled } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
 import {
   enqueueUserAuthorities,
   webAuthorityEnabled,
@@ -117,6 +119,9 @@ export async function unblockBulkBlockedUsers(
         and(
           eq(kilocode_users.blocked_reason, blocked_reason.trim()),
           sql<boolean>`DATE(COALESCE(${kilocode_users.blocked_at}, ${kilocode_users.updated_at})) = ${date}`,
+          webAccountCopyEnabled()
+            ? sql`NOT COALESCE(${goneOrDeletingBlockedReasonSql(kilocode_users.blocked_reason)}, false)`
+            : undefined,
           blockedByCondition
         )
       )

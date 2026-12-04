@@ -97,19 +97,20 @@ export async function handleWorkspaceSidebarGrant(
     )
       return oauthError('invalid_grant', 403);
     if (input.action !== 'derive') return new Response(null, { status: 204 });
-    const signed = await deps.sign(parent.grantId, [
+    const checkedParent = row.parent;
+    const signed = await deps.sign(checkedParent.grantId, [
       {
         iss: deps.config.endpoints.issuer,
         aud: UTS_RUNTIME_DELEGATION_ACTOR,
-        sub: parent.ownerId,
-        ...(parent.organizationId === null ? {} : { org: parent.organizationId }),
+        sub: checkedParent.ownerId,
+        ...(checkedParent.organizationId === null ? {} : { org: checkedParent.organizationId }),
         client_id: UTS_RUNTIME_DELEGATION_ACTOR,
         scope: SIDEBAR_OPERATION_SCOPES[input.operation.type],
-        sid: parent.grantId,
+        sid: checkedParent.grantId,
         workflow_grant: true,
         act: { sub: UTS_RUNTIME_DELEGATION_ACTOR },
         req: UTS_RUNTIME_DELEGATION_ACTOR,
-        target: sidebarOperationTarget(parent, input.operation),
+        target: sidebarOperationTarget(checkedParent, input.operation),
         jti: crypto.randomUUID(),
         iat: issuedAt,
         exp: Math.min(row.deadline, issuedAt + 30),

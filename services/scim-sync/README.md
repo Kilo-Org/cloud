@@ -235,13 +235,12 @@ deletion and on the inactive update alike.
 
 The endpoints are reached under `BACKEND_API_URL`, which the staging and
 production environments point at `staging-app.kilo.ai` and `app.kilo.ai`
-respectively. `WEB_INTERNAL_AUTH` picks the credential (decision D59). Unset
-or `legacy` (today, in every environment) sends `INTERNAL_API_SECRET` from the
-Secrets Store in `x-internal-api-key`; `sts` sends a `web:scim.sync` STS
-service token, minted over the `STS` binding, in `Authorization: Bearer`. The
-switch to `sts` waits until the Worker has the binding, STS grants the scope
-and the app accepts STS on these routes. Without a credential an event is
-`unavailable` and holds the cursor.
+respectively. Production pins an STS `web:scim.sync` service token, minted over
+the `STS` binding, in `Authorization: Bearer`, whatever `WEB_INTERNAL_AUTH`
+says. The switch (decision D59) governs other environments: unset or `legacy`
+sends `INTERNAL_API_SECRET` in `x-internal-api-key` (staging, which binds no
+STS), and `sts` mints the token. Without a credential an event is `unavailable`
+and holds the cursor.
 
 **Both sides share one contract module**, `@kilocode/scim-contracts`
 (`packages/scim-contracts`). The app validates requests with its schemas and

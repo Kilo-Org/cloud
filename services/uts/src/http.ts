@@ -13,7 +13,7 @@ import {
   UTS_BITBUCKET_WORKSPACE_ACCESS_TOKEN_GRANT_REVOKE_PATH,
   UTS_CI_BOT_ACCOUNT_PATH,
   UTS_INTERNAL_BOT_ACCOUNT_PATH,
-  UTS_PAT_PROBE_PATH,
+  UTS_PAT_LOOKUP_PATH,
   UTS_ORGANIZATION_AUTHORITY_HOLD_PATH,
   UTS_RUNTIME_DELEGATION_PATHS,
   UTS_PREVIEW_SESSION_PATH,
@@ -32,7 +32,12 @@ import {
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { shardAccessTokenKeys } from './account/bearer';
-import { handleAccountCheckRequest, replicaAccountCheck } from './account/check';
+import {
+  handleAccountCheckRequest,
+  primaryAccountEmailCheck,
+  primaryMailboxReservationCheck,
+  replicaAccountCheck,
+} from './account/check';
 import { handleGrantsLiveRequest, identityStoreGrantsLive } from './grants/live';
 import { isBrowserSessionPath } from './bff/routes';
 import { webClientKeys } from './bff/client-auth';
@@ -53,9 +58,13 @@ import { authorizationServerMetadata } from './metadata/authorization-server';
 import { protectedResourceMetadata } from './metadata/protected-resource';
 import { type HandoffChoice, handleOAuthRequest, oauthService } from './oauth/routes';
 import type { RecordMintCompletion } from './oauth/token-endpoint';
-import type { AddressWindows } from './pat/address-limit';
-import { identityStorePatLookup, lookupPatHash, patStoreBinding } from './pat/lookup';
-import { type PatProbeDeps, handlePatProbe } from './pat/probe';
+import { handlePatLookup } from './pat/http';
+import {
+  UNSERVED_RETRY_SECONDS,
+  identityStorePatLookup,
+  lookupPatHash,
+  patStoreBinding,
+} from './pat/lookup';
 import { jsonResponse } from './responses';
 import { feedPublisher } from './revocation/publish';
 import type { ScopeRegistry } from './scopes/policy';
@@ -64,14 +73,13 @@ import { noticesAccess } from './notices/store';
 import { type UtsSecrets, requestSecrets } from './secrets';
 import { noticeEmailTransport, platformFetch } from './signin/email/delivery';
 import type { SignInMailer } from './signin/email/mailer';
-import { handleGuidedInternalRequest } from './signin/guided-routes';
 import { mailSettingsFor } from './signin/providers/config';
 import {
   BULK_HEARTBEAT_PATH,
   BULK_READINESS_PATH,
   bulkReadinessDeps,
 } from './subjects/bulk-readiness';
-import { subjectDeps } from './subjects/deps';
+import { accountImportDeps, subjectDeps } from './subjects/deps';
 import { organizationAuthorityHold } from './subjects/organization-authority-hold';
 import { importContinuityFor } from './subjects/import-continuity';
 import { handleInternalRequest } from './subjects/routes';
@@ -173,9 +181,6 @@ export function deployedScopeRegistry(env: Env): ScopeRegistry {
   if (env.UTS_HISTORY_HYDRATE_ISSUANCE === 'true') return utsScopeEntry;
   return scope => (scope === HISTORY_HYDRATE_SCOPE ? null : utsScopeEntry(scope));
 }
-
-/** The probe route's per-address lookup windows, per isolate (src/pat/address-limit.ts). */
-const probeWindows: AddressWindows = new Map();
 
 const delegationWindows = {
   issue: newExchangeWindows(),
@@ -349,20 +354,6 @@ function accountDeps(
   };
 }
 
-/** The PAT probe route is served once the PAT lookup config is bound. */
-function probeDeps(env: Env, ctx: ExecutionContext, config: UtsConfig): PatProbeDeps | null {
-  const binding = patStoreBinding(env);
-  if (binding.kind === 'unprovisioned') return null;
-  const store = identityStorePatLookup(binding.connectionString, ctx);
-  const inFlightCap = patLookupsInFlight(env);
-  return {
-    config,
-    lookup: hash => lookupPatHash(hash, store, inFlightCap),
-    windows: probeWindows,
-    now: Date.now,
-  };
-}
-
 /**
  * The mint Worker's fetch handler. Placement runs it next to the identity store's primary, which
  * applies to fetch handlers only, not to RPC methods or named entrypoints (design 5.2). It serves
@@ -370,11 +361,9 @@ function probeDeps(env: Env, ctx: ExecutionContext, config: UtsConfig): PatProbe
  * once the identity store is bound (src/oauth/routes.ts); the `/internal/` routes of the web app's
  * outbox (src/subjects/routes.ts), which answer 503 until the identity store exists; the bot-token
  * mint (src/bot-token/route.ts), off unless `BOT_TOKEN_POLICIES` lists policies; and the
- * account API (src/account/routes.ts) and the PAT probe route
- * (src/pat/probe.ts) once their identity-store configs are bound. Signer keys are served by the
- * `SignerKeys` entrypoint (src/signer-keys.ts), PAT lookups for verifiers by the `PatLookup`
- * entrypoint (src/pat/entrypoint.ts) and Worker subject operations by the `SubjectRevocation`
- * entrypoint (src/subjects/entrypoint.ts), never by this handler.
+ * account API once its identity-store config is bound. The Gateway uses the scoped HTTPS PAT
+ * lookup; local Worker verifiers use the `PatLookup` entrypoint.
+ * `SignerKeys` and `SubjectRevocation` are available only as Worker entrypoints.
  */
 export async function handleRequest(
   request: Request,
@@ -384,6 +373,23 @@ export async function handleRequest(
 ): Promise<Response> {
   const config = readConfig(env);
   const { pathname } = new URL(request.url);
+  if (pathname === UTS_PAT_LOOKUP_PATH) {
+    return await handlePatLookup(request, {
+      environment: config.environment,
+      callers: deployedStsCallers(config, ctx).patLookupCallers,
+      lookup: async (hash, target) => {
+        const binding = patStoreBinding(env);
+        if (binding.kind === 'unprovisioned') {
+          return { status: 'unavailable', retryAfterSeconds: UNSERVED_RETRY_SECONDS };
+        }
+        return await lookupPatHash(
+          hash,
+          identityStorePatLookup(binding.connectionString, ctx, target),
+          patLookupsInFlight(env)
+        );
+      },
+    });
+  }
   const mint = options ?? {
     ...DEPLOYED,
     scopes: deployedScopeRegistry(env),
@@ -556,16 +562,13 @@ export async function handleRequest(
     );
   }
   const account = accountDeps(env, ctx, config, secrets);
-  const probe = probeDeps(env, ctx, config);
-  if (pathname === UTS_PROTECTED_RESOURCE_METADATA_PATH && (account !== null || probe !== null)) {
+  if (pathname === UTS_PROTECTED_RESOURCE_METADATA_PATH && account !== null) {
     if (request.method !== 'GET') {
       return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'GET' });
     }
-    return jsonResponse(
-      protectedResourceMetadata(config, { account: account !== null, probe: probe !== null }),
-      200,
-      { 'Cache-Control': 'public, max-age=300' }
-    );
+    return jsonResponse(protectedResourceMetadata(config), 200, {
+      'Cache-Control': 'public, max-age=300',
+    });
   }
   if (oauth.kind === 'ready') {
     const response = await handleOAuthRequest(request, pathname, oauth.deps);
@@ -578,19 +581,14 @@ export async function handleRequest(
     environment: config.environment,
     appUserId: env.UTS_ACCOUNT_IMPORT_CANARY_ID ?? null,
   };
-  if (config.guidedMigration !== undefined) {
-    const guided = await handleGuidedInternalRequest(
-      request,
-      pathname,
-      mint.serviceTokens,
-      async () => (oauth.kind === 'ready' ? (await oauth.deps.secretDeps()).signIn.methods : null)
-    );
-    if (guided !== null) return guided;
-  }
   const importContinuity = importContinuityFor(env, config, secrets);
+  const webAccountCopyEnabled =
+    config.webBrowserSignIn === true || env.UTS_WEB_ACCOUNT_COPY === 'on';
   const internal = await handleInternalRequest(request, pathname, {
     authoritySyncEnabled: env.UTS_AUTHORITY_SYNC_MODE === 'on',
-    credentialRemovalEnabled: env.UTS_CREDENTIAL_REMOVAL_SYNC_MODE === 'on',
+    webAccountCopyEnabled,
+    credentialRemovalEnabled:
+      webAccountCopyEnabled || env.UTS_CREDENTIAL_REMOVAL_SYNC_MODE === 'on',
     authorityHoldEnabled: env.UTS_AUTHORITY_HOLD_MODE === 'on',
     bulkRequested: env.UTS_ACCOUNT_IMPORT_BULK_RECEIVER === 'on',
     readinessRequested:
@@ -615,10 +613,14 @@ export async function handleRequest(
         ? bulkReadinessDeps(env, config, ctx, importContinuity)
         : null,
     importSsoPolicyEnabled: env.UTS_ACCOUNT_IMPORT_SSO_POLICY_MODE === 'on',
-    guidedReplayEnabled: config.guidedMigration !== undefined,
+    exactReplayEnabled: config.webBrowserSignIn === true,
     serviceTokens: mint.serviceTokens,
     canary,
-    subjects: subjectDeps(env, ctx, config, importContinuity),
+    subjects: subjectDeps(env, ctx, config),
+    importSubjects:
+      pathname === UTS_ACCOUNT_IMPORT_PATH
+        ? accountImportDeps(env, ctx, config, importContinuity)
+        : null,
     readImportContinuity: importContinuity.read,
   });
   if (internal !== null) return internal;
@@ -627,6 +629,14 @@ export async function handleRequest(
     serviceTokens: mint.serviceTokens,
     canary,
     check: replica === undefined ? null : replicaAccountCheck(replica.connectionString, ctx),
+    emailExists:
+      webAccountCopyEnabled && env.IDENTITY_STORE
+        ? primaryAccountEmailCheck(env.IDENTITY_STORE.connectionString, ctx)
+        : undefined,
+    emailReserved:
+      webAccountCopyEnabled && env.IDENTITY_STORE
+        ? primaryMailboxReservationCheck(env.IDENTITY_STORE.connectionString, ctx)
+        : undefined,
   });
   if (accountCheck !== null) return accountCheck;
   const grantsLive = await handleGrantsLiveRequest(request, pathname, {
@@ -644,7 +654,7 @@ export async function handleRequest(
     const binding = identityStoreBinding(env);
     return await handleCiBotAccount(
       request,
-      [env.CI_BOT_PAYER_ORGANIZATION_ID, env.RELEASE_SMOKE_PAYER_ORGANIZATION_ID],
+      [env.CI_BOT_PAYER_ORGANIZATION_ID, env.BENCH_BOT_PAYER_ORGANIZATION_ID],
       mint.serviceTokens,
       binding.kind === 'ready'
         ? organizationId => ensureCiBotAccount(binding.connectionString, ctx, organizationId)
@@ -742,9 +752,6 @@ export async function handleRequest(
   if (account !== null) {
     const response = await handleAccountRequest(request, pathname, account);
     if (response !== null) return response;
-  }
-  if (probe !== null && pathname === UTS_PAT_PROBE_PATH) {
-    return await handlePatProbe(request, probe);
   }
   return jsonResponse({ error: 'not_found' }, 404);
 }

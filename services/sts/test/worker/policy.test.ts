@@ -8,6 +8,7 @@ import {
   STS_SCOPE_REGISTRY,
   STS_UTS_ACCOUNTS_IMPORT,
   STS_UTS_ACCOUNTS_READ,
+  STS_UTS_PAT_LOOKUP,
   STS_UTS_GRANTS_LIVE_READ,
 } from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
@@ -33,8 +34,21 @@ const WEB_BASE_SCOPES = [
   'o11y:alerting.write',
 ];
 
-const WEB_STAGING_AUDIENCES = ['usage-ingest', 'o11y', 'uts-feed'];
-const WEB_STAGING_SCOPES = [...WEB_BASE_SCOPES, 'uts-feed:revocation.read'];
+const WEB_STAGING_AUDIENCES = ['usage-ingest', 'o11y', 'uts-feed', 'uts'];
+const WEB_STAGING_UTS_SCOPES = [
+  'uts:accounts.import',
+  'uts:accounts.read',
+  'uts:browser-sessions.end',
+  'uts:authority.sync',
+  'uts:subjects.revoke',
+  'uts:device-sessions.end',
+  'uts:api-credentials.revoke',
+];
+const WEB_STAGING_SCOPES = [
+  ...WEB_BASE_SCOPES,
+  'uts-feed:revocation.read',
+  ...WEB_STAGING_UTS_SCOPES,
+];
 
 /** The shipped ai-gateway policy's grants in every environment. */
 const GATEWAY_BASE_SCOPES = [
@@ -47,8 +61,17 @@ const GATEWAY_STAGING_SCOPES = [
   ...GATEWAY_BASE_SCOPES,
   'web:usage.region-handoff.record',
   'web:claude-billing.payer-state.read',
+  'uts-feed:revocation.read',
+  'uts:pats.lookup',
 ];
-const GATEWAY_STAGING_AUDIENCES = ['usage-ingest', 'o11y', 'ai-gateway-secure-proxy', 'web'];
+const GATEWAY_STAGING_AUDIENCES = [
+  'usage-ingest',
+  'o11y',
+  'ai-gateway-secure-proxy',
+  'web',
+  'uts-feed',
+  'uts',
+];
 
 /**
  * The four database URLs web and ai-gateway read from their own bundles in staging and production
@@ -121,8 +144,8 @@ const WEB_PRODUCTION_SECRETS = [
   'GITLAB_CLIENT_SECRET',
   'GITLAB_PROJECT_WEBHOOK_SIGNING_KEY',
   'GITLAB_PROJECT_WEBHOOK_PREVIOUS_SIGNING_KEY',
+  'GIT_TOKEN_SERVICE_WEB_ASSERTION_KEY',
   'GOOGLE_CLIENT_SECRET',
-  'GOOGLE_WEB_RISK_API_KEY',
   'GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET',
   'GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY',
   'IMPACT_ADVOCATE_AUTH_TOKEN',
@@ -192,6 +215,7 @@ const WEB_PRODUCTION_AUDIENCES = [
   'uts',
   'ai-attribution',
   'uts-feed',
+  'git-token-service',
 ];
 const WEB_PRODUCTION_SCOPES = [
   ...WEB_BASE_SCOPES,
@@ -244,13 +268,18 @@ const WEB_PRODUCTION_SCOPES = [
   'uts:subjects.revoke',
   'uts:device-sessions.end',
   'uts:api-credentials.revoke',
-  'uts:accounts.guided.start',
-  'uts:accounts.guided.claim',
-  'uts:accounts.guided.resume',
   'uts:discord-stream.issue',
   'ai-attribution:admin.read',
   'ai-attribution:admin.write',
   'uts-feed:revocation.read',
+  'git-token-service:github-user-authorizations.disconnect',
+  'git-token-service:github-user-authorizations.token',
+  'git-token-service:gitlab-credentials.resolve',
+  'git-token-service:bitbucket.repositories.read',
+  'git-token-service:bitbucket.workspace-access-token',
+  'git-token-service:bitbucket.pull-request.read',
+  'git-token-service:bitbucket.webhooks.ensure',
+  'git-token-service:bitbucket.webhooks.delete',
 ];
 
 /** The shipped ai-gateway policy's audiences and scopes in production. */
@@ -265,6 +294,7 @@ const GATEWAY_PRODUCTION_AUDIENCES = [
   'auto-routing-benchmark',
   'notifications',
   'uts-feed',
+  'uts',
 ];
 const GATEWAY_PRODUCTION_SCOPES = [
   ...GATEWAY_BASE_SCOPES,
@@ -280,6 +310,7 @@ const GATEWAY_PRODUCTION_SCOPES = [
   'auto-routing-benchmark:case-inference',
   'notifications:low-balance.dispatch',
   'uts-feed:revocation.read',
+  'uts:pats.lookup',
 ];
 const GATEWAY_PRODUCTION_SECRETS = [
   ...APP_SECRETS,
@@ -1428,11 +1459,10 @@ secrets: [APP_TWO_SECRET]
       dynamic: [],
       environmentGrants: {},
     });
-    expect(policyFor('staging', 'ai-gateway')?.audiences).not.toContain('uts-feed');
   });
 
   it.each([
-    ['staging', ['web']],
+    ['staging', ['ai-gateway', 'web']],
     ['production', ['ai-gateway', 'web']],
   ] as const)(
     'grants the UTS feed read to exactly the expected workloads in %s',
@@ -1442,6 +1472,17 @@ secrets: [APP_TWO_SECRET]
       const scopes = policies.filter(policy => policy.scopes.includes('uts-feed:revocation.read'));
       expect(audiences.map(policy => policy.workload).sort()).toEqual(expected);
       expect(scopes.map(policy => policy.workload).sort()).toEqual(expected);
+    }
+  );
+
+  it.each(['staging', 'production'] as const)(
+    'grants PAT lookup only to Gateway in %s',
+    environment => {
+      const granted = policyIndex
+        .forEnvironment(environment)
+        .filter(policy => policy.scopes.includes(STS_UTS_PAT_LOOKUP.scope));
+      expect(granted.map(policy => policy.workload)).toEqual(['ai-gateway']);
+      expect(granted[0]?.audiences).toContain(STS_UTS_PAT_LOOKUP.audience);
     }
   );
 });
@@ -1650,6 +1691,14 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'byok-kms:envelope.decrypt': ['ai-gateway', 'web'],
     'ai-attribution:admin.read': ['web'],
     'ai-attribution:admin.write': ['web'],
+    'git-token-service:github-user-authorizations.disconnect': ['web'],
+    'git-token-service:github-user-authorizations.token': ['web'],
+    'git-token-service:gitlab-credentials.resolve': ['web'],
+    'git-token-service:bitbucket.repositories.read': ['web'],
+    'git-token-service:bitbucket.workspace-access-token': ['web'],
+    'git-token-service:bitbucket.pull-request.read': ['web'],
+    'git-token-service:bitbucket.webhooks.ensure': ['web'],
+    'git-token-service:bitbucket.webhooks.delete': ['web'],
   };
   /** The Workers that send C1 tokens over a production-only worker binding. */
   const ACTIVATED = [
@@ -1673,6 +1722,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'web:sts.canary': 'canary',
     'usage-ingest:sts.canary': 'canary',
     'uts-feed:revocation.read': 'UTS',
+    [STS_UTS_PAT_LOOKUP.scope]: 'UTS Gateway PAT lookup',
     'uts:subjects.revoke': 'UTS',
     'uts:authority.sync': 'UTS',
     'uts:browser-sessions.end': 'UTS',
@@ -1689,14 +1739,12 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'web:security-analysis.principal.resolve': 'UTS',
     'web:work-grant-link.validate': 'UTS',
     'web:bot-link.validate': 'UTS bot enrollment verification',
+    'web:uts-sign-in.resolve': 'UTS exact Web account lookup',
     'uts:bot-token.mint': 'UTS',
     'uts:ci-bot-account.provision': 'UTS',
     'uts:accounts.import': 'UTS',
     'uts:accounts.read': 'UTS',
     'uts:grants.live.read': 'UTS',
-    'uts:accounts.guided.start': 'UTS',
-    'uts:accounts.guided.claim': 'UTS',
-    'uts:accounts.guided.resume': 'UTS',
     'uts:sandbox-grant.issue': 'UTS sandbox grant; no shipped grant',
     'uts:sandbox-token.mint': 'UTS sandbox broker mint; no shipped grant',
     'uts:runtime-handle.issue': 'UTS sandbox-local handle',
@@ -1722,22 +1770,6 @@ describe('phase 2 C1 grants of the shipped policies', () => {
   /** Registered scopes that no shipped policy grants, with the reason for each omission. */
   const UNGRANTED: Readonly<Record<string, string>> = {
     'uts:workflow-token.mint': 'workflow grant mint; grant requires rollout approval',
-    'git-token-service:github-user-authorizations.disconnect':
-      'receiver contract only; the Web grant is separate',
-    'git-token-service:github-user-authorizations.token':
-      'receiver contract only; the Web grant is separate',
-    'git-token-service:gitlab-credentials.resolve':
-      'receiver contract only; the Web grant is separate',
-    'git-token-service:bitbucket.repositories.read':
-      'receiver contract only; the Web grant is separate',
-    'git-token-service:bitbucket.workspace-access-token':
-      'receiver contract only; the Web grant is separate',
-    'git-token-service:bitbucket.pull-request.read':
-      'receiver contract only; the Web grant is separate',
-    'git-token-service:bitbucket.webhooks.ensure':
-      'receiver contract only; the Web grant is separate',
-    'git-token-service:bitbucket.webhooks.delete':
-      'receiver contract only; the Web grant is separate',
     'cloud-agent-next:org-pending-interactions.forward': 'dormant organization read receiver',
     'uts:selected-organization-grants.current': 'dormant organization grant lookup',
   };
@@ -1795,7 +1827,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
       for (const policy of policyIndex.forEnvironment(environment)) {
         expect(policy.scopes.filter(scope => Object.hasOwn(SENDERS, scope))).toEqual(
           environment === 'staging' && policy.workload === 'ai-gateway'
-            ? GATEWAY_STAGING_SCOPES.slice(GATEWAY_BASE_SCOPES.length)
+            ? ['web:usage.region-handoff.record', 'web:claude-billing.payer-state.read']
             : []
         );
       }
@@ -1876,9 +1908,15 @@ describe('Bouncer Watch credentials', () => {
       'uts:bot-token.mint': [
         'auto-routing-benchmark',
         'bouncer-watch',
+        'ci-handbook-kilo-review',
+        'ci-handbook-weekly-digest',
+        'ci-kilo-bench-deepswe',
+        'ci-kilo-bench-eval',
+        'ci-kilo-bench-frontier',
+        'ci-kilo-bench-smoke',
         'ci-kilocode-docs-sync',
         'ci-kilocode-landing-review-bot',
-        'ci-kilocode-release-smoke',
+        'ci-kilocode-publish-version',
         'ci-kilocode-v2-port-tracker',
       ],
       'web:bot-token.watch.mint': ['bouncer-watch'],
@@ -1959,27 +1997,7 @@ describe('the shipped kilo-mcp policy', () => {
 describe('UTS account grants of the shipped web policy (D151)', () => {
   const ACCOUNT_SCOPES = [STS_UTS_ACCOUNTS_IMPORT.scope, STS_UTS_ACCOUNTS_READ.scope];
   const CI_BOT_PROVISION_SCOPE = 'uts:ci-bot-account.provision';
-  const GUIDED_SCOPES = [
-    'uts:accounts.guided.start',
-    'uts:accounts.guided.claim',
-    'uts:accounts.guided.resume',
-  ];
-  /**
-   * Every uts scope web holds besides the grant liveness read: the account pair, CI bot account
-   * provisioning, its own sign out everywhere, and the guided account migration calls of the Web
-   * sign-in.
-   */
-  const WEB_UTS_SCOPES = [
-    ...ACCOUNT_SCOPES,
-    CI_BOT_PROVISION_SCOPE,
-    'uts:browser-sessions.end',
-    'uts:authority.sync',
-    'uts:subjects.revoke',
-    'uts:device-sessions.end',
-    'uts:api-credentials.revoke',
-    ...GUIDED_SCOPES,
-  ];
-  const WEB_PREVIEW = { customEnvironmentId: 'env_AWLwIFdyYSjUqXEoh7aH9E8Kg39b' } as const;
+  const WEB_UTS_SCOPES = [...WEB_STAGING_UTS_SCOPES, CI_BOT_PROVISION_SCOPE];
 
   it('registers both scopes under the uts audience', () => {
     expect(STS_UTS_ACCOUNTS_IMPORT.audience).toBe('uts');
@@ -1987,7 +2005,7 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
     expect(STS_SCOPE_REGISTRY.uts.scopes).toEqual(expect.arrayContaining(ACCOUNT_SCOPES));
   });
 
-  it('grants only the account scopes, root revocation, live grant reads, the browser-session end, guided migration, CI bot provisioning and the Discord stream issue to Web under uts', () => {
+  it('grants only the declared UTS scopes to Web', () => {
     const production = policyFor('production', 'web');
     expect(production?.audiences).toContain('uts');
     expect(production?.scopes.filter(scope => scope.startsWith('uts:'))).toEqual([
@@ -2000,7 +2018,6 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
       'uts:subjects.revoke',
       'uts:device-sessions.end',
       'uts:api-credentials.revoke',
-      ...GUIDED_SCOPES,
       'uts:discord-stream.issue',
     ]);
   });
@@ -2010,25 +2027,8 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
       .forEnvironment(environment)
       .filter(policy => WEB_UTS_SCOPES.some(scope => policy.scopes.includes(scope)))
       .map(policy => policy.workload);
-    expect(holders).toEqual(environment === 'production' ? ['web'] : []);
+    expect(holders).toEqual(['web']);
   });
-
-  it.each(STS_ENVIRONMENTS)(
-    'grants guided migration to web in production only (%s)',
-    environment => {
-      expect(STS_SCOPE_REGISTRY.uts.scopes).toEqual(expect.arrayContaining(GUIDED_SCOPES));
-      const holders = policyIndex
-        .forEnvironment(environment)
-        .filter(policy => policy.scopes.some(scope => GUIDED_SCOPES.includes(scope)))
-        .map(policy => ({
-          workload: policy.workload,
-          scopes: policy.scopes.filter(scope => GUIDED_SCOPES.includes(scope)),
-        }));
-      expect(holders).toEqual(
-        environment === 'production' ? [{ workload: 'web', scopes: GUIDED_SCOPES }] : []
-      );
-    }
-  );
 
   it.each(STS_ENVIRONMENTS)('registers but does not grant sandbox authority in %s', environment => {
     const sandbox = ['uts:sandbox-grant.issue', 'uts:sandbox-token.mint'];
@@ -2055,15 +2055,13 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
     }
   });
 
-  it('keeps preview and the custom staging environment on staging, which grants neither', () => {
-    for (const environment of ['preview', WEB_PREVIEW] as const) {
-      expect(vercelStsEnvironments(environment)).toEqual(['staging']);
-      const staging = policyFor('staging', 'web');
-      expect(staging?.audiences ?? []).not.toContain('uts');
-      expect(staging?.scopes ?? []).not.toEqual(
-        expect.arrayContaining([...ACCOUNT_SCOPES, CI_BOT_PROVISION_SCOPE])
-      );
-    }
+  it('grants the copy and lifecycle scopes, but no other UTS scopes, in custom staging', () => {
+    const staging = policyIndex.get('staging', 'web', 'custom:env_AWLwIFdyYSjUqXEoh7aH9E8Kg39b');
+    expect(staging?.audiences).toContain('uts');
+    expect(staging?.scopes.filter(scope => scope.startsWith('uts:'))).toEqual(
+      WEB_STAGING_UTS_SCOPES
+    );
+    expect(policyIndex.get('staging', 'web', 'preview')).toBeNull();
   });
 });
 

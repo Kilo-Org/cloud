@@ -111,6 +111,7 @@ export type AllocationEvent =
       /** Whether the routes table still has a pending attempt deadline (M2). */
       retryAllowed: boolean;
       retryDeadlineAt?: number;
+      launchFailure?: 'native_startup_probe_timeout' | 'launch_deadline';
     }
   | {
       type: 'hello-accepted';

@@ -27,6 +27,13 @@ import {
 import { AuthorizationServerMetadataSchema } from './metadata';
 import { BFF_ATTRIBUTION_RESOURCE_SCOPES, bffAttributionResourceScopes } from './scopes';
 import {
+  BENCH_CI_BOT_WORKLOAD_PREFIX,
+  GATEWAY_CI_BOT_WORKLOADS,
+  gatewayCiBotAccountId,
+  gatewayCiBotMaxLifetimeSeconds,
+  isGatewayCiBotWorkload,
+} from './ci';
+import {
   AccountCheckAnswerSchema,
   AccountCheckRequestSchema,
   AccountImportRequestSchema,
@@ -1055,5 +1062,41 @@ describe('the account check contract', () => {
     ]) {
       expect(AccountCheckAnswerSchema.safeParse(body).success).toBe(false);
     }
+  });
+});
+
+describe('the Gateway CI bot workloads', () => {
+  it('cap the bench jobs at the CI hour and every other CI job at the Gateway lifetime', () => {
+    expect(GATEWAY_CI_BOT_WORKLOADS).toEqual([
+      'ci-kilocode-docs-sync',
+      'ci-kilocode-v2-port-tracker',
+      'ci-kilocode-landing-review-bot',
+      'ci-kilocode-publish-version',
+      'ci-kilo-bench-eval',
+      'ci-kilo-bench-deepswe',
+      'ci-kilo-bench-frontier',
+      'ci-kilo-bench-smoke',
+      'ci-handbook-weekly-digest',
+      'ci-handbook-kilo-review',
+    ]);
+    for (const workload of GATEWAY_CI_BOT_WORKLOADS) {
+      expect(isGatewayCiBotWorkload(workload)).toBe(true);
+      expect(gatewayCiBotMaxLifetimeSeconds(workload)).toBe(
+        workload.startsWith(BENCH_CI_BOT_WORKLOAD_PREFIX) ? 3600 : 600
+      );
+    }
+    const bench = GATEWAY_CI_BOT_WORKLOADS.filter(workload =>
+      workload.startsWith(BENCH_CI_BOT_WORKLOAD_PREFIX)
+    );
+    expect(bench).toEqual([
+      'ci-kilo-bench-eval',
+      'ci-kilo-bench-deepswe',
+      'ci-kilo-bench-frontier',
+      'ci-kilo-bench-smoke',
+    ]);
+    expect(isGatewayCiBotWorkload('ci-kilo-bench-unknown')).toBe(false);
+    expect(gatewayCiBotAccountId('94947E28-8963-4217-9D15-DA7C0531023A')).toBe(
+      'bot-ci-94947e28-8963-4217-9d15-da7c0531023a'
+    );
   });
 });

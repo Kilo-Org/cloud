@@ -19,7 +19,7 @@ import {
   emailNetworkAtLimit,
   exhaustSignInCodes,
 } from '../rate-store';
-import { writeSignInAudit, writeSignInNotice } from '../store-effects';
+import { writeCodeStopNotice, writeSignInAudit } from '../store-effects';
 
 const now = sql<string>`now()`;
 const emailProjection = {
@@ -83,8 +83,7 @@ export async function startEmail(tx: UtsDb, input: StartEmailInput): Promise<Sta
     .where(address);
   if (stopStarted) {
     const holder = await accountOfEmail(tx, input.email);
-    if (holder)
-      await writeSignInNotice(tx, holder.id, 'sign_in_code_stopped', { reason: 'code_cap' });
+    if (holder) await writeCodeStopNotice(tx, input.environment, holder.id, 'code_cap');
   }
   if (capped) return { outcome: 'send_limited' };
 
@@ -104,13 +103,7 @@ export async function verifyEmailCode(
   tx: UtsDb,
   input: VerifyCodeInput
 ): Promise<VerifyCodeResult> {
-  requireInputs(
-    input.environment,
-    input.emailHash,
-    input.codeHash,
-    input.sessionTokenHash,
-    input.newAccountId
-  );
+  requireInputs(input.environment, input.emailHash, input.codeHash, input.sessionTokenHash);
   const ip = input.network.clientIp;
   if (ip !== null && (await emailNetworkAtLimit(tx, ip))) return { outcome: 'network_limited' };
   const hash = bytes(input.emailHash);
@@ -162,7 +155,7 @@ export async function verifyEmailCode(
       .update(c)
       .set({ attempts, status: entriesLeft === 0 ? 'exhausted' : 'pending' })
       .where(eq(c.id, row.id));
-    await countEmailCodeFailure(tx, hash, proof.email);
+    await countEmailCodeFailure(tx, input.environment, hash, proof.email);
     const holder = await accountOfEmail(tx, proof.email);
     if (holder) {
       const reason = entriesLeft === 0 ? 'code_locked' : 'wrong_code';
@@ -183,6 +176,8 @@ export async function verifyEmailCode(
       : { outcome: 'invalid_code', entriesLeft, returnTo: proof.returnTo };
   }
   await tx.update(c).set({ status: 'consumed', consumedAt: now }).where(eq(c.id, row.id));
+  if (input.redeemOnly)
+    return { outcome: 'redeemed_email', email: proof.email, returnTo: proof.returnTo };
   return finishEmailSignIn(tx, input, proof, 'email_code');
 }
 
@@ -204,13 +199,7 @@ export async function completeEmailLink(
   tx: UtsDb,
   input: EmailLinkInput
 ): Promise<EmailLinkResult> {
-  requireInputs(
-    input.environment,
-    input.linkHash,
-    input.otherBrowser,
-    input.sessionTokenHash,
-    input.newAccountId
-  );
+  requireInputs(input.environment, input.linkHash, input.otherBrowser, input.sessionTokenHash);
   const [row] = await tx
     .select({ ...emailProjection, id: emailCodes.id })
     .from(emailCodes)
@@ -228,14 +217,17 @@ export async function completeEmailLink(
     .update(emailCodes)
     .set({ status: 'consumed', consumedAt: now })
     .where(eq(emailCodes.id, row.id));
+  if (input.redeemOnly)
+    return { outcome: 'redeemed_email', email: proof.email, returnTo: proof.returnTo };
   return finishEmailSignIn(tx, input, proof, 'email_link');
 }
 
-async function finishEmailSignIn(
+export async function finishEmailSignIn(
   tx: UtsDb,
-  input: VerifyCodeInput | EmailLinkInput,
-  proof: z.infer<typeof EmailProofSchema>,
-  method: 'email_code' | 'email_link'
+  input: Pick<VerifyCodeInput, 'environment' | 'sessionTokenHash' | 'network'>,
+  proof: { email: string; returnTo: string },
+  method: 'email_code' | 'email_link',
+  expectedAccount?: string
 ) {
   const result = await signInWithMethod(
     tx,
@@ -244,11 +236,10 @@ async function finishEmailSignIn(
       provider: 'email',
       subject: proof.email,
       email: proof.email,
-      emailProven: true,
       connectionId: null,
     },
     method,
-    input.newAccountId
+    expectedAccount
   );
   return result.outcome === 'signed_in'
     ? {
@@ -264,10 +255,9 @@ export async function useTierACode(
   accountId: string,
   address: 'current' | 'new',
   emailHash: Uint8Array | null,
-  codeHash: Uint8Array | null,
-  consume: boolean
+  codeHash: Uint8Array | null
 ) {
-  if (emailHash === null) return false;
+  if (emailHash === null) return null;
   const c = emailCodes;
   const [code] = await tx
     .select({ id: c.id, hash: c.codeHash, attempts: c.attempts })
@@ -285,7 +275,7 @@ export async function useTierACode(
     .orderBy(desc(c.createdAt))
     .limit(1)
     .for('update');
-  if (!code) return false;
+  if (!code) return null;
   const correct =
     code.hash === null || codeHash === null ? code.hash === codeHash : code.hash.equals(codeHash);
   if (!correct) {
@@ -294,8 +284,7 @@ export async function useTierACode(
       .update(c)
       .set({ attempts, status: attempts >= 5 ? 'exhausted' : 'pending' })
       .where(eq(c.id, code.id));
-  } else if (consume) {
-    await tx.update(c).set({ status: 'consumed', consumedAt: now }).where(eq(c.id, code.id));
+    return null;
   }
-  return correct;
+  return code.id;
 }

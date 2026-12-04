@@ -1,7 +1,8 @@
 import {
   UTS_AUTHORIZE_PATH,
   UTS_DEVICE_VERIFICATION_PATH,
-  UTS_GUIDED_WEB_PATH,
+  KILO_API_AUDIENCE,
+  resourceOriginOf,
   UTS_OAUTH_PROVIDERS,
   UTS_PASSKEYS_PAGE_PATH,
   UTS_SIGNED_IN_PATH,
@@ -13,19 +14,13 @@ import { readBoundedText } from '../request-body';
 import { classifyFailure } from '../oauth/errors';
 import { base64url, isRandomCredential, randomCredential, sha256 } from '../token/credentials';
 import type { EmailSignIn } from './email/delivery';
+import { mailAddress, maskedAddress } from './email/address';
 import { continuedReturnPath, plainReturnPath } from './device/continuation';
 import { clientReturnOrigin } from './form-action';
 import { anonymousWriteRetryAfter } from './limits';
 import { requestNetwork } from './network';
-import {
-  type SignInChoices,
-  continuePage,
-  escapeHtml,
-  messagePage,
-  page,
-  unavailablePage,
-} from './pages';
-import type { GuidedSignInAccess } from './guided-store';
+import { type SignInChoices, continuePage, messagePage, unavailablePage } from './pages';
+import type { SignInResolver } from './lazy-import';
 import type { SignInConfig } from './providers/config';
 import type { FlowValues, IdentityResult } from './providers/exchange';
 import type { FlowIntent, FlowProvider, ProviderSignInAccess } from './providers/store';
@@ -40,7 +35,7 @@ export type SignInMethods = {
   settings: SignInConfig;
   store: ProviderSignInAccess;
   email: EmailSignIn;
-  guided?: GuidedSignInAccess;
+  resolve?: SignInResolver;
 };
 
 const PROVIDER_NAMES: Readonly<Record<UtsOAuthProvider, string>> = {
@@ -58,7 +53,6 @@ const PROVIDER_NAMES: Readonly<Record<UtsOAuthProvider, string>> = {
 /** What the sign-in page offers: every configured method, returning to `returnTo`. */
 export function signInChoices(methods: SignInMethods, returnTo: string): SignInChoices {
   const { settings, config } = methods;
-  const guidedOrigin = config.guidedMigration?.webOrigin;
   return {
     returnTo,
     clientOrigin: clientReturnOrigin(returnTo, config.environment),
@@ -75,7 +69,6 @@ export function signInChoices(methods: SignInMethods, returnTo: string): SignInC
           },
     sso: settings.sso.status === 'on',
     device: null,
-    ...(guidedOrigin ? { guidedPreviousSignIn: true } : {}),
   };
 }
 
@@ -211,6 +204,7 @@ export type SignInRefusal =
   | 'sso_required'
   | 'sso_refused'
   | 'account_blocked'
+  | 'account_managed_by_web'
   | 'no_session'
   | 'gate_required'
   | 'method_in_use'
@@ -232,6 +226,10 @@ const REFUSALS: Record<SignInRefusal, { status: number; message: string }> = {
     status: 409,
     message:
       'An account with this email address already exists. Sign in with a method that account already uses, then add this one in your account settings.',
+  },
+  account_managed_by_web: {
+    status: 409,
+    message: 'Manage sign-in methods from your Kilo account settings.',
   },
   email_required: {
     status: 400,
@@ -294,62 +292,31 @@ const REFUSALS: Record<SignInRefusal, { status: number; message: string }> = {
   },
 };
 
-const BASE32 = 'abcdefghijklmnopqrstuvwxyz234567';
-
-/**
- * The id of an account a sign-in creates: `uts_` and 26 lower-case base32 characters (RFC 4648
- * alphabet) of 128 random bits. No app user id has this form, so accounts imported from the app
- * keep their own ids without a collision.
- */
-export function newAccountId(): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(16));
-  let bits = 0;
-  let value = 0;
-  let text = '';
-  for (const byte of bytes) {
-    value = ((value << 8) | byte) & 0xfff;
-    bits += 8;
-    while (bits >= 5) {
-      text += BASE32[(value >>> (bits - 5)) & 31];
-      bits -= 5;
-    }
+export function lazyImportRefusal(
+  config: UtsConfig,
+  outcome: 'missing' | 'email_in_use' | 'refused' | 'retry' | 'credential',
+  returnTo: string,
+  email?: string | null
+): Response {
+  const back = plainReturnPath(returnTo);
+  const address = mailAddress(email ?? null);
+  if (outcome === 'retry') return unavailablePage(true);
+  if (outcome === 'email_in_use') {
+    return messagePage(
+      'Sign in to Kilo',
+      'You already have a Kilo account with this email. Sign in with your existing method or with an email link' +
+        (address ? ` to ${maskedAddress(address)}.` : '.'),
+      409,
+      back
+    );
   }
-  // 128 bits leave 3; the last character carries them, padded with zeros.
-  text += BASE32[(value << (5 - bits)) & 31];
-  return `uts_${text}`;
-}
-
-export function legacyNewAccountId(config: UtsConfig): string {
-  // An empty id instructs the SQL settlement to accept existing methods only.
-  return config.guidedMigration === undefined ? newAccountId() : '';
-}
-
-export const guidedContinuationCookieName = (flowId: string) => `__Host-uts_guided_${flowId}`;
-
-export async function guidedMigrationPage(
-  methods: SignInMethods,
-  returnTo: string
-): Promise<Response> {
-  const origin = methods.config.guidedMigration?.webOrigin;
-  if (!origin || methods.guided === undefined) return unavailablePage(true);
-  const binder = randomCredential();
-  const flowId = crypto.randomUUID();
-  try {
-    const hash = await sha256(binder);
-    await methods.guided(store => store.saveContinuation(flowId, hash, returnTo));
-  } catch (error) {
-    return unavailablePage(classifyFailure(error, 'guided_save_continuation') === 'retryable');
-  }
-  const target = new URL(UTS_GUIDED_WEB_PATH, origin);
-  target.searchParams.set('flow', flowId);
-  const response = page(
-    'Finish moving your account',
-    'guided-migration',
-    `<p>We're moving to a new sign-in system. Use your previous sign-in method once to move your account.</p><a class="button" href="${escapeHtml(target.toString())}">Use previous sign-in</a>`,
-    409
-  );
-  response.headers.append('Set-Cookie', flowCookie(guidedContinuationCookieName(flowId), binder));
-  return response;
+  if (outcome !== 'missing') return refusalPage('link_required', back);
+  const origin =
+    clientReturnOrigin(back, config.environment) ??
+    resourceOriginOf(config.environment, KILO_API_AUDIENCE);
+  return origin === null
+    ? refusalPage('link_required', back)
+    : redirectWithCookies(new URL('/users/sign_in?signup=true', origin).href, []);
 }
 
 /** The page of a refused sign-in, with a way back to where the sign-in started. */
@@ -430,7 +397,6 @@ export async function beginFlow(
     intent: string | null;
     gatePass: string | null;
     ssoDomain: string | null;
-    ssoConnectionId?: string;
     /**
      * `redirect` for a link's GET start; `page` for a form post's start, which answers with a page
      * that navigates on (`continuePage`), so no form-submission redirect chain reaches the provider.
@@ -472,7 +438,6 @@ export async function beginFlow(
         provider,
         intent,
         ssoDomain: params.ssoDomain,
-        ssoConnectionId: params.ssoConnectionId,
         returnTo: params.returnTo,
       })
     );
@@ -517,8 +482,8 @@ export function logSignInOutcome(method: string, provider: string | null, outcom
 }
 
 /**
- * The end of a provider or SSO callback, shared by both: checks the persisted flow and its browser
- * binder before asking the provider for the identity, then atomically consumes it to sign in or link.
+ * Provider and SSO callbacks verify the stored flow and browser binder before redeeming the code,
+ * then consume the matching flow atomically to sign in or link.
  */
 export async function finishFlow(
   request: Request,
@@ -535,20 +500,20 @@ export async function finishFlow(
     response.headers.append('Set-Cookie', cleared);
     return response;
   };
+  const resolve = methods.resolve;
   const binder = flowBinder(request, cookieName);
   if (binder === null) {
     logSignInOutcome('flow', provider, 'no_binder');
     return withCleared(refusalPage('invalid_state', null));
   }
-  const binding = { stateHash, binderHash: await sha256(binder), provider };
+  const binderHash = await sha256(binder);
+  let flow;
   try {
-    if (!(await methods.store(store => store.matchesLiveFlow(binding)))) {
-      logSignInOutcome('flow', provider, 'invalid_state');
-      return withCleared(refusalPage('invalid_state', null));
-    }
+    flow = await methods.store(store => store.readFlow(stateHash, binderHash, provider));
   } catch (error) {
-    return unavailablePage(classifyFailure(error, 'signin_callback_lookup') === 'retryable');
+    return withCleared(unavailablePage(classifyFailure(error, 'signin_flow_read') === 'retryable'));
   }
+  if (flow === null) return withCleared(refusalPage('invalid_state', null));
   const secrets = await flowSecrets(binder);
   const identity = await identityOf(secrets);
   if (identity.status === 'failed') {
@@ -562,16 +527,67 @@ export async function finishFlow(
     );
     return withCleared(upstreamFailurePage(identity.failure.kind === 'retryable', null));
   }
+  let expectedAccount: string | undefined;
+  const proved = identity.identity;
+  const email = proved.emailProven ? (proved.email ?? undefined) : undefined;
+  if (flow.intent === 'sign_in' && resolve !== undefined) {
+    try {
+      expectedAccount = await methods.store(store =>
+        store.localSignInOwner(provider, proved.subject)
+      );
+      if (expectedAccount === undefined) {
+        let result;
+        if (provider === 'workos') {
+          const workos = methods.settings.sso;
+          const domain = proved.email?.split('@')[1];
+          if (
+            workos.status !== 'on' ||
+            !domain ||
+            !proved.email ||
+            !proved.workosConnectionId ||
+            !proved.workosOrganizationId ||
+            !flow.appOrganizationId ||
+            flow.connection !== proved.workosConnectionId ||
+            flow.organization !== proved.workosOrganizationId
+          ) {
+            return withCleared(refusalPage('sso_refused', plainReturnPath(flow.returnTo)));
+          }
+          result = await resolve({
+            provider,
+            subject: proved.subject,
+            connection: proved.workosConnectionId,
+            organization: proved.workosOrganizationId,
+            domain,
+            email: proved.email,
+            appOrganizationId: flow.appOrganizationId,
+            clientId: workos.clientId,
+            clientIp: requestNetwork(request).clientIp ?? undefined,
+          });
+        } else {
+          result = await resolve({ provider, subject: proved.subject, emailHint: email });
+        }
+        if (result.outcome !== 'ready')
+          return withCleared(
+            lazyImportRefusal(methods.config, result.outcome, flow.returnTo, email)
+          );
+        expectedAccount = result.accountId;
+      }
+    } catch (error) {
+      return withCleared(unavailablePage(classifyFailure(error, 'signin_resolve') === 'retryable'));
+    }
+  }
   const sessionToken = randomCredential();
   let result;
   try {
     result = await methods.store(async store =>
       store.completeFlow({
         environment: methods.config.environment,
-        ...binding,
+        stateHash,
+        binderHash,
+        provider,
         identity: identity.identity,
         sessionTokenHash: await sha256(sessionToken),
-        newAccountId: legacyNewAccountId(methods.config),
+        expectedAccount,
         network: requestNetwork(request),
       })
     );
@@ -588,8 +604,8 @@ export async function finishFlow(
       const back = continuedReturnPath(result.returnTo);
       return redirectWithCookies(back.returnTo, [cleared, ...back.cookies]);
     }
-    case 'migration_required':
-      return withCleared(await guidedMigrationPage(methods, result.returnTo));
+    case 'account_missing':
+      return withCleared(refusalPage('link_required', plainReturnPath(result.returnTo)));
     case 'invalid_state':
       logSignInOutcome('flow', provider, result.outcome);
       return withCleared(refusalPage('invalid_state', null));

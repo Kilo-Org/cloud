@@ -14,11 +14,6 @@ import { recordAuthEvent } from '@/lib/auth/auth-audit';
 import { scheduleNewSignInCheck } from '@/lib/auth/new-sign-in-check';
 import { readWebSignInDeviceCookie } from '@/lib/auth/web-sign-in-device';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
-import {
-  guidedMethodKey,
-  type GuidedWorkosBinding,
-} from '@kilocode/web-shared/lib/uts-bff/guided-method-key';
-import { guidedMigrationEnvironment } from './guided-migration-config';
 
 const MAX_LEGACY_SESSION_SECONDS = 30 * 24 * 60 * 60;
 
@@ -32,8 +27,6 @@ export async function publishLegacyBrowserSignIn(
     isNewUser: boolean;
     ssoSourceOrganizationId?: string;
     returnPath?: string;
-    providerSubject?: string;
-    guidedWorkos?: GuidedWorkosBinding;
   },
   secure: boolean
 ): Promise<Response> {
@@ -49,10 +42,6 @@ export async function publishLegacyBrowserSignIn(
       webSessionId: randomUUID(),
       webBridgePepperBinding: browserSessionPepperBinding(user.web_session_pepper ?? null),
       authProvider: method,
-      ...(guidedMigrationEnvironment() !== null && account.providerSubject !== undefined
-        ? { guidedMethodKey: guidedMethodKey(method, account.providerSubject) }
-        : {}),
-      ...(account.guidedWorkos ? { guidedWorkos: account.guidedWorkos } : {}),
       authenticatedAt: now,
       ssoSourceOrganizationId,
     },

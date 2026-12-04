@@ -470,6 +470,11 @@ export const cloudAgentNextRouter = createTRPCRouter({
         cloudAgentSessionId: input.cloudAgentSessionId,
         operationKey: input.operationKey,
         kiloSessionId: input.kiloSessionId,
+        browser: {
+          scopedUtsBrowserSession: ctx.scopedUtsBrowserSession,
+          webSessionId: ctx.webSessionId,
+          webSessionPepper: ctx.webSessionPepper,
+        },
       })
     ),
 

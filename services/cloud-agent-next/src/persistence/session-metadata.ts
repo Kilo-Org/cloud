@@ -308,7 +308,10 @@ const SANDBOX_ALLOCATION_ID_CLASS: Record<
   'cloudflare-containers-standard-4': 'isolated-small',
   'vercel-small': 'isolated-small',
   'vercel-large': 'isolated-small',
+  'aws-ec2-4g': 'isolated-small',
   'aws-ec2-8g': 'isolated-small',
+  'aws-ec2-8g-4vcpu': 'isolated-small',
+  'aws-ec2-16g': 'isolated-small',
 };
 
 function sandboxIdentityMatchesAllocation(

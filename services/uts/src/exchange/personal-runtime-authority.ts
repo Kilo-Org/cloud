@@ -102,4 +102,3 @@ export async function selectedOrgCurrent(
     grant.activation
   );
 }
-

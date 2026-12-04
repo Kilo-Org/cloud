@@ -7,7 +7,11 @@ import {
   callerLabel,
   observeInternalAuth,
 } from '@kilocode/worker-utils/internal-auth-observation';
-import { checkFirewallRateLimit, firewallRateLimitRefusal } from '@/lib/auth/firewall-rate-limit';
+import {
+  checkFirewallRateLimit,
+  firewallRateLimitHeaders,
+  firewallRateLimitRefusal,
+} from '@/lib/auth/firewall-rate-limit';
 import {
   findOrganizationMembers,
   OrganizationMemberSearchQuerySchema,
@@ -111,11 +115,15 @@ export const POST = withRestTiming(
       callerLabel(request.headers.get(INTERNAL_CALLER_HEADER))
     );
 
+    const rateLimitHeaders = firewallRateLimitHeaders(request);
+
     const searcherRefusal = firewallRateLimitRefusal(
       await checkFirewallRateLimit(SEARCHER_RATE_LIMIT_ID, {
         source: 'pages_member_search_searcher',
-        request,
+        headers: rateLimitHeaders,
         rateLimitKey: `${audience}:${searcherId}`,
+        unavailableOnThrow: true,
+        unavailableOnBlocked: true,
       }),
       { retryAfterSeconds: RATE_LIMIT_WINDOW_SECONDS }
     );
@@ -124,8 +132,10 @@ export const POST = withRestTiming(
     const deploymentRefusal = firewallRateLimitRefusal(
       await checkFirewallRateLimit(DEPLOYMENT_RATE_LIMIT_ID, {
         source: 'pages_member_search_deployment',
-        request,
+        headers: rateLimitHeaders,
         rateLimitKey: audience,
+        unavailableOnThrow: true,
+        unavailableOnBlocked: true,
       }),
       { retryAfterSeconds: RATE_LIMIT_WINDOW_SECONDS }
     );

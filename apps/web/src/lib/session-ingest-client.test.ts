@@ -1342,9 +1342,9 @@ describe('bounded upstream budget', () => {
     expect(await outcome).toBeInstanceOf(ServiceFetchTimeoutError);
   });
 
-  it('bounds the page body read by what the headers left of the budget', async () => {
+  it.each([200, 502])('bounds a %i page response body by the remaining budget', async status => {
     const stalled = new ReadableStream<Uint8Array>({ start() {} }, { highWaterMark: 0 });
-    mockFetch.mockResolvedValueOnce(new Response(stalled, { status: 200 }));
+    mockFetch.mockResolvedValueOnce(new Response(stalled, { status }));
 
     const outcome = fetchSessionMessagesPage('ses_abc123', 'user_123', { budgetMs: 2_000 }).then(
       () => null,
@@ -1413,32 +1413,16 @@ describe('bounded upstream budget', () => {
     );
   });
 
-  it('emits one allow-listed timeout line with no session id, token or query string', async () => {
-    const log = jest.spyOn(console, 'log').mockImplementation(() => {});
-    mockFetch.mockImplementation(() => new Promise<Response>(() => {}));
+  it('bounds signing a page credential before starting the fetch', async () => {
+    mockGenerateBoundedInternalServiceToken.mockImplementationOnce(() => new Promise(() => {}));
+    const outcome = fetchSessionMessagesPage('ses_abc123', 'user_123', { budgetMs: 2_000 }).catch(
+      (error: unknown) => error
+    );
 
-    const outcome = fetchSessionMessagesPage('ses_secret_id', 'user_123', {
-      limit: 50,
-      before: 'cursor-secret',
-    }).catch((error: unknown) => error);
+    await jest.advanceTimersByTimeAsync(2_000);
 
-    await jest.advanceTimersByTimeAsync(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
-    await outcome;
-
-    expect(log).toHaveBeenCalledTimes(1);
-    const line = String(log.mock.calls[0]?.[0]);
-    expect(JSON.parse(line)).toEqual({
-      type: 'session_ingest_timeout',
-      route: '/api/session/:sessionId/messages',
-      stage: 'fetch_headers',
-      budget: 'control_plane_upstream',
-      durationMs: expect.any(Number),
-      outcome: 'timeout',
-    });
-    expect(line).not.toContain('ses_secret_id');
-    expect(line).not.toContain('cursor-secret');
-    expect(line).not.toContain('mock-jwt-token');
-    expect(line).not.toContain('?');
+    expect(await outcome).toMatchObject({ name: 'ServiceFetchTimeoutError', stage: 'credential' });
+    expect(mockFetch).not.toHaveBeenCalled();
   });
 });
 
@@ -1470,9 +1454,9 @@ describe('redacted route label', () => {
     const log = jest.spyOn(console, 'log').mockImplementation(() => {});
     mockFetch.mockImplementation(() => new Promise<Response>(() => {}));
 
-    const outcome = fetchSessionMessagesPage('ses_secret_id', 'user_123', {
-      limit: 50,
-    }).catch((error: unknown) => error);
+    const outcome = fetchSessionSnapshot('ses_secret_id', 'user_123').catch(
+      (error: unknown) => error
+    );
 
     return jest.advanceTimersByTimeAsync(CONTROL_PLANE_UPSTREAM_BUDGET_MS).then(async () => {
       await outcome;
@@ -1486,7 +1470,7 @@ describe('redacted route label', () => {
 
     const line = await logLineForTimedOutRequest();
 
-    expect(JSON.parse(line).route).toBe('/api/session/:sessionId/messages');
+    expect(JSON.parse(line).route).toBe('/api/session/:sessionId/export');
     expect(line).not.toContain('ses_secret_id');
   });
 
@@ -1496,7 +1480,7 @@ describe('redacted route label', () => {
     const line = await logLineForTimedOutRequest();
 
     // The label is the allow-listed route, never the configured base path.
-    expect(JSON.parse(line).route).toBe('/api/session/:sessionId/messages');
+    expect(JSON.parse(line).route).toBe('/api/session/:sessionId/export');
     expect(line).not.toContain('ses_secret_id');
     expect(line).not.toContain('/prefix');
   });

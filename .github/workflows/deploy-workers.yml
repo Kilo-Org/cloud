@@ -281,6 +281,12 @@ jobs:
           # No job here pushes, and an install script can read .git/config.
           persist-credentials: false
 
+      - name: Require UTS migrations for the checked-out SHA
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKER: ${{ inputs.worker }}
+        run: bash scripts/ci/require-uts-migrations.sh "$WORKER"
+
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
@@ -967,6 +973,12 @@ jobs:
           ref: ${{ inputs.source_sha || github.sha }}
           # No job here pushes, and an install script can read .git/config.
           persist-credentials: false
+
+      - name: Require UTS migrations for the checked-out SHA
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKER: ${{ inputs.worker }}
+        run: bash scripts/ci/require-uts-migrations.sh "$WORKER"
 
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0

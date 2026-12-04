@@ -75,10 +75,16 @@ export const adminInternalBotUsersRouter = createTRPCRouter({
       addAdminAuditMetadata({ organizationId });
       const payers = [
         process.env.CI_BOT_PAYER_ORGANIZATION_ID,
-        process.env.RELEASE_SMOKE_PAYER_ORGANIZATION_ID,
-      ];
-      if (!payers.some(payer => payer?.toLowerCase() === organizationId)) {
-        throw new TRPCError({ code: 'FORBIDDEN', message: 'Organization is not the CI payer' });
+        process.env.BENCH_BOT_PAYER_ORGANIZATION_ID,
+      ].flatMap(payer => (payer === undefined || payer.trim() === '' ? [] : [payer.toLowerCase()]));
+      if (payers.length === 0 || new Set(payers).size !== payers.length) {
+        throw new TRPCError({
+          code: 'PRECONDITION_FAILED',
+          message: 'CI bot payers must be configured and distinct',
+        });
+      }
+      if (!payers.includes(organizationId)) {
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'Organization is not a CI bot payer' });
       }
       const [organization] = await db
         .select({ id: organizations.id })

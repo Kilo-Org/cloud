@@ -36,6 +36,7 @@ import {
  *   `KILO_STS_WORKLOAD=ai-gateway` (inlined by `apps/ai-gateway/next.config.mjs`) sends nothing
  *   rather than ask for a token it cannot hold.
  * Any other value sends nothing. Every other route keeps the secret: the gateway has no edge there.
+ * Vercel production pins both switches to `sts` (`config.server.ts`), whatever the value says.
  *
  * This module imports no STS code, so a `legacy` deployment never loads the token client or the
  * Vercel OIDC exchange; `auto-routing-sender-sts.ts` holds them and is imported only for an STS send.

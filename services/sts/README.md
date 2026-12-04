@@ -825,8 +825,10 @@ Out-of-band alerting stays outside STS, like its bootstrap credentials:
 | `notify-main-failure.yml`, `notify-production-deploy-failure.yml` | `DEPLOY_NOTIFY_SLACK_WEBHOOK_CI_URL` | Workflow and deployment failures must reach Slack even if STS is unavailable. |
 
 A Worker whose config lives in another repository is listed in `EXTERNAL_WORKLOADS` in
-`test/repo/worker-configs.ts`. The config check below cannot read that config, so that repository's
-review covers its STS binding; this repository refuses any config that deploys under the name.
+`test/repo/worker-configs.ts` while a `worker-binding` policy here still backs it, and in
+`EXTERNAL_DEPLOYMENT_NAMES` when only its deployment name stays reserved. The config check below
+cannot read that config, so that repository's review covers its STS binding; this repository
+refuses any config that deploys under either name.
 
 `test/repo/worker-configs.test.ts` reads every `wrangler*.json`, `wrangler*.jsonc` and
 `wrangler*.toml` the checkout tracks, or holds untracked and not ignored, test fixtures included
@@ -872,8 +874,9 @@ gains a key nobody classified. The check fails when:
 - a route outside the STS or relay config covers one of their hostnames;
 - a config other than the STS, STS test, relay or relay test config deploys under one of their
   names;
-- a config deploys under the name of a workload in `EXTERNAL_WORKLOADS`: it would replace that
-  Worker and, through `props.caller`, read its bundle;
+- a config deploys under the name of a workload in `EXTERNAL_WORKLOADS` or
+  `EXTERNAL_DEPLOYMENT_NAMES`: it would replace that Worker, and for a policy-backed name read its
+  bundle through `props.caller`;
 - a `worker-binding` policy names a workload that no config here binds STS as and
   `EXTERNAL_WORKLOADS` does not list, or the list names a workload without such a policy.
 
@@ -1171,9 +1174,11 @@ minutes, or 2,880 a day in production.
 
 ## Migration run attestation
 
-The migration proxy (`services/migration-proxy`, design Q64a) applies production database
-migrations for the deploy workflows' `db-gate` job, which no longer holds a database credential.
-The job sends its GitHub OIDC token, requested with the proxy's own audience
+The migration proxy (`services/migration-proxy`, design Q64a) applies database migrations for a
+GitHub `db-gate` job that holds no database credential. No deploy workflow uses it today: both
+`db-gate` jobs hold the direct credential (Exception #12), and this section describes the
+attestation path the proxy keeps. The job sends its GitHub OIDC token, requested with the proxy's
+own audience
 (`MIGRATION_PROXY_AUDIENCE`: `https://migration-proxy.kiloapps.io`, staging
 `https://migration-proxy-staging.kiloapps.io`), to the proxy; the proxy passes the raw token to
 `SecretsBroker.attestGithubRun({ token })` over its STS binding, and STS answers
@@ -1196,9 +1201,10 @@ policy's `migration-run` grant. The audiences never swap: every other route veri
 token for STS starts no run. A policy holding `migration-run` is left out of every other route's
 verifier, so its job's token opens nothing there even with the STS audience.
 
-**Trigger-only policies.** `ci-db-migrate` (production, `deploy-production.yml`) and
-`ci-db-migrate-staging` (staging, `deploy-staging.yml`) hold the dynamic grant
-`{ grant: migration-run }` and nothing else. The loader requires: a `github-oidc` identity with an
+**Trigger-only policies.** No shipped policy holds `{ grant: migration-run }`: both deploy gates
+use the direct credential, and the policies that named `deploy-production.yml` and
+`deploy-staging.yml` were removed with their proxy arms. The loader still accepts the shape and
+requires: a `github-oidc` identity with an
 `environment` (production also only `refs/heads/main`); no secret, audience, scope, other dynamic
 grant or environment grant; and no other policy, in any environment, naming one of its workflow
 files (on top of the rule that two policies may not share a repository, environment and workflow

@@ -22,13 +22,13 @@ import {
 import {
   eq,
   and,
+  or,
   asc,
   desc,
   count,
   ne,
   inArray,
   notInArray,
-  or,
   sql,
   gte,
   lte,
@@ -659,7 +659,8 @@ export async function getLatestCodeReviewAttempt(
 
 export async function getCodeReviewAttemptForReview(
   codeReviewId: string,
-  attemptId: string
+  attemptId: string,
+  captureOperation?: string
 ): Promise<CloudAgentCodeReviewAttempt | null> {
   try {
     const [attempt] = await db
@@ -676,7 +677,7 @@ export async function getCodeReviewAttemptForReview(
     return attempt ?? null;
   } catch (error) {
     captureException(error, {
-      tags: { operation: 'getCodeReviewAttemptForReview' },
+      tags: { operation: captureOperation ?? 'getCodeReviewAttemptForReview' },
       extra: { codeReviewId, attemptId },
     });
     throw error;
@@ -931,13 +932,15 @@ export async function ensureCodeReviewAttemptForRunningCallback(params: {
 }
 
 export async function updateCodeReviewAttemptForCallback(
-  params: AttemptCallbackFields
+  params: AttemptCallbackFields,
+  captureOperation?: string
 ): Promise<CloudAgentCodeReviewAttempt> {
   try {
     if (params.attemptId) {
       const explicitAttempt = await getCodeReviewAttemptForReview(
         params.codeReviewId,
-        params.attemptId
+        params.attemptId,
+        captureOperation
       );
       if (!explicitAttempt) {
         throw new Error(
@@ -1029,8 +1032,13 @@ export async function updateCodeReviewAttemptForCallback(
     });
   } catch (error) {
     captureException(error, {
-      tags: { operation: 'updateCodeReviewAttemptForCallback' },
-      extra: { params },
+      tags: { operation: captureOperation ?? 'updateCodeReviewAttemptForCallback' },
+      extra: {
+        codeReviewId: params.codeReviewId,
+        attemptId: params.attemptId,
+        status: params.status,
+        terminalReason: params.terminalReason,
+      },
     });
     throw error;
   }
@@ -1523,7 +1531,8 @@ export async function updateCodeReviewStatusIfNonTerminal(
   reviewId: string,
   status: CodeReviewStatus,
   updates: CodeReviewStatusUpdates = {},
-  dispatchReservationId?: string
+  dispatchReservationId?: string,
+  captureOperation?: string
 ): Promise<boolean> {
   try {
     const updateData = buildCodeReviewStatusUpdateData(status, updates);
@@ -1545,8 +1554,12 @@ export async function updateCodeReviewStatusIfNonTerminal(
     return updated.length > 0;
   } catch (error) {
     captureException(error, {
-      tags: { operation: 'updateCodeReviewStatusIfNonTerminal' },
-      extra: { reviewId, status, updates },
+      tags: { operation: captureOperation ?? 'updateCodeReviewStatusIfNonTerminal' },
+      extra: {
+        reviewId,
+        status,
+        terminalReason: updates.terminalReason,
+      },
     });
     throw error;
   }
@@ -1554,7 +1567,8 @@ export async function updateCodeReviewStatusIfNonTerminal(
 
 export async function releaseQueuedReviewClaim(
   reviewId: string,
-  dispatchReservationId: string
+  dispatchReservationId: string,
+  captureOperation?: string
 ): Promise<boolean> {
   try {
     const released = await db
@@ -1577,7 +1591,7 @@ export async function releaseQueuedReviewClaim(
     return released.length > 0;
   } catch (error) {
     captureException(error, {
-      tags: { operation: 'releaseQueuedReviewClaim' },
+      tags: { operation: captureOperation ?? 'releaseQueuedReviewClaim' },
       extra: { reviewId, dispatchReservationId },
     });
     throw error;
@@ -1721,83 +1735,8 @@ function buildCodeReviewUsageUpdateData(
 }
 
 /**
- * Records usage on a code review once per metered column.
- *
- * Each metered column is written only while it is still empty, so a call that
- * repeats or arrives after another writer recorded usage leaves the stored
- * values unchanged and fills only totals that are still missing. The model is
- * recorded with the first usage write and is never replaced here. A call
- * without metered values records nothing.
- *
- * Only {@link backfillCodeReviewUsage} may replace recorded usage; it runs from
- * the terminal status callback with the billing totals, which are the source of
- * truth for token usage.
- *
- * Returns whether the row changed.
- */
-export async function settleCodeReviewUsage(
-  reviewId: string,
-  usage: CodeReviewUsage
-): Promise<boolean> {
-  const unsettledColumns: SQL[] = [];
-  if (usage.totalTokensIn !== undefined) {
-    unsettledColumns.push(isNull(cloud_agent_code_reviews.total_tokens_in));
-  }
-  if (usage.totalTokensOut !== undefined) {
-    unsettledColumns.push(isNull(cloud_agent_code_reviews.total_tokens_out));
-  }
-  if (usage.totalCostMusd !== undefined) {
-    unsettledColumns.push(isNull(cloud_agent_code_reviews.total_cost_musd));
-  }
-  if (unsettledColumns.length === 0) {
-    return false;
-  }
-
-  try {
-    const updated = await db
-      .update(cloud_agent_code_reviews)
-      .set({
-        ...(usage.model !== undefined
-          ? { model: sql`COALESCE(${cloud_agent_code_reviews.model}, ${usage.model})` }
-          : {}),
-        ...(usage.totalTokensIn !== undefined
-          ? {
-              total_tokens_in: sql`COALESCE(${cloud_agent_code_reviews.total_tokens_in}, ${usage.totalTokensIn})`,
-            }
-          : {}),
-        ...(usage.totalTokensOut !== undefined
-          ? {
-              total_tokens_out: sql`COALESCE(${cloud_agent_code_reviews.total_tokens_out}, ${usage.totalTokensOut})`,
-            }
-          : {}),
-        ...(usage.totalCostMusd !== undefined
-          ? {
-              total_cost_musd: sql`COALESCE(${cloud_agent_code_reviews.total_cost_musd}, ${usage.totalCostMusd})`,
-            }
-          : {}),
-        updated_at: new Date().toISOString(),
-      })
-      .where(and(eq(cloud_agent_code_reviews.id, reviewId), or(...unsettledColumns)))
-      .returning({ id: cloud_agent_code_reviews.id });
-
-    return updated.length > 0;
-  } catch (error) {
-    captureException(error, {
-      tags: { operation: 'settleCodeReviewUsage' },
-      extra: { reviewId, usage },
-    });
-    throw error;
-  }
-}
-
-/**
- * Overwrites the usage columns of a code review with the authoritative billing
- * totals, without touching status or timestamps.
- *
- * The terminal status callback calls this after it aggregates the review's
- * billing rows, so it deliberately ignores the compare-and-set of
- * {@link settleCodeReviewUsage}: billing totals replace whatever an earlier
- * writer recorded. Do not call it from a callback that can repeat.
+ * Writes the authoritative billing totals without changing review status.
+ * Called after the terminal status callback aggregates the review's billing rows.
  */
 export async function backfillCodeReviewUsage(
   reviewId: string,

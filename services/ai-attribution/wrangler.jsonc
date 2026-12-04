@@ -41,6 +41,13 @@
   },
   "vars": {
     "ENVIRONMENT": "production",
+    // Contracted admin routes (/admin/attribution-events, /admin/debug-data, DELETE /admin/attribution/:id)
+    // accept the production STS `web` bearer alongside `X-Admin-Secret` (src/util/admin-credential.ts);
+    // /admin/health and /admin/attributions remain legacy-only. Wrangler inherits no vars into env.dev,
+    // so these settings apply to production only.
+    "AI_ATTRIBUTION_ADMIN_CREDENTIAL_ACCEPT": "legacy-and-sts",
+    "STS_ENVIRONMENT": "production",
+    "STS_RESOURCE_ORIGIN": "https://ai-attribution.kiloapps.io",
   },
   "services": [
     // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is

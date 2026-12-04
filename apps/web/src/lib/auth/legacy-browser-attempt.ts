@@ -4,8 +4,6 @@ import { createHash, randomBytes } from 'node:crypto';
 import type { NextAuthOptions } from 'next-auth';
 import type { NextRequest } from 'next/server';
 import { z } from 'zod';
-import { guidedWorkosProfile } from '@/lib/auth/guided-migration-workos';
-import { guidedLegacyIntent } from './guided-migration-config';
 import {
   browserSessionResponse,
   browserSessionSetup,
@@ -83,7 +81,7 @@ const oauthStartSchema = z.strictObject({
   provider: oauthProviders,
   id: attemptIdSchema,
   returnPath: z.string().refine(value => safeReturnPath(value) !== null),
-  mode: z.enum(['issue', 'reauth', 'link', 'migration']),
+  mode: z.enum(['issue', 'reauth', 'link', 'signup']),
   linkFingerprint: fingerprintSchema.optional(),
   openAiLink: openAiLinkSchema.optional(),
 });
@@ -109,12 +107,13 @@ export const legacyBrowserFactsSchema = z.strictObject({
   utsImportHandoffId: z.unknown().optional(),
   returnPath: z.string(),
   scopedReauth: z.literal(true).optional(),
-  /** Parked by a guided move's proof (a previous method or a new account's email). */
-  guidedProof: z.literal(true).optional(),
-  /** A new account's enrollment, attached in the transaction that created the account. */
-  enrollment: z.unknown().optional(),
-  guidedWorkosProfile: guidedWorkosProfile.optional(),
+  signup: z.literal(true).optional(),
 });
+
+export function isBrowserSignupReturn(path: string): boolean {
+  const url = new URL(path, 'https://web.invalid');
+  return url.pathname === '/users/after-sign-in' && url.searchParams.get('signup') === 'true';
+}
 export type LegacyBrowserFacts = z.infer<typeof legacyBrowserFactsSchema>;
 
 type AttemptContext = {
@@ -190,13 +189,9 @@ export async function parkLegacyBrowserVerification(
     ...facts,
     returnPath: attempt.returnPath ?? facts.returnPath,
     ...(attempt.mode === 'reauth' ? { scopedReauth: true as const } : {}),
-    ...(attempt.mode === 'migration' ? { guidedProof: true as const } : {}),
+    ...(attempt.mode === 'signup' ? { signup: true as const } : {}),
   } satisfies LegacyBrowserFacts;
-  // A new account's receipt also carries its resume to the issuer after the account is created.
-  const lifetime =
-    attempt.mode === 'migration' && guidedLegacyIntent(verifiedFacts.returnPath)?.kind === 'enroll'
-      ? 600
-      : 120;
+  const lifetime = 120;
   if (attempt.savedStart !== null) {
     if (
       !(await replaceOAuthStartWithVerification(
@@ -385,7 +380,11 @@ async function runLegacyBrowserAttempt(
   const oauth = oauthProviders.safeParse(provider);
   const credentials = credentialProviders.safeParse(provider).success;
   const openai = provider === 'openai';
-  const setup = browserSessionSetup(undefined, undefined, mode === 'issue' ? 'issue' : 'existing');
+  const setup = browserSessionSetup(
+    undefined,
+    undefined,
+    mode === 'issue' || mode === 'signup' ? 'issue' : 'existing'
+  );
   if (setup === null) return browserSessionResponse({ status: 503 });
   const secure = setup.appOrigin.startsWith('https://');
   const cookieHeader = request.headers.get('cookie');
@@ -426,6 +425,8 @@ async function runLegacyBrowserAttempt(
       const selected = await readBrowserAuthority(cookieHeader, secure);
       settlement.readCookies = staleBrowserAuthorityCookies(selected, cookieHeader, secure);
       if (mode === 'reauth' && selected.kind !== 'ended') return unavailable();
+      if (mode === 'signup' && selected.kind !== 'initial' && selected.kind !== 'ended')
+        return unavailable();
       if (
         selected.kind === 'unbound' ||
         selected.kind === 'unavailable' ||
@@ -450,9 +451,7 @@ async function runLegacyBrowserAttempt(
         body === null ? undefined : onlyString(body.getAll('callbackUrl')),
         setup.appOrigin
       );
-      if (mode === 'migration' && guidedLegacyIntent(returnPath)?.kind !== 'previous') {
-        return unavailable();
-      }
+      if (mode === 'signup' && !isBrowserSignupReturn(returnPath)) return unavailable();
       const pendingLink = mode === 'link' ? await peekAccountLinkingSession() : undefined;
       if (mode === 'link') {
         if (pendingLink?.session.targetProvider !== provider) return unavailable();
@@ -591,9 +590,8 @@ async function runLegacyBrowserAttempt(
       if (row === undefined) return unavailable();
       const facts = oauthStartSchema.safeParse(row.facts);
       if (!facts.success || facts.data.provider !== oauth.data) return unavailable();
-      if (facts.data.mode === 'migration') {
-        if (guidedLegacyIntent(facts.data.returnPath)?.kind !== 'previous') return unavailable();
-      } else if (facts.data.mode !== mode) return unavailable();
+      if (facts.data.mode !== mode && !(mode === 'link' && facts.data.mode === 'signup'))
+        return unavailable();
       if (facts.data.openAiLink && !openai) return unavailable();
       if (
         facts.data.mode === 'link' &&
@@ -623,7 +621,7 @@ async function runLegacyBrowserAttempt(
     } else {
       if (mode === 'link') return unavailable();
       if (!isOrigin || request.method !== 'POST') return unavailable();
-      if (mode === 'migration') {
+      if (mode === 'signup') {
         if (provider !== 'email') return unavailable();
         const form = await request
           .clone()
@@ -633,11 +631,13 @@ async function runLegacyBrowserAttempt(
           form === null ? undefined : onlyString(form.getAll('callbackUrl')),
           setup.appOrigin
         );
-        if (!guidedLegacyIntent(returnPath)) return unavailable();
+        if (!isBrowserSignupReturn(returnPath)) return unavailable();
       }
       const selected = await readBrowserAuthority(cookieHeader, secure);
       settlement.readCookies = staleBrowserAuthorityCookies(selected, cookieHeader, secure);
       if (mode === 'reauth' && selected.kind !== 'ended') return unavailable();
+      if (mode === 'signup' && selected.kind !== 'initial' && selected.kind !== 'ended')
+        return unavailable();
       if (
         selected.kind === 'unbound' ||
         selected.kind === 'unavailable' ||

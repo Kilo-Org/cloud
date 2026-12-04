@@ -184,6 +184,30 @@ describe('AWS BYOC connection authority', () => {
       expect(internal).not.toHaveBeenCalled();
     });
 
+    it('pins STS in production even when the deployment switch says legacy', async () => {
+      connection();
+      const STS = mintBinding();
+      const internal = vi.fn(async () => 'internal-secret');
+      const productionEnv = {
+        ...env,
+        ENVIRONMENT: 'production',
+        KILOCODE_BACKEND_BASE_URL: 'https://api.kilo.ai',
+        BYOC_LOOKUP_SENDER_AUTH: 'legacy',
+        INTERNAL_API_SECRET_PROD: { get: internal },
+        STS,
+      } as Env;
+
+      await expect(fetchAwsByocConnection(productionEnv, source)).resolves.toMatchObject({
+        credentialId: source.credentialId,
+        setupStatus: 'ready',
+      });
+      expect(STS.mintTokens).toHaveBeenCalledWith({ tokens: [WEB_BYOC_CREDENTIALS_READ] });
+      expect(vi.mocked(fetch).mock.calls[0]?.[1]?.headers).toEqual({
+        authorization: `Bearer ${MINTED}`,
+      });
+      expect(internal).not.toHaveBeenCalled();
+    });
+
     it('never sends a token to a backend outside the web production origins', async () => {
       connection();
       const STS = mintBinding();

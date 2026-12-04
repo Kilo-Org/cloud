@@ -8,7 +8,7 @@
   "account_id": "e115e769bcdd4c3d66af59d3332cb394",
   "main": "src/index.ts",
   "compatibility_date": "2026-10-01",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": ["nodejs_compat", "enable_request_signal"],
   "preview_urls": false,
   "upload_source_maps": true,
   "version_metadata": { "binding": "CF_VERSION_METADATA" },
@@ -99,6 +99,9 @@
     // `legacy-and-uts` dual mode above. src/middleware/auth.ts.
     "UTS_ALLOCATION_OFFERS_READ_ACCEPT": "true",
     "UTS_SOLE_WORKTREE_DELETE_ACCEPT": "true",
+    // Worktree chat create stays on the legacy credential; the receiver arm is added only by the
+    // activation change that also sets the Web producer's WORKTREE_CHAT_TOKEN_ISSUER.
+    // src/middleware/auth.ts.
     // Opts the two personal environment-build reads into the scoped-browser admission. Absent
     // keeps them on the legacy control token; the matching feed and the `legacy-and-uts` dual
     // mode above must already be live. src/middleware/auth.ts.
@@ -116,8 +119,8 @@
     "STS_ENVIRONMENT": "production",
     "CALLBACK_SENDER_AUTH_WEB": "sts",
     "CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST": "sts",
-    "BYOC_LOOKUP_SENDER_AUTH": "sts",
-    "PR_REFRESH_SENDER_AUTH": "sts",
+    // The two web senders (BYOC lookup, hosted-workspace pull request refresh) are fixed to STS in
+    // production by `webSenderAuth` (src/web-internal-auth.ts), so they have no var here.
     "CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS": "binding",
   },
   "placement": { "mode": "smart" },
@@ -152,11 +155,6 @@
       "binding": "SESSION_INGEST",
       "service": "session-ingest",
       "entrypoint": "SessionIngestRPC",
-      "props": { "caller": "cloud-agent-next" },
-    },
-    {
-      "binding": "WEBHOOK_AGENT_INGEST",
-      "service": "cloudflare-webhook-agent-ingest",
       "props": { "caller": "cloud-agent-next" },
     },
     {

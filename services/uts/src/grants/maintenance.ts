@@ -1,7 +1,16 @@
 import { sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { UtsDb } from '../db/client';
-import { authorizationCodes, dpopProofs, revocations, thirdPartyClients, thirdPartyConsents, thirdPartyGrantFamilies, thirdPartyRefreshTokens, thirdPartyRotatedTokens } from '../db/schema';
+import {
+  authorizationCodes,
+  dpopProofs,
+  revocations,
+  thirdPartyClients,
+  thirdPartyConsents,
+  thirdPartyGrantFamilies,
+  thirdPartyRefreshTokens,
+  thirdPartyRotatedTokens,
+} from '../db/schema';
 
 const batch = 5000;
 

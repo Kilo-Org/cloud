@@ -23,7 +23,9 @@ type SignIn = Pick<
 
 async function recordSignIn(tx: UtsDb, input: SignIn): Promise<void> {
   const { accountId, sessionId, deviceKey, clientIp, asn } = input;
-  const { rows: [baseline] } = await tx.execute<{ known: boolean; network_key: string | null }>(sql`
+  const {
+    rows: [baseline],
+  } = await tx.execute<{ known: boolean; network_key: string | null }>(sql`
     SELECT (
       EXISTS (SELECT 1 FROM ${knownNetworks} WHERE account_id = ${accountId})
       OR EXISTS (SELECT 1 FROM ${signIns} WHERE account_id = ${accountId})
@@ -41,7 +43,9 @@ async function recordSignIn(tx: UtsDb, input: SignIn): Promise<void> {
 
   let deviceNew = true;
   if (deviceKey !== null) {
-    const { rows: [seen] } = await tx.execute<{ fresh: boolean }>(sql`
+    const {
+      rows: [seen],
+    } = await tx.execute<{ fresh: boolean }>(sql`
       INSERT INTO ${knownDevices} AS known (account_id, device_key, first_seen_at, last_seen_at)
       VALUES (${accountId}, ${deviceKey}, now(), now())
       ON CONFLICT (account_id, device_key) DO UPDATE SET
@@ -54,7 +58,9 @@ async function recordSignIn(tx: UtsDb, input: SignIn): Promise<void> {
   }
   let networkNew = false;
   if (baseline.network_key !== null) {
-    const { rows: [seen] } = await tx.execute<{ fresh: boolean }>(sql`
+    const {
+      rows: [seen],
+    } = await tx.execute<{ fresh: boolean }>(sql`
       INSERT INTO ${knownNetworks} AS known (account_id, network_key, first_seen_at, last_seen_at)
       VALUES (${accountId}, ${baseline.network_key}, now(), now())
       ON CONFLICT (account_id, network_key) DO UPDATE SET
@@ -75,7 +81,9 @@ async function recordSignIn(tx: UtsDb, input: SignIn): Promise<void> {
       city: input.city ?? undefined,
       methods: input.amr,
     });
-    const { rows: [notice] } = await tx.execute<{ id: string }>(sql`
+    const {
+      rows: [notice],
+    } = await tx.execute<{ id: string }>(sql`
       INSERT INTO ${notices} (account_id, kind, details)
       VALUES (${accountId}, 'new_device_network', ${details}::jsonb) RETURNING id
     `);
@@ -104,8 +112,16 @@ async function recordSignIn(tx: UtsDb, input: SignIn): Promise<void> {
 
 type BrowserSignIn = Pick<
   typeof browserSessions.$inferSelect,
-  'id' | 'accountId' | 'tokenHash' | 'deviceKeyHash' | 'amr' | 'userAgent' |
-  'clientIp' | 'asn' | 'country' | 'city'
+  | 'id'
+  | 'accountId'
+  | 'tokenHash'
+  | 'deviceKeyHash'
+  | 'amr'
+  | 'userAgent'
+  | 'clientIp'
+  | 'asn'
+  | 'country'
+  | 'city'
 >;
 
 /** Record only a session issued with a sign-in cookie, never a bridged legacy handle. */

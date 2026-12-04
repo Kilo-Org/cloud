@@ -1,4 +1,4 @@
-import { and, eq, exists, gt, sql } from 'drizzle-orm';
+import { and, eq, gt, sql } from 'drizzle-orm';
 import type { UtsDb } from '../../db/client';
 import {
   accounts,
@@ -23,7 +23,6 @@ import { writeSignInAudit } from '../store-effects';
 import type {
   CompleteFlowInput,
   CompleteFlowResult,
-  FlowBinding,
   StartFlowInput,
   StartFlowResult,
 } from './store';
@@ -47,29 +46,14 @@ function linkPass(id: string, accountId: string, sessionId: string) {
 export async function startFlow(tx: UtsDb, input: StartFlowInput): Promise<StartFlowResult> {
   let connection: { id: string; externalId: string } | undefined;
   if (input.provider === 'workos') {
-    const { ssoConnectionId, ssoDomain } = input;
-    const verifiedDomain = tx
-      .select({ orgId: ssoDomains.orgId })
-      .from(ssoDomains)
-      .where(
-        and(
-          eq(ssoDomains.orgId, ssoConnections.orgId),
-          eq(ssoDomains.status, 'verified'),
-          ssoConnectionId === undefined ? eq(ssoDomains.domain, sql`${ssoDomain}`) : undefined
-        )
-      );
     const matches = await tx
       .select({ id: ssoConnections.id, externalId: ssoConnections.workosConnectionId })
-      .from(ssoConnections)
-      .where(
-        and(
-          eq(ssoConnections.status, 'active'),
-          ssoConnectionId === undefined
-            ? undefined
-            : eq(ssoConnections.workosConnectionId, ssoConnectionId),
-          exists(verifiedDomain)
-        )
+      .from(ssoDomains)
+      .innerJoin(
+        ssoConnections,
+        and(eq(ssoConnections.orgId, ssoDomains.orgId), eq(ssoConnections.status, 'active'))
       )
+      .where(and(eq(ssoDomains.domain, sql`${input.ssoDomain}`), eq(ssoDomains.status, 'verified')))
       .limit(2);
     if (matches.length !== 1) return { outcome: 'no_sso_connection' };
     connection = matches[0];
@@ -105,19 +89,37 @@ export async function startFlow(tx: UtsDb, input: StartFlowInput): Promise<Start
   return { outcome: 'started', workosConnectionId: connection?.externalId ?? null };
 }
 
-function liveFlow(binding: FlowBinding) {
+function liveFlow(state: Uint8Array, binder: Uint8Array, provider: CompleteFlowInput['provider']) {
   return and(
-    eq(f.stateHash, bytes(binding.stateHash)),
-    eq(f.binderHash, bytes(binding.binderHash)),
-    eq(f.provider, binding.provider),
+    eq(f.stateHash, bytes(state)),
+    eq(f.binderHash, bytes(binder)),
+    eq(f.provider, provider),
     eq(f.status, 'issued'),
     gt(f.expiresAt, now)
   );
 }
 
-export async function matchesLiveFlow(db: UtsDb, binding: FlowBinding): Promise<boolean> {
-  const [flow] = await db.select({ state: f.stateHash }).from(f).where(liveFlow(binding));
-  return flow !== undefined;
+export async function readFlow(
+  db: UtsDb,
+  state: Uint8Array,
+  binder: Uint8Array,
+  provider: CompleteFlowInput['provider']
+) {
+  const [flow] = await db
+    .select({
+      intent: f.intent,
+      returnTo: f.returnTo,
+      connection: ssoConnections.workosConnectionId,
+      organization: ssoConnections.workosOrganizationId,
+      appOrganizationId: ssoConnections.orgId,
+    })
+    .from(f)
+    .leftJoin(
+      ssoConnections,
+      and(eq(ssoConnections.id, f.ssoConnectionId), eq(ssoConnections.status, 'active'))
+    )
+    .where(liveFlow(state, binder, provider));
+  return flow ?? null;
 }
 
 export async function completeFlow(
@@ -132,13 +134,18 @@ export async function completeFlow(
     provider,
     identity.subject,
     identity.emailProven,
-    input.sessionTokenHash,
-    input.newAccountId
+    input.sessionTokenHash
   );
+  const verifiedEmail = identity.emailProven || provider === 'workos' ? identity.email : null;
   const [flow] = await tx
     .update(f)
-    .set({ status: 'consumed', consumedAt: now })
-    .where(liveFlow(input))
+    .set({
+      status: 'consumed',
+      consumedAt: now,
+      methodProofHash: sql`case when ${f.intent} = 'link'
+        then sha256(convert_to(jsonb_build_array(${identity.subject}::text, ${verifiedEmail}::text)::text, 'UTF8')) end`,
+    })
+    .where(liveFlow(input.stateHash, input.binderHash, provider))
     .returning({
       connectionId: f.ssoConnectionId,
       returnTo: f.returnTo,
@@ -172,6 +179,8 @@ export async function completeFlow(
         )
       );
     if (!connection) return { outcome: 'sso_refused', returnTo };
+    if (input.expectedAccount !== undefined && !connection.orgMatches)
+      return { outcome: 'sso_refused', returnTo };
     if (connection.orgMatches && connection.activation === flow.activation)
       activation = flow.activation;
   }
@@ -181,7 +190,7 @@ export async function completeFlow(
       throw new Error('a link flow has no session or pass');
     const b = browserSessions;
     const [live] = await tx
-      .select({ id: b.id, accountId: b.accountId })
+      .select({ id: b.id, accountId: b.accountId, importedAt: accounts.importedAt })
       .from(b)
       .innerJoin(accounts, eq(accounts.id, b.accountId))
       .where(
@@ -200,6 +209,7 @@ export async function completeFlow(
       .from(m)
       .where(and(eq(m.provider, provider), eq(m.providerSubject, identity.subject)));
     if (owner?.id === live.accountId) return { outcome: 'linked', returnTo };
+    if (live.importedAt !== null) return { outcome: 'account_managed_by_web', returnTo };
     if (owner) {
       if (await claimAccountDeniedAudit(tx, live.accountId)) {
         await writeSignInAudit(
@@ -232,11 +242,11 @@ export async function completeFlow(
         accountId: live.accountId,
         provider,
         providerSubject: identity.subject,
-        verifiedEmail: identity.emailProven ? identity.email : null,
+        verifiedEmail,
         ssoConnectionId: flow.connectionId,
         gatePassId: pass.id,
       },
-      'gate_pass'
+      stateHash
     );
     return { outcome: 'linked', returnTo };
   }
@@ -248,11 +258,10 @@ export async function completeFlow(
       provider,
       subject: identity.subject,
       email: identity.email,
-      emailProven: identity.emailProven,
       connectionId: flow.connectionId,
     },
     provider === 'workos' ? 'sso' : 'oauth',
-    input.newAccountId
+    input.expectedAccount
   );
   if (result.outcome === 'signed_in' && provider === 'workos') {
     await tx

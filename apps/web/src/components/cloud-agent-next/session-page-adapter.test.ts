@@ -1,4 +1,6 @@
 import { beforeAll, describe, expect, it, jest } from '@jest/globals';
+import { TRPCError } from '@trpc/server';
+import { ServiceFetchTimeoutError } from '@kilocode/web-shared/lib/service-fetch-timeout';
 import {
   type KiloSdkMessageHistory,
   type KiloSdkMessageHistoryPage,
@@ -513,6 +515,31 @@ describe('fetchWebCloudSessionSnapshotPage', () => {
 });
 
 describe('fetchWebSessionSnapshotPage', () => {
+  it.each([
+    { label: 'typed timeout', cause: new ServiceFetchTimeoutError(8_000), capture: false },
+    { label: 'unexpected failure', cause: new Error('Unexpected history error'), capture: true },
+  ])('retains the first page after a continuation $label', async ({ cause, capture }) => {
+    const error = new TRPCError({ code: 'SERVICE_UNAVAILABLE', cause });
+    const history = historyPage({ messages: [storedMessage()], nextCursor: 'older' });
+    const query = jest
+      .fn<SessionPageTrpcClient['cliSessionsV2']['getSessionMessagesPage']['query']>()
+      .mockResolvedValueOnce({ kiloSessionId: 'ses_123', history })
+      .mockRejectedValueOnce(error);
+    mockCaptureException.mockClear();
+
+    await expect(
+      fetchWebSessionSnapshotPage(createClient(query), kiloSessionId('ses_123'), {})
+    ).resolves.toEqual({ kind: 'success', info: { id: 'ses_123' }, ...history });
+    expect(query).toHaveBeenCalledTimes(2);
+    expect(query).toHaveBeenLastCalledWith({ session_id: 'ses_123', cursor: 'older' }, unbatched);
+    expect(mockCaptureException).toHaveBeenCalledTimes(capture ? 1 : 0);
+    if (capture) {
+      expect(mockCaptureException).toHaveBeenCalledWith(error, {
+        tags: { source: 'initial-history-continuation' },
+      });
+    }
+  });
+
   it('loads two recent user turns for CLI history without advancing the initial watermark', async () => {
     const latest = storedMessage({ id: 'user-2' });
     const previous = storedMessage({ id: 'user-1' });

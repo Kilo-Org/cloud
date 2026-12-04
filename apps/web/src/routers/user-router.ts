@@ -1442,7 +1442,7 @@ export const userRouter = createTRPCRouter({
     const revocation = await auditAuthProcedure(
       ctx,
       { action: 'auth.sessions.revoke_all', userId: ctx.user.id, method: ctx.credential },
-      () => revokeWebSessions(ctx.user.id)
+      () => revokeWebSessions(ctx.user.id, undefined, true)
     );
     if (revocation) {
       await scheduleSecurityNotice(
@@ -2118,8 +2118,8 @@ export const userRouter = createTRPCRouter({
         return { challengeId, devCode: code };
       }
 
-      // neverbounce_rejected: discard the code and leave the stamp untouched so
-      // a retry / resend stays available.
+      // Discard the code and leave the stamp untouched so a retry / resend
+      // stays available.
       await deleteSignInCode(userEmail, code);
       throw new TRPCError({
         code: 'INTERNAL_SERVER_ERROR',

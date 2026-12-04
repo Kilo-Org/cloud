@@ -1,4 +1,9 @@
-import { LOCAL_STS_ISSUER, STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
+import {
+  LOCAL_STS_ISSUER,
+  STS_ISSUERS,
+  STS_UTS_PAT_LOOKUP,
+  type StsEnvironment,
+} from '@kilocode/sts-contracts';
 import {
   DISCORD_RUN_STREAM_PATHS,
   SESSION_INGEST_RUNTIME_MINT_STS_SCOPE,
@@ -10,11 +15,8 @@ import {
   UTS_BOT_TOKEN_MINT_SCOPE,
   UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE,
   UTS_BOT_RUNTIME_ISSUE_SCOPE,
-  UTS_GUIDED_CLAIM_SCOPE,
-  UTS_GUIDED_RESUME_SCOPE,
   UTS_GRANTS_LIVE_SCOPE,
   UTS_GRANTS_LIVE_WORKLOADS,
-  UTS_GUIDED_START_SCOPE,
   UTS_INTERNAL_WORKLOADS,
   UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT_SCOPE,
   UTS_EXCHANGE_POLICY,
@@ -81,7 +83,7 @@ const SANDBOX_SCOPES: ReadonlySet<string> = new Set([
   UTS_RUNTIME_HANDLE_VERIFY_SCOPE,
 ]);
 
-/** Work-source revocation and guided sign-in require their exact caller and scope. */
+/** Exact caller and scope checks for restricted internal routes. */
 function internalAdmission(
   environment: UtsEnvironment,
   workload: string,
@@ -142,13 +144,6 @@ function internalAdmission(
   ) {
     return workload === UTS_SANDBOX_WORKLOAD && tokenScope === routeScope;
   }
-  if (
-    routeScope === UTS_GUIDED_START_SCOPE ||
-    routeScope === UTS_GUIDED_CLAIM_SCOPE ||
-    routeScope === UTS_GUIDED_RESUME_SCOPE
-  ) {
-    return workload === PRODUCTION_WEB_WORKLOAD && tokenScope === routeScope;
-  }
   if (routeScope === UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE) {
     return workload === PRODUCTION_WEB_WORKLOAD && tokenScope === routeScope;
   }
@@ -176,9 +171,6 @@ const UTS_STS_SCOPES = [
     UTS_ACCOUNT_IMPORT_SCOPE,
     UTS_ACCOUNT_CHECK_SCOPE,
     UTS_AUTHORITY_SCOPE,
-    UTS_GUIDED_START_SCOPE,
-    UTS_GUIDED_CLAIM_SCOPE,
-    UTS_GUIDED_RESUME_SCOPE,
     UTS_APP_EVENTS_SCOPE,
     UTS_BOT_TOKEN_MINT_SCOPE,
     UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE,
@@ -196,6 +188,7 @@ const UTS_STS_SCOPES = [
     UTS_WORKFLOW_TOKEN_MINT_SCOPE,
     UTS_WORK_GRANT_DERIVE_SCOPE,
     UTS_WORK_GRANT_REVOKE_SCOPE,
+    STS_UTS_PAT_LOOKUP.scope,
   ]),
 ];
 
@@ -280,6 +273,7 @@ export function deployedStsCallers(
 ): {
   serviceTokens: ServiceTokenVerifier;
   botTokenCallers: ServiceTokenVerifier;
+  patLookupCallers: ServiceTokenVerifier;
   runtimeDelegationCallers: ServiceTokenVerifier;
   stsCallers: StsCallerVerifier | null;
 } {
@@ -321,6 +315,7 @@ export function deployedStsCallers(
       )
     ),
     botTokenCallers: serviceTokenCheck(() => true),
+    patLookupCallers: serviceTokenCheck((_, routeScope, tokenScope) => routeScope === tokenScope),
     runtimeDelegationCallers: serviceTokenCheck(
       (workload, scope) =>
         workload === UTS_RUNTIME_DELEGATION_ACTOR &&

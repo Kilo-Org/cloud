@@ -70,6 +70,9 @@ export function createProviderAdapter(
         ctx: deps.ctx,
         source: pin.byoc,
         sandboxId: deps.sandboxId,
+        ...(pin.configuration?.provider === 'aws-ec2' && pin.configuration.instanceType
+          ? { instanceType: pin.configuration.instanceType }
+          : {}),
         storage: awsEc2WorkspaceStorage(deps.operationStorage),
         egress: {
           ...(pin.egressAllowlist === undefined ? {} : { allowlist: pin.egressAllowlist }),

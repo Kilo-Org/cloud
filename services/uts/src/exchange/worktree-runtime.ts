@@ -105,20 +105,23 @@ export async function handleWorktreeRuntimeGrant(
     if (input.action === 'revoke') return new Response(null, { status: 204 });
     const now = Math.floor(Date.now() / 1000);
     if (!row || row.deadline <= now) return invalidGrant();
-    const signed = await deps.sign(destination.grantId, [
+    const checkedDestination = row.destination;
+    const signed = await deps.sign(checkedDestination.grantId, [
       {
         iss: deps.config.endpoints.issuer,
         aud: catalog ? KILO_API_AUDIENCE : WORKTREE_GRANT_ACTOR,
-        sub: destination.ownerId,
-        ...(destination.organizationId === null ? {} : { org: destination.organizationId }),
+        sub: checkedDestination.ownerId,
+        ...(checkedDestination.organizationId === null
+          ? {}
+          : { org: checkedDestination.organizationId }),
         client_id: WORKTREE_GRANT_ACTOR,
         scope: catalog ? KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE : WORKTREE_RUNTIME_SCOPE,
-        sid: destination.grantId,
+        sid: checkedDestination.grantId,
         workflow_grant: true,
         workflow_root: row.browser_session_id,
         act: { sub: WORKTREE_GRANT_ACTOR },
         req: WORKTREE_GRANT_ACTOR,
-        target: worktreeRuntimeTarget(destination),
+        target: worktreeRuntimeTarget(checkedDestination),
         jti: crypto.randomUUID(),
         iat: now,
         exp: Math.min(row.deadline, now + WORKTREE_GRANT_TOKEN_SECONDS),
@@ -129,7 +132,7 @@ export async function handleWorktreeRuntimeGrant(
     if (signed.status !== 'signed') return oauthError('server_error', 500);
     return jsonResponse(
       {
-        destination,
+        destination: checkedDestination,
         browserSessionId: row.browser_session_id,
         issuedAt: row.issued_at,
         deadline: row.deadline,

@@ -30,6 +30,8 @@ import { blockUser } from './block';
 const lookupSso = async () => null;
 const flag = process.env.UTS_WEB_AUTHORITY_OUTBOX;
 const scrub = process.env.UTS_WEB_AUTHORITY_SCRUB;
+const copy = process.env.UTS_WEB_ACCOUNT_COPY;
+const browserSessions = process.env.UTS_BROWSER_SESSIONS;
 const actor = 'system:proof';
 const fixtureIds: string[] = [];
 
@@ -41,6 +43,8 @@ async function insertTestUser() {
 
 beforeEach(() => {
   process.env.UTS_WEB_AUTHORITY_SCRUB = 'on';
+  process.env.UTS_WEB_ACCOUNT_COPY = 'off';
+  process.env.UTS_BROWSER_SESSIONS = 'off';
 });
 
 afterEach(async () => {
@@ -48,6 +52,10 @@ afterEach(async () => {
   else process.env.UTS_WEB_AUTHORITY_OUTBOX = flag;
   if (scrub === undefined) delete process.env.UTS_WEB_AUTHORITY_SCRUB;
   else process.env.UTS_WEB_AUTHORITY_SCRUB = scrub;
+  if (copy === undefined) delete process.env.UTS_WEB_ACCOUNT_COPY;
+  else process.env.UTS_WEB_ACCOUNT_COPY = copy;
+  if (browserSessions === undefined) delete process.env.UTS_BROWSER_SESSIONS;
+  else process.env.UTS_BROWSER_SESSIONS = browserSessions;
   const ids = fixtureIds.splice(0);
   if (ids.length === 0) return;
   await db.delete(uts_web_authority_outbox).where(inArray(uts_web_authority_outbox.subject, ids));

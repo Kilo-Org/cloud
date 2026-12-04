@@ -14,7 +14,7 @@ import {
  * `services/uts` checks every entry against the rules below.
  */
 
-/** The audience of the UTS account API and the PAT probe route, both on the issuer origin. */
+/** The audience of the UTS account API, on the issuer origin. */
 export const UTS_ACCOUNT_AUDIENCE = 'uts';
 
 /** The audience of the Kilo API, the web app's own routes. The STS service audience is `web`. */
@@ -118,14 +118,21 @@ const SHORT_LIFETIME_SECONDS = 300;
 export const UTS_PATS_MANAGE_SCOPE = 'uts:pats.manage';
 /** The scope the account API needs to manage an organization's bot keys. */
 export const UTS_BOT_KEYS_MANAGE_SCOPE = 'uts:bot-keys.manage';
-/** The scope of the PAT probe route, which answers who a PAT belongs to and nothing else. */
-export const UTS_PROBE_READ_SCOPE = 'uts:probe.read';
 /**
  * Read the caller's own profile, balance and usage on the Kilo API (`GET /api/profile`,
  * `/api/profile/balance`, `/api/profile/usage`, and the `user.getMe` and `user.getBalance` tRPC
  * reads). It does not cover `/api/user`, which stays on the legacy credential.
  */
 export const KILO_API_PROFILE_READ_SCOPE = 'kilo-api:profile.read';
+
+export const KILO_API_INDEXING_SCOPES = {
+  enabled: 'kilo-api:indexing.enabled',
+  manifest: 'kilo-api:indexing.manifest',
+  search: 'kilo-api:indexing.search',
+  upsert: 'kilo-api:indexing.upsert',
+  delete: 'kilo-api:indexing.delete',
+} as const;
+
 /**
  * The mobile home-screen widget's two Kilo API routes: read the widget snapshot
  * (`GET /api/mobile/widgets`) and register or remove the widget's own push token
@@ -219,6 +226,7 @@ export const KILO_API_UTS_SCOPES = {
   modelPreferencesWrite: `${KILO_API_AUDIENCE}:model-preferences.write`,
   /** `POST /api/exa/[...path]`, the Web app's Exa proxy. */
   exaSearch: `${KILO_API_AUDIENCE}:exa.search`,
+  ...KILO_API_INDEXING_SCOPES,
   hostedRepositoriesRead: `${KILO_API_AUDIENCE}:cloud-agent.repositories.read`,
   /** The mobile app's personal Cloud Agent history hydration (effectful first page). */
   cloudAgentSessionHistoryHydrate: `${KILO_API_AUDIENCE}:cloud-agent.session-history.hydrate`,
@@ -504,13 +512,6 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   [UTS_PATS_MANAGE_SCOPE]: ACCOUNT_API,
   // The routes check that the caller is an owner or admin of the organization in the path.
   [UTS_BOT_KEYS_MANAGE_SCOPE]: ACCOUNT_API,
-  // A PAT carries it; of the grant clients, only the CLI may hold it.
-  [UTS_PROBE_READ_SCOPE]: {
-    ...ACCOUNT_API,
-    allowedClients: [CLI],
-    patEligible: true,
-    requiresSession: false,
-  },
   [UTS_SECURITY_READ_SCOPE]: firstPartyScope(UTS_ACCOUNT_AUDIENCE, [BFF], {
     requiresSession: true,
   }),
@@ -524,7 +525,7 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     subjects: { kind: 'any_user' },
     thirdPartySafe: false,
     stepUp: false,
-    patEligible: true,
+    patEligible: false,
     privileged: false,
     requiresSession: false,
     requiresOrgClaim: false,
@@ -549,6 +550,12 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'kilo-api:organizations.read': firstPartyScope(KILO_API_AUDIENCE, [CLI, MOBILE, EXTENSION, BFF], {
     requiresSession: false,
   }),
+  ...Object.fromEntries(
+    Object.values(KILO_API_INDEXING_SCOPES).map(scope => [
+      scope,
+      firstPartyScope(KILO_API_AUDIENCE, [BFF], { requiresSession: true }),
+    ])
+  ),
   'kilo-api:permission-policy.read': firstPartyScope(KILO_API_AUDIENCE, [CLI], {
     requiresSession: true,
     orgRoles: 'any',
@@ -1194,6 +1201,13 @@ export const BFF_ORG_RESOURCE_SCOPES = [
   KILO_GATEWAY_INFERENCE_SCOPE,
   'kilo-api:organizations.read',
   'kilo-api:organizations.write',
+  // Managed code indexing: the receiver admits each exact operation scope only under
+  // KILO_API_BEARER_ACCEPT, and binds the signed org before any index read or write.
+  'kilo-api:indexing.enabled',
+  'kilo-api:indexing.manifest',
+  'kilo-api:indexing.search',
+  'kilo-api:indexing.upsert',
+  'kilo-api:indexing.delete',
 ] as const;
 
 /**
@@ -1216,6 +1230,11 @@ export const BFF_PERSONAL_RESOURCE_SCOPES = [
   'kilo-api:shell-security.analyze',
   'kilo-api:feedback.write',
   'kilo-api:credits.redeem',
+  'kilo-api:indexing.enabled',
+  'kilo-api:indexing.manifest',
+  'kilo-api:indexing.search',
+  'kilo-api:indexing.upsert',
+  'kilo-api:indexing.delete',
   KILO_GATEWAY_INFERENCE_SCOPE,
 ] as const;
 

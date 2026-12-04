@@ -364,6 +364,36 @@ describe('sign-in recording and new-device-and-network detection', () => {
       )
     ).toBe('42501');
   });
+
+  it('refuses security history and trusted sign-in keys without a matching new audited session', async () => {
+    const accountId = await insertAccount(owner);
+    const sessionId = await browserSignIn(accountId, null, BERLIN);
+    await expect(
+      app.query(
+        `INSERT INTO uts.sign_ins (account_id, session_kind, browser_session_id, amr,
+           new_device, new_network)
+         VALUES ($1, 'browser', $2, '{oauth}', false, false)`,
+        [accountId, sessionId]
+      )
+    ).rejects.toThrow('sign-in history requires a matching new audited session');
+    await expect(
+      app.query(
+        `INSERT INTO uts.known_devices (account_id, device_key, first_seen_at, last_seen_at)
+         VALUES ($1, $2, now(), now())`,
+        [accountId, randomHash()]
+      )
+    ).rejects.toThrow('known device or network requires its matching current sign-in');
+    await expect(
+      app.query('UPDATE uts.known_networks SET last_seen_at = now() WHERE account_id = $1', [
+        accountId,
+      ])
+    ).rejects.toThrow('known device or network requires its matching current sign-in');
+    await expect(
+      app.query("INSERT INTO uts.notices (account_id, kind) VALUES ($1, 'new_device_network')", [
+        accountId,
+      ])
+    ).rejects.toThrow('security notice requires its matching security event');
+  });
 });
 
 describe('notice delivery statements', () => {
@@ -478,6 +508,38 @@ describe('notice delivery statements', () => {
       })
     ).toEqual({ outcome: 'stale_claim' });
     expect(await attempts(noticeId)).toEqual([]);
+  });
+
+  it('requires a current claim and a recorded send before finalizing a notice as delivered', async () => {
+    const noticeId = await insertNotice(await insertAccount(owner), 'new_device_network');
+    const finalize = `UPDATE uts.notices SET delivery = 'delivered', delivered_at = now(),
+      recipient_email = NULL, claim_id = NULL, claimed_at = NULL WHERE id = $1`;
+    await expect(app.query(finalize, [noticeId])).rejects.toMatchObject({ code: '23514' });
+    const insertAttempt = `INSERT INTO uts.notice_attempts (notice_id, round, position, channel, outcome, attempted_at)
+      VALUES ($1, 1, 1, 'email', 'sent', now())`;
+    await expect(app.query(insertAttempt, [noticeId])).rejects.toMatchObject({ code: '23514' });
+
+    const claim = await notices.claimNotice(noticeId);
+    if (!claim) throw new Error('expected a delivery claim');
+    await expect(app.query(finalize, [noticeId])).rejects.toMatchObject({ code: '23514' });
+    await expect(app.query(insertAttempt, [noticeId])).rejects.toThrow(
+      'notice attempt must finish its claimed round'
+    );
+    await expect(
+      app.query(
+        `UPDATE uts.notices SET delivery = 'pending', claim_id = NULL, claimed_at = NULL,
+           next_attempt_at = now() + interval '1 day' WHERE id = $1`,
+        [noticeId]
+      )
+    ).rejects.toThrow('notice retry requires the next delivery window');
+    expect(
+      await notices.finishNotice({
+        noticeId,
+        claimId: claim.claimId,
+        planned: ['email'],
+        attempts: [{ channel: 'email', outcome: 'sent', attemptedAt: new Date() }],
+      })
+    ).toEqual({ outcome: 'finished', delivery: 'delivered' });
   });
 
   it('sends an email change to the previous address too, then forgets both addresses', async () => {

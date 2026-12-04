@@ -1,9 +1,23 @@
 import { describe, expect, it } from 'vitest';
 import {
+  immediateFailureText,
   isControlPlaneFailureReason,
   messageFailureText,
   specificWorkspaceSubtypeMessage,
 } from './failure-messages.js';
+
+describe('immediateFailureText', () => {
+  it('shows the stack update copy before a message settles', () => {
+    expect(immediateFailureText('byoc_aws_stack_outdated')).toBe(
+      'The AWS stack needs an update before this sandbox can start. Update the existing CloudFormation stack, then try again.'
+    );
+  });
+
+  it('keeps other reasons and free text unchanged until settlement', () => {
+    expect(immediateFailureText('sandbox_create_failed')).toBe('sandbox_create_failed');
+    expect(immediateFailureText('A specific failure')).toBe('A specific failure');
+  });
+});
 
 describe('messageFailureText', () => {
   it('preserves retry advice for an interrupted restore and rebuild advice for a bad archive', () => {

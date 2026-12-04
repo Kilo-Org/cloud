@@ -372,6 +372,22 @@ CREATE TABLE "uts"."device_sessions" (
 	CONSTRAINT "device_sessions_status_shape" CHECK ((((status = 'active'::uts.session_status) AND (revoked_at IS NULL) AND (revoke_reason IS NULL)) OR ((status = 'revoked'::uts.session_status) AND (revoked_at IS NOT NULL) AND (revoke_reason IS NOT NULL))))
 );
 --> statement-breakpoint
+CREATE TABLE "uts"."discord_run_stream_tickets" (
+	"ticket_hash" "bytea" PRIMARY KEY NOT NULL,
+	"run_id" uuid NOT NULL,
+	"expires_at" timestamp with time zone NOT NULL,
+	CONSTRAINT "discord_run_stream_tickets_ticket_hash_check" CHECK ((octet_length(ticket_hash) = 32))
+);
+--> statement-breakpoint
+CREATE TABLE "uts"."discord_run_streams" (
+	"run_id" uuid PRIMARY KEY NOT NULL,
+	"reference" uuid DEFAULT gen_random_uuid() NOT NULL,
+	"kilo_session_id" text NOT NULL,
+	"payer_id" text NOT NULL,
+	"payer_org" uuid,
+	CONSTRAINT "discord_run_streams_reference_key" UNIQUE("reference")
+);
+--> statement-breakpoint
 CREATE TABLE "uts"."dpop_proofs" (
 	"jkt" "uts.sha256" NOT NULL,
 	"jti" text NOT NULL,
@@ -1046,8 +1062,13 @@ CREATE TABLE "uts"."third_party_consents" (
 	"granted_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"status" "uts"."credential_status" DEFAULT 'active'::uts.credential_status NOT NULL,
 	"revoked_at" timestamp with time zone,
+	"selected_sso_activation" uuid,
 	CONSTRAINT "third_party_consents_gate_pass_key" UNIQUE("gate_pass_id"),
-	CONSTRAINT "third_party_consents_status_shape" CHECK (((status = 'revoked'::uts.credential_status) = (revoked_at IS NOT NULL)))
+	CONSTRAINT "third_party_consents_status_shape" CHECK (((status = 'revoked'::uts.credential_status) = (revoked_at IS NOT NULL))),
+	CONSTRAINT "third_party_consent_selected_sso_shape" CHECK (CASE
+    WHEN ('kilo-mcp:cloud-agent.pending-interactions.read'::text = ANY ((scopes)::text[])) THEN ((org_id IS NOT NULL) AND (selected_sso_activation IS NOT NULL) AND ((scopes)::text[] = ARRAY['kilo-mcp:cloud-agent.pending-interactions.read'::text]))
+    ELSE (selected_sso_activation IS NULL)
+END)
 );
 --> statement-breakpoint
 CREATE TABLE "uts"."third_party_grant_families" (
@@ -1065,9 +1086,13 @@ CREATE TABLE "uts"."third_party_grant_families" (
 	"revoked_at" timestamp with time zone,
 	"revoke_reason" "uts"."revoke_reason",
 	"denied_audited_at" timestamp with time zone,
+	"selected_sso_browser_session_id" uuid,
+	"selected_sso_connection" text,
+	"selected_sso_organization" text,
 	CONSTRAINT "third_party_grant_families_amr_check" CHECK ((((cardinality(amr) >= 1) AND (cardinality(amr) <= 8)) AND (array_position(amr, NULL::uts.auth_method) IS NULL))),
 	CONSTRAINT "third_party_grant_families_lifetime" CHECK (((expires_at > created_at) AND (expires_at <= (created_at + '90 days'::interval)))),
-	CONSTRAINT "third_party_grant_families_status_shape" CHECK ((((status = 'active'::uts.grant_status) AND (revoked_at IS NULL) AND (revoke_reason IS NULL)) OR ((status = 'revoked'::uts.grant_status) AND (revoked_at IS NOT NULL) AND (revoke_reason IS NOT NULL))))
+	CONSTRAINT "third_party_grant_families_status_shape" CHECK ((((status = 'active'::uts.grant_status) AND (revoked_at IS NULL) AND (revoke_reason IS NULL)) OR ((status = 'revoked'::uts.grant_status) AND (revoked_at IS NOT NULL) AND (revoke_reason IS NOT NULL)))),
+	CONSTRAINT "third_party_selected_sso_shape" CHECK (((num_nulls(selected_sso_browser_session_id, selected_sso_connection, selected_sso_organization) = 3) OR ((org_id IS NOT NULL) AND (num_nulls(selected_sso_browser_session_id, selected_sso_connection, selected_sso_organization) = 0))))
 );
 --> statement-breakpoint
 CREATE TABLE "uts"."third_party_refresh_tokens" (
@@ -1199,6 +1224,7 @@ CREATE TABLE "uts"."workflow_grants" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"status" "uts"."grant_status" DEFAULT 'active'::uts.grant_status NOT NULL,
 	"revoked_at" timestamp with time zone,
+	"source_bound" boolean DEFAULT false NOT NULL,
 	CONSTRAINT "workflow_grants_purpose_check" CHECK ((purpose ~ '^[a-z][a-z0-9-]{0,62}$'::text)),
 	CONSTRAINT "workflow_grants_requesting_workload_check" CHECK ((requesting_workload ~ '^[a-z][a-z0-9-]{0,62}$'::text)),
 	CONSTRAINT "workflow_grants_client_id_check" CHECK ((client_id = 'kilo-web'::text)),
@@ -1251,6 +1277,8 @@ ALTER TABLE "uts"."code_attestations" ADD CONSTRAINT "code_attestations_code_has
 ALTER TABLE "uts"."device_codes" ADD CONSTRAINT "device_codes_account_id_fkey" FOREIGN KEY ("account_id") REFERENCES "uts"."accounts"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "uts"."device_codes" ADD CONSTRAINT "device_codes_gate_pass_fkey" FOREIGN KEY ("gate_pass_id","account_id","gate_pass_action") REFERENCES "uts"."gate_passes"("id","account_id","action") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "uts"."device_sessions" ADD CONSTRAINT "device_sessions_account_id_fkey" FOREIGN KEY ("account_id") REFERENCES "uts"."accounts"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "uts"."discord_run_stream_tickets" ADD CONSTRAINT "discord_run_stream_tickets_run_id_fkey" FOREIGN KEY ("run_id") REFERENCES "uts"."discord_run_streams"("run_id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "uts"."discord_run_streams" ADD CONSTRAINT "discord_run_streams_run_id_fkey" FOREIGN KEY ("run_id") REFERENCES "uts"."bot_runtime_delegations"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "uts"."email_codes" ADD CONSTRAINT "email_codes_account_id_fkey" FOREIGN KEY ("account_id") REFERENCES "uts"."accounts"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "uts"."gate_passes" ADD CONSTRAINT "gate_passes_account_id_fkey" FOREIGN KEY ("account_id") REFERENCES "uts"."accounts"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "uts"."gate_passes" ADD CONSTRAINT "gate_passes_browser_session_id_fkey" FOREIGN KEY ("browser_session_id") REFERENCES "uts"."browser_sessions"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
@@ -1330,6 +1358,7 @@ CREATE INDEX "device_codes_approved_account_idx" ON "uts"."device_codes" USING b
 CREATE INDEX "device_codes_expires_idx" ON "uts"."device_codes" USING btree ("expires_at");--> statement-breakpoint
 CREATE INDEX "device_codes_pending_writer_idx" ON "uts"."device_codes" USING btree ("anonymous_writer") WHERE (status = 'pending'::uts.device_code_status);--> statement-breakpoint
 CREATE INDEX "device_sessions_account_idx" ON "uts"."device_sessions" USING btree ("account_id") WHERE (status = 'active'::uts.session_status);--> statement-breakpoint
+CREATE INDEX "discord_run_stream_ticket_run_idx" ON "uts"."discord_run_stream_tickets" USING btree ("run_id","expires_at");--> statement-breakpoint
 CREATE INDEX "dpop_proofs_expires_idx" ON "uts"."dpop_proofs" USING btree ("expires_at");--> statement-breakpoint
 CREATE INDEX "email_code_limits_day_idx" ON "uts"."email_code_limits" USING btree ("day_started_at");--> statement-breakpoint
 CREATE INDEX "email_codes_expires_idx" ON "uts"."email_codes" USING btree ("expires_at");--> statement-breakpoint

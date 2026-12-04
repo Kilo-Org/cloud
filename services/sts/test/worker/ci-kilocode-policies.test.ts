@@ -24,7 +24,6 @@ type Expected = {
   events: string[];
   jobWorkflowEvents?: Record<string, string[]>;
   directWorkflow?: true;
-  callers?: string[];
   dynamic?: { grant: string }[];
   secrets: string[];
 };
@@ -37,16 +36,6 @@ const EXPECTED: Expected[] = [
     workflows: ['publish.yml'],
     events: ['workflow_dispatch'],
     secrets: ['KILOCODE_AUR_KEY', 'KILOCODE_MAINTAINER_APP_KEY'],
-  },
-  {
-    workload: 'ci-kilocode-release-smoke',
-    environment: 'release',
-    ref: MAIN,
-    workflows: ['smoke-test.yml'],
-    events: ['workflow_dispatch'],
-    callers: ['smoke-test.yml', 'publish.yml'],
-    dynamic: [{ grant: 'kilo-bench-read' }],
-    secrets: [],
   },
   {
     workload: 'ci-kilocode-release-jetbrains',
@@ -134,6 +123,15 @@ const EXPECTED: Expected[] = [
     directWorkflow: true,
     secrets: [],
   },
+  {
+    workload: 'ci-kilocode-publish-version',
+    environment: 'release-draft',
+    ref: MAIN,
+    workflows: ['publish.yml'],
+    events: ['workflow_dispatch'],
+    directWorkflow: true,
+    secrets: [],
+  },
 ];
 
 const pinned = (file: string, ref = MAIN) => `${WORKFLOWS}/${file}@${ref}`;
@@ -203,8 +201,8 @@ describe('shipped Kilo-Org/kilocode policies', () => {
         workload: expected.workload,
         environments: ['production'],
         secrets: expected.secrets,
-        audiences: expected.directWorkflow || expected.callers ? ['uts'] : [],
-        scopes: expected.directWorkflow || expected.callers ? ['uts:bot-token.mint'] : [],
+        audiences: expected.directWorkflow ? ['uts'] : [],
+        scopes: expected.directWorkflow ? ['uts:bot-token.mint'] : [],
         identity: {
           kind: 'github-oidc',
           repository: 'Kilo-Org/kilocode',
@@ -218,9 +216,6 @@ describe('shipped Kilo-Org/kilocode policies', () => {
         },
       });
       expect(policy.dynamic, expected.workload).toEqual(expected.dynamic ?? []);
-      expect(policy.identity.callerWorkflowRefs).toEqual(
-        expected.callers?.map(file => pinned(file, expected.ref))
-      );
       expect(policy.environmentGrants, expected.workload).toEqual({});
       expect(policy.identity.jobWorkflowEvents, expected.workload).toEqual(
         expected.jobWorkflowEvents === undefined
@@ -358,68 +353,6 @@ describe('shipped Kilo-Org/kilocode policies', () => {
     }
   });
 
-  it.each([
-    { repository: 'Kilo-Org/other' },
-    { repositoryId: '1' },
-    { repositoryOwnerId: '1' },
-    { environment: 'release-keys' },
-    { refs: [MAIN, V2] },
-    { jobWorkflowRefs: [pinned('smoke-test.yml'), pinned('other.yml')] },
-    { callerWorkflowRefs: undefined },
-    { callerWorkflowRefs: [pinned('smoke-test.yml'), pinned('publish.yml'), pinned('other.yml')] },
-    { events: ['workflow_dispatch', 'push'] },
-    { jobWorkflowEvents: { [pinned('smoke-test.yml')]: ['push'] } },
-    { directWorkflow: true },
-  ])('binds benchmark checkout to the release smoke identity: %j', change => {
-    const policy = policyIndex.get('production', 'ci-kilocode-release-smoke');
-    if (!policy) throw new Error('release smoke policy missing');
-    expect(() =>
-      loadPolicies({
-        'ci-kilocode-release-smoke.yaml': JSON.stringify({
-          ...policy,
-          identity: { ...policy.identity, ...change },
-        }),
-      })
-    ).toThrow(/kilo-bench-read requires the exact production release smoke identity/);
-  });
-
-  it('admits only standalone dispatch or the publish caller for the release smoke job', async () => {
-    const { verify } = await fixture('production');
-    const base = {
-      ...claims('release', 'smoke-test.yml', 'workflow_dispatch'),
-      sub: 'repo:Kilo-Org/kilocode:environment:release',
-    };
-    const direct: Record<string, string> = { ...base };
-    delete direct.job_workflow_ref;
-    expect(await verify(direct)).toMatchObject({
-      status: 'verified',
-      workload: 'ci-kilocode-release-smoke',
-    });
-    expect(await verify({ ...base, workflow_ref: pinned('publish.yml') })).toMatchObject({
-      status: 'verified',
-      workload: 'ci-kilocode-release-smoke',
-    });
-    const changes: Record<string, string>[] = [
-      { workflow_ref: '' },
-      { workflow_ref: pinned('other.yml') },
-      { workflow_ref: pinned('publish.yml', V2) },
-      { workflow_ref: pinned('publish.yml'), job_workflow_ref: pinned('other.yml') },
-      { repository_id: '999999999' },
-      { repository_owner_id: '1' },
-      { sub: 'repo:Kilo-Org/other:environment:release' },
-    ];
-    for (const change of changes) {
-      expect(await verify({ ...base, ...change }), JSON.stringify(change)).toMatchObject({
-        status: 'denied',
-      });
-    }
-    expect(await verify({ ...direct, workflow_ref: pinned('publish.yml') })).toMatchObject({
-      status: 'denied',
-    });
-    const staging = await fixture('staging');
-    expect(await staging.verify(base)).toMatchObject({ status: 'denied' });
-  });
-
   it('refuses docs-sync without the exact job workflow, repository, owner and subject', async () => {
     const { verify } = await fixture('production');
     const base = {
@@ -493,8 +426,21 @@ describe('shipped Kilo-Org/kilocode policies', () => {
     });
   });
 
-  it('refuses publish.yml from the release environment, which is not the trusted one', async () => {
+  it('resolves publish.yml only in the dedicated release-draft environment', async () => {
     const { verify } = await fixture('production');
+    // The release jobs keep `release-keys`; the version job that creates the draft release runs
+    // in its own `release-draft` environment and receives only the UTS bot-mint scope.
+    for (const sub of [
+      `repo:Kilo-Org@${OWNER_ID}/kilocode@${REPOSITORY_ID}:environment:release-draft`,
+      'repo:Kilo-Org/kilocode:environment:release-draft',
+    ]) {
+      expect(
+        await verify({ ...claims('release-draft', 'publish.yml', 'workflow_dispatch'), sub }),
+        sub
+      ).toMatchObject({ status: 'verified', workload: 'ci-kilocode-publish-version' });
+    }
+    // `release` also holds `publish` and `oidc-check` with `id-token: write`; STS matches the
+    // workflow file and environment, never the job, so their tokens must not receive the mint.
     for (const sub of [
       `repo:Kilo-Org@${OWNER_ID}/kilocode@${REPOSITORY_ID}:environment:release`,
       'repo:Kilo-Org/kilocode:environment:release',
@@ -504,8 +450,12 @@ describe('shipped Kilo-Org/kilocode policies', () => {
         sub,
       });
       expect(outcome, sub).toMatchObject({ status: 'denied', reason: 'identity_rejected' });
-      expect(outcome, sub).not.toMatchObject({ workload: 'ci-kilocode-release' });
+      expect(outcome, sub).not.toMatchObject({ workload: 'ci-kilocode-publish-version' });
     }
+    expect(await verify(claims('release-keys', 'publish.yml', 'workflow_dispatch'))).toMatchObject({
+      status: 'verified',
+      workload: 'ci-kilocode-release',
+    });
   });
 
   it('refuses another repository, another owner, and subjects naming another repository', async () => {
@@ -579,7 +529,10 @@ describe('shipped Kilo-Org/kilocode policies', () => {
         { event_name: 'push' },
         { job_workflow_ref: pinned('ci.yml') },
         { environment: 'automation' },
-        { environment: 'release', sub: 'repo:Kilo-Org/kilocode:environment:release' },
+        {
+          environment: 'release-v2',
+          sub: 'repo:Kilo-Org/kilocode:environment:release-v2',
+        },
       ];
       for (const change of changes) {
         expect(await verify({ ...base, ...change }), JSON.stringify(change)).toMatchObject({

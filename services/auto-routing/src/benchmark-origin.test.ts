@@ -272,6 +272,39 @@ describe('routing-table reads over BENCHMARK_SERVICE', () => {
     expect(sentAuthorization(fetch)).toBe('Bearer legacy-internal');
   });
 
+  it('pins both edges to STS on a production deployment, ignoring the switches', async () => {
+    const { env, fetch, sts } = routingTablesEnv('invalid');
+    const production = { ...env, STS_ENVIRONMENT: 'production' };
+
+    await origin.fetchRoutingTableFromOrigin(production);
+    await origin.forwardClientEval(production, '/v1/eval/plan', { routerId: 'r' });
+
+    expect(sts.mintTokens).toHaveBeenCalledTimes(2);
+    expect(sts.mintTokens).toHaveBeenCalledWith({
+      tokens: [STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ],
+    });
+    expect(sts.mintTokens).toHaveBeenCalledWith({
+      tokens: [STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL],
+    });
+    expect(sentAuthorization(fetch)).toBe('Bearer minted-token-1');
+    expect(sentAuthorization(fetch, 1)).toBe('Bearer minted-token-2');
+    expect(readSecret).not.toHaveBeenCalled();
+  });
+
+  it('fails a production read at the deadline without falling back to the secret', async () => {
+    const { env, sts } = routingTablesEnv('legacy');
+    const production = { ...env, STS_ENVIRONMENT: 'production' };
+    sts.mintTokens.mockImplementation(() => new Promise<MintResult>(() => {}));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+
+    const read = origin.fetchRoutingTableFromOrigin(production);
+    const settled = expect(read).rejects.toThrow('token_deadline');
+    await vi.advanceTimersByTimeAsync(INTERNAL_TOKEN_WAIT_MS);
+    await settled;
+
+    expect(readSecret).not.toHaveBeenCalled();
+  });
+
   it('reuses the client eval token across requests without reading the legacy secret', async () => {
     const { env, fetch, sts } = routingTablesEnv(undefined);
     const selected = { ...env, BENCHMARK_CLIENT_EVAL_SENDER_AUTH: 'sts' };

@@ -3,7 +3,13 @@ import 'server-only';
 import { z } from 'zod';
 import { GIT_TOKEN_SERVICE_API_URL } from '@kilocode/web-shared/lib/config.server';
 import { gitTokenServiceAuth } from '../git-token-service-auth';
-import { gitLabCredentialIssuer, gitLabForgeBearer } from './forge-grant';
+import {
+  gitLabCredentialIssuer,
+  gitLabForgeBearer,
+  type GitLabCredentialActor,
+} from './forge-grant';
+
+export type { GitLabCredentialActor };
 
 const GITLAB_CREDENTIAL_RESPONSE_MAX_BYTES = 16_384;
 const GITLAB_CREDENTIAL_REQUEST_TIMEOUT_MS = 30_000;
@@ -39,10 +45,6 @@ export const GitLabCredentialBrokerResultSchema = z.discriminatedUnion('status',
   z.object({ status: z.literal('temporarily_unavailable') }).strict(),
 ]);
 
-export type GitLabCredentialActor = {
-  userId: string;
-  organizationId?: string;
-};
 export type GitLabCredentialSelector = z.infer<typeof GitLabCredentialSelectorSchema>;
 export type GitLabCredentialBrokerResult = z.infer<typeof GitLabCredentialBrokerResultSchema>;
 

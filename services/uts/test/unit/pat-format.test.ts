@@ -77,7 +77,7 @@ describe('PAT and bot key format', () => {
 
 describe('credential scope check', () => {
   it('allows a registered PAT-eligible scope and refuses every other', () => {
-    expect(credentialScopeCheck('uts:probe.read', null)).toEqual({ status: 'allowed' });
+    expect(credentialScopeCheck('kilo-gateway:inference', null)).toEqual({ status: 'allowed' });
     expect(credentialScopeCheck('uts:pats.manage', null)).toEqual({ status: 'not_pat_eligible' });
     expect(credentialScopeCheck('gateway:models.read', null)).toEqual({ status: 'unknown_scope' });
   });

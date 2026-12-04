@@ -1,9 +1,9 @@
 import {
+  BENCH_CI_BOT_WORKLOAD_PREFIX,
   gatewayCiBotAccountId,
   gatewayCiBotMaxLifetimeSeconds,
   isGatewayCiBotWorkload,
   KILO_GATEWAY_INFERENCE_SCOPE,
-  RELEASE_SMOKE_WORKLOAD,
   UTS_ACCOUNT_AUDIENCE,
   UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
   UTS_CREDENTIAL_SCOPES,
@@ -51,21 +51,23 @@ const BotTokenPoliciesSchema = z.array(BotTokenPolicySchema).max(64);
 function botTokenPolicyProblems(
   policies: readonly BotTokenPolicy[],
   ciPayer: string | undefined,
-  smokePayer: string | undefined,
+  benchPayer: string | undefined,
   scopes: ScopeRegistry
 ): string[] {
   const problems: string[] = [];
+  if (benchPayer !== undefined && benchPayer === ciPayer) {
+    problems.push('the bench payer must differ from the CI payer');
+  }
   const ciWorkloads = new Set<string>();
   for (const policy of policies) {
     const isCiWorkload = isGatewayCiBotWorkload(policy.workload);
     if (isCiWorkload || policy.account.startsWith('bot-ci-')) {
-      const releaseSmoke = policy.workload === RELEASE_SMOKE_WORKLOAD;
-      const payerOrganizationId = releaseSmoke ? smokePayer : ciPayer;
+      const bench = policy.workload.startsWith(BENCH_CI_BOT_WORKLOAD_PREFIX);
+      const payerOrganizationId = bench ? benchPayer : ciPayer;
       if (
         !isCiWorkload ||
         ciWorkloads.has(policy.workload) ||
         payerOrganizationId === undefined ||
-        (releaseSmoke && payerOrganizationId === ciPayer) ||
         policy.org !== payerOrganizationId ||
         policy.account !== gatewayCiBotAccountId(payerOrganizationId) ||
         policy.scopes.length !== 1 ||
@@ -117,7 +119,7 @@ export type BotTokenPolicies =
 export function botTokenPolicies(
   env: Pick<
     Env,
-    'BOT_TOKEN_POLICIES' | 'CI_BOT_PAYER_ORGANIZATION_ID' | 'RELEASE_SMOKE_PAYER_ORGANIZATION_ID'
+    'BOT_TOKEN_POLICIES' | 'CI_BOT_PAYER_ORGANIZATION_ID' | 'BENCH_BOT_PAYER_ORGANIZATION_ID'
   >,
   scopes: ScopeRegistry
 ): BotTokenPolicies {
@@ -140,7 +142,7 @@ export function botTokenPolicies(
   const problems = botTokenPolicyProblems(
     parsed.data,
     env.CI_BOT_PAYER_ORGANIZATION_ID?.toLowerCase(),
-    env.RELEASE_SMOKE_PAYER_ORGANIZATION_ID?.toLowerCase(),
+    env.BENCH_BOT_PAYER_ORGANIZATION_ID?.toLowerCase(),
     scopes
   );
   return problems.length === 0

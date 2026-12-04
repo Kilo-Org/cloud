@@ -299,7 +299,7 @@ describe('POST /account/workflow-grants', () => {
   it('refuses a bad purpose, a repeated scope, a CLI-only scope and a missing assertion', async () => {
     expect((await call({ purpose: 'unknown-purpose' })).status).toBe(400);
     expect((await call({ scope: [SCOPE, SCOPE] })).status).toBe(400);
-    expect((await call({ scope: 'uts:probe.read' })).status).toBe(400);
+    expect((await call({ scope: 'kilo-api:notifications.read' })).status).toBe(400);
     const unasserted = await handleWorkflowGrantRequest(
       formRequest(UTS_WORKFLOW_GRANTS_PATH, {
         session_handle: handleOf(),

@@ -429,7 +429,7 @@ async function settle() {
   for (let round = 0; round < 5; round += 1) await setImmediate();
 }
 
-const signIn = (guidedPreviousSignIn = false) =>
+const signIn = () =>
   signInPage({
     returnTo: '/signin/done',
     clientOrigin: null,
@@ -437,7 +437,6 @@ const signIn = (guidedPreviousSignIn = false) =>
     providers: [],
     email: { turnstileSiteKey: null },
     sso: false,
-    guidedPreviousSignIn,
     device: null,
   });
 
@@ -456,24 +455,6 @@ const approval = (source: UserCodeSource) =>
   deviceApprovalPage('ABCD-EFGH', source, 'Kilo', device, RP_ID, APPROVAL_SESSION);
 
 describe('passkey sign-in on the issuer host', () => {
-  it('keeps legacy sign-in visible when related-origin passkeys are unavailable', async () => {
-    const response = signIn(true);
-    expect(await response.clone().text()).toMatch(
-      /id="passkey-sign-in"[^>]*>[^<]+<\/button>\s*<\/div>\s*<form id="previous-sign-in" method="post" action="\/signin\/guided\/previous">/
-    );
-    const unavailable = await load(response, { capabilities: { relatedOrigins: false } });
-    expect(unavailable.passkeyElements.every(item => item.hidden)).toBe(true);
-    expect(unavailable.element('previous-sign-in').hidden).toBe(false);
-    const failed = await load(signIn(true), {
-      capabilities: 'no method',
-      get: securityError,
-      replies: { '/signin/passkey/options': [OPTIONS_REPLY] },
-    });
-    await failed.click('passkey-sign-in');
-    expect(failed.element('passkey-unavailable').hidden).toBe(false);
-    expect(failed.element('previous-sign-in').hidden).toBe(false);
-  });
-
   it('hides the passkey and shows the notice when the browser reports no related origins', async () => {
     const page = await load(signIn(), { capabilities: { relatedOrigins: false } });
     expect(page.passkeyElements.map(item => item.hidden)).toEqual([true]);

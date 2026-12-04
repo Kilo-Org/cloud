@@ -36,6 +36,9 @@ const instanceLabels: Record<SandboxDestination['instanceType'], string> = {
   large: 'Medium',
   default: 'Provider default',
   'm7i.large': '2 vCPU · 8 GiB',
+  'c7i.large': '2 vCPU · 4 GiB',
+  'c7i.xlarge': '4 vCPU · 8 GiB',
+  'm7i.xlarge': '4 vCPU · 16 GiB',
 };
 
 export function formatSandboxProvider(provider: SandboxDestination['provider']): string {

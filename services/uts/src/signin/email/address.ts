@@ -34,3 +34,8 @@ export function mailAddress(value: string | null): string | null {
   const address = value.trim().toLowerCase();
   return isMailAddress(address) ? address : null;
 }
+
+/** `a…@example.com` tells the mailbox owner which address to use without showing it in full. */
+export function maskedAddress(email: string): string {
+  return `${email[0]}…${email.slice(email.lastIndexOf('@'))}`;
+}

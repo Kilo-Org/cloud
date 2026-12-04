@@ -3112,6 +3112,17 @@ describe('organizationCloudAgentNextRouter Worker error codes', () => {
     });
   });
 
+  it('preserves the prepared message-result 503 without retrying initiation', async () => {
+    const message = 'Message result is temporarily unavailable';
+    const error = workerError('SERVICE_UNAVAILABLE', 503, message);
+    const thrown = await callWithWorkerError('initiateFromPreparedSession', error).catch(
+      (e: unknown) => e
+    );
+    expect(thrown).toMatchObject({ code: 'SERVICE_UNAVAILABLE', message });
+    expect(getHTTPStatusCodeFromError(thrown as TRPCError)).toBe(503);
+    expect(mockInitiateFromPreparedSession).toHaveBeenCalledTimes(1);
+  });
+
   describe.each(procedures)('%s', procedure => {
     it.each([
       ['BAD_REQUEST', 400, 'Session sandbox cleanup is scheduled'],
@@ -3177,6 +3188,11 @@ describe('organizationCloudAgentNextRouter.createWorktreeChat', () => {
       sourceKiloSessionId,
       operationKey: uuid,
       organizationId: ORGANIZATION_ID,
+      browser: {
+        scopedUtsBrowserSession: undefined,
+        webSessionId: undefined,
+        webSessionPepper: undefined,
+      },
     });
     expect(mockGetSandboxSelectionOptions).not.toHaveBeenCalled();
     expect(mockIsFeatureFlagEnabledOrDevelopment).not.toHaveBeenCalled();

@@ -11,8 +11,7 @@ import {
   type SignInMethods,
   flowBinder,
   logSignInOutcome,
-  guidedMigrationPage,
-  legacyNewAccountId,
+  lazyImportRefusal,
   readForm,
   refusalPage,
   returnPathOf,
@@ -27,7 +26,8 @@ import { isSameOriginPost } from '../requests';
 import { anonymousWriteRetryAfter } from '../limits';
 import { clientReturnOrigin } from '../form-action';
 import { emailReturnPath, openReturnPath, plainReturnPath } from '../device/continuation';
-import { mailAddress } from './address';
+import { mailAddress, maskedAddress } from './address';
+import type { RedeemedEmail, ResolvedEmailSignIn } from '../providers/store';
 import { TURNSTILE_RESPONSE_FIELD } from './turnstile';
 
 /**
@@ -100,12 +100,6 @@ export async function emailHashes(
     emailHash: await keyedHash(key, 'kilo-uts-email', email),
     codeHash: await keyedHash(key, 'kilo-uts-email-code', `${email}:${code}`),
   };
-}
-
-/** `a…@example.com`: enough for the owner to recognise the address, little for anyone else. */
-function maskedAddress(email: string): string {
-  const [local, domain] = email.split('@');
-  return `${local.slice(0, 1)}…@${domain}`;
 }
 
 /** The binder cookie of one sign-in email, named after its link hash, like a flow's. */
@@ -278,6 +272,7 @@ export async function handleEmailRequest(
     try {
       stored = await methods.store(async store =>
         store.startEmail({
+          environment,
           email,
           emailHash,
           linkHash,
@@ -335,18 +330,27 @@ export async function handleEmailRequest(
           codeHash,
           sessionTokenHash,
           network,
-          newAccountId: legacyNewAccountId(methods.config),
+          ...(methods.resolve === undefined ? {} : { redeemOnly: true }),
         })
       );
     } catch (error) {
       return unavailablePage(classifyFailure(error, 'email_code') === 'retryable');
     }
+    if (result.outcome === 'redeemed_email') {
+      const resolved = await completeRedeemedEmail(methods, result, 'email_code', {
+        environment,
+        network,
+        sessionTokenHash,
+      });
+      if (resolved instanceof Response) return resolved;
+      result = resolved;
+    }
     if (result.outcome === 'signed_in') {
       const back = await openReturnPath(hashKey, result.returnTo);
       return signedInRedirect(sessionToken, back.returnTo, back.cookies);
     }
-    if (result.outcome === 'migration_required')
-      return await guidedMigrationPage(methods, result.returnTo);
+    if (result.outcome === 'account_missing')
+      return refusalPage('link_required', plainReturnPath(result.returnTo));
     logSignInOutcome('email_code', null, result.outcome);
     if (result.outcome === 'invalid_code') {
       const message =
@@ -404,11 +408,26 @@ export async function handleEmailRequest(
         otherBrowser: form.get('other_browser') === 'confirmed',
         sessionTokenHash,
         network,
-        newAccountId: legacyNewAccountId(methods.config),
+        ...(methods.resolve === undefined ? {} : { redeemOnly: true }),
       })
     );
   } catch (error) {
     return unavailablePage(classifyFailure(error, 'email_link') === 'retryable');
+  }
+  if (result.outcome === 'redeemed_email') {
+    const resolved = await completeRedeemedEmail(methods, result, 'email_link', {
+      environment,
+      network,
+      sessionTokenHash,
+    });
+    if (resolved instanceof Response) {
+      resolved.headers.append(
+        'Set-Cookie',
+        `${emailCookieName(linkHash)}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`
+      );
+      return resolved;
+    }
+    result = resolved;
   }
   if (result.outcome === 'signed_in') {
     const back = await openReturnPath(hashKey, result.returnTo);
@@ -417,8 +436,8 @@ export async function handleEmailRequest(
       ...back.cookies,
     ]);
   }
-  if (result.outcome === 'migration_required') {
-    const response = await guidedMigrationPage(methods, result.returnTo);
+  if (result.outcome === 'account_missing') {
+    const response = refusalPage('link_required', plainReturnPath(result.returnTo));
     response.headers.append(
       'Set-Cookie',
       `${emailCookieName(linkHash)}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`
@@ -438,4 +457,30 @@ export async function handleEmailRequest(
     result.outcome,
     result.outcome === 'invalid_link' ? null : plainReturnPath(result.returnTo)
   );
+}
+
+async function completeRedeemedEmail(
+  methods: SignInMethods,
+  proof: RedeemedEmail,
+  method: ResolvedEmailSignIn['method'],
+  session: Omit<ResolvedEmailSignIn, 'proof' | 'method' | 'expectedAccount'>
+) {
+  const resolve = methods.resolve;
+  if (resolve === undefined) throw new Error('Redeemed email has no resolver');
+  try {
+    let expectedAccount = await methods.store(store =>
+      store.localSignInOwner('email', proof.email)
+    );
+    if (expectedAccount === undefined) {
+      const resolved = await resolve({ provider: 'email', subject: proof.email });
+      if (resolved.outcome !== 'ready')
+        return lazyImportRefusal(methods.config, resolved.outcome, proof.returnTo, proof.email);
+      expectedAccount = resolved.accountId;
+    }
+    return await methods.store(store =>
+      store.finishResolvedEmail({ ...session, proof, method, expectedAccount })
+    );
+  } catch (error) {
+    return unavailablePage(classifyFailure(error, 'email_settlement') === 'retryable');
+  }
 }

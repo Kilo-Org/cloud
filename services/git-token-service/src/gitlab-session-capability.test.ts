@@ -233,6 +233,19 @@ describe.each([{ type: 'integration' }, claims.source] as const)(
       }
     );
 
+    // glab posts one usage event per command here. The capability is bound to a
+    // project, so an instance-level endpoint stays outside its scope.
+    it('refuses the instance-level usage-data endpoint', () => {
+      expect(
+        validateGitLabSessionCapabilityPath(
+          'POST',
+          '/gitlab/api/v4/usage_data/track_event',
+          session,
+          '/gitlab'
+        )
+      ).toEqual({ failure: 'invalid_upstream_request', authSurface: 'api' });
+    });
+
     const project = `${prefix}Acme%2Fplatform%2Fwidgets`;
 
     it.each([

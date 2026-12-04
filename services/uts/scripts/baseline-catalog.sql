@@ -57,6 +57,10 @@ WITH namespaces AS (
   SELECT 'default ACL', n.nspname || '.' || pg_get_userbyid(a.defaclrole) || '.' || a.defaclobjtype::text,
          to_jsonb(a.defaclacl)
   FROM pg_default_acl a JOIN namespaces n ON n.oid = a.defaclnamespace
+  UNION ALL
+  SELECT 'default ACL', 'global.uts_owner.f', to_jsonb(a.defaclacl)
+  FROM pg_default_acl a WHERE a.defaclnamespace = 0 AND a.defaclobjtype = 'f'
+    AND a.defaclrole = (SELECT oid FROM pg_roles WHERE rolname = 'uts_owner')
 )
 SELECT encode(sha256(convert_to(jsonb_agg(jsonb_build_array(kind, name, data)
   ORDER BY kind COLLATE "C", name COLLATE "C")::text, 'UTF8')), 'hex') AS fingerprint FROM facts

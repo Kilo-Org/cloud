@@ -35,8 +35,8 @@ scopes:
 # Bouncer (repo Kilo-Org/bouncer) runs in production only and accepts only production STS tokens,
 # so its scopes are a production grant: the shared Bouncer client sends one token per call
 # (bouncer:decide for decide, charge-decide and release; bouncer:usage.write for usage and credit
-# events; bouncer:signup.decide for signup), beside the legacy key while Bouncer runs
-# STS_AUTH=dual.
+# events; bouncer:signup.decide for signup). Bouncer verifies STS tokens only: its STS_AUTH
+# selector is gone.
 # The web app's calls to the Code Review Worker (code-review: dispatch, status read, cancel, fresh
 # retry), its session access invalidation at Session Ingest (session-ingest), its manual sync and
 # finding dismissal enqueues at Security Sync (security-sync), its calls to the web-called
@@ -50,14 +50,8 @@ scopes:
 # (uts:accounts.import, POST /internal/accounts/import), its existence read (uts:accounts.read,
 # POST /internal/accounts/check), the end of a user's own browser sessions when they sign out
 # everywhere (uts:browser-sessions.end, POST /internal/subjects/end-browser-sessions, reason
-# sign_out), and the three guided account migration calls of the Web sign-in
-# (uts:accounts.guided.start, .claim and .resume, POST /internal/accounts/guided/*). UTS serves the
-# guided routes only with its UTS_BROWSER_SESSIONS=on, and admits the subject end from Web only
-# with UTS_WEB_AUTHORITY_CALLERS=on. They are a production grant only: preview and the staging
-# custom environment read staging, which lists no uts audience or scope, so there these calls fail
-# closed. STS keeps the protocol's one token one audience and one scope, and refuses a second entry
-# for an audience (MintRequestSchema); the scopes share the uts audience, so the web app asks for
-# each in its own mint request and STS has no per-policy exact-request restriction to add.
+# sign_out). The custom staging target grants the gated copy and Web lifecycle scopes too.
+# Each request still mints one token for its exact audience and scope.
 # Production also grants uts:grants.live.read (POST /internal/grants/live): the exact (user,
 # sid) liveness read a mobile delivery registration makes before it replaces another account's row.
 # The AI attribution debug page (`apps/web/src/lib/ai-attribution-service.ts`) reads one
@@ -84,6 +78,7 @@ environmentGrants:
       - usage-ingest
       - o11y
       - uts-feed
+      - uts
     scopes:
       - usage-ingest:sts.canary
       - usage-ingest:usage.publish
@@ -91,6 +86,13 @@ environmentGrants:
       - o11y:alerting.read
       - o11y:alerting.write
       - uts-feed:revocation.read
+      - uts:accounts.import
+      - uts:accounts.read
+      - uts:browser-sessions.end
+      - uts:authority.sync
+      - uts:subjects.revoke
+      - uts:device-sessions.end
+      - uts:api-credentials.revoke
     secrets:
       - INTERNAL_API_SECRET
       - POSTGRES_URL
@@ -121,6 +123,7 @@ environmentGrants:
       - uts
       - ai-attribution
       - uts-feed
+      - git-token-service
     scopes:
       - byok-kms:envelope.create
       - byok-kms:envelope.decrypt
@@ -175,13 +178,18 @@ environmentGrants:
       - uts:subjects.revoke
       - uts:device-sessions.end
       - uts:api-credentials.revoke
-      - uts:accounts.guided.start
-      - uts:accounts.guided.claim
-      - uts:accounts.guided.resume
       - uts:discord-stream.issue
       - ai-attribution:admin.read
       - ai-attribution:admin.write
       - uts-feed:revocation.read
+      - git-token-service:github-user-authorizations.disconnect
+      - git-token-service:github-user-authorizations.token
+      - git-token-service:gitlab-credentials.resolve
+      - git-token-service:bitbucket.repositories.read
+      - git-token-service:bitbucket.workspace-access-token
+      - git-token-service:bitbucket.pull-request.read
+      - git-token-service:bitbucket.webhooks.ensure
+      - git-token-service:bitbucket.webhooks.delete
     secrets:
       - INTERNAL_API_SECRET
       - POSTGRES_URL
@@ -234,8 +242,8 @@ environmentGrants:
       - GITLAB_CLIENT_SECRET
       - GITLAB_PROJECT_WEBHOOK_SIGNING_KEY
       - GITLAB_PROJECT_WEBHOOK_PREVIOUS_SIGNING_KEY
+      - GIT_TOKEN_SERVICE_WEB_ASSERTION_KEY
       - GOOGLE_CLIENT_SECRET
-      - GOOGLE_WEB_RISK_API_KEY
       - GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET
       - GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY
       - IMPACT_ADVOCATE_AUTH_TOKEN

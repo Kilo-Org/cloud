@@ -7,6 +7,7 @@ import {
   provisionComputeUsageChargePartitions,
   provisionEnkryptUsagePartitions,
   provisionExaUsageLogPartitions,
+  provisionUsageDailyPartitions,
   provisionUsageHourlyPartitions,
 } from '@/lib/usage-partitions';
 
@@ -29,14 +30,28 @@ export async function GET(request: Request) {
     { created: chargeCreated, errors: chargeErrors },
     { created: enkryptCreated, errors: enkryptErrors },
     { created: usageHourlyCreated, errors: usageHourlyErrors },
+    { created: usageDailyCreated, errors: usageDailyErrors },
   ] = await Promise.all([
     provisionExaUsageLogPartitions(db),
     provisionComputeUsageChargePartitions(db),
     provisionEnkryptUsagePartitions(db),
     provisionUsageHourlyPartitions(db),
+    provisionUsageDailyPartitions(db),
   ]);
-  const created = [...exaCreated, ...chargeCreated, ...enkryptCreated, ...usageHourlyCreated];
-  const partitionErrors = [...exaErrors, ...chargeErrors, ...enkryptErrors, ...usageHourlyErrors];
+  const created = [
+    ...exaCreated,
+    ...chargeCreated,
+    ...enkryptCreated,
+    ...usageHourlyCreated,
+    ...usageDailyCreated,
+  ];
+  const partitionErrors = [
+    ...exaErrors,
+    ...chargeErrors,
+    ...enkryptErrors,
+    ...usageHourlyErrors,
+    ...usageDailyErrors,
+  ];
   const errors: string[] = [];
 
   for (const { name, error } of partitionErrors) {

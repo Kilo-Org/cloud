@@ -539,6 +539,7 @@ import {
   type ProviderHelloDecision,
 } from './provider-lifecycle.js';
 import { providerFailureReason } from '../../sandbox-control/provider-failure.js';
+import { NativeStartupProbeTimeoutError } from '../../sandbox-control/cloudflare-containers-provider.js';
 import {
   egressRequestSupported,
   providerSupports,
@@ -708,6 +709,12 @@ class EnvironmentSnapshotUnusableError extends Error {
   ) {
     super('Environment snapshot unusable');
     this.name = 'EnvironmentSnapshotUnusableError';
+  }
+}
+
+class SandboxLaunchDeadlineError extends Error {
+  constructor() {
+    super('Sandbox launch timed out');
   }
 }
 
@@ -3779,6 +3786,18 @@ export class SandboxControlV2 extends DurableObject<Env> {
     // Fail the routes before the stopped sweep: a failed route has no attempt
     // time left, so nothing else retries a create that just spent its budget.
     if (routeFailure !== undefined) {
+      if (event.type === 'create-failed' && event.launchFailure !== undefined) {
+        logControlDiagnostic(
+          'native_startup_exhausted',
+          {
+            sandboxId: this.sandboxId,
+            allocationId: event.allocationId,
+            attempt: previous.createAttempt,
+            reason: event.launchFailure,
+          },
+          'error'
+        );
+      }
       await this.failPreparingRoutesNow(
         routeFailure,
         event.type === 'provider-failed' ? 'provider_failed' : 'create_exhausted'
@@ -6656,7 +6675,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         // allocation stopping before the launch resolves.
         await beginRepositoryLaunch(this.ctx.storage, allocationId, selection.mode);
         if (Date.now() >= launchDeadline) {
-          const error = new Error('Sandbox launch timed out');
+          const error = new SandboxLaunchDeadlineError();
           if (launch.options.snapshot !== undefined) {
             logControlDiagnostic(
               'snapshot_launch_failed',
@@ -6808,11 +6827,19 @@ export class SandboxControlV2 extends DurableObject<Env> {
           await this.failCreationRoutes(allocationId, false, error.reason);
           return;
         }
+        const launchFailure =
+          error instanceof NativeStartupProbeTimeoutError
+            ? error.code
+            : error instanceof SandboxLaunchDeadlineError &&
+                this.currentProvider() === 'cloudflare-containers'
+              ? 'launch_deadline'
+              : undefined;
         logControlDiagnostic(
           'create_failed',
           {
             allocationName: this.providerPin?.allocationName ?? this.sandboxId,
             stage: createdRef === null ? 'create' : 'launch',
+            launchFailure,
             permanentReason:
               error instanceof ProviderCreationError ? (error.permanentReason ?? 'none') : 'none',
             errorName: error instanceof Error ? diagnosticCause(error.name) : 'unknown',
@@ -6860,7 +6887,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
           allocationId,
           error instanceof ProviderCreationError && error.code === 'meter_unavailable'
             ? billingAdmissionDeadlineAt
-            : undefined
+            : undefined,
+          launchFailure
         );
       } finally {
         logSnapshotCreateFailure?.(willRetrySnapshotCreate);
@@ -7389,7 +7417,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         return diagnostic;
       };
       if (Date.now() >= launchDeadline) {
-        if (!requestedSnapshot) throw new Error('Sandbox launch timed out');
+        if (!requestedSnapshot) throw new SandboxLaunchDeadlineError();
         const diagnostic = recordFailure({
           failureStage: 'launch_deadline',
           reason: 'launch_deadline',
@@ -7437,7 +7465,10 @@ export class SandboxControlV2 extends DurableObject<Env> {
         }
         // A create-time snapshot cannot be retried by launch. Retry creation
         // through the allocation lifecycle instead.
-        if (!requestedSnapshot || snapshotAtCreate) throw error;
+        if (!requestedSnapshot || snapshotAtCreate) {
+          if (timedOut) throw new SandboxLaunchDeadlineError();
+          throw error;
+        }
         if (workspaceRestoreRequiresHello) {
           const providerFailure = providerFailureReason(error);
           if (providerFailure !== undefined && providerFailure !== 'sandbox_lost') {
@@ -7873,7 +7904,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
 
   private async dispatchCreateFailed(
     allocationId: string,
-    retryDeadlineAt?: number
+    retryDeadlineAt?: number,
+    launchFailure?: Extract<AllocationEvent, { type: 'create-failed' }>['launchFailure']
   ): Promise<boolean> {
     const nextAllocationId = crypto.randomUUID();
     const event = {
@@ -7883,6 +7915,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       nextAllocationId,
       retryAllowed: await this.retryAllowed(),
       retryDeadlineAt,
+      launchFailure,
     };
     const next = await this.enqueue(() => this.applyEvent(event));
     return next.kind === 'creating' && next.allocationId === nextAllocationId;

@@ -100,7 +100,11 @@ const GROUPS: readonly GatewayGroup[] = [
           />
         ),
       },
-      { value: 'custom-pricing', label: 'Free Models', content: () => <CustomPricingContent /> },
+      {
+        value: 'custom-pricing',
+        label: 'Free & Expensive Models',
+        content: () => <CustomPricingContent />,
+      },
       { value: 'auto-free', label: 'Auto Free', content: () => <AutoFreeContent /> },
     ],
   },

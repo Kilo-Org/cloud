@@ -73,7 +73,8 @@ export async function waitForLockWaiters(observer: pg.Client, blockerPid: number
          SELECT backend.pid FROM pg_stat_activity AS backend JOIN waiters
            ON waiters.pid = ANY(pg_blocking_pids(backend.pid))
          WHERE backend.datname = current_database() AND backend.wait_event_type = 'Lock'
-       ) SELECT (count(*) - 1)::int AS count FROM waiters`, [blockerPid]
+       ) SELECT (count(*) - 1)::int AS count FROM waiters`,
+      [blockerPid]
     );
     expect(rows[0].count).toBe(count);
   });

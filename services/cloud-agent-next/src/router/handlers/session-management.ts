@@ -6,6 +6,8 @@ import { logger, withLogTags } from '../../logger.js';
 import { generateSandboxId } from '../../sandbox-id.js';
 import type { SessionId, InterruptResult, TRPCContext, SandboxId } from '../../types.js';
 import { fetchSessionMetadata } from '../../session/metadata.js';
+import { readSessionDO } from '../../session/session-read-rpc.js';
+import { createDOReplayBudget } from '../../utils/do-replay-budget.js';
 import { withDORetry } from '../../utils/do-retry.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import { interruptControlSession } from '../control-plane-session.js';
@@ -33,11 +35,7 @@ import {
 } from '../schemas.js';
 import { readProfileBundle } from '../../session-profile.js';
 import type { CloudAgentSessionState } from '../../persistence/types.js';
-import type {
-  ControlPlaneSessionMetadataSummary,
-  ControlPlaneSessionSnapshot,
-  SandboxSessionV2,
-} from '../../control-plane/session/session-do.js';
+import type { ControlPlaneSessionMetadataSummary } from '../../control-plane/session/session-do.js';
 import type { MessageResultRPCResponse } from '../../session/message-result.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
 import { authorizeBotExecution } from './session-execution.js';
@@ -521,7 +519,7 @@ export function createSessionManagementHandlers() {
     getSession: cloudAgentSessionReadProcedure
       .input(GetSessionInput)
       .output(GetSessionOutput)
-      .query(async ({ input, ctx }) => {
+      .query(async ({ input, ctx, signal }) => {
         return withLogTags({ source: 'getSession' }, async () => {
           const sessionId = input.cloudAgentSessionId as SessionId;
           const { env, cloudAgentAuthority } = ctx;
@@ -540,20 +538,20 @@ export function createSessionManagementHandlers() {
                 : {}),
           });
 
-          // Get DO stub keyed by userId:sessionId for user isolation. The getter
-          // returns a fresh stub per retry attempt.
-          const getStub = () => getSandboxSessionStub(env, userId, sessionId);
-
-          const summaryRead = withDORetry<
-            DurableObjectStub<SandboxSessionV2>,
-            ControlPlaneSessionMetadataSummary
-          >(getStub, s => s.getSessionMetadataSummary(), 'getSessionMetadataSummary').then(
-            result => {
-              if (!result.metadata)
-                throw new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
-              return { ...result, metadata: result.metadata };
-            }
-          );
+          const budget = createDOReplayBudget(signal);
+          const summaryRead = readSessionDO(
+            env,
+            userId,
+            sessionId,
+            'getSessionMetadataSummary',
+            async (stub): Promise<ControlPlaneSessionMetadataSummary> =>
+              stub.getSessionMetadataSummary(),
+            budget
+          ).then(result => {
+            if (!result.metadata)
+              throw new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
+            return { ...result, metadata: result.metadata };
+          });
           const [
             { metadata: sessionMetadata, snapshot, currentMessage },
             auxiliaryMetadata,
@@ -610,10 +608,14 @@ export function createSessionManagementHandlers() {
 
           // Only environment setup and verification sessions report preparation.
           const latestPreparation = sessionMetadata.environmentSetup
-            ? await withDORetry(
-                () => getSandboxSessionStub(env, userId, sessionId),
-                stub => stub.getLatestPreparationAttempt(),
-                'getLatestPreparationAttempt'
+            ? await readSessionDO(
+                env,
+                userId,
+                sessionId,
+                'getLatestPreparationAttempt',
+                async (stub): Promise<PreparationAttempt | null> =>
+                  stub.getLatestPreparationAttempt(),
+                budget
               )
             : null;
 
@@ -777,7 +779,7 @@ export function createSessionManagementHandlers() {
     getSessionHealth: protectedProcedure
       .input(GetSessionHealthInput)
       .output(GetSessionHealthOutput)
-      .mutation(async ({ input, ctx }) => {
+      .mutation(async ({ input, ctx, signal }) => {
         return withLogTags({ source: 'getSessionHealth' }, async () => {
           const sessionId = input.cloudAgentSessionId as SessionId;
           const { userId, env } = ctx;
@@ -790,12 +792,15 @@ export function createSessionManagementHandlers() {
           });
           await authorizeBotExecution(ctx, sessionId, 'health');
 
-          const getStub = () => getSandboxSessionStub(env, userId, sessionId);
-
-          const metadata = await withDORetry<
-            DurableObjectStub<SandboxSessionV2>,
-            CloudAgentSessionState | null
-          >(getStub, s => s.getMetadata(), 'getMetadata');
+          const budget = createDOReplayBudget(signal);
+          const metadata = await readSessionDO(
+            env,
+            userId,
+            sessionId,
+            'getMetadata',
+            async (stub): Promise<CloudAgentSessionState | null> => stub.getMetadata(),
+            budget
+          );
 
           if (!metadata) {
             logger.info('Session not found');
@@ -818,13 +823,13 @@ export function createSessionManagementHandlers() {
             status: 'pending' | 'running';
             health: 'healthy' | 'stale';
           } | null> => {
-            const snapshot = await withDORetry<
-              DurableObjectStub<SandboxSessionV2>,
-              ControlPlaneSessionSnapshot
-            >(
-              () => getSandboxSessionStub(env, userId, sessionId),
-              s => s.getSession(),
-              'getSession'
+            const snapshot = await readSessionDO(
+              env,
+              userId,
+              sessionId,
+              'getSession',
+              async stub => stub.getSession(),
+              budget
             );
             if (snapshot.type !== 'found') return null;
             const accepted = snapshot.messages.find(message => message.state === 'accepted');
@@ -870,7 +875,7 @@ export function createSessionManagementHandlers() {
     getMessageResult: cloudAgentMessageResultReadProcedure
       .input(GetMessageResultInput)
       .output(GetMessageResultOutput)
-      .query(async ({ input, ctx }) => {
+      .query(async ({ input, ctx, signal }) => {
         return withLogTags({ source: 'getMessageResult' }, async () => {
           const sessionId = input.cloudAgentSessionId as SessionId;
           const { env, utsSessionReaderUserId, utsSessionReaderOrganizationId } = ctx;
@@ -940,12 +945,13 @@ export function createSessionManagementHandlers() {
               cloudAgentSessionId: sessionId,
             });
           }
-          const getStub = () => getSandboxSessionStub(env, userId, sessionId);
-
-          const response: MessageResultRPCResponse = await withDORetry(
-            getStub,
-            async stub => await stub.getMessageResult(input.messageId),
-            'getMessageResult'
+          const response: MessageResultRPCResponse = await readSessionDO(
+            env,
+            userId,
+            sessionId,
+            'getMessageResult',
+            async stub => stub.getMessageResult(input.messageId),
+            createDOReplayBudget(signal)
           );
           if (response.type === 'session-not-found') {
             throw new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
@@ -967,7 +973,7 @@ export function createSessionManagementHandlers() {
     /** The preparation attempts a stream replay builds, so the first page can show them. */
     getPreparationAttempts: cloudAgentPreparationReadProcedure
       .input(GetSessionInput)
-      .query(async ({ input, ctx }) => {
+      .query(async ({ input, ctx, signal }) => {
         return withLogTags({ source: 'getPreparationAttempts' }, async () => {
           const sessionId = input.cloudAgentSessionId as SessionId;
           const { env, utsSessionReaderUserId } = ctx;
@@ -980,10 +986,13 @@ export function createSessionManagementHandlers() {
               ? {}
               : { expectedOrganizationId: ctx.utsSessionReaderOrganizationId ?? null }),
           });
-          const attempts: PreparationAttempt[] = await withDORetry(
-            () => getSandboxSessionStub(env, userId, sessionId),
+          const attempts: PreparationAttempt[] = await readSessionDO(
+            env,
+            userId,
+            sessionId,
+            'getPreparationAttempts',
             stub => stub.getPreparationAttempts(),
-            'getPreparationAttempts'
+            createDOReplayBudget(signal)
           );
           return attempts;
         });

@@ -2,8 +2,24 @@ import { type UtsEnvironment, utsScopeEntry } from '@kilocode/uts-contracts';
 import { and, eq, gt, sql } from 'drizzle-orm';
 import { writeAuditEvent } from '../audit/write';
 import type { JtiUse } from '../bff/client-auth';
-import { IdentityStoreError, type IdentityStore, type UtsDb, type WaitUntil, withIdentityStore } from '../db/client';
-import { accounts, browserSessions, dpopProofs, orgMemberships, orgSsoPolicies, revocations, ssoConnections, workflowGrants, workSources } from '../db/schema';
+import {
+  IdentityStoreError,
+  type IdentityStore,
+  type UtsDb,
+  type WaitUntil,
+  withIdentityStore,
+} from '../db/client';
+import {
+  accounts,
+  browserSessions,
+  dpopProofs,
+  orgMemberships,
+  orgSsoPolicies,
+  revocations,
+  ssoConnections,
+  workflowGrants,
+  workSources,
+} from '../db/schema';
 import type { FeedEntry } from '../revocation/entries';
 import { feedEntriesOfTransaction, liveFeedEntries } from '../revocation/store';
 
@@ -90,7 +106,10 @@ const scopeName = /^[a-z][a-z0-9-]{0,62}:[a-z][a-z0-9_.-]{0,62}$/;
 
 function invalidInput(): never {
   throw new IdentityStoreError('permanent', {
-    sqlState: '22023', constraint: undefined, table: undefined, systemCode: undefined,
+    sqlState: '22023',
+    constraint: undefined,
+    table: undefined,
+    systemCode: undefined,
   });
 }
 
@@ -98,15 +117,23 @@ function audiences(scopes: readonly string[]) {
   return scopes.map(scope => scope.slice(0, scope.indexOf(':')));
 }
 
-function allowsScopes(scopes: readonly string[], role: typeof orgMemberships.$inferSelect.role | null) {
+function allowsScopes(
+  scopes: readonly string[],
+  role: typeof orgMemberships.$inferSelect.role | null
+) {
   return scopes.every(scope => {
     const subjects = utsScopeEntry(scope)?.subjects;
-    return subjects?.kind !== 'org_member' || subjects.roles === 'any' ||
-      (role !== null && subjects.roles.includes(role));
+    return (
+      subjects?.kind !== 'org_member' ||
+      subjects.roles === 'any' ||
+      (role !== null && subjects.roles.includes(role))
+    );
   });
 }
 
-function subjectNotRevoked(issuedAt: typeof browserSessions.handleIssuedAt | typeof workflowGrants.createdAt) {
+function subjectNotRevoked(
+  issuedAt: typeof browserSessions.handleIssuedAt | typeof workflowGrants.createdAt
+) {
   return sql<boolean>`(${accounts.revokedBefore} >= ${issuedAt}) is not true
     and not exists (select 1 from ${revocations}
       where ${revocations.kind} = 'subject' and ${revocations.subjectId} = ${accounts.id}
@@ -114,20 +141,36 @@ function subjectNotRevoked(issuedAt: typeof browserSessions.handleIssuedAt | typ
 }
 
 export async function readWorkflowAuthorizer(tx: UtsDb, handleHash: Uint8Array) {
-  const [live] = await tx.select({
-    id: browserSessions.id, accountId: browserSessions.accountId, amr: browserSessions.handleAmr,
-    ssoConnectionId: browserSessions.ssoConnectionId, ssoOrganizationId: browserSessions.ssoOrganizationId,
-  }).from(browserSessions).innerJoin(accounts, eq(accounts.id, browserSessions.accountId)).where(and(
-    eq(browserSessions.handleHash, Buffer.from(handleHash.buffer, handleHash.byteOffset, handleHash.byteLength)),
-    eq(browserSessions.status, 'active'), eq(accounts.status, 'active'),
-    gt(browserSessions.idleExpiresAt, sql`now()`), gt(browserSessions.expiresAt, sql`now()`),
-    subjectNotRevoked(browserSessions.handleIssuedAt)
-  ));
+  const [live] = await tx
+    .select({
+      id: browserSessions.id,
+      accountId: browserSessions.accountId,
+      amr: browserSessions.handleAmr,
+      ssoConnectionId: browserSessions.ssoConnectionId,
+      ssoOrganizationId: browserSessions.ssoOrganizationId,
+    })
+    .from(browserSessions)
+    .innerJoin(accounts, eq(accounts.id, browserSessions.accountId))
+    .where(
+      and(
+        eq(
+          browserSessions.handleHash,
+          Buffer.from(handleHash.buffer, handleHash.byteOffset, handleHash.byteLength)
+        ),
+        eq(browserSessions.status, 'active'),
+        eq(accounts.status, 'active'),
+        gt(browserSessions.idleExpiresAt, sql`now()`),
+        gt(browserSessions.expiresAt, sql`now()`),
+        subjectNotRevoked(browserSessions.handleIssuedAt)
+      )
+    );
   return live;
 }
 
 export async function lockWorkflowAuthorizer(tx: UtsDb, accountId: string) {
-  await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('uts.subject:' || ${accountId}, 0))`);
+  await tx.execute(
+    sql`select pg_advisory_xact_lock(hashtextextended('uts.subject:' || ${accountId}, 0))`
+  );
 }
 
 export async function createWorkflowGrant(
@@ -135,14 +178,30 @@ export async function createWorkflowGrant(
   input: WorkflowGrantInput,
   sourceBound: boolean
 ): Promise<CreateWorkflowGrantResult> {
-  if (!workloadName.test(input.purpose) || !workloadName.test(input.requestingWorkload) ||
-      input.scopes.length === 0 || input.scopes.length > 64 || input.scopes.some((scope, i) =>
-        !scopeName.test(scope) || (i > 0 && scope <= input.scopes[i - 1]))) invalidInput();
+  if (
+    !workloadName.test(input.purpose) ||
+    !workloadName.test(input.requestingWorkload) ||
+    input.scopes.length === 0 ||
+    input.scopes.length > 64 ||
+    input.scopes.some(
+      (scope, i) => !scopeName.test(scope) || (i > 0 && scope <= input.scopes[i - 1])
+    )
+  )
+    invalidInput();
 
-  const [accepted] = await tx.insert(dpopProofs).values({
-    jkt: Buffer.from(input.assertion.jkt.buffer, input.assertion.jkt.byteOffset, input.assertion.jkt.byteLength),
-    jti: input.assertion.jti, expiresAt: input.assertion.expiresAt.toISOString(),
-  }).onConflictDoNothing().returning({ jti: dpopProofs.jti });
+  const [accepted] = await tx
+    .insert(dpopProofs)
+    .values({
+      jkt: Buffer.from(
+        input.assertion.jkt.buffer,
+        input.assertion.jkt.byteOffset,
+        input.assertion.jkt.byteLength
+      ),
+      jti: input.assertion.jti,
+      expiresAt: input.assertion.expiresAt.toISOString(),
+    })
+    .onConflictDoNothing()
+    .returning({ jti: dpopProofs.jti });
   if (accepted === undefined) return { outcome: 'assertion_replay' };
   const candidate = await readWorkflowAuthorizer(tx, input.handleHash);
   if (candidate === undefined) return { outcome: 'invalid_session' };
@@ -153,16 +212,24 @@ export async function createWorkflowGrant(
   if (orgId === null) {
     if (!allowsScopes(scopes, null)) return { outcome: 'org_denied' };
   } else {
-    const [member] = await tx.select({
-      status: orgMemberships.status, role: orgMemberships.role, enforcement: orgSsoPolicies.enforcement,
-      activeSso: sql<boolean>`exists (select 1 from ${ssoConnections}
+    const [member] = await tx
+      .select({
+        status: orgMemberships.status,
+        role: orgMemberships.role,
+        enforcement: orgSsoPolicies.enforcement,
+        activeSso: sql<boolean>`exists (select 1 from ${ssoConnections}
         where ${ssoConnections.orgId} = ${orgMemberships.orgId} and ${ssoConnections.status} = 'active'
           and ${ssoConnections.workosConnectionId} = ${live.ssoConnectionId}
           and ${ssoConnections.workosOrganizationId} = ${live.ssoOrganizationId})`,
-    }).from(orgMemberships).leftJoin(orgSsoPolicies, eq(orgSsoPolicies.orgId, orgMemberships.orgId))
+      })
+      .from(orgMemberships)
+      .leftJoin(orgSsoPolicies, eq(orgSsoPolicies.orgId, orgMemberships.orgId))
       .where(and(eq(orgMemberships.orgId, orgId), eq(orgMemberships.accountId, live.accountId)));
-    if (member?.status !== 'active' || !allowsScopes(scopes, member.role) ||
-        (member.enforcement === 'required' && (!live.amr?.includes('sso') || !member.activeSso))) {
+    if (
+      member?.status !== 'active' ||
+      !allowsScopes(scopes, member.role) ||
+      (member.enforcement === 'required' && (!live.amr?.includes('sso') || !member.activeSso))
+    ) {
       return { outcome: 'org_denied' };
     }
   }
@@ -174,12 +241,22 @@ export async function createWorkflowGrant(
       'kilo-web', ${sql.param(scopes)}, ${orgId}, ${sourceBound})
   `);
   await writeAuditEvent(tx, {
-    environment: input.environment, type: 'ai.kilo.uts.workflow_grant.created', classUid: 3002,
-    activityId: 1, outcome: 'success', accountId: live.accountId,
+    environment: input.environment,
+    type: 'ai.kilo.uts.workflow_grant.created',
+    classUid: 3002,
+    activityId: 1,
+    outcome: 'success',
+    accountId: live.accountId,
     attributes: {
-      clientId: 'kilo-web', clientKind: 'confidential_web', grantId, purpose: input.purpose,
-      requestingWorkload: input.requestingWorkload, scopes: [...scopes], audiences: audiences(scopes),
-      sessionId: live.id, org: orgId,
+      clientId: 'kilo-web',
+      clientKind: 'confidential_web',
+      grantId,
+      purpose: input.purpose,
+      requestingWorkload: input.requestingWorkload,
+      scopes: [...scopes],
+      audiences: audiences(scopes),
+      sessionId: live.id,
+      org: orgId,
     },
   });
   return { outcome: 'created', grantId };
@@ -187,9 +264,16 @@ export async function createWorkflowGrant(
 
 /** Revoke and record the bearer feed entry together before the enclosing audit and commit. */
 export async function revokeWorkflowGrant(tx: UtsDb, grantId: string, accountId?: string) {
-  const [ended] = await tx.update(workflowGrants).set({ status: 'revoked', revokedAt: sql`now()` })
-    .where(and(eq(workflowGrants.id, grantId), eq(workflowGrants.status, 'active'),
-      accountId === undefined ? undefined : eq(workflowGrants.accountId, accountId)))
+  const [ended] = await tx
+    .update(workflowGrants)
+    .set({ status: 'revoked', revokedAt: sql`now()` })
+    .where(
+      and(
+        eq(workflowGrants.id, grantId),
+        eq(workflowGrants.status, 'active'),
+        accountId === undefined ? undefined : eq(workflowGrants.accountId, accountId)
+      )
+    )
     .returning({ id: workflowGrants.id });
   if (ended) {
     await tx.execute(sql`
@@ -206,22 +290,43 @@ type BitbucketRevocation = { environment: UtsEnvironment; grantId: string; organ
 async function revokeBitbucketGrant(tx: UtsDb, input: BitbucketRevocation, codeReview: boolean) {
   const grantId = input.grantId.toLowerCase();
   const orgId = input.organizationId.toLowerCase();
-  const scopes = codeReview ? [
-    'git-token-service:bitbucket.code-review.pull-request',
-    'git-token-service:bitbucket.code-review.webhooks.delete',
-    'git-token-service:bitbucket.code-review.webhooks.ensure',
-  ] : ['git-token-service:bitbucket.workspace-access-token'];
+  const scopes = codeReview
+    ? [
+        'git-token-service:bitbucket.code-review.pull-request',
+        'git-token-service:bitbucket.code-review.webhooks.delete',
+        'git-token-service:bitbucket.code-review.webhooks.ensure',
+      ]
+    : ['git-token-service:bitbucket.workspace-access-token'];
   const g = workflowGrants;
-  const [grant] = await tx.select({ accountId: g.accountId, status: g.status }).from(g)
-    .where(and(eq(g.id, grantId), eq(g.orgId, orgId), eq(g.purpose, 'git-forge'),
-      eq(g.requestingWorkload, 'web'), sql`${g.allowedScopes} = ${sql.param(scopes)}::text[]`)).for('update');
+  const [grant] = await tx
+    .select({ accountId: g.accountId, status: g.status })
+    .from(g)
+    .where(
+      and(
+        eq(g.id, grantId),
+        eq(g.orgId, orgId),
+        eq(g.purpose, 'git-forge'),
+        eq(g.requestingWorkload, 'web'),
+        sql`${g.allowedScopes} = ${sql.param(scopes)}::text[]`
+      )
+    )
+    .for('update');
   if (!grant) return [];
   if (grant.status === 'active') {
     await revokeWorkflowGrant(tx, grantId);
     await writeAuditEvent(tx, {
-      environment: input.environment, type: 'ai.kilo.uts.workflow_grant.revoked', classUid: 3002,
-      activityId: 2, outcome: 'success', outcomeDetail: codeReview ? 'web' : null, accountId: grant.accountId,
-      attributes: { grantIds: [grantId], org: orgId, ...(codeReview ? {} : { requestingWorkload: 'web' }) },
+      environment: input.environment,
+      type: 'ai.kilo.uts.workflow_grant.revoked',
+      classUid: 3002,
+      activityId: 2,
+      outcome: 'success',
+      outcomeDetail: codeReview ? 'web' : null,
+      accountId: grant.accountId,
+      attributes: {
+        grantIds: [grantId],
+        org: orgId,
+        ...(codeReview ? {} : { requestingWorkload: 'web' }),
+      },
     });
     if (codeReview) return feedEntriesOfTransaction(tx);
   }
@@ -231,52 +336,102 @@ async function revokeBitbucketGrant(tx: UtsDb, input: BitbucketRevocation, codeR
 export function identityStoreWorkflowGrants(store: IdentityStore): WorkflowGrantStore {
   return {
     create: input => store.transaction(tx => createWorkflowGrant(tx, input, false)),
-    mint: input => store.transaction<MintWorkflowTokenResult>(async tx => {
-      const { workload, scope, purposes, lifetimeSeconds } = input;
-      const grantId = input.grantId.toLowerCase();
-      const [grant] = await tx.select({
-        accountId: workflowGrants.accountId, orgId: workflowGrants.orgId, purpose: workflowGrants.purpose,
-        requestingWorkload: workflowGrants.requestingWorkload, scopes: workflowGrants.allowedScopes,
-        grantStatus: workflowGrants.status, accountStatus: accounts.status,
-        memberStatus: orgMemberships.status, role: orgMemberships.role,
-        notRevoked: subjectNotRevoked(workflowGrants.createdAt),
-        bound: sql<boolean>`${workflowGrants.sourceBound} or ${workSources.grantId} is not null`,
-      }).from(workflowGrants)
-        .innerJoin(accounts, eq(accounts.id, workflowGrants.accountId))
-        .leftJoin(workSources, eq(workSources.grantId, workflowGrants.id))
-        .leftJoin(orgMemberships, and(eq(orgMemberships.orgId, workflowGrants.orgId),
-          eq(orgMemberships.accountId, workflowGrants.accountId)))
-        .where(eq(workflowGrants.id, grantId));
-      if (grant?.bound) return { outcome: 'grant_inactive' };
-      if (!Number.isInteger(lifetimeSeconds) || lifetimeSeconds < 60 || lifetimeSeconds > 300 ||
-          !scopeName.test(scope) || !workloadName.test(workload)) invalidInput();
-      const outcome = grant === undefined ? 'grant_inactive'
-        : grant.accountStatus !== 'active' ? 'account_inactive'
-        : grant.grantStatus !== 'active' || !grant.notRevoked ? 'grant_inactive'
-        : grant.requestingWorkload !== workload ? 'wrong_workload'
-        : !grant.scopes.includes(scope) ? 'scope_not_granted'
-        : !purposes.includes(grant.purpose) ? 'purpose_not_allowed'
-        : grant.orgId !== null && (grant.memberStatus !== 'active' || !allowsScopes([scope], grant.role))
-          ? 'membership_denied' : 'issued';
-      const tokenId = outcome === 'issued' ? crypto.randomUUID() : null;
-      await writeAuditEvent(tx, {
-        environment: input.environment,
-        type: tokenId === null ? 'ai.kilo.uts.workflow_token.denied' : 'ai.kilo.uts.workflow_token.issued',
-        classUid: 6003, activityId: 1, outcome: tokenId === null ? 'denied' : 'success',
-        outcomeDetail: outcome === 'issued' ? null : outcome, accountId: grant?.accountId ?? null,
-        actor: { kind: 'workload', id: workload },
-        attributes: {
-          grantType: 'workflow_grant', grantId, purpose: grant?.purpose ?? null,
-          scopes: [scope], audiences: audiences([scope]), org: grant?.orgId ?? null,
-          ...(tokenId === null ? {} : { tokenRefs: [tokenId], tokenLifetimeSeconds: [String(lifetimeSeconds)] }),
-        },
-      });
-      if (outcome !== 'issued') return { outcome };
-      if (grant === undefined || tokenId === null) throw new Error('Missing issued workflow grant');
-      return { outcome, tokenId, grantId, subjectId: grant.accountId, orgId: grant.orgId, purpose: grant.purpose };
-    }),
-    revokeBitbucketWorkspaceAccessToken: input => store.transaction(tx => revokeBitbucketGrant(tx, input, false)),
-    revokeBitbucketCodeReview: input => store.transaction(tx => revokeBitbucketGrant(tx, input, true)),
+    mint: input =>
+      store.transaction<MintWorkflowTokenResult>(async tx => {
+        const { workload, scope, purposes, lifetimeSeconds } = input;
+        const grantId = input.grantId.toLowerCase();
+        const [grant] = await tx
+          .select({
+            accountId: workflowGrants.accountId,
+            orgId: workflowGrants.orgId,
+            purpose: workflowGrants.purpose,
+            requestingWorkload: workflowGrants.requestingWorkload,
+            scopes: workflowGrants.allowedScopes,
+            grantStatus: workflowGrants.status,
+            accountStatus: accounts.status,
+            memberStatus: orgMemberships.status,
+            role: orgMemberships.role,
+            notRevoked: subjectNotRevoked(workflowGrants.createdAt),
+            bound: sql<boolean>`${workflowGrants.sourceBound} or ${workSources.grantId} is not null`,
+          })
+          .from(workflowGrants)
+          .innerJoin(accounts, eq(accounts.id, workflowGrants.accountId))
+          .leftJoin(workSources, eq(workSources.grantId, workflowGrants.id))
+          .leftJoin(
+            orgMemberships,
+            and(
+              eq(orgMemberships.orgId, workflowGrants.orgId),
+              eq(orgMemberships.accountId, workflowGrants.accountId)
+            )
+          )
+          .where(eq(workflowGrants.id, grantId));
+        if (grant?.bound) return { outcome: 'grant_inactive' };
+        if (
+          !Number.isInteger(lifetimeSeconds) ||
+          lifetimeSeconds < 60 ||
+          lifetimeSeconds > 300 ||
+          !scopeName.test(scope) ||
+          !workloadName.test(workload)
+        )
+          invalidInput();
+        const outcome =
+          grant === undefined
+            ? 'grant_inactive'
+            : grant.accountStatus !== 'active'
+              ? 'account_inactive'
+              : grant.grantStatus !== 'active' || !grant.notRevoked
+                ? 'grant_inactive'
+                : grant.requestingWorkload !== workload
+                  ? 'wrong_workload'
+                  : !grant.scopes.includes(scope)
+                    ? 'scope_not_granted'
+                    : !purposes.includes(grant.purpose)
+                      ? 'purpose_not_allowed'
+                      : grant.orgId !== null &&
+                          (grant.memberStatus !== 'active' || !allowsScopes([scope], grant.role))
+                        ? 'membership_denied'
+                        : 'issued';
+        const tokenId = outcome === 'issued' ? crypto.randomUUID() : null;
+        await writeAuditEvent(tx, {
+          environment: input.environment,
+          type:
+            tokenId === null
+              ? 'ai.kilo.uts.workflow_token.denied'
+              : 'ai.kilo.uts.workflow_token.issued',
+          classUid: 6003,
+          activityId: 1,
+          outcome: tokenId === null ? 'denied' : 'success',
+          outcomeDetail: outcome === 'issued' ? null : outcome,
+          accountId: grant?.accountId ?? null,
+          actor: { kind: 'workload', id: workload },
+          attributes: {
+            grantType: 'workflow_grant',
+            grantId,
+            purpose: grant?.purpose ?? null,
+            scopes: [scope],
+            audiences: audiences([scope]),
+            org: grant?.orgId ?? null,
+            ...(tokenId === null
+              ? {}
+              : { tokenRefs: [tokenId], tokenLifetimeSeconds: [String(lifetimeSeconds)] }),
+          },
+        });
+        if (outcome !== 'issued') return { outcome };
+        if (grant === undefined || tokenId === null)
+          throw new Error('Missing issued workflow grant');
+        return {
+          outcome,
+          tokenId,
+          grantId,
+          subjectId: grant.accountId,
+          orgId: grant.orgId,
+          purpose: grant.purpose,
+        };
+      }),
+    revokeBitbucketWorkspaceAccessToken: input =>
+      store.transaction(tx => revokeBitbucketGrant(tx, input, false)),
+    revokeBitbucketCodeReview: input =>
+      store.transaction(tx => revokeBitbucketGrant(tx, input, true)),
   };
 }
 

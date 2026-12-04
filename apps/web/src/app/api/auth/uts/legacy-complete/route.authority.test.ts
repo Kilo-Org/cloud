@@ -570,6 +570,9 @@ test.each([
       ...authority,
       state: 'ended',
       last_end_hash: 'end-operation-hash',
+      reservation_action: null,
+      reservation_expires_at: null,
+      reservation_rotated: false,
     } as BrowserAuthority;
     jest.mocked(readBrowserAuthority).mockResolvedValue({ kind: 'ended', authority: ended });
     jest.mocked(servesUtsBrowserSignIn).mockResolvedValue(utsServes);

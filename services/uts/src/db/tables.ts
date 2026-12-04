@@ -2397,6 +2397,7 @@ export const workflowGrants = uts.table(
     clientId: text('client_id').notNull(),
     allowedScopes: scopeSet('allowed_scopes').notNull(),
     orgId: uuid('org_id'),
+    sourceBound: boolean('source_bound').notNull().default(false),
     createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' })
       .notNull()
       .defaultNow(),

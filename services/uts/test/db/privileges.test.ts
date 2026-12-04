@@ -915,6 +915,12 @@ describe('table privileges', () => {
         'device_label', 'platform', 'client_ip', 'asn', 'country', 'city', 'new_device',
         'new_network', 'notice_id',
       ].map(column => app(`uts.sign_ins(${column})`, 'INSERT')),
+      ...['id', 'account_id', 'purpose', 'requesting_workload', 'client_id', 'allowed_scopes',
+        'org_id', 'source_bound'].map(column => app(`uts.workflow_grants(${column})`, 'INSERT')),
+      ...['grant_id', 'environment', 'kind', 'audience', 'target', 'principal', 'sso_connection_id',
+        'sso_organization_id', 'parent_grant_id', 'derivation_scope'].map(column =>
+          app(`uts.work_sources(${column})`, 'INSERT')
+      ),
       ...Object.entries(SSO_COLUMN_GRANTS).flatMap(([table, grants]) =>
         Object.entries(grants).flatMap(([privilege, columns]) =>
           columns.map(column => app(`uts.${table}(${column})`, privilege))
@@ -1105,7 +1111,6 @@ describe('functions', () => {
       { routine: 'begin_guided_provider_attempt', grantee: 'uts_app' },
       { routine: 'bridge_legacy_session', grantee: 'uts_app' },
       { routine: 'bulk_import_ready', grantee: 'uts_app' },
-      { routine: 'ci_bot_tombstoned', grantee: 'uts_app' },
       { routine: 'claim_code_attestation', grantee: 'uts_app' },
       { routine: 'claim_credential_notice', grantee: 'uts_app' },
       { routine: 'claim_due_notices', grantee: 'uts_app' },
@@ -1129,6 +1134,7 @@ describe('functions', () => {
       { routine: 'end_long_transactions', grantee: 'uts_app' },
       { routine: 'end_sandbox_grant', grantee: 'uts_app' },
       { routine: 'end_web_session', grantee: 'uts_app' },
+      { routine: 'ensurable_bot_tombstoned', grantee: 'uts_app' },
       { routine: 'ensure_ci_bot_account', grantee: 'uts_app' },
       { routine: 'ensure_internal_bot_account', grantee: 'uts_app' },
       { routine: 'exchange_authorization_code', grantee: 'uts_app' },
@@ -1259,7 +1265,6 @@ describe('functions', () => {
       { routine: 'verify_runtime_handle', grantee: 'uts_app' },
       { routine: 'web_authority_readiness_state', grantee: 'uts_app' },
       { routine: 'withdraw_third_party_consent', grantee: 'uts_app' },
-      { routine: 'workflow_organization_available', grantee: 'uts_app' },
       { routine: 'workspace_sidebar_grant', grantee: 'uts_app' },
       { routine: 'worktree_runtime_grant', grantee: 'uts_app' },
     ]);

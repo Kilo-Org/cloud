@@ -6,7 +6,8 @@ import { writeAuditEvent } from '../audit/write';
 import { type UtsDb, type WaitUntil, withIdentityStore } from '../db/client';
 import { accounts, orgMemberships, orgSsoPolicies, revocations, ssoConnections, workflowGrants, workSources as sources } from '../db/schema';
 import { type FeedEntry, StatementFeedEntriesSchema } from '../revocation/entries';
-import type { CreateWorkflowGrantResult, WorkflowGrantInput } from './store';
+import { organizationAuthorityUnheld } from '../subjects/selected-sso';
+import { createWorkflowGrant, lockWorkflowAuthorizer, readWorkflowAuthorizer, type CreateWorkflowGrantResult, type WorkflowGrantInput } from './store';
 
 type Source = Pick<WorkGrantExchangeRule, 'subjectAudience' | 'principal'> & {
   source: WorkGrantExchangeRule['source'] | 'root';
@@ -24,10 +25,6 @@ type ExchangeInput = RootLookup & {
   linkValidated: boolean;
 };
 
-const Created = z.discriminatedUnion('outcome', [
-  z.object({ outcome: z.literal('created'), grant_id: z.uuid() }),
-  z.object({ outcome: z.enum(['invalid_session', 'org_denied', 'assertion_replay']) }),
-]);
 const Exchanged = z.discriminatedUnion('outcome', [
   z.object({
     outcome: z.literal('issued'),
@@ -69,13 +66,7 @@ async function liveSource(tx: UtsDb, input: RootLookup, exchange?: ExchangeInput
   const grant = grantRow;
   const identity = and(eq(grant.id, grantId), eq(grant.requestingWorkload, actor), eq(grant.status, 'active'));
   const [candidate] = await tx.select({ orgId: grant.orgId }).from(grant).where(identity);
-  if (candidate === undefined) return null;
-  if (candidate.orgId !== null) {
-    const { rows: [authority] } = await tx.execute<{ available: boolean }>(
-      sql`select uts.workflow_organization_available(${candidate.orgId}::uuid) as available`
-    );
-    if (!authority?.available) return null;
-  }
+  if (candidate === undefined || !(await organizationAuthorityUnheld(tx, candidate.orgId))) return null;
 
   const member = orgMemberships;
   const requirement = utsScopeEntry(rule.targetScope)?.subjects;
@@ -141,37 +132,49 @@ type LiveSource = {
 };
 
 export function workSources(connectionString: string, context: WaitUntil): WorkSources {
-  function one<Row extends z.ZodType>(text: string, values: readonly unknown[], row: Row) {
-    return withIdentityStore(connectionString, context, async store => {
-      const result = await store.maybeOne({ text, values }, row);
-      if (result === null) throw new Error('work source statement returned no row');
-      return result;
-    });
-  }
   return {
-    async create(input: WorkflowGrantInput & Source) {
-      const row = await one(
-        'SELECT * FROM uts.create_work_source($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)',
-        [
-          input.environment,
-          input.handleHash,
-          input.assertion.jkt,
-          input.assertion.jti,
-          input.assertion.expiresAt,
-          input.purpose,
-          input.requestingWorkload,
-          input.scopes,
-          input.orgId,
-          input.source,
-          input.subjectAudience,
-          input.target,
-          input.principal,
-        ],
-        Created
-      );
-      return row.outcome === 'created'
-        ? { outcome: row.outcome, grantId: row.grant_id }
-        : { outcome: row.outcome };
+    create(input) {
+      return withIdentityStore(connectionString, context, store => store.transaction(async tx => {
+        const live = await readWorkflowAuthorizer(tx, input.handleHash);
+        if (live === undefined) return { outcome: 'invalid_session' };
+        await lockWorkflowAuthorizer(tx, live.accountId);
+        const { orgId, principal, source } = input;
+        if (!(await organizationAuthorityUnheld(tx, orgId))) return { outcome: 'org_denied' };
+        if (input.purpose === 'webhook-trigger') {
+          const prefix = orgId === null ? `user/${live.accountId}/` : `org/${orgId.toLowerCase()}/`;
+          if (!input.target.startsWith(prefix) || !/^[a-zA-Z0-9_-]+$/.test(input.target.slice(prefix.length))) {
+            return { outcome: 'org_denied' };
+          }
+        }
+        if (principal === 'webhook_bot' || (orgId !== null && (principal === 'security_actor' || source === 'root'))) {
+          if (orgId === null) return { outcome: 'org_denied' };
+          const [member] = await tx.select({ role: orgMemberships.role }).from(orgMemberships)
+            .where(and(eq(orgMemberships.orgId, orgId), eq(orgMemberships.accountId, live.accountId),
+              eq(orgMemberships.status, 'active')));
+          const allowed = member?.role === 'owner' || member?.role === 'admin';
+          if (member === undefined ||
+            (principal === 'security_actor' && !allowed && member.role !== 'billing_manager') ||
+            ((principal === 'webhook_bot' || (source === 'root' && principal === 'session')) && !allowed)) {
+            return { outcome: 'org_denied' };
+          }
+          if (principal === 'webhook_bot') {
+            const [bot] = await tx.select({ id: accounts.id }).from(accounts)
+              .innerJoin(orgMemberships, eq(orgMemberships.accountId, accounts.id))
+              .where(and(eq(accounts.id, `bot-webhook-${orgId.toLowerCase()}`), eq(accounts.status, 'active'),
+                eq(orgMemberships.orgId, orgId), eq(orgMemberships.status, 'active'),
+                inArray(orgMemberships.role, ['owner', 'member'])));
+            if (bot === undefined) return { outcome: 'org_denied' };
+          }
+        }
+        const result = await createWorkflowGrant(tx, input, true);
+        if (result.outcome === 'created') {
+          await tx.insert(sources).values({
+            grantId: result.grantId, environment: input.environment, kind: source, audience: input.subjectAudience,
+            target: input.target, principal, ssoConnectionId: live.ssoConnectionId, ssoOrganizationId: live.ssoOrganizationId,
+          });
+        }
+        return result;
+      }));
     },
     findRoot(input) {
       return withIdentityStore(connectionString, context, store => store.transaction(async tx => {

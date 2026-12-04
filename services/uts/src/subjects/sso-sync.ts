@@ -1,7 +1,7 @@
 import { and, eq, inArray, ne, sql } from 'drizzle-orm';
 import { IdentityStoreError, type IdentityStore, type UtsDb } from '../db/client';
 import { auditEvents, orgSsoPolicies, ssoConnections, ssoDomains, subjectOperations, webOrganizationAuthorityDomains, webOrganizationAuthorityHolds } from '../db/schema';
-import { lockOrganizationAuthority, lockSsoDomain } from './authority-locks';
+import { lockOrganizationAuthority, ssoDomainLockKey } from './authority-locks';
 
 type SsoSync = {
   environment: string;
@@ -30,14 +30,17 @@ export function invalidAuthorityInput(): never {
 
 export async function lockOrganizationDomains(tx: UtsDb, orgId: string, incoming: readonly string[]) {
   await lockOrganizationAuthority(tx, orgId);
+  // PostgreSQL evaluates the lock expression after sorting, since it is not a sort key.
   const { rows } = await tx.execute<{ domain: string }>(sql`
-    select domain from unnest(${sql.param(incoming)}::text[]) as domains(domain)
-    union
-    select ${ssoDomains.domain} from ${ssoDomains}
-    where ${ssoDomains.orgId} = ${orgId} and ${ssoDomains.status} = 'verified'
-    order by 1
+    select domain, pg_advisory_xact_lock(${ssoDomainLockKey(sql`domain`)})
+    from (
+      select domain from unnest(${sql.param(incoming)}::text[]) as domains(domain)
+      union
+      select ${ssoDomains.domain} from ${ssoDomains}
+      where ${ssoDomains.orgId} = ${orgId} and ${ssoDomains.status} = 'verified'
+    ) as candidates
+    order by domain
   `);
-  for (const { domain } of rows) await lockSsoDomain(tx, domain, 'exclusive');
   return rows.map(({ domain }) => domain);
 }
 

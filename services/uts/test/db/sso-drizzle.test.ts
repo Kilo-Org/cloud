@@ -4,6 +4,7 @@ import {
   KILO_MOBILE_CLIENT_ID,
   type OrganizationAuthorityHoldRequest,
 } from '@kilocode/uts-contracts';
+import type { Client } from 'pg';
 import { expect, it } from 'vitest';
 import { IdentityStore } from '../../src/db/client';
 import { identityStoreSsoAuthority } from '../../src/subjects/authority';
@@ -12,6 +13,15 @@ import { selectedOrgSsoIsCurrent } from '../../src/subjects/selected-sso';
 import { applyOrganizationAuthorityHold } from '../../src/subjects/sso-hold';
 import { lockOrganizationDomains, syncSsoOrganization, syncSsoRows } from '../../src/subjects/sso-sync';
 import { TestDatabase, insertAccount, insertDeviceSession, renewWebReadiness } from './harness';
+
+async function waitForLock(owner: Client, pid: number) {
+  await expect.poll(async () => {
+    const { rows } = await owner.query<{ locked: boolean }>(
+      'select cardinality(pg_blocking_pids($1)) > 0 as locked', [pid]
+    );
+    return rows[0]?.locked;
+  }, { timeout: 800, interval: 5 }).toBe(true);
+}
 
 const orgId = randomUUID();
 const newOrgId = randomUUID();
@@ -65,7 +75,22 @@ async function capture(arm: 'legacy' | 'drizzle') {
     };
     const first = await sync(input);
     const replay = await sync(input);
-    const prepared = await hold(prepare);
+    const { rows: [{ pid }] } = await app.query<{ pid: number }>('select pg_backend_pid() as pid');
+    await owner.query('begin');
+    await owner.query('select pg_advisory_xact_lock(uts.sso_domain_lock_key($1))', [domain]);
+    const preparing = hold(prepare);
+    void preparing.catch(() => undefined);
+    try {
+      await waitForLock(owner, pid);
+      const { rows } = await owner.query<{ locked: boolean }>(
+        'select pg_try_advisory_xact_lock_shared(uts.sso_domain_lock_key($1)) as locked',
+        [replacement]
+      );
+      expect(rows[0]?.locked).toBe(false);
+    } finally {
+      await owner.query('rollback');
+    }
+    const prepared = await preparing;
     const conflicting = await sync({ ...input, operationId: '00000000-0000-4000-8000-000000000001', orgId: newOrgId });
     const reservations = (await owner.query('select domain from uts.web_organization_authority_domains order by domain')).rows;
     const digest = prepared?.batch_digest;
@@ -133,12 +158,7 @@ it.each(raceCases)('serializes competing $conflict claims ($winner winner, $wait
     const waitForBlockedClaim = async () => {
       pending = waiter === 'legacy' ? legacy(second, competing) : syncSsoOrganization(new IdentityStore(second), competing);
       void pending.catch(() => undefined);
-      await expect.poll(async () => {
-        const { rows } = await owner.query<{ locked: boolean }>(
-          'select cardinality(pg_blocking_pids($1)) > 0 as locked', [pid]
-        );
-        return rows[0]?.locked;
-      }, { timeout: 800, interval: 5 }).toBe(true);
+      await waitForLock(owner, pid);
     };
     if (winner === 'legacy') {
       await first.query('BEGIN');

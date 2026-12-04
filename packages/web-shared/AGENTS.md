@@ -135,7 +135,15 @@ Deliberate limitations until users ask:
 ## Providers Kilo does not route to
 
 On routes Kilo pays for (OpenRouter and the Vercel AI Gateway), Kilo never sends
-some models to some providers, although the provider serves the model:
+some models to some providers, although the provider serves the model. Admins
+configure these BYOK-only providers in `/admin/gateway` (Providers, BYOK-only
+providers), stored in `ai_gateway_config.byok_only_providers`
+(`ByokOnlyProvidersConfigSchema`). A rule matches a requested chat model id
+(not the target a `~` alias serves, and not embeddings) that contains one of
+`includes` and none of `excludes`, and names `providers`; every matching rule
+applies. A rule applies to every caller, and to non-trial enterprise
+organizations only when `includePaidEnterprise` is true. A null column means
+`DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG`:
 
 | Model | Provider | Applies to |
 |---|---|---|
@@ -143,16 +151,18 @@ some models to some providers, although the provider serves the model:
 | Claude | Anthropic | Every caller except non-trial enterprise organizations |
 
 A user's or organization's own key for that provider still serves the model.
+The gateway reads the config through the cached `getByokOnlyProvidersConfig`
+(`readDb`, 60 seconds in process), never per request.
 
 | Where | What |
 |---|---|
-| `getIgnoredProviders` in `providers/apply-provider-specific-logic.ts` | Source of truth, added to `provider.ignore` |
-| `deniedAutoRoutingCandidates` in `auto-routing-denied-models.ts` | Auto routing skips a candidate whose allowed providers are all ignored, unless an organization key serves it |
+| `getByokOnlyProviders` in `providers/byok-only-providers-config.ts` | The caller's providers, added to `provider.ignore` by `getProvider` and `applyPreferredProvider` |
+| `kiloRoutesExhaustedFor` in `kilo-routes-exhausted.ts` | Whether a policy's allowed providers for a model are all BYOK-only for the caller |
+| `deniedAutoRoutingCandidates` in `auto-routing-denied-models.ts` | Auto routing skips such a candidate, unless an organization key serves it |
+| `getAvailableModelsForOrganization` in `lib/organizations/organization-models.ts` | Organization model lists, including `/api/v1/models`, leave out such a model, unless a key or connection makes it BYOK-available |
 | `routeRejection` in `handlers/llm-proxy-provider-policy.ts` | Refuses such a request and names the providers that can serve the model |
-| `gateway-settings-candidates.ts` | Applies the rule under OpenRouter off and inference regions |
-| `isKiloByokOnlyOffering` in `apps/web/src/components/organizations/providers-and-models/kilo-byok-only-offerings.ts` | Hardcoded "BYOK only" tag for the Bedrock rule in the Providers & Models model list and both details dialogs |
-
-Keep these in sync when the rule changes.
+| `gateway-settings-candidates.ts`, `vercel/vercel-only-models.ts` | Applies the rules under OpenRouter off and inference regions, and to Vercel-only models |
+| `organizations.settings.getKiloByokOnlyProviderRules` and `kilo-byok-only-offerings.ts` in `apps/web/src/components/organizations/providers-and-models/` | The rules that apply to the organization, shown as "BYOK only" on the Providers & Models page |
 
 ## Autocomplete routes
 

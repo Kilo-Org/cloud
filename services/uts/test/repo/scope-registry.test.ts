@@ -315,7 +315,7 @@ describe('the UTS scope registry', () => {
     ['session-ingest:sessions.delete-personal', ['kilo-web', 'kilo-cli'], true, 600, false],
     ['cloud-agent-next:sessions.read', ['kilo-web', 'kilo-cli'], true, 600, false],
 
-    [KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE, ['kilo-mobile'], false, 600, true],
+    [KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE, ['kilo-mobile'], true, 600, false],
     ['cloud-agent-next:environment-build.read', ['kilo-web'], true, 600, false],
     ['cloud-agent-next:sessions.write', ['kilo-web', 'kilo-cli'], true, 600, false],
     ['cloud-agent-next:sessions.terminal', ['kilo-web'], true, 600, false],
@@ -325,8 +325,6 @@ describe('the UTS scope registry', () => {
     ['cloud-agent-next:message-result.read', ['kilo-web'], true, 600, false],
     ['cloud-agent-next:session-history.hydrate', ['kilo-web'], true, 600, false],
     ['cloud-agent-next:preview-options.read', ['kilo-web'], true, 600, false],
-    ['kilo-api:cloud-agent.sessions.read', ['kilo-extension', 'kilo-mobile'], true, 600, false],
-    ['kilo-api:cloud-agent.sessions.write', ['kilo-extension'], true, 600, false],
     ['cloud-agent-next:worktrees.delete-sole-session', ['kilo-web'], true, 600, false],
     ['cloud-agent-next:hosted-workspace-sessions.delete-personal', ['kilo-web'], true, 600, false],
     ['user-data-export:exports.dispatch', ['kilo-web'], true, 300, false],
@@ -354,8 +352,7 @@ describe('the UTS scope registry', () => {
           : {}),
         delegable: false,
         issuance: 'grant',
-        delegatesTo:
-          scope === 'kilo-api:cloud-agent.sessions.write' ? [KILO_GATEWAY_INFERENCE_SCOPE] : [],
+        delegatesTo: [],
         consentText: null,
       });
       expect(credentialScopeCheck(scope, null)).toEqual({ status: 'not_pat_eligible' });

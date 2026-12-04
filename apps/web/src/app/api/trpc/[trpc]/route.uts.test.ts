@@ -1677,7 +1677,7 @@ describe('/api/trpc without any credential', () => {
 
   test.each([
     ['the default mode', 'legacy-only', 'user.getMe'],
-    ['a procedure that did not opt in', 'legacy-and-uts', 'user.getProfileLinks'],
+    ['a procedure that did not opt in', 'legacy-and-uts', 'user.getPaidCreditPolicy'],
   ])('%s keeps the 401 without a challenge', async (_label, mode, path) => {
     process.env[KILO_API_BEARER_ACCEPT_ENV] = mode;
 

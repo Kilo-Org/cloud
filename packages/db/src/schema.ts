@@ -664,6 +664,7 @@ export const uts_web_authority_versions = web_uts_authority_schema.table(
     subject: text().notNull(),
     source_version: bigint({ mode: 'number' }).notNull(),
     last_invalidating_version: bigint({ mode: 'number' }),
+    mailbox_unconfirmed: boolean().notNull().default(false),
     workos_organization_id: text(),
     deleted: boolean().notNull().default(false),
     hold_required: boolean().notNull().default(false),

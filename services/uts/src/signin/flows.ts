@@ -568,26 +568,38 @@ export async function finishFlow(
   let expectedAccount: string | undefined;
   if (resolve !== undefined && flow?.intent === 'sign_in') {
     const proved = identity.identity;
-    let result;
-    if (provider === 'workos') {
-      const domain = proved.email?.split('@')[1];
-      if (!domain || !proved.workosConnectionId || !proved.workosOrganizationId) {
-        return withCleared(refusalPage('sso_refused', plainReturnPath(flow.returnTo)));
+    const email = proved.emailProven ? proved.email ?? undefined : undefined;
+    try {
+      const local = await methods.store(store => store.localSignInOwner(provider, proved.subject, email));
+      if (local.nativeId !== undefined) {
+        expectedAccount = local.nativeId;
+      } else {
+        let result;
+        if (provider === 'workos') {
+          const domain = proved.email?.split('@')[1];
+          if (!domain || !proved.workosConnectionId || !proved.workosOrganizationId ||
+            flow.connection !== proved.workosConnectionId) {
+            return withCleared(refusalPage('sso_refused', plainReturnPath(flow.returnTo)));
+          }
+          result = await resolve({
+            provider,
+            subject: proved.subject,
+            connection: proved.workosConnectionId,
+            organization: proved.workosOrganizationId,
+            domain,
+          });
+        } else {
+          result = await resolve({ provider, subject: proved.subject, emailHint: email });
+        }
+        if (result.outcome !== 'ready') {
+          const outcome = result.outcome === 'missing' && local.emailInUse ? 'email_in_use' : result.outcome;
+          return withCleared(lazyImportRefusal(methods.config, outcome, flow.returnTo, email));
+        }
+        expectedAccount = result.accountId;
       }
-      result = await resolve({
-        provider,
-        subject: proved.subject,
-        connection: proved.workosConnectionId,
-        organization: proved.workosOrganizationId,
-        domain,
-      });
-    } else {
-      result = await resolve({ provider, subject: proved.subject });
+    } catch (error) {
+      return withCleared(unavailablePage(classifyFailure(error, 'signin_resolve') === 'retryable'));
     }
-    if (result.outcome !== 'ready') {
-      return withCleared(lazyImportRefusal(result.outcome, flow.returnTo));
-    }
-    expectedAccount = result.accountId;
   }
   const sessionToken = randomCredential();
   let result;
@@ -619,7 +631,7 @@ export async function finishFlow(
       return redirectWithCookies(back.returnTo, [cleared, ...back.cookies]);
     }
     case 'migration_required':
-      if (resolve !== undefined) return withCleared(lazyImportRefusal('refused', result.returnTo));
+      if (resolve !== undefined) return withCleared(lazyImportRefusal(methods.config, 'refused', result.returnTo));
       return withCleared(await guidedMigrationPage(methods, result.returnTo));
     case 'invalid_state':
       logSignInOutcome('flow', provider, result.outcome);

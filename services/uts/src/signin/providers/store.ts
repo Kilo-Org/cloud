@@ -1,8 +1,10 @@
 import type { UtsEnvironment, UtsOAuthProvider } from '@kilocode/uts-contracts';
+import { and, eq, sql } from 'drizzle-orm';
+import { accounts, signInMethods } from '../../db/schema';
 import { type IdentityStore, type WaitUntil, withIdentityStore } from '../../db/client';
-import { completeEmailLink, readEmailLink, startEmail, verifyEmailCode } from '../email/store';
+import { completeEmailLink, finishEmailSignIn, readEmailLink, startEmail, verifyEmailCode } from '../email/store';
 import type { NetworkContext } from '../store';
-import { completeFlow, startFlow } from './flow-store';
+import { completeFlow, readFlow, startFlow } from './flow-store';
 
 /** Persistence for provider callbacks and email sign-in. */
 
@@ -105,6 +107,18 @@ export type StartEmailResult =
   | { outcome: 'stored'; withCode: boolean; expiresAt: Date }
   | { outcome: 'sso_required' | 'send_limited' };
 
+export type RedeemedEmail = {
+  outcome: 'redeemed_email';
+  returnTo: string;
+  email: string;
+};
+
+export type ResolvedEmailSignIn = Pick<VerifyCodeInput, 'environment' | 'sessionTokenHash' | 'network' | 'newAccountId'> & {
+  proof: RedeemedEmail;
+  method: 'email_code' | 'email_link';
+  expectedAccount: string;
+};
+
 export type VerifyCodeInput = {
   environment: UtsEnvironment;
   emailHash: Uint8Array;
@@ -112,9 +126,11 @@ export type VerifyCodeInput = {
   sessionTokenHash: Uint8Array;
   network: NetworkContext;
   newAccountId: string;
+  redeemOnly?: boolean;
 };
 
 export type VerifyCodeResult =
+  | RedeemedEmail
   | { outcome: 'signed_in'; returnTo: string; signedIn: SignedIn }
   | { outcome: 'invalid_code'; entriesLeft: number; returnTo: string | null }
   | { outcome: 'codes_stopped' }
@@ -133,9 +149,11 @@ export type EmailLinkInput = {
   sessionTokenHash: Uint8Array;
   network: NetworkContext;
   newAccountId: string;
+  redeemOnly?: boolean;
 };
 
 export type EmailLinkResult =
+  | RedeemedEmail
   | { outcome: 'signed_in'; returnTo: string; signedIn: SignedIn }
   | { outcome: 'invalid_link' }
   | { outcome: 'confirm_other_browser'; returnTo: string }
@@ -155,9 +173,11 @@ export type ProviderSignInStore = {
     provider: FlowProvider
   ): Promise<{ intent: 'sign_in' | 'link'; returnTo: string; connection: string | null } | null>;
   completeFlow(input: CompleteFlowInput): Promise<CompleteFlowResult>;
+  localSignInOwner(provider: FlowProvider | 'email', subject: string, email?: string): Promise<{ nativeId?: string; emailInUse: boolean }>;
   startEmail(input: StartEmailInput): Promise<StartEmailResult>;
   verifyEmailCode(input: VerifyCodeInput): Promise<VerifyCodeResult>;
   completeEmailLink(input: EmailLinkInput): Promise<EmailLinkResult>;
+  finishResolvedEmail(input: ResolvedEmailSignIn): Promise<Extract<VerifyCodeResult, { outcome: 'signed_in' | AccountRefusal }>>;
   readEmailLink(linkHash: Uint8Array): Promise<EmailLinkRead>;
 };
 
@@ -177,11 +197,27 @@ export function providerSignInAccess(
 export function identityStoreProviderSignIn(store: IdentityStore): ProviderSignInStore {
   return {
     startFlow: input => store.transaction(tx => startFlow(tx, input)),
+    readFlow: (state, binder, provider) =>
+      store.drizzle(db => readFlow(db, state, binder, provider)),
     completeFlow: input => store.transaction(tx => completeFlow(tx, input)),
+    localSignInOwner: (provider, subject, email) => store.drizzle(async db => {
+      const m = signInMethods;
+      const [owner] = await db.select({ id: m.accountId }).from(m).where(and(
+        eq(m.provider, provider), eq(m.providerSubject, subject),
+        sql`starts_with(${m.accountId}, 'uts_')`
+      ));
+      if (owner) return { nativeId: owner.id, emailInUse: false };
+      if (email === undefined) return { emailInUse: false };
+      const [holder] = await db.select({ id: accounts.id }).from(accounts).where(eq(accounts.primaryEmail, email)).limit(1);
+      return { emailInUse: holder !== undefined };
+    }),
 
     startEmail: input => store.transaction(tx => startEmail(tx, input)),
     verifyEmailCode: input => store.transaction(tx => verifyEmailCode(tx, input)),
     completeEmailLink: input => store.transaction(tx => completeEmailLink(tx, input)),
+    finishResolvedEmail: input => store.transaction(tx =>
+      finishEmailSignIn(tx, input, input.proof, input.method, input.expectedAccount)
+    ),
     readEmailLink: linkHash => store.drizzle(db => readEmailLink(db, linkHash)),
   };
 }

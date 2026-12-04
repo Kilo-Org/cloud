@@ -30,6 +30,7 @@ import {
   sha256,
   xid8,
 } from './column-types';
+import type { FeedEntry } from '../revocation/entries';
 
 export const uts = pgSchema('uts');
 export const accountStatus = uts.enum('account_status', ['active', 'blocked']);
@@ -272,6 +273,14 @@ export const accounts = uts.table(
     ),
   ]
 );
+
+export const webAccountMirrors = uts.table('web_account_mirrors', {
+  subject: accountId('subject').primaryKey(),
+  sourceVersion: bigintString('source_version').notNull(),
+  snapshotHash: sha256('snapshot_hash').notNull(),
+  deleted: boolean().notNull(),
+  feedEntries: jsonb('feed_entries').$type<FeedEntry[]>().notNull().default(sql`'[]'::jsonb`),
+});
 
 export const ssoDomains = uts.table(
   'sso_domains',

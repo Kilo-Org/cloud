@@ -229,7 +229,7 @@ type Status = typeof outbox.$inferSelect.status;
 type RemoteRefusal = Extract<AccountImportAnswer, { outcome: 'refused' }>['error'];
 export type UtsImportConflict = Exclude<RemoteRefusal, 'stale' | 'deleted'>;
 export type UtsImportSettlement =
-  | { status: 'completed'; reason: 'imported' | 'already_imported' }
+  | { status: 'completed'; reason: 'imported' | 'already_imported'; version?: number }
   | { status: 'deleted'; reason: 'deleted' | 'account_missing' | 'account_deleted' }
   | { status: 'conflict'; reason: UtsImportConflict }
   | { status: 'refused'; reason: SourceRefusal }
@@ -294,6 +294,10 @@ export async function settleUtsImport(
         claim_id: null,
         signaled_during_claim: false,
         attempts: sql`CASE WHEN ${readmit} THEN 0 ELSE ${outbox.attempts} END`,
+        source_version:
+          settlement.status === 'completed' && settlement.version !== undefined
+            ? sql`CASE WHEN ${newer} THEN ${outbox.source_version} ELSE ${settlement.version} END`
+            : outbox.source_version,
         enqueued_at: sql`CASE WHEN ${readmit} THEN ${clock} ELSE ${outbox.enqueued_at} END`,
         last_outcome: sql`CASE WHEN NOT (${newer}) THEN ${settlement.reason}::text END`,
       })

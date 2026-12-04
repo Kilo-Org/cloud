@@ -8,8 +8,13 @@ import {
 } from '@kilocode/uts-contracts';
 import { readStsToken } from '@kilocode/worker-utils/sts-sender';
 import type { Env, UtsConfig } from '../env';
+import type { PrincipalMintBinding } from '../workflow-grants/security-principal';
 
 export type SignInResolver = (input: UtsSignInResolveRequest) => Promise<UtsSignInResolveResponse>;
+
+function canMint(binding: Env['STS']): binding is NonNullable<Env['STS']> & PrincipalMintBinding {
+  return typeof binding?.mintTokens === 'function';
+}
 
 export function signInResolver(
   binding: Env['STS'],
@@ -18,7 +23,7 @@ export function signInResolver(
 ): SignInResolver {
   const origin = resourceOriginOf(config.environment, 'kilo-api');
   return async input => {
-    if (origin === null || typeof binding?.mintTokens !== 'function') return { outcome: 'retry' };
+    if (origin === null || !canMint(binding)) return { outcome: 'retry' };
     try {
       const token = await readStsToken(binding, { audience: 'web', scope: UTS_SIGN_IN_RESOLVE_SCOPE }, context);
       if (token.kind !== 'token') return { outcome: 'retry' };

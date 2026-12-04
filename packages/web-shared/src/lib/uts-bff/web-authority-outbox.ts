@@ -356,28 +356,36 @@ async function enqueue(
   }>(sql`
     WITH input AS (
       SELECT e->>'subject' AS subject, e->>'kind' AS kind, e->'body' AS body,
+        CASE WHEN e->>'kind' = 'email'
+          THEN coalesce(e->'body'->'move'->>'kind' = 'unconfirmed', false) END AS mailbox_unconfirmed,
         (e->>'terminal')::boolean AS terminal, (e->>'invalidates')::boolean AS invalidates, ordinal
       FROM jsonb_array_elements(${JSON.stringify(rows)}::jsonb) WITH ORDINALITY AS data(e, ordinal)
     ), batch AS (
       SELECT subject, count(*) AS size, bool_or(terminal) AS terminal,
         bool_or(invalidates) AS invalidates FROM input GROUP BY subject
+    ), mailbox AS (
+      SELECT DISTINCT ON (subject) subject, mailbox_unconfirmed FROM input
+      WHERE mailbox_unconfirmed IS NOT NULL ORDER BY subject, ordinal DESC
     ), seed AS (
-      SELECT batch.*, batch.size + greatest(
+      SELECT batch.*, mailbox.mailbox_unconfirmed, batch.size + greatest(
         floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint,
         coalesce(floor(extract(epoch FROM u.updated_at) * 1000)::bigint, 0)
       ) AS source_version, (${copySubject}) AS copy_subject FROM batch
+      LEFT JOIN mailbox ON mailbox.subject = batch.subject
       LEFT JOIN ${kilocode_users} AS u ON ${stream} = 'user' AND u.id = batch.subject
       WHERE ${legacy || !copy} OR (${copySubject})
     ), versions AS (
       INSERT INTO ${uts_web_authority_versions} AS v
-        (stream, subject, source_version, deleted, last_invalidating_version)
+        (stream, subject, source_version, deleted, last_invalidating_version, mailbox_unconfirmed)
       SELECT ${stream}, seed.subject, seed.source_version, seed.terminal,
-        CASE WHEN seed.invalidates AND seed.copy_subject THEN seed.source_version END
+        CASE WHEN seed.invalidates AND seed.copy_subject THEN seed.source_version END,
+        coalesce(seed.mailbox_unconfirmed, false)
       FROM seed
       ORDER BY seed.subject
       ON CONFLICT (stream, subject) DO UPDATE SET
         source_version = greatest(v.source_version + (SELECT size FROM seed WHERE seed.subject = excluded.subject), excluded.source_version),
         deleted = excluded.deleted,
+        mailbox_unconfirmed = coalesce((SELECT s.mailbox_unconfirmed FROM seed s WHERE s.subject = excluded.subject), v.mailbox_unconfirmed),
         last_invalidating_version = CASE WHEN excluded.last_invalidating_version IS NOT NULL
           THEN greatest(v.source_version + (SELECT size FROM seed WHERE seed.subject = excluded.subject), excluded.source_version)
           ELSE v.last_invalidating_version END
@@ -496,6 +504,7 @@ export async function readUserAuthorityVersion(tx: DrizzleTransaction, subject: 
       deleted: uts_web_authority_versions.deleted,
       version: uts_web_authority_versions.source_version,
       lastInvalidatingVersion: uts_web_authority_versions.last_invalidating_version,
+      mailboxUnconfirmed: uts_web_authority_versions.mailbox_unconfirmed,
     })
     .from(uts_web_authority_versions)
     .where(

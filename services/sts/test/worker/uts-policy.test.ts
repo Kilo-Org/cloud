@@ -88,6 +88,7 @@ describe('the uts policy', () => {
               'web:security-analysis.principal.resolve',
               'web:work-grant-link.validate',
               'web:bot-link.validate',
+              'web:uts-sign-in.resolve',
             ]
           : [],
         dynamic: [],

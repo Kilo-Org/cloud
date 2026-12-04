@@ -1,4 +1,5 @@
 import { AccountCheckRequestSchema } from '@kilocode/uts-contracts';
+import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 
 export type UtsImportScope = { mode: 'all' } | { mode: 'canary'; userId: string };
 export type UtsImportScan = (UtsImportScope | { mode: 'dry-run' }) & { scan: string };
@@ -12,6 +13,10 @@ export function webAccountCopyEnabled(
   return env.UTS_WEB_ACCOUNT_COPY === 'on';
 }
 
+export function getWebCopyRpId(): string {
+  return new URL(NEXTAUTH_URL).hostname;
+}
+
 export function isUtsAccountImportScrubEnabled(
   env: Readonly<Record<string, string | undefined>> = process.env
 ): boolean {
@@ -21,12 +26,12 @@ export function isUtsAccountImportScrubEnabled(
 export function utsAccountImportConfig(
   env: Readonly<Record<string, string | undefined>>
 ): UtsImportConfig {
-  if (
-    env.NODE_ENV !== 'production' ||
-    env.VERCEL !== '1' ||
-    env.VERCEL_ENV !== 'production' ||
-    env.VERCEL_TARGET_ENV !== 'production'
-  )
+  const production =
+    env.NODE_ENV === 'production' &&
+    env.VERCEL === '1' &&
+    env.VERCEL_ENV === 'production' &&
+    env.VERCEL_TARGET_ENV === 'production';
+  if (!production && !(env.NODE_ENV === 'development' && webAccountCopyEnabled(env)))
     return off;
 
   const backfill = env.UTS_ACCOUNT_IMPORT_BACKFILL ?? 'off';

@@ -57,7 +57,11 @@ export const UTS_SIGN_IN_RESOLVE_PATH = '/api/internal/uts/sign-in/resolve';
 
 const ExactSubject = z.string().min(1).max(1024);
 export const UtsSignInResolveRequestSchema = z.union([
-  z.strictObject({ provider: UtsOAuthProviderSchema, subject: ExactSubject }),
+  z.strictObject({
+    provider: UtsOAuthProviderSchema,
+    subject: ExactSubject,
+    emailHint: z.email().max(320).optional(),
+  }),
   z.strictObject({ provider: z.literal('email'), subject: z.email().max(254) }),
   z.strictObject({
     provider: z.literal('workos'),
@@ -77,6 +81,7 @@ export type UtsSignInResolveRequest = z.output<typeof UtsSignInResolveRequestSch
 
 export const UtsSignInResolveResponseSchema = z.discriminatedUnion('outcome', [
   z.object({ outcome: z.literal('missing') }),
+  z.object({ outcome: z.literal('email_in_use') }),
   z.object({ outcome: z.literal('refused') }),
   z.object({ outcome: z.literal('retry') }),
   z.object({ outcome: z.literal('ready'), accountId: z.string().min(1) }),

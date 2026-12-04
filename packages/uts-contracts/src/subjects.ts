@@ -31,13 +31,8 @@ export const UTS_SUBJECT_REVOCATION_ENTRYPOINT = 'SubjectRevocation';
 export const UTS_SUBJECT_OPERATIONS_PATH_PREFIX = '/internal/subjects/';
 export const UTS_ACCOUNT_IMPORT_PATH = '/internal/accounts/import';
 export const UTS_IMPORT_REPLAY_HEADER = 'UTS-Import-Replay';
-export const UTS_EXACT_IMPORT_REPLAY = 'exact_active_import';
-export const UTS_EXACT_MAILBOX_REPLAY = 'exact_active_mailbox';
 export const UTS_EXACT_PORTABLE_REPLAY = 'exact_active_portable';
-export type ImportReplayMode =
-  | typeof UTS_EXACT_IMPORT_REPLAY
-  | typeof UTS_EXACT_MAILBOX_REPLAY
-  | typeof UTS_EXACT_PORTABLE_REPLAY;
+export type ImportReplayMode = typeof UTS_EXACT_PORTABLE_REPLAY;
 export const UTS_AUTHORITY_PATH_PREFIX = '/internal/authority/';
 export const UTS_UNCONFIRMED_MAILBOX_PATH = `${UTS_AUTHORITY_PATH_PREFIX}email-unconfirmed`;
 export const UTS_APP_EVENTS_READ_PATH = '/internal/app-events/read';
@@ -299,6 +294,7 @@ export const WebMirrorImportRequestSchema = z.union([
   AccountImportRequestSchema.safeExtend({
     mode: z.literal('web_mirror'),
     passkeys: z.array(ImportedPasskeySchema).max(UTS_WEB_MIRROR_PASSKEY_LIMIT),
+    rp_id: z.string().min(1).max(253),
   }),
   z.strictObject({
     mode: z.literal('web_mirror'),
@@ -329,22 +325,19 @@ export function canAttestPortableImport(snapshot: AccountImportRequest): boolean
  * account (`identity_taken`, `email_taken`, `passkey_taken`) or with the synced SSO setup
  * (`sso_authority_mismatch`).
  * `credential_recovery_required` needs a recovery path, not a retry of the same snapshot.
- * Only opted-in imported mailbox and attested replays include `replay_attestation`.
+ * A portable replay attests exact credential inclusion, not full reconciliation.
  */
 export const AccountImportAnswerSchema = z.discriminatedUnion('outcome', [
   z.strictObject({
     outcome: z.literal('imported'),
     account_id: SubjectSchema,
     source_version: SourceVersionSchema.optional(),
-    replay_attestation: z.literal(UTS_EXACT_MAILBOX_REPLAY).optional(),
   }),
   z.strictObject({
     outcome: z.literal('already_imported'),
     account_id: SubjectSchema,
     source_version: SourceVersionSchema.optional(),
-    replay_attestation: z
-      .enum([UTS_EXACT_IMPORT_REPLAY, UTS_EXACT_MAILBOX_REPLAY, UTS_EXACT_PORTABLE_REPLAY])
-      .optional(),
+    replay_attestation: z.literal(UTS_EXACT_PORTABLE_REPLAY).optional(),
   }),
   z.strictObject({ outcome: z.literal('retry_later'), error: z.literal('sso_connection_unknown') }),
   z.strictObject({
@@ -352,6 +345,7 @@ export const AccountImportAnswerSchema = z.discriminatedUnion('outcome', [
     error: z.enum([
       'deleted',
       'stale',
+      'mirror_conflict',
       'credential_recovery_required',
       'identity_taken',
       'email_taken',
@@ -370,11 +364,6 @@ export const UTS_AUTHORITY_SCOPE = 'uts:authority.sync';
 export const UTS_ACCOUNT_IMPORT_SCOPE = 'uts:accounts.import';
 export const UTS_APP_EVENTS_SCOPE = 'uts:app-events.read';
 
-export const UTS_GUIDED_IMPORT_STATUS_PATH = '/internal/accounts/import/status';
-export const GuidedImportStatusRequestSchema = z.strictObject({
-  app_user_id: SubjectSchema.refine(id => !id.startsWith('uts_')),
-});
-export const GuidedImportStatusAnswerSchema = z.strictObject({ imported: z.boolean() });
 
 /**
  * `POST /internal/accounts/check`, scope `uts:accounts.read`: whether UTS holds an account with

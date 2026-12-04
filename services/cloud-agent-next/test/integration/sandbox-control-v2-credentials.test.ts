@@ -3702,6 +3702,7 @@ describe('SandboxControlV2 cold grant rejection diagnostics', () => {
   it('fails a route with the bounded installation-token denial and lets the session retry', async () => {
     const provider = createFakeProvider();
     const broker = createGrantBroker();
+    const issueCapability = broker.service.issueGitHubSessionCapability;
     broker.service.issueGitHubSessionCapability = async () => {
       broker.calls.github += 1;
       return { success: false, reason: 'github_installation_token_rejected' };
@@ -3740,17 +3741,7 @@ describe('SandboxControlV2 cold grant rejection diagnostics', () => {
 
     // The denial is not permanent: a later prepare for the same session is a
     // new attempt, and the provider's next answer issues the capability.
-    broker.service.issueGitHubSessionCapability = async () => {
-      broker.calls.github += 1;
-      return {
-        success: true,
-        capability: `kgh2.${broker.calls.github}`,
-        installationId: 1,
-        accountLogin: 'acme',
-        appType: 'standard',
-        source: 'managed',
-      };
-    };
+    broker.service.issueGitHubSessionCapability = issueCapability;
     const retry = await stub.prepare(prepareInput(SESSION));
     expect(retry).toMatchObject({ state: 'preparing', attemptId: expect.any(String) });
     if (retry.state !== 'preparing') throw new Error('expected a preparing retry');

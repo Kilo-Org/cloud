@@ -2,8 +2,8 @@ import type { GitHubTaskScope, GitHubTaskGrant } from '@kilocode/worker-utils/gi
 import { logger } from '../logger.js';
 import {
   githubBrokerRejectionProvenanceSchema,
-  type GITHUB_INSTALLATION_TOKEN_REJECTED,
-  type GITHUB_IP_ALLOW_LIST,
+  GITHUB_INSTALLATION_TOKEN_REJECTED,
+  GITHUB_IP_ALLOW_LIST,
   type GitHubBrokerRejectionProvenance,
   githubRepositoryAuthorizationResultSchema,
   type GITHUB_INSTALLATION_LOGIN_REPAIR_INCOMPLETE,
@@ -442,6 +442,19 @@ export async function issueCloudAgentGitHubSessionCapability(
       const provenance = githubBrokerRejectionProvenanceSchema.safeParse(
         result.rejectionProvenance
       );
+      if (
+        result.reason === GITHUB_INSTALLATION_TOKEN_REJECTED ||
+        result.reason === GITHUB_IP_ALLOW_LIST
+      ) {
+        return {
+          success: false,
+          error: {
+            reason: result.reason,
+            ...(provenance.success ? { rejectionProvenance: provenance.data } : {}),
+            message: githubAuthorizationFailureMessage(result.reason),
+          },
+        };
+      }
       return githubAuthorizationFailure(
         result.reason,
         provenance.success ? provenance.data : undefined

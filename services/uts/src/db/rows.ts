@@ -577,6 +577,7 @@ export const WorkflowGrantRowSchema = z.strictObject({
   created_at: timestamp,
   status: z.enum(enums.GRANT_STATUSES),
   revoked_at: timestamp.nullable(),
+  source_bound: z.boolean(),
 });
 
 export const RevocationRowSchema = z.strictObject({
@@ -798,6 +799,8 @@ export const IDENTITY_STORE_TABLES = {
     ticket_hash: sha256,
     run_id: uuid,
     expires_at: timestamp,
+    consumed_at: timestamp.nullable(),
+    superseded_at: timestamp.nullable(),
   }),
   runtime_delegations: z.strictObject({
     id: uuid,

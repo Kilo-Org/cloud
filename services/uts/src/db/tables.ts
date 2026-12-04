@@ -644,6 +644,7 @@ export const thirdPartyConsents = uts.table(
       .notNull()
       .default(sql`'active'::uts.credential_status`),
     revokedAt: timestamp('revoked_at', { withTimezone: true, mode: 'string' }),
+    selectedSsoActivation: uuid('selected_sso_activation'),
   },
   table => [
     index('third_party_consents_account_idx')
@@ -670,6 +671,13 @@ export const thirdPartyConsents = uts.table(
     check(
       'third_party_consents_status_shape',
       sql`((status = 'revoked'::uts.credential_status) = (revoked_at IS NOT NULL))`
+    ),
+    check(
+      'third_party_consent_selected_sso_shape',
+      sql`CASE
+    WHEN ('kilo-mcp:cloud-agent.pending-interactions.read'::text = ANY ((scopes)::text[])) THEN ((org_id IS NOT NULL) AND (selected_sso_activation IS NOT NULL) AND ((scopes)::text[] = ARRAY['kilo-mcp:cloud-agent.pending-interactions.read'::text]))
+    ELSE (selected_sso_activation IS NULL)
+END`
     ),
   ]
 );
@@ -791,6 +799,9 @@ export const thirdPartyGrantFamilies = uts.table(
     revokedAt: timestamp('revoked_at', { withTimezone: true, mode: 'string' }),
     revokeReason: revokeReason('revoke_reason'),
     deniedAuditedAt: timestamp('denied_audited_at', { withTimezone: true, mode: 'string' }),
+    selectedSsoBrowserSessionId: uuid('selected_sso_browser_session_id'),
+    selectedSsoConnection: text('selected_sso_connection'),
+    selectedSsoOrganization: text('selected_sso_organization'),
   },
   table => [
     index('third_party_grant_families_account_idx')
@@ -826,6 +837,10 @@ export const thirdPartyGrantFamilies = uts.table(
     check(
       'third_party_grant_families_status_shape',
       sql`(((status = 'active'::uts.grant_status) AND (revoked_at IS NULL) AND (revoke_reason IS NULL)) OR ((status = 'revoked'::uts.grant_status) AND (revoked_at IS NOT NULL) AND (revoke_reason IS NOT NULL)))`
+    ),
+    check(
+      'third_party_selected_sso_shape',
+      sql`((num_nulls(selected_sso_browser_session_id, selected_sso_connection, selected_sso_organization) = 3) OR ((org_id IS NOT NULL) AND (num_nulls(selected_sso_browser_session_id, selected_sso_connection, selected_sso_organization) = 0)))`
     ),
   ]
 );
@@ -2397,7 +2412,6 @@ export const workflowGrants = uts.table(
     clientId: text('client_id').notNull(),
     allowedScopes: scopeSet('allowed_scopes').notNull(),
     orgId: uuid('org_id'),
-    sourceBound: boolean('source_bound').notNull().default(false),
     createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' })
       .notNull()
       .defaultNow(),
@@ -2405,6 +2419,7 @@ export const workflowGrants = uts.table(
       .notNull()
       .default(sql`'active'::uts.grant_status`),
     revokedAt: timestamp('revoked_at', { withTimezone: true, mode: 'string' }),
+    sourceBound: boolean('source_bound').notNull().default(false),
   },
   table => [
     index('workflow_grants_account_idx').using('btree', table.accountId),
@@ -2981,6 +2996,49 @@ export const guidedProviderAttempts = uts.table(
     check(
       'guided_import_binding_complete',
       sql`(num_nulls(import_account_id, import_web_flow_id, import_legacy_provider_subject) = ANY (ARRAY[0, 3]))`
+    ),
+  ]
+);
+
+export const discordRunStreams = uts.table(
+  'discord_run_streams',
+  {
+    runId: uuid('run_id').primaryKey().notNull(),
+    reference: uuid().notNull().defaultRandom(),
+    kiloSessionId: text('kilo_session_id').notNull(),
+    payerId: text('payer_id').notNull(),
+    payerOrg: uuid('payer_org'),
+  },
+  table => [
+    foreignKey({
+      columns: [table.runId],
+      foreignColumns: [botRuntimeDelegations.id],
+      name: 'discord_run_streams_run_id_fkey',
+    }).onDelete('cascade'),
+    unique('discord_run_streams_reference_key').on(table.reference),
+  ]
+);
+
+export const discordRunStreamTickets = uts.table(
+  'discord_run_stream_tickets',
+  {
+    ticketHash: bytea('ticket_hash').primaryKey().notNull(),
+    runId: uuid('run_id').notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true, mode: 'string' }).notNull(),
+    consumedAt: timestamp('consumed_at', { withTimezone: true, mode: 'string' }),
+    supersededAt: timestamp('superseded_at', { withTimezone: true, mode: 'string' }),
+  },
+  table => [
+    index('discord_run_stream_ticket_run_idx').using('btree', table.runId, table.expiresAt),
+    foreignKey({
+      columns: [table.runId],
+      foreignColumns: [discordRunStreams.runId],
+      name: 'discord_run_stream_tickets_run_id_fkey',
+    }).onDelete('cascade'),
+    check('discord_run_stream_tickets_ticket_hash_check', sql`(octet_length(ticket_hash) = 32)`),
+    check(
+      'discord_run_stream_tickets_terminal_shape',
+      sql`(num_nonnulls(consumed_at, superseded_at) <= 1)`
     ),
   ]
 );

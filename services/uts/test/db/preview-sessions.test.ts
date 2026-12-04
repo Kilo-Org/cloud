@@ -132,3 +132,56 @@ it.each(['legacy', 'drizzle'])(
     expect(await read(binding.host)).toBeNull();
   }
 );
+
+it('requires redemption, a bounded deadline, and issuance audit in the same transaction', async () => {
+  const { ticket, binding, resource, browserId } = await entry();
+  await owner.query(
+    `UPDATE uts.browser_sessions
+     SET expires_at = now() + interval '2 hours', idle_expires_at = now() + interval '2 hours'
+     WHERE id = $1`,
+    [browserId]
+  );
+  const cookieHash = randomHash();
+  const insert = (minutes: number) =>
+    app.query(
+      `INSERT INTO uts.preview_sessions (ticket_hash, credential_hash, binding, expires_at)
+       VALUES ($1, $2, $3, now() + make_interval(mins => $4))`,
+      [ticket, cookieHash, binding, minutes]
+    );
+  await expect(insert(1)).rejects.toMatchObject({
+    code: '23514',
+    constraint: 'preview_session_redeemed_ticket',
+  });
+  for (const [minutes, constraint] of [
+    [120, 'preview_session_deadline'],
+    [1, 'preview_session_audit'],
+  ] as const) {
+    await app.query('BEGIN');
+    try {
+      const redemption = await app.query<{ outcome: string }>(
+        `SELECT outcome FROM uts.redeem_ticket('development', $1, $2, 'preview', $3)`,
+        [ticket, UTS_PREVIEW_TICKET_AUDIENCE, resource]
+      );
+      expect(redemption.rows).toEqual([{ outcome: 'redeemed' }]);
+      if (minutes === 120) {
+        await expect(insert(minutes)).rejects.toMatchObject({ code: '23514', constraint });
+      } else {
+        await insert(minutes);
+        await expect(app.query('COMMIT')).rejects.toMatchObject({ code: '23514', constraint });
+      }
+    } finally {
+      await app.query('ROLLBACK');
+    }
+  }
+  const store = new IdentityStore(app);
+  const expiry = await store.transaction(tx =>
+    issuePreviewSession(tx, 'development', ticket, cookieHash, binding)
+  );
+  expect(expiry).toBeGreaterThan(Math.floor(Date.now() / 1000));
+  expect(expiry).toBeLessThanOrEqual(Math.floor(Date.now() / 1000) + 3600);
+  expect(
+    await store.transaction(tx =>
+      issuePreviewSession(tx, 'development', ticket, randomHash(), binding)
+    )
+  ).toBeNull();
+});

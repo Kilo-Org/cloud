@@ -2686,6 +2686,10 @@ export const worktreeRuntimeGrants = uts.table(
       foreignColumns: [browserSessions.id],
       name: 'worktree_runtime_grants_browser_session_id_fkey',
     }).onDelete('cascade'),
+    check(
+      'worktree_grant_binding_coherent',
+      sql`(((id = ((destination ->> 'grantId'::text))::uuid) AND ((account_id)::text = (destination ->> 'ownerId'::text)) AND (NOT (org_id IS DISTINCT FROM ((destination ->> 'organizationId'::text))::uuid)) AND (destination = (binding - ARRAY['sourceSessionId'::text, 'sourceKiloSessionId'::text, 'worktreeId'::text, 'operationKey'::text, 'allocationId'::text, 'payer'::text]))) IS TRUE)`
+    ),
   ]
 );
 
@@ -2722,6 +2726,10 @@ export const workspaceSidebarGrants = uts.table(
       foreignColumns: [browserSessions.id],
       name: 'workspace_sidebar_grants_browser_session_id_fkey',
     }).onDelete('cascade'),
+    check(
+      'sidebar_grant_binding_coherent',
+      sql`(((id = ((parent_binding ->> 'grantId'::text))::uuid) AND (authorization_id = ((parent_binding ->> 'authorizationId'::text))::uuid) AND ((account_id)::text = (parent_binding ->> 'ownerId'::text)) AND (NOT (org_id IS DISTINCT FROM ((parent_binding ->> 'organizationId'::text))::uuid))) IS TRUE)`
+    ),
     unique('workspace_sidebar_grants_authorization_id_key').on(table.authorizationId),
   ]
 );

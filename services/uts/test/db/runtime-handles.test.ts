@@ -173,3 +173,33 @@ describe.each(['legacy', 'drizzle'])('UTS runtime handles (%s)', arm => {
     expect((await issue(binding, randomHash(), hash)).rows).toEqual([]);
   });
 });
+
+it('refuses direct rebinding to another runtime or a backward fence without invalidating the current handle', async () => {
+  const { binding, sandboxGrantId } = await grant();
+  const store = new IdentityStore(app);
+  const hash = randomHash();
+  const issued = await store.transaction(tx =>
+    issueRuntimeHandle(tx, 'development', hash, null, binding)
+  );
+  expect(issued?.claims.fence).toEqual(binding.fence);
+  for (const [changed, constraint] of [
+    [{ ...binding, kiloSessionId: `ses_${randomUUID()}` }, 'runtime_handle_rebinding_identity'],
+    [
+      {
+        ...binding,
+        fence: { ...binding.fence, connectionId: randomUUID(), connectionOrdinal: 0 },
+      },
+      'runtime_handle_rebinding_fence',
+    ],
+  ] as const) {
+    await expect(
+      app.query(
+        `UPDATE uts.runtime_handles
+       SET credential_hash = $2, binding = jsonb_set($3::jsonb, '{exp}', binding -> 'exp')
+       WHERE sandbox_grant_id = $1`,
+        [sandboxGrantId, randomHash(), changed]
+      )
+    ).rejects.toMatchObject({ code: '23514', constraint });
+  }
+  expect(await store.drizzle(db => verifyRuntimeHandle(db, hash, false))).toEqual(issued?.claims);
+});

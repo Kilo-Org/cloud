@@ -363,6 +363,34 @@ it('binds a signed worktree launch to one renewable allocation and refuses revok
     payer: { type: 'personal', userId: account },
   };
   const issueAt = Math.floor(Date.now() / 1000);
+  const app = await db.connect('uts_app_a');
+  for (const [destinationSessionId, lifetime, constraint] of [
+    [`workspace_${randomUUID()}`, '1 minute', 'worktree_grant_binding_coherent'],
+    [binding.destinationSessionId, '25 hours', 'worktree_grant_deadline'],
+  ] as const) {
+    await expect(
+      app.query(
+        `INSERT INTO uts.worktree_runtime_grants
+        (id, account_id, browser_session_id, subject_issued_at, subject_kid, destination, binding, issued_at, deadline)
+       VALUES ($1, $2, $3, now(), $4, $5, $6, date_trunc('second', now()), now() + $7::interval)`,
+        [
+          binding.grantId,
+          account,
+          session,
+          kid,
+          {
+            grantId: binding.grantId,
+            ownerId: account,
+            organizationId: null,
+            destinationSessionId,
+            destinationKiloSessionId: binding.destinationKiloSessionId,
+          },
+          binding,
+          lifetime,
+        ]
+      )
+    ).rejects.toMatchObject({ code: '23514', constraint });
+  }
   const admission = await new SignJWT({
     iss: config.endpoints.issuer,
     aud: actor,
@@ -408,7 +436,15 @@ it('binds a signed worktree launch to one renewable allocation and refuses revok
     `${binding.destinationSessionId}:${binding.destinationKiloSessionId}`
   );
   const renew = { action: 'renew', binding } as const;
-  expect((await call(renew)).status).toBe(200);
+  const renewed = await call(renew);
+  expect(renewed.status).toBe(200);
+  const refreshed = WorktreeGrantLeaseSchema.parse(await renewed.json());
+  expect(refreshed.destination).toEqual(lease.destination);
+  expect(await verify(refreshed.token, Math.floor(Date.now() / 1000), actor)).toMatchObject({
+    sub: account,
+    sid: binding.grantId,
+    target: payload.target,
+  });
   // A personal grant has no organization catalog to read.
   expect((await call({ ...renew, audience: 'kilo-api' })).status).toBe(403);
   expect(
@@ -541,6 +577,26 @@ it('derives and verifies only the exact sidebar operation from a signed live wor
     authorizationId: randomUUID(),
     deadline: issueAt + 120,
   };
+  const app = await db.connect('uts_app_a');
+  await expect(
+    app.query(
+      `INSERT INTO uts.workspace_sidebar_grants
+      (id, authorization_id, account_id, browser_session_id, subject_issued_at, subject_kid, parent_binding, expires_at)
+     VALUES ($1, $2, $3, $4, now(), $5, $6, to_timestamp($7))`,
+      [
+        parent.grantId,
+        parent.authorizationId,
+        account,
+        sessionId,
+        kid,
+        {
+          ...parent,
+          ownerId: `other-${randomUUID()}`,
+        },
+        parent.deadline,
+      ]
+    )
+  ).rejects.toMatchObject({ code: '23514', constraint: 'sidebar_grant_binding_coherent' });
   const admit = (session: string, iat: number) =>
     new SignJWT({
       iss: config.endpoints.issuer,
@@ -581,6 +637,11 @@ it('derives and verifies only the exact sidebar operation from a signed live wor
   const derived = await call({ action: 'derive', parent, operation });
   expect(derived.status).toBe(200);
   const { token: proof } = SidebarGrantProofSchema.parse(await derived.json());
+  expect(await verify(proof, Math.floor(Date.now() / 1000), actor)).toMatchObject({
+    sub: account,
+    sid: parent.grantId,
+    target: `${parent.workspaceSessionId}:${parent.authorizationId}:${operation.childSessionId}:${operation.worktreeId}`,
+  });
   const request = { action: 'verify', parent, operation, proof };
   expect((await call(request)).status).toBe(204);
   // A proof that lapses while the identity store answers is refused: the first clock read is
@@ -618,6 +679,13 @@ it('derives and verifies only the exact sidebar operation from a signed live wor
   // A fresh admission from a new live browser session of the same owner renews the identical
   // binding; a different binding on the same grant id cannot ride on it.
   const renewed = await signIn('2 seconds');
+  await expect(
+    app.query(
+      `UPDATE uts.workspace_sidebar_grants SET browser_session_id = $2, expires_at = expires_at - interval '1 second'
+     WHERE id = $1`,
+      [parent.grantId, renewed]
+    )
+  ).rejects.toMatchObject({ code: '23514', constraint: 'sidebar_grant_admission_order' });
   const fresh = await admit(renewed, issueAt);
   const mismatched = { ...parent, deadline: issueAt + 600 };
   const refused = await call({ action: 'register', parent: mismatched, admission: fresh });

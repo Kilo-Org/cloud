@@ -1,7 +1,10 @@
-import type { SidebarGrantRequestSchema } from '@kilocode/worker-utils/workspace-sidebar-grant';
-import type {
+import {
+  WorkspaceParentBindingSchema,
+  type SidebarGrantRequestSchema,
+} from '@kilocode/worker-utils/workspace-sidebar-grant';
+import {
   WorktreeGrantDestinationSchema,
-  WorktreeGrantRequestSchema,
+  type WorktreeGrantRequestSchema,
 } from '@kilocode/worker-utils/worktree-runtime-grant';
 import { and, eq, isNull, lt, notExists, or, sql } from 'drizzle-orm';
 import type { z } from 'zod';
@@ -166,6 +169,7 @@ export function worktreeGrant(
         orgId: worktrees.orgId,
         subjectIssuedAt: worktrees.subjectIssuedAt,
         subjectKid: worktrees.subjectKid,
+        destination: worktrees.destination,
         live: sql<boolean>`${worktrees.deadline} > clock_timestamp()`,
         issued_at: sql<number>`extract(epoch from ${worktrees.issuedAt})::double precision`,
         deadline: sql<number>`extract(epoch from ${worktrees.deadline})::double precision`,
@@ -187,6 +191,7 @@ export function worktreeGrant(
       )) === undefined
     )
       return null;
+    const storedDestination = WorktreeGrantDestinationSchema.parse(stored.destination);
     await writeAuditEvent(tx, {
       environment,
       type: 'ai.kilo.uts.token.issued',
@@ -196,14 +201,19 @@ export function worktreeGrant(
       accountId: stored.accountId,
       attributes: {
         grantType: 'worktree_runtime',
-        grantId,
+        grantId: storedDestination.grantId,
         org: stored.orgId,
-        destination: destination.destinationSessionId,
+        destination: storedDestination.destinationSessionId,
         workload: 'cloud-agent-next',
         action,
       },
     });
-    return stored;
+    return {
+      destination: storedDestination,
+      browser_session_id: stored.browser_session_id,
+      issued_at: stored.issued_at,
+      deadline: stored.deadline,
+    };
   });
 }
 
@@ -275,6 +285,7 @@ export function sidebarGrant(
         subjectIssuedAt: sidebar.subjectIssuedAt,
         subjectKid: sidebar.subjectKid,
         endedAt: sidebar.endedAt,
+        parent: sidebar.parentBinding,
         live: sql<boolean>`${sidebar.expiresAt} > clock_timestamp()`,
         deadline: sql<number>`extract(epoch from ${sidebar.expiresAt})::double precision`,
       })
@@ -303,6 +314,7 @@ export function sidebarGrant(
       )) === undefined
     )
       return null;
+    const storedParent = WorkspaceParentBindingSchema.parse(stored.parent);
     if (action === 'register' || action === 'derive') {
       await writeAuditEvent(tx, {
         environment,
@@ -313,14 +325,14 @@ export function sidebarGrant(
         accountId: stored.accountId,
         attributes: {
           grantType: 'workspace_sidebar',
-          grantId,
+          grantId: storedParent.grantId,
           org: stored.orgId,
-          workspace: parent.workspaceSessionId,
+          workspace: storedParent.workspaceSessionId,
           workload: 'cloud-agent-next',
           action,
         },
       });
     }
-    return { deadline: stored.deadline };
+    return { deadline: stored.deadline, parent: storedParent };
   });
 }

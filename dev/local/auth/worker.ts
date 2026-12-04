@@ -58,6 +58,10 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
       CASE_ADMIT_CREDENTIAL_ACCEPT: 'sts-only',
       CLIENT_EVAL_CREDENTIAL_ACCEPT: 'sts-only',
       WEB_INTERNAL_AUTH: 'sts',
+      // Production sends an STS proof for the Web mint; local rewrites the mint URL to
+      // loopback, which that sender refuses, so the dropped switch falls back to the
+      // shared secret.
+      BENCHMARK_BOT_MINT_SENDER_AUTH: 'legacy',
     },
   },
   'code-review-infra': {

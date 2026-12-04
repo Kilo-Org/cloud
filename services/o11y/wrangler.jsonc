@@ -107,7 +107,8 @@
    * cleanup; they are not a rollback path for the production analytics lookup.
    * A store secret itself goes only once its last consumer reads it through STS (design C.5):
    * other Workers also bind O11Y_CF_AE_API_TOKEN, and the web app also reads
-   * O11Y_KILO_GATEWAY_CLIENT_SECRET.
+   * O11Y_KILO_GATEWAY_CLIENT_SECRET. The o11y admin routes stopped reading that name when they
+   * became STS-only (#13678); its binding stays for the rollback deployment.
    */
   "secrets_store_secrets": [
     {

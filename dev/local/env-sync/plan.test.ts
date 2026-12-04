@@ -998,6 +998,14 @@ test('points the strict local auto routing worker at the local gateway', () => {
   for (const value of Object.values(rendered.vars)) assert.notEqual(value, 'legacy');
 });
 
+test('runs the local benchmark Web mint on the shared secret, not the production STS proof', () => {
+  const { vars } = renderStrictWorker('services/auto-routing-benchmark');
+  // The renderer rewrites KILO_WEB_API_BASE_URL to loopback, where the STS sender would refuse
+  // the mint, so production's `sts` switch is dropped and the worker sends the shared secret.
+  assert.equal(vars.BENCHMARK_BOT_MINT_SENDER_AUTH, undefined);
+  assert.equal(vars.KILO_WEB_API_BASE_URL, `http://localhost:${getService('nextjs').port}`);
+});
+
 test('renders kilo-chat without local Secrets Store bindings', () => {
   const rendered = renderStrictWorker('services/kilo-chat');
   const caller = rendered.services.find(binding => binding.binding === 'STS')?.props?.caller;

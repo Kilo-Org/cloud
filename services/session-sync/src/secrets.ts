@@ -7,14 +7,14 @@ import {
 
 /**
  * Every secret this Worker reads, by its STS bundle name (design 4.7: canonical names, no
- * environment suffix). `NEXTAUTH_SECRET` and `INTERNAL_API_SECRET` resolve from `/shared`;
- * `SESSION_SYNC_SECRET` resolves from `/workloads/session-sync`.
- * services/sts/policy/session-sync.yaml grants them.
+ * environment suffix). `NEXTAUTH_SECRET` resolves from `/shared`; `SESSION_SYNC_SECRET`
+ * resolves from `/workloads/session-sync`. services/sts/policy/session-sync.yaml grants them.
+ * The policy also keeps `INTERNAL_API_SECRET` for the previous deployment's rollback: the erasure
+ * route stopped reading it (#13653), so nothing here asks STS for it.
  */
 const BINDINGS = {
   NEXTAUTH_SECRET: 'NEXTAUTH_SECRET',
   SESSION_SYNC_SECRET: 'SESSION_SYNC_SECRET',
-  INTERNAL_API_SECRET: 'INTERNAL_API_SECRET_PROD',
 } as const;
 
 export type SessionSyncSecretName = keyof typeof BINDINGS;
@@ -50,7 +50,6 @@ export async function readSessionSyncSecret(
     const value = env[bindingName];
     if (value === undefined) throw new Error(`${bindingName} is not configured`);
     if (typeof value === 'string') return value;
-    if (name === 'INTERNAL_API_SECRET') return value.get();
 
     const cached = localValues.get(value);
     if (cached !== undefined) return cached;

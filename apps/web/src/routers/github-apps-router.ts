@@ -49,6 +49,9 @@ import {
 import { requireNumericPlatformRepositories } from '@/lib/integrations/core/types';
 import { createGitHubUserAuthorizationState } from '@/lib/integrations/platforms/github/user-authorization-state';
 import { isPlatformIntegrationHealthy } from '@/lib/integrations/core/health';
+import { isGitHubIpAllowListDenial } from '@/lib/integrations/platforms/github/ip-allow-list';
+import { GITHUB_IP_ALLOW_LIST_ERROR } from '@/lib/cloud-agent/github-branch-errors';
+import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
   canManageOrganization,
   canManageOrganizationBilling,
@@ -85,6 +88,15 @@ const PROVIDED_TOKEN_ERROR_CODES = {
   rate_limited: 'TOO_MANY_REQUESTS',
   temporarily_unavailable: 'BAD_GATEWAY',
 } as const satisfies Record<ProvidedGitHubTokenError['reason'], TRPCError['code']>;
+
+/**
+ * A GitHub organization can enable an IP allow list that refuses Kilo's
+ * installation token. No retry or reconnect on our side clears it: a GitHub
+ * organization administrator must allow the address, so the branch picker
+ * shows this instead of a generic failure.
+ */
+const GITHUB_BRANCHES_IP_ALLOW_LIST_MESSAGE =
+  "The GitHub organization IP allow list blocks Kilo from listing this repository's branches. Ask a GitHub organization administrator to review the allow list.";
 
 /**
  * Reads the installation's repositories, answering a listing that passed the
@@ -629,7 +641,25 @@ export const githubAppsRouter = createTRPCRouter({
         await ensureOrganizationAccess(ctx, input.organizationId);
       }
       const owner = resolveOwner(ctx, input.organizationId);
-      return githubAppsService.listBranches(owner, input.integrationId, input.repositoryFullName);
+      try {
+        return await githubAppsService.listBranches(
+          owner,
+          input.integrationId,
+          input.repositoryFullName
+        );
+      } catch (error) {
+        if (!isGitHubIpAllowListDenial(error)) throw error;
+        logExceptInTest(
+          JSON.stringify({
+            event: 'github.list_branches_ip_allow_list_denied',
+            reason: GITHUB_IP_ALLOW_LIST_ERROR,
+          })
+        );
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: GITHUB_BRANCHES_IP_ALLOW_LIST_MESSAGE,
+        });
+      }
     }),
 
   // Cancel one pending installation request, named by its integration id so a

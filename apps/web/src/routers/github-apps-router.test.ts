@@ -7,6 +7,7 @@ import type { GitHubAppType } from '@/lib/integrations/platforms/github/app-sele
 import type { UpsertPlatformIntegrationResult } from '@/lib/integrations/db/platform-integrations';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import type * as OrganizationAuditLogsModule from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
+import type * as UtilsServerModule from '@kilocode/web-shared/lib/utils.server';
 import {
   GITHUB_LISTING_BUDGET_MESSAGE,
   GitHubListingBudgetExceededError,
@@ -93,6 +94,15 @@ const mockCreateAuditLog = jest.fn<CreateAuditLog>();
 let mockRealCreateAuditLog: CreateAuditLog;
 const mockGetGitHubAppTypeForOrganization =
   jest.fn<(organizationId: string | null) => Promise<GitHubAppType>>();
+const mockListBranches =
+  jest.fn<
+    (
+      owner: Owner,
+      integrationId: string,
+      repositoryFullName: string
+    ) => Promise<{ branches: Array<{ name: string; isDefault: boolean }> }>
+  >();
+const mockLogExceptInTest = jest.fn();
 const mockCreateInstallState =
   jest.fn<
     (input: {
@@ -112,6 +122,8 @@ jest.mock('@/lib/integrations/github-apps-service', () => ({
     mockListNativelyUninstallableIds(integrations),
   uninstallApp: () => mockUninstallApp(),
   checkUserPendingInstallation: (userId: string) => mockCheckUserPendingInstallation(userId),
+  listBranches: (owner: Owner, integrationId: string, repositoryFullName: string) =>
+    mockListBranches(owner, integrationId, repositoryFullName),
   cancelPendingInstallation: (owner: Owner, integrationId: string) =>
     mockCancelPendingInstallation(owner, integrationId),
 }));
@@ -143,6 +155,16 @@ jest.mock('@kilocode/web-shared/lib/organizations/organization-audit-logs', () =
     ...actual,
     createAuditLog: (entry: Parameters<typeof actual.createAuditLog>[0]) =>
       mockCreateAuditLog(entry),
+  };
+});
+
+jest.mock('@kilocode/web-shared/lib/utils.server', () => {
+  const actual = jest.requireActual<typeof UtilsServerModule>(
+    '@kilocode/web-shared/lib/utils.server'
+  );
+  return {
+    ...actual,
+    logExceptInTest: (...args: unknown[]) => mockLogExceptInTest(...args),
   };
 });
 
@@ -257,6 +279,11 @@ let createCaller: (ctx: { user: User }) => {
     organizationId?: string;
     integrationId: string;
   }) => Promise<{ success: boolean }>;
+  listBranches: (input: {
+    organizationId?: string;
+    integrationId: string;
+    repositoryFullName: string;
+  }) => Promise<{ branches: Array<{ name: string; isDefault: boolean }> }>;
 };
 
 describe('personal GitHub token submission', () => {
@@ -983,6 +1010,58 @@ describe('githubAppsRouter pending installation cancel', () => {
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
 
     expect(mockCancelPendingInstallation).not.toHaveBeenCalled();
+  });
+});
+
+describe('githubAppsRouter listBranches', () => {
+  const githubIpAllowListMessage =
+    'The organization has an IP allow list enabled, and 192.0.2.1 is not permitted.';
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it('answers a GitHub organization IP allow-list denial with a clear FORBIDDEN error', async () => {
+    mockListBranches.mockRejectedValue(
+      Object.assign(new Error(githubIpAllowListMessage), { status: 403 })
+    );
+    const caller = createCaller({ user: { id: 'user-1', is_admin: false } as User });
+
+    await expect(
+      caller.listBranches({ integrationId, repositoryFullName: 'o/r' })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message:
+        "The GitHub organization IP allow list blocks Kilo from listing this repository's branches. Ask a GitHub organization administrator to review the allow list.",
+    });
+
+    expect(mockListBranches).toHaveBeenCalledWith(
+      { type: 'user', id: 'user-1' },
+      integrationId,
+      'o/r'
+    );
+    expect(mockLogExceptInTest.mock.calls).toEqual([
+      ['{"event":"github.list_branches_ip_allow_list_denied","reason":"github_ip_allow_list"}'],
+    ]);
+  });
+
+  it.each([
+    [403, 'Resource not accessible by integration'],
+    [500, githubIpAllowListMessage],
+  ])('leaves an unrelated GitHub error (%s) unchanged', async (status, message) => {
+    const failure = Object.assign(new Error(message), { status });
+    mockListBranches.mockRejectedValue(failure);
+    const caller = createCaller({ user: { id: 'user-1', is_admin: false } as User });
+
+    await expect(
+      caller.listBranches({ integrationId, repositoryFullName: 'o/r' })
+    ).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+      message,
+      cause: failure,
+    });
+
+    expect(mockLogExceptInTest).not.toHaveBeenCalled();
   });
 });
 

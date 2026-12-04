@@ -45,12 +45,18 @@ export function ProviderPolicyTag({
 }
 
 /** Marks a provider that Kilo never routes to: it only serves the organization's own keys. */
-export function ByokOnlyTag({ value }: { value: boolean | undefined }) {
+export function ByokOnlyTag({
+  value,
+  description = BYOK_ONLY_DESCRIPTION,
+}: {
+  value: boolean | undefined;
+  description?: string;
+}) {
   if (!value) return null;
   return (
     <span
       className={`${PILL_BASE} border-border bg-muted text-muted-foreground`}
-      title={BYOK_ONLY_DESCRIPTION}
+      title={description}
     >
       BYOK only
     </span>

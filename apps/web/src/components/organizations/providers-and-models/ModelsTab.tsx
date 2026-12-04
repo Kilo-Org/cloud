@@ -5,6 +5,10 @@ import { LockableContainer } from '@/components/organizations/LockableContainer'
 import { Info } from 'lucide-react';
 import type { ModelRow } from '@/components/organizations/providers-and-models/providersAndModels.types';
 import { ByokOnlyTag } from '@/components/organizations/providers-and-models/PolicyPills';
+import {
+  isKiloByokOnlyOffering,
+  KILO_BYOK_ONLY_OFFERING_DESCRIPTION,
+} from '@/components/organizations/providers-and-models/kilo-byok-only-offerings';
 
 const NO_PROVIDERS: ReadonlySet<string> = new Set();
 
@@ -117,7 +121,10 @@ export function ModelsTab({
                 const enabledProviderCount = enabledProviders.length;
                 const enabledByokOnly =
                   enabledProviderCount > 0 &&
-                  enabledProviders.every(slug => byokOnlyProviderSlugs.has(slug));
+                  enabledProviders.every(
+                    slug =>
+                      byokOnlyProviderSlugs.has(slug) || isKiloByokOnlyOffering(row.modelId, slug)
+                  );
                 const enabledProviderEmoji = enabledProviderCount === 0 ? '⚠️' : '✅';
                 const unavailable = Boolean(row.unavailableReason);
                 return (
@@ -176,7 +183,14 @@ export function ModelsTab({
                           ) : null}
                         </span>
                         {scope === 'organization' && checked ? (
-                          <ByokOnlyTag value={enabledByokOnly} />
+                          <ByokOnlyTag
+                            value={enabledByokOnly}
+                            description={
+                              enabledProviders.some(slug => byokOnlyProviderSlugs.has(slug))
+                                ? undefined
+                                : KILO_BYOK_ONLY_OFFERING_DESCRIPTION
+                            }
+                          />
                         ) : null}
                       </div>
                     </div>

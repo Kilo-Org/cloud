@@ -1,5 +1,7 @@
 export {
   GITHUB_EGRESS_AUTHORIZATION_HEADER,
+  GITHUB_EGRESS_CLIENT_FAILED_EVENT,
+  GITHUB_EGRESS_CLIENT_FAILURE_CODES,
   GITHUB_EGRESS_DENIED_EVENT,
   GITHUB_EGRESS_GIT_AUDIENCE,
   GITHUB_EGRESS_HOSTS,
@@ -14,6 +16,8 @@ export {
 } from './contract';
 export type {
   GitHubEgressAudience,
+  GitHubEgressClientFailedLog,
+  GitHubEgressClientFailureCode,
   GitHubEgressDeniedLog,
   GitHubEgressHost,
   GitHubEgressLogLine,

@@ -1,6 +1,7 @@
 import type { ServiceTokens } from '@kilocode/service-token-client';
 import {
   GITHUB_EGRESS_AUTHORIZATION_HEADER,
+  GITHUB_EGRESS_CLIENT_FAILED_EVENT,
   GITHUB_EGRESS_DENIED_EVENT,
   GITHUB_EGRESS_ORGANIZATION_HEADER,
   GITHUB_EGRESS_REFUSAL_HEADER,
@@ -8,6 +9,8 @@ import {
   GITHUB_EGRESS_REQUEST_ID_HEADER,
   githubEgressAudience,
   isGitHubEgressReason,
+  type GitHubEgressClientFailedLog,
+  type GitHubEgressClientFailureCode,
   type GitHubEgressLogLine,
   type GitHubEgressReason,
 } from './contract';
@@ -26,7 +29,11 @@ const ORGANIZATION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4
 /** The network call under the client; `globalThis.fetch` by default. */
 export type GitHubEgressTransport = (input: Request, init: RequestInit) => Promise<Response>;
 
-/** What Octokit's `request.fetch` and `createAppAuth` accept as a request function. */
+/**
+ * A `fetch` replacement. Use it as `fetch`, or as Octokit's `request: { fetch }` option. Octokit's
+ * `createAppAuth` takes a request function instead, so wrap the client first:
+ * `request.defaults({ request: { fetch: client } })`.
+ */
 export type GitHubEgressFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
 export type GitHubEgressClientOptions = {
@@ -34,11 +41,17 @@ export type GitHubEgressClientOptions = {
   egressOrigin: string;
   /** The caller's slug; it is the path prefix and the scope's permission part. */
   caller: string;
-  /** The Kilo organization UUID the call acts for, as its STS token's `org` claim. */
+  /**
+   * The Kilo organization UUID the call acts for. The egress logs and rate-limits by it; v1 does
+   * not bind the STS token to it.
+   */
   organizationId: string;
   /** The STS service-token client; one token is read per call and renewed by that client. */
   serviceTokens: ServiceTokens;
-  /** Receives one request line per call and one denial line per failure; never a token. */
+  /**
+   * Receives one request line per call, one denial line per failure and one local-failure line per
+   * failed configuration, request or token read; never a token.
+   */
   log: (line: GitHubEgressLogLine) => void;
   /** The network transport; tests pass a fake. */
   fetch?: GitHubEgressTransport;
@@ -51,6 +64,42 @@ export type GitHubEgressClientOptions = {
   /** The clock for `duration_ms`; `Date.now` by default. */
   now?: () => number;
 };
+
+type ClientFailureFields = {
+  /** The caller slug only when it passed validation. */
+  caller?: string;
+  /** The GitHub host and method only after the request passed validation. */
+  host?: string;
+  method?: string;
+  egress_request_id?: string;
+  duration_ms?: number;
+};
+
+/**
+ * Logs a local failure before an egress response exists. The line carries only stable codes and
+ * validated fields, never input, a cause or a token. A logger failure never replaces the error the
+ * line describes.
+ */
+function emitClientFailure(
+  log: (line: GitHubEgressLogLine) => void,
+  code: GitHubEgressClientFailureCode,
+  fields: ClientFailureFields = {}
+): void {
+  const line: GitHubEgressClientFailedLog = {
+    event: GITHUB_EGRESS_CLIENT_FAILED_EVENT,
+    code,
+    duration_ms: fields.duration_ms ?? 0,
+  };
+  if (fields.caller !== undefined) line.caller = fields.caller;
+  if (fields.host !== undefined) line.host = fields.host;
+  if (fields.method !== undefined) line.method = fields.method;
+  if (fields.egress_request_id !== undefined) line.egress_request_id = fields.egress_request_id;
+  try {
+    log(line);
+  } catch {
+    // The local failure is the result the caller must see.
+  }
+}
 
 /** The egress origin without a trailing slash, or a TypeError at construction. */
 function egressOriginOf(value: string): string {
@@ -75,20 +124,69 @@ function egressOriginOf(value: string): string {
   return url.origin;
 }
 
+/** Releases an error response body; a cancel failure never replaces the typed error. */
+async function discardBody(response: Response): Promise<void> {
+  try {
+    await response.body?.cancel();
+  } catch {
+    // The refusal is the result.
+  }
+}
+
+/** Keeps the caller's abort linked to the body and releases that link when the body ends. */
+function bodyWithCallerAbort(
+  body: ReadableStream<Uint8Array>,
+  release: () => void
+): ReadableStream<Uint8Array> {
+  const reader = body.getReader();
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read();
+        if (done) {
+          release();
+          controller.close();
+        } else {
+          controller.enqueue(value);
+        }
+      } catch (error) {
+        release();
+        controller.error(error);
+      }
+    },
+    async cancel(reason) {
+      release();
+      await reader.cancel(reason);
+    },
+  });
+}
+
 /**
  * Returns a `fetch`-shaped function that sends each GitHub request to the egress. The GitHub
  * `Authorization` header and every other caller header pass through unchanged; the client sets
  * `Kilo-Egress-Authorization`, `X-Kilo-Org` and `Kilo-Egress-Request-Id` itself and overwrites
- * any caller value. It never follows a redirect.
+ * any caller value. It never follows a redirect. A caller abort stays linked to the response body
+ * until the body ends.
  */
 export function createGitHubEgressFetch(options: GitHubEgressClientOptions): GitHubEgressFetch {
-  const origin = egressOriginOf(options.egressOrigin);
+  let origin: string;
+  try {
+    origin = egressOriginOf(options.egressOrigin);
+  } catch (error) {
+    emitClientFailure(options.log, 'egress_invalid_configuration');
+    throw error;
+  }
+  const invalidConfiguration = (message: string): never => {
+    emitClientFailure(options.log, 'egress_invalid_configuration');
+    throw new TypeError(message);
+  };
   if (!CALLER_PATTERN.test(options.caller)) {
-    throw new TypeError('caller must be a lowercase slug such as git-token-service');
+    invalidConfiguration('caller must be a lowercase slug such as git-token-service');
   }
   if (!ORGANIZATION_ID_PATTERN.test(options.organizationId)) {
-    throw new TypeError('organizationId must be a UUID');
+    invalidConfiguration('organizationId must be a UUID');
   }
+
   const transport =
     options.fetch ?? ((input: Request, init: RequestInit) => globalThis.fetch(input, init));
   const requestId = options.requestId ?? (() => crypto.randomUUID());
@@ -99,7 +197,13 @@ export function createGitHubEgressFetch(options: GitHubEgressClientOptions): Git
 
   return async (input, init) => {
     // The caller's request first: this validates the URL and headers and normalizes the body.
-    const request = new Request(input, init);
+    let request: Request;
+    try {
+      request = new Request(input, init);
+    } catch (error) {
+      emitClientFailure(log, 'egress_invalid_request', { caller: options.caller });
+      throw error;
+    }
     const target = new URL(request.url);
     const host = target.hostname;
     const startedAt = now();
@@ -132,10 +236,22 @@ export function createGitHubEgressFetch(options: GitHubEgressClientOptions): Git
       throw deny('egress_host_denied', null, Math.max(0, now() - startedAt));
     }
 
-    const token = await options.serviceTokens.get(
-      { audience, scope: `${audience}:${options.caller}` },
-      waitUntil === undefined ? undefined : { waitUntil }
-    );
+    let token: string;
+    try {
+      token = await options.serviceTokens.get(
+        { audience, scope: `${audience}:${options.caller}` },
+        waitUntil === undefined ? undefined : { waitUntil }
+      );
+    } catch (error) {
+      emitClientFailure(log, 'egress_token_unavailable', {
+        caller: options.caller,
+        host,
+        method: request.method,
+        egress_request_id: egressRequestId,
+        duration_ms: Math.max(0, now() - startedAt),
+      });
+      throw error;
+    }
 
     const egressUrl = `${origin}/${options.caller}/${host}${target.pathname}${target.search}`;
     const rewritten = new Request(egressUrl, request);
@@ -149,25 +265,27 @@ export function createGitHubEgressFetch(options: GitHubEgressClientOptions): Git
       timedOut = true;
       controller.abort();
     }, timeoutMs);
-    const abort = () => controller.abort();
-    if (request.signal.aborted) abort();
-    else request.signal.addEventListener('abort', abort, { once: true });
+    const callerSignal = request.signal;
+    const onCallerAbort = () => controller.abort(callerSignal.reason);
+    const releaseCallerSignal = () => callerSignal.removeEventListener('abort', onCallerAbort);
+    if (callerSignal.aborted) onCallerAbort();
+    else callerSignal.addEventListener('abort', onCallerAbort, { once: true });
 
     let response: Response;
     try {
       response = await transport(rewritten, { redirect: 'manual', signal: controller.signal });
-    } catch (cause) {
-      if (request.signal.aborted) throw cause;
+    } catch (error) {
+      releaseCallerSignal();
+      clearTimeout(timer);
+      if (callerSignal.aborted) throw callerSignal.reason ?? error;
       throw deny(
         timedOut ? 'egress_timeout' : 'egress_unavailable',
         null,
         Math.max(0, now() - startedAt),
-        cause
+        error
       );
-    } finally {
-      clearTimeout(timer);
-      request.signal.removeEventListener('abort', abort);
     }
+    clearTimeout(timer);
 
     const durationMs = Math.max(0, now() - startedAt);
     log({
@@ -182,6 +300,8 @@ export function createGitHubEgressFetch(options: GitHubEgressClientOptions): Git
 
     const refusal = response.headers.get(GITHUB_EGRESS_REFUSAL_HEADER);
     if (refusal !== null) {
+      releaseCallerSignal();
+      await discardBody(response);
       throw deny(
         isGitHubEgressReason(refusal) ? refusal : 'egress_unavailable',
         response.status,
@@ -196,6 +316,8 @@ export function createGitHubEgressFetch(options: GitHubEgressClientOptions): Git
       !answeredByEgress &&
       (response.status === 502 || response.status === 503 || response.status === 504)
     ) {
+      releaseCallerSignal();
+      await discardBody(response);
       throw deny(
         response.status === 504 ? 'egress_timeout' : 'egress_unavailable',
         response.status,
@@ -203,6 +325,14 @@ export function createGitHubEgressFetch(options: GitHubEgressClientOptions): Git
       );
     }
 
-    return response;
+    if (response.body === null) {
+      releaseCallerSignal();
+      return response;
+    }
+    return new Response(bodyWithCallerAbort(response.body, releaseCallerSignal), {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
+    });
   };
 }

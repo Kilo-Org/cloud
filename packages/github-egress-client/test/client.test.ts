@@ -6,6 +6,7 @@ import type {
 import { describe, expect, it, vi } from 'vitest';
 import {
   GITHUB_EGRESS_AUTHORIZATION_HEADER,
+  GITHUB_EGRESS_CLIENT_FAILED_EVENT,
   GITHUB_EGRESS_DENIED_EVENT,
   GITHUB_EGRESS_ORGANIZATION_HEADER,
   GITHUB_EGRESS_REASONS,
@@ -279,6 +280,57 @@ describe('refusals', () => {
     expect(lines[1]).toMatchObject({ reason: 'egress_unavailable' });
   });
 
+  it('cancels the refusal body and keeps the refusal when the cancel fails', async () => {
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const { client } = setup(
+      () =>
+        new Response(body, {
+          status: 403,
+          headers: { [GITHUB_EGRESS_REFUSAL_HEADER]: 'egress_org_mismatch' },
+        })
+    );
+
+    await expect(client(REST_PATH)).rejects.toMatchObject({
+      reason: 'egress_org_mismatch',
+    });
+    expect(cancelled).toBe(true);
+
+    const failingBody = new ReadableStream<Uint8Array>({
+      cancel() {
+        throw new Error('cancel failed');
+      },
+    });
+    const { client: second } = setup(
+      () =>
+        new Response(failingBody, {
+          status: 403,
+          headers: { [GITHUB_EGRESS_REFUSAL_HEADER]: 'egress_org_mismatch' },
+        })
+    );
+
+    const error = await second(REST_PATH).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(GitHubEgressError);
+    expect(error).toMatchObject({ reason: 'egress_org_mismatch' });
+  });
+
+  it('cancels the body of an unmarked gateway error', async () => {
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const { client } = setup(() => new Response(body, { status: 504 }));
+
+    await expect(client(REST_PATH)).rejects.toMatchObject({ reason: 'egress_timeout' });
+    expect(cancelled).toBe(true);
+  });
+
   it('returns a forwarded GitHub 401 and 403 unchanged', async () => {
     for (const status of [401, 403]) {
       const { client } = setup(() =>
@@ -348,11 +400,16 @@ describe('transport behavior', () => {
   it('streams a large response without buffering it', async () => {
     const chunk = new Uint8Array(64 * 1024).fill(66);
     const chunks = 128; // 8 MiB
+    let pulls = 0;
     const response = new Response(
       new ReadableStream<Uint8Array>({
-        start(controller) {
-          for (let index = 0; index < chunks; index += 1) controller.enqueue(chunk);
-          controller.close();
+        pull(controller) {
+          if (pulls === chunks) {
+            controller.close();
+            return;
+          }
+          pulls += 1;
+          controller.enqueue(chunk);
         },
       }),
       { status: 200 }
@@ -361,8 +418,8 @@ describe('transport behavior', () => {
 
     const returned = await client('https://api.github.com/repos/o/r/tarball/main');
 
-    // The same object proves the body was not read and rebuilt by the client.
-    expect(returned).toBe(response);
+    // The client returns before the body is read: at most the stream's one look-ahead chunk.
+    expect(pulls).toBeLessThan(chunks);
     if (returned.body === null) throw new Error('the streamed response has no body');
     const reader = returned.body.getReader();
     let bytes = 0;
@@ -372,6 +429,7 @@ describe('transport behavior', () => {
       bytes += value.byteLength;
     }
     expect(bytes).toBe(chunk.byteLength * chunks);
+    expect(pulls).toBe(chunks);
   });
 
   it('maps a transport failure to egress_unavailable and keeps the cause', async () => {
@@ -449,7 +507,52 @@ describe('transport behavior', () => {
     expect(lines).toEqual([]);
   });
 
-  it('propagates an STS failure without calling the egress or logging a denial', async () => {
+  it('rethrows the caller abort reason before the response headers', async () => {
+    const controller = new AbortController();
+    const reason = new Error('stop before headers');
+    const { client, lines } = setup(
+      (_input, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          const abort = () => reject(new DOMException('Aborted', 'AbortError'));
+          if (init.signal?.aborted === true) abort();
+          else init.signal?.addEventListener('abort', abort);
+        })
+    );
+
+    const pending = client(REST_PATH, { signal: controller.signal });
+    const assertion = expect(pending).rejects.toBe(reason);
+    controller.abort(reason);
+    await assertion;
+    expect(lines).toEqual([]);
+  });
+
+  it('stops a pending body read when the caller aborts, with the caller reason', async () => {
+    const controller = new AbortController();
+    const reason = new Error('caller stopped reading');
+    const { client } = setup(
+      (_input, init) =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(bodyController) {
+              bodyController.enqueue(new Uint8Array([1, 2, 3]));
+              init.signal?.addEventListener('abort', () =>
+                bodyController.error(init.signal?.reason)
+              );
+            },
+          }),
+          { status: 200 }
+        )
+    );
+
+    const returned = await client(REST_PATH, { signal: controller.signal });
+    if (returned.body === null) throw new Error('the response has no body');
+    const reader = returned.body.getReader();
+    expect((await reader.read()).value).toEqual(new Uint8Array([1, 2, 3]));
+    controller.abort(reason);
+    await expect(reader.read()).rejects.toBe(reason);
+  });
+
+  it('rethrows the STS failure and logs one sanitized token failure', async () => {
     const stsError = new Error('STS is unavailable');
     const { client, calls, lines } = setup(() => egressResponse(200), {
       serviceTokens: fakeServiceTokens(stsError),
@@ -457,7 +560,18 @@ describe('transport behavior', () => {
 
     await expect(client(REST_PATH)).rejects.toBe(stsError);
     expect(calls).toEqual([]);
-    expect(lines).toEqual([]);
+    expect(lines).toEqual([
+      {
+        event: GITHUB_EGRESS_CLIENT_FAILED_EVENT,
+        code: 'egress_token_unavailable',
+        caller: CALLER,
+        host: 'api.github.com',
+        method: 'GET',
+        egress_request_id: REQUEST_ID,
+        duration_ms: 10,
+      },
+    ]);
+    expect(JSON.stringify(lines)).not.toContain('STS is unavailable');
   });
 });
 
@@ -485,14 +599,48 @@ describe('logs', () => {
 });
 
 describe('configuration', () => {
-  it.each([
+  const invalid: ReadonlyArray<readonly [string, Partial<GitHubEgressClientOptions>]> = [
     ['an http origin', { egressOrigin: 'http://egress.example.com' }],
     ['an origin with a path', { egressOrigin: `${EGRESS_ORIGIN}/prefix` }],
     ['a caller with a slash', { caller: 'git-token-service/x' }],
     ['a caller with uppercase letters', { caller: 'GitTokenService' }],
     ['a non-UUID organization', { organizationId: 'org-1' }],
-  ])('rejects %s', (_label, overrides) => {
+  ];
+
+  it.each(invalid)('rejects %s', (_label, overrides) => {
     expect(() => createGitHubEgressFetch({ ...baseOptions(), ...overrides })).toThrow(TypeError);
+  });
+
+  it.each(invalid)('logs one sanitized configuration failure for %s', (_label, overrides) => {
+    const lines: GitHubEgressLogLine[] = [];
+    const log = (line: GitHubEgressLogLine) => lines.push(line);
+
+    expect(() => createGitHubEgressFetch({ ...baseOptions(), log, ...overrides })).toThrow(
+      TypeError
+    );
+    expect(lines).toEqual([
+      {
+        event: GITHUB_EGRESS_CLIENT_FAILED_EVENT,
+        code: 'egress_invalid_configuration',
+        duration_ms: 0,
+      },
+    ]);
+  });
+
+  it('logs one sanitized request failure before the Request constructor error', async () => {
+    const { client, lines } = setup(() => egressResponse(200));
+
+    await expect(client('not a url')).rejects.toThrow(TypeError);
+
+    expect(lines).toEqual([
+      {
+        event: GITHUB_EGRESS_CLIENT_FAILED_EVENT,
+        code: 'egress_invalid_request',
+        caller: CALLER,
+        duration_ms: 0,
+      },
+    ]);
+    expect(JSON.stringify(lines)).not.toContain('not a url');
   });
 
   it('accepts the documented reason set and rejects anything else', () => {

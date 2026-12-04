@@ -80,7 +80,7 @@ const OAUTH_COLUMN_GRANTS: Record<string, { INSERT?: string[]; UPDATE?: string[]
   },
   refresh_grants: {
     INSERT: ['id','account_id','device_session_id','client_id','client_class','token_hash','dpop_jkt','allowed_scopes','org_id','idle_expires_at','expires_at','parent_grant_id','audit_environment','selected_sso_connection','selected_sso_organization','selected_sso_activation'],
-    UPDATE: ['last_used_at','idle_expires_at','status','revoked_at','revoke_reason','denied_audited_at','selected_sso_connection','selected_sso_organization','selected_sso_activation'],
+    UPDATE: ['last_used_at','idle_expires_at','status','revoked_at','revoke_reason','denied_audited_at','token_hash'],
   },
   third_party_clients: { INSERT: ['client_id', ...CLIENT_METADATA_COLUMNS], UPDATE: CLIENT_METADATA_COLUMNS },
   third_party_consents: {

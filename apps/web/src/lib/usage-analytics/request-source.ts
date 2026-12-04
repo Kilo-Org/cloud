@@ -6,10 +6,10 @@ import {
   SUBTASK_TYPE_CODES,
   TASK_TYPE_CODES,
 } from '@kilocode/usage-contracts';
+import { ROUTING_CLASSIFIER_MODEL } from './routing-usage-cohort';
 
 // Matches the cap in the usage_hourly dictionaries.
 const DIMENSION_MAX_LENGTH = 256;
-const CLASSIFIER_MODEL = 'auto-routing/classifier';
 
 function knownCode(column: SQL, codes: Record<string, number>): SQL {
   return sql`CASE WHEN ${column} = ANY(${sql.param(Object.values(codes))}::smallint[]) THEN ${column} END`;
@@ -20,14 +20,20 @@ function knownCode(column: SQL, codes: Record<string, number>): SQL {
  * timestamp predicates so PostgreSQL can range-scan usage and metadata by time.
  * Apply the report's authorized organization scope before aggregating or joining turns.
  */
-export function usageHourlyRequestSource(start: string, end: string): SQL {
-  const isClassifier = sql`mu.model IS NOT DISTINCT FROM ${CLASSIFIER_MODEL}`;
+export function usageHourlyRequestSource(
+  start: string,
+  end: string,
+  metadataWindow = { start, end }
+): SQL {
+  const isClassifier = sql`mu.model IS NOT DISTINCT FROM ${ROUTING_CLASSIFIER_MODEL}`;
   return sql`
     SELECT
       mu.id AS usage_id,
       mu.created_at,
       mu.kilo_user_id,
       mu.organization_id,
+      meta.id IS NOT NULL AS has_metadata,
+      meta.api_kind_id,
       left(mu.model, ${DIMENSION_MAX_LENGTH}) AS model,
       left(mu.requested_model, ${DIMENSION_MAX_LENGTH}) AS requested_model,
       meta.auto_model_id,
@@ -65,8 +71,8 @@ export function usageHourlyRequestSource(start: string, end: string): SQL {
     FROM microdollar_usage mu
     LEFT JOIN microdollar_usage_metadata meta
       ON meta.id = mu.id
-      AND meta.created_at >= ${start}
-      AND meta.created_at < ${end}
+      AND meta.created_at >= ${metadataWindow.start}
+      AND meta.created_at < ${metadataWindow.end}
     WHERE mu.created_at >= ${start}
       AND mu.created_at < ${end}
   `;

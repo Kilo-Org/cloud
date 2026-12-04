@@ -75,29 +75,47 @@ describe('withControlPlaneReadBudget', () => {
     expect(line.elapsedMs).toBeGreaterThanOrEqual(9_900);
   });
 
-  it('answers a mobile caller retryably and aborts the read when it outlives the budget', async () => {
-    let readSignal: AbortSignal | undefined;
+  it('logs the elapsed time at expiry and throws the typed error when the read stalls', async () => {
+    jest.useFakeTimers();
+    try {
+      let readSignal: AbortSignal | undefined;
+      const clock = {
+        controlPlaneStartedAt: performance.now() - 7_000,
+        trpcPath: 'cliSessionsV2.get',
+      };
 
-    const outcome = withControlPlaneReadBudget({
-      clock: { controlPlaneStartedAt: performance.now() - 7_000 },
-      message: 'too slow',
-      read: signal => {
-        readSignal = signal;
-        return stalled<string>();
-      },
-    });
+      let caught: unknown;
+      const settled = withControlPlaneReadBudget({
+        clock,
+        message: 'too slow',
+        read: signal => {
+          readSignal = signal;
+          return stalled<string>();
+        },
+      }).catch(error => {
+        caught = error;
+      });
 
-    await expect(outcome).rejects.toMatchObject({
-      code: 'SERVICE_UNAVAILABLE',
-      message: 'too slow',
-    });
-    expect(readSignal?.aborted).toBe(true);
+      // The read is granted 1 000 ms (10 000 - 7 000 elapsed - 2 000 slack).
+      // Advance past it so the line records the time at expiry, not at start.
+      await jest.advanceTimersByTimeAsync(1_000);
+      await settled;
 
-    const line = expiryLine();
-    expect(line.phase).toBe('during_read');
-    expect(line.remainingBudgetMs).toBeGreaterThan(0);
-    expect(line.remainingBudgetMs).toBeLessThanOrEqual(1_000);
-    expect(line.elapsedMs).toBeGreaterThanOrEqual(7_000);
+      expect(isControlPlaneReadBudgetExceededError(caught)).toBe(true);
+      expect(caught).toMatchObject({ code: 'SERVICE_UNAVAILABLE', message: 'too slow' });
+      expect(readSignal?.aborted).toBe(true);
+
+      const line = expiryLine();
+      expect(line).toMatchObject({
+        type: 'control_plane_read_budget_exceeded',
+        path: 'cliSessionsV2.get',
+        phase: 'during_read',
+        remainingBudgetMs: 1_000,
+        elapsedMs: 8_000,
+      });
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('leaves a caller with no mobile budget unbounded', async () => {

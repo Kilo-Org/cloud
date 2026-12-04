@@ -97,10 +97,12 @@ export async function withControlPlaneReadBudget<TResult>({
 
 /**
  * One line per expiry. `remainingBudgetMs` is what the read was granted: a
- * value at or below zero means the batch had already used the window. `elapsedMs`
- * is the shared budget time consumed, so the two together show whether another
- * call in the batch or this read used the time. No input, user or header value
- * is read.
+ * value at or below zero means the shared window was already spent when the
+ * read would have started. `elapsedMs` is the time since the shared request
+ * budget started. The two fields say where the read was when the window closed;
+ * they do not attribute that time to any procedure, because tRPC runs the calls
+ * of one batch concurrently under one clock. No input, user or header value is
+ * read.
  */
 function logReadBudgetExceeded({
   clock,

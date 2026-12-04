@@ -523,7 +523,9 @@ describe('UTS browser session routes', () => {
 
   test('a NextAuth-signed-in browser cannot convert into another account', async () => {
     stage.mockResolvedValue({ kind: 'internal' });
-    const owner = await insertTestUser({ google_user_email: 'tester@kilocode.ai' });
+    const owner = await insertTestUser({
+      google_user_email: `tester-${randomUUID()}@kilocode.ai`,
+    });
     const other = await insertTestUser();
     const cookie = await scopedNextAuthSessionCookie(owner);
     browserSends(cookie);
@@ -563,7 +565,9 @@ describe('UTS browser session routes', () => {
 
   test('the stage-0 opt-in converts the same account to UTS', async () => {
     stage.mockResolvedValue({ kind: 'internal' });
-    const owner = await insertTestUser({ google_user_email: 'tester@kilocode.ai' });
+    const owner = await insertTestUser({
+      google_user_email: `tester-${randomUUID()}@kilocode.ai`,
+    });
     const cookie = await scopedNextAuthSessionCookie(owner);
     browserSends(cookie);
     const started = await start(

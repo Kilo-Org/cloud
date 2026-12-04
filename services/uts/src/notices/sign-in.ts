@@ -1,4 +1,4 @@
-import { eq, sql } from 'drizzle-orm';
+import { eq, sql, type SQL } from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
 import {
   browserSessions,
@@ -17,7 +17,7 @@ type SignIn = Pick<
   sessionId: string;
   deviceKey: Buffer | null;
   deviceKind: 'browser' | 'desktop' | 'mobile';
-  deviceLabel: string | null;
+  deviceLabel: string | SQL | null;
   platform: string | null;
 };
 
@@ -117,7 +117,7 @@ export async function recordBrowserSignIn(tx: UtsDb, row: BrowserSignIn): Promis
     sessionId: row.id,
     deviceKind: 'browser',
     deviceKey: row.deviceKeyHash,
-    deviceLabel: row.userAgent ? Array.from(row.userAgent).slice(0, 128).join('') : null,
+    deviceLabel: sql`nullif(left(${row.userAgent}, 128), '')`,
     platform: null,
   });
 }

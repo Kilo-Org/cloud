@@ -693,15 +693,11 @@ describe('notice delivery statements', () => {
     // attempts go.
     expect(left.rows).toEqual([{ devices: 0, networks: ['as3320'], notices: [kept] }]);
     expect(await attempts(old)).toEqual([]);
-    expect(await sqlStateOf(() => app.query('SELECT * FROM uts.maintain_notice_rows(5001)'))).toBe(
-      '22023'
-    );
+    await expect(notices.maintainNoticeRows(5001)).rejects.toMatchObject({ sqlState: '22023' });
   });
 
   it('refuses a claim of more than 100 notices', async () => {
-    expect(await sqlStateOf(() => app.query('SELECT * FROM uts.claim_due_notices(101)'))).toBe(
-      '22023'
-    );
+    await expect(notices.claimDueNotices(101)).rejects.toMatchObject({ sqlState: '22023' });
   });
 });
 

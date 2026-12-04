@@ -509,6 +509,53 @@ describe('UTS browser session routes', () => {
     expect(completed.headers.getSetCookie()).toEqual([]);
   });
 
+  test('a failed ordinary publication leaves the session another tab holds live', async () => {
+    const user = await insertTestUser();
+    const { cookie, binding } = await signIn(user.id);
+    const [sessionHandle] = [...uts.sessions.keys()];
+    if (sessionHandle === undefined) throw new Error('Expected the sign-in session');
+    browserSends(binding);
+    const started = await start(
+      navigation(`${APP}/api/auth/uts/start?callbackPath=%2Fprofile`, { cookie: binding })
+    );
+    expect(started.status).toBe(303);
+    const transaction = firstPair(started.headers.getSetCookie()[0] ?? '');
+    const { verifier } = JSON.parse(
+      Buffer.from(transaction.slice(transaction.indexOf('=') + 1), 'base64url').toString('utf8')
+    ) as { verifier: string };
+    const location = new URL(started.headers.get('Location') ?? '');
+    const code = uts.issueCode(
+      user.id,
+      REDIRECT_URI,
+      createHash('sha256').update(verifier).digest('base64url'),
+      undefined,
+      { sessionHandle }
+    );
+    jest.mocked(publishBrowserAuthority).mockResolvedValueOnce(null);
+    let failed: Response;
+    try {
+      failed = await callback(
+        new NextRequest(
+          `${REDIRECT_URI}?${new URLSearchParams({
+            code,
+            state: location.searchParams.get('state') ?? '',
+            iss: uts.issuer,
+          })}`,
+          {
+            headers: { cookie: `${binding}; ${transaction}`, 'sec-fetch-site': 'cross-site' },
+          }
+        )
+      );
+    } finally {
+      jest.mocked(publishBrowserAuthority).mockReset();
+      jest.mocked(publishBrowserAuthority).mockImplementation(publishBrowserAuthorityActual);
+    }
+    expect(failed.status).toBe(503);
+    expect(uts.sessions.get(sessionHandle)?.ended).toBe(false);
+    browserSends(cookie);
+    expect((await session()).status).toBe(200);
+  });
+
   test('a failed reauth publication keeps the old session usable', async () => {
     const user = await insertTestUser();
     const { cookie, authority } = await signIn(user.id);

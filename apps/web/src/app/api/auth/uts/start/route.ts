@@ -202,6 +202,7 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
   const hint = requestedHint(params) ?? undefined;
   const secure = setup.appOrigin.startsWith('https://');
   const cookieHeader = request.headers.get('cookie');
+  const optIn = single(params, 'entry') === 'internal';
   // An ordinary start must not replace a live session, and must not mint a transaction when
   // liveness cannot be checked. The full server auth decides, so a NextAuth, Web-pepper or
   // stage-internal session answers exactly as the app itself would. Without any session cookie
@@ -212,8 +213,12 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
   ) {
     const state = await getBrowserSessionState();
     if (state.status === 'signed_in') {
-      const returnTo = safeReturnPath(single(params, 'callbackPath') ?? '') ?? '/';
-      return browserSessionResponse({ status: 303, location: `${setup.appOrigin}${returnTo}` });
+      // The stage-0 opt-in is explicit: a NextAuth-signed-in browser that asked for UTS proceeds
+      // to it, so the tester converts instead of being sent back to the app they came from.
+      if (!optIn || state.family === 'uts') {
+        const returnTo = safeReturnPath(single(params, 'callbackPath') ?? '') ?? '/';
+        return browserSessionResponse({ status: 303, location: `${setup.appOrigin}${returnTo}` });
+      }
     }
     if (state.status === 'unavailable') {
       return browserSessionResponse({

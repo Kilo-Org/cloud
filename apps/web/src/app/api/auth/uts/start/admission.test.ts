@@ -112,6 +112,26 @@ describe('ordinary start liveness', () => {
     expect(response.headers.getSetCookie()).toEqual([]);
   });
 
+  test('the stage-0 opt-in converts a NextAuth-signed-in browser', async () => {
+    stage.mockResolvedValue({ kind: 'complete' });
+    state.mockResolvedValue({
+      status: 'signed_in',
+      family: 'nextauth',
+      expires: new Date(Date.now() + 60_000).toISOString(),
+      isNewUser: false,
+    });
+    const response = await GET(
+      start(
+        '/api/auth/uts/start?callbackPath=%2Fprofile&entry=internal',
+        'kilo-web-session=handle'
+      )
+    );
+    expect(response.status).toBe(303);
+    expect(response.headers.get('location')).toBe(
+      `${APP}/api/auth/uts/start?callbackPath=%2Fprofile&entry=internal`
+    );
+  });
+
   test('a signed-out browser starts a flow', async () => {
     stage.mockResolvedValue({ kind: 'complete' });
     const response = await GET(start(undefined, 'kilo-web-session=handle'));

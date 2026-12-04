@@ -7,6 +7,7 @@ import {
   utsBrowserSessionEnvironment,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import {
+  hasBrowserBinding,
   readBrowserAuthority,
   type BrowserAuthorityRead,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
@@ -126,13 +127,14 @@ export function signInCohort(
 }
 
 /**
- * Whether the scoped authority cookie resolves to the UTS family on the server. The cookie name
- * (`kilo-web-authority-*`) is shared with the legacy NextAuth publication, so the family of the
- * verified, current authority decides. An unavailable or unbound read is not UTS (fail toward the
- * legacy path).
+ * Whether the scoped authority cookie resolves to the UTS family on the server. The authority
+ * cookie name is shared with the legacy NextAuth publication, so the family of the verified
+ * authority decides. A binding whose credential cookie was lost is still read: the row names the
+ * family even when the credential is missing. An unavailable or unbound read is not UTS (fail
+ * toward the legacy path).
  */
 async function verifiedScopedUtsBrowser(cookieHeader: string | null): Promise<boolean> {
-  if (!hasScopedUtsBrowserCookie(cookieHeader)) return false;
+  if (!hasScopedUtsBrowserCookie(cookieHeader) && !hasBrowserBinding(cookieHeader)) return false;
   const environment = utsBrowserSessionEnvironment();
   if (environment === null) return false;
   const selected: BrowserAuthorityRead = await readBrowserAuthority(

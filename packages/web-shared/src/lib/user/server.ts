@@ -765,6 +765,12 @@ export type RequiredPermissions = {
   /** How this admin read arrived; server components are not REST routes. */
   stepUpSurface?: 'rest' | 'server-component';
   /**
+   * Reads the browser session and its account from the primary. A route that runs once right
+   * after sign-in sets this: the replica may not have the session or pepper the sign-in just
+   * published, and refusing there would bounce the browser back to sign-in.
+   */
+  readSessionFromPrimary?: true;
+  /**
    * The exact record an admin request acts on, for its operation proof. It runs
    * only for an admin browser session that passed the current role, network,
    * session and pepper checks, receives that current primary row, and runs
@@ -1988,11 +1994,12 @@ async function resolveUserFromAuth(
   }
 
   // An admin request reads the row from the primary: the staff admission needs
-  // the current role and pepper, and this read then serves both.
+  // the current role and pepper, and this read then serves both. So does a route
+  // that runs once right after sign-in (readSessionFromPrimary).
   const cookieHeader = headersList.get('cookie');
   return resolveUserFromSession(
     opts,
-    opts.adminOnly ? db : readDb,
+    opts.adminOnly || opts.readSessionFromPrimary === true ? db : readDb,
     cookieHeader,
     false,
     opts.uts !== undefined && !('benchmarkBotOnly' in opts.uts) ? cookieHeader : undefined

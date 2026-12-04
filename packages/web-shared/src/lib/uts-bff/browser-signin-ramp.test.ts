@@ -494,6 +494,36 @@ describe('utsSignInEntry verified family', () => {
   });
 });
 
+describe('a UTS binding whose credential cookie was lost', () => {
+  const binding = 'kilo-web-binding-4f0e0d0c-0000-4000-8000-000000000000=binding';
+
+  test('is read from its row and admitted at off', async () => {
+    readAuthority.mockResolvedValue({
+      kind: 'missing_credential',
+      authority: { family: 'uts' },
+    } as unknown as BrowserAuthorityRead);
+    flagValue.mockResolvedValue('off');
+    await expect(
+      startIsAdmitted({ kind: 'off' }, { cookieHeader: binding, optIn: false })
+    ).resolves.toBe(true);
+    await expect(utsSignInEntry(binding, false)).resolves.toEqual({
+      surface: 'uts',
+      internal: false,
+      alreadySignedIn: true,
+    });
+  });
+
+  test('a legacy NextAuth row stays unbound at off', async () => {
+    readAuthority.mockResolvedValue({
+      kind: 'missing_credential',
+      authority: { family: 'nextauth' },
+    } as unknown as BrowserAuthorityRead);
+    await expect(
+      startIsAdmitted({ kind: 'off' }, { cookieHeader: binding, optIn: false })
+    ).resolves.toBe(false);
+  });
+});
+
 describe('a bare session cookie needs a real UTS handle', () => {
   const dummy = 'kilo-web-session=not-a-real-handle';
   const scoped =

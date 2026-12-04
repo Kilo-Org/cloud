@@ -59,7 +59,12 @@ export default async function AppShellSignInPage({ searchParams }: PageProps) {
   // every anonymous arrival on a page whose normal state is anonymous.
   if (hasUtsBrowserCookie(cookieHeader) || hasNextAuthSessionCookie(cookieHeader)) {
     const state = await getBrowserSessionState();
-    if (state.status === 'signed_in') redirect(callbackPath);
+    // An explicit stage-0 opt-in converts a NextAuth session: only a live UTS session returns
+    // the browser to the app from here.
+    const optIn = params.uts === '1';
+    if (state.status === 'signed_in' && (!optIn || state.family === 'uts')) {
+      redirect(callbackPath);
+    }
   }
   const entry = await utsSignInEntry(
     cookieHeader,

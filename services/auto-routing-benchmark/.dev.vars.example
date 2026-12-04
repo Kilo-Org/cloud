@@ -4,6 +4,11 @@
 # @url nextjs
 KILO_WEB_API_BASE_URL=http://localhost:3000
 
+# Production sends an STS proof for the Web mint (`wrangler.jsonc`). That sender only mints for
+# https://app.kilo.ai, and the local base URL above is loopback, so local runs send the shared
+# secret instead. The strict local renderer drops the production switch for the same reason.
+BENCHMARK_BOT_MINT_SENDER_AUTH=legacy
+
 # Gateway base URL for the kilo CLI inside the benchmark container (injected
 # as KILO_API_URL). Containers cannot use localhost (that resolves to the
 # container itself). host.docker.internal works under OrbStack; on Docker

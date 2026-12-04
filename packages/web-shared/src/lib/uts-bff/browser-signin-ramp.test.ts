@@ -389,9 +389,9 @@ describe('startIsAdmitted', () => {
       await expect(
         startIsAdmitted(stage, { cookieHeader: bareSession, optIn: false }, true)
       ).resolves.toBe(true);
-      await expect(
-        startIsAdmitted(stage, { cookieHeader: null, optIn: true }, true)
-      ).resolves.toBe(false);
+      await expect(startIsAdmitted(stage, { cookieHeader: null, optIn: true }, true)).resolves.toBe(
+        false
+      );
     }
   });
 
@@ -404,9 +404,9 @@ describe('startIsAdmitted', () => {
     await expect(
       startIsAdmitted(stage, { cookieHeader: scoped, optIn: true }, false)
     ).resolves.toBe(true);
-    await expect(
-      startIsAdmitted(stage, { cookieHeader: null, optIn: true }, false)
-    ).resolves.toBe(true);
+    await expect(startIsAdmitted(stage, { cookieHeader: null, optIn: true }, false)).resolves.toBe(
+      true
+    );
     readAuthority.mockResolvedValue(authority('uts'));
     await expect(
       startIsAdmitted(stage, { cookieHeader: scoped, optIn: false }, false)

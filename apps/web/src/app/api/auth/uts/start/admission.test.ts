@@ -1,6 +1,7 @@
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-signin-ramp', () => {
-  const actual =
-    jest.requireActual<typeof RampModule>('@kilocode/web-shared/lib/uts-bff/browser-signin-ramp');
+  const actual = jest.requireActual<typeof RampModule>(
+    '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp'
+  );
   return {
     ...actual,
     readBrowserSignInStage: jest.fn(),

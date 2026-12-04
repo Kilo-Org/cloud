@@ -761,37 +761,14 @@ describe('completeBrowserSignIn', () => {
     expect(uts.calls.map(call => call.path)).toEqual(['/token', '/account/browser-sessions/end']);
   });
 
-  test('a new sign-in ends the session the browser held before', async () => {
+  test('a new sign-in defers the end of the session the browser held before', async () => {
     const first = await signIn();
     const second = await signIn(SUBJECT, first.sessionCookie);
     const [firstHandle] = first.session.value.split('.');
-    expect(uts.sessions.get(firstHandle)?.ended).toBe(true);
+    expect(second.outcome.priorHandlesToEnd).toEqual([firstHandle]);
+    expect(uts.sessions.get(firstHandle)?.ended).toBe(false);
+    expect(uts.calls.map(call => call.path)).not.toContain('/account/browser-sessions/end');
     expect(second.session.value).not.toBe(first.session.value);
-  });
-
-  test.each([
-    [403, { error: 'invalid_client' }],
-    [200, {}],
-  ] as const)('a non-authoritative prior end (%i) withholds all cookies', async (status, body) => {
-    const first = await signIn();
-    const pending = start();
-    uts.failNext('/account/browser-sessions/end', status, body);
-
-    const outcome = await completeBrowserSignIn(
-      setup,
-      callbackRequest({
-        requestUrl: callbackUrl({ code: codeFor(pending), state: pending.state, iss: uts.issuer }),
-        cookieHeader: `${pending.cookieHeader}; ${first.sessionCookie}; next-auth.session-token=a`,
-      }),
-      admitAll
-    );
-
-    expect(outcome).toEqual({
-      kind: 'retry',
-      reason: 'prior_session_unresolved',
-      retryAfterSeconds: null,
-      setCookies: [],
-    });
   });
 
   test('an unconfirmed end of a refused new session withholds all cookies', async () => {

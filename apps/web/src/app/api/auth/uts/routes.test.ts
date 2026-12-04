@@ -645,7 +645,7 @@ describe('UTS browser session routes', () => {
     expect(withoutId.status).toBe(303);
     expect(withoutId.headers.get('Location')).toBe(`${APP}/profile`);
     const withBearer = await start(
-      new NextRequest(`${APP}${url}`, {
+      new NextRequest(url, {
         headers: {
           host: 'localhost:3000',
           'sec-fetch-site': 'same-origin',

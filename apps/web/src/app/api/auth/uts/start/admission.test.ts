@@ -10,7 +10,7 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/browser-signin-ramp', () => {
 });
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getBrowserSessionState: jest.fn(),
-  getUserFromAuth: jest.fn(),
+  getUserFromSessionForCredentialIssuance: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/posthog-feature-flags', () => ({
   readFeatureFlagValue: jest.fn(),
@@ -36,7 +36,10 @@ import {
   hasVerifiedUtsBrowser,
   readBrowserSignInStage,
 } from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
-import { getBrowserSessionState, getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import {
+  getBrowserSessionState,
+  getUserFromSessionForCredentialIssuance,
+} from '@kilocode/web-shared/lib/user/server';
 import {
   readBrowserAuthority,
   storeBrowserContinuation,
@@ -49,7 +52,7 @@ import { GET } from './route';
 const stage = jest.mocked(readBrowserSignInStage);
 const verified = jest.mocked(hasVerifiedUtsBrowser);
 const state = jest.mocked(getBrowserSessionState);
-const auth = jest.mocked(getUserFromAuth);
+const auth = jest.mocked(getUserFromSessionForCredentialIssuance);
 const store = jest.mocked(storeBrowserContinuation);
 const authority = jest.mocked(readBrowserAuthority);
 const APP = 'http://localhost:3000';
@@ -137,6 +140,7 @@ describe('ordinary start liveness', () => {
     });
     auth.mockResolvedValue({
       user: { id: 'user-1', google_user_email: 'tester@kilocode.ai' },
+      webSessionId: 'session-1',
     } as never);
     const response = await GET(
       start('/api/auth/uts/start?callbackPath=%2Fprofile&entry=internal', 'kilo-web-session=handle')
@@ -168,6 +172,7 @@ describe('the stage-0 opt-in gate', () => {
     signedIn();
     auth.mockResolvedValue({
       user: { id: 'user-1', google_user_email: 'tester@kilocode.ai' },
+      webSessionId: 'session-1',
     } as never);
     authority.mockResolvedValue({
       kind: 'current',
@@ -193,7 +198,10 @@ describe('the stage-0 opt-in gate', () => {
   test('a non-tester is returned to the app instead', async () => {
     stage.mockResolvedValue({ kind: 'internal' });
     signedIn();
-    auth.mockResolvedValue({ user: { id: 'user-2', google_user_email: 'x@example.com' } } as never);
+    auth.mockResolvedValue({
+      user: { id: 'user-2', google_user_email: 'x@example.com' },
+      webSessionId: 'session-2',
+    } as never);
     authority.mockResolvedValue({
       kind: 'current',
       authority: { family: 'nextauth', user_id: 'user-2' },

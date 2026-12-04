@@ -406,8 +406,10 @@ describe.each(['uts_app_a', 'uts_app_b'] as const)('app login %s', login => {
     ['write a gate pass', `INSERT INTO uts.gate_passes (tier) VALUES ('b')`],
     ['reopen a gate pass', `UPDATE uts.gate_passes SET status = 'open', consumed_at = NULL`],
     ['delete a gate pass', 'DELETE FROM uts.gate_passes'],
-    ['insert a PAT', `INSERT INTO uts.personal_access_tokens (name) VALUES ('ci')`],
-    ['insert an org bot key', `INSERT INTO uts.org_bot_keys (name) VALUES ('bot')`],
+    ['insert a PAT with a caller-chosen id', 'INSERT INTO uts.personal_access_tokens (id) VALUES (gen_random_uuid())'],
+    ['insert a bot key with a caller-chosen id', 'INSERT INTO uts.org_bot_keys (id) VALUES (gen_random_uuid())'],
+    ['delete a PAT', 'DELETE FROM uts.personal_access_tokens'],
+    ['delete a bot key', 'DELETE FROM uts.org_bot_keys'],
     ['insert a CI trust policy', `INSERT INTO uts.ci_trust_policies (repository_id) VALUES (1)`],
     ['insert a third-party consent', 'INSERT INTO uts.third_party_consents (org_id) VALUES (NULL)'],
     [
@@ -441,7 +443,7 @@ describe.each(['uts_app_a', 'uts_app_b'] as const)('app login %s', login => {
     );
   });
 
-  it.each(FUNCTION_WRITTEN_TABLES)(
+  it.each(FUNCTION_WRITTEN_TABLES.filter(table => table !== 'personal_access_tokens' && table !== 'org_bot_keys'))(
     'cannot insert, update or delete uts.%s directly, only read it',
     async table => {
       const app = await db.connect(login);
@@ -688,6 +690,19 @@ describe('table privileges', () => {
         app(`uts.${table}`, 'SELECT'),
         ...columns.map(column => app(`uts.${table}(${column})`, 'UPDATE')),
       ]),
+      ...Object.entries({
+        personal_access_tokens: ['account_id', 'name', 'token_hash', 'last_four', 'audience', 'scope', 'org_id', 'gate_pass_id', 'expires_at'],
+        org_bot_keys: ['org_id', 'created_by', 'name', 'token_hash', 'last_four', 'audience', 'scope', 'gate_pass_id', 'expires_at'],
+        gate_passes: ['device_session_id', 'status', 'consumed_at'],
+      }).flatMap(([table, columns]) =>
+        columns.map(column => app(`uts.${table}(${column})`, 'INSERT'))
+      ),
+      ...Object.entries({
+        personal_access_tokens: ['status', 'revoked_at', 'revoke_reason'],
+        org_bot_keys: ['status', 'revoked_at', 'revoked_by', 'kept_at', 'kept_by'],
+      }).flatMap(([table, columns]) =>
+        columns.map(column => app(`uts.${table}(${column})`, 'UPDATE'))
+      ),
       app('uts.audit_events', 'SELECT'),
       ...['account_id', 'event', 'event_id', 'event_type'].map(column =>
         app(`uts.audit_events(${column})`, 'INSERT')
@@ -790,6 +805,8 @@ describe('functions', () => {
       { routine: 'live_feed_entries', grantee: 'uts_app' },
       { routine: 'live_feed_entries_of_refresh_token', grantee: 'uts_app' },
       { routine: 'live_mobile_grants', grantee: 'uts_app' },
+      { routine: 'lock_credential_account', grantee: 'uts_app' },
+      { routine: 'lock_credential_member', grantee: 'uts_app' },
       { routine: 'lookup_bot_key', grantee: 'uts_pat' },
       { routine: 'lookup_pat', grantee: 'uts_pat' },
       { routine: 'maintain_attestation_rows', grantee: 'uts_app' },

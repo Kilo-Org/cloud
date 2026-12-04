@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { IdentityStore } from '../db/client';
 import { CLIENT_KINDS, ORG_ROLES } from '../db/enums';
 import { type FeedEntry, StatementFeedEntriesSchema } from '../revocation/entries';
+import { exchangeDelegated } from '../token/delegated-store';
 
 /**
  * The OAuth grant statements (migration `0004_oauth_grants.sql`). Each call is one SQL statement:
@@ -319,11 +320,6 @@ const IntrospectRowSchema = z.discriminatedUnion('outcome', [
   failure(['inactive', 'dpop_replay']),
 ]);
 
-const DelegatedExchangeRowSchema = z.discriminatedUnion('outcome', [
-  z.object({ outcome: z.literal('issued'), token_id: z.uuid() }),
-  failure(['invalid_grant', 'invalid_scope']),
-]);
-
 /**
  * The home-widget exchange's row: an `issued` row selects the feed entries its statement wrote
  * (the replaced widget grant's); no other outcome revokes anything.
@@ -491,29 +487,7 @@ export function identityStoreGrants(store: IdentityStore): GrantStore {
     },
 
     async exchangeDelegated(input) {
-      const row = await one(
-        `SELECT * FROM uts.exchange_delegated_token(
-           $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
-        [
-          input.environment,
-          input.clientKind,
-          input.accountId,
-          input.clientId,
-          input.grantId,
-          input.orgId,
-          input.subjectScope,
-          input.subjectIssuedAt,
-          input.subjectTokenId,
-          input.subjectKid,
-          input.scope,
-          input.actor,
-          input.lifetimeSeconds,
-        ],
-        DelegatedExchangeRowSchema
-      );
-      return row.outcome === 'issued'
-        ? { outcome: 'issued', tokenId: row.token_id }
-        : { outcome: row.outcome };
+      return store.transaction(tx => exchangeDelegated(tx, input));
     },
 
     async exchangeHomeWidget(input) {

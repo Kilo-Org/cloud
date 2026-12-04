@@ -536,16 +536,17 @@ describe('worker-binding mint', () => {
     }
   );
 
-  it('logs a slow signer call with its workload, shard, elapsed and outcome', async () => {
+  it('logs a slow signer call and no slow record for a fast successful call', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const namespace = env.STS_TOKEN_SIGNER_DO;
     const addressed: string[] = [];
+    let delayMs = TOKEN_SIGNER_SLOW_MS + 200;
     vi.spyOn(namespace, 'getByName').mockImplementation(name => {
       addressed.push(name);
       return {
         id: namespace.idFromName(name),
         mint: async (request: TokenSignRequest): Promise<TokenSignResult> => {
-          await new Promise(resolve => setTimeout(resolve, TOKEN_SIGNER_SLOW_MS + 200));
+          await new Promise(resolve => setTimeout(resolve, delayMs));
           return {
             status: 'signed',
             tokens: request.request.tokens.map(({ audience, scope }) => ({
@@ -582,6 +583,12 @@ describe('worker-binding mint', () => {
       'stage',
       'workload',
     ]);
+
+    warn.mockClear();
+    delayMs = 0;
+    const fast = await mint('probe', { tokens: entries(1) });
+    expect(fast).toMatchObject({ status: 'ok', tokens: [{ status: 'issued' }] });
+    expect(warn).not.toHaveBeenCalled();
   });
 
   it('refuses a binding without valid props', async () => {

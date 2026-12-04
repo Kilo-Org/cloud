@@ -1,7 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import pg from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { IDENTITY_STORE_TABLES } from '../../src/db/rows';
 import { LOGIN_ROLES } from './connection';
 import {
   RELAY_READ,
@@ -21,8 +20,8 @@ const SIGN_IN_RETENTION_TABLES = [
   'network_email_code_failures', 'webauthn_challenges', 'step_ups', 'device_codes',
 ];
 
-/** Tables with table-level SELECT and only enumerated writes. */
-const FUNCTION_WRITTEN_TABLES = [
+/** Tables with baseline app SELECT; narrower writes are listed separately. */
+const APP_SELECT_TABLES = [
   'authorization_codes',
   'refresh_grants',
   'device_sessions',
@@ -96,37 +95,25 @@ const OAUTH_GUARDED_DELETES = [
   'third_party_rotated_tokens', 'dpop_proofs',
 ];
 
-/** Tables without a table-level SELECT grant to the app. */
- 
-const FUNCTION_ONLY_TABLES = [
-  'guided_provider_attempts',
-  'guided_signin_continuations',
-  'guided_resume_grants',
-  'subject_operations',
-  'subject_tombstones',
-  'credential_removal_fences',
-  'guided_mailbox_import_proofs',
-  'pending_mailbox_moves',
-  'unconfirmed_mailbox_receipts',
-  'absent_membership_receipts',
-  'authority_holds',
-  'authority_hold_effects',
-  'web_authority_readiness',
-  'web_organization_authority_holds',
-  'web_organization_authority_domains',
-  'app_account_events',
-  'runtime_delegations',
-  'bot_runtime_delegations',
-  'bot_runtime_stops',
-  'discord_run_streams',
-  'discord_run_stream_tickets',
-  'runtime_delegation_pepper_generations',
-  'runtime_delegation_revoked_keys',
-
-  // Only the worktree runtime and workspace sidebar grant functions reach these.
-  'worktree_runtime_grants',
-  'worktree_runtime_grant_revocations',
-  'workspace_sidebar_grants',
+const READER_VIEWS = [
+  'accounts',
+  'browser_sessions',
+  'ci_trust_policies',
+  'device_sessions',
+  'notice_attempts',
+  'notices',
+  'org_bot_keys',
+  'org_memberships',
+  'org_sso_policies',
+  'passkeys',
+  'personal_access_tokens',
+  'refresh_grants',
+  'sign_in_methods',
+  'sign_ins',
+  'sso_connections',
+  'sso_domains',
+  'third_party_consents',
+  'third_party_grants',
 ];
 
 /** A column each table has, for the refused UPDATE; `status` unless named here. */
@@ -136,6 +123,7 @@ const UPDATE_COLUMN: Partial<Record<string, string>> = {
   revocations: 'kind',
   dpop_proofs: 'jti',
   gate_passes: 'account_id',
+  personal_access_tokens: 'account_id',
   device_codes: 'device_code_hash',
   refresh_grants: 'id',
   device_sessions: 'platform',
@@ -315,15 +303,11 @@ describe('role attributes', () => {
     const row = await insertAudit(stuck);
     const pid = await stuck.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
 
-    // The open transaction holds every shard's read back.
     const relay = await db.connect('uts_app_a');
-    const horizon = async () => {
-      const result = await relay.query<{ xmin: bigint }>(
-        'SELECT pg_snapshot_xmin(pg_current_snapshot()) AS xmin'
-      );
-      return result.rows[0].xmin;
-    };
-    expect(await horizon()).toBeLessThanOrEqual(row.txid);
+    const snapshot = await relay.query<{ xmin: bigint }>(
+      'SELECT pg_snapshot_xmin(pg_current_snapshot()) AS xmin'
+    );
+    expect(snapshot.rows[0].xmin).toBeLessThanOrEqual(row.txid);
     // The app role's entry point keeps its fixed 30-second limit, so this young session stays.
     expect((await relay.query('SELECT * FROM uts.end_long_transactions()')).rows).toEqual([]);
 
@@ -339,10 +323,14 @@ describe('role attributes', () => {
     const error = await terminated;
     expect(error instanceof pg.DatabaseError ? error.code : undefined).toBe('57P01');
 
-    await vi.waitFor(async () => expect(await horizon()).toBeGreaterThan(row.txid), {
-      timeout: 5_000,
-      interval: 100,
-    });
+    // Other test databases share xmin; this transaction must stop holding it back regardless.
+    await vi.waitFor(async () => {
+      const { rows } = await relay.query<{ status: string }>(
+        'SELECT pg_xact_status($1::xid8) AS status',
+        [row.txid.toString()]
+      );
+      expect(rows).toEqual([{ status: 'aborted' }]);
+    }, { timeout: 5_000, interval: 100 });
     // The rolled-back row never reaches the relay.
     const read = await relay.query<{ id: bigint }>(RELAY_READ, [row.shard, 500]);
     expect(read.rows.map(item => item.id)).not.toContain(row.id);
@@ -361,7 +349,7 @@ describe('role attributes', () => {
 });
 
 describe.each(['uts_app_a', 'uts_app_b'] as const)('app login %s', login => {
-  it('reads a PAT but cannot write it, and a revoked PAT stays revoked', async () => {
+  it('can read a PAT, requires audit effects to revoke it, and cannot reopen it', async () => {
     const owner = await db.connectAsOwner();
     const accountId = await insertAccount(owner);
     const pat = await owner.query<{ id: string }>(
@@ -527,7 +515,7 @@ describe.each(['uts_app_a', 'uts_app_b'] as const)('app login %s', login => {
     );
   });
 
-  it.each(FUNCTION_WRITTEN_TABLES.filter(table => !(table in OAUTH_COLUMN_GRANTS) && !(table in SSO_COLUMN_GRANTS) && !OAUTH_GUARDED_DELETES.includes(table)))(
+  it.each(APP_SELECT_TABLES.filter(table => !(table in OAUTH_COLUMN_GRANTS) && !(table in SSO_COLUMN_GRANTS) && !OAUTH_GUARDED_DELETES.includes(table)))(
     'cannot update the protected column or delete uts.%s directly',
     async table => {
       const app = await db.connect(login);
@@ -557,6 +545,36 @@ describe.each(['uts_app_a', 'uts_app_b'] as const)('app login %s', login => {
     ]) {
       expect(await sqlStateOf(() => app.query(statement))).toBe(INSUFFICIENT_PRIVILEGE);
     }
+  });
+
+  it('erases only fences for the exact deleted subject', async () => {
+    const owner = await db.connectAsOwner();
+    const app = await db.connect(login);
+    const erased = await insertAccount(owner);
+    const unrelated = await insertAccount(owner);
+    const hash = randomHash();
+    await owner.query(
+      `INSERT INTO uts.credential_removal_fences (subject, target_ref, source_version)
+       VALUES ($1, $3, 1), ($2, $3, 1)`,
+      [erased, unrelated, hash]
+    );
+    await owner.query(
+      `INSERT INTO uts.subject_tombstones (subject, operation, reason, source_version, operation_id)
+       VALUES ($1, 'revoke', 'account_deleted', 1, gen_random_uuid())`,
+      [erased]
+    );
+    const removeFence = (subject: string) => app.query(
+      'DELETE FROM uts.credential_removal_fences WHERE subject = $1',
+      [subject]
+    );
+    expect(await sqlStateOf(() => removeFence(erased))).toBe('23514');
+    await owner.query('DELETE FROM uts.accounts WHERE id = $1', [erased]);
+    expect(await sqlStateOf(() => removeFence(unrelated))).toBe('23514');
+    expect((await removeFence(erased)).rowCount).toBe(1);
+    expect((await owner.query(
+      'SELECT subject FROM uts.credential_removal_fences WHERE target_ref = $1',
+      [hash]
+    )).rows).toEqual([{ subject: unrelated }]);
   });
 
   it.each([
@@ -728,11 +746,13 @@ describe('schemas', () => {
 describe('table privileges', () => {
   it('match the matrix for every group role, column grants included', async () => {
     const admin = await db.connect();
-    const result = await admin.query<{ grantee: string; relation: string; privilege: string }>(
-      `SELECT grantee, relation, privilege FROM (
+    const result = await admin.query<{
+      grantee: string; relation: string; privilege: string; grantable: boolean;
+    }>(
+      `SELECT grantee, relation, privilege, grantable FROM (
          SELECT coalesce(grantee.rolname::text, 'PUBLIC') AS grantee,
                 namespace.nspname || '.' || class.relname AS relation,
-                acl.privilege_type AS privilege
+                acl.privilege_type AS privilege, acl.is_grantable AS grantable
          FROM pg_class AS class
          JOIN pg_namespace AS namespace ON namespace.oid = class.relnamespace
          CROSS JOIN LATERAL aclexplode(coalesce(class.relacl, acldefault('r', class.relowner))) AS acl
@@ -742,7 +762,7 @@ describe('table privileges', () => {
          UNION ALL
          SELECT coalesce(grantee.rolname::text, 'PUBLIC'),
                 namespace.nspname || '.' || class.relname || '(' || attribute.attname || ')',
-                acl.privilege_type
+                acl.privilege_type, acl.is_grantable
          FROM pg_attribute AS attribute
          JOIN pg_class AS class ON class.oid = attribute.attrelid
          JOIN pg_namespace AS namespace ON namespace.oid = class.relnamespace
@@ -752,40 +772,18 @@ describe('table privileges', () => {
        ) AS grants`
     );
 
-    // Gated tables (0003_access.sql): no INSERT, and UPDATE only on lifecycle columns. PATs and org
-    // bot keys lose even those in 0005, like gate passes, device codes in 0008 and third-party
-    // consents in 0021: only the account, sign-in and consent functions write them.
-    const gatedUpdates: Record<string, string[]> = {
-      ci_trust_policies: ['revoked_at', 'status', 'updated_at'],
-    };
-    const credentialTables = Object.keys(IDENTITY_STORE_TABLES).filter(
-      table =>
-        table !== 'audit_events' &&
-        table !== 'audit_relay_watermarks' &&
-        !(table in gatedUpdates) &&
-        !FUNCTION_ONLY_TABLES.includes(table) &&
-        !['app_attest_keys', 'code_attestations', 'sign_in_flows', 'runtime_handles', 'preview_sessions', 'discord_run_streams', 'discord_run_stream_tickets', 'sandbox_grants', 'retired_sandbox_sessions'].includes(table)
-    );
-    const views = await admin.query<{ relname: string }>(
-      `SELECT relname FROM pg_class WHERE relnamespace = 'uts_read'::regnamespace AND relkind = 'v'`
-    );
+    // 0003_access.sql gives CI policy maintenance only the lifecycle columns.
+    const ciPolicyUpdates = ['revoked_at', 'status', 'updated_at'];
     const app = (relation: string, privilege: string) => ({
       grantee: 'uts_app',
       relation,
       privilege,
     });
     const expected = [
-      ...credentialTables.flatMap(table =>
-        (FUNCTION_WRITTEN_TABLES.includes(table)
-          ? ['SELECT']
-          : ['DELETE', 'INSERT', 'SELECT', 'UPDATE']
-        ).map(privilege => app(`uts.${table}`, privilege))
-      ),
-      ...Object.entries(gatedUpdates).flatMap(([table, columns]) => [
-        app(`uts.${table}`, 'DELETE'),
-        app(`uts.${table}`, 'SELECT'),
-        ...columns.map(column => app(`uts.${table}(${column})`, 'UPDATE')),
-      ]),
+      ...APP_SELECT_TABLES.map(table => app(`uts.${table}`, 'SELECT')),
+      app('uts.ci_trust_policies', 'DELETE'),
+      app('uts.ci_trust_policies', 'SELECT'),
+      ...ciPolicyUpdates.map(column => app(`uts.ci_trust_policies(${column})`, 'UPDATE')),
       ...Object.entries({
         personal_access_tokens: ['account_id', 'name', 'token_hash', 'last_four', 'audience', 'scope', 'org_id', 'gate_pass_id', 'expires_at'],
         org_bot_keys: ['org_id', 'created_by', 'name', 'token_hash', 'last_four', 'audience', 'scope', 'gate_pass_id', 'expires_at'],
@@ -874,7 +872,13 @@ describe('table privileges', () => {
         app(`uts.runtime_handles(${column})`, 'UPDATE')
       ),
       ...['SELECT', 'INSERT'].map(privilege => app('uts.discord_run_streams', privilege)),
-      ...['SELECT', 'INSERT', 'DELETE'].map(privilege => app('uts.discord_run_stream_tickets', privilege)),
+      ...['SELECT', 'DELETE'].map(privilege => app('uts.discord_run_stream_tickets', privilege)),
+      ...['ticket_hash', 'run_id', 'expires_at'].map(column =>
+        app(`uts.discord_run_stream_tickets(${column})`, 'INSERT')
+      ),
+      ...['consumed_at', 'superseded_at'].map(column =>
+        app(`uts.discord_run_stream_tickets(${column})`, 'UPDATE')
+      ),
       app('uts.audit_events', 'SELECT'),
       ...['account_id', 'event', 'event_id', 'event_type'].map(column =>
         app(`uts.audit_events(${column})`, 'INSERT')
@@ -1046,7 +1050,6 @@ describe('table privileges', () => {
       ),
       app('uts.bot_runtime_delegations(pepper_tag)', 'SELECT'),
       app('uts.bot_runtime_delegations(revoked_at)', 'UPDATE'),
-      app('uts.sso_connections(id)', 'UPDATE'),
       app('uts.runtime_delegations(id)', 'UPDATE'),
       app('uts.bot_runtime_delegations', 'DELETE'),
       app('uts.bot_runtime_delegations(id)', 'UPDATE'),
@@ -1078,15 +1081,14 @@ describe('table privileges', () => {
       ...['browser_session_id', 'subject_issued_at', 'subject_kid', 'expires_at', 'ended_at'].map(
         col => app(`uts.workspace_sidebar_grants(${col})`, 'UPDATE')
       ),
-      ...views.rows.map(view => ({
+      ...READER_VIEWS.map(view => ({
         grantee: 'uts_reader',
-        relation: `uts_read.${view.relname}`,
+        relation: `uts_read.${view}`,
         privilege: 'SELECT',
       })),
     ];
-    const key = (grant: { grantee: string; relation: string; privilege: string }) =>
-      `${grant.grantee} ${grant.relation} ${grant.privilege}`;
-    expect(views.rows.length).toBeGreaterThan(0);
+    const key = (grant: { grantee: string; relation: string; privilege: string; grantable?: boolean }) =>
+      `${grant.grantee} ${grant.relation} ${grant.privilege}${grant.grantable ? ' WITH GRANT OPTION' : ''}`;
     expect(result.rows.map(key).sort()).toEqual(expected.map(key).sort());
   });
 });
@@ -1095,12 +1097,18 @@ describe('functions', () => {
   it('grant EXECUTE to no role except the ones each migration names', async () => {
     const admin = await db.connect();
     const result = await admin.query<{ routine: string; grantee: string }>(
-      `SELECT p.proname AS routine, coalesce(grantee.rolname, 'PUBLIC') AS grantee
-       FROM pg_proc AS p
+      `WITH routines AS (
+         SELECT p.*, count(*) OVER (PARTITION BY p.proname) AS overloads
+         FROM pg_proc p WHERE p.pronamespace = 'uts'::regnamespace
+       )
+       SELECT CASE WHEN p.overloads = 1 THEN p.proname::text
+                   ELSE p.oid::regprocedure::text END AS routine,
+              coalesce(grantee.rolname::text, 'PUBLIC') ||
+                CASE WHEN acl.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END AS grantee
+       FROM routines AS p
        CROSS JOIN LATERAL aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) AS acl
        LEFT JOIN pg_roles AS grantee ON grantee.oid = acl.grantee
-       WHERE p.pronamespace = 'uts'::regnamespace AND acl.privilege_type = 'EXECUTE'
-         AND acl.grantee <> 'uts_owner'::regrole
+       WHERE acl.privilege_type = 'EXECUTE' AND acl.grantee <> p.proowner
        ORDER BY 1, 2`
     );
     expect(result.rows).toEqual([
@@ -1120,7 +1128,6 @@ describe('functions', () => {
       { routine: 'complete_email_link', grantee: 'uts_app' },
       { routine: 'complete_passkey_sign_in', grantee: 'uts_app' },
       { routine: 'complete_passkey_step_up', grantee: 'uts_app' },
-      { routine: 'complete_provider_sign_in', grantee: 'uts_app' },
       { routine: 'create_bot_key', grantee: 'uts_app' },
       { routine: 'create_device_code', grantee: 'uts_app' },
       { routine: 'create_pat', grantee: 'uts_app' },
@@ -1177,7 +1184,6 @@ describe('functions', () => {
       { routine: 'list_bot_keys', grantee: 'uts_app' },
       { routine: 'list_pats', grantee: 'uts_app' },
       { routine: 'list_third_party_consents', grantee: 'uts_app' },
-      { routine: 'live_feed_entries', grantee: 'uts_app' },
       { routine: 'live_feed_entries_of_refresh_token', grantee: 'uts_app' },
       { routine: 'live_mobile_grants', grantee: 'uts_app' },
       { routine: 'lock_credential_account', grantee: 'uts_app' },
@@ -1204,7 +1210,6 @@ describe('functions', () => {
       { routine: 'mint_workflow_token', grantee: 'uts_app' },
       { routine: 'open_browser_tier_a_gate_pass', grantee: 'uts_app' },
       { routine: 'open_tier_a_gate_pass', grantee: 'uts_app' },
-      { routine: 'org_requirement_met', grantee: 'uts_app' },
       { routine: 'organization_authority_hold', grantee: 'uts_app' },
       { routine: 'prepare_authority_hold', grantee: 'uts_app' },
       { routine: 'prepare_fresh_authority_hold', grantee: 'uts_app' },
@@ -1260,6 +1265,11 @@ describe('functions', () => {
       { routine: 'sync_unconfirmed_mailbox_move', grantee: 'uts_app' },
       { routine: 'take_guided_provider_callback', grantee: 'uts_app' },
       { routine: 'take_guided_signin_continuation', grantee: 'uts_app' },
+      {
+        routine: 'uts.complete_provider_sign_in(text,bytea,bytea,uts.sign_in_provider,text,text,boolean,text,text,bytea,text,inet,integer,text,text,text)',
+        grantee: 'uts_app',
+      },
+      { routine: 'uts.live_feed_entries(uts.revocation_kind,text)', grantee: 'uts_app' },
       { routine: 'verify_email_code', grantee: 'uts_app' },
       { routine: 'verify_preview_session', grantee: 'uts_app' },
       { routine: 'verify_runtime_handle', grantee: 'uts_app' },

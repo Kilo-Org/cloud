@@ -1,22 +1,15 @@
-import { and, eq, gt, ne, sql } from 'drizzle-orm';
-import { index, text, timestamp, uuid } from 'drizzle-orm/pg-core';
-import { bytea } from '../db/column-types';
+import { and, eq, gt, isNotNull, isNull, lte, ne, or, sql } from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
-import { uts } from '../db/schema';
+import { discordRunStreams as runs, discordRunStreamTickets as streamTickets } from '../db/schema';
 import { liveBotRuntimeLease, lockBotRuntime } from '../exchange/bot-runtime-authority';
 
-const runs = uts.table('discord_run_streams', {
-  runId: uuid('run_id').primaryKey(),
-  reference: uuid().notNull().defaultRandom(),
-  kiloSessionId: text('kilo_session_id').notNull(),
-  payerId: text('payer_id').notNull(),
-  payerOrg: uuid('payer_org'),
-});
-const streamTickets = uts.table('discord_run_stream_tickets', {
-  ticketHash: bytea('ticket_hash').primaryKey(),
-  runId: uuid('run_id').notNull(),
-  expiresAt: timestamp('expires_at', { withTimezone: true, mode: 'string' }).notNull(),
-}, table => [index('discord_run_stream_ticket_run_idx').on(table.runId, table.expiresAt)]);
+function liveTicket() {
+  return and(
+    isNull(streamTickets.consumedAt),
+    isNull(streamTickets.supersededAt),
+    gt(streamTickets.expiresAt, sql`clock_timestamp()`)
+  );
+}
 
 async function liveRun(tx: UtsDb, environment: string, runId: string) {
   const row = await liveBotRuntimeLease(tx, environment, runId);
@@ -47,7 +40,7 @@ export async function readDiscordStreamLink(tx: UtsDb, environment: string, inpu
   const [target] = 'reference' in input
     ? await tx.select({ runId: runs.runId }).from(runs).where(eq(runs.reference, input.reference))
     : await tx.select({ runId: streamTickets.runId }).from(streamTickets).where(and(eq(streamTickets.ticketHash, input.hash),
-      eq(streamTickets.runId, input.runId), gt(streamTickets.expiresAt, sql`clock_timestamp()`)));
+      eq(streamTickets.runId, input.runId), liveTicket()));
   if (!target) return null;
   const live = await liveRun(tx, environment, target.runId);
   if (!live) return null;
@@ -66,7 +59,14 @@ export async function issueDiscordStreamTicket(tx: UtsDb, environment: string, r
     FROM ${runs} WHERE ${runs.runId} = ${target.runId}::uuid AND ${runs.payerId} = ${live.subject}
       AND ${runs.payerOrg} IS NOT DISTINCT FROM ${live.organizationId}::uuid`);
   if (inserted.rowCount === 0) return false;
-  await tx.delete(streamTickets).where(and(eq(streamTickets.runId, target.runId), ne(streamTickets.ticketHash, hash)));
+  const olderTickets = and(eq(streamTickets.runId, target.runId), ne(streamTickets.ticketHash, hash));
+  await tx.delete(streamTickets).where(and(olderTickets, or(
+    isNotNull(streamTickets.consumedAt),
+    isNotNull(streamTickets.supersededAt),
+    lte(streamTickets.expiresAt, sql`clock_timestamp()`)
+  )));
+  await tx.update(streamTickets).set({ supersededAt: sql`now()` })
+    .where(and(olderTickets, liveTicket()));
   return true;
 }
 
@@ -77,8 +77,9 @@ export async function redeemDiscordStreamTicket(tx: UtsDb, environment: string, 
   const [stream] = await tx.select({ kiloSessionId: runs.kiloSessionId }).from(runs).where(and(eq(runs.runId, runId),
     eq(runs.payerId, live.subject), sql`${runs.payerOrg} IS NOT DISTINCT FROM ${live.organizationId}::uuid`));
   if (!stream) return null;
-  const [ticket] = await tx.delete(streamTickets).where(and(eq(streamTickets.ticketHash, hash),
-    eq(streamTickets.runId, runId), gt(streamTickets.expiresAt, sql`clock_timestamp()`))).returning({ runId: streamTickets.runId });
+  const [ticket] = await tx.update(streamTickets).set({ consumedAt: sql`now()` })
+    .where(and(eq(streamTickets.ticketHash, hash), eq(streamTickets.runId, runId), liveTicket()))
+    .returning({ runId: streamTickets.runId });
   return ticket ? { runId: ticket.runId, kiloSessionId: stream.kiloSessionId,
     subject: live.subject, organizationId: live.organizationId } : null;
 }

@@ -33,6 +33,7 @@
     { "idx": 22, "version": "7", "when": 1796343481507, "tag": "0022_drizzle_grants_runtime_cleanup", "breakpoints": true },
     { "idx": 23, "version": "7", "when": 1796343481508, "tag": "0023_drizzle_runtime_delegations", "breakpoints": true },
     { "idx": 24, "version": "7", "when": 1796343481509, "tag": "0024_drizzle_grants_workspace", "breakpoints": true },
-    { "idx": 25, "version": "7", "when": 1796343481510, "tag": "0025_drizzle_subject_revocation", "breakpoints": true }
+    { "idx": 25, "version": "7", "when": 1796343481510, "tag": "0025_drizzle_subject_revocation", "breakpoints": true },
+    { "idx": 26, "version": "7", "when": 1796343481511, "tag": "0026_drizzle_delete_guards", "breakpoints": true }
   ]
 }

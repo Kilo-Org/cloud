@@ -494,6 +494,68 @@ describe('Sandbox notification buffering', () => {
     ).toBe(false);
   });
 
+  it('frees a retry lane for an outcome that arrives after all four retries start', async () => {
+    const { dispatcher, calls, releases, diagnostics } = harness();
+    for (let index = 0; index < 4; index++) dispatcher.enqueue(`lane-${index}`, event('held'));
+    await pump();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(calls).toHaveLength(8);
+    expect(dispatcher.snapshot()).toMatchObject({ active: 4, pending: 0 });
+
+    await vi.advanceTimersByTimeAsync(50);
+    dispatcher.enqueue('critical', outcome('critical'));
+    await pump();
+    expect(calls[8]?.sessionId).toBe('critical');
+    expect(calls[8]?.notification.kind).toBe('outcome');
+    expect(calls[8]?.deadlineAt).toBe(4_050);
+    releases[8]?.();
+    await pump();
+    await vi.advanceTimersByTimeAsync(2_000);
+
+    expect(diagnostics).toContainEqual(
+      expect.objectContaining({
+        cause: 'yielded',
+        eventCount: 1,
+        attempts: 2,
+        remote: 'ambiguous',
+      })
+    );
+    expect(calls.filter(call => call.sessionId === 'critical')).toHaveLength(1);
+  });
+
+  it('reports a yield after an earlier send as ambiguous', async () => {
+    const { dispatcher, calls, releases, diagnostics } = harness();
+    for (let index = 0; index < 3; index++) dispatcher.enqueue(`lane-${index}`, route('held'));
+    await pump();
+    dispatcher.enqueue(SESSION, event('held'));
+    await pump();
+    await vi.advanceTimersByTimeAsync(1_900);
+    for (let index = 0; index < 4; index++)
+      dispatcher.enqueue(`parker-${index}`, route(`park-${index}`));
+    await vi.advanceTimersByTimeAsync(100);
+    expect(dispatcher.snapshot()).toMatchObject({ active: 4, pending: 1 });
+
+    dispatcher.enqueue(SESSION, outcome(SESSION));
+    await pump();
+    expect(dispatcher.snapshot().losses).toContainEqual(
+      expect.objectContaining({
+        cause: 'yielded',
+        attempts: 1,
+        remote: 'ambiguous',
+      })
+    );
+    await vi.advanceTimersByTimeAsync(1_400);
+    const outcomeCall = calls.findIndex(
+      call => call.sessionId === SESSION && call.notification.kind === 'outcome'
+    );
+    releases[outcomeCall]?.();
+    await pump();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(diagnostics).toContainEqual(
+      expect.objectContaining({ cause: 'yielded', attempts: 1, remote: 'ambiguous' })
+    );
+  });
+
   it('records one expiry with attempts and event count when the receiver stays slow past the grace', async () => {
     const { dispatcher, calls, diagnostics, retries } = harness();
     dispatcher.enqueue(SESSION, event('stalled'));

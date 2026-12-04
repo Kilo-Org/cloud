@@ -551,9 +551,10 @@ preparation that continued while the wrapper was disconnected.
   10-second grace cap. Each retry gets a fresh two-second attempt deadline, capped by the remaining
   grace. Grace yields to critical traffic without changing its deadlines: a batch is not retried
   while a route or outcome notification waits for the same session, a queued retry is dropped and an
-  in-flight retry is aborted when one arrives, and a retried head never takes a lane ahead of another
-  waiting session. Route, outcome and other notifications keep one attempt, because their consumers
-  have a backstop. When the grace ends or the batch yields, it is dropped once and recorded.
+  in-flight retry is aborted when one arrives, a retried head never takes a lane ahead of another
+  waiting session, and a new route or outcome aborts one retry when retries occupy all four lanes.
+  Route, outcome and other notifications keep one attempt, because their consumers have a backstop.
+  When the grace ends or the batch yields, it is dropped once and recorded.
 - Compatible adjacent pending event batches for the same session coalesce in event order, retaining
   the oldest enqueue time/deadline. Coalescing never crosses a route transition or outcome. Retained
   earlier events precede that session's outcome; transitions from different attempts remain distinct.
@@ -564,8 +565,8 @@ preparation that continued while the wrapper was disconnected.
 - Loss is an internal bounded aggregate by cause (capacity, expiry, failure, retirement, wrapper,
   yield), with dropped count/bytes, the transcript event count, the largest number of sends one
   dropped batch reached, maximum queue age and at most one safe session-identity sample per cause. A
-  drop states `remote: ambiguous` when an aborted send may have reached the receiver, or
-  `not_attempted` when the batch never left the queue, so a terminal count is not reported as
+  drop states `remote: ambiguous` when the batch was sent at least once and may have reached the
+  receiver, or `not_attempted` when no send was attempted, so a terminal count is not reported as
   confirmed remote loss. Counters saturate and diagnostics flush at most once per two-second window,
   retaining no payload or per-session loss history. A recovered timeout is logged separately as one
   `Sandbox notification retry` warning with `event: sandbox_notification_retry`, its expiry phase,

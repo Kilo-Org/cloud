@@ -272,6 +272,7 @@ describe('native event delivery', () => {
     const { stub, sessionId, delta } = await fixture();
     const sandbox = sandboxes.getByName(`native-events-${crypto.randomUUID()}`);
     const attempts: ControlPlaneEventsNotification[] = [];
+    let replayApplied = false;
     await runInDurableObject(sandbox, async instance => {
       await instance.getAllocationState();
       const target = instance.env.SANDBOX_SESSION.getByName(sessionId);
@@ -284,6 +285,7 @@ describe('native event delivery', () => {
           // replay the same delivery identity past the receipt.
           await target.onEvents(notification);
           if (attempts.length === 1) await new Promise(resolve => setTimeout(resolve, 2_200));
+          else replayApplied = true;
         },
       } as never);
       instance.notifications.enqueue(sessionId, {
@@ -292,7 +294,8 @@ describe('native event delivery', () => {
       });
     });
 
-    await vi.waitFor(() => expect(attempts.length).toBeGreaterThanOrEqual(2), { timeout: 6_000 });
+    await vi.waitFor(() => expect(replayApplied).toBe(true), { timeout: 6_000 });
+    expect(attempts.length).toBeGreaterThanOrEqual(2);
     expect(attempts[1]?.delivery).toEqual(attempts[0]?.delivery);
     await stub.getSession();
     await runInDurableObject(stub, (_instance, state) => {

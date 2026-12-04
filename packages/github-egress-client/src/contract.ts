@@ -33,8 +33,10 @@ export function githubEgressAudience(host: string): GitHubEgressAudience | null 
 /** Carries the STS service token; `Authorization` carries the GitHub credential. */
 export const GITHUB_EGRESS_AUTHORIZATION_HEADER = 'kilo-egress-authorization';
 /**
- * The Kilo organization the call acts for. v1 uses it for the egress's logging and rate limits; it
- * does not bind the STS token to the organization yet, so a v1 egress must not refuse on it.
+ * The Kilo organization the call acts for. v1 uses it for the egress's logging and rate limits. The
+ * egress checks only its shape (a UUID): it does not bind the STS token to the organization yet, so
+ * a value that does not name an organization is refused as a malformed request, never as an access
+ * decision.
  */
 export const GITHUB_EGRESS_ORGANIZATION_HEADER = 'x-kilo-org';
 /**
@@ -48,11 +50,13 @@ export const GITHUB_EGRESS_REFUSAL_HEADER = 'kilo-egress-refusal';
 /**
  * Every reason a caller may record for a refused or failed egress call. It is closed: the egress
  * sets one of these values in `Kilo-Egress-Refusal`, and the client logs it unchanged.
- * `egress_org_mismatch` is reserved for a future token-to-organization binding; v1 does not
- * produce it.
+ * `egress_invalid_request` covers a request the egress cannot accept as framed: an invalid caller
+ * segment, or a missing or malformed organization header. `egress_org_mismatch` is reserved for a
+ * future token-to-organization binding; v1 does not produce it.
  */
 export const GITHUB_EGRESS_REASONS = [
   'egress_auth_rejected',
+  'egress_invalid_request',
   'egress_org_mismatch',
   'egress_host_denied',
   'egress_unavailable',

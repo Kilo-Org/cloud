@@ -1,0 +1,394 @@
+import { randomUUID } from 'node:crypto';
+import type { Readable } from 'node:stream';
+import {
+  GITHUB_EGRESS_AUTHORIZATION_HEADER,
+  GITHUB_EGRESS_DENIED_EVENT,
+  GITHUB_EGRESS_ORGANIZATION_HEADER,
+  GITHUB_EGRESS_REFUSAL_HEADER,
+  GITHUB_EGRESS_REQUEST_EVENT,
+  GITHUB_EGRESS_REQUEST_ID_HEADER,
+  githubEgressAudience,
+  type GitHubEgressAudience,
+  type GitHubEgressReason,
+} from '@kilocode/github-egress-client/contract';
+import type { StsEnvironment } from '@kilocode/sts-contracts';
+import { failureResponse, type Verifier, type VerifyResult } from '@kilocode/verify';
+import { createLimits, type LimitConfig, type Limits } from './limits';
+import { UpstreamError, type Upstream } from './upstream';
+
+/** The caller slug is the path's first segment and the scope's permission part. */
+const CALLER_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
+const ORGANIZATION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** A client-generated correlation id; anything else is replaced, never logged. */
+const REQUEST_ID_PATTERN = /^[A-Za-z0-9._-]{1,128}$/;
+
+/** The request headers that reach GitHub; every other caller header is dropped. */
+const FORWARDED_REQUEST_HEADERS = [
+  'authorization',
+  'accept',
+  'content-type',
+  'x-github-api-version',
+  'if-none-match',
+  'if-modified-since',
+] as const;
+/** The response headers that reach the caller; never `location`, `set-cookie` or encodings. */
+const FORWARDED_RESPONSE_HEADERS = [
+  'content-type',
+  'etag',
+  'last-modified',
+  'link',
+  'retry-after',
+  'x-github-request-id',
+  'x-ratelimit-limit',
+  'x-ratelimit-remaining',
+  'x-ratelimit-reset',
+  'x-ratelimit-resource',
+  'x-ratelimit-used',
+] as const;
+
+/** URL parsing removes dot segments before a router can see them, so refuse them first. */
+const DOT_SEGMENT = /(?:^|\/)(?:\.|%2e){1,2}(?:\/|$)/i;
+/** An encoded slash or backslash can become a path separator at the origin. */
+const ENCODED_SEPARATOR = /%2f|%5c/i;
+
+export type EgressVerifier = {
+  issuer: string;
+  environment: StsEnvironment;
+  audience: GitHubEgressAudience;
+  verifier: Verifier<false>;
+};
+
+/** One line per request and, on a refusal, one more with the reason and the stable code. */
+export type EgressLogLine = {
+  event: typeof GITHUB_EGRESS_REQUEST_EVENT | typeof GITHUB_EGRESS_DENIED_EVENT;
+  egress_request_id: string;
+  caller: string | null;
+  org: string | null;
+  host: string | null;
+  method: string;
+  status: number | null;
+  duration_ms: number;
+  environment: StsEnvironment | null;
+  reason?: GitHubEgressReason;
+  code?: string;
+};
+
+export type EgressRequest = {
+  method: string;
+  /** The request target as received, such as `/git-token-service/api.github.com/repos/o/r`. */
+  target: string;
+  headers: Headers;
+  body: Readable | null;
+  signal: AbortSignal;
+};
+
+export type EgressDeps = {
+  /** One per STS environment and destination audience the service serves. */
+  verifiers: readonly EgressVerifier[];
+  forward: Upstream;
+  log: (line: EgressLogLine) => void;
+  waitUntil: (promise: Promise<unknown>) => void;
+  limits: LimitConfig;
+  now?: () => number;
+  requestId?: () => string;
+};
+
+/** The unverified `iss` of a bearer JWT, only to pick a verifier, which checks it again. */
+export function bearerIssuer(authorization: string | null): string | null {
+  const token = /^Bearer ([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)\.[A-Za-z0-9_-]*$/.exec(
+    authorization ?? ''
+  );
+  if (token === null) return null;
+  try {
+    // atob is forgiving-base64: padding is optional.
+    const payload: unknown = JSON.parse(atob(token[2].replace(/-/g, '+').replace(/_/g, '/')));
+    if (typeof payload !== 'object' || payload === null) return null;
+    const iss: unknown = Reflect.get(payload, 'iss');
+    return typeof iss === 'string' ? iss : null;
+  } catch {
+    return null;
+  }
+}
+
+type ParsedTarget =
+  | { ok: true; caller: string; host: string; audience: GitHubEgressAudience; path: string }
+  | { ok: false; status: number; reason: GitHubEgressReason; code: string };
+
+function parseTarget(target: string): ParsedTarget {
+  if (target.includes('#')) {
+    return { ok: false, status: 400, reason: 'egress_invalid_request', code: 'invalid_target' };
+  }
+  const question = target.indexOf('?');
+  const rawPath = question === -1 ? target : target.slice(0, question);
+  const search = question === -1 ? '' : target.slice(question);
+  if (!rawPath.startsWith('/') || rawPath.startsWith('//') || /[\\\t\r\n]/.test(rawPath)) {
+    return { ok: false, status: 400, reason: 'egress_invalid_request', code: 'invalid_target' };
+  }
+  if (DOT_SEGMENT.test(rawPath)) {
+    return { ok: false, status: 403, reason: 'egress_host_denied', code: 'path_not_allowed' };
+  }
+  if (ENCODED_SEPARATOR.test(rawPath)) {
+    return { ok: false, status: 403, reason: 'egress_host_denied', code: 'path_not_allowed' };
+  }
+  const segments = rawPath.slice(1).split('/');
+  const caller = segments[0] ?? '';
+  const host = segments[1] ?? '';
+  if (caller === '' || host === '') {
+    return { ok: false, status: 400, reason: 'egress_invalid_request', code: 'invalid_target' };
+  }
+  if (!CALLER_PATTERN.test(caller)) {
+    return { ok: false, status: 400, reason: 'egress_invalid_request', code: 'caller_invalid' };
+  }
+  const audience = githubEgressAudience(host);
+  if (audience === null) {
+    return { ok: false, status: 403, reason: 'egress_host_denied', code: 'host_not_allowed' };
+  }
+  return { ok: true, caller, host, audience, path: `/${segments.slice(2).join('/')}${search}` };
+}
+
+function pickVerifier(
+  verifiers: readonly EgressVerifier[],
+  audience: GitHubEgressAudience,
+  issuer: string | null
+): EgressVerifier | undefined {
+  const forAudience = verifiers.filter(entry => entry.audience === audience);
+  return forAudience.find(entry => entry.issuer === issuer) ?? forAudience[0];
+}
+
+function refusalResponse(
+  status: number,
+  reason: GitHubEgressReason,
+  code: string,
+  requestId: string,
+  retryAfterSeconds?: number
+): Response {
+  const headers = new Headers({
+    'cache-control': 'no-store',
+    [GITHUB_EGRESS_REFUSAL_HEADER]: reason,
+    [GITHUB_EGRESS_REQUEST_ID_HEADER]: requestId,
+  });
+  if (retryAfterSeconds !== undefined) headers.set('retry-after', String(retryAfterSeconds));
+  return Response.json({ error: code }, { status, headers });
+}
+
+/** Releases the in-flight slot when the streamed body ends, fails or is cancelled. */
+function releaseOnEnd(
+  body: ReadableStream<Uint8Array>,
+  release: () => void
+): ReadableStream<Uint8Array> {
+  const reader = body.getReader();
+  let released = false;
+  const settle = (): void => {
+    if (released) return;
+    released = true;
+    release();
+  };
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const chunk = await reader.read();
+        if (chunk.done) {
+          settle();
+          controller.close();
+        } else {
+          controller.enqueue(chunk.value);
+        }
+      } catch (error) {
+        settle();
+        controller.error(error);
+      }
+    },
+    async cancel(reason) {
+      settle();
+      await reader.cancel(reason);
+    },
+  });
+}
+
+/**
+ * The egress request handler: authenticates the caller, validates the destination, applies the
+ * per-caller and per-organization limits, forwards the request, and writes one log line per
+ * request. It never logs a header, body, path or query.
+ */
+export function createEgress(deps: EgressDeps): (request: EgressRequest) => Promise<Response> {
+  const now = deps.now ?? Date.now;
+  const requestIdOf = deps.requestId ?? (() => randomUUID());
+  const limits: Limits = createLimits(deps.limits, now);
+
+  return async request => {
+    const startedAt = now();
+    const given = request.headers.get(GITHUB_EGRESS_REQUEST_ID_HEADER);
+    const requestId = given !== null && REQUEST_ID_PATTERN.test(given) ? given : requestIdOf();
+    const line: Omit<EgressLogLine, 'event'> = {
+      egress_request_id: requestId,
+      caller: null,
+      org: null,
+      host: null,
+      method: request.method,
+      status: null,
+      duration_ms: 0,
+      environment: null,
+    };
+
+    const emitRequest = (status: number | null): void => {
+      line.status = status;
+      line.duration_ms = Math.max(0, now() - startedAt);
+      deps.log({ ...line, event: GITHUB_EGRESS_REQUEST_EVENT });
+    };
+    const emitDenied = (reason: GitHubEgressReason, code: string): void => {
+      deps.log({
+        ...line,
+        event: GITHUB_EGRESS_DENIED_EVENT,
+        reason,
+        code,
+        duration_ms: Math.max(0, now() - startedAt),
+      });
+    };
+    const refuse = (
+      status: number,
+      reason: GitHubEgressReason,
+      code: string,
+      retryAfterSeconds?: number
+    ): Response => {
+      emitRequest(status);
+      emitDenied(reason, code);
+      return refusalResponse(status, reason, code, requestId, retryAfterSeconds);
+    };
+
+    if (request.method === 'GET' && request.target === '/healthz') {
+      return new Response('ok\n', { headers: { 'cache-control': 'no-store' } });
+    }
+
+    const target = parseTarget(request.target);
+    if (!target.ok) {
+      return refuse(target.status, target.reason, target.code);
+    }
+    line.caller = target.caller;
+    line.host = target.host;
+
+    const organizationHeader = request.headers.get(GITHUB_EGRESS_ORGANIZATION_HEADER);
+    if (organizationHeader === null) {
+      return refuse(400, 'egress_invalid_request', 'org_missing');
+    }
+    if (!ORGANIZATION_ID_PATTERN.test(organizationHeader)) {
+      return refuse(400, 'egress_invalid_request', 'org_malformed');
+    }
+    // One key per organization whatever its case; the client sends lowercase.
+    const organizationId = organizationHeader.toLowerCase();
+    line.org = organizationId;
+
+    const authorization = request.headers.get(GITHUB_EGRESS_AUTHORIZATION_HEADER);
+    const verifier = pickVerifier(deps.verifiers, target.audience, bearerIssuer(authorization));
+    if (verifier === undefined) {
+      return refuse(503, 'egress_unavailable', 'verifier_missing');
+    }
+    let verified: VerifyResult;
+    try {
+      verified = await verifier.verifier.verify(
+        authorization,
+        { issuer: 'sts', scope: `${target.audience}:${target.caller}` },
+        { waitUntil: deps.waitUntil }
+      );
+    } catch {
+      return refuse(503, 'egress_unavailable', 'auth_unavailable');
+    }
+    if (!verified.ok) {
+      const reason: GitHubEgressReason =
+        verified.status === 503 ? 'egress_unavailable' : 'egress_auth_rejected';
+      const response = failureResponse(verified);
+      response.headers.set(GITHUB_EGRESS_REFUSAL_HEADER, reason);
+      response.headers.set(GITHUB_EGRESS_REQUEST_ID_HEADER, requestId);
+      emitRequest(verified.status);
+      emitDenied(reason, verified.reason);
+      return response;
+    }
+    if (verified.caller.kind !== 'service' || verified.caller.workload !== target.caller) {
+      return refuse(403, 'egress_auth_rejected', 'caller_mismatch');
+    }
+    line.environment = verifier.environment;
+
+    const callerDecision = limits.takeCaller(target.caller);
+    if (!callerDecision.allowed) {
+      return refuse(
+        503,
+        'egress_unavailable',
+        'rate_limited_caller',
+        callerDecision.retryAfterSeconds
+      );
+    }
+    const orgDecision = limits.takeOrg(organizationId);
+    if (!orgDecision.allowed) {
+      return refuse(503, 'egress_unavailable', 'rate_limited_org', orgDecision.retryAfterSeconds);
+    }
+    const release = limits.enterCaller(target.caller);
+    if (release === null) {
+      return refuse(503, 'egress_unavailable', 'busy_caller', 1);
+    }
+
+    const forwardHeaders = new Headers({
+      'user-agent': `kilo-github-egress (${target.caller})`,
+    });
+    for (const name of FORWARDED_REQUEST_HEADERS) {
+      const value = request.headers.get(name);
+      if (value !== null) forwardHeaders.set(name, value);
+    }
+    const contentLength = request.headers.get('content-length');
+    if (contentLength !== null) forwardHeaders.set('content-length', contentLength);
+
+    let upstream: Response;
+    try {
+      upstream = await deps.forward(
+        {
+          host: target.host,
+          path: target.path,
+          method: request.method,
+          headers: forwardHeaders,
+          body: request.body,
+          signal: request.signal,
+        },
+        { responseTooLarge: () => emitDenied('egress_response_too_large', 'response_too_large') }
+      );
+    } catch (error) {
+      release();
+      if (request.signal.aborted) {
+        emitRequest(null);
+        emitDenied('egress_unavailable', 'caller_aborted');
+        return new Response(null, { status: 502 });
+      }
+      const code = error instanceof UpstreamError ? error.code : 'connection_failed';
+      switch (code) {
+        case 'destination_denied':
+          return refuse(403, 'egress_host_denied', 'destination_denied');
+        case 'dns_unavailable':
+          return refuse(502, 'egress_unavailable', 'dns_unavailable');
+        case 'tls_failed':
+          return refuse(502, 'egress_tls_failed', 'tls_failed');
+        case 'timeout':
+          return refuse(504, 'egress_timeout', 'upstream_timeout');
+        case 'aborted':
+          emitRequest(null);
+          emitDenied('egress_unavailable', 'caller_aborted');
+          return new Response(null, { status: 502 });
+        default:
+          return refuse(502, 'egress_unavailable', 'connect_failed');
+      }
+    }
+
+    const responseHeaders = new Headers({
+      [GITHUB_EGRESS_REQUEST_ID_HEADER]: requestId,
+    });
+    for (const name of FORWARDED_RESPONSE_HEADERS) {
+      const value = upstream.headers.get(name);
+      if (value !== null) responseHeaders.set(name, value);
+    }
+    emitRequest(upstream.status);
+    if (upstream.body === null) {
+      release();
+      return new Response(null, { status: upstream.status, headers: responseHeaders });
+    }
+    return new Response(releaseOnEnd(upstream.body, release), {
+      status: upstream.status,
+      headers: responseHeaders,
+    });
+  };
+}

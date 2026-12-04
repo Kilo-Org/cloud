@@ -56,7 +56,7 @@ installation token.
 The audience is `github-egress-rest` for `api.github.com` and `github-egress-git` for `github.com`.
 The scope is `<audience>:<caller>`. Any other host, a non-https URL or a non-default port is
 refused as `egress_host_denied` before a token is minted. v1 uses `X-Kilo-Org` for logging and rate
-limits; it does not bind the STS token to the organization.
+limits; the egress checks only that it is a UUID, and does not bind the STS token to it.
 
 The client sets `redirect: 'manual'`: it never follows a redirect, and a 3xx response reaches the
 caller unchanged. The caller's abort signal stays linked to the response body until the body ends,
@@ -71,6 +71,7 @@ included. The client throws `GitHubEgressError` with one of these reasons:
 | Reason | Meaning |
 |:---|:---|
 | `egress_auth_rejected` | the egress rejected the STS token |
+| `egress_invalid_request` | the egress refused the request shape: an invalid caller segment, or a missing or malformed `X-Kilo-Org` |
 | `egress_host_denied` | the destination host is not allowed (also a local host check) |
 | `egress_unavailable` | no response, or a load-balancer 502/503 without this call's request id echo |
 | `egress_timeout` | no response headers before `timeoutMs`, or a load-balancer 504 |

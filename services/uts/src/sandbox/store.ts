@@ -2,8 +2,8 @@ import {
   type SandboxGrantDenial,
   type SandboxTokenDenial,
 } from '@kilocode/uts-contracts';
-import { z } from 'zod';
 import { and, eq, sql } from 'drizzle-orm';
+import { writeAuditEvent } from '../audit/write';
 import { IdentityStoreError, type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
 import { accounts, orgMemberships, retiredSandboxSessions, sandboxGrants } from '../db/schema';
 import { type FeedEntry, StatementFeedEntriesSchema } from '../revocation/entries';
@@ -182,16 +182,51 @@ export function identityStoreSandboxGrants(store: IdentityStore): SandboxGrantSt
         };
       });
     },
-    async end(input) {
-      const row = await store.maybeOne(
-        {
-          text: 'SELECT uts.end_sandbox_grant($1, $2, $3, $4) AS entries',
-          values: [input.environment, input.sessionId, input.authorizationId, input.allocationId],
-        },
-        z.object({ entries: StatementFeedEntriesSchema.nullable() })
-      );
-      if (row === null) throw new Error('uts.end_sandbox_grant returned no row');
-      return row.entries;
+    end(input) {
+      return store.transaction<FeedEntry[] | null>(async tx => {
+        const { rows: [clock] } = await tx.execute<{ started: string }>(
+          sql`select statement_timestamp()::text as started`
+        );
+        await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('uts.sandbox_session:' || ${input.sessionId}, 0))`);
+        const [retired] = await tx.select({
+          authorizationId: retiredSandboxSessions.authorizationId,
+          allocationId: retiredSandboxSessions.allocationId,
+        }).from(retiredSandboxSessions).where(eq(retiredSandboxSessions.sandboxSessionId, input.sessionId));
+        if (retired !== undefined && (retired.authorizationId !== input.authorizationId ||
+          retired.allocationId !== input.allocationId)) return null;
+
+        const [grant] = await tx.select({
+          id: sandboxGrants.id,
+          accountId: sandboxGrants.accountId,
+          orgId: sandboxGrants.orgId,
+          authorizationId: sandboxGrants.authorizationId,
+          allocationId: sandboxGrants.allocationId,
+          status: sandboxGrants.status,
+        }).from(sandboxGrants).where(eq(sandboxGrants.sandboxSessionId, input.sessionId)).for('update');
+        if (grant !== undefined && (grant.authorizationId !== input.authorizationId ||
+          grant.allocationId !== input.allocationId)) return null;
+
+        await tx.execute(sql`select uts.record_sandbox_retirement(${input.sessionId}, ${input.authorizationId}, ${input.allocationId})`);
+        if (grant === undefined) return [];
+        if (grant.status === 'active') {
+          await tx.update(sandboxGrants).set({ status: 'ended', endedAt: clock.started })
+            .where(eq(sandboxGrants.id, grant.id));
+          await writeAuditEvent(tx, {
+            environment: input.environment,
+            type: 'ai.kilo.uts.grant.revoked',
+            classUid: 3002,
+            activityId: 2,
+            outcome: 'success',
+            accountId: grant.accountId,
+            actor: { kind: 'system', id: 'uts' },
+            attributes: { grantId: grant.id, reason: 'sandbox_ended', org: grant.orgId },
+          });
+        }
+        const { rows: [feed] } = await tx.execute<{ entries: unknown }>(
+          sql`select uts.live_feed_entries('sandbox_grant'::uts.revocation_kind, ${grant.id}::text) as entries`
+        );
+        return StatementFeedEntriesSchema.parse(feed.entries);
+      });
     },
   };
 }

@@ -2181,13 +2181,19 @@ first; the production deploy policy (step 5) follows the staging proof.
       `MINTING_MANAGER_IDENTITY_MODE="off"`, then deploy. `SignerDO` now signs both logins; the
       deploy-token object still logs in as the refresher, so a new or old `DeployTokenDO` works
       against either `SignerDO` version and minting never stops.
-   2. Flip `MINTING_MANAGER_IDENTITY_MODE="on"` and deploy. A new `DeployTokenDO` now logs in as
+   2. Wait for step 1's deployment to converge on the live `SignerDO` instance (Cloudflare deferred
+      Durable Object updates can keep an active `SignerDO` on an older version or skip intermediate
+      deploys; verify in Cloudflare deployment status/logs that the step 1 version is serving
+      `SignerDO` before proceeding, and do not deploy step 2 while step 1 is still un-converged).
+   3. Only after `SignerDO` is confirmed on step 1's version, flip
+      `MINTING_MANAGER_IDENTITY_MODE="on"` and deploy. A new `DeployTokenDO` now logs in as
       `sts-minting-<environment>` and reads `/ci/minting` with it; confirm a fresh mint succeeds
       and the Infisical audit log shows `sts-minting-<environment>` reading `/ci/minting`, not the
       refresher.
-   3. Only then apply the inverted `/ci/minting` deny to `sts-runtime-reader-<environment>`. To
-      roll back, restore that grant first, deploy `MINTING_MANAGER_IDENTITY_MODE="off"`, and keep
-      `MINTING_MANAGER_IDENTITY_ID` set: every order of the two versions still has a working login.
+   4. Only then apply the inverted `/ci/minting` deny to `sts-runtime-reader-<environment>`. To
+      roll back, restore that grant first, deploy `MINTING_MANAGER_IDENTITY_MODE="off"` and wait
+      for `DeployTokenDO` to converge before ever clearing `MINTING_MANAGER_IDENTITY_ID`: every
+      order of the two versions still has a working login.
 5. **STS.** `CF_DEPLOY_ACCOUNT_ID` and the pins went in with step 3, in one change with two
    throwaway proof policies. After the staging proof passed, the production deploy policy
    (`ci-deploy-bouncer`) lands in its own change and deploys. The proof policies were removed

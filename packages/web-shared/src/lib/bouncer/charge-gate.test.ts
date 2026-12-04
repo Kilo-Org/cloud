@@ -1,4 +1,4 @@
-import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 
 const mockConfigState = { bouncerUrl: 'https://bouncer.example.com' as string | null };
 
@@ -25,13 +25,19 @@ beforeAll(() => {
 const mockFetch = jest.fn() as jest.MockedFunction<typeof fetch>;
 
 beforeEach(() => {
-  jest.replaceProperty(process, 'env', {
-    ...process.env,
-    INTERNAL_API_SECRET: 'test-internal-secret',
-  });
+  // Both apps install the auth in `instrumentation.ts`; this test does the same so the request
+  // carries its route's token.
+  globalThis.__kilocodeBouncerAuth = {
+    headers: async ({ scope }) => ({ authorization: `Bearer token-for-${scope}` }),
+    refused: () => undefined,
+  };
   mockFetch.mockReset();
   mockFetch.mockResolvedValue(Response.json({ enforced: false, flags: [] }));
   global.fetch = mockFetch;
+});
+
+afterEach(() => {
+  globalThis.__kilocodeBouncerAuth = undefined;
 });
 
 function lastRequestBody(): Record<string, unknown> {

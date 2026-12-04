@@ -82,7 +82,7 @@ async function capture(db: TestDatabase, arm: 'legacy' | 'drizzle', t: Date) {
   const firstRevoke = await revoke();
   const again = await revoke();
 
-  const assertion = { jti: 'mint-fixture', jkt: hash('client-jkt'), expiresAt: new Date(t.getTime() + 60_000) };
+  const assertion = { jti: 'mint-fixture-assertion-001', jkt: hash('client-jkt'), expiresAt: new Date(t.getTime() + 60_000) };
   const mintInput = { environment, assertion, handleHash: hash('handle'),
     scope: 'uts:pats.manage', orgId: null, stepUp: false } satisfies MintInput;
   const mint = async (): Promise<MintProjection | { outcome: string }> => {

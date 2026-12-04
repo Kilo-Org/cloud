@@ -43,6 +43,7 @@ const FUNCTION_WRITTEN_TABLES = [
   'workflow_grants',
   'session_ingest_runtime_parents',
   'retired_sandbox_sessions',
+  'work_sources',
   'sign_in_methods',
   'email_codes',
   'email_code_limits',
@@ -82,7 +83,6 @@ const FUNCTION_ONLY_TABLES = [
   'absent_membership_receipts',
   'authority_holds',
   'authority_hold_effects',
-  'work_sources',
   'web_authority_readiness',
   'web_organization_authority_holds',
   'web_organization_authority_domains',
@@ -127,6 +127,7 @@ const UPDATE_COLUMN: Partial<Record<string, string>> = {
   web_authority_readiness: 'fresh_until',
   session_ingest_runtime_parents: 'expires_at',
   retired_sandbox_sessions: 'retired_at',
+  work_sources: 'target',
 };
 
 let db: TestDatabase;
@@ -854,6 +855,7 @@ describe('functions', () => {
       { routine: 'selected_org_mobile_grant_is_current', grantee: 'uts_app' },
       { routine: 'settle_code_attestation', grantee: 'uts_app' },
       { routine: 'settle_guided_provider_callback', grantee: 'uts_app' },
+      { routine: 'share_workflow_grant', grantee: 'uts_app' },
       { routine: 'sso_app_organization', grantee: 'uts_app' },
       { routine: 'start_email_sign_in', grantee: 'uts_app' },
       { routine: 'start_sign_in_flow', grantee: 'uts_app' },
@@ -869,6 +871,7 @@ describe('functions', () => {
       { routine: 'verify_runtime_handle', grantee: 'uts_app' },
       { routine: 'web_authority_readiness_state', grantee: 'uts_app' },
       { routine: 'withdraw_third_party_consent', grantee: 'uts_app' },
+      { routine: 'workflow_organization_available', grantee: 'uts_app' },
       { routine: 'workspace_sidebar_grant', grantee: 'uts_app' },
       { routine: 'worktree_runtime_grant', grantee: 'uts_app' },
     ]);

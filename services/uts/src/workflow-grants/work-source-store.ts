@@ -1,6 +1,10 @@
-import type { UtsEnvironment, WorkGrantExchangeRule } from '@kilocode/uts-contracts';
+import { type UtsEnvironment, type WorkGrantExchangeRule, utsScopeEntry } from '@kilocode/uts-contracts';
+import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
-import { type WaitUntil, withIdentityStore } from '../db/client';
+import { writeAuditEvent } from '../audit/write';
+import { type UtsDb, type WaitUntil, withIdentityStore } from '../db/client';
+import { accounts, orgMemberships, orgSsoPolicies, revocations, ssoConnections, workflowGrants, workSources as sources } from '../db/schema';
 import { type FeedEntry, StatementFeedEntriesSchema } from '../revocation/entries';
 import type { CreateWorkflowGrantResult, WorkflowGrantInput } from './store';
 
@@ -63,6 +67,86 @@ export type WorkSources = {
   }): Promise<{ outcome: 'revoked' | 'not_found'; feed_entries: FeedEntry[] }>;
 };
 
+const parentSource = alias(sources, 'parent_source');
+
+async function liveSource(tx: UtsDb, input: RootLookup, exchange?: ExchangeInput): Promise<LiveSource | null> {
+  const { environment, grantId, actor, rule } = input;
+  const grant = workflowGrants;
+  const identity = and(eq(grant.id, grantId), eq(grant.requestingWorkload, actor), eq(grant.status, 'active'));
+  const [candidate] = await tx.select({ orgId: grant.orgId }).from(grant).where(identity);
+  if (candidate === undefined) return null;
+  if (candidate.orgId !== null) {
+    const { rows: [authority] } = await tx.execute<{ available: boolean }>(
+      sql`select uts.workflow_organization_available(${candidate.orgId}::uuid) as available`
+    );
+    if (!authority?.available) return null;
+  }
+
+  const member = orgMemberships;
+  const requirement = utsScopeEntry(rule.targetScope)?.subjects;
+  const query = tx.select({
+    target: sources.target, orgId: grant.orgId, authorizer: grant.accountId,
+    createdAt: grant.createdAt, principal: sources.principal,
+    parentGrantId: sources.parentGrantId, root: parentSource.target,
+  }).from(grant)
+    .innerJoin(sources, eq(sources.grantId, grant.id))
+    .innerJoin(accounts, eq(accounts.id, grant.accountId))
+    .leftJoin(parentSource, eq(parentSource.grantId, sources.parentGrantId))
+    .leftJoin(member, and(eq(member.orgId, grant.orgId), eq(member.accountId, grant.accountId)))
+    .leftJoin(orgSsoPolicies, eq(orgSsoPolicies.orgId, grant.orgId))
+    .where(and(
+      identity,
+      eq(sources.environment, environment), eq(grant.purpose, rule.purpose),
+      exchange === undefined ? eq(sources.kind, 'root') : and(
+        eq(sources.kind, rule.source), eq(sources.audience, rule.subjectAudience),
+        eq(sources.target, exchange.target), eq(sources.principal, rule.principal),
+        sql`${sources.kind} <> 'root'`,
+        sql`(${grant.purpose} not in ('security-auto-analysis', 'code-review') or ${sources.parentGrantId} is not null)`
+      ),
+      sql`${rule.targetScope} = any(${grant.allowedScopes})`, eq(accounts.status, 'active'),
+      sql`(${accounts.revokedBefore} is null or ${accounts.revokedBefore} < ${grant.createdAt})`,
+      sql`not exists (select 1 from ${revocations}
+        where ${revocations.kind} = 'subject' and ${revocations.subjectId} = ${grant.accountId}
+          and ${revocations.revokedBefore} >= ${grant.createdAt})`,
+      sql`(${grant.orgId} is null or (
+        ${member.status} = 'active' and
+        (${member.role} in ('owner', 'admin')
+          or (${sources.principal} = 'security_actor' and ${member.role} = 'billing_manager')
+          or (${exchange !== undefined} and ${sources.principal} = 'session'))
+        and (${orgSsoPolicies.enforcement} is distinct from 'required' or exists (
+          select 1 from ${ssoConnections}
+          where ${ssoConnections.orgId} = ${grant.orgId} and ${ssoConnections.status} = 'active'
+            and ${ssoConnections.workosConnectionId} = ${sources.ssoConnectionId}
+            and ${ssoConnections.workosOrganizationId} = ${sources.ssoOrganizationId}
+        ))
+      ))`,
+      requirement?.kind === 'org_member' && requirement.roles !== 'any'
+        ? or(isNull(grant.orgId), inArray(member.role, [...requirement.roles]))
+        : undefined,
+    ));
+  const [matched] = await query;
+  if (matched === undefined) return null;
+  // Take the ancestor lock before the child, then recheck the child after waiting.
+  if (exchange !== undefined && matched.parentGrantId !== null &&
+    await liveSource(tx, { ...input, grantId: matched.parentGrantId }) === null) return null;
+  const { rows: [locked] } = await tx.execute<{ shared: boolean }>(
+    sql`select uts.share_workflow_grant(${grantId}::uuid) as shared`
+  );
+  if (!locked?.shared) return null;
+  const [current] = await query;
+  return current ?? null;
+}
+
+type LiveSource = {
+  target: string;
+  orgId: string | null;
+  authorizer: string;
+  createdAt: string;
+  principal: string;
+  parentGrantId: string | null;
+  root: string | null;
+};
+
 export function workSources(connectionString: string, context: WaitUntil): WorkSources {
   function one<Row extends z.ZodType>(text: string, values: readonly unknown[], row: Row) {
     return withIdentityStore(connectionString, context, async store => {
@@ -96,16 +180,11 @@ export function workSources(connectionString: string, context: WaitUntil): WorkS
         ? { outcome: row.outcome, grantId: row.grant_id }
         : { outcome: row.outcome };
     },
-    findRoot({ environment, grantId, actor, rule }) {
-      return withIdentityStore(connectionString, context, store =>
-        store.maybeOne(
-          {
-            text: 'SELECT * FROM uts.find_work_source_root($1, $2, $3, $4, $5)',
-            values: [environment, grantId, actor, rule.purpose, rule.targetScope],
-          },
-          Root
-        )
-      );
+    findRoot(input) {
+      return withIdentityStore(connectionString, context, store => store.transaction(async tx => {
+        const root = await liveSource(tx, input);
+        return root === null ? null : { target: root.target, org_id: root.orgId };
+      }));
     },
     async derive({ environment, grantId, actor, rule, target }) {
       const result = await one(
@@ -115,25 +194,46 @@ export function workSources(connectionString: string, context: WaitUntil): WorkS
       );
       return result.grant_id;
     },
-    exchange(input: ExchangeInput) {
-      const { environment, grantId, actor, rule, target, resolvedSubject, linkValidated } = input;
-      return one(
-        'SELECT * FROM uts.exchange_work_source($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)',
-        [
-          environment,
-          grantId,
-          actor,
-          rule.source,
-          rule.subjectAudience,
-          rule.purpose,
-          rule.targetScope,
-          target,
-          rule.principal,
-          resolvedSubject,
-          linkValidated,
-        ],
-        Exchanged
-      );
+    exchange(input) {
+      const { environment, grantId, actor, rule, resolvedSubject, linkValidated } = input;
+      return withIdentityStore(connectionString, context, store => store.transaction<WorkSourceExchange>(async tx => {
+        const source = await liveSource(tx, input, input);
+        if (source === null) return { outcome: 'invalid_grant' };
+        if (source.parentGrantId !== null && !linkValidated) {
+          if (source.root === null) throw new Error('Validated ancestor has no root target');
+          return { outcome: 'validate_link', parent_grant_id: source.parentGrantId, root: source.root, org_id: source.orgId };
+        }
+
+        let subject = source.authorizer;
+        if (source.principal === 'webhook_bot' || (source.principal === 'security_actor' && source.orgId !== null)) {
+          const orgId = source.orgId;
+          if (orgId === null) return { outcome: 'invalid_grant' };
+          const effectiveSubject = source.principal === 'webhook_bot' ? `bot-webhook-${orgId}` : resolvedSubject;
+          if (effectiveSubject === null) return { outcome: 'resolve_principal', org_id: orgId };
+          const [eligible] = await tx.select({ id: accounts.id }).from(accounts)
+            .innerJoin(orgMemberships, eq(orgMemberships.accountId, accounts.id))
+            .where(and(
+              eq(accounts.id, effectiveSubject), eq(accounts.status, 'active'),
+              eq(orgMemberships.orgId, orgId), eq(orgMemberships.status, 'active'),
+              inArray(orgMemberships.role, ['owner', 'member']),
+              sql`(${accounts.revokedBefore} is null or ${accounts.revokedBefore} < ${source.createdAt}::timestamptz)`,
+              sql`not exists (select 1 from ${revocations} where ${revocations.kind} = 'subject'
+                and ${revocations.subjectId} = ${accounts.id} and ${revocations.revokedBefore} >= ${source.createdAt}::timestamptz)`,
+            ));
+          if (eligible === undefined) return { outcome: 'invalid_grant' };
+          subject = eligible.id;
+        }
+        const tokenId = crypto.randomUUID();
+        await writeAuditEvent(tx, {
+          environment, type: 'ai.kilo.uts.workflow_token.issued', classUid: 3002, activityId: 1,
+          outcome: 'success', accountId: subject,
+          attributes: { grantId, purpose: rule.purpose, requestingWorkload: actor, org: source.orgId,
+            scopes: [rule.targetScope], audiences: [rule.targetScope.slice(0, rule.targetScope.indexOf(':'))],
+            tokenRefs: [tokenId] },
+        });
+        return { outcome: 'issued', token_id: tokenId, subject_id: subject,
+          org_id: source.orgId, parent_grant_id: source.parentGrantId };
+      }));
     },
     revoke(input: { environment: UtsEnvironment; actor: string; grantId: string; target: string }) {
       return one(

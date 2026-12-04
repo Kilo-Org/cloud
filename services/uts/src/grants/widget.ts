@@ -3,8 +3,9 @@ import { and, eq, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { auditClientId, writeAuditEvent } from '../audit/write';
 import type { UtsDb } from '../db/client';
-import { accounts, orgMemberships as orgMembershipTable, orgSsoPolicies, refreshGrants } from '../db/schema';
+import { orgMemberships as orgMembershipTable, orgSsoPolicies, refreshGrants } from '../db/schema';
 import { feedEntriesOfTransaction } from '../revocation/store';
+import { lockAccount, lockMembership } from '../subjects/authority-locks';
 import { orgRequirementMet } from '../subjects/selected-sso';
 import { base64url } from '../token/credentials';
 import { claimDeniedAudit } from '../token/denied-audit';
@@ -20,13 +21,13 @@ export async function exchangeWidget(tx: UtsDb, input: HomeWidgetExchangeInput):
     accountId: refreshGrants.accountId, orgId: refreshGrants.orgId, scopes: refreshGrants.allowedScopes,
   }).from(refreshGrants).where(sql`${refreshGrants.tokenHash} = ${input.parentTokenHash}`);
   if (!located || located.scopes.includes(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE)) return { outcome: 'invalid_grant' };
-  await tx.select({ id: accounts.id }).from(accounts).where(eq(accounts.id, located.accountId)).for('key share');
+  await lockAccount(tx, located.accountId, 'key share');
   const requestedOrg = input.orgId;
   const requestedMembership = requestedOrg === null ? undefined : and(
     eq(orgMemberships.accountId, located.accountId), eq(orgMemberships.orgId, requestedOrg)
   );
-  if (located.orgId === null && requestedMembership) {
-    await tx.select({ id: orgMemberships.accountId }).from(orgMemberships).where(requestedMembership).for('share');
+  if (located.orgId === null && requestedOrg !== null) {
+    await lockMembership(tx, requestedOrg, located.accountId, 'share');
   }
   const parent = await readFirstPartyRefresh(tx, input.parentTokenHash, true);
   if (!parent?.live || parent.id !== input.parentGrantId || parent.clientId !== input.clientId ||

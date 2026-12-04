@@ -5,6 +5,7 @@ import type { UtsDb } from '../db/client';
 import { accounts, browserSessions, gatePasses, notices, orgMemberships, stepUps, thirdPartyClients, thirdPartyConsents, thirdPartyGrantFamilies } from '../db/schema';
 import { endGrant } from '../grants/end';
 import { feedEntriesOfTransaction } from '../revocation/store';
+import { lockAccount } from '../subjects/authority-locks';
 import { selectedOrgSsoFromBrowser } from '../subjects/selected-sso';
 import { claimDeniedAudit } from '../token/denied-audit';
 import type { GrantConsentInput, GrantConsentResult, WithdrawConsentInput, WithdrawConsentResult } from './store';
@@ -27,7 +28,7 @@ export async function grantConsent(tx: UtsDb, input: GrantConsentInput): Promise
   const [client] = await tx.select({ id: thirdPartyClients.clientId }).from(thirdPartyClients)
     .where(and(eq(thirdPartyClients.clientId, clientId), eq(thirdPartyClients.status, 'active')));
   if (!client) return { outcome: 'unknown_client' };
-  await tx.select({ id: accounts.id }).from(accounts).where(eq(accounts.id, session.accountId)).for('no key update');
+  await lockAccount(tx, session.accountId, 'no key update');
   if (orgId !== null) {
     const [member] = await tx.select({ account: orgMemberships.accountId }).from(orgMemberships).where(and(
       eq(orgMemberships.orgId, orgId), eq(orgMemberships.accountId, session.accountId), eq(orgMemberships.status, 'active')

@@ -475,17 +475,19 @@ async function deleteOwningWorkspace(
 /**
  * Cleanup for one started session. Both requests are attempted independently
  * and each is bounded; a failure is reported but never thrown, so it never
- * changes the caller's `result.ok`. `interruptSession` is bounded by
- * `CLEANUP_TIMEOUT_MS`; `deleteSession` gets the larger
- * `DELETE_SESSION_TIMEOUT_MS` (see that constant for the client-budget caveat).
- * `label` names the caller in the diagnostic.
+ * changes the caller's `result.ok`. Returns `false` when a request failed and
+ * the session may still exist, so a caller that also owns a local row can keep
+ * it for a retry. `interruptSession` is bounded by `CLEANUP_TIMEOUT_MS`;
+ * `deleteSession` gets the larger `DELETE_SESSION_TIMEOUT_MS` (see that
+ * constant for the client-budget caveat). `label` names the caller in the
+ * diagnostic.
  */
 export async function cleanupRemoteSession(
   config: DriverConfig,
   sessionId: string,
   label: string,
   kiloSessionId?: string
-): Promise<void> {
+): Promise<boolean> {
   const failures: string[] = [];
   try {
     await interruptSession(config, sessionId, AbortSignal.timeout(CLEANUP_TIMEOUT_MS));
@@ -511,6 +513,7 @@ export async function cleanupRemoteSession(
         '(which targets the PRODUCTION Worker, not this one) after e2e cleanup finishes'
     );
   }
+  return failures.length === 0;
 }
 
 /**

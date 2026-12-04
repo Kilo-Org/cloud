@@ -40,6 +40,7 @@ import {
   type DriverConfig,
 } from '../../../services/cloud-agent-next/test/e2e/client.js';
 import { cleanupRemoteSession } from '../../../services/cloud-agent-next/test/e2e/scenarios-shared.js';
+import { assertLocalStackDatabase } from './local-database.js';
 import { waitForHttp } from './readiness.js';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -102,6 +103,7 @@ async function requireReady(url: string, label: string, requireOk = true): Promi
   });
 }
 
+type CheckLocator = { first(): { waitFor(options: { timeout: number }): Promise<unknown> } };
 type CheckPage = {
   goto(url: string, options: { waitUntil: 'domcontentloaded' }): Promise<unknown>;
   waitForURL(predicate: (url: URL) => boolean, options: { timeout: number }): Promise<unknown>;
@@ -111,7 +113,7 @@ type CheckPage = {
   ): {
     first(): { waitFor(options: { timeout: number }): Promise<unknown> };
   };
-  locator(selector: string): { innerText(): Promise<string> };
+  locator(selector: string): CheckLocator & { innerText(): Promise<string> };
   screenshot(options: { path: string; fullPage: boolean }): Promise<unknown>;
   evaluate<T>(fn: () => T): Promise<T>;
   evaluate<T, A>(fn: (arg: A) => T, arg: A): Promise<T>;
@@ -201,9 +203,16 @@ type CliSocket = {
 
 type CliSocketConstructor = new (url: string) => CliSocket;
 
+// Resolved and validated against this worktree's stack once in `main`; every
+// setup and cleanup query uses this value, never the raw environment again.
+let databaseUrl: string | undefined;
+
 async function withDb<T>(fn: (db: ReturnType<typeof createDrizzleClient>['db']) => Promise<T>) {
+  if (databaseUrl === undefined) {
+    throw new Error('No local database URL is resolved. The check refuses to touch any database.');
+  }
   const client = createDrizzleClient({
-    connectionString: process.env.POSTGRES_URL ?? process.env.DATABASE_URL,
+    connectionString: databaseUrl,
     poolConfig: { application_name: 'cloud-agent-local-check', max: 1 },
   });
   try {
@@ -211,6 +220,31 @@ async function withDb<T>(fn: (db: ReturnType<typeof createDrizzleClient>['db']) 
   } finally {
     await client.pool.end().catch(() => {});
   }
+}
+
+/**
+ * Delete a session remotely, then delete its local row only when the remote
+ * delete succeeded. A retained row lets the next run retry the delete.
+ */
+async function deleteCheckSession(
+  config: DriverConfig,
+  userId: string,
+  cloudAgentSessionId: string,
+  kiloSessionId: string
+): Promise<void> {
+  const deleted = await cleanupRemoteSession(
+    config,
+    cloudAgentSessionId,
+    'cloud-agent-check',
+    kiloSessionId
+  );
+  if (!deleted) {
+    throw new Error(
+      `The remote session ${cloudAgentSessionId} was not deleted. Its local row is kept so the ` +
+        'next run retries the delete.'
+    );
+  }
+  await deleteSessionRow(userId, kiloSessionId);
 }
 
 async function deleteSessionRow(userId: string, sessionId: string) {
@@ -319,6 +353,15 @@ async function waitFor(predicate: () => Promise<boolean>, label: string, timeout
   throw new Error(`Timed out after ${timeoutMs}ms waiting for ${label}.`);
 }
 
+/**
+ * The transcript renders each message under `data-message-role`. Matching the
+ * reply token there proves the assistant message rendered, not only the prompt
+ * or the session title, which also contain the token.
+ */
+function assistantMessage(page: CheckPage, text: string): CheckLocator {
+  return page.locator(`[data-message-role="assistant"]:has-text(${JSON.stringify(text)})`);
+}
+
 async function main(): Promise<void> {
   loadRepoEnvFiles(serviceDir);
   const manifest = readManifest();
@@ -326,6 +369,12 @@ async function main(): Promise<void> {
   const fakeLlmUrl = `http://localhost:${portOf(manifest, 'fake-llm')}`;
   const webUrl = `http://localhost:${portOf(manifest, 'nextjs')}`;
   const sessionIngestPort = portOf(manifest, 'cloudflare-session-ingest');
+  // The check creates and funds a user and deletes rows. Refuse any database
+  // that is not this worktree's stack before the first write.
+  databaseUrl = assertLocalStackDatabase(
+    process.env.POSTGRES_URL ?? process.env.DATABASE_URL,
+    portOf(manifest, 'postgres')
+  );
 
   console.log(`worker ${workerUrl}`);
   console.log(`fake llm ${fakeLlmUrl}`);
@@ -343,7 +392,7 @@ async function main(): Promise<void> {
   await requireReady(fakeLlmUrl, 'fake-llm', false);
 
   const devVars = loadDevVars(serviceDir);
-  const user = await ensureTestUser(undefined, CHECK_EMAIL, { funded: true });
+  const user = await ensureTestUser(databaseUrl, CHECK_EMAIL, { funded: true });
   await markUserVerified(user.id);
   console.log(`check user ${user.email}`);
 
@@ -359,13 +408,7 @@ async function main(): Promise<void> {
 
   for (const previous of await listCheckSessions(user.id)) {
     console.log(`cleaning previous check session ${previous.cloudAgentSessionId}`);
-    await cleanupRemoteSession(
-      config,
-      previous.cloudAgentSessionId,
-      'cloud-agent-check',
-      previous.sessionId
-    );
-    await deleteSessionRow(user.id, previous.sessionId);
+    await deleteCheckSession(config, user.id, previous.cloudAgentSessionId, previous.sessionId);
   }
 
   const coldToken = `cold-${Date.now().toString(36)}`;
@@ -373,217 +416,237 @@ async function main(): Promise<void> {
   const session = await startSession(config, { prompt: fakeDirective(`echo:${coldToken}`) });
   console.log(`cold session ${session.cloudAgentSessionId} / ${session.kiloSessionId}`);
 
-  let coldStream: Awaited<ReturnType<typeof openConnectedStream>> | undefined;
+  let kiloSessionId = session.kiloSessionId;
+  let primaryError: unknown;
+  let cleanupError: unknown;
   try {
-    coldStream = await openConnectedStream(config, session.cloudAgentSessionId);
-    const cold = await collectUntilTerminal(coldStream, session.messageId, TURN_BUDGET_MS);
-    if (!isMessageCompleted(cold.terminal, session.messageId)) {
-      throw new Error(
-        `Cold turn did not complete: ${cold.terminal?.streamEventType ?? 'no terminal event'}.`
-      );
-    }
-    console.log('cold turn completed');
-  } finally {
-    coldStream?.close();
-  }
-
-  const warm = await sendMessage(config, {
-    cloudAgentSessionId: session.cloudAgentSessionId,
-    prompt: fakeDirective(`echo:${warmToken}`),
-  });
-  let warmStream: Awaited<ReturnType<typeof openConnectedStream>> | undefined;
-  try {
-    warmStream = await openConnectedStream(config, session.cloudAgentSessionId);
-    const hot = await collectUntilTerminal(warmStream, warm.messageId, TURN_BUDGET_MS);
-    if (!isMessageCompleted(hot.terminal, warm.messageId)) {
-      throw new Error(
-        `Warm turn did not complete: ${hot.terminal?.streamEventType ?? 'no terminal event'}.`
-      );
-    }
-    if (hasPreparationForMessage(hot.events, warm.messageId)) {
-      throw new Error('Warm turn prepared a new workspace instead of reusing the cold one.');
-    }
-    console.log('warm turn completed on the same workspace');
-  } finally {
-    warmStream?.close();
-  }
-
-  const kiloSessionId = await findKiloSessionId(user.id, session.cloudAgentSessionId);
-  mkdirSync(evidenceDir, { recursive: true });
-  writeFileSync(
-    path.join(evidenceDir, 'session.json'),
-    `${JSON.stringify(
-      { userId: user.id, cloudAgentSessionId: session.cloudAgentSessionId, kiloSessionId },
-      null,
-      2
-    )}\n`
-  );
-
-  // Rename the session the transcript shows, so both browsers render the same directory entry.
-  const relaySessionId = kiloSessionId;
-  const titleBefore = `Relay before ${coldToken}`;
-  const titleAfter = `Relay after ${coldToken}`;
-  await setSessionTitle(user.id, relaySessionId, titleBefore);
-
-  const browser = await requirePlaywright().chromium.launch({ headless: true });
-  try {
-    const contextA = await browser.newContext({ viewport: { width: 1400, height: 900 } });
-    await contextA.addInitScript(INSTALL_RELAY_RECORDER);
-    const pageA = await contextA.newPage();
-    const signIn = (callbackPath: string) =>
-      `${webUrl}/users/sign_in?fakeUser=${encodeURIComponent(user.email)}&callbackPath=${encodeURIComponent(callbackPath)}`;
-    await pageA.goto(signIn(`/cloud/sessions/${kiloSessionId}`), { waitUntil: 'domcontentloaded' });
-    await pageA.waitForURL(url => url.pathname.startsWith('/cloud'), { timeout: 60_000 });
-    await pageA.getByText(coldToken, { exact: false }).first().waitFor({ timeout: 60_000 });
-    await pageA.getByText(warmToken, { exact: false }).first().waitFor({ timeout: 60_000 });
-    await pageA.screenshot({ path: path.join(evidenceDir, 'transcript.png'), fullPage: false });
-    console.log('transcript renders the cold and warm turns');
-
-    const contextB = await browser.newContext({ viewport: { width: 1400, height: 900 } });
-    await contextB.addInitScript(INSTALL_RELAY_RECORDER);
-    const pageB = await contextB.newPage();
-    await pageB.goto(signIn(`/cloud/sessions/${kiloSessionId}`), { waitUntil: 'domcontentloaded' });
-    await pageB.waitForURL(url => url.pathname.startsWith('/cloud'), { timeout: 60_000 });
-
-    const relayUrl = `:${sessionIngestPort}/api/user/web`;
-    await waitFor(
-      async () => (await relaySnapshot(pageA)).urls.some(url => url.includes(relayUrl)),
-      'the first browser relay socket',
-      30_000
-    );
-    await waitFor(
-      async () => (await relaySnapshot(pageB)).urls.some(url => url.includes(relayUrl)),
-      'the second browser relay socket',
-      30_000
-    );
-    await waitFor(
-      async () =>
-        (await relaySnapshot(pageA)).frames.some(frame => frame.includes('sessions.list')),
-      'the first browser relay roster',
-      30_000
-    );
-    await waitFor(
-      async () =>
-        (await relaySnapshot(pageB)).frames.some(frame => frame.includes('sessions.list')),
-      'the second browser relay roster',
-      30_000
-    );
-    console.log('both browsers hold an open relay socket and receive the roster');
-
-    const pageBTimeOrigin = await pageB.evaluate(() => performance.timeOrigin);
-    const cliToken = mintCliToken(user, devVars.NEXTAUTH_SECRET ?? '');
-    const cliSocket = await openCliSocket(
-      `ws://localhost:${sessionIngestPort}/api/user/cli?token=${encodeURIComponent(cliToken)}`
-    );
+    let coldStream: Awaited<ReturnType<typeof openConnectedStream>> | undefined;
     try {
-      const renamed = new Promise<string>((resolve, reject) => {
-        const timer = setTimeout(
-          () => reject(new Error('The relay did not deliver the rename to the CLI socket.')),
-          30_000
-        );
-        cliSocket.addEventListener('message', event => {
-          const parsed = JSON.parse(String(event.data)) as {
-            type?: string;
-            event?: string;
-            data?: { sessionId?: string; title?: string };
-          };
-          if (
-            parsed.type === 'system' &&
-            parsed.event === 'session.renamed' &&
-            parsed.data?.sessionId === relaySessionId
-          ) {
-            clearTimeout(timer);
-            resolve(parsed.data.title ?? '');
-          }
-        });
-      });
-      // A failure before the await must not surface this timeout as an unhandled rejection.
-      void renamed.catch(() => {});
-
-      sendHeartbeat(cliSocket, relaySessionId, titleBefore);
-      const hasTitle = (snapshot: RelaySnapshot, title: string) =>
-        snapshot.frames.some(frame => frame.includes(title));
-      await waitFor(
-        async () => hasTitle(await relaySnapshot(pageA), titleBefore),
-        'the first browser relay heartbeat',
-        30_000
-      );
-      await waitFor(
-        async () => hasTitle(await relaySnapshot(pageB), titleBefore),
-        'the second browser relay heartbeat',
-        30_000
-      );
-
-      const rename = await pageA.evaluate(
-        async ({ sessionId, title }) => {
-          const response = await fetch('/api/trpc/cliSessionsV2.rename', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ session_id: sessionId, title }),
-          });
-          return { status: response.status, body: await response.text() };
-        },
-        { sessionId: relaySessionId, title: titleAfter }
-      );
-      if (rename.status !== 200 || rename.body.includes('"error"')) {
-        throw new Error(`Renaming from the browser failed: ${rename.status} ${rename.body}`);
-      }
-      const relayedTitle = await renamed;
-      if (relayedTitle !== titleAfter) {
+      coldStream = await openConnectedStream(config, session.cloudAgentSessionId);
+      const cold = await collectUntilTerminal(coldStream, session.messageId, TURN_BUDGET_MS);
+      if (!isMessageCompleted(cold.terminal, session.messageId)) {
         throw new Error(
-          `The relay delivered ${JSON.stringify(relayedTitle)} instead of the title.`
+          `Cold turn did not complete: ${cold.terminal?.streamEventType ?? 'no terminal event'}.`
         );
       }
-      sendHeartbeat(cliSocket, relaySessionId, titleAfter);
+      console.log('cold turn completed');
+    } finally {
+      coldStream?.close();
+    }
+
+    const warm = await sendMessage(config, {
+      cloudAgentSessionId: session.cloudAgentSessionId,
+      prompt: fakeDirective(`echo:${warmToken}`),
+    });
+    let warmStream: Awaited<ReturnType<typeof openConnectedStream>> | undefined;
+    try {
+      warmStream = await openConnectedStream(config, session.cloudAgentSessionId);
+      const hot = await collectUntilTerminal(warmStream, warm.messageId, TURN_BUDGET_MS);
+      if (!isMessageCompleted(hot.terminal, warm.messageId)) {
+        throw new Error(
+          `Warm turn did not complete: ${hot.terminal?.streamEventType ?? 'no terminal event'}.`
+        );
+      }
+      if (hasPreparationForMessage(hot.events, warm.messageId)) {
+        throw new Error('Warm turn prepared a new workspace instead of reusing the cold one.');
+      }
+      console.log('warm turn completed on the same workspace');
+    } finally {
+      warmStream?.close();
+    }
+
+    kiloSessionId = await findKiloSessionId(user.id, session.cloudAgentSessionId);
+    mkdirSync(evidenceDir, { recursive: true });
+    writeFileSync(
+      path.join(evidenceDir, 'session.json'),
+      `${JSON.stringify(
+        { userId: user.id, cloudAgentSessionId: session.cloudAgentSessionId, kiloSessionId },
+        null,
+        2
+      )}\n`
+    );
+
+    // Rename the session the transcript shows, so both browsers render the same directory entry.
+    const relaySessionId = kiloSessionId;
+    const titleBefore = `Relay before ${coldToken}`;
+    const titleAfter = `Relay after ${coldToken}`;
+    await setSessionTitle(user.id, relaySessionId, titleBefore);
+
+    const browser = await requirePlaywright().chromium.launch({ headless: true });
+    try {
+      const contextA = await browser.newContext({ viewport: { width: 1400, height: 900 } });
+      await contextA.addInitScript(INSTALL_RELAY_RECORDER);
+      const pageA = await contextA.newPage();
+      const signIn = (callbackPath: string) =>
+        `${webUrl}/users/sign_in?fakeUser=${encodeURIComponent(user.email)}&callbackPath=${encodeURIComponent(callbackPath)}`;
+      await pageA.goto(signIn(`/cloud/sessions/${kiloSessionId}`), {
+        waitUntil: 'domcontentloaded',
+      });
+      await pageA.waitForURL(url => url.pathname.startsWith('/cloud'), { timeout: 60_000 });
+      await assistantMessage(pageA, coldToken).first().waitFor({ timeout: 60_000 });
+      await assistantMessage(pageA, warmToken).first().waitFor({ timeout: 60_000 });
+      await pageA.screenshot({ path: path.join(evidenceDir, 'transcript.png'), fullPage: false });
+      console.log('transcript renders the cold and warm turns');
+
+      const contextB = await browser.newContext({ viewport: { width: 1400, height: 900 } });
+      await contextB.addInitScript(INSTALL_RELAY_RECORDER);
+      const pageB = await contextB.newPage();
+      await pageB.goto(signIn(`/cloud/sessions/${kiloSessionId}`), {
+        waitUntil: 'domcontentloaded',
+      });
+      await pageB.waitForURL(url => url.pathname.startsWith('/cloud'), { timeout: 60_000 });
+
+      const relayUrl = `:${sessionIngestPort}/api/user/web`;
       await waitFor(
-        async () => hasTitle(await relaySnapshot(pageA), titleAfter),
-        'the renamed title in the first browser',
+        async () => (await relaySnapshot(pageA)).urls.some(url => url.includes(relayUrl)),
+        'the first browser relay socket',
         30_000
       );
       await waitFor(
-        async () => hasTitle(await relaySnapshot(pageB), titleAfter),
-        'the renamed title in the second browser',
+        async () => (await relaySnapshot(pageB)).urls.some(url => url.includes(relayUrl)),
+        'the second browser relay socket',
         30_000
+      );
+      await waitFor(
+        async () =>
+          (await relaySnapshot(pageA)).frames.some(frame => frame.includes('sessions.list')),
+        'the first browser relay roster',
+        30_000
+      );
+      await waitFor(
+        async () =>
+          (await relaySnapshot(pageB)).frames.some(frame => frame.includes('sessions.list')),
+        'the second browser relay roster',
+        30_000
+      );
+      console.log('both browsers hold an open relay socket and receive the roster');
+
+      const pageBTimeOrigin = await pageB.evaluate(() => performance.timeOrigin);
+      const cliToken = mintCliToken(user, devVars.NEXTAUTH_SECRET ?? '');
+      const cliSocket = await openCliSocket(
+        `ws://localhost:${sessionIngestPort}/api/user/cli?token=${encodeURIComponent(cliToken)}`
       );
       try {
-        await pageB.getByText(titleAfter, { exact: false }).first().waitFor({ timeout: 30_000 });
-      } catch (error) {
-        const heartbeats = [
-          ...(await relaySnapshot(pageA)).frames,
-          ...(await relaySnapshot(pageB)).frames,
-        ].filter(frame => frame.includes('sessions.heartbeat'));
-        console.error(`page B text:\n${(await pageB.locator('body').innerText()).slice(0, 2000)}`);
-        console.error(`last heartbeat: ${heartbeats.at(-1)?.slice(0, 2000) ?? '(none)'}`);
-        throw error;
-      }
-      const pageBStillLoaded = await pageB.evaluate(
-        origin => performance.timeOrigin === origin,
-        pageBTimeOrigin
-      );
-      if (!pageBStillLoaded) {
-        throw new Error('The second browser reloaded instead of receiving the relay update.');
-      }
-      console.log('a rename in the first browser reached the second browser through the relay');
-    } finally {
-      cliSocket.close();
-    }
-    await pageA.screenshot({ path: path.join(evidenceDir, 'relay-browser-a.png') });
-    await pageB.screenshot({ path: path.join(evidenceDir, 'relay-browser-b.png') });
-  } finally {
-    await browser.close();
-  }
+        const renamed = new Promise<string>((resolve, reject) => {
+          const timer = setTimeout(
+            () => reject(new Error('The relay did not deliver the rename to the CLI socket.')),
+            30_000
+          );
+          cliSocket.addEventListener('message', event => {
+            const parsed = JSON.parse(String(event.data)) as {
+              type?: string;
+              event?: string;
+              data?: { sessionId?: string; title?: string };
+            };
+            if (
+              parsed.type === 'system' &&
+              parsed.event === 'session.renamed' &&
+              parsed.data?.sessionId === relaySessionId
+            ) {
+              clearTimeout(timer);
+              resolve(parsed.data.title ?? '');
+            }
+          });
+        });
+        // A failure before the await must not surface this timeout as an unhandled rejection.
+        void renamed.catch(() => {});
 
-  if (process.env.CLOUD_AGENT_CHECK_KEEP === '1') {
-    console.log(`session ${kiloSessionId} kept in the local database for inspection`);
-  } else {
-    await cleanupRemoteSession(
-      config,
-      session.cloudAgentSessionId,
-      'cloud-agent-check',
-      kiloSessionId
-    );
-    await deleteSessionRow(user.id, kiloSessionId);
+        sendHeartbeat(cliSocket, relaySessionId, titleBefore);
+        const hasTitle = (snapshot: RelaySnapshot, title: string) =>
+          snapshot.frames.some(frame => frame.includes(title));
+        await waitFor(
+          async () => hasTitle(await relaySnapshot(pageA), titleBefore),
+          'the first browser relay heartbeat',
+          30_000
+        );
+        await waitFor(
+          async () => hasTitle(await relaySnapshot(pageB), titleBefore),
+          'the second browser relay heartbeat',
+          30_000
+        );
+
+        const rename = await pageA.evaluate(
+          async ({ sessionId, title }) => {
+            const response = await fetch('/api/trpc/cliSessionsV2.rename', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ session_id: sessionId, title }),
+            });
+            return { status: response.status, body: await response.text() };
+          },
+          { sessionId: relaySessionId, title: titleAfter }
+        );
+        if (rename.status !== 200 || rename.body.includes('"error"')) {
+          throw new Error(`Renaming from the browser failed: ${rename.status} ${rename.body}`);
+        }
+        const relayedTitle = await renamed;
+        if (relayedTitle !== titleAfter) {
+          throw new Error(
+            `The relay delivered ${JSON.stringify(relayedTitle)} instead of the title.`
+          );
+        }
+        sendHeartbeat(cliSocket, relaySessionId, titleAfter);
+        await waitFor(
+          async () => hasTitle(await relaySnapshot(pageA), titleAfter),
+          'the renamed title in the first browser',
+          30_000
+        );
+        await waitFor(
+          async () => hasTitle(await relaySnapshot(pageB), titleAfter),
+          'the renamed title in the second browser',
+          30_000
+        );
+        try {
+          await pageB.getByText(titleAfter, { exact: false }).first().waitFor({ timeout: 30_000 });
+        } catch (error) {
+          const heartbeats = [
+            ...(await relaySnapshot(pageA)).frames,
+            ...(await relaySnapshot(pageB)).frames,
+          ].filter(frame => frame.includes('sessions.heartbeat'));
+          console.error(
+            `page B text:\n${(await pageB.locator('body').innerText()).slice(0, 2000)}`
+          );
+          console.error(`last heartbeat: ${heartbeats.at(-1)?.slice(0, 2000) ?? '(none)'}`);
+          throw error;
+        }
+        const pageBStillLoaded = await pageB.evaluate(
+          origin => performance.timeOrigin === origin,
+          pageBTimeOrigin
+        );
+        if (!pageBStillLoaded) {
+          throw new Error('The second browser reloaded instead of receiving the relay update.');
+        }
+        console.log('a rename in the first browser reached the second browser through the relay');
+      } finally {
+        cliSocket.close();
+      }
+      await pageA.screenshot({ path: path.join(evidenceDir, 'relay-browser-a.png') });
+      await pageB.screenshot({ path: path.join(evidenceDir, 'relay-browser-b.png') });
+    } finally {
+      await browser.close();
+    }
+  } catch (error) {
+    primaryError = error;
+    throw error;
+  } finally {
+    if (process.env.CLOUD_AGENT_CHECK_KEEP === '1') {
+      console.log(`session ${kiloSessionId} kept in the local database for inspection`);
+    } else {
+      try {
+        await deleteCheckSession(config, user.id, session.cloudAgentSessionId, kiloSessionId);
+      } catch (error) {
+        if (primaryError !== undefined) {
+          // Keep the primary failure as the reported cause.
+          console.error(
+            `Cleanup also failed: ${error instanceof Error ? error.message : String(error)}`
+          );
+        } else {
+          cleanupError = error;
+        }
+      }
+    }
   }
+  if (cleanupError !== undefined) throw cleanupError;
   console.log(`evidence ${evidenceDir}`);
 }
 

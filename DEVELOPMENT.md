@@ -450,6 +450,10 @@ An empty credit block list shows no expiring credits, not an error.
 | `pnpm test:e2e` | Run Playwright end-to-end tests |
 | `pnpm dev:pixel-diff --before <png> --after <png> --out <new-dir>` | Compare existing proof screenshots without uploading them |
 
+The local secret manager and STS read `dev/local/auth/workloads.json` when they start. After that
+file changes on a running stack, run `pnpm dev:stop` and `pnpm dev:start` again; restarting one
+consumer worker alone keeps the old secret inventory.
+
 ## Browser pixel proof
 
 Use your existing web Playwright probe to reach the same settled state on base and head.

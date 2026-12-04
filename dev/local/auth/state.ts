@@ -105,6 +105,27 @@ export function localRoutingDecisionSecretFile(): string {
   );
 }
 
+/**
+ * A local service signs a credential with one of these shared secrets and another verifies it, so
+ * both must read the same value. A shell override that differs from the env file would give them
+ * different values. Fail with the variable name, and never the values.
+ */
+export function resolveSharedSecret(
+  name: string,
+  fileVars: Record<string, string>,
+  env: Record<string, string | undefined>
+): string | undefined {
+  const fileValue = fileVars[name];
+  const envValue = env[name];
+  if (envValue !== undefined && fileValue !== undefined && envValue !== fileValue) {
+    throw new Error(
+      `${name} is set in the environment and differs from the local env file. ` +
+        'Unset the environment value or make the two match, so local services share one secret.'
+    );
+  }
+  return envValue ?? fileValue;
+}
+
 function localAppSecrets(): Record<string, string | undefined> {
   const root = fileURLToPath(new URL('../../../', import.meta.url));
   const vars: Record<string, string> = {};
@@ -117,9 +138,9 @@ function localAppSecrets(): Record<string, string | undefined> {
   return {
     // Session Ingest verifies the Web and Worker legacy bearers with this shared secret, so its
     // STS bundle must serve the same value those callers sign with, not a synthetic one.
-    NEXTAUTH_SECRET: process.env.NEXTAUTH_SECRET ?? vars.NEXTAUTH_SECRET,
-    INTERNAL_API_SECRET: process.env.INTERNAL_API_SECRET ?? vars.INTERNAL_API_SECRET,
-    BOT_TOKEN_MINT_SECRET: process.env.BOT_TOKEN_MINT_SECRET ?? vars.BOT_TOKEN_MINT_SECRET,
+    NEXTAUTH_SECRET: resolveSharedSecret('NEXTAUTH_SECRET', vars, process.env),
+    INTERNAL_API_SECRET: resolveSharedSecret('INTERNAL_API_SECRET', vars, process.env),
+    BOT_TOKEN_MINT_SECRET: resolveSharedSecret('BOT_TOKEN_MINT_SECRET', vars, process.env),
     OPENROUTER_API_KEY:
       openRouterKey === 'sk-or-v1-your-openrouter-key' ? undefined : openRouterKey,
   };

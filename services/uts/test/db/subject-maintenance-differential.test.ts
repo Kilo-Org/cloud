@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import { maintainRows } from '../../src/audit/outbox';
 import { IdentityStore } from '../../src/db/client';
+import { recordOperation, repeatedOperation } from '../../src/subjects/operation-receipts';
 import { TestDatabase } from './harness';
 
 const expired = '11111111-1111-4111-8111-111111111111';
@@ -13,10 +14,19 @@ async function capture(arm: 'old' | 'new') {
     const login = await db.connect('uts_app_a');
     await owner.query(
       `INSERT INTO uts.subject_operations (operation_id, operation, target, source_version, created_at, expires_at)
-       VALUES ($1, 'revoke', 'fixture', 1, now() - interval '8 days', now() - interval '1 day'),
-              ($2, 'revoke', 'fixture', 2, now(), now() + interval '7 days')`,
-      [expired, live]
+       VALUES ($1, 'revoke', 'fixture', 1, now() - interval '8 days', now() - interval '1 day')`,
+      [expired]
     );
+    if (arm === 'old') {
+      await owner.query(`SELECT uts.record_operation($1, 'revoke', 'fixture', 2, '[]')`, [live]);
+    } else {
+      const store = new IdentityStore(login);
+      await store.transaction(tx => recordOperation(tx, live, 'revoke', 'fixture', 2, []));
+      await expect(store.drizzle(tx => repeatedOperation(tx, live, 'revoke', 'fixture'))).resolves.toEqual([]);
+      await expect(store.drizzle(tx => repeatedOperation(tx, live, 'revoke', 'other'))).rejects.toMatchObject({
+        sqlState: '22023',
+      });
+    }
     await owner.query(
       `INSERT INTO uts.unconfirmed_mailbox_receipts (operation_id, subject, effect_digest, outcome, expires_at)
        VALUES ($1, 'fixture', sha256(convert_to($1::uuid::text, 'UTF8')), 'applied', now() - interval '1 day'),

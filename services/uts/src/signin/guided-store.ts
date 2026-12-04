@@ -9,7 +9,6 @@ import {
   type UtsGuidedProvider,
 } from '@kilocode/uts-contracts';
 import { and, eq, exists, gt, isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
-import { z } from 'zod';
 import { IdentityStoreError, type IdentityStore, type UtsDb } from '../db/client';
 import {
   accounts,
@@ -399,14 +398,14 @@ export function identityStoreGuidedSignIn(
       });
     },
     async takeContinuation(flowId, intentId, binderHash, resumeHash) {
-      const row = await store.maybeOne(
-        {
-          text: 'SELECT * FROM uts.take_guided_signin_continuation($1, $2, $3, $4, $5)',
-          values: [environment, flowId, intentId, binderHash, resumeHash],
-        },
-        z.object({ return_to: z.string() })
-      );
-      return row?.return_to ?? null;
+      return await store.transaction(async tx => {
+        const { rows } = await tx.execute<{ return_to: string }>(sql`
+          SELECT return_to FROM uts.take_guided_signin_continuation(
+            ${environment}, ${flowId}, ${intentId}, ${bytea(binderHash)}, ${bytea(resumeHash)}
+          )
+        `);
+        return rows[0]?.return_to ?? null;
+      });
     },
     async readContinuationReturn(flowId) {
       return await store.drizzle(async db => {

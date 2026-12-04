@@ -84,10 +84,7 @@ FOR EACH ROW WHEN (current_user <> 'uts_owner')
 EXECUTE FUNCTION uts.guard_web_authority_readiness_progress();
 
 -- Cleanup can remove only rows whose replay window has expired.
-GRANT DELETE ON uts.guided_provider_attempts, uts.guided_signin_continuations,
-  uts.subject_operations, uts.unconfirmed_mailbox_receipts TO uts_app;
-GRANT SELECT (operation_id, expires_at) ON uts.subject_operations TO uts_app;
-GRANT SELECT (operation_id, expires_at) ON uts.unconfirmed_mailbox_receipts TO uts_app;
+GRANT DELETE ON uts.guided_provider_attempts, uts.guided_signin_continuations TO uts_app;
 
 ALTER TABLE uts.guided_provider_attempts ENABLE ROW LEVEL SECURITY;
 CREATE POLICY attempt_read ON uts.guided_provider_attempts FOR SELECT TO uts_app USING (true);
@@ -100,6 +97,14 @@ CREATE POLICY continuation_read ON uts.guided_signin_continuations FOR SELECT TO
 CREATE POLICY continuation_insert ON uts.guided_signin_continuations FOR INSERT TO uts_app WITH CHECK (true);
 CREATE POLICY continuation_expiry ON uts.guided_signin_continuations FOR DELETE TO uts_app USING (expires_at <= now());
 
+GRANT SELECT (intent_id, subject, state, batch_digest, applied_count) ON uts.authority_holds TO uts_app;
+GRANT SELECT (subject, reason) ON uts.subject_tombstones TO uts_app;
+
+GRANT SELECT (operation_id, operation, target, feed_entries, expires_at),
+  INSERT (operation_id, operation, target, source_version, feed_entries, expires_at), DELETE
+  ON uts.subject_operations TO uts_app;
+GRANT SELECT (operation_id, expires_at), DELETE ON uts.unconfirmed_mailbox_receipts TO uts_app;
+
 ALTER TABLE uts.subject_operations ENABLE ROW LEVEL SECURITY;
 CREATE POLICY operation_read ON uts.subject_operations FOR SELECT TO uts_app USING (true);
 CREATE POLICY operation_insert ON uts.subject_operations FOR INSERT TO uts_app WITH CHECK (true);
@@ -109,5 +114,19 @@ ALTER TABLE uts.unconfirmed_mailbox_receipts ENABLE ROW LEVEL SECURITY;
 CREATE POLICY receipt_read ON uts.unconfirmed_mailbox_receipts FOR SELECT TO uts_app USING (true);
 CREATE POLICY receipt_expiry ON uts.unconfirmed_mailbox_receipts FOR DELETE TO uts_app USING (expires_at < now());
 
-GRANT SELECT (intent_id, subject, state, batch_digest, applied_count) ON uts.authority_holds TO uts_app;
-GRANT SELECT (subject, reason) ON uts.subject_tombstones TO uts_app;
+GRANT DELETE ON uts.app_account_events TO uts_app;
+CREATE FUNCTION uts.guard_app_account_event_ack_batch() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF current_user <> 'uts_owner' AND (SELECT count(*) FROM removed_events) > 100 THEN
+    RAISE EXCEPTION 'at most 100 events per acknowledgement' USING ERRCODE = '22023';
+  END IF;
+  RETURN NULL;
+END
+$$;
+REVOKE ALL ON FUNCTION uts.guard_app_account_event_ack_batch() FROM PUBLIC;
+CREATE TRIGGER app_account_event_ack_batch
+AFTER DELETE ON uts.app_account_events
+REFERENCING OLD TABLE AS removed_events
+FOR EACH STATEMENT EXECUTE FUNCTION uts.guard_app_account_event_ack_batch();

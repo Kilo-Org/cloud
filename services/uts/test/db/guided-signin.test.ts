@@ -235,6 +235,7 @@ it('requires a completed imported account and resumes only its exact tab and int
   expect(await app.prepareResume(first, firstResume)).toBe(true);
   expect(await app.prepareResume(first, secondResume)).toBe(false);
   expect(await app.prepareResume(second, secondResume)).toBe(true);
+  expect((await login.query('DELETE FROM uts.guided_signin_continuations')).rowCount).toBe(0);
   expect(
     await app.takeContinuation(first.flow_id, first.intent_id, secondBinder, firstResume)
   ).toBeNull();

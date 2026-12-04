@@ -756,16 +756,21 @@ describe('table privileges', () => {
         app(`uts.guided_resume_grants(${column})`, 'INSERT'),
       ]),
       app('uts.guided_resume_grants(resume_hash)', 'UPDATE'),
-      ...[
-        'guided_provider_attempts',
-        'guided_signin_continuations',
-        'subject_operations',
-        'unconfirmed_mailbox_receipts',
-      ].map(table => app(`uts.${table}`, 'DELETE')),
-      ...['operation_id', 'expires_at'].flatMap(column => [
-        app(`uts.subject_operations(${column})`, 'SELECT'),
-        app(`uts.unconfirmed_mailbox_receipts(${column})`, 'SELECT'),
-      ]),
+      ...['guided_provider_attempts', 'guided_signin_continuations'].map(table =>
+        app(`uts.${table}`, 'DELETE')
+      ),
+      app('uts.subject_operations', 'DELETE'),
+      app('uts.unconfirmed_mailbox_receipts', 'DELETE'),
+      app('uts.app_account_events', 'DELETE'),
+      ...['operation_id', 'operation', 'target', 'feed_entries', 'expires_at'].map(column =>
+        app(`uts.subject_operations(${column})`, 'SELECT')
+      ),
+      ...['operation_id', 'operation', 'target', 'source_version', 'feed_entries', 'expires_at'].map(column =>
+        app(`uts.subject_operations(${column})`, 'INSERT')
+      ),
+      ...['operation_id', 'expires_at'].map(column =>
+        app(`uts.unconfirmed_mailbox_receipts(${column})`, 'SELECT')
+      ),
       ...['intent_id', 'subject', 'state', 'batch_digest', 'applied_count'].map(column =>
         app(`uts.authority_holds(${column})`, 'SELECT')
       ),

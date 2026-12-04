@@ -16,7 +16,7 @@ import {
   UTS_EXACT_MAILBOX_REPLAY,
   UTS_EXACT_PORTABLE_REPLAY,
 } from '@kilocode/uts-contracts';
-import { and, eq, exists, inArray, isNotNull, sql } from 'drizzle-orm';
+import { and, eq, exists, inArray, isNotNull, sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 import { IdentityStoreError, type IdentityStore, type UtsDb } from '../db/client';
 import {
@@ -37,6 +37,10 @@ import { freshReadiness } from './readiness-store';
 
 const READINESS_EXPIRED = Symbol('authority readiness expired');
 const BOUND_REPLACEMENT_LOST = Symbol('bound replacement no longer attested');
+
+function boundParameters(values: readonly unknown[]) {
+  return sql.join(values.map(value => sql.param(value)), sql`, `);
+}
 
 async function lockSubject(tx: UtsDb, subject: string) {
   await tx.execute(
@@ -175,10 +179,7 @@ async function boundGuidedImport(
   }
 
   const { rows } = await tx.execute(sql`
-    SELECT outcome, error FROM uts.import_account_attested(${sql.join(
-      attestedArgs.map(value => sql`${value}`),
-      sql`, `
-    )})
+    SELECT outcome, error FROM uts.import_account_attested(${boundParameters(attestedArgs)})
   `);
   const result = ImportRowSchema.parse(rows[0]);
   if (
@@ -280,13 +281,6 @@ async function guardedImport(
   `);
   return ImportRowSchema.parse(rows[0]);
 }
-
-/**
- * The identity-import, authority-sync and subject-operation statements (migration
- * `0014_identity_import_subject_operations.sql`). Each call is one SQL statement: a SECURITY
- * DEFINER function that writes its rows, its tombstone or operation record and its audit row
- * together, and returns the feed entries it wrote, which the caller publishes.
- */
 
 /** The database spelling of each operation (`uts.subject_operation`). */
 const DB_OPERATION: Readonly<Record<SubjectOperation, string>> = {
@@ -501,7 +495,6 @@ const SsoRowSchema = z.discriminatedUnion('outcome', [
   }),
 ]);
 
-const CountSchema = z.object({ acknowledged: z.number().int().nonnegative() });
 
 /** The providers the bulk import statement admits without an additional-provider setting. */
 const BULK_BASE_PROVIDERS: Readonly<Record<string, true>> = {
@@ -529,21 +522,20 @@ export function identityStoreSubjects(
     return result;
   }
 
+  async function guardedRow<Row extends z.ZodType>(statement: SQL, schema: Row): Promise<z.output<Row>> {
+    return await store.transaction(async tx => {
+      const { rows } = await tx.execute(statement);
+      return schema.parse(rows[0]);
+    });
+  }
+
   return {
     async applyOperation(input) {
-      const row = await one(
-        `SELECT result.outcome, result.error, result.retry_after_seconds, result.feed_entries
-         FROM uts.apply_subject_operation($1, $2, $3, $4, $5, $6, $7, $8) AS result`,
-        [
-          input.environment,
-          input.operationId,
-          DB_OPERATION[input.operation],
-          input.subject,
-          input.reason,
-          input.actor,
-          input.workload,
-          input.sourceVersion,
-        ],
+      const row = await guardedRow(
+        sql`SELECT outcome, error, retry_after_seconds, feed_entries FROM uts.apply_subject_operation(
+          ${input.environment}, ${input.operationId}, ${DB_OPERATION[input.operation]},
+          ${input.subject}, ${input.reason}, ${input.actor}, ${input.workload}, ${input.sourceVersion}
+        )`,
         OperationRowSchema
       );
       switch (row.outcome) {
@@ -702,9 +694,8 @@ export function identityStoreSubjects(
       ];
       if (replayMode === UTS_EXACT_PORTABLE_REPLAY) {
         values.push(additionalBulkProviders ?? null);
-        return await one(
-          'SELECT result.outcome, result.error FROM uts.import_portable_account_attested($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) AS result',
-          values,
+        return await guardedRow(
+          sql`SELECT outcome, error FROM uts.import_portable_account_attested(${boundParameters(values)})`,
           ImportRowSchema
         );
       }
@@ -727,9 +718,8 @@ export function identityStoreSubjects(
             throw error;
           }
         }
-        return await one(
-          'SELECT result.outcome, result.error FROM uts.import_account_attested($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) AS result',
-          values,
+        return await guardedRow(
+          sql`SELECT outcome, error FROM uts.import_account_attested(${boundParameters(values)})`,
           ImportRowSchema
         );
       }
@@ -738,28 +728,19 @@ export function identityStoreSubjects(
           guardedImport(tx, { environment, workload, request, rpId })
         );
       }
-      return await one(
-        'SELECT result.outcome, result.error FROM uts.import_account($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) AS result',
-        values,
+      return await guardedRow(
+        sql`SELECT outcome, error FROM uts.import_account(${boundParameters(values)})`,
         ImportRowSchema
       );
     },
 
     async syncPrimaryEmail(input) {
-      const row = await one(
+      const args = sql`${input.environment}, ${input.operationId}, ${input.subject}, ${input.primaryEmail},
+        ${input.actor}, ${input.workload}, ${input.sourceVersion}, ${input.revokeEmailAccess ?? false}`;
+      const row = await guardedRow(
         input.move === 'unconfirmed'
-          ? 'SELECT result.outcome, result.error, result.feed_entries, result.mailbox_action, result.mailbox_move FROM uts.sync_unconfirmed_mailbox_move($1, $2, $3, $4, $5, $6, $7, $8) AS result'
-          : 'SELECT result.outcome, result.error, result.feed_entries, NULL::text AS mailbox_action, NULL::text AS mailbox_move FROM uts.sync_primary_email($1, $2, $3, $4, $5, $6, $7, $8) AS result',
-        [
-          input.environment,
-          input.operationId,
-          input.subject,
-          input.primaryEmail,
-          input.actor,
-          input.workload,
-          input.sourceVersion,
-          input.revokeEmailAccess ?? false,
-        ],
+          ? sql`SELECT outcome, error, feed_entries, mailbox_action, mailbox_move FROM uts.sync_unconfirmed_mailbox_move(${args})`
+          : sql`SELECT outcome, error, feed_entries, NULL::text AS mailbox_action, NULL::text AS mailbox_move FROM uts.sync_primary_email(${args})`,
         EmailRowSchema
       );
       switch (row.outcome) {
@@ -784,17 +765,11 @@ export function identityStoreSubjects(
     },
 
     async syncCredentialRemoval({ request, environment, workload }) {
-      const row = await one(
-        'SELECT result.outcome, result.error, result.feed_entries FROM uts.sync_credential_removal($1, $2, $3, $4, $5, $6, $7) AS result',
-        [
-          environment,
-          request.operation_id,
-          request.subject,
-          JSON.stringify(request.credential),
-          request.actor,
-          workload,
-          request.source_version,
-        ],
+      const row = await guardedRow(
+        sql`SELECT outcome, error, feed_entries FROM uts.sync_credential_removal(
+          ${environment}, ${request.operation_id}, ${request.subject}, ${JSON.stringify(request.credential)}::jsonb,
+          ${request.actor}, ${workload}, ${request.source_version}
+        )`,
         CredentialRemovalRowSchema
       );
       return row.outcome === 'refused'
@@ -891,17 +866,11 @@ export function identityStoreSubjects(
             throw error;
           }
         }
-        return await one(
-          'SELECT result.*, $3::uuid AS intent_id FROM uts.prepare_authority_hold($1, $2, $3, $4, $5, $6, $7) AS result',
-          [
-            environment,
-            workload,
-            request.intent_id,
-            request.subject,
-            request.predecessor_version,
-            request.mutation_digest,
-            JSON.stringify(request.effects),
-          ],
+        return await guardedRow(
+          sql`SELECT result.*, ${request.intent_id}::uuid AS intent_id FROM uts.prepare_authority_hold(
+            ${environment}, ${workload}, ${request.intent_id}::uuid, ${request.subject},
+            ${request.predecessor_version}::bigint, ${request.mutation_digest}, ${JSON.stringify(request.effects)}::jsonb
+          ) AS result`,
           HoldRowSchema
         );
       }
@@ -942,9 +911,10 @@ export function identityStoreSubjects(
               });
         });
       }
-      return await one(
-        `SELECT result.*, $4::uuid AS intent_id FROM uts.resolve_authority_hold($1, $2, $3, $4, $5, $6) AS result`,
-        [environment, workload, action, request.intent_id, request.subject, request.batch_digest],
+      return await guardedRow(
+        sql`SELECT result.*, ${request.intent_id}::uuid AS intent_id FROM uts.resolve_authority_hold(
+          ${environment}, ${workload}, ${action}, ${request.intent_id}::uuid, ${request.subject}, ${request.batch_digest}
+        ) AS result`,
         HoldRowSchema
       );
     },
@@ -971,12 +941,18 @@ export function identityStoreSubjects(
     },
 
     async ackAppEvents(eventIds) {
-      const row = await one(
-        'SELECT uts.ack_app_account_events($1::uuid[]) AS acknowledged',
-        [eventIds],
-        CountSchema
-      );
-      return row.acknowledged;
+      if (eventIds.length > 100) {
+        throw new IdentityStoreError('permanent', {
+          sqlState: '22023',
+          constraint: undefined,
+          table: undefined,
+          systemCode: undefined,
+        });
+      }
+      return await store.transaction(async tx => {
+        const deleted = await tx.delete(appAccountEvents).where(inArray(appAccountEvents.eventId, eventIds));
+        return deleted.rowCount ?? 0;
+      });
     },
   };
 }

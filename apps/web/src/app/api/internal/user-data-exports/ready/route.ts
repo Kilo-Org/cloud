@@ -76,18 +76,13 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       if (!retainedLease) return NextResponse.json({ outcome: 'cancelled' });
       return NextResponse.json({ outcome: 'sent' });
     }
-    const retainedLease =
-      result.reason === 'neverbounce_rejected'
-        ? await markDelivery(executeDeliveryState, claimed.id, claimed.email_lease_token, 'failed')
-        : await markRetryableDelivery(executeDeliveryState, claimed.id, claimed.email_lease_token);
-    if (!retainedLease) return NextResponse.json({ outcome: 'cancelled' });
-    return NextResponse.json(
-      {
-        outcome:
-          result.reason === 'neverbounce_rejected' ? 'permanent_failure' : 'retryable_failure',
-      },
-      { status: result.reason === 'neverbounce_rejected' ? 422 : 503 }
+    const retainedLease = await markRetryableDelivery(
+      executeDeliveryState,
+      claimed.id,
+      claimed.email_lease_token
     );
+    if (!retainedLease) return NextResponse.json({ outcome: 'cancelled' });
+    return NextResponse.json({ outcome: 'retryable_failure' }, { status: 503 });
   } catch {
     const retainedLease = await markRetryableDelivery(
       executeDeliveryState,

@@ -2,11 +2,7 @@ import { TRPCError } from '@trpc/server';
 import { SUPPORT_EMAIL } from '@kilocode/app-shared/support';
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
-import {
-  getEmailVerificationRecipient,
-  sendViaMailgun,
-} from '@kilocode/web-shared/lib/email-mailgun';
-import { verifyEmail } from '@kilocode/web-shared/lib/email-neverbounce';
+import { sendViaMailgun } from '@kilocode/web-shared/lib/email-mailgun';
 import {
   subjects,
   creditsVars,
@@ -444,18 +440,6 @@ export const emailTestingRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ input, ctx }) => {
-      const verificationRecipient = getEmailVerificationRecipient(input.recipient);
-      if (verificationRecipient) {
-        const isSafeToSend = await verifyEmail(verificationRecipient);
-        if (!isSafeToSend) {
-          throw new TRPCError({
-            code: 'BAD_REQUEST',
-            message:
-              'Email blocked by NeverBounce verification. This address is invalid or disposable.',
-          });
-        }
-      }
-
       const vars = fixtureTemplateVars(input.template);
       const subject = subjects[input.template];
       const html = renderTemplate(input.template, {

@@ -10,11 +10,7 @@ import {
   type MagicLinkTokenWithPlaintext,
 } from '@kilocode/web-shared/lib/auth/magic-link-tokens';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
-import {
-  getEmailVerificationRecipient,
-  sendViaMailgun,
-} from '@kilocode/web-shared/lib/email-mailgun';
-import { verifyEmail } from '@kilocode/web-shared/lib/email-neverbounce';
+import { sendViaMailgun } from '@kilocode/web-shared/lib/email-mailgun';
 import { logExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { USER_DELETION_COMPLETION_HTML } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 
@@ -207,30 +203,16 @@ export function creditsVars(monthlyCreditsUsd: number): TemplateVars {
   };
 }
 
-export type SendResult =
-  | { sent: true }
-  | { sent: false; reason: 'neverbounce_rejected' | 'provider_not_configured' };
+export type SendResult = { sent: true } | { sent: false; reason: 'provider_not_configured' };
 
 type SendParams = {
   to: string;
   templateName: TemplateName;
   templateVars: TemplateVars;
   subjectOverride?: string;
-  /** Runs the address verifier without its diagnostics, which log the address and attach it to Sentry. */
-  suppressVerifierDiagnostics?: true;
 };
 
 export async function send(params: SendParams): Promise<SendResult> {
-  const verificationRecipient = getEmailVerificationRecipient(params.to);
-  if (verificationRecipient) {
-    const isSafeToSend = await verifyEmail(verificationRecipient, {
-      suppressDiagnostics: params.suppressVerifierDiagnostics === true,
-    });
-    if (!isSafeToSend) {
-      return { sent: false, reason: 'neverbounce_rejected' };
-    }
-  }
-
   const subject = params.subjectOverride ?? subjects[params.templateName];
   const html = renderTemplate(params.templateName, {
     ...params.templateVars,
@@ -440,17 +422,6 @@ function actorNoticeVars(request: SecurityNoticeRequest): TemplateVars {
 }
 
 /**
- * Sends an account-security notice. Its recipient address never reaches a log
- * or Sentry from here: the verifier runs without diagnostics, and the caller
- * reports only the returned reason when the notice is not sent.
- */
-function sendSecurityNotice(
-  params: Pick<SendParams, 'to' | 'templateName' | 'templateVars'>
-): Promise<SendResult> {
-  return send({ ...params, suppressVerifierDiagnostics: true });
-}
-
-/**
  * How a new sign-in method came onto the account. `added`: the owner linked a
  * method they can remove themselves. `sso_settled`: an enterprise SSO sign-in
  * settled onto the account; it replaced the account's other sign-in methods
@@ -502,7 +473,7 @@ export async function sendNewSignInMethodEmail(
   request: SecurityNoticeRequest
 ): Promise<SendResult> {
   const displayName = linkedIdentity.displayName?.trim();
-  return sendSecurityNotice({
+  return send({
     to: email,
     templateName: 'newSignInMethod',
     templateVars: {
@@ -521,7 +492,7 @@ export async function sendSignInMethodRemovedEmail(
   providerName: string,
   request: SecurityNoticeRequest
 ): Promise<SendResult> {
-  return sendSecurityNotice({
+  return send({
     to: email,
     templateName: 'signInMethodRemoved',
     templateVars: { ...securityNoticeVars(email, request), provider_name: providerName },
@@ -539,7 +510,7 @@ export async function sendPasskeyAddedEmail(
   passkeyName: string | null,
   request: SecurityNoticeRequest
 ): Promise<SendResult> {
-  return sendSecurityNotice({
+  return send({
     to: email,
     templateName: 'passkeyAdded',
     templateVars: {
@@ -554,7 +525,7 @@ export async function sendPasskeyRemovedEmail(
   passkeyName: string | null,
   request: SecurityNoticeRequest
 ): Promise<SendResult> {
-  return sendSecurityNotice({
+  return send({
     to: email,
     templateName: 'passkeyRemoved',
     templateVars: {
@@ -627,7 +598,7 @@ export async function sendDeviceSignInApprovedEmail(
   requester: { client: DeviceSignInRequester; ip: string | null },
   request: SecurityNoticeRequest
 ): Promise<SendResult> {
-  return sendSecurityNotice({
+  return send({
     to: email,
     templateName: 'deviceSignInApproved',
     templateVars: {
@@ -653,7 +624,7 @@ export async function sendApiKeyResetEmail(
   email: string,
   request: SecurityNoticeRequest
 ): Promise<SendResult> {
-  return sendSecurityNotice({
+  return send({
     to: email,
     templateName: 'apiKeyReset',
     templateVars: {
@@ -668,7 +639,7 @@ export async function sendBrowserSessionsRevokedEmail(
   email: string,
   request: SecurityNoticeRequest
 ): Promise<SendResult> {
-  return sendSecurityNotice({
+  return send({
     to: email,
     templateName: 'browserSessionsRevoked',
     templateVars: { ...securityNoticeVars(email, request), ...actorNoticeVars(request) },
@@ -681,7 +652,7 @@ export async function sendDeviceSessionRevokedEmail(
   revokedDevice: string | null,
   request: SecurityNoticeRequest
 ): Promise<SendResult> {
-  return sendSecurityNotice({
+  return send({
     to: email,
     templateName: 'deviceSessionRevoked',
     templateVars: {
@@ -695,7 +666,7 @@ export async function sendSignInResetBySupportEmail(
   email: string,
   request: SecurityNoticeRequest
 ): Promise<SendResult> {
-  return sendSecurityNotice({
+  return send({
     to: email,
     templateName: 'signInResetBySupport',
     templateVars: securityNoticeVars(email, request),
@@ -708,7 +679,7 @@ export async function sendNewSignInEmail(
   methodName: string | null,
   request: SecurityNoticeRequest
 ): Promise<SendResult> {
-  return sendSecurityNotice({
+  return send({
     to: email,
     templateName: 'newSignIn',
     templateVars: {
@@ -863,17 +834,17 @@ type SendSpendAlertEmailProps = {
 
 /**
  * Per-recipient outcome of one alert send, classified so the delivery outbox
- * can tell a permanent rejection from a transient failure. A `neverbounce`
- * rejection or an unconfigured provider never succeeds on a retry, so the row
- * must reach a terminal outcome instead of resending the alert to everyone
- * forever; a thrown provider error is the only retryable case.
+ * can tell a permanent failure from a transient one. An unconfigured provider
+ * never succeeds on a retry, so the row must reach a terminal outcome instead
+ * of resending the alert to everyone forever; a thrown provider error is the
+ * only retryable case.
  */
 export type SpendAlertEmailOutcome = {
   /** Recipients the provider accepted. Never send these again. */
   delivered: string[];
   /** Recipients whose send failed transiently and should be retried. */
   retryable: string[];
-  /** Recipients that can never receive this mail (rejected address, no provider). */
+  /** Recipients that can never receive this mail while the provider is unconfigured. */
   undeliverable: string[];
 };
 

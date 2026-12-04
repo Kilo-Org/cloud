@@ -249,25 +249,7 @@ describe('the UTS scope registry', () => {
     expect(credentialScopeCheck(scope, null)).toEqual({ status: 'not_pat_eligible' });
   });
 
-  it('allows first-party inference and PATs for the AI gateway scope', () => {
-    expect(KILO_GATEWAY_INFERENCE_SCOPE).toBe('kilo-gateway:inference');
-    const entry = utsScopeEntry(KILO_GATEWAY_INFERENCE_SCOPE);
-    expect(entry).toEqual({
-      audience: 'kilo-gateway',
-      maxLifetimeSeconds: 600,
-      allowedClients: ['kilo-cli', 'kilo-mobile', 'kilo-extension', 'kilo-web'],
-      subjects: { kind: 'any_user' },
-      thirdPartySafe: false,
-      stepUp: false,
-      patEligible: true,
-      privileged: false,
-      requiresSession: false,
-      requiresOrgClaim: false,
-      delegable: false,
-      issuance: 'grant',
-      delegatesTo: [],
-      consentText: null,
-    });
+  it('allows first-party inference, PATs and CIMD consent for the AI gateway scope', () => {
     expect(
       Object.entries(UTS_SCOPE_REGISTRY)
         .filter(([, entry]) => entry.audience === 'kilo-gateway' && entry.issuance === 'grant')
@@ -288,7 +270,7 @@ describe('the UTS scope registry', () => {
         { kind: 'third_party', clientId: 'https://client.example.com/oauth/client.json' },
         utsScopeEntry
       )
-    ).toBe(KILO_GATEWAY_INFERENCE_SCOPE);
+    ).toBeNull();
     // No organization is needed or added: a personal grant and an org-bound one both mint it, and
     // a PAT or an org bot key may carry it.
     expect(orgScopeRefusal([KILO_GATEWAY_INFERENCE_SCOPE], null, null, utsScopeEntry)).toBeNull();
@@ -688,6 +670,7 @@ describe('the UTS scope registry', () => {
       .filter(([, entry]) => entry.consentText !== null)
       .map(([scope]) => scope);
     expect(consentable).toEqual([
+      KILO_GATEWAY_INFERENCE_SCOPE,
       KILO_MCP_CATALOG_READ_SCOPE,
       KILO_MCP_CATALOG_INVOKE_SCOPE,
       KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,

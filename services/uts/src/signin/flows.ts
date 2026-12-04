@@ -488,9 +488,8 @@ export function logSignInOutcome(method: string, provider: string | null, outcom
 }
 
 /**
- * The end of a provider or SSO callback, shared by both: checks that the request carries the flow's
- * binder, asks the provider for the identity, and runs the one statement that consumes the flow
- * and signs in or links. Every answer clears the flow cookie.
+ * Provider and SSO callbacks verify the stored flow and browser binder before redeeming the code,
+ * then consume the matching flow atomically to sign in or link.
  */
 export async function finishFlow(
   request: Request,
@@ -513,19 +512,15 @@ export async function finishFlow(
     logSignInOutcome('flow', provider, 'no_binder');
     return withCleared(refusalPage('invalid_state', null));
   }
-  const secrets = await flowSecrets(binder);
   const binderHash = await sha256(binder);
   let flow;
-  if (resolve !== undefined) {
-    try {
-      flow = await methods.store(store => store.readFlow(stateHash, binderHash, provider));
-    } catch (error) {
-      return withCleared(
-        unavailablePage(classifyFailure(error, 'signin_flow_read') === 'retryable')
-      );
-    }
-    if (flow === null) return withCleared(refusalPage('invalid_state', null));
+  try {
+    flow = await methods.store(store => store.readFlow(stateHash, binderHash, provider));
+  } catch (error) {
+    return withCleared(unavailablePage(classifyFailure(error, 'signin_flow_read') === 'retryable'));
   }
+  if (flow === null) return withCleared(refusalPage('invalid_state', null));
+  const secrets = await flowSecrets(binder);
   const identity = await identityOf(secrets);
   if (identity.status === 'failed') {
     console.error(
@@ -541,7 +536,7 @@ export async function finishFlow(
   let expectedAccount: string | undefined;
   const proved = identity.identity;
   const email = proved.emailProven ? (proved.email ?? undefined) : undefined;
-  if (flow?.intent === 'sign_in' && resolve !== undefined) {
+  if (flow.intent === 'sign_in' && resolve !== undefined) {
     try {
       expectedAccount = await methods.store(store =>
         store.localSignInOwner(provider, proved.subject)

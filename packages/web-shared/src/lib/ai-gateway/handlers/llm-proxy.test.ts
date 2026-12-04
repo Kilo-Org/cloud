@@ -954,6 +954,118 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
       });
     });
 
+    it('serves inference to an authorized CIMD client, but not one whose grant ended', async () => {
+      await runWithDualMode(async () => {
+        const client_id = 'https://client.example.com/oauth/client.json';
+        const send = async (sid: string) => {
+          const bearer = await fixture.token({ ...target, sub: user.id, client_id, sid });
+          return handleLlmProxyRequest(
+            makeRequest(makeBody(model), { authorization: `Bearer ${bearer}` })
+          );
+        };
+        expect((await send(randomUUID())).status).toBe(200);
+        expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
+          kiloUserId: user.id,
+          organizationId: undefined,
+        });
+        expect((await send(revokedGrantId)).status).toBe(401);
+      });
+    });
+
+    it.each([false, true])('uses the signed CIMD org (header: %s)', async withHeader => {
+      await runWithDualMode(async () => {
+        const organizationId = randomUUID();
+        const pick = 'openai/gpt-4o';
+        const router: CustomRouterDefinition = {
+          id: randomUUID(),
+          ownerType: 'org',
+          ownerId: organizationId,
+          slug: 'fixture-private',
+          name: 'Private fixture',
+          baseRouter: 'efficient',
+          mode: 'best_accuracy',
+          entries: [{ kind: 'gateway', model: pick }],
+          defaultEntryKey: `gateway:${pick}`,
+        };
+        const autoModel = 'kilo-auto/org';
+        const customTarget = 'kilo-auto/custom/org/fixture-private';
+        mockedGetBalanceAndOrgSettings.mockResolvedValueOnce({
+          balance: 1000,
+          plan: 'enterprise',
+          settings: {
+            default_model: autoModel,
+            org_auto_model: {
+              routes: { code: customTarget },
+              fallback_model: 'kilo-auto/balanced',
+            },
+          },
+        });
+        mockedFindCustomRouter.mockResolvedValueOnce(router);
+        mockedFindDecisionPool.mockResolvedValueOnce({ router, aliasTargets: new Map() });
+        mockedFetchCustomRouterDecision.mockResolvedValueOnce({
+          kind: 'ok',
+          decision: {
+            model: pick,
+            entry: { kind: 'gateway', model: pick },
+            taskType: 'implementation',
+            subtaskType: 'feature_development',
+            source: 'benchmark',
+            tableVersion: 'fixture',
+            sticky: false,
+          },
+          costUsd: 0,
+        });
+        const { applyResolvedAutoModel: resolveAuto } = jest.requireActual<
+          typeof AutoModelResolution
+        >('@kilocode/web-shared/lib/ai-gateway/auto-model/resolution');
+        await mockedApplyResolvedAutoModel.withImplementation(resolveAuto, async () => {
+          const bearer = await fixture.token({
+            ...target,
+            sub: user.id,
+            client_id: 'https://client.example.com/oauth/client.json',
+            org: organizationId,
+          });
+          const response = await handleLlmProxyRequest(
+            makeRequest(makeBody(autoModel), {
+              authorization: `Bearer ${bearer}`,
+              ...(withHeader && { 'x-kilocode-organizationid': organizationId.toUpperCase() }),
+              'x-kilocode-mode': 'code',
+            })
+          );
+          expect(response.status).toBe(200);
+          expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
+            organizationId,
+            kiloUserId: user.id,
+          });
+          expect(mockedUpstreamRequest.mock.calls[0]?.[0].body.model).toBe(pick);
+        });
+      });
+    });
+
+    it.each([false, true])(
+      'refuses a CIMD request that names another payer (org-bound token: %s)',
+      async orgBound => {
+        await runWithDualMode(async () => {
+          const bearer = await fixture.token({
+            ...target,
+            sub: user.id,
+            client_id: 'https://client.example.com/oauth/client.json',
+            ...(orgBound && { org: randomUUID() }),
+          });
+          const response = await handleLlmProxyRequest(
+            makeRequest(makeBody(model), {
+              authorization: `Bearer ${bearer}`,
+              'x-kilocode-organizationid': randomUUID(),
+            })
+          );
+          expect(response.status).toBe(403);
+          await expect(response.json()).resolves.toMatchObject({ error: 'org_mismatch' });
+          expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+          expect(mockedAccountForMicrodollarUsage).not.toHaveBeenCalled();
+        });
+      }
+    );
+
     it('checks the balance and charges personal delegated inference to the subject', async () => {
       await runWithDualMode(async () => {
         mockedGetProvider.mockResolvedValue(

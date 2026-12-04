@@ -111,6 +111,7 @@ export async function gatewayAccountRateLimitRejection(
   try {
     if (
       gatewayBearer?.kind === 'uts' ||
+      gatewayBearer?.kind === 'uts-cimd' ||
       gatewayBearer?.kind === 'uts-ci' ||
       gatewayBearer?.kind === 'uts-watch' ||
       gatewayBearer?.kind === 'uts-ci-bot' ||

@@ -284,6 +284,45 @@ describe('provider routes', () => {
     expect(calls).toEqual([]);
   });
 
+  it.each([
+    ['unknown state', 'U'.repeat(43), 'B'.repeat(43), 'google'],
+    ['wrong binder', 'S'.repeat(43), 'W'.repeat(43), 'google'],
+    ['wrong provider', 'S'.repeat(43), 'B'.repeat(43), 'workos'],
+  ] as const)(
+    'checks the stored flow with %s before redeeming the code',
+    async (_, state, binder, provider) => {
+      const storedStateHash = await sha256('S'.repeat(43));
+      const storedBinderHash = await sha256('B'.repeat(43));
+      const readFlow = vi.fn<ProviderSignInStore['readFlow']>(async (stateHash, binderHash, p) =>
+        Buffer.from(stateHash).equals(storedStateHash) &&
+        Buffer.from(binderHash).equals(storedBinderHash) &&
+        p === 'google'
+          ? {
+              intent: 'sign_in',
+              returnTo: '/',
+              connection: null,
+              organization: null,
+              appOrganizationId: null,
+            }
+          : null
+      );
+      const { methods } = methodsWith({ readFlow });
+      const path = provider === 'workos' ? '/signin/sso/callback' : '/signin/oauth/google/callback';
+      const request = new Request(`${ISSUER}${path}?code=c&state=${state}`, {
+        headers: { Cookie: `${flowCookieName(await sha256(state))}=${binder}` },
+      });
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockRejectedValue(new Error('unexpected fetch'));
+      const response =
+        provider === 'workos'
+          ? await handleSsoRequest(request, path, methods)
+          : await handleProviderRequest(request, path, methods);
+      expect(response?.status).toBe(400);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    }
+  );
+
   it('starts a link only with a session cookie and a gate pass id', async () => {
     const { methods, calls } = methodsWith({});
     const response = await handleProviderRequest(
@@ -418,7 +457,16 @@ describe('provider routes', () => {
     const finish = async (result: CompleteFlowResult) =>
       await finishFlow(
         callback(),
-        methodsWith({ completeFlow: async () => result }).methods,
+        methodsWith({
+          readFlow: async () => ({
+            intent: 'sign_in',
+            returnTo: stored,
+            connection: null,
+            organization: null,
+            appOrganizationId: null,
+          }),
+          completeFlow: async () => result,
+        }).methods,
         'google',
         state,
         identity

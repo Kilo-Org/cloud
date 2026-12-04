@@ -51,6 +51,10 @@ jest.mock('@kilocode/web-shared/lib/redis', () => {
 });
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/openrouter', () => ({
   getEnhancedOpenRouterModels: jest.fn(),
+  buildAutoModelCatalogEntry: (model: { id: string; name: string }) => ({
+    id: model.id,
+    name: model.name,
+  }),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/direct-byok', () => ({
   getDirectByokModelsForUser: jest.fn(),
@@ -65,6 +69,14 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/byok', () => ({
 jest.mock('@kilocode/web-shared/lib/organizations/organization-models', () => ({
   getAvailableModelsForOrganization: jest.fn(),
 }));
+jest.mock('next/server', () => ({
+  ...jest.requireActual('next/server'),
+  connection: jest.fn(async () => undefined),
+}));
+jest.mock(
+  '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-snapshot.server',
+  () => ({ getModelsByProviderSnapshot: jest.fn() })
+);
 
 import { afterEach, beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
 import jwt from 'jsonwebtoken';
@@ -77,12 +89,15 @@ import { resolve } from 'node:path';
 import type { PatLookupBinding } from '@kilocode/uts-contracts';
 import { GET as models } from './models/route';
 import { GET as organizationModels } from './organizations/[id]/models/route';
+import { GET as modelsByProvider } from './models-by-provider/route';
+import { POST as validateModel } from './models/validate/route';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import {
   defineTestUserInsert,
   insertTestUser,
 } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
+  auto_routing_custom_routers,
   blacklisted_domains,
   kilocode_users,
   organization_memberships,
@@ -133,6 +148,9 @@ const { addUserByokAvailability, getUserByokProviderIds } = jest.requireMock(
 );
 const { getAvailableModelsForOrganization } = jest.requireMock(
   '@kilocode/web-shared/lib/organizations/organization-models'
+);
+const { getModelsByProviderSnapshot } = jest.requireMock(
+  '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-snapshot.server'
 );
 
 const publicCatalog = { data: [{ id: 'public/model' }] };
@@ -904,6 +922,69 @@ describe('gateway models audience authentication', () => {
       reason: 'pat_lookup_unavailable',
     });
     expect(malformed.retryAfter).not.toBeUndefined();
+  });
+
+  test('CIMD can list and validate the private models available to its account', async () => {
+    process.env.KILO_GATEWAY_BEARER_ACCEPT = 'legacy-and-uts';
+    const user = await insertTestUser();
+    await db.insert(auto_routing_custom_routers).values({
+      owned_by_user_id: user.id,
+      slug: 'fixture-private',
+      name: 'Private fixture',
+      base_router: 'efficient',
+      mode: 'best_accuracy',
+      entries: [{ kind: 'gateway', model: 'public/model' }],
+      default_entry_key: 'gateway:public/model',
+    });
+    const managed = { slug: 'managed', models: [{ slug: 'public/model' }] };
+    const byok = { slug: 'byok', byokOnly: true, models: [{ slug: 'private/byok' }] };
+    getModelsByProviderSnapshot.mockResolvedValue({
+      providers: [managed, byok],
+      total_providers: 2,
+      total_models: 2,
+    });
+    mockUtsTransport.mockReturnValue({
+      status: 'configured',
+      transport: {
+        ...fixture.transport({ available: true, list: emptyRevocationList() }),
+        scopeRegistry: (audience, scope) =>
+          audience === KILO_GATEWAY_AUDIENCE && scope === INFERENCE_SCOPE
+            ? { requiresSession: false, patEligible: true }
+            : null,
+      },
+    });
+    const privateModelIds = ['private/byok', 'kilo-auto/custom/fixture-private'];
+    const token = await fixture.token({
+      sub: user.id,
+      aud: KILO_GATEWAY_AUDIENCE,
+      scope: INFERENCE_SCOPE,
+      client_id: 'https://client.example.com/oauth/client.json',
+    });
+    const response = await modelsRequest(token);
+    expect(response.status).toBe(200);
+    expect((await response.json()).data.map((model: { id: string }) => model.id)).toEqual([
+      'public/model',
+      ...privateModelIds,
+    ]);
+    const providerResponse = await modelsByProvider(
+      new NextRequest('http://localhost/api/v1/models-by-provider', { headers: currentHeaders })
+    );
+    expect(providerResponse.status).toBe(200);
+    expect(await providerResponse.json()).toMatchObject({
+      providers: [managed, byok],
+      total_models: 2,
+    });
+    for (const modelId of privateModelIds) {
+      const answer = await validateModel(
+        new NextRequest('http://localhost/api/v1/models/validate', {
+          method: 'POST',
+          headers: currentHeaders,
+          body: JSON.stringify({ modelId }),
+        })
+      );
+      expect(answer.status).toBe(200);
+      expect(await answer.json()).toMatchObject({ valid: true });
+    }
   });
 
   test('Benchmark bot tokens reach only their own catalog, under a current direct membership', async () => {

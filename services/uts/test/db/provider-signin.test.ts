@@ -288,22 +288,22 @@ describe('provider sign-in', () => {
   });
 
   it('accepts a flow once, for its own provider and binder only', async () => {
+    const email = address();
+    const subject = randomUUID();
+    const accountId = await accountWithEmail(email);
+    await seedMethod(accountId, 'google', subject, email);
     const { flow } = await startFlow('google');
     expect((await complete(flow, {}, token())).result).toEqual({ outcome: 'invalid_state' });
-    // The failed attempt consumed the flow: the right binder now fails too.
-    expect((await complete(flow, { email: address(), emailProven: true })).result).toEqual({
+    expect((await complete({ ...flow, provider: 'github' }, { subject })).result).toEqual({
       outcome: 'invalid_state',
     });
-
-    const other = await startFlow('google');
-    expect(
-      (
-        await complete(
-          { ...other.flow, provider: 'github' },
-          { email: address(), emailProven: true }
-        )
-      ).result
-    ).toEqual({ outcome: 'invalid_state' });
+    expect((await complete(flow, { subject })).result).toMatchObject({
+      outcome: 'signed_in',
+      signedIn: { accountId },
+    });
+    expect((await complete(flow, { subject })).result).toEqual({
+      outcome: 'invalid_state',
+    });
 
     const expired = await startFlow('google');
     await owner.query(

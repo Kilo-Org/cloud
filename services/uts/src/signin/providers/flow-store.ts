@@ -89,6 +89,16 @@ export async function startFlow(tx: UtsDb, input: StartFlowInput): Promise<Start
   return { outcome: 'started', workosConnectionId: connection?.externalId ?? null };
 }
 
+function liveFlow(state: Uint8Array, binder: Uint8Array, provider: CompleteFlowInput['provider']) {
+  return and(
+    eq(f.stateHash, bytes(state)),
+    eq(f.binderHash, bytes(binder)),
+    eq(f.provider, provider),
+    eq(f.status, 'issued'),
+    gt(f.expiresAt, now)
+  );
+}
+
 export async function readFlow(
   db: UtsDb,
   state: Uint8Array,
@@ -108,15 +118,7 @@ export async function readFlow(
       ssoConnections,
       and(eq(ssoConnections.id, f.ssoConnectionId), eq(ssoConnections.status, 'active'))
     )
-    .where(
-      and(
-        eq(f.stateHash, bytes(state)),
-        eq(f.binderHash, bytes(binder)),
-        eq(f.provider, provider),
-        eq(f.status, 'issued'),
-        gt(f.expiresAt, now)
-      )
-    );
+    .where(liveFlow(state, binder, provider));
   return flow ?? null;
 }
 
@@ -134,21 +136,17 @@ export async function completeFlow(
     identity.emailProven,
     input.sessionTokenHash
   );
-  const stateHash = bytes(input.stateHash);
-  const binderHash = bytes(input.binderHash);
   const verifiedEmail = identity.emailProven || provider === 'workos' ? identity.email : null;
   const [flow] = await tx
     .update(f)
     .set({
       status: 'consumed',
       consumedAt: now,
-      methodProofHash: sql`case when ${f.intent} = 'link' and ${f.provider} = ${provider} and ${f.binderHash} = ${binderHash}
+      methodProofHash: sql`case when ${f.intent} = 'link'
         then sha256(convert_to(jsonb_build_array(${identity.subject}::text, ${verifiedEmail}::text)::text, 'UTF8')) end`,
     })
-    .where(and(eq(f.stateHash, stateHash), eq(f.status, 'issued'), gt(f.expiresAt, now)))
+    .where(liveFlow(input.stateHash, input.binderHash, provider))
     .returning({
-      provider: f.provider,
-      binderHash: f.binderHash,
       connectionId: f.ssoConnectionId,
       returnTo: f.returnTo,
       intent: f.intent,
@@ -156,8 +154,7 @@ export async function completeFlow(
       gatePassId: f.gatePassId,
       activation: f.selectedSsoActivation,
     });
-  if (!flow || flow.provider !== provider || !flow.binderHash.equals(input.binderHash))
-    return { outcome: 'invalid_state' };
+  if (!flow) return { outcome: 'invalid_state' };
 
   const { returnTo } = flow;
   let activation: string | null = null;
@@ -249,7 +246,7 @@ export async function completeFlow(
         ssoConnectionId: flow.connectionId,
         gatePassId: pass.id,
       },
-      stateHash
+      input.stateHash
     );
     return { outcome: 'linked', returnTo };
   }

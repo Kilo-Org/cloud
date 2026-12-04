@@ -17,6 +17,7 @@ import {
   KILO_WEB_CLIENT_ID,
   UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
   UTS_RUNTIME_DELEGATION_ACTOR,
+  THIRD_PARTY_CLIENTS,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { isBenchmarkBotGrant } from '../../user/benchmark-bot-grant';
@@ -391,10 +392,16 @@ export async function decideGatewayUtsAccess(
     }
     return { kind: 'uts-ci', subject, organizationId: payerOrganizationId } as const;
   }
-  if (!scopeEntry || (actor === null && !scopeEntry.allowedClients.includes(clientId))) {
+  // The issuer's canonical HTTPS client IDs name consent-based CIMD clients.
+  const cimd = actor === null && clientId.startsWith('https://');
+  if (
+    !scopeEntry ||
+    (actor === null && !scopeEntry.allowedClients.includes(cimd ? THIRD_PARTY_CLIENTS : clientId))
+  ) {
     return insufficientScope('client_not_allowed');
   }
   if (claims.exp - claims.iat > scopeEntry.maxLifetimeSeconds) return insufficientScope('lifetime');
+  if (cimd) return { kind: 'uts-cimd', subject, organizationId: org } as const;
   if (actor === null && org !== null) {
     return { kind: 'refused', status: 403, error: 'org_mismatch', reason: 'org_in_token' } as const;
   }

@@ -99,9 +99,11 @@ import {
   spend_alert_deliveries,
   user_data_export_object_deletions,
   security_advisor_scans,
-  enkrypt_usage,
+  ENKRYPT_USAGE_NO_DIMENSION_ID,
+  enkrypt_usage_v2,
   enkrypt_usage_decision,
-  api_kind,
+  enkrypt_usage_guardrail,
+  usage_session,
   credit_campaigns,
   agent_environment_profiles,
   agent_environment_profile_mcp_servers,
@@ -477,7 +479,7 @@ describe('User', () => {
     await db.delete(platform_integrations);
     await db.delete(github_app_installations);
     await db.delete(byoc_connections);
-    await db.delete(enkrypt_usage);
+    await db.delete(enkrypt_usage_v2);
     await db.delete(support_access_grant_events);
     await db.delete(support_access_grants);
     await db.delete(organizations);
@@ -8432,15 +8434,10 @@ describe('User', () => {
       expect(scans[0].findings_critical).toBe(1);
     });
 
-    it('should retain enkrypt_usage billing rows and attribution when the user is soft-deleted', async () => {
+    it('should retain enkrypt_usage_v2 billing rows and attribution when the user is soft-deleted', async () => {
       const user = await insertTestUser({ id: `oauth/${randomUUID()}` });
       const otherUser = await insertTestUser();
       const organization = await createTestOrganization('Enkrypt usage retention', otherUser.id, 0);
-      const [apiKind] = await db
-        .insert(api_kind)
-        .values({ api_kind: 'chat_completions' })
-        .onConflictDoUpdate({ target: api_kind.api_kind, set: { api_kind: 'chat_completions' } })
-        .returning();
       const [decision] = await db
         .insert(enkrypt_usage_decision)
         .values({ decision: 'allowed' })
@@ -8449,29 +8446,64 @@ describe('User', () => {
           set: { decision: 'allowed' },
         })
         .returning();
-      if (!apiKind || !decision) throw new Error('Failed to create Enkrypt usage dimensions');
+      const [guardrail] = await db
+        .insert(enkrypt_usage_guardrail)
+        .values({ guardrail: 'input' })
+        .onConflictDoUpdate({
+          target: enkrypt_usage_guardrail.guardrail,
+          set: { guardrail: 'input' },
+        })
+        .returning();
+      const sessions = await db
+        .insert(usage_session)
+        .values([
+          { session_id: `deleted-user-session-${randomUUID()}` },
+          { session_id: `retained-user-session-${randomUUID()}` },
+        ])
+        .returning();
+      if (!decision || !guardrail || sessions.length !== 2) {
+        throw new Error('Failed to create Enkrypt usage dimensions');
+      }
 
       const usageFields = {
-        organization_id: organization.id,
-        api_kind_id: apiKind.api_kind_id,
+        organization_numeric_id: organization.organization_numeric_id,
+        requested_model_id: ENKRYPT_USAGE_NO_DIMENSION_ID,
+        project_id: ENKRYPT_USAGE_NO_DIMENSION_ID,
         decision_id: decision.decision_id,
+        guardrail_id: guardrail.guardrail_id,
+        fired_detector_ids: [],
         enkrypt_credits_cost: 1.5,
         charged_microdollars: 15_000,
-        added_latency_ms: 42,
+        latency_ms: 42,
+        scanned_characters: 1_000,
       };
       const originalRows = await db
-        .insert(enkrypt_usage)
+        .insert(enkrypt_usage_v2)
         .values([
-          { ...usageFields, kilo_user_id: user.id, session_id: 'deleted-user-session' },
           {
             ...usageFields,
-            kilo_user_id: user.id,
-            session_id: null,
-            enkrypt_credits_cost: null,
-            charged_microdollars: 0,
-            added_latency_ms: null,
+            id: randomUUID(),
+            microdollar_usage_id: randomUUID(),
+            user_numeric_id: user.user_numeric_id,
+            session_numeric_id: sessions[0].session_numeric_id,
           },
-          { ...usageFields, kilo_user_id: otherUser.id, session_id: 'retained-user-session' },
+          {
+            ...usageFields,
+            id: randomUUID(),
+            microdollar_usage_id: randomUUID(),
+            user_numeric_id: user.user_numeric_id,
+            session_numeric_id: ENKRYPT_USAGE_NO_DIMENSION_ID,
+            enkrypt_credits_cost: 0,
+            charged_microdollars: 0,
+            latency_ms: 0,
+          },
+          {
+            ...usageFields,
+            id: randomUUID(),
+            microdollar_usage_id: randomUUID(),
+            user_numeric_id: otherUser.user_numeric_id,
+            session_numeric_id: sessions[1].session_numeric_id,
+          },
         ])
         .returning();
 
@@ -8479,10 +8511,10 @@ describe('User', () => {
 
       const retainedRows = await db
         .select()
-        .from(enkrypt_usage)
+        .from(enkrypt_usage_v2)
         .where(
           inArray(
-            enkrypt_usage.id,
+            enkrypt_usage_v2.id,
             originalRows.map(row => row.id)
           )
         );
@@ -8490,6 +8522,8 @@ describe('User', () => {
       for (const originalRow of originalRows) {
         expect(retainedRows.find(row => row.id === originalRow.id)).toEqual(originalRow);
       }
+      const softDeletedUser = await findUserById(user.id);
+      expect(softDeletedUser?.user_numeric_id).toBe(user.user_numeric_id);
     });
 
     it('should preserve credit transactions and creator attribution', async () => {

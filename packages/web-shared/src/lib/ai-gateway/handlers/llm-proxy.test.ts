@@ -9068,6 +9068,52 @@ describe('Enkrypt output guardrail', () => {
     expect(callCounts).toBe(2);
   });
 
+  it('gives the input and output guardrail scans the lowercased requested model and the normalized project', async () => {
+    mockRedisValues.clear();
+    const settings = outputGuardrailSettings('block');
+    setOrganization({
+      ...settings,
+      enkrypt: { ...settings.enkrypt, input_guardrail: { enabled: true } },
+    });
+    enkryptAnswers(nothingDetected);
+
+    const response = await handleLlmProxyRequest(
+      makeRequest(
+        { ...requests.chat_completions.body, model: 'OpenAI/GPT-4o', stream: false },
+        { 'X-KiloCode-ProjectId': 'https://github.com/Kilo-Org/cloud.git' }
+      )
+    );
+
+    expect(response.status).toBe(200);
+    await response.text();
+    await runAfterTasks();
+
+    const usageId = mockedAccountForMicrodollarUsage.mock.calls[0]?.[1].usageId;
+    expect(mockedRecordEnkryptUsage.mock.calls).toEqual(
+      expect.arrayContaining([
+        [
+          expect.objectContaining({
+            microdollarUsageId: usageId,
+            requestedModel: 'openai/gpt-4o',
+            projectId: 'cloud',
+          }),
+        ],
+      ])
+    );
+    expect(
+      mockedRecordEnkryptUsage.mock.calls.map(([record]) => [
+        record.guardrail ?? 'input',
+        record.requestedModel,
+        record.projectId,
+      ])
+    ).toEqual(
+      expect.arrayContaining([
+        ['input', 'openai/gpt-4o', 'cloud'],
+        ['output', 'openai/gpt-4o', 'cloud'],
+      ])
+    );
+  });
+
   it.each(cases)(
     'replaces a blocked $kind response (stream: $stream) with a rejection',
     async ({ kind, stream }) => {

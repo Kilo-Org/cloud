@@ -203,6 +203,9 @@ const blockingPiiWithLogOnlyToxicity = detectors({
 function request(apiKind: GatewayChatApiKind = 'chat_completions') {
   return {
     sessionId: 'ses_output',
+    microdollarUsageId: '00000000-0000-4000-8000-000000000005',
+    requestedModel: 'anthropic/claude-sonnet-4.5',
+    projectId: 'https://github.com/Kilo-Org/cloud.git',
     organizationId: 'org-1',
     kiloUserId: 'oauth/google:123',
     apiKind,
@@ -224,10 +227,11 @@ function usageRecord(overrides: Record<string, unknown>) {
     organizationId: 'org-1',
     kiloUserId: 'oauth/google:123',
     sessionId: 'ses_output',
-    apiKind: 'chat_completions',
+    microdollarUsageId: '00000000-0000-4000-8000-000000000005',
+    requestedModel: 'anthropic/claude-sonnet-4.5',
+    projectId: 'https://github.com/Kilo-Org/cloud.git',
     guardrail: 'output',
     scannedCharacters: MODEL_OUTPUT.length,
-    totalCharacters: MODEL_OUTPUT.length,
     ...overrides,
   };
 }
@@ -577,7 +581,6 @@ describe('guardEnkryptOutput', () => {
       expect(mockedRecordUsage.mock.calls).toEqual([
         [
           usageRecord({
-            apiKind: 'messages',
             decision: 'allowed',
             creditsCost: 2,
             addedLatencyMs: expect.any(Number),
@@ -1286,7 +1289,6 @@ describe('guardEnkryptOutput', () => {
       expect(mockedRecordUsage.mock.calls).toEqual([
         [
           usageRecord({
-            apiKind: 'responses',
             decision: 'blocked',
             creditsCost: 2,
             addedLatencyMs: expect.any(Number),

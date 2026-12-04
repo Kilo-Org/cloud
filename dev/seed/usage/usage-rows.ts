@@ -4,6 +4,8 @@ import {
   auto_model,
   feature,
   kilocode_users,
+  microdollar_usage,
+  microdollar_usage_metadata,
   mode,
   organization_memberships,
   organization_user_limits,
@@ -14,7 +16,7 @@ import {
   usage_project,
   usage_provider,
 } from '@kilocode/db/schema';
-import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
 
 import type { SeedResult } from '../index';
 import { assertLocalSeedDatabase, getSeedDb } from '../lib/db';
@@ -50,6 +52,8 @@ function printUsage(): void {
   console.log('It also creates the two organizations the organization screens need:');
   console.log(`  - ${OWNER_ORGANIZATION_NAME}: the caller owns it and it is a sales demo, so`);
   console.log('    the members screen pairs each spend with its daily limit, as web does.');
+  console.log('    The rollups leave sales demo usage out and the dashboard reads it raw, so');
+  console.log('    its usage is written to microdollar_usage instead of usage_hourly.');
   console.log(`  - ${MEMBER_ORGANIZATION_NAME}: the caller is a plain member, so the usage`);
   console.log('    screen reads their own usage and the members screen shows limits only.');
   console.log('Writes only local rows; never calls a provider.');
@@ -410,10 +414,18 @@ const TRAFFIC = [
 /** One account's slice of the usage: who it belongs to and how busy it is. */
 type Scope = {
   name: string;
+  userId: string;
   userNumericId: number;
+  organizationId: string | null;
   organizationNumericId: number | null;
   intensity: number;
   benchmarks: boolean;
+  /**
+   * The scope is in a sales demo organization. The hourly rollup leaves sales
+   * demo usage out and the usage dashboard reads it raw, so its usage is
+   * written to microdollar_usage instead of usage_hourly.
+   */
+  salesDemo: boolean;
 };
 
 /** Weekday working hours are busy, evenings quiet, nights and weekends mostly empty. */
@@ -600,13 +612,16 @@ function rowFor(
   } satisfies UsageHourlyInsert;
 }
 
+/** An hour of one kind of traffic in one scope, as a rollup row. */
+type GeneratedRow = { row: UsageHourlyInsert; traffic: Traffic; scope: Scope };
+
 function generateRows(input: {
   scopes: Scope[];
   ids: DimensionIds;
   fromMs: number;
   toMs: number;
-}): UsageHourlyInsert[] {
-  const rows: UsageHourlyInsert[] = [];
+}): GeneratedRow[] {
+  const rows: GeneratedRow[] = [];
   for (const scope of input.scopes) {
     const random = createRandom(`usage-rows:${scope.name}`);
     const pool = TRAFFIC.filter(item => scope.benchmarks || item.benchmark !== true);
@@ -615,11 +630,81 @@ function generateRows(input: {
       const count = Math.min(6, Math.round(activity * scope.intensity * random() * 5));
       const hour = new Date(hourMs).toISOString();
       for (const traffic of pickTraffic(pool, count, random)) {
-        rows.push(rowFor(traffic, scope, hour, activity, input.ids, random));
+        rows.push({
+          row: rowFor(traffic, scope, hour, activity, input.ids, random),
+          traffic,
+          scope,
+        });
       }
     }
   }
   return rows;
+}
+
+/** `total` split into `count` whole parts that sum to it, the larger ones first. */
+function splitEvenly(total: number, count: number): number[] {
+  const base = Math.floor(total / count);
+  const extra = total - base * count;
+  return Array.from({ length: count }, (_, index) => base + (index < extra ? 1 : 0));
+}
+
+/**
+ * Writes a rollup row as the `request_count` usage requests it sums, spread
+ * over its hour, so the usage dashboard's raw read of a sales demo
+ * organization gives the same totals the row does. The first `error_count`
+ * requests fail, the last `cancelled_count` are cancelled, and the first
+ * `latency_count` carry a latency and generation time.
+ */
+async function insertRawUsage(rows: GeneratedRow[]): Promise<number> {
+  const db = getSeedDb();
+  const usageValues: SQL[] = [];
+  const metadataValues: SQL[] = [];
+  for (const { row, traffic, scope } of rows) {
+    const requests = row.request_count;
+    const hourMs = Date.parse(row.hour);
+    const parts = (total: number) => splitEvenly(total, requests);
+    const inputTokens = parts(row.input_tokens);
+    const outputTokens = parts(row.output_tokens);
+    const cacheWriteTokens = parts(row.cache_write_tokens);
+    const cacheHitTokens = parts(row.cache_hit_tokens);
+    const costs = parts(row.cost_microdollars);
+    const marketCosts = parts(row.market_cost_microdollars);
+    const latencies = splitEvenly(row.latency_ms_sum, row.latency_count);
+    const generationTimes = splitEvenly(row.generation_time_ms_sum, row.generation_time_count);
+    for (let index = 0; index < requests; index++) {
+      const id = fixtureUuid(`${scope.name}:${row.hour}:${TRAFFIC.indexOf(traffic)}:${index}`);
+      const createdAt = new Date(
+        hourMs + Math.floor(((index + 0.5) * HOUR_MS) / requests)
+      ).toISOString();
+      const measured = index < row.latency_count;
+      usageValues.push(
+        sql`(${id}::uuid, ${scope.userId}, ${scope.organizationId}::uuid, ${costs[index]}::bigint, ${inputTokens[index]}::bigint, ${outputTokens[index]}::bigint, ${cacheWriteTokens[index]}::bigint, ${cacheHitTokens[index]}::bigint, ${createdAt}::timestamptz, ${traffic.provider}, ${traffic.model}, ${traffic.requestedModel ?? traffic.model}, ${index < row.error_count}::boolean, ${traffic.inferenceProvider}, ${traffic.project})`
+      );
+      metadataValues.push(
+        sql`(${id}::uuid, ${createdAt}::timestamptz, ${`dev-seed:${id}`}, ${row.feature_id ?? null}::integer, ${row.mode_id ?? null}::integer, ${row.auto_model_id ?? null}::integer, ${row.is_user_byok}::boolean, ${row.is_free}::boolean, ${index >= requests - row.cancelled_count}::boolean, ${measured ? latencies[index] : null}::real, ${measured ? generationTimes[index] : null}::real, ${marketCosts[index]}::bigint)`
+      );
+    }
+  }
+  // A Drizzle insert names every column the schema declares, including retired ones a later
+  // migration drops, so these inserts name their columns explicitly, as the sales demo seeder does.
+  for (let index = 0; index < usageValues.length; index += INSERT_BATCH_SIZE) {
+    await db.execute(sql`
+      INSERT INTO ${microdollar_usage} (
+        id, kilo_user_id, organization_id, cost, input_tokens, output_tokens, cache_write_tokens,
+        cache_hit_tokens, created_at, provider, model, requested_model, has_error,
+        inference_provider, project_id
+      )
+      VALUES ${sql.join(usageValues.slice(index, index + INSERT_BATCH_SIZE), sql`, `)}
+    `);
+    await db.execute(sql`
+      INSERT INTO ${microdollar_usage_metadata} (
+        id, created_at, message_id, feature_id, mode_id, auto_model_id, is_user_byok, is_free,
+        cancelled, latency, generation_time, market_cost
+      )
+      VALUES ${sql.join(metadataValues.slice(index, index + INSERT_BATCH_SIZE), sql`, `)}
+    `);
+  }
+  return usageValues.length;
 }
 
 /**
@@ -929,6 +1014,9 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
   const scopes: Scope[] = [
     {
       name: `${email}:personal`,
+      userId,
+      organizationId: null,
+      salesDemo: false,
       userNumericId: callerNumericId,
       organizationNumericId: null,
       intensity: 1,
@@ -936,6 +1024,9 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
     },
     {
       name: `${email}:owner-org`,
+      userId,
+      organizationId: ownerOrganizationId,
+      salesDemo: true,
       userNumericId: callerNumericId,
       organizationNumericId: ownerOrganizationNumericId,
       intensity: 1.4,
@@ -943,6 +1034,9 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
     },
     {
       name: `${email}:member-org`,
+      userId,
+      organizationId: memberOrganizationId,
+      salesDemo: false,
       userNumericId: callerNumericId,
       organizationNumericId: memberOrganizationNumericId,
       intensity: 0.6,
@@ -950,6 +1044,9 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
     },
     {
       name: `${email}:owner-org-member`,
+      userId: memberUserId,
+      organizationId: ownerOrganizationId,
+      salesDemo: true,
       userNumericId: memberNumericId,
       organizationNumericId: ownerOrganizationNumericId,
       intensity: 0.35,
@@ -959,7 +1056,8 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
 
   const partitions = await ensureMonthlyPartitions(USAGE_HOURLY_START_MS, lastHourMs);
   const ids = await resolveDimensionIds();
-  const rows = generateRows({ scopes, ids, fromMs: usageFromMs, toMs: lastHourMs });
+  const generated = generateRows({ scopes, ids, fromMs: usageFromMs, toMs: lastHourMs });
+  const rows = generated.filter(entry => !entry.scope.salesDemo).map(entry => entry.row);
 
   const db = getSeedDb();
   const rangeStart = new Date(USAGE_HOURLY_START_MS).toISOString();
@@ -989,6 +1087,20 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
     await db.insert(usage_hourly).values(rows.slice(index, index + INSERT_BATCH_SIZE));
   }
 
+  // The sales demo organization is only written by this fixture, so all of its raw usage is
+  // the earlier seed's.
+  const demoUsageIds = db
+    .select({ id: microdollar_usage.id })
+    .from(microdollar_usage)
+    .where(eq(microdollar_usage.organization_id, ownerOrganizationId));
+  await db
+    .delete(microdollar_usage_metadata)
+    .where(inArray(microdollar_usage_metadata.id, demoUsageIds));
+  await db
+    .delete(microdollar_usage)
+    .where(eq(microdollar_usage.organization_id, ownerOrganizationId));
+  const rawUsageRows = await insertRawUsage(generated.filter(entry => entry.scope.salesDemo));
+
   // Every hour from the rollup start is recorded, empty ones included, so the dashboard
   // sees unbroken coverage. `rows` is the table's real count for the hour, which keeps
   // rows the rollup built for other accounts counted.
@@ -1017,6 +1129,9 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
     `Rollup rows: ${rows.length} (usage from ${new Date(usageFromMs).toISOString()}); hours ${rangeStart} to ${rangeEnd} are recorded as built.`
   );
   console.log(
+    `Sales demo usage: ${rawUsageRows} microdollar_usage requests in ${OWNER_ORGANIZATION_NAME}, which the dashboard reads raw.`
+  );
+  console.log(
     `usage_daily: ${daysBuilt} days rebuilt from usage_hourly; every day with all 24 hours recorded is built.`
   );
   console.log(
@@ -1032,6 +1147,7 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
     days,
     memberUserId,
     usageHourlyRows: rows.length,
+    microdollarUsageRows: rawUsageRows,
     hoursRecorded,
     usageDailyDaysBuilt: daysBuilt,
     partitions,

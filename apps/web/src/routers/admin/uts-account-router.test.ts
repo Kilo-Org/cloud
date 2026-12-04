@@ -70,6 +70,19 @@ describe('retireUtsOnlyAccount', () => {
     expect(retireAccount).not.toHaveBeenCalled();
   });
 
+  it('refuses an id in the UTS form that names a Web account, without calling UTS', async () => {
+    const base32 = 'abcdefghijklmnopqrstuvwxyz234567';
+    const id = `uts_${Array.from(crypto.getRandomValues(new Uint8Array(26)), byte => base32[byte % 32]).join('')}`;
+    await insertTestUser({ id });
+    await withEnforcedAdminNetwork(async () => {
+      const { caller } = await superadminCaller();
+      await expect(
+        caller.admin.utsAccount.retireUtsOnlyAccount({ userId: id })
+      ).rejects.toMatchObject({ code: 'CONFLICT' });
+    });
+    expect(retireAccount).not.toHaveBeenCalled();
+  });
+
   it.each([
     [{ outcome: 'applied' as const }, { outcome: 'applied' }],
     [{ outcome: 'already_applied' as const }, { outcome: 'already_applied' }],

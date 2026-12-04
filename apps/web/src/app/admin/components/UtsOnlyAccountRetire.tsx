@@ -8,9 +8,9 @@ import { useTRPC } from '@/lib/trpc/utils';
 import { useAdminPermissions } from '@/app/admin/useAdminPermissions';
 
 const OUTCOME_TEXT = {
-  applied: 'UTS deleted the account and wrote its tombstone.',
-  already_applied: 'This account was already deleted.',
-  no_subject: 'UTS has no account with this ID; it recorded a tombstone.',
+  applied: 'UTS deleted the account and wrote its tombstone:',
+  already_applied: 'This account was already deleted:',
+  no_subject: 'UTS has no account with this ID and recorded a tombstone:',
 } as const;
 
 export function UtsOnlyAccountRetire() {
@@ -34,7 +34,10 @@ export function UtsOnlyAccountRetire() {
           aria-label="UTS account ID"
           placeholder="uts_..."
           value={userId}
-          onChange={event => setUserId(event.target.value.trim())}
+          onChange={event => {
+            retire.reset();
+            setUserId(event.target.value.trim());
+          }}
         />
         <Button
           variant="destructive"
@@ -49,7 +52,7 @@ export function UtsOnlyAccountRetire() {
         </Button>
       </div>
       <div role="status">
-        {retire.data && OUTCOME_TEXT[retire.data.outcome]}
+        {retire.isSuccess && `${OUTCOME_TEXT[retire.data.outcome]} ${retire.variables.userId}`}
         {retire.error?.message}
       </div>
     </section>

@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { UTS_CREATED_ACCOUNT_ID } from '@kilocode/uts-contracts';
 import { assertPrivilegedPermission } from '@/lib/admin/require-privileged-actor';
 import { setAdminAuditTarget } from '@kilocode/web-shared/lib/admin/admin-action-audit';
+import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import {
   isUtsAccountCanary,
@@ -107,6 +108,12 @@ export const adminUtsAccountRouter = createTRPCRouter({
           code: 'BAD_REQUEST',
           message:
             'Only an account that UTS created (uts_ followed by 26 characters) can be retired.',
+        });
+      }
+      if ((await findUserById(input.userId)) !== undefined) {
+        throw new TRPCError({
+          code: 'CONFLICT',
+          message: 'A Web account has this ID; delete it through the Web account deletion.',
         });
       }
       setAdminAuditTarget({ type: 'user', id: input.userId });

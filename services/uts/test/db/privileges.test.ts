@@ -138,6 +138,24 @@ const UPDATE_COLUMN: Partial<Record<string, string>> = {
   web_authority_readiness: 'fresh_until',
 };
 
+const SSO_COLUMN_GRANTS = {
+  sso_connections: {
+    INSERT: ['org_id', 'workos_connection_id', 'workos_organization_id'],
+    UPDATE: ['org_id', 'workos_organization_id', 'status', 'updated_at'],
+  },
+  sso_domains: { INSERT: ['org_id', 'domain', 'status', 'verified_at'] },
+  org_sso_policies: {
+    INSERT: ['org_id', 'enforcement', 'event_version', 'updated_at'],
+    UPDATE: ['enforcement', 'event_version', 'updated_at'],
+  },
+  web_organization_authority_holds: { UPDATE: ['state', 'effect'] },
+  subject_operations: {
+    SELECT: ['operation_id', 'operation', 'target', 'feed_entries'],
+    INSERT: ['operation_id', 'operation', 'target', 'source_version', 'expires_at', 'feed_entries'],
+  },
+  authority_holds: { SELECT: ['subject', 'state'] },
+};
+
 let db: TestDatabase;
 let todayPartition: string;
 
@@ -450,7 +468,7 @@ describe.each(['uts_app_a', 'uts_app_b'] as const)('app login %s', login => {
     );
   });
 
-  it.each(FUNCTION_WRITTEN_TABLES.filter(table => table !== 'third_party_clients'))(
+  it.each(FUNCTION_WRITTEN_TABLES.filter(table => table !== 'third_party_clients' && !(table in SSO_COLUMN_GRANTS)))(
     'cannot write outside the granted columns of uts.%s',
     async table => {
       const app = await db.connect(login);
@@ -737,6 +755,14 @@ describe('table privileges', () => {
       ...['kind', 'subject_id', 'feed_expires_at'].map(column =>
         app(`uts.revocations(${column})`, 'INSERT')
       ),
+      ...Object.entries(SSO_COLUMN_GRANTS).flatMap(([table, grants]) =>
+        Object.entries(grants).flatMap(([privilege, columns]) =>
+          columns.map(column => app(`uts.${table}(${column})`, privilege))
+        )
+      ),
+      app('uts.sso_domains', 'DELETE'),
+      ...['SELECT', 'INSERT'].map(privilege => app('uts.web_organization_authority_holds', privilege)),
+      ...['SELECT', 'INSERT', 'DELETE'].map(privilege => app('uts.web_organization_authority_domains', privilege)),
       ...views.rows.map(view => ({
         grantee: 'uts_reader',
         relation: `uts_read.${view.relname}`,
@@ -834,6 +860,7 @@ describe('functions', () => {
       { routine: 'live_feed_entries', grantee: 'uts_app' },
       { routine: 'live_feed_entries_of_refresh_token', grantee: 'uts_app' },
       { routine: 'live_mobile_grants', grantee: 'uts_app' },
+      { routine: 'lock_live_selected_sso', grantee: 'uts_app' },
       { routine: 'lookup_bot_key', grantee: 'uts_pat' },
       { routine: 'lookup_pat', grantee: 'uts_pat' },
       { routine: 'maintain_attestation_rows', grantee: 'uts_app' },

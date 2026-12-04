@@ -1346,5 +1346,29 @@ describe('deployment lists', () => {
     ).toEqual([
       'PENDING_STS_BINDINGS lists pages-dev (services/pages/wrangler.jsonc), which has no worker-binding policy',
     ]);
+    // An entry whose config moved or was renamed keeps no waiver: the named file must deploy as
+    // the policy's workload.
+    const hint =
+      'policy pages-dev has no config here that binds STS as pages-dev; list it in EXTERNAL_WORKLOADS if another repository holds its config';
+    expect(workerBindingPolicyProblems([consumerConfig], withPages, PENDING_STS_BINDINGS)).toEqual([
+      'PENDING_STS_BINDINGS lists pages-dev (services/pages/wrangler.jsonc), which is not a config here',
+      hint,
+    ]);
+    expect(
+      workerBindingPolicyProblems(
+        [
+          consumerConfig,
+          parseWorkerConfig('services/pages/wrangler.jsonc', {
+            name: 'renamed-pages',
+            ...NO_TRACES,
+          }),
+        ],
+        withPages,
+        PENDING_STS_BINDINGS
+      )
+    ).toEqual([
+      'PENDING_STS_BINDINGS lists pages-dev (services/pages/wrangler.jsonc), which deploys renamed-pages',
+      hint,
+    ]);
   });
 });

@@ -1342,7 +1342,8 @@ function bindsStsAs(configs: readonly WorkerConfig[], workload: string): boolean
  * under that top-level name, a config listed in `pending`, or a workload listed in
  * EXTERNAL_WORKLOADS, so a policy whose Worker lives in another repository is always one the
  * deploy-name rule above protects. Every listed external workload has a worker-binding policy; a
- * pending entry's config has one that is not yet bound, and loses its entry when it binds.
+ * pending entry waives the binding requirement only while the config it names deploys as its
+ * workload and does not bind STS yet.
  */
 export function workerBindingPolicyProblems(
   configs: readonly WorkerConfig[],
@@ -1353,8 +1354,27 @@ export function workerBindingPolicyProblems(
   const workloads = policies
     .filter(policy => policy.identity.kind === 'worker-binding')
     .map(policy => policy.workload);
+  const waived = new Set<string>();
+  for (const [workload, path] of pending) {
+    const config = configs.find(candidate => candidate.path === path);
+    if (config === undefined) {
+      problems.push(`PENDING_STS_BINDINGS lists ${workload} (${path}), which is not a config here`);
+    } else if (config.config.name !== workload) {
+      problems.push(
+        `PENDING_STS_BINDINGS lists ${workload} (${path}), which deploys ${config.config.name ?? '(no name)'}`
+      );
+    } else if (!workloads.includes(workload)) {
+      problems.push(
+        `PENDING_STS_BINDINGS lists ${workload} (${path}), which has no worker-binding policy`
+      );
+    } else if (bindsStsAs(configs, workload)) {
+      problems.push(`${path} binds STS as ${workload}; delete its PENDING_STS_BINDINGS entry`);
+    } else {
+      waived.add(workload);
+    }
+  }
   for (const workload of workloads) {
-    if (EXTERNAL_WORKLOADS.has(workload) || pending.has(workload)) continue;
+    if (EXTERNAL_WORKLOADS.has(workload) || waived.has(workload)) continue;
     if (!bindsStsAs(configs, workload)) {
       problems.push(
         `policy ${workload} has no config here that binds STS as ${workload}; list it in EXTERNAL_WORKLOADS if another repository holds its config`
@@ -1366,15 +1386,6 @@ export function workerBindingPolicyProblems(
       problems.push(
         `EXTERNAL_WORKLOADS lists ${workload} (${repository}), which has no worker-binding policy`
       );
-    }
-  }
-  for (const [workload, path] of pending) {
-    if (!workloads.includes(workload)) {
-      problems.push(
-        `PENDING_STS_BINDINGS lists ${workload} (${path}), which has no worker-binding policy`
-      );
-    } else if (bindsStsAs(configs, workload)) {
-      problems.push(`${path} binds STS as ${workload}; delete its PENDING_STS_BINDINGS entry`);
     }
   }
   return problems;

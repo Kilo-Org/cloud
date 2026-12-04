@@ -31,3 +31,27 @@ CREATE POLICY passkey_credentials_mirror_insert ON uts.passkey_credentials FOR I
     WHERE receipt.subject = account_id AND NOT receipt.deleted AND account.imported_at IS NOT NULL
       AND receipt.xmin = pg_current_xact_id()::xid
   ));
+--> statement-breakpoint
+GRANT UPDATE (credential_import_version) ON uts.accounts TO uts_app;
+--> statement-breakpoint
+CREATE FUNCTION uts.guard_web_mirror_version() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  IF NEW.credential_import_version IS NULL OR
+    NEW.credential_import_version < OLD.credential_import_version OR NOT EXISTS (
+    SELECT 1 FROM uts.web_account_mirrors AS receipt
+    WHERE receipt.subject = NEW.id AND receipt.source_version = NEW.credential_import_version
+      AND NOT receipt.deleted AND receipt.xmin = pg_current_xact_id()::xid
+  ) THEN
+    RAISE EXCEPTION 'credential import version requires a current mirror receipt' USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END
+$$;
+--> statement-breakpoint
+REVOKE ALL ON FUNCTION uts.guard_web_mirror_version() FROM PUBLIC;
+--> statement-breakpoint
+CREATE TRIGGER accounts_guard_web_mirror_version
+BEFORE UPDATE OF credential_import_version ON uts.accounts
+FOR EACH ROW WHEN (current_user <> 'uts_owner')
+EXECUTE FUNCTION uts.guard_web_mirror_version();

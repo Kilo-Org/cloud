@@ -276,7 +276,7 @@ export async function reconcileWebAccount(
       .onConflictDoUpdate({ target: [o.orgId, o.accountId], setWhere: sql`${o.eventVersion} < ${version}::bigint`,
         set: { role: sso.role, status: 'active', removedAt: null, eventVersion: version, updatedAt: now } });
   }
-  if (account && account.primaryEmail !== email) {
+  if (account) {
     const result = await syncPrimaryEmail(tx, { ...operation, operationId: randomUUID(),
       primaryEmail: email, revokeEmailAccess: true });
     if (result.outcome === 'retry_later') rejectAuthorityEffect('40001');
@@ -284,6 +284,8 @@ export async function reconcileWebAccount(
       await mark(result.feedEntries);
       return { ...refuse('credential_recovery_required'), feedEntries: result.feedEntries };
     }
+    await tx.update(a).set({ statusVersion: version, credentialImportVersion: version, updatedAt: now })
+      .where(eq(a.id, subject));
   }
   let recovery = false;
   for (const row of removeMethods) {

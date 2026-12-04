@@ -845,21 +845,21 @@ describe('UTS browser session routes', () => {
     const url = `${APP}/api/auth/uts/start?callbackPath=%2Fprofile&entry=internal`;
     const bootstrap = await start(navigation(url, { cookie: bare }));
     const binding = firstPair(bootstrap.headers.getSetCookie()[0] ?? '');
-    const cookie = `${binding}; ${bare}`;
-    browserSends(cookie);
     // A conversion proof is stored but never claimed: it carries no claim of its own.
-    const conversion = await start(navigation(url, { cookie }));
+    browserSends(`${binding}; ${bare}`);
+    const conversion = await start(navigation(url, { cookie: `${binding}; ${bare}` }));
     expect(conversion.status).toBe(303);
-    // A later reauth flow claims the ordinary operation and its exchange is retryable.
-    const reauth = await start(
-      navigation(`${APP}/api/auth/uts/start?callbackPath=%2Fprofile&entry=reauth`, { cookie })
+    // A later ordinary flow starts while signed out and binds the account from its callback.
+    browserSends(binding);
+    const ordinary = await start(
+      navigation(`${APP}/api/auth/uts/start?callbackPath=%2Fprofile`, { cookie: binding })
     );
-    expect(reauth.status).toBe(303);
-    const transaction = firstPair(reauth.headers.getSetCookie()[0] ?? '');
+    expect(ordinary.status).toBe(303);
+    const transaction = firstPair(ordinary.headers.getSetCookie()[0] ?? '');
     const { verifier } = JSON.parse(
       Buffer.from(transaction.slice(transaction.indexOf('=') + 1), 'base64url').toString('utf8')
     ) as { verifier: string };
-    const state = new URL(reauth.headers.get('Location') ?? '').searchParams.get('state') ?? '';
+    const state = new URL(ordinary.headers.get('Location') ?? '').searchParams.get('state') ?? '';
     const code = uts.issueCode(
       owner.id,
       REDIRECT_URI,
@@ -868,17 +868,23 @@ describe('UTS browser session routes', () => {
     uts.failNext('/token', 503, { error: 'temporarily_unavailable' });
     const retryable = await callback(
       new NextRequest(`${REDIRECT_URI}?${new URLSearchParams({ code, state, iss: uts.issuer })}`, {
-        headers: { cookie: `${cookie}; ${transaction}`, 'sec-fetch-site': 'cross-site' },
+        headers: {
+          cookie: `${binding}; ${bare}; ${transaction}`,
+          'sec-fetch-site': 'cross-site',
+        },
       })
     );
     expect(retryable.status).toBe(503);
-    // The fresh start sees the stale conversion but must not release the reauth reservation.
-    browserSends(cookie);
-    const fresh = await start(navigation(url, { cookie }));
-    expect(fresh.status).toBe(303);
+    // The fresh start sees the stale conversion but must not release the ordinary reservation.
+    browserSends(binding);
+    const blocked = await start(navigation(url, { cookie: binding }));
+    expect(blocked.status).toBe(503);
     const published = await callback(
       new NextRequest(`${REDIRECT_URI}?${new URLSearchParams({ code, state, iss: uts.issuer })}`, {
-        headers: { cookie: `${cookie}; ${transaction}`, 'sec-fetch-site': 'cross-site' },
+        headers: {
+          cookie: `${binding}; ${bare}; ${transaction}`,
+          'sec-fetch-site': 'cross-site',
+        },
       })
     );
     expect(published.status).toBe(303);

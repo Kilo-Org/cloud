@@ -29,7 +29,8 @@
     // Base URL for reaching apps/web's /api/internal/* routes. Other workers
     // that call apps/web internal endpoints use app.kilo.ai.
     "KILO_WEB_API_BASE_URL": "https://app.kilo.ai",
-    "WEB_INTERNAL_AUTH": "sts",
+    // Production pins `WEB_INTERNAL_AUTH=sts` on every web /api/internal/* call; the switch
+    // governs local development only and is declared in dev/local/auth/worker.ts.
     // BENCHMARK_BOT_TOKEN_SOURCE=uts switches the catalog mints and is required by
     // BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER=uts. Split debug runs also need the inference and
     // auto-routing read grants and corresponding UTS receivers. Restore Web minting before

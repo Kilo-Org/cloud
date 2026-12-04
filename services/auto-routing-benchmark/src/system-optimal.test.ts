@@ -559,4 +559,46 @@ describe('fetchProductionAutoMetrics', () => {
       { tokens: [{ audience: 'web', scope: 'web:auto-routing.production-profile.read' }] },
     ]);
   });
+
+  it('mints the production-profile token in production whatever WEB_INTERNAL_AUTH says', async () => {
+    const fetchMock = vi.fn(async () => new Response(null, { status: 503 }));
+    vi.stubGlobal('fetch', fetchMock);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const secret = vi.fn(async () => 'secret');
+    const minted: unknown[] = [];
+
+    await expect(
+      fetchProductionAutoMetrics({
+        ...env,
+        INTERNAL_API_SECRET_PROD: { get: secret } as unknown as SecretsStoreSecret,
+        STS_ENVIRONMENT: 'production',
+        WEB_INTERNAL_AUTH: 'legacy',
+        STS: {
+          ...stsBinding({ INTERNAL_API_SECRET: 'secret' }),
+          async mintTokens(request) {
+            minted.push(request);
+            return {
+              status: 'ok',
+              tokens: request.tokens.map(({ audience, scope }) => ({
+                status: 'issued',
+                audience,
+                scope,
+                token: 'sts-profile-token',
+                jti: 'jti-profile',
+                expiresAt: Math.floor(Date.now() / 1000) + 300,
+              })),
+            };
+          },
+        },
+      })
+    ).resolves.toBeNull();
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
+      'https://app.test/api/internal/auto-routing-benchmark/production-profile',
+      expect.objectContaining({ headers: { authorization: 'Bearer sts-profile-token' } })
+    );
+    expect(secret).not.toHaveBeenCalled();
+    expect(minted).toEqual([
+      { tokens: [{ audience: 'web', scope: 'web:auto-routing.production-profile.read' }] },
+    ]);
+  });
 });

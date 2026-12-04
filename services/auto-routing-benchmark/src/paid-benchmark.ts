@@ -33,6 +33,7 @@ import type { Hono } from 'hono';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   STS_WEB_USAGE_RECEIPTS_READ,
+  productionWebInternalAuth,
   webInternalCredential,
   type WebInternalAuthEnv,
 } from '@kilocode/worker-utils/web-internal-credential';
@@ -146,7 +147,7 @@ type PaidBenchmarkEnv = HonoEnv['Bindings'];
 
 /** The bindings a receipt read needs; a caller can pass its own narrower Worker env. */
 type UsageReceiptsEnv = Pick<PaidBenchmarkEnv, 'BENCH_DB' | 'KILO_WEB_API_BASE_URL' | 'STS'> &
-  WebInternalAuthEnv;
+  WebInternalAuthEnv & { STS_ENVIRONMENT?: string };
 
 type RequestCounts = {
   total: number;
@@ -1181,12 +1182,16 @@ async function readUsageReceipts(
   const remaining = (limits.deadline ?? Date.now() + 10_000) - Date.now();
   const timeout = AbortSignal.timeout(Math.max(1, Math.min(10_000, remaining)));
   const signal = limits.signal ? AbortSignal.any([limits.signal, timeout]) : timeout;
-  // The internal secret unless `WEB_INTERNAL_AUTH=sts`, then a `web:usage.receipts.read` STS
-  // token; without one the receipts are unreachable for now.
-  const credential = await webInternalCredential(env, STS_WEB_USAGE_RECEIPTS_READ, {
-    header: 'x-internal-api-key',
-    secret: () => readAutoRoutingBenchmarkSecret(env, 'INTERNAL_API_SECRET', ctx),
-  });
+  // Production pins `sts`; elsewhere `WEB_INTERNAL_AUTH` selects the internal secret or a
+  // `web:usage.receipts.read` STS token; without one the receipts are unreachable for now.
+  const credential = await webInternalCredential(
+    productionWebInternalAuth(env, env.STS_ENVIRONMENT === 'production'),
+    STS_WEB_USAGE_RECEIPTS_READ,
+    {
+      header: 'x-internal-api-key',
+      secret: () => readAutoRoutingBenchmarkSecret(env, 'INTERNAL_API_SECRET', ctx),
+    }
+  );
   if (credential.kind === 'unavailable') return null;
   let response: Response;
   try {

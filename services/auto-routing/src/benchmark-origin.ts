@@ -36,10 +36,14 @@ import { internalAuthorization } from './internal-authorization';
  *   `Authorization: Bearer`, minted over the `STS` binding; the secret is not read, and a missing
  *   token fails the read rather than fall back to it.
  * `BENCHMARK_CLIENT_EVAL_SENDER_AUTH` independently selects the credential for client eval.
+ * A production deployment (`STS_ENVIRONMENT=production`) pins `sts` on both edges: the benchmark
+ * Worker accepts only those tokens there. The switches govern local development alone, which
+ * serves the local STS.
  */
 export type BenchmarkEnv = Pick<Env, 'BENCHMARK_SERVICE'> & {
   BENCHMARK_ROUTING_TABLES_SENDER_AUTH?: string;
   BENCHMARK_CLIENT_EVAL_SENDER_AUTH?: string;
+  STS_ENVIRONMENT?: string;
   /** `{ binding: "STS", service: "sts", entrypoint: "SecretsBroker", props: { caller } }`. */
   STS?: MintBinding & BundleBinding;
 };
@@ -68,7 +72,7 @@ async function fetchRoutingTables(
 ): Promise<Response> {
   const authorization = await internalAuthorization(
     env,
-    env.BENCHMARK_ROUTING_TABLES_SENDER_AUTH,
+    env.STS_ENVIRONMENT === 'production' ? 'sts' : env.BENCHMARK_ROUTING_TABLES_SENDER_AUTH,
     STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ,
     'auto_routing_benchmark_sender_unavailable',
     ctx
@@ -244,7 +248,7 @@ export async function forwardClientEval(
 ): Promise<Response> {
   const authorization = await internalAuthorization(
     env,
-    env.BENCHMARK_CLIENT_EVAL_SENDER_AUTH,
+    env.STS_ENVIRONMENT === 'production' ? 'sts' : env.BENCHMARK_CLIENT_EVAL_SENDER_AUTH,
     STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL,
     'auto_routing_benchmark_sender_unavailable',
     ctx

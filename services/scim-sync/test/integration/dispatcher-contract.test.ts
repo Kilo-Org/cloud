@@ -1,4 +1,3 @@
-import { runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -7,7 +6,7 @@ import {
   type RecordedDispatcherEvent,
 } from '@kilocode/scim-contracts/fixtures';
 
-import { harness, stub } from './harness';
+import { harness, runInDurableObject, stub } from './harness';
 
 /**
  * Producer half of the cross-deployment seam pin.

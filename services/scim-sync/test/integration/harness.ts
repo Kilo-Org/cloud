@@ -1,4 +1,4 @@
-import { env, runInDurableObject } from 'cloudflare:test';
+import { env, runInDurableObject as runInWorkerDurableObject } from 'cloudflare:test';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { vi } from 'vitest';
 
@@ -12,6 +12,11 @@ import type { ScimSyncDO } from '../../src/dos/ScimSyncDO';
 export function stub(name: string): DurableObjectStub<ScimSyncDO> {
   return env.SCIM_SYNC_DO.getByName(name);
 }
+
+export const runInDurableObject: <Result>(
+  target: DurableObjectStub<ScimSyncDO>,
+  callback: (instance: ScimSyncDO, state: DurableObjectState) => Result | Promise<Result>
+) => Promise<Result> = runInWorkerDurableObject;
 
 export type RecordedCall = {
   method: string;

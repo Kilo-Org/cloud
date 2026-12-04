@@ -159,6 +159,7 @@ async function setup(
     enabled?: boolean;
     capability?: boolean;
     legacyHello?: boolean;
+    heartbeatAck?: boolean;
     directory?: string;
     shared?: boolean;
     origin?: string;
@@ -304,6 +305,7 @@ async function setup(
         wrapperId: `wrapper-${index}`,
         allocationId: launch.CONTROL_PLANE_ALLOCATION_ID,
         workspaceSnapshots: options.capability !== false,
+        heartbeatAck: options.heartbeatAck === true,
         snapshotRestoreConfirmed:
           options.confirmRestore && launchOptions[index]?.snapshot?.kind === 'workspace',
         sessionSnapshots: options.legacyHello,
@@ -1520,6 +1522,64 @@ describe('idle workspace disk checkpoint', () => {
     } finally {
       test.wrappers.forEach(candidate => candidate.close());
     }
+  });
+
+  it('fences a busy workspace once and stops the fence until the episode ends', async () => {
+    const test = await setup({ heartbeatAck: true });
+    const wrapper = await test.start();
+    const fields = vi.spyOn(logger, 'withFields');
+    const nextHeartbeatAck = async () => {
+      for (;;) {
+        const frame = await wrapper.next(5_000);
+        if (frame === null) throw new Error('Missing heartbeat ack');
+        if (frame.type === 'heartbeat_ack') return;
+      }
+    };
+    const disk = () =>
+      runInDurableObject(test.sandbox, instance => readWorkspaceSnapshotAllocation(instance['db']));
+    const busy = () =>
+      wrapper.send({ type: 'heartbeat', active: false, degraded: false, workspaceBusy: true });
+    const idle = () => wrapper.send({ type: 'heartbeat', active: false, degraded: false });
+    const busyFences = () =>
+      fields.mock.calls
+        .map(([value]) => value)
+        .filter(
+          value =>
+            value.diagnosticEvent === 'workspace_snapshot_fenced' &&
+            value.reason === 'workspace_busy'
+        );
+
+    await test.idle(wrapper);
+    await nextHeartbeatAck();
+    const before = await disk();
+    expect(before?.idleConnectionId).toBeTruthy();
+    const generation = before?.invalidationGeneration ?? 0;
+
+    for (let heartbeat = 0; heartbeat < 3; heartbeat += 1) {
+      busy();
+      await nextHeartbeatAck();
+    }
+    const fenced = await disk();
+    expect(fenced?.invalidationGeneration).toBe(generation + 1);
+    expect(fenced?.idleConnectionId).toBeUndefined();
+    expect(busyFences()).toEqual([
+      expect.objectContaining({
+        previousGeneration: generation,
+        generation: generation + 1,
+      }),
+    ]);
+    await test.alarm();
+    expect(test.captures).toHaveLength(0);
+    expect(await test.snapshot()).toBeUndefined();
+
+    idle();
+    await nextHeartbeatAck();
+    expect((await disk())?.idleConnectionId).toBeTruthy();
+    busy();
+    await nextHeartbeatAck();
+    expect((await disk())?.invalidationGeneration).toBe(generation + 2);
+    expect(busyFences().map(fence => fence.generation)).toEqual([generation + 1, generation + 2]);
+    test.wrappers.forEach(wrapper => wrapper.close());
   });
 
   it('does not capture while a sibling remains active', async () => {

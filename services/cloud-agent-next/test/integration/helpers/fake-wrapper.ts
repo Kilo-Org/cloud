@@ -46,6 +46,7 @@ export type FakeWrapperHelloInput = {
   protocolVersion?: number;
   redactsNamedSecrets?: boolean;
   installsSkillsSh?: boolean;
+  heartbeatAck?: boolean;
   workspaceSnapshots?: boolean;
   snapshotRestoreConfirmed?: boolean;
   /** The retired capability sent by wrappers built before workspace snapshots. */
@@ -216,6 +217,7 @@ export class FakeWrapper {
       protocolVersion: input.protocolVersion ?? CONTROL_PLANE_PROTOCOL_VERSION,
       ...(input.redactsNamedSecrets ? { redactsNamedSecrets: true } : {}),
       ...(input.installsSkillsSh ? { installsSkillsSh: true } : {}),
+      ...(input.heartbeatAck ? { heartbeatAck: true } : {}),
       ...(input.workspaceSnapshots ? { workspaceSnapshots: true } : {}),
       ...(input.snapshotRestoreConfirmed ? { snapshotRestoreConfirmed: true } : {}),
       ...(input.sessionSnapshots ? { sessionSnapshots: true } : {}),

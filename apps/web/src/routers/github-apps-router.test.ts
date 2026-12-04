@@ -1,5 +1,6 @@
 import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
-import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
+import { createCallerFactory, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
 import { TRPCError } from '@trpc/server';
 import type { PlatformIntegration, User } from '@kilocode/db/schema';
 import type { Owner } from '@/lib/integrations/core/types';
@@ -8,6 +9,7 @@ import type { UpsertPlatformIntegrationResult } from '@/lib/integrations/db/plat
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import type * as OrganizationAuditLogsModule from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import type * as UtilsServerModule from '@kilocode/web-shared/lib/utils.server';
+import type * as GithubAppsRouterModule from './github-apps-router';
 import {
   GITHUB_LISTING_BUDGET_MESSAGE,
   GitHubListingBudgetExceededError,
@@ -325,9 +327,12 @@ describe('personal GitHub token submission', () => {
   });
 });
 
+let githubAppsRouter: typeof GithubAppsRouterModule.githubAppsRouter;
+
 beforeAll(async () => {
   const mod = await import('./github-apps-router');
   createCaller = createCallerFactory(mod.githubAppsRouter);
+  githubAppsRouter = mod.githubAppsRouter;
 });
 
 const organizationId = '00000000-0000-4000-8000-000000000001';
@@ -1043,6 +1048,31 @@ describe('githubAppsRouter listBranches', () => {
     expect(mockLogExceptInTest.mock.calls).toEqual([
       ['{"event":"github.list_branches_ip_allow_list_denied","reason":"github_ip_allow_list"}'],
     ]);
+  });
+
+  it('answers the HTTP endpoint with 403 and the actionable message', async () => {
+    mockListBranches.mockRejectedValue(
+      Object.assign(new Error(githubIpAllowListMessage), { status: 403 })
+    );
+    const router = createTRPCRouter({ githubApps: githubAppsRouter });
+    const input = encodeURIComponent(JSON.stringify({ integrationId, repositoryFullName: 'o/r' }));
+
+    const response = await fetchRequestHandler({
+      endpoint: '/api/trpc',
+      req: new Request(`http://example.com/api/trpc/githubApps.listBranches?input=${input}`),
+      router,
+      createContext: async () => ({ user: { id: 'user-1', is_admin: false } as User }),
+    });
+
+    expect(response.status).toBe(403);
+    const body = await response.json();
+    expect(body).toMatchObject({
+      error: {
+        message:
+          "The GitHub organization IP allow list blocks Kilo from listing this repository's branches. Ask a GitHub organization administrator to review the allow list.",
+        data: { code: 'FORBIDDEN' },
+      },
+    });
   });
 
   it.each([

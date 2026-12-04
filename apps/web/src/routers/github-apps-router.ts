@@ -92,8 +92,8 @@ const PROVIDED_TOKEN_ERROR_CODES = {
 /**
  * A GitHub organization can enable an IP allow list that refuses Kilo's
  * installation token. No retry or reconnect on our side clears it: a GitHub
- * organization administrator must allow the address, so the branch picker
- * shows this instead of a generic failure.
+ * organization administrator must allow the address, so a caller gets this
+ * instead of a generic failure.
  */
 const GITHUB_BRANCHES_IP_ALLOW_LIST_MESSAGE =
   "The GitHub organization IP allow list blocks Kilo from listing this repository's branches. Ask a GitHub organization administrator to review the allow list.";

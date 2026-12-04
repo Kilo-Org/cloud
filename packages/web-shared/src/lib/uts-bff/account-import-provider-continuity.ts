@@ -77,6 +77,10 @@ const REGISTRATION_LINKED_SINCE: Partial<Record<ContinuityProvider, number>> = {
   // Vercel updated the production OPENAI_CLIENT_ID at 2026-09-18T14:54:21Z, after the first rows
   // were linked; the first production deployment built after it was ready at 15:00:42Z.
   openai: Date.parse('2026-09-18T15:00:42Z'),
+  // Production LINKEDIN_CLIENT_ID was created again at 2026-02-03T14:45:44Z, when production moved
+  // to this repository; older rows came from the previous deployment's environment, which no record
+  // ties to this app. The first production deployment built after it was ready at 17:18:18Z.
+  linkedin: Date.parse('2026-02-03T17:18:18Z'),
 };
 
 /** The legacy row fields continuity needs. `created_at` is the row's link time. */

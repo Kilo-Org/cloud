@@ -628,21 +628,23 @@ it('refuses a row without a proof when Web registration is not the attested lega
   ).toEqual({ status: 'refused', reason: 'uts_registration_mismatch' });
 });
 
-it('keeps a proof required for a row linked before the current Web registration', () => {
-  const accountId = `${OPENAI_ISSUER}#openai-subject`;
-  const before = { ...unproven('openai', accountId), createdAt: '2026-09-18T14:08:15.000Z' };
-  expect(resolveContinuityIdentity(before, null, context(['openai'], { uts: shared }))).toEqual({
-    status: 'refused',
-    reason: 'proof_required_before_registration',
-  });
-  expect(
-    resolveContinuityIdentity(
-      before,
-      proof('openai', accountId, 'openai-subject'),
-      context(['openai'], { uts: shared })
-    )
-  ).toMatchObject({ status: 'importable', identity: { provider_subject: 'openai-subject' } });
-});
+it.each([
+  ['openai', `${OPENAI_ISSUER}#openai-subject`, 'openai-subject', '2026-09-18T14:08:15.000Z'],
+  ['linkedin', 'member-subject', 'member-subject', '2026-01-20T09:00:00.000Z'],
+] as const)(
+  'keeps a proof required for a %s row linked before the current Web registration',
+  (provider, accountId, subject, createdAt) => {
+    const before = { ...unproven(provider, accountId), createdAt };
+    const current = context([provider], { uts: shared });
+    expect(resolveContinuityIdentity(before, null, current)).toEqual({
+      status: 'refused',
+      reason: 'proof_required_before_registration',
+    });
+    expect(
+      resolveContinuityIdentity(before, proof(provider, accountId, subject), current)
+    ).toMatchObject({ status: 'importable', identity: { provider_subject: subject } });
+  }
+);
 
 it('still refuses a mismatching proof even when the registration alone would copy the row', () => {
   const sameRegistration = context(['linkedin', 'apple'], { uts: shared });

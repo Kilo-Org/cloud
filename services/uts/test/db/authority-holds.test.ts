@@ -371,28 +371,31 @@ it('does not commit a stale membership removal or change the newer access', asyn
   );
   expect(await prepare(batch)).toEqual({ outcome: 'refused', error: 'version_conflict' });
   expect(await workingPat(hash)).toBe(true);
-  const current = () =>
+  const current = (orgId: string) =>
     owner.query(
       'SELECT status, event_version FROM uts.org_memberships WHERE org_id = $1 AND account_id = $2',
-      [org, subject]
+      [orgId, subject]
     );
-  expect((await current()).rows).toEqual([{ status: 'active', event_version: 10n }]);
+  expect((await current(org)).rows).toEqual([{ status: 'active', event_version: 10n }]);
 
+  const racingOrg = randomUUID();
   await owner.query(
-    'UPDATE uts.org_memberships SET event_version = 8 WHERE org_id = $1 AND account_id = $2',
-    [org, subject]
+    "INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $2, 'member', 8)",
+    [racingOrg, subject]
   );
-  const ref = await heldReference(batch);
+  const ref = await heldReference({ ...batch, effects: [{
+    ...membership, body: { ...membership.body, app_organization_id: racingOrg },
+  }] });
   await owner.query(
     'UPDATE uts.org_memberships SET event_version = 10 WHERE org_id = $1 AND account_id = $2',
-    [org, subject]
+    [racingOrg, subject]
   );
   await expect(
     subjects.syncMembership({
       ...caller,
       subject,
       actor,
-      orgId: org,
+      orgId: racingOrg,
       role: null,
       operationId: membership.body.operation_id,
       sourceVersion: membership.body.source_version,
@@ -400,7 +403,7 @@ it('does not commit a stale membership removal or change the newer access', asyn
   ).rejects.toMatchObject({ sqlState: '40001' });
   expect(await act('commit', ref)).toEqual({ outcome: 'refused', error: 'effects_pending' });
   expect(await act('status', ref)).toMatchObject({ outcome: 'prepared', applied_count: 0 });
-  expect((await current()).rows).toEqual([{ status: 'active', event_version: 10n }]);
+  expect((await current(racingOrg)).rows).toEqual([{ status: 'active', event_version: 10n }]);
   expect(await workingPat(hash)).toBe(false);
   expect(await act('abort', ref)).toMatchObject({ outcome: 'aborted', applied_count: 0 });
   expect(await workingPat(hash)).toBe(true);

@@ -475,6 +475,15 @@ describe('credential removal authority', () => {
        VALUES ($1, $2, $3, false, false, 'localhost', 'UTS key', $4, $5)`,
       [id, native, randomBytes(77), randomBytes(32), await insertGatePass(owner, id, 'passkey_add')]
     );
+    const login = await db.connect('uts_app_a');
+    await expect(login.query(
+      'DELETE FROM uts.passkey_credentials WHERE account_id = $1 AND credential_id = $2',
+      [id, Buffer.from(key.credential_id, 'base64url')]
+    )).rejects.toMatchObject({ code: '23514' });
+    expect((await login.query(
+      'DELETE FROM uts.passkey_credentials WHERE account_id = $1 AND credential_id = $2',
+      [id, native]
+    )).rowCount).toBe(0);
     const importedKey = { kind: 'passkey', credential_id: key.credential_id } as const;
     expect(await removal(id, importedKey, 8)).toMatchObject({ outcome: 'already_applied' });
     expect(

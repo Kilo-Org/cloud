@@ -141,6 +141,13 @@ it('reserves an unconfirmed moved address for the same account without enrolling
     linked_at: '2025-01-02T03:04:05Z',
   });
   expect(await receive(original)).toEqual({ outcome: 'imported' });
+  const login = await db.connect('uts_app_a');
+  await expect(login.query(
+    "DELETE FROM uts.sign_in_methods WHERE account_id = $1 AND provider = 'email'", [subject]
+  )).rejects.toMatchObject({ code: '23514' });
+  await expect(login.query(
+    'UPDATE uts.accounts SET primary_email = $2, email_version = 5 WHERE id = $1', [subject, email]
+  )).rejects.toMatchObject({ code: '23514' });
   const move = {
     ...caller,
     actor,
@@ -161,6 +168,7 @@ it('reserves an unconfirmed moved address for the same account without enrolling
     mailboxMove: 'unconfirmed',
     mailboxAction: 'confirm_with_existing_method',
   });
+  expect((await login.query('DELETE FROM uts.pending_mailbox_moves WHERE subject = $1', [subject])).rowCount).toBe(0);
   expect(await signIn(email, 'email', email)).toEqual({
     outcome: 'link_required',
     session_account: null,
@@ -190,6 +198,12 @@ it('reserves an unconfirmed moved address for the same account without enrolling
       )
     ).rowCount
   ).toBe(0);
+
+  const replacement = `${randomUUID()}@example.test`;
+  expect(await subjects.syncPrimaryEmail({
+    ...caller, actor, operationId: randomUUID(), subject, sourceVersion: 6, primaryEmail: replacement,
+  })).toMatchObject({ outcome: 'applied' });
+  expect(await receive({ ...snapshot(), primary_email: email })).toEqual({ outcome: 'imported' });
 });
 
 it.each([true, false])(

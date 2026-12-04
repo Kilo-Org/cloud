@@ -77,13 +77,17 @@ async function prepare(
   }
   const accountExists = (await lockAccount(tx, subject, 'update')).length !== 0;
   if (!accountExists && orgIds.length !== 0) return refuse('membership_not_ready');
-  const [prepared] = await tx.insert(h).values({ intentId, subject, batchDigest: digest,
-    predecessorVersion: String(predecessor), lastVersion, state: 'prepared',
-  }).returning({ digest: h.batchDigest });
-  await tx.insert(e).values(effects.map(({ body, kind }, index) => ({
-    operationId: body.operation_id, intentId, position: index + 1, effectKind: kind,
-    effectDigest: authorityEffectDigest(kind, body),
-  })));
+  const { rows: [prepared] } = await tx.execute<{ digest: Buffer }>(sql`
+    INSERT INTO ${h} (intent_id, subject, batch_digest, predecessor_version, last_version, state)
+    VALUES (${intentId}, ${subject}, ${digest}, ${String(predecessor)}, ${lastVersion}, 'prepared')
+    RETURNING batch_digest AS digest
+  `);
+  await tx.execute(sql`
+    INSERT INTO ${e} (operation_id, intent_id, position, effect_kind, effect_digest)
+    VALUES ${sql.join(effects.map(({ body, kind }, index) =>
+      sql`(${body.operation_id}, ${intentId}, ${index + 1}, ${kind}, ${authorityEffectDigest(kind, body)})`
+    ), sql`, `)}
+  `);
   if (accountExists) await maskHeldAccount(tx, subject, intentId);
   await holdAudit(tx, environment, 'prepared', subject, intentId, lastVersion);
   // Recheck after mutating: the readiness lease can expire while an effect row is blocked.

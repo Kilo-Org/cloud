@@ -47,9 +47,12 @@ async function revokeMemberCredentials(tx: UtsDb, input: MembershipSyncInput) {
     .where(and(eq(p.accountId, subject), eq(p.orgId, orgId), eq(p.status, 'active')))
     .returning({ id: p.id, hash: p.tokenHash });
   if (credentials.length !== 0) {
-    await tx.insert(revocations).values(credentials.map(({ id }) => ({
-      kind: 'pat' as const, subjectId: id, feedExpiresAt: sql`now() + interval '15 minutes'`,
-    }))).onConflictDoNothing({ target: [revocations.kind, revocations.subjectId] });
+    await tx.execute(sql`
+      INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
+      SELECT 'pat', id, now() + interval '15 minutes'
+      FROM unnest(${sql.param(credentials.map(row => row.id))}::text[]) AS ids(id)
+      ON CONFLICT (kind, subject_id) DO NOTHING
+    `);
     for (const { id, hash } of credentials) {
       await audit(tx, input, 'pat.revoked', { patId: id, patRef: base64url(hash).slice(0, 8), reason: removed, org: orgId }, 6003, 4, true);
     }
@@ -125,7 +128,10 @@ export async function syncOrgMembership(tx: UtsDb, input: MembershipSyncInput) {
     const [deleted] = await tx.select({ subject: t.subject }).from(t)
       .where(and(eq(t.subject, subject), eq(t.reason, 'account_deleted'))).limit(1);
     if (!deleted) {
-      await tx.insert(t).values({ subject, operation: membershipSync, sourceVersion: eventVersion, operationId });
+      await tx.execute(sql`
+        INSERT INTO ${t} (subject, operation, source_version, operation_id)
+        VALUES (${subject}, ${membershipSync}, ${eventVersion}, ${operationId})
+      `);
       await audit(tx, input, 'subject.tombstoned', { operationId, operation: membershipSync, requestedBy: actor, sourceVersion });
     }
     result = { outcome: 'no_subject', feedEntries: [] };
@@ -137,10 +143,17 @@ export async function syncOrgMembership(tx: UtsDb, input: MembershipSyncInput) {
     let changed = false;
     if (!current) {
       if (role === null) {
-        changed = (await tx.insert(m).values({ accountId: subject, orgId, role: 'member', eventVersion, status: 'removed', removedAt: now })
-          .onConflictDoNothing({ target: [m.orgId, m.accountId] }).returning({ status: m.status })).length !== 0;
+        const inserted = await tx.execute(sql`
+          INSERT INTO ${m} (account_id, org_id, role, event_version, status, removed_at)
+          VALUES (${subject}, ${orgId}, 'member', ${eventVersion}, 'removed', now())
+          ON CONFLICT (org_id, account_id) DO NOTHING
+        `);
+        changed = inserted.rowCount === 1;
       } else {
-        await tx.insert(m).values({ accountId: subject, orgId, role, eventVersion });
+        await tx.execute(sql`
+          INSERT INTO ${m} (account_id, org_id, role, event_version)
+          VALUES (${subject}, ${orgId}, ${role}, ${eventVersion})
+        `);
         changed = true;
       }
     } else if (BigInt(current.eventVersion) < version) {

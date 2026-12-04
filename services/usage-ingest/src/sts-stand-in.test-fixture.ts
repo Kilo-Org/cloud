@@ -41,8 +41,8 @@ export function stsService(name: string) {
 
 /**
  * Dev options for a Worker that must reach another Worker started in a separate
- * `unstable_startWorker` call. Wrangler's CLI passes the shared dev-registry path in `registry`,
- * though its `.d.ts` names the internal registry object; both calls pass the same path.
+ * `unstable_startWorker` call. Both calls pass the same dev-registry directory, so Wrangler
+ * connects the service binding across them.
  */
 export function devOptions(
   registry: string
@@ -50,7 +50,7 @@ export function devOptions(
   return {
     remote: false,
     persist: false,
-    registry: registry as never,
+    registry,
     server: { hostname: '127.0.0.1', port: 0 },
     inspector: false,
     watch: false,
@@ -88,7 +88,8 @@ export async function startStsStandIn(name: string, registry: string) {
   try {
     await worker.ready;
     for (let attempt = 0; ; attempt++) {
-      if ((await readdir(registry).catch(() => [])).includes(name)) break;
+      const entries = await readdir(registry).catch((): string[] => []);
+      if (entries.includes(name)) break;
       if (attempt === 100) throw new Error(`STS stand-in ${name} did not register`);
       await delay(50);
     }

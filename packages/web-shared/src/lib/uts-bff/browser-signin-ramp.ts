@@ -190,7 +190,9 @@ export function accountIsInternalTester(
   user: Pick<User, 'id' | 'google_user_email'>,
   allowUserIds: ReadonlySet<string>
 ): boolean {
-  return allowUserIds.has(user.id) || domainOfEmail(user.google_user_email) === INTERNAL_EMAIL_DOMAIN;
+  return (
+    allowUserIds.has(user.id) || domainOfEmail(user.google_user_email) === INTERNAL_EMAIL_DOMAIN
+  );
 }
 
 /**

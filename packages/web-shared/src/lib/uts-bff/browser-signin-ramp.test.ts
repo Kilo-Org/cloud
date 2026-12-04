@@ -211,9 +211,9 @@ describe('utsSignInEntry', () => {
 describe('internal testers', () => {
   test('an exact kilocode.ai primary address or an allow-listed id is internal', () => {
     const allow = parseAllowUserIds({ allowUserIds: ['user-2'] });
-    expect(
-      accountIsInternalTester(user({ google_user_email: 'someone@kilocode.ai' }), allow)
-    ).toBe(true);
+    expect(accountIsInternalTester(user({ google_user_email: 'someone@kilocode.ai' }), allow)).toBe(
+      true
+    );
     expect(accountIsInternalTester(user({ id: 'user-2' }), allow)).toBe(true);
     expect(accountIsInternalTester(user({}), allow)).toBe(false);
   });
@@ -316,29 +316,27 @@ describe('startIsAdmitted', () => {
 
   test('at off, markers never admit and only an established session does', () => {
     const stage = { kind: 'off' } as const;
-    expect(
-      startIsAdmitted(stage, { cookieHeader: marker, optIn: false })
-    ).toBe(false);
+    expect(startIsAdmitted(stage, { cookieHeader: marker, optIn: false })).toBe(false);
     expect(startIsAdmitted(stage, { cookieHeader: null, optIn: true })).toBe(false);
-    expect(startIsAdmitted(stage, { cookieHeader: session('kilo-web-session'), optIn: false })).toBe(
-      true
-    );
+    expect(
+      startIsAdmitted(stage, { cookieHeader: session('kilo-web-session'), optIn: false })
+    ).toBe(true);
   });
 
   test('at internal, the opt-in or an established session admits', () => {
     const stage = { kind: 'internal' } as const;
     expect(startIsAdmitted(stage, { cookieHeader: marker, optIn: false })).toBe(false);
     expect(startIsAdmitted(stage, { cookieHeader: null, optIn: true })).toBe(true);
-    expect(startIsAdmitted(stage, { cookieHeader: session('kilo-web-session'), optIn: false })).toBe(
-      true
-    );
+    expect(
+      startIsAdmitted(stage, { cookieHeader: session('kilo-web-session'), optIn: false })
+    ).toBe(true);
   });
 
   test('a percentage stage admits its cohort, not an out-of-cohort marker', () => {
     const stage = { kind: 'percent', percent: 10 } as const;
-    expect(
-      startIsAdmitted(stage, { cookieHeader: 'kilo-signin-bucket=5', optIn: false })
-    ).toBe(true);
+    expect(startIsAdmitted(stage, { cookieHeader: 'kilo-signin-bucket=5', optIn: false })).toBe(
+      true
+    );
     expect(startIsAdmitted(stage, { cookieHeader: marker, optIn: false })).toBe(false);
     expect(
       startIsAdmitted(stage, {

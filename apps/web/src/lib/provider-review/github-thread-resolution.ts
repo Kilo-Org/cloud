@@ -11,6 +11,7 @@ import 'server-only';
 import { Octokit } from '@octokit/rest';
 import { z } from 'zod';
 import {
+  fetchGitHubInstallationDetails,
   generateGitHubRepositoryInstallationToken,
   getGitHubAppBotUserId,
 } from '@/lib/integrations/platforms/github/adapter';
@@ -36,7 +37,6 @@ const threadCommentsConnectionSchema = z.object({
 const reviewThreadNodeSchema = z.object({
   id: z.string().min(1),
   isResolved: z.boolean(),
-  viewerCanResolve: z.boolean(),
   comments: threadCommentsConnectionSchema,
 });
 
@@ -68,7 +68,6 @@ const REVIEW_THREADS_QUERY = /* GraphQL */ `
           nodes {
             id
             isResolved
-            viewerCanResolve
             comments(first: 1) {
               totalCount
               nodes {
@@ -92,7 +91,6 @@ const THREAD_NODE_QUERY = /* GraphQL */ `
       ... on PullRequestReviewThread {
         id
         isResolved
-        viewerCanResolve
         comments(first: 1) {
           totalCount
           nodes {
@@ -145,7 +143,6 @@ type GitHubPullRequest = {
 type ThreadRecord = {
   threadId: string;
   isResolved: boolean;
-  viewerCanResolve: boolean;
   rootCommentId: string | null;
   commentCount: number;
 };
@@ -160,6 +157,8 @@ export type GitHubThreadResolutionState = {
   comments: Map<number, GitHubReviewComment>;
   reviews: Map<number, GitHubReview>;
   botUserId: string;
+  /** The installation grants `pull_requests: write`, which resolving requires. */
+  canResolveThreads: boolean;
   truncated: boolean;
 };
 
@@ -207,7 +206,6 @@ function threadRecord(node: ReviewThreadNode): ThreadRecord {
   return {
     threadId: node.id,
     isResolved: node.isResolved,
-    viewerCanResolve: node.viewerCanResolve,
     rootCommentId: root === null || root === undefined ? null : String(root),
     commentCount: node.comments.totalCount,
   };
@@ -309,13 +307,14 @@ export async function readGitHubThreadResolutionState(params: {
   repo: string;
   prNumber: number;
 }): Promise<GitHubThreadResolutionState> {
-  const [token, botUserId] = await Promise.all([
+  const [token, botUserId, installation] = await Promise.all([
     generateGitHubRepositoryInstallationToken(
       params.installationId,
       params.repositoryId,
       params.appType
     ),
     getGitHubAppBotUserId(params.installationId, params.appType),
+    fetchGitHubInstallationDetails(params.installationId, params.appType),
   ]);
   const octokit = makeOctokit(token.token);
 
@@ -342,6 +341,7 @@ export async function readGitHubThreadResolutionState(params: {
     comments: commentRead.comments,
     reviews: reviewRead.reviews,
     botUserId,
+    canResolveThreads: installation.permissions['pull_requests'] === 'write',
     truncated: threadRead.truncated || commentRead.truncated || reviewRead.truncated,
   };
 }
@@ -359,6 +359,11 @@ export function selectGitHubCandidates(params: {
   currentHeadSha: string;
   maxCandidates: number;
 }): CodeReviewThreadResolutionCandidate[] {
+  // `viewerCanResolve` is false for app installation tokens even when the
+  // mutation is permitted, so capability comes from the installation's
+  // `pull_requests: write` grant instead.
+  if (!params.state.canResolveThreads) return [];
+
   const candidates: CodeReviewThreadResolutionCandidate[] = [];
 
   for (const comment of params.state.comments.values()) {
@@ -377,7 +382,7 @@ export function selectGitHubCandidates(params: {
 
     const thread = params.state.threadsByRootCommentId.get(String(comment.id));
     if (!thread) continue;
-    if (thread.isResolved || !thread.viewerCanResolve || thread.commentCount !== 1) continue;
+    if (thread.isResolved || thread.commentCount !== 1) continue;
 
     candidates.push({
       threadId: thread.threadId,
@@ -483,7 +488,6 @@ export async function recheckGitHubCandidate(params: {
   const thread = await readThread(octokit, params.candidate.threadId);
   if (!thread) return { ok: false, reason: 'thread_missing' };
   if (thread.isResolved) return { ok: false, reason: 'thread_resolved' };
-  if (!thread.viewerCanResolve) return { ok: false, reason: 'not_resolvable' };
   if (thread.commentCount !== 1) return { ok: false, reason: 'thread_replied' };
   if (thread.rootCommentId !== params.candidate.rootCommentId) {
     return { ok: false, reason: 'root_changed' };

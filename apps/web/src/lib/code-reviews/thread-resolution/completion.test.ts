@@ -5,6 +5,7 @@ const mockEnsureGitLabInstance = jest.fn();
 const mockGetProjectToken = jest.fn();
 const mockFetchGitLabUser = jest.fn();
 const mockGetGitHubAppCredentials = jest.fn();
+const mockFetchGitHubInstallationDetails = jest.fn();
 const mockReadGitHubChangedPaths = jest.fn();
 const mockRecheckGitHub = jest.fn();
 const mockResolveGitHub = jest.fn();
@@ -44,6 +45,8 @@ jest.mock('@/lib/integrations/platforms/github/app-selector', () => ({
 
 jest.mock('@/lib/integrations/platforms/github/adapter', () => ({
   getGitHubAppBotUserId: jest.fn().mockResolvedValue('4242'),
+  fetchGitHubInstallationDetails: (...args: unknown[]) =>
+    mockFetchGitHubInstallationDetails(...args),
 }));
 
 jest.mock('@/lib/provider-review/github-thread-resolution', () => ({
@@ -164,6 +167,9 @@ beforeEach(() => {
   });
   mockResolveIntegration.mockResolvedValue(integration());
   mockGetGitHubAppCredentials.mockResolvedValue({ appId: '42' });
+  mockFetchGitHubInstallationDetails.mockResolvedValue({
+    permissions: { pull_requests: 'write' },
+  });
   mockReadGitHubChangedPaths.mockResolvedValue(new Set(['src/a.ts']));
   mockRecheckGitHub.mockResolvedValue({
     ok: true,
@@ -200,6 +206,18 @@ describe('resolveConfirmedReviewThreads', () => {
     expect(mockLog).toHaveBeenCalledWith(
       'code_review_thread_resolution_opt_in_off',
       expect.objectContaining({ reviewId: 'review-1' })
+    );
+  });
+
+  it('stops when the installation no longer grants pull-request write', async () => {
+    mockFetchGitHubInstallationDetails.mockResolvedValue({
+      permissions: { pull_requests: 'read' },
+    });
+    await resolveConfirmedReviewThreads(params());
+    expect(mockResolveGitHub).not.toHaveBeenCalled();
+    expect(mockLog).toHaveBeenCalledWith(
+      'code_review_thread_resolution_integration_unavailable',
+      expect.objectContaining({ reason: 'installation_permission_missing' })
     );
   });
 

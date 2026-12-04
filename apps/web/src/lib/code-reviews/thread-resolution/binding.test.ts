@@ -88,7 +88,7 @@ const candidate = {
 
 beforeEach(() => {
   jest.clearAllMocks();
-  mockReadGitHubState.mockResolvedValue({ truncated: false, appId: '42' });
+  mockReadGitHubState.mockResolvedValue({ truncated: false, canResolveThreads: true });
   mockSelectGitHub.mockReturnValue([candidate]);
   mockReadGitLabState.mockResolvedValue({
     state: 'opened',
@@ -199,6 +199,16 @@ describe('buildThreadResolutionBinding', () => {
       'code_review_thread_resolution_candidates_unavailable',
       expect.objectContaining({ reason: 'read_failed' })
     );
+  });
+
+  it('skips when the installation cannot resolve threads', async () => {
+    mockReadGitHubState.mockResolvedValue({ truncated: false, canResolveThreads: false });
+    await expect(buildThreadResolutionBinding(input())).resolves.toBeNull();
+    expect(mockLog).toHaveBeenCalledWith(
+      'code_review_thread_resolution_binding_skipped',
+      expect.objectContaining({ reason: 'installation_cannot_resolve' })
+    );
+    expect(mockSelectGitHub).not.toHaveBeenCalled();
   });
 
   it('binds a GitLab merge request through the project token', async () => {

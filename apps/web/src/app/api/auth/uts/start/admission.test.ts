@@ -27,12 +27,14 @@ import {
   hasVerifiedUtsBrowser,
   readBrowserSignInStage,
 } from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
+import { readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import type * as RampModule from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
 import type * as AuthorityModule from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { GET } from './route';
 
 const stage = jest.mocked(readBrowserSignInStage);
 const verified = jest.mocked(hasVerifiedUtsBrowser);
+const authority = jest.mocked(readBrowserAuthority);
 const APP = 'http://localhost:3000';
 
 const prior = {
@@ -63,6 +65,8 @@ afterAll(() => {
 beforeEach(() => {
   stage.mockReset();
   verified.mockReset();
+  authority.mockReset();
+  authority.mockResolvedValue({ kind: 'unbound' });
 });
 
 function start(path = '/api/auth/uts/start?callbackPath=%2Fprofile', cookie?: string) {

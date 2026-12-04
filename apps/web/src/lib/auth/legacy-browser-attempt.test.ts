@@ -25,6 +25,7 @@ import {
   type BrowserAuthority,
   type BrowserContinuation,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
 
 jest.mock('@/lib/user/next-auth-options', () => ({ nextAuthHttpHandler: jest.fn() }));
 jest.mock('@/lib/auth/web-sign-in-device', () => ({
@@ -39,6 +40,10 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
   reserveBrowserAuthority: jest.fn(),
   replaceOAuthStartWithVerification: jest.fn(),
   storeBrowserContinuation: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/user/server', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/user/server'),
+  getBrowserSessionState: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session'),
@@ -502,6 +507,82 @@ test('switch-off accepts only an ended generation and its own Apple attempt', as
   expect([...stored.values()].find(row => row.kind === 'legacy_sign_in')?.facts).toEqual(
     expect.objectContaining({ returnPath: '/users/after-sign-in', scopedReauth: true })
   );
+});
+
+// The browser kept a live NextAuth generation whose session was revoked elsewhere (a rotated
+// pepper): the app answers it as signed out, so the sign-in page offers a provider again.
+const staleGeneration = '5b8f0f8e-7a43-4b4e-9b1c-3f2d6f1e9a01';
+const stale = {
+  ...authority,
+  generation: staleGeneration,
+  state: 'live',
+  family: 'nextauth',
+  user_id: 'synthetic-user',
+  credential_hash: 'synthetic-credential-hash',
+} as const;
+const staleCookie = `__Host-kilo-web-authority-${staleGeneration}=synthetic-stale`;
+const staleClear = `__Host-kilo-web-authority-${staleGeneration}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure`;
+
+test('a reauth ends a signed-out NextAuth generation, then a Google sign-in finishes', async () => {
+  const selected = { kind: 'current', authority: stale, credential: 'synthetic-stale' } as const;
+  const ended = { ...authority, state: 'ended' } as const;
+  jest.mocked(readBrowserAuthority).mockResolvedValue(selected);
+  jest.mocked(getBrowserSessionState).mockResolvedValue({ status: 'signed_out' });
+  jest
+    .mocked(recoverBrowserAuthority)
+    .mockResolvedValue({ authority: ended, setCookies: [staleClear] });
+
+  const state = 'stale-google-synthetic-state';
+  const started = await start('google', state, '/profile', 'reauth', staleCookie);
+  expect(started.headers.getSetCookie()).toEqual([expect.stringContaining('-state='), staleClear]);
+  expect(recoverBrowserAuthority).toHaveBeenCalledWith(selected, staleCookie, true);
+  expect([...stored.values()]).toEqual([
+    expect.objectContaining({
+      kind: 'oauth_start',
+      generation: ended.generation,
+      facts: expect.objectContaining({ provider: 'google', mode: 'reauth' }),
+    }),
+  ]);
+
+  jest.mocked(readBrowserAuthority).mockResolvedValue({ kind: 'ended', authority: ended });
+  const stateCookie = started.headers.getSetCookie().filter(header => header.includes('-state='));
+  const finished = await finish('google', state, stateCookie.map(pair).join('; '), true, 'reauth');
+  expect(finished.status).toBe(302);
+  expect(finished.headers.get('location')).toContain(`${LEGACY_BROWSER_CONFIRM_PATH}?attempt=`);
+  expect([...stored.values()].find(row => row.kind === 'legacy_sign_in')?.facts).toEqual(
+    expect.objectContaining({ scopedReauth: true, returnPath: '/profile' })
+  );
+});
+
+test.each([
+  ['a session that still answers', 'nextauth', { status: 'signed_in' }],
+  ['an unchecked session', 'nextauth', { status: 'unavailable', retryAfterSeconds: null }],
+  ['a UTS generation', 'uts', { status: 'signed_out' }],
+] as const)('a reauth never replaces %s', async (_case, family, sessionState) => {
+  jest.mocked(readBrowserAuthority).mockResolvedValue({
+    kind: 'current',
+    authority: { ...stale, family },
+    credential: 'synthetic-stale',
+  });
+  jest.mocked(getBrowserSessionState).mockResolvedValue(
+    sessionState.status === 'signed_in'
+      ? { status: 'signed_in', family, expires: '2027-01-01T00:00:00.000Z', isNewUser: false }
+      : sessionState
+  );
+  const handle = jest.fn(async () => Response.redirect(authorization));
+  const response = await withLegacyBrowserAttempt(
+    request('signin/google', { cookie: staleCookie }),
+    ['signin', 'google'],
+    handle,
+    'reauth'
+  );
+  expect(response.status).toBe(503);
+  expect(await response.json()).toEqual({
+    url: `${app}/users/sign_in?error=SIGN-IN-UNFINISHED`,
+  });
+  expect(handle).not.toHaveBeenCalled();
+  expect(recoverBrowserAuthority).not.toHaveBeenCalled();
+  expect(storeBrowserContinuation).not.toHaveBeenCalled();
 });
 
 test('a winning legacy recovery settles all responses but issues only on a saved start or proof', async () => {

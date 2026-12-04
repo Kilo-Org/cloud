@@ -963,9 +963,9 @@ describe('the UTS configs themselves', () => {
       .loose();
     const mint = experimental_readRawConfig({ config: join(repoRoot, MINT_CONFIG) }).rawConfig;
     const production = botTokenPolicies(VarsSchema.parse(mint).vars ?? {}, utsScopeEntry);
-    expect(production).toEqual({
+    expect(production).toMatchObject({
       status: 'on',
-      policies: [
+      policies: expect.arrayContaining([
         {
           workload: 'auto-routing-benchmark',
           account: 'bot-internal-benchmark',

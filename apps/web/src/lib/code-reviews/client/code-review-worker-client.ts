@@ -14,6 +14,27 @@ import * as z from 'zod';
 // One deadline per call, in milliseconds: the credential read (a cold STS mint included) and the
 // request share it.
 const FETCH_TIMEOUT_MS = 10000;
+
+/**
+ * Marks a call that passed its deadline. A timeout is ambiguous: the Worker may
+ * have accepted the request, so the dispatch path probes the review status
+ * before it decides whether the call failed.
+ */
+const CODE_REVIEW_WORKER_TIMEOUT_CODE = 'CODE_REVIEW_WORKER_TIMEOUT';
+
+function workerTimeoutError(): Error {
+  return Object.assign(new Error(`Request timeout after ${FETCH_TIMEOUT_MS}ms`), {
+    code: CODE_REVIEW_WORKER_TIMEOUT_CODE,
+  });
+}
+
+export function isCodeReviewWorkerTimeout(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    (error as Error & { code?: unknown }).code === CODE_REVIEW_WORKER_TIMEOUT_CODE
+  );
+}
+
 const CODE_REVIEW_WORKER_URL = process.env.CODE_REVIEW_WORKER_URL;
 const CODE_REVIEW_PRODUCTION_ORIGIN = 'https://kilo-code-review-worker.engineering-e11.workers.dev';
 
@@ -156,7 +177,7 @@ class CodeReviewWorkerClient {
     const controller = new AbortController();
     const deadline = Promise.withResolvers<never>();
     const timer = setTimeout(() => {
-      deadline.reject(new Error(`Request timeout after ${FETCH_TIMEOUT_MS}ms`));
+      deadline.reject(workerTimeoutError());
       controller.abort();
     }, FETCH_TIMEOUT_MS);
     try {
@@ -179,7 +200,7 @@ class CodeReviewWorkerClient {
         ]);
       } catch (error) {
         if (controller.signal.aborted) {
-          throw new Error(`Request timeout after ${FETCH_TIMEOUT_MS}ms`);
+          throw workerTimeoutError();
         }
         const failure = new Error('Code review worker request failed');
         const cause: unknown = error instanceof Error ? error.cause : undefined;

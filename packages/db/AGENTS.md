@@ -120,6 +120,57 @@ When adding user or account PII to shared PostgreSQL, update `softDeleteUser` in
 `apps/web/src/lib/user/index.ts` to delete or anonymize it and add corresponding
 coverage in `apps/web/src/lib/user/index.test.ts`.
 
+## Usage rollups
+
+`usage_hourly` (with its completion marker `usage_hourly_hours`) and
+`usage_daily` (with `usage_daily_days`) are performance rollups of
+`microdollar_usage` and `microdollar_usage_metadata`, built by
+`apps/web/src/lib/usage-hourly-rollup.ts` and
+`apps/web/src/lib/usage-daily-rollup.ts` from the `usage-hourly-rollup` cron.
+Their value is small, narrow rows that every usage report scans through the
+`hour`/`day` BRIN index and the user and organization indexes. A wider row or
+an extra grouping key slows every existing reader, not only the feature that
+needs it.
+
+Limit changes to these tables to numeric measures: counts and sums of tokens,
+cost, or time. A new measure must:
+
+- Be computable from the source tables, so rebuilding past hours backfills it.
+  The cron builds only hours missing from `usage_hourly_hours`, so existing
+  hours keep the column default until they are rebuilt with
+  `rebuildUsageHourlyHour`. Readers must not rely on it for hours that have not
+  been rebuilt.
+- Sum correctly from hourly to daily. Averages do not, so store their sum and
+  count, as `latency_ms_sum` and `latency_count` do. Distinct counts and
+  percentiles cannot be summed and need a separate rollup.
+- Be added to `usage_hourly` and `usage_daily` together, and to both builders'
+  measure lists. `usage_daily` must keep the same dimensions and measures as
+  `usage_hourly`; rebuilt hours trigger the matching days' rebuilds.
+
+Anything else belongs in a separate rollup table, including:
+
+- New grouping dimensions. They multiply the row count for every reader, even
+  when only one feature groups by them.
+- Arrays, JSON, free text, or per-entity identifiers such as session or request
+  IDs. They bloat every row, repeat across dimension combinations, and bring
+  account-erasure obligations, triggers, and user locks into a hot table.
+- Feature-specific data that only some rows have, such as values that are null
+  for most traffic.
+
+For a separate rollup:
+
+- Key it only by the dimensions its readers filter on.
+- Write it in the same per-hour transaction as `usage_hourly`, or give it its
+  own completion marker.
+- Rebuild it by deleting and reinserting whole hours, as `usage_hourly` does.
+- Scope it to the source rows that need it.
+- If it stores user-linked identifiers, handle erasure in that table
+  (`softDeleteUser`, as above).
+
+A proposal to change these tables beyond that must include evidence: the
+measured row-count and byte growth, and the latency of existing reads against
+the changed table.
+
 ## User IDs
 
 A user ID is NOT always a UUID. It is an arbitrary string that may be a UUID or

@@ -201,7 +201,7 @@ describe('manager reads', () => {
       expect(read.url.searchParams.get('recursive')).toBe('true');
       expect(read.url.searchParams.get('expandSecretReferences')).toBe('false');
       expect(read.url.searchParams.get('includeImports')).toBe('false');
-      expect(read.authorization).toBe(['Bearer', 'manager-access-token'].join(' '));
+      expect(read.authorization).toBe(['Bearer', 'access-token-test-identity-id'].join(' '));
       expect(read.ifNoneMatch).toBeNull();
     }
   });

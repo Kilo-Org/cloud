@@ -122,11 +122,6 @@ import {
   registerVercelEgressRoute,
 } from './egress/vercel-egress-route.js';
 import { isAllowedStreamWebSocketOrigin, isAllowedWebSocketOrigin } from './ws-origin.js';
-import {
-  SECRET_EXPORT_PATH,
-  exportSecrets,
-} from '../../../scripts/secrets-migration/batch-copy/secret-export.mjs';
-
 const app = new Hono<HonoContext>();
 
 const SnapshotBuildOwnerSchema = byocVercelOwnerSchema;
@@ -1327,12 +1322,7 @@ function serve(incoming: Request, env: Env, ctx: ExecutionContext): Response | P
 }
 
 const worker = {
-  fetch(incoming: Request, env: Env, ctx: ExecutionContext): Response | Promise<Response> {
-    if (!incoming.url.endsWith(SECRET_EXPORT_PATH)) return serve(incoming, env, ctx);
-    return exportSecrets(incoming, env, 'workers/cloud-agent-next').then(
-      response => response ?? serve(incoming, env, ctx)
-    );
-  },
+  fetch: serve,
   async queue(batch: MessageBatch<unknown>, env: Env, ctx: ExecutionContext): Promise<void> {
     if (batch.queue.startsWith('cloud-agent-next-callback-queue')) {
       const consumer = createCallbackQueueConsumer(env, ctx);

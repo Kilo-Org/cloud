@@ -3,17 +3,14 @@ import { z } from 'zod';
 import { type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
 import { ORG_ROLES } from '../db/enums';
 import type { Minted } from '../grants/store';
-import { type FeedEntry, StatementFeedEntriesSchema } from '../revocation/entries';
+import type { FeedEntry } from '../revocation/entries';
 import type { JtiUse } from './client-auth';
+import { endAllWebSessions, endWebSession, revokeWebDevice } from './session-end';
+import { bridgeLegacySession, currentHandleSession, exchangeWebCode } from './session-exchange';
 import { acceptClientAssertion, liveWebSession } from './session-queries';
 import { issueWebSessionTicket } from './session-tickets';
 
-/**
- * The browser-session statements of the web BFF `kilo-web` (migration 0013). Each call is one SQL
- * statement: a SECURITY DEFINER function that records the client assertion's `jti` and does the
- * work with its audit row, or answers why not. Results arrive as one row whose `outcome` column
- * picks the shape.
- */
+/** Browser-session operations record the proof JTI and related writes atomically. */
 
 /** A browser session as the BFF sees it; `authTime` and `amr` are the current handle's sign-in. */
 export type WebSession = {
@@ -127,54 +124,14 @@ export function webSessionAccess(connectionString: string, context: WaitUntil): 
     withIdentityStore(connectionString, context, store => work(identityStoreWebSessions(store)));
 }
 
-const SessionColumns = {
-  subject_id: z.string().min(1).max(255),
-  web_session_id: z.uuid(),
-  signed_in_at: z.date(),
-  sign_in_methods: z.array(z.string()).min(1),
-  sso_connection: z.string().nullable(),
-  sso_organization: z.string().nullable(),
-  handle_issued: z.date(),
-  idle_end: z.date(),
-  session_end: z.date(),
-};
-
 const TokenColumns = {
   token_ids: z.array(z.uuid()).min(1),
   token_scopes: z.array(z.string()).min(1),
   mint_time: z.date(),
 };
 
-function sessionOf(row: z.output<z.ZodObject<typeof SessionColumns>>): WebSession {
-  return {
-    sessionId: row.web_session_id,
-    subject: row.subject_id,
-    authTime: row.signed_in_at,
-    amr: row.sign_in_methods,
-    sso:
-      row.sso_connection === null
-        ? null
-        : { connection: row.sso_connection, organization: row.sso_organization },
-    issuedAt: row.handle_issued,
-    idleExpiresAt: row.idle_end,
-    expiresAt: row.session_end,
-  };
-}
-
 const failure = <const Outcomes extends readonly [string, ...string[]]>(outcomes: Outcomes) =>
   z.object({ outcome: z.enum(outcomes) });
-
-const WebCodeRowSchema = z.discriminatedUnion('outcome', [
-  z.object({
-    outcome: z.literal('issued'),
-    ...SessionColumns,
-    ...TokenColumns,
-    bound_org_id: z.uuid().nullable(),
-    org_role: z.enum(ORG_ROLES).nullable(),
-  }),
-  failure(['invalid_grant', 'invalid_scope', 'invalid_target', 'assertion_replay']),
-]);
-
 
 const MintRowSchema = z.discriminatedUnion('outcome', [
   z.object({
@@ -190,52 +147,6 @@ const MintRowSchema = z.discriminatedUnion('outcome', [
   }),
   failure(['invalid_session', 'org_denied', 'step_up_required', 'assertion_replay']),
 ]);
-
-const EndRowSchema = z.discriminatedUnion('outcome', [
-  z.object({
-    outcome: z.literal('ended'),
-    web_session_id: z.uuid(),
-    feed_entries: StatementFeedEntriesSchema,
-  }),
-  z.object({ outcome: z.literal('already_ended'), feed_entries: StatementFeedEntriesSchema }),
-  failure(['invalid_session', 'assertion_replay']),
-]);
-
-const EndAllRowSchema = z.discriminatedUnion('outcome', [
-  z.object({
-    outcome: z.literal('ended'),
-    ended: z.number().int().nonnegative(),
-    feed_entries: StatementFeedEntriesSchema,
-  }),
-  failure(['assertion_replay']),
-]);
-
-const DeviceRevokeRowSchema = z.discriminatedUnion('outcome', [
-  z.object({ outcome: z.literal('ended'), feed_entries: StatementFeedEntriesSchema }),
-  failure(['invalid_session', 'assertion_replay']),
-]);
-
-const BridgeRowSchema = z.discriminatedUnion('outcome', [
-  z.object({ outcome: z.literal('issued'), ...SessionColumns, ...TokenColumns }),
-  failure(['invalid_grant', 'invalid_scope', 'assertion_replay']),
-]);
-
-/** The minted tokens of a session-bound statement: no organization, no role. */
-function sessionMinted(
-  session: WebSession,
-  row: z.output<z.ZodObject<typeof TokenColumns>>
-): TimedMint {
-  return {
-    subjectId: session.subject,
-    orgId: null,
-    orgRole: null,
-    authTime: session.authTime,
-    amr: session.amr,
-    tokenIds: row.token_ids,
-    scopes: row.token_scopes,
-    mintTime: row.mint_time,
-  };
-}
 
 /** Every browser-session statement over one identity-store connection. */
 export function identityStoreWebSessions(store: IdentityStore): WebSessionStore {
@@ -257,39 +168,7 @@ export function identityStoreWebSessions(store: IdentityStore): WebSessionStore 
   ];
 
   return {
-    async exchangeCode(input) {
-      const values = [
-        input.environment,
-        input.codeHash,
-        input.clientId,
-        input.redirectUri,
-        input.codeChallenge,
-        input.assertion.jkt,
-        input.assertion.jti,
-        input.assertion.expiresAt,
-        input.handleHash,
-        input.scopes,
-        input.resources,
-      ];
-      const row = await one(
-        input.recovery === undefined
-          ? 'SELECT *, now() AS mint_time FROM uts.exchange_web_code($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)'
-          : 'SELECT *, now() AS mint_time FROM uts.exchange_web_recovery_code($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)',
-        input.recovery === undefined
-          ? values
-          : [...values, input.recovery.subject, input.recovery.freshAfter],
-        WebCodeRowSchema
-      );
-      if (row.outcome !== 'issued') return { outcome: row.outcome };
-      const session = sessionOf(row);
-      return {
-        outcome: 'issued',
-        session,
-        ...sessionMinted(session, row),
-        orgId: row.bound_org_id,
-        orgRole: row.org_role,
-      };
-    },
+    exchangeCode: input => store.transaction(tx => exchangeWebCode(tx, input)),
 
     async read(input) {
       return store.transaction(async tx => {
@@ -299,20 +178,7 @@ export function identityStoreWebSessions(store: IdentityStore): WebSessionStore 
         }
         const live = await liveWebSession(tx, input.handleHash);
         if (!live) return { outcome: 'invalid_session' };
-        return {
-          outcome: 'active',
-          session: sessionOf(z.object(SessionColumns).parse({
-            subject_id: live.accountId,
-            web_session_id: live.id,
-            signed_in_at: live.handleAuthTime === null ? null : new Date(live.handleAuthTime),
-            sign_in_methods: live.handleAmr,
-            sso_connection: live.ssoConnectionId,
-            sso_organization: live.ssoOrganizationId,
-            handle_issued: live.handleIssuedAt === null ? null : new Date(live.handleIssuedAt),
-            idle_end: new Date(Math.min(Date.parse(live.idleExpiresAt), Date.parse(live.expiresAt))),
-            session_end: new Date(live.expiresAt),
-          })),
-        };
+        return { outcome: 'active', session: currentHandleSession(live) };
       });
     },
 
@@ -342,66 +208,11 @@ export function identityStoreWebSessions(store: IdentityStore): WebSessionStore 
       };
     },
 
-    async end(input) {
-      const row = await one(
-        'SELECT * FROM uts.end_web_session($1, $2, $3, $4, $5)',
-        handleValues(input),
-        EndRowSchema
-      );
-      if (row.outcome === 'ended') {
-        return { outcome: 'ended', sessionId: row.web_session_id, feedEntries: row.feed_entries };
-      }
-      if (row.outcome === 'already_ended') {
-        return { outcome: 'already_ended', feedEntries: row.feed_entries };
-      }
-      return { outcome: row.outcome };
-    },
+    end: input => store.transaction(tx => endWebSession(tx, input)),
+    endAll: input => store.transaction(tx => endAllWebSessions(tx, input)),
 
-    async endAll(input) {
-      const row = await one(
-        'SELECT * FROM uts.end_all_web_sessions($1, $2, $3, $4, $5)',
-        handleValues(input),
-        EndAllRowSchema
-      );
-      return row.outcome === 'ended'
-        ? { outcome: 'ended', ended: row.ended, feedEntries: row.feed_entries }
-        : { outcome: row.outcome };
-    },
+    revokeDevice: input => store.transaction(tx => revokeWebDevice(tx, input)),
 
-    async revokeDevice(input) {
-      const row = await one(
-        'SELECT * FROM uts.revoke_web_device($1, $2, $3, $4, $5, $6)',
-        [...handleValues(input), input.sid],
-        DeviceRevokeRowSchema
-      );
-      return row.outcome === 'ended'
-        ? { outcome: 'ended', feedEntries: row.feed_entries }
-        : { outcome: row.outcome };
-    },
-
-    async bridge(input) {
-      const row = await one(
-        'SELECT *, now() AS mint_time FROM uts.bridge_legacy_session($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)',
-        [
-          input.environment,
-          input.accountId,
-          input.authTime,
-          input.sso?.connection ?? null,
-          input.sso?.organization ?? null,
-          input.assertion.jkt,
-          input.assertion.jti,
-          input.assertion.expiresAt,
-          input.subjectToken.jkt,
-          input.subjectToken.jti,
-          input.subjectToken.expiresAt,
-          input.handleHash,
-          input.scopes,
-        ],
-        BridgeRowSchema
-      );
-      if (row.outcome !== 'issued') return { outcome: row.outcome };
-      const session = sessionOf(row);
-      return { outcome: 'issued', session, ...sessionMinted(session, row) };
-    },
+    bridge: input => store.transaction(tx => bridgeLegacySession(tx, input)),
   };
 }

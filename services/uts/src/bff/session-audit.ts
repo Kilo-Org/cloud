@@ -5,9 +5,10 @@ import { auditEvents } from '../db/schema';
 export async function writeSessionAudit(tx: UtsDb, event: {
   environment: string;
   type: string;
+  classUid?: 3002;
   activity: number;
   accountId: string;
-  attributes: Record<string, string | null>;
+  attributes: Record<string, string | string[] | boolean | number | null>;
   detail?: string;
   system?: true;
 }) {
@@ -20,7 +21,7 @@ export async function writeSessionAudit(tx: UtsDb, event: {
     type: event.type,
     datacontenttype: 'application/json',
     data: {
-      classUid: 6003,
+      classUid: event.classUid ?? 6003,
       activityId: event.activity,
       outcome,
       actor: event.system ? { kind: 'system', id: 'uts' } : { kind: 'user', id: event.accountId },

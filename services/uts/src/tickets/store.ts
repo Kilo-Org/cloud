@@ -1,15 +1,11 @@
 import type { UtsEnvironment, UtsTicketPurpose } from '@kilocode/uts-contracts';
-import { z } from 'zod';
 import { type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
 import type { ProofBinding } from '../grants/store';
 import { byteaParameter } from '../bff/session-queries';
+import { issueGrantTicket, issueScopedGrantTicket } from './issue';
 import { redeemTicket } from './redeem';
 
-/**
- * The one-time ticket statements (migration `0008_passkeys_device_tickets.sql`, design 5.3): a
- * ticket is minted from a first-party grant in one statement with its audit row, and consumed by
- * its first redemption in one statement with its audit row.
- */
+/** One-time tickets and their audit rows are committed in the same transaction. */
 
 export type IssueTicketInput = {
   environment: UtsEnvironment;
@@ -69,82 +65,10 @@ export function ticketAccess(connectionString: string, context: WaitUntil): Tick
     withIdentityStore(connectionString, context, store => work(identityStoreTickets(store)));
 }
 
-const IssueRowSchema = z.discriminatedUnion('outcome', [
-  z.object({ outcome: z.literal('issued'), ticket_expires_at: z.date() }),
-  z.object({
-    outcome: z.enum(['invalid_grant', 'invalid_target', 'dpop_mismatch', 'dpop_replay']),
-  }),
-]);
-
-const IssueScopeRowSchema = z.discriminatedUnion('outcome', [
-  z.object({ outcome: z.literal('issued'), ticket_expires_at: z.date() }),
-  z.object({
-    outcome: z.enum([
-      'invalid_grant',
-      'invalid_target',
-      'dpop_mismatch',
-      'dpop_replay',
-      'org_denied',
-    ]),
-  }),
-]);
-
-
 export function identityStoreTickets(store: IdentityStore): TicketStore {
-  async function one<Row extends z.ZodType>(
-    text: string,
-    values: readonly unknown[],
-    row: Row
-  ): Promise<z.output<Row>> {
-    const result = await store.maybeOne({ text, values }, row);
-    if (result === null) throw new Error('a ticket function returned no row');
-    return result;
-  }
-
   return {
-    async issue(input) {
-      const row = await one(
-        'SELECT * FROM uts.issue_ticket($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)',
-        [
-          input.environment,
-          input.tokenHash,
-          input.grantId,
-          input.clientId,
-          input.proof.jkt,
-          input.proof.jti,
-          input.ticketHash,
-          input.purpose,
-          input.audience,
-          input.resource,
-        ],
-        IssueRowSchema
-      );
-      if (row.outcome !== 'issued') return { outcome: row.outcome };
-      return { outcome: 'issued', expiresAt: row.ticket_expires_at };
-    },
-
-    async issueForScope(input) {
-      const row = await one(
-        'SELECT * FROM uts.issue_grant_scope_ticket($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)',
-        [
-          input.environment,
-          input.tokenHash,
-          input.grantId,
-          input.clientId,
-          input.proof.jkt,
-          input.proof.jti,
-          input.ticketHash,
-          input.purpose,
-          input.audience,
-          input.resource,
-          input.scope,
-          input.orgId,
-        ],
-        IssueScopeRowSchema
-      );
-      if (row.outcome !== 'issued') return { outcome: row.outcome };
-      return { outcome: 'issued', expiresAt: row.ticket_expires_at };
-    },
+    issue: input => store.transaction(tx => issueGrantTicket(tx, input)),
+    issueForScope: input => store.transaction(tx => issueScopedGrantTicket(tx, input)),
 
     async redeem(environment, ticketHash, audience, purpose, resource) {
       return store.transaction(tx =>

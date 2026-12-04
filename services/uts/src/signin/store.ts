@@ -1,9 +1,11 @@
 import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import { z } from 'zod';
+import { readIssuerBrowserSession } from '../bff/issuer-session';
+import { endIssuerBrowserSession } from '../bff/session-end';
 import { type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
 import { AUTH_METHODS, type WEBAUTHN_CEREMONIES } from '../db/enums';
 import type { DeviceContext, ProofBinding } from '../grants/store';
-import { type FeedEntry, StatementFeedEntriesSchema } from '../revocation/entries';
+import type { FeedEntry } from '../revocation/entries';
 
 /**
  * The sign-in statements (migration `0008_passkeys_device_tickets.sql`): browser sessions,
@@ -259,17 +261,6 @@ export function signInAccess(connectionString: string, context: WaitUntil): Sign
 }
 
 const bytes = z.instanceof(Uint8Array);
-const amr = z.array(z.enum(AUTH_METHODS)).min(1);
-
-const SessionRowSchema = z.object({
-  session_id: z.uuid(),
-  session_account: z.string(),
-  session_auth_time: z.date(),
-  session_amr: amr,
-});
-
-const SessionEndRowSchema = z.object({ feed_entries: StatementFeedEntriesSchema });
-
 const ChallengeRowSchema = z.discriminatedUnion('outcome', [
   z.object({
     outcome: z.literal('created'),
@@ -406,34 +397,12 @@ export function identityStoreSignIn(store: IdentityStore): SignInStore {
   }
 
   return {
-    async readSession(sessionTokenHash, selectedOrganizationId) {
-      const row = await store.maybeOne(
-        selectedOrganizationId === undefined
-          ? { text: 'SELECT * FROM uts.read_browser_session($1)', values: [sessionTokenHash] }
-          : {
-              text: 'SELECT * FROM uts.read_selected_org_browser_session($1, $2)',
-              values: [sessionTokenHash, selectedOrganizationId],
-            },
-        SessionRowSchema
-      );
-      return row === null
-        ? null
-        : {
-            sessionId: row.session_id,
-            accountId: row.session_account,
-            authTime: row.session_auth_time,
-            amr: row.session_amr,
-          };
-    },
-
-    async endSession(environment, sessionTokenHash) {
-      const row = await one(
-        'SELECT uts.end_issuer_browser_session($1, $2) AS feed_entries',
-        [environment, sessionTokenHash],
-        SessionEndRowSchema
-      );
-      return row.feed_entries;
-    },
+    readSession: (sessionTokenHash, selectedOrganizationId) => store.transaction(tx =>
+      readIssuerBrowserSession(tx, sessionTokenHash, selectedOrganizationId)
+    ),
+    endSession: (environment, sessionTokenHash) => store.transaction(tx =>
+      endIssuerBrowserSession(tx, environment, sessionTokenHash)
+    ),
 
     async createChallenge(input) {
       const row = await one(

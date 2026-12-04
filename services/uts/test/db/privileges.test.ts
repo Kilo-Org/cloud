@@ -109,6 +109,8 @@ const UPDATE_COLUMN: Partial<Record<string, string>> = {
   third_party_rotated_tokens: 'family_id',
   revocations: 'kind',
   dpop_proofs: 'jti',
+  device_sessions: 'platform',
+  browser_sessions: 'expires_at',
   tickets: 'expires_at',
   passkey_credentials: 'name',
   guided_provider_attempts: 'expires_at',
@@ -449,7 +451,9 @@ describe.each(['uts_app_a', 'uts_app_b'] as const)('app login %s', login => {
         await app.query(`SELECT 1 FROM uts.${table} LIMIT 1`);
         const column = UPDATE_COLUMN[table] ?? 'status';
         for (const statement of [
-          `INSERT INTO uts.${table} DEFAULT VALUES`,
+          ...(table === 'tickets'
+            ? ['INSERT INTO uts.tickets (consumed_at) VALUES (now())']
+            : table === 'dpop_proofs' ? [] : [`INSERT INTO uts.${table} DEFAULT VALUES`]),
           `UPDATE uts.${table} SET ${column} = ${column} WHERE false`,
           `DELETE FROM uts.${table} WHERE false`,
         ]) {
@@ -692,13 +696,19 @@ describe('table privileges', () => {
       ...['status', 'consumed_at', 'denied_audited_at'].map(column =>
         app(`uts.tickets(${column})`, 'UPDATE')
       ),
-      ...['ticket_hash', 'purpose', 'audience', 'account_id', 'resource', 'expires_at', 'client_id', 'org_id', 'web_session_id'].map(column =>
+      ...['ticket_hash', 'purpose', 'audience', 'account_id', 'resource', 'expires_at', 'client_id', 'org_id', 'web_session_id', 'grant_id'].map(column =>
         app(`uts.tickets(${column})`, 'INSERT')
       ),
-      ...['last_seen_at', 'idle_expires_at', 'denied_audited_at'].map(column =>
+      ...['last_seen_at', 'idle_expires_at', 'denied_audited_at', 'handle_hash', 'handle_issued_at', 'handle_auth_time', 'handle_amr', 'status', 'revoked_at', 'revoke_reason'].map(column =>
         app(`uts.browser_sessions(${column})`, 'UPDATE')
       ),
+      ...['handle_hash', 'handle_issued_at', 'handle_auth_time', 'handle_amr', 'sso_connection_id', 'sso_organization_id'].map(column =>
+        app(`uts.browser_sessions(${column})`, 'INSERT')
+      ),
       ...['jkt', 'jti', 'expires_at'].map(column => app(`uts.dpop_proofs(${column})`, 'INSERT')),
+      ...['status', 'revoked_at', 'revoke_reason'].map(column =>
+        app(`uts.device_sessions(${column})`, 'UPDATE')
+      ),
       ...['runtime_handles', 'preview_sessions'].flatMap(table =>
         ['SELECT', 'INSERT'].map(privilege => app(`uts.${table}`, privilege))
       ),
@@ -864,7 +874,10 @@ describe('functions', () => {
       { routine: 'role_allows_scopes', grantee: 'uts_app' },
       { routine: 'save_guided_signin_continuation', grantee: 'uts_app' },
       { routine: 'save_third_party_client', grantee: 'uts_app' },
+      { routine: 'scope_audiences', grantee: 'uts_app' },
       { routine: 'scope_org_roles', grantee: 'uts_app' },
+      { routine: 'scopes_need_step_up', grantee: 'uts_app' },
+      { routine: 'select_token_scopes', grantee: 'uts_app' },
       { routine: 'selected_org_mobile_grant_is_current', grantee: 'uts_app' },
       { routine: 'settle_code_attestation', grantee: 'uts_app' },
       { routine: 'settle_guided_provider_callback', grantee: 'uts_app' },

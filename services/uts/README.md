@@ -833,10 +833,9 @@ It replaces the web app's `/api/internal/bot-token` and its shared
   per environment in `wrangler.jsonc`. Absent or `[]`: the route answers `404 not_found`. A value
   that breaks a load rule keeps it off and logs `uts.bot_token.misconfigured` with the rules it
   breaks. The workloads the policies name are the route's whole caller allow-list. Production
-  names three: the auto-routing benchmark, the release smoke bot (Gateway inference for its capped
-  fixture organization) and Bouncer Watch (Gateway inference and its own organization's model
-  catalog, 10 minutes); `test/repo/worker-configs.test.ts` pins exactly those and checks every
-  configured list.
+  names two: the auto-routing benchmark and Bouncer Watch (Gateway inference and its own
+  organization's model catalog, 10 minutes); `test/repo/worker-configs.test.ts` pins exactly those
+  and checks every configured list.
 - **Policy.** One entry per workload and bot account:
 
   ```json

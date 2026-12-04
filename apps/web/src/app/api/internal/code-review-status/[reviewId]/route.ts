@@ -2415,6 +2415,9 @@ export async function POST(
             // is not a missing check run and stays reportable.
             stage: checkRunUpdateFailure ? 'check_run_update' : 'gate_check_setup',
             request: checkRunUpdateFailure ? GITHUB_CHECK_RUN_UPDATE_REQUEST : null,
+            // Named cause for failures that carry no final HTTP status, such as the
+            // shared deadline. It keeps deadline expiries countable as their own reason.
+            reason: checkRunUpdateFailure?.reason ?? null,
           };
           if (missingCheckRun) {
             // The check run, its pull request or its repository was removed or

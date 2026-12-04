@@ -26,7 +26,10 @@ jest.mock('@octokit/auth-app', () => ({
 }));
 
 import { updateCheckRun } from './adapter';
-import { GITHUB_CHECK_RUN_UPDATE_REQUEST } from './check-run-update-error';
+import {
+  GITHUB_CHECK_RUN_UPDATE_DEADLINE_REASON,
+  GITHUB_CHECK_RUN_UPDATE_REQUEST,
+} from './check-run-update-error';
 
 function httpError(status: number, message = ''): Error & { status: number } {
   return Object.assign(new Error(message), { status });
@@ -54,6 +57,9 @@ describe('updateCheckRun', () => {
     await expect(update).resolves.toBeUndefined();
 
     expect(mockChecksUpdate).toHaveBeenCalledTimes(2);
+    expect(mockChecksUpdate.mock.calls[0][0]).toEqual(
+      expect.objectContaining({ request: { signal: expect.any(AbortSignal) } })
+    );
   });
 
   it('reports a missing check run with its request and status after one attempt', async () => {
@@ -97,5 +103,35 @@ describe('updateCheckRun', () => {
     await rejection;
 
     expect(mockChecksUpdate).toHaveBeenCalledTimes(3);
+  });
+
+  it('aborts an in-flight retry at the shared deadline and starts no third attempt', async () => {
+    mockChecksUpdate.mockRejectedValueOnce(httpError(500));
+    mockChecksUpdate.mockImplementationOnce(
+      (params: { request: { signal: AbortSignal } }) =>
+        new Promise((_resolve, reject) => {
+          params.request.signal.addEventListener('abort', () => {
+            const error = new Error('This operation was aborted');
+            error.name = 'AbortError';
+            reject(error);
+          });
+        })
+    );
+
+    const update = updateCheckRun('42', 'acme', 'widgets', 7, CHECK_RUN_OPTIONS);
+    const rejection = expect(update).rejects.toEqual(
+      expect.objectContaining({
+        name: 'GitHubCheckRunUpdateError',
+        httpStatus: undefined,
+        reason: GITHUB_CHECK_RUN_UPDATE_DEADLINE_REASON,
+        attempts: 2,
+        message: expect.stringContaining('deadline_exceeded'),
+      })
+    );
+
+    await jest.advanceTimersByTimeAsync(5_000);
+    await rejection;
+
+    expect(mockChecksUpdate).toHaveBeenCalledTimes(2);
   });
 });

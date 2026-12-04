@@ -30,6 +30,7 @@ import { admitOperation } from '@kilocode/db/operation-ledger';
 import { MODEL_NOT_FOUND_SUMMARY_BODY } from '@/lib/code-reviews/terminal-reason-copy';
 import { GitLabCommitStatusPermissionError } from '@/lib/integrations/platforms/gitlab/adapter';
 import {
+  GITHUB_CHECK_RUN_UPDATE_DEADLINE_REASON,
   GITHUB_CHECK_RUN_UPDATE_REQUEST,
   GitHubCheckRunUpdateError,
 } from '@/lib/integrations/platforms/github/check-run-update-error';
@@ -3959,6 +3960,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
           checkRunId: '12345',
           stage: 'check_run_update',
           request: GITHUB_CHECK_RUN_UPDATE_REQUEST,
+          reason: null,
           httpStatus: 404,
         })
       );
@@ -3983,6 +3985,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
           checkRunId: '12345',
           stage: 'check_run_update',
           request: GITHUB_CHECK_RUN_UPDATE_REQUEST,
+          reason: null,
           httpStatus: 500,
         })
       );
@@ -4018,6 +4021,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
           checkRunId: '12345',
           stage: 'gate_check_setup',
           request: null,
+          reason: null,
           httpStatus: 404,
         })
       );
@@ -4032,6 +4036,47 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
             stage: 'gate_check_setup',
             httpStatus: 404,
             request: null,
+          }),
+        })
+      );
+    });
+
+    it('reports a check run update deadline as a failure, not as a missing check run', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeReview());
+      const deadlineError = new GitHubCheckRunUpdateError(undefined, 2, {
+        reason: GITHUB_CHECK_RUN_UPDATE_DEADLINE_REASON,
+      });
+      mockUpdateCheckRun.mockRejectedValue(deadlineError);
+
+      const response = await POST(
+        makeRequest({ status: 'completed', gateResult: 'pass' }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      expect(logExceptInTestMock()).toHaveBeenCalledWith(
+        JSON.stringify({
+          event: 'code_review_gate_check_update_failed',
+          reviewId: REVIEW_ID,
+          status: 'completed',
+          checkRunId: '12345',
+          stage: 'check_run_update',
+          request: GITHUB_CHECK_RUN_UPDATE_REQUEST,
+          reason: GITHUB_CHECK_RUN_UPDATE_DEADLINE_REASON,
+          httpStatus: null,
+        })
+      );
+      expect(logExceptInTestMock()).not.toHaveBeenCalledWith(
+        expect.stringContaining('code_review_gate_check_missing')
+      );
+      expect(mockCaptureException).toHaveBeenCalledWith(
+        deadlineError,
+        expect.objectContaining({
+          tags: { source: 'code-review-status-gate-check' },
+          extra: expect.objectContaining({
+            stage: 'check_run_update',
+            httpStatus: null,
+            reason: GITHUB_CHECK_RUN_UPDATE_DEADLINE_REASON,
           }),
         })
       );

@@ -187,6 +187,8 @@ test('refuses an undeclared key, another STS origin and a missing OIDC permissio
 
 test('serves the external community dashboard keys declared in action.yml', () => {
   for (const [workload, key] of [
+    ['ci-community-dashboard-cron', 'COMMUNITY_CONTRIBUTIONS_APP_KEY'],
+    ['ci-community-dashboard-cron', 'COMMUNITY_CONTRIBUTIONS_SUPABASE_SECRET_KEY'],
     ['ci-community-dashboard-cron', 'COMMUNITY_CONTRIBUTIONS_CRON_SECRET'],
     ['ci-deploy-community-dashboard', 'VERCEL_TOKEN_COMMUNITY_DASHBOARD'],
   ]) {
@@ -206,4 +208,31 @@ test('serves the external community dashboard keys declared in action.yml', () =
       workload
     );
   }
+});
+
+test('serves the community dashboard cron sync its three-key bundle', () => {
+  const keys = [
+    'COMMUNITY_CONTRIBUTIONS_APP_KEY',
+    'COMMUNITY_CONTRIBUTIONS_SUPABASE_SECRET_KEY',
+    'COMMUNITY_CONTRIBUTIONS_CRON_SECRET',
+  ];
+  const secrets = Object.fromEntries(
+    keys.map((key, index) => [key, { value: `community-value-${index}`, version: 1 }])
+  );
+  const result = run({
+    sts: [{ status: 200, body: bundle({ workload: 'ci-community-dashboard-cron', secrets }) }],
+    inputs: {
+      INPUT_WORKLOAD: 'ci-community-dashboard-cron',
+      INPUT_SECRETS: `${keys.join('\n')}\n`,
+    },
+  });
+  assert.equal(result.status, 0, result.stdout);
+  keys.forEach((key, index) => {
+    assert.match(
+      result.output,
+      new RegExp(`${key}<<ghadelimiter_[0-9a-f]{32}\\ncommunity-value-${index}\\n`),
+      key
+    );
+    assert.ok(result.stdout.includes(`::add-mask::community-value-${index}`), `masks ${key}`);
+  });
 });

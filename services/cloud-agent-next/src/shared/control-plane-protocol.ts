@@ -734,6 +734,7 @@ export const controlPlaneCredentialSourceSchema = z
       .min(1)
       .max(5)
       .optional(),
+    githubAuthorization: z.literal('task').optional(),
     /**
      * Worker-encrypted `profile.mcpServers` snapshot. Persisted only inside this
      * DO-private source; the Sandbox DO re-validates it and decrypts it only when
@@ -855,7 +856,7 @@ export type ControlPlaneScmForwardAdmissionResult =
   | {
       ok: true;
       authority:
-        | { type: 'unmanaged' }
+        | { type: 'unmanaged'; githubAuthorization?: 'task' }
         | {
             type: 'managed';
             provider: ControlPlaneGitPlatform;

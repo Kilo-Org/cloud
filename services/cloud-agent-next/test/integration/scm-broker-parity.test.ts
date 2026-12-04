@@ -7,7 +7,9 @@ import { GitTokenRPCEntrypoint } from '../../../git-token-service/src/index.js';
 import { GitLabSessionCapabilityCodec } from '../../../git-token-service/src/gitlab-session-capability.js';
 import type * as BitbucketResolver from '../../../git-token-service/src/bitbucket-runtime-token-resolver.js';
 import { testSts } from '../../../git-token-service/src/sts-test-fixture.js';
+import { GITHUB_TASK_CAPABILITY_PREFIX } from '@kilocode/worker-utils/scm-capability-contract';
 import { ContainersOutbound } from '../../src/sandbox-containers/containers-outbound.js';
+import { forwardResolvedScmCapability } from '../../src/scm-broker/managed-forwarding.js';
 import type { ByocVercelCredential } from '../../src/byoc/vercel-credential-resolver.js';
 import { registerVercelEgressRoute } from '../../src/egress/vercel-egress-route.js';
 import type { HonoContext } from '../../src/hono-context.js';
@@ -504,3 +506,85 @@ describe.each([
     });
   }
 );
+
+async function gzipBytes(bytes: Uint8Array): Promise<Uint8Array> {
+  const stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream('gzip'));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+/**
+ * The managed GitHub task boundary in the Workers runtime: a compressed Git pack
+ * request must reach GitHub with its encoding and bytes, while a compressed JSON
+ * request the policy has to read must be refused before any redemption.
+ */
+describe('managed GitHub task forwarding', () => {
+  const capability = `${GITHUB_TASK_CAPABILITY_PREFIX}${'a'.repeat(48)}`;
+  const uploadPackUrl = 'https://github.com/example-org/example-task-repo-a.git/git-upload-pack';
+  const apiUrl = 'https://api.github.com/repos/example-org/example-task-repo-a/pulls';
+
+  function redeem() {
+    return vi.fn(async () => ({
+      success: true as const,
+      authorization: 'Bearer synthetic-upstream-secret',
+    }));
+  }
+
+  it('forwards a gzip git-upload-pack body with its encoding and bytes', async () => {
+    const bytes = await gzipBytes(new TextEncoder().encode('0000PACKsynthetic pack'));
+    const forwarded: Request[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (request: Request) => {
+        forwarded.push(request);
+        return new Response(null, { status: 200 });
+      })
+    );
+
+    const response = await forwardResolvedScmCapability(
+      new Request(uploadPackUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${capability}`,
+          'Content-Encoding': 'gzip',
+          'Content-Type': 'application/x-git-upload-pack-request',
+        },
+        body: bytes,
+      }),
+      { redeemGitHubSessionCapability: redeem() },
+      { provider: 'github', capability },
+      'trusted-admitted-container'
+    );
+
+    expect(response.status).toBe(200);
+    expect(forwarded).toHaveLength(1);
+    const forwardedRequest = forwarded[0]!;
+    expect(forwardedRequest.url).toBe(uploadPackUrl);
+    expect(forwardedRequest.headers.get('content-encoding')).toBe('gzip');
+    expect(forwardedRequest.headers.get('authorization')).toBe('Bearer synthetic-upstream-secret');
+    expect(new Uint8Array(await forwardedRequest.arrayBuffer())).toEqual(bytes);
+  });
+
+  it('refuses a gzip JSON API request before redemption', async () => {
+    const redeemGitHubSessionCapability = redeem();
+    const forward = vi.fn();
+    vi.stubGlobal('fetch', forward);
+    const response = await forwardResolvedScmCapability(
+      new Request(apiUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${capability}`,
+          'Content-Encoding': 'gzip',
+          'Content-Type': 'application/json',
+        },
+        body: await gzipBytes(new TextEncoder().encode('{"title":"Synthetic PR"}')),
+      }),
+      { redeemGitHubSessionCapability },
+      { provider: 'github', capability },
+      'trusted-admitted-container'
+    );
+
+    expect(response.status).toBe(403);
+    expect(redeemGitHubSessionCapability).not.toHaveBeenCalled();
+    expect(forward).not.toHaveBeenCalled();
+  });
+});

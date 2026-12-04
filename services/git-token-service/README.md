@@ -1,8 +1,10 @@
 # Cloud Agent GitHub capabilities
 
-The token service accepts container-bound legacy `kgh2` and task-scoped `kgh3` capabilities. Existing callers without `taskScope` keep legacy issuance, credential selection, and request policy. Task issuance and redemption reject provided credentials with `provided_token_not_supported`.
+The token service accepts container-bound legacy `kgh2` and task-scoped `kgh3` capabilities. Existing callers without `taskScope` keep legacy issuance, credential selection, and request policy. Task redemption narrows an App user token to the task repositories with GitHub's scoped-token exchange. GitHub cannot narrow a provided credential, so task redemption forwards it unchanged; the task request policy still limits each request.
 
-Deploy this compatible reader before Cloud Agent starts issuing task capabilities. Existing workspaces need no migration. Once task capabilities exist, rollback must retain support for both formats.
+Deploy this compatible reader before Cloud Agent starts issuing task capabilities. Existing workspaces need no migration. Until it is deployed, a user with a provided token gets `provided_token_not_supported` in a new GitHub workspace. Rollback is not supported: roll forward only. After a rollback, an existing task workspace cannot launch, and its user starts a new session.
+
+The task policy allows reads of other repositories of the same owner. Verification looks up the repository and adds its ID to the scope, and the installation limit applies only to tokens that GitHub issues for the App. A provided token (`ghp_`, `gho_`, `github_pat_`) is the user's own credential: GitHub limits it by the user's access and the token's own settings, not by the App installation. A classic personal token can therefore read every repository of that owner that the user can read, including when the installation covers only selected repositories. This is intended. A later change could limit a provided token to the installation's repositories.
 
 Task verification performs live repository identity checks before forwarding authorization. Each redemption permits at most 16 distinct verification lookups, including the task repository. Repeated GraphQL selections share one lookup. Excessive selections fail before network access.
 

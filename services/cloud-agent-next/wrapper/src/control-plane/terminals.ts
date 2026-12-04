@@ -125,10 +125,11 @@ export function createControlPlaneTerminals(options: {
   async function forgetSession(sessionId: string): Promise<void> {
     const attachedSession = attached.get(sessionId);
     if (!attachedSession) return;
+    const detached = runtime.detachSession(attachedSession.identity);
     attached.delete(sessionId);
     inputAt.delete(sessionId);
-    await runtime.detachSession(attachedSession.identity);
     forgetAttachedRoot(attachedSession.identity.kiloSessionId, attachedSession.identity.directory);
+    await detached;
   }
 
   async function detachDirectory(directory: string): Promise<void> {

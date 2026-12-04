@@ -1686,8 +1686,15 @@ describe('GitTokenRPCEntrypoint GitHub session capability RPCs', () => {
     });
   });
 
+  const scopedExchanges = () =>
+    vi
+      .mocked(fetch)
+      .mock.calls.filter(([input]) =>
+        (input instanceof Request ? input.url : String(input)).endsWith('/token/scoped')
+      ).length;
+
   it.each([false, true])(
-    'retains provided credentials only for legacy capabilities (task=%s)',
+    'forwards a replacement provided credential without a scoped exchange (task=%s)',
     async task => {
       const service = createService();
       const issued = await service.issueGitHubSessionCapability({
@@ -1712,16 +1719,13 @@ describe('GitTokenRPCEntrypoint GitHub session capability RPCs', () => {
         requestMethod: 'GET',
         requestUrl: 'https://api.github.com/repos/acme/repo',
       });
-      if (task) {
-        expect(result).toEqual({ success: false, reason: 'provided_token_not_supported' });
-      } else {
-        expect(result).toMatchObject({
-          success: true,
-          source: 'user',
-          authorization: 'Bearer synthetic-replacement-provided-token',
-        });
-      }
-      expect(fetch).not.toHaveBeenCalled();
+      expect(result).toMatchObject({
+        success: true,
+        source: 'user',
+        authorization: 'Bearer synthetic-replacement-provided-token',
+      });
+      expect(scopedExchanges()).toBe(0);
+      if (!task) expect(fetch).not.toHaveBeenCalled();
     }
   );
 
@@ -1786,7 +1790,7 @@ describe('GitTokenRPCEntrypoint GitHub session capability RPCs', () => {
     });
   });
 
-  it('rejects provided credentials for task issuance and preserves legacy issuance', async () => {
+  it('issues task capabilities for provided credentials and keeps the task policy', async () => {
     serviceMocks.selectUserAuthorization.mockResolvedValue({
       selected: true,
       credentialSource: 'provided_token',
@@ -1795,9 +1799,49 @@ describe('GitTokenRPCEntrypoint GitHub session capability RPCs', () => {
     });
     const service = createService();
     const params = { githubRepo: 'acme/repo', userId: 'user_1', allowUserAuthorization: true };
+    const task = await service.issueGitHubSessionCapability({
+      ...params,
+      outboundContainerId,
+      taskScope,
+    });
+    if (!task.success) throw new Error('Expected task capability');
+    expect(task.capability).toMatch(/^kgh3\./);
+    const redeem = (requestMethod: string, requestUrl: string, requestContentType?: string) =>
+      service.redeemGitHubSessionCapability({
+        capability: task.capability,
+        outboundContainerId,
+        requestMethod,
+        requestUrl,
+        ...(requestContentType ? { requestContentType } : {}),
+      });
+    await expect(redeem('GET', 'https://api.github.com/repos/acme/repo')).resolves.toMatchObject({
+      success: true,
+      source: 'user',
+      authorization: 'Bearer provided-credential',
+    });
     await expect(
-      service.issueGitHubSessionCapability({ ...params, outboundContainerId, taskScope })
-    ).resolves.toEqual({ success: false, reason: 'provided_token_not_supported' });
+      redeem(
+        'POST',
+        'https://github.com/acme/repo.git/git-receive-pack',
+        'application/x-git-receive-pack-request'
+      )
+    ).resolves.toMatchObject({
+      success: true,
+      authorization: `Basic ${Buffer.from('x-access-token:provided-credential').toString('base64')}`,
+    });
+    await expect(
+      redeem(
+        'POST',
+        'https://github.com/other/repo.git/git-receive-pack',
+        'application/x-git-receive-pack-request'
+      )
+    ).resolves.toEqual({ success: false, reason: 'repository_mismatch' });
+    await expect(redeem('DELETE', 'https://api.github.com/repos/acme/repo')).resolves.toEqual({
+      success: false,
+      reason: 'operation_not_allowed',
+    });
+    expect(scopedExchanges()).toBe(0);
+    vi.mocked(fetch).mockClear();
     await expect(service.getCloudAgentAuthForRepo(params)).resolves.toMatchObject({
       success: true,
       githubToken: 'provided-credential',

@@ -31,8 +31,10 @@ type AttachedTerminalSession = SessionRequestIdentity & {
 type OwnedTerminal = AttachedTerminalSession & {
   ptyId: string;
   operationId: string;
+  kiloClient: Pick<HarnessTerminals, 'deletePty'>;
   ownerId?: string;
-  state: 'running' | 'ended';
+  state: 'running' | 'ended' | 'detached';
+  deletion?: Promise<boolean>;
 };
 
 type TerminalCreationOperation = AttachedTerminalSession & {
@@ -56,6 +58,7 @@ type AuthenticatedWebSocketConstructor = typeof WebSocket & {
 };
 
 const MAX_TERMINAL_BUFFERED_BYTES = 1024 * 1024;
+const MAX_TERMINAL_CLOSE_ACKNOWLEDGEMENTS = 1_024;
 
 const WORKSPACE_TERMINAL_ENV = {
   PROMPT_COMMAND: "PS1='\\n\\W\\n\\$ '",
@@ -177,13 +180,13 @@ export function createControlTerminalRuntime(options: {
   proxyUrl?: string;
   wrapperInstanceId: string;
   getKiloRuntime: (identity: SessionRequestIdentity) => TerminalRuntimePort | undefined;
-  getRetainedKiloRuntime?: (identity: SessionRequestIdentity) => TerminalRuntimePort | undefined;
   onInput?: (identity: SessionRequestIdentity) => void;
 }): ControlTerminalRuntime {
   const { wrapperInstanceId } = options;
   const controlOrigin = new URL(options.controlUrl).origin;
   const attachedSessions = new Map<string, AttachedTerminalSession>();
   const terminals = new Map<string, OwnedTerminal>();
+  const closedTerminals = new Map<string, AttachedTerminalSession>();
   const operations = new Map<string, TerminalCreationOperation>();
   const bridges = new Map<string, TerminalBridge>();
   const recoveringSessions = new Set<string>();
@@ -221,21 +224,24 @@ export function createControlTerminalRuntime(options: {
     return attached;
   }
 
-  function requireTerminal(
+  function requireTerminalOwner<T extends AttachedTerminalSession>(
     identity: SessionRequestIdentity,
-    ptyId: string,
-    allowEnded = false
-  ): OwnedTerminal {
-    const attached = requireAttached(identity);
-    const terminal = terminals.get(ptyId);
+    terminal: T | undefined
+  ): T {
     if (
       !terminal ||
-      terminal.wrapperInstanceId !== attached.wrapperInstanceId ||
-      !sameSession(terminal, attached)
+      terminal.wrapperInstanceId !== wrapperInstanceId ||
+      !sameSession(terminal, identity)
     ) {
       throw new ControlTerminalRuntimeError('unauthorized', 'Terminal ownership mismatch', false);
     }
-    if (!allowEnded && terminal.state !== 'running') {
+    return terminal;
+  }
+
+  function requireTerminal(identity: SessionRequestIdentity, ptyId: string): OwnedTerminal {
+    requireAttached(identity);
+    const terminal = requireTerminalOwner(identity, terminals.get(ptyId));
+    if (terminal.state !== 'running') {
       throw new ControlTerminalRuntimeError('not_ready', 'PTY session ended', false);
     }
     return terminal;
@@ -342,10 +348,12 @@ export function createControlTerminalRuntime(options: {
         throw new ControlTerminalRuntimeError('unauthorized', 'Terminal ownership mismatch', false);
       }
 
+      closedTerminals.delete(created.id);
       terminals.set(created.id, {
         ...attached,
         ptyId: created.id,
         operationId: payload.operationId,
+        kiloClient,
         state: 'running',
       });
       return result.data;
@@ -417,6 +425,38 @@ export function createControlTerminalRuntime(options: {
     }
   }
 
+  function deleteTerminal(terminal: OwnedTerminal): Promise<boolean> {
+    terminal.deletion ??= Promise.resolve()
+      .then(async () => {
+        const { ptyId, directory } = terminal;
+        const success = await terminal.kiloClient.deletePty(ptyId, directory);
+        if (success && terminals.get(ptyId) === terminal) {
+          const bridge = bridges.get(ptyId);
+          if (bridge) closeBridge(bridge, 1000, 'PTY session ended');
+          terminals.delete(ptyId);
+          const operation = operations.get(terminal.operationId);
+          if (terminal.state !== 'detached' && operation && sameSession(operation, terminal)) {
+            operations.delete(terminal.operationId);
+          }
+          closedTerminals.set(ptyId, {
+            sessionId: terminal.sessionId,
+            kiloSessionId: terminal.kiloSessionId,
+            directory,
+            wrapperInstanceId,
+          });
+          if (closedTerminals.size > MAX_TERMINAL_CLOSE_ACKNOWLEDGEMENTS) {
+            const oldest = closedTerminals.keys().next();
+            if (!oldest.done) closedTerminals.delete(oldest.value);
+          }
+        }
+        return success;
+      })
+      .finally(() => {
+        terminal.deletion = undefined;
+      });
+    return terminal.deletion;
+  }
+
   async function detachSession(identity: SessionRequestIdentity): Promise<void> {
     const attached = attachedSessions.get(identity.sessionId);
     if (!attached) return;
@@ -434,19 +474,11 @@ export function createControlTerminalRuntime(options: {
     }
 
     for (const [ptyId, terminal] of terminals) {
-      if (!sameSession(terminal, attached)) continue;
+      if (!sameSession(terminal, attached) || terminal.state === 'detached') continue;
+      terminal.state = 'detached';
       const bridge = bridges.get(ptyId);
       if (bridge) closeBridge(bridge, 1000, 'PTY session ended');
-      terminals.delete(ptyId);
-      // Best-effort cleanup. A runtime that is merely starting (for example a
-      // credential-refresh idle probe) is absent from the current lookup while
-      // its server and PTYs are still live, so fall back to the retained
-      // runtime. Skip only when both are gone (truly retired).
-      const kiloRuntime =
-        options.getKiloRuntime(terminal) ?? options.getRetainedKiloRuntime?.(terminal);
-      if (kiloRuntime) {
-        pending.push(kiloRuntime.kiloClient.deletePty(ptyId, terminal.directory));
-      }
+      pending.push(deleteTerminal(terminal));
     }
 
     await Promise.allSettled(pending);
@@ -572,7 +604,7 @@ export function createControlTerminalRuntime(options: {
           { cols: payload.cols, rows: payload.rows },
           terminal.directory
         );
-        if (terminals.get(payload.ptyId) !== terminal) {
+        if (terminals.get(payload.ptyId) !== terminal || terminal.state === 'detached') {
           throw new ControlTerminalRuntimeError(
             'unauthorized',
             'Terminal ownership mismatch',
@@ -598,22 +630,18 @@ export function createControlTerminalRuntime(options: {
     },
 
     async close(identity, payload) {
-      const terminal = requireTerminal(identity, payload.ptyId, true);
+      const terminal = terminals.get(payload.ptyId);
+      const closed = closedTerminals.get(payload.ptyId);
+      if (!terminal && closed) {
+        requireTerminalOwner(identity, closed);
+        return { success: true };
+      }
+      if (terminal?.state !== 'detached') requireAttached(identity);
+      // An attached session can retry a close after its acknowledgement was evicted.
+      if (!terminal) return { success: true };
+      requireTerminalOwner(identity, terminal);
       try {
-        const success = await currentKiloRuntime(terminal).kiloClient.deletePty(
-          payload.ptyId,
-          terminal.directory
-        );
-        if (success && terminals.get(payload.ptyId) === terminal) {
-          const bridge = bridges.get(payload.ptyId);
-          if (bridge) closeBridge(bridge, 1000, 'PTY session ended');
-          terminals.delete(payload.ptyId);
-          const operation = operations.get(terminal.operationId);
-          if (operation && sameSession(operation, terminal)) {
-            operations.delete(terminal.operationId);
-          }
-        }
-        return { success };
+        return { success: await deleteTerminal(terminal) };
       } catch (error) {
         throw safeKiloFailure(error, 'Terminal closure failed');
       }
@@ -697,6 +725,7 @@ export function createControlTerminalRuntime(options: {
       }
       bridges.clear();
       terminals.clear();
+      closedTerminals.clear();
       operations.clear();
       attachedSessions.clear();
       recoveringSessions.clear();

@@ -42,6 +42,7 @@ export type StoredProviderPin = {
   egressAudit?: boolean;
   /** EC2 only: the hosts whose TLS the stack proxy terminates to replace network secrets. */
   networkSecretHosts?: string[];
+  githubAuthorization?: 'task';
 };
 
 /** What an adapter needs from the Sandbox DO that owns the pin. */
@@ -118,6 +119,7 @@ export function createProviderAdapter(
         ...(instance === undefined ? {} : { instance }),
         ...(pin.egressAllowlist === undefined ? {} : { egressAllowlist: pin.egressAllowlist }),
         ...(pin.egressAudit === true ? { egressAudit: true } : {}),
+        ...(pin.githubAuthorization ? { githubAuthorization: pin.githubAuthorization } : {}),
         getContainer: deps.getSandboxContainer,
       });
     }

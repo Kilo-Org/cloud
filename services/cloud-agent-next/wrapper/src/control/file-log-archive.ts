@@ -7,9 +7,13 @@ import { defaultHomeRoots } from '../control-plane/workspace-home.js';
 import { createTarStream, type TarArchiveEntry } from '../log-uploader.js';
 
 const MAX_FILE_BYTES = 1024 * 1024;
+const MAX_LINE_BYTES = 4 * 1024;
 const MAX_CONTENT_BYTES = 4 * 1024 * 1024;
 const MAX_FILES = 64;
 const MIN_FILE_BUDGET_BYTES = 4 * 1024;
+const LINE_FEED = 0x0a;
+const SUPPRESSED_TEXT =
+  '[TRUNCATED: log text suppressed because a retained line exceeds the limit]\n';
 const TRUNCATED = '\n[TRUNCATED: retained complete log lines within the capture limit]\n';
 const OMITTED = '[TRUNCATED: additional log files omitted by the total capture limit]\n';
 
@@ -53,6 +57,16 @@ async function logFiles(wrapperLogPath: string, homeRoots: readonly string[]): P
   return [{ path: wrapperLogPath, name: path.basename(wrapperLogPath), mtime: 0 }, ...native];
 }
 
+function hasOversizedLine(bytes: Buffer): boolean {
+  for (let lineStart = 0; lineStart < bytes.length;) {
+    const newline = bytes.indexOf(LINE_FEED, lineStart);
+    const lineEnd = newline < 0 ? bytes.length : newline;
+    if (lineEnd - lineStart > MAX_LINE_BYTES) return true;
+    lineStart = lineEnd + 1;
+  }
+  return false;
+}
+
 async function captureFile(
   filePath: string,
   maxBytes: number,
@@ -69,22 +83,27 @@ async function captureFile(
     const start = Math.max(0, stat.size - maxBytes);
     const buffer = Buffer.alloc(Math.min(stat.size, maxBytes));
     const { bytesRead } = await file.read(buffer, 0, buffer.length, start);
-    let text = buffer.subarray(0, bytesRead).toString('utf8');
+    let retained = buffer.subarray(0, bytesRead);
     let truncated = start > 0 || bytesRead < buffer.length;
-    if (start > 0) text = text.includes('\n') ? text.slice(text.indexOf('\n') + 1) : '';
+    if (start > 0) {
+      const newline = retained.indexOf(LINE_FEED);
+      retained = retained.subarray(newline < 0 ? retained.length : newline + 1);
+    }
     if (truncated || (await file.stat()).size > stat.size) {
-      text = text.slice(0, text.lastIndexOf('\n') + 1);
+      retained = retained.subarray(0, retained.lastIndexOf(LINE_FEED) + 1);
       truncated = true;
     }
-    const safe = Buffer.from(redact(text));
+    // Removing a line before redaction could expose the remainder of a multiline secret.
+    if (hasOversizedLine(retained)) return Buffer.from(SUPPRESSED_TEXT);
+    const safe = Buffer.from(redact(retained.toString('utf8')));
     if (!truncated && safe.length <= maxBytes) return safe;
     const trimStart = Math.max(0, safe.length - maxBytes + Buffer.byteLength(TRUNCATED));
     if (trimStart === 0) return Buffer.concat([Buffer.from(TRUNCATED), safe]);
-    const retained = safe.subarray(trimStart);
-    const lineStart = retained.indexOf('\n');
+    const tail = safe.subarray(trimStart);
+    const lineStart = tail.indexOf(LINE_FEED);
     return Buffer.concat([
       Buffer.from(TRUNCATED),
-      lineStart < 0 ? Buffer.alloc(0) : retained.subarray(lineStart + 1),
+      lineStart < 0 ? Buffer.alloc(0) : tail.subarray(lineStart + 1),
     ]);
   } catch {
     return undefined;

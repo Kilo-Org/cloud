@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { AllocationKind } from '../../control-plane/sandbox/allocation.js';
 import { parseSessionMetadata } from '../../persistence/session-metadata.js';
 import type { ControlPlaneControlResult } from '../../shared/control-plane-protocol.js';
 import {
@@ -97,6 +98,7 @@ const BRIDGE_GENERATION = '1f0c6d9a-2b3c-4d5e-8f90-123456789abc';
 type FakeSocket = {
   readyState: number;
   close: ReturnType<typeof vi.fn>;
+  send: ReturnType<typeof vi.fn>;
   serializeAttachment: (value: unknown) => void;
   deserializeAttachment: () => unknown;
   tags: string[];
@@ -104,15 +106,19 @@ type FakeSocket = {
 
 function socket(tags: string[], attachment: unknown): FakeSocket {
   let current = attachment;
-  return {
+  const fake: FakeSocket = {
     readyState: 1,
-    close: vi.fn(),
+    close: vi.fn(() => {
+      fake.readyState = 3;
+    }),
+    send: vi.fn(),
     serializeAttachment: (value: unknown) => {
       current = value;
     },
     deserializeAttachment: () => current,
     tags,
   };
+  return fake;
 }
 
 function fakeState(
@@ -144,6 +150,9 @@ function fakeState(
     },
     getWebSockets: (tag: string) =>
       tag === undefined ? sockets : sockets.filter(candidate => candidate.tags.includes(tag)),
+    waitUntil: (promise: Promise<unknown>) => {
+      void promise.catch(() => undefined);
+    },
   } as unknown as DurableObjectState;
 }
 
@@ -152,6 +161,11 @@ function fixture(
     isRouteReady?: boolean;
     getWrapperId?: () => Promise<string | undefined>;
     getSandboxStatus?: () => Promise<SandboxStatusSnapshot>;
+    getAllocationState?: () => Promise<{
+      kind: AllocationKind;
+      wrapperId?: string | null;
+      unconfirmedProviderRef?: string | null;
+    } | null>;
     sockets?: FakeSocket[];
     metadata?: ReturnType<typeof metadata>;
     putFailure?: (key: string) => boolean;
@@ -162,20 +176,33 @@ function fixture(
     ok: true,
     result: { pty: pty('pty_new') },
   }));
+  const getWrapperId = vi.fn(overrides.getWrapperId ?? (async () => CURRENT_WRAPPER));
+  const checkAccess = vi.fn(async (): Promise<'allowed' | 'denied' | 'unavailable'> => 'allowed');
+  const readAllocationState = async () => {
+    const state = overrides.getAllocationState
+      ? await overrides.getAllocationState()
+      : { kind: 'connected' as const, wrapperId: null };
+    return state === null ? null : { wrapperId: null, ...state };
+  };
   const terminals = createControlPlaneTerminals({
     state: fakeState(values, overrides.sockets ?? [], overrides.putFailure),
     sessionId: SESSION_ID,
     getMetadata: () => overrides.metadata ?? metadata(),
     getDirectory: () => DIRECTORY,
-    getWrapperId: overrides.getWrapperId ?? (async () => CURRENT_WRAPPER),
+    getWrapperId,
     isRouteReady: () => overrides.isRouteReady ?? true,
     getSandboxStatus: overrides.getSandboxStatus ?? (async () => sandboxStatus('active')),
+    getAllocationState: readAllocationState,
+    checkAccess,
+    scheduleAuthorization: async () => undefined,
     request,
   });
-  return { terminals, values, request };
+  return { terminals, values, request, checkAccess, getWrapperId };
 }
 
 describe('V2 control-plane terminals projection', () => {
+  afterEach(() => vi.useRealTimers());
+
   it('does not report an existing PTY as ended when the wrapper is unavailable', async () => {
     const { terminals, values } = fixture({ getWrapperId: async () => undefined });
     values.set('control_terminal:pty_existing', record(CURRENT_WRAPPER, 'pty_existing'));
@@ -271,6 +298,64 @@ describe('V2 control-plane terminals projection', () => {
     ).resolves.toEqual({ success: false, error: 'PTY allocation failed' });
   });
 
+  it('checks existing terminal records that have no authorization lease', async () => {
+    const { terminals, values, request, checkAccess } = fixture();
+    values.set('control_terminal:pty_existing', record(CURRENT_WRAPPER, 'pty_existing'));
+    checkAccess.mockResolvedValue('denied');
+    request.mockResolvedValue({ ok: true, result: { success: true } });
+    expect(await terminals.nextAuthorizationCheckAt()).not.toBeNull();
+    await terminals.maintainAuthorization();
+    expect(values.get('control_terminal:pty_existing')).toMatchObject({ state: 'ended' });
+    expect(await terminals.nextAuthorizationCheckAt()).toBeNull();
+    expect(request).toHaveBeenCalledWith(
+      SANDBOX_ID,
+      expect.objectContaining({ operation: 'close' })
+    );
+  });
+  it('schedules cleanup after a wrapper outage without another terminal operation', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000_000);
+    const { terminals, values, request, getWrapperId } = fixture();
+    values.set('control_terminal:pty_existing', record(CURRENT_WRAPPER, 'pty_existing'));
+    getWrapperId.mockResolvedValue(undefined);
+    await terminals.revoke();
+    expect(values.get('control_terminal:pty_existing')).toMatchObject({ state: 'ended' });
+    expect(request).not.toHaveBeenCalled();
+    expect(await terminals.nextAuthorizationCheckAt()).toBe(1_030_000);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await terminals.maintainAuthorization();
+    expect(await terminals.nextAuthorizationCheckAt()).toBe(1_060_000);
+    getWrapperId.mockResolvedValue(CURRENT_WRAPPER);
+    request.mockResolvedValue({ ok: true, result: { success: true } });
+    await vi.advanceTimersByTimeAsync(30_000);
+    await terminals.maintainAuthorization();
+    expect(request).toHaveBeenCalledExactlyOnceWith(
+      SANDBOX_ID,
+      expect.objectContaining({ operation: 'close' })
+    );
+    expect(await terminals.nextAuthorizationCheckAt()).toBeNull();
+  });
+  it('closes a PTY whose creation finishes after revocation', async () => {
+    const { terminals, values, request, checkAccess } = fixture();
+    const response = Promise.withResolvers<ControlPlaneControlResult>();
+    request
+      .mockImplementationOnce(() => response.promise)
+      .mockResolvedValue({ ok: true, result: { success: true } });
+    const creation = terminals.create({ operationId: crypto.randomUUID() });
+    await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
+    checkAccess.mockResolvedValue('denied');
+    await terminals.revoke();
+    response.resolve({ ok: true, result: { pty: pty('pty_late') } });
+    expect(await creation).toMatchObject({ success: false });
+    expect(values.get('control_terminal:pty_late')).toBeUndefined();
+    expect(request).toHaveBeenLastCalledWith(
+      SANDBOX_ID,
+      expect.objectContaining({
+        operation: 'close',
+        payload: { ptyId: 'pty_late' },
+      })
+    );
+  });
   it('ends running records and clears completions for a replaced wrapper', async () => {
     const { terminals, values, request } = fixture();
     const operationId = '44444444-4444-4444-8444-444444444444';
@@ -389,5 +474,236 @@ describe('V2 control-plane terminals projection', () => {
     expect(browser.deserializeAttachment() as Record<string, unknown>).not.toHaveProperty(
       'capabilityHash'
     );
+  });
+
+  it('keeps a running terminal and its sockets open while access is unavailable', async () => {
+    const browser = socket(['terminal', 'terminal:browser:pty_1'], {
+      role: 'browser',
+      ptyId: 'pty_1',
+      bridgeGeneration: BRIDGE_GENERATION,
+      wrapperInstanceId: CURRENT_WRAPPER,
+    });
+    const wrapperSocket = socket(['terminal', 'terminal:wrapper:pty_1'], {
+      role: 'wrapper',
+      ptyId: 'pty_1',
+      bridgeGeneration: BRIDGE_GENERATION,
+      wrapperInstanceId: CURRENT_WRAPPER,
+    });
+    const { terminals, values, checkAccess, request } = fixture({
+      sockets: [browser, wrapperSocket],
+    });
+    values.set('control_terminal:pty_1', record(CURRENT_WRAPPER, 'pty_1'));
+    checkAccess.mockResolvedValue('unavailable');
+
+    // A new terminal is reported as temporarily unavailable, not denied.
+    await expect(
+      terminals.create({ operationId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc' })
+    ).resolves.toEqual({
+      success: false,
+      error: 'Terminal access is temporarily unavailable',
+    });
+    expect(request).not.toHaveBeenCalled();
+    expect(values.get('control_terminal:pty_1')).toMatchObject({ state: 'running' });
+
+    // Input is blocked, but neither socket nor the PTY is closed.
+    await terminals.handleMessage(browser as unknown as WebSocket, 'synthetic input');
+    expect(wrapperSocket.send).not.toHaveBeenCalled();
+    expect(browser.close).not.toHaveBeenCalled();
+    expect(wrapperSocket.close).not.toHaveBeenCalled();
+    expect(values.get('control_terminal:pty_1')).toMatchObject({ state: 'running' });
+  });
+
+  it('forwards input again after an unavailable check recovers', async () => {
+    vi.useFakeTimers();
+    const browser = socket(['terminal', 'terminal:browser:pty_1'], {
+      role: 'browser',
+      ptyId: 'pty_1',
+      bridgeGeneration: BRIDGE_GENERATION,
+      wrapperInstanceId: CURRENT_WRAPPER,
+    });
+    const wrapperSocket = socket(['terminal', 'terminal:wrapper:pty_1'], {
+      role: 'wrapper',
+      ptyId: 'pty_1',
+      bridgeGeneration: BRIDGE_GENERATION,
+      wrapperInstanceId: CURRENT_WRAPPER,
+    });
+    const { terminals, checkAccess } = fixture({ sockets: [browser, wrapperSocket] });
+    checkAccess.mockResolvedValueOnce('unavailable').mockResolvedValue('allowed');
+
+    await terminals.handleMessage(browser as unknown as WebSocket, 'blocked input');
+    expect(wrapperSocket.send).not.toHaveBeenCalled();
+    expect(browser.close).not.toHaveBeenCalled();
+    expect(wrapperSocket.close).not.toHaveBeenCalled();
+
+    // The retry marker blocks further frames until its deadline.
+    await terminals.handleMessage(browser as unknown as WebSocket, 'blocked input');
+    expect(wrapperSocket.send).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    await terminals.handleMessage(browser as unknown as WebSocket, 'recovered input');
+    expect(wrapperSocket.send).toHaveBeenCalledExactlyOnceWith('recovered input');
+  });
+
+  it('revokes a running terminal when access is denied', async () => {
+    const browser = socket(['terminal', 'terminal:browser:pty_1'], {
+      role: 'browser',
+      ptyId: 'pty_1',
+      bridgeGeneration: BRIDGE_GENERATION,
+      wrapperInstanceId: CURRENT_WRAPPER,
+    });
+    const { terminals, values, checkAccess, request } = fixture({ sockets: [browser] });
+    values.set('control_terminal:pty_1', record(CURRENT_WRAPPER, 'pty_1'));
+    request.mockResolvedValue({ ok: true, result: { success: true } });
+    checkAccess.mockResolvedValue('denied');
+
+    await terminals.handleMessage(browser as unknown as WebSocket, 'synthetic input');
+
+    expect(values.get('control_terminal:pty_1')).toMatchObject({ state: 'ended' });
+    expect(browser.close).toHaveBeenCalled();
+  });
+});
+
+function terminalSockets(ptyId: string, wrapperId: string) {
+  const attachment = {
+    ptyId,
+    bridgeGeneration: BRIDGE_GENERATION,
+    wrapperInstanceId: wrapperId,
+  };
+  return [
+    socket(['terminal', `terminal:browser:${ptyId}`], { role: 'browser', ...attachment }),
+    socket(['terminal', `terminal:wrapper:${ptyId}`], { role: 'wrapper', ...attachment }),
+  ];
+}
+
+describe('V2 control-plane terminal reconciliation', () => {
+  it('ends stale records and closes their sockets when the sandbox is stopped', async () => {
+    const [browser, wrapperSocket] = terminalSockets('pty_1', CURRENT_WRAPPER);
+    const { terminals, values } = fixture({
+      sockets: [browser, wrapperSocket],
+      getAllocationState: async () => ({ kind: 'stopped' }),
+    });
+    values.set('control_terminal:pty_1', record(CURRENT_WRAPPER, 'pty_1'));
+    // The lease is still unexpired: only closing the sockets stops forwarding.
+    expect(await terminals.nextAuthorizationCheckAt()).not.toBeNull();
+
+    await terminals.maintainAuthorization();
+
+    expect(values.get('control_terminal:pty_1')).toMatchObject({ state: 'ended' });
+    expect(browser.close).toHaveBeenCalled();
+    expect(wrapperSocket.close).toHaveBeenCalled();
+    expect(await terminals.nextAuthorizationCheckAt()).toBeNull();
+    // A closed socket cannot forward even though the lease record survives.
+    browser.readyState = 3;
+    await terminals.handleMessage(browser as unknown as WebSocket, 'late input');
+    expect(wrapperSocket.send).not.toHaveBeenCalled();
+  });
+
+  it('ends only the replaced wrapper records while the allocation is connected', async () => {
+    const [oldBrowser] = terminalSockets('pty_old', 'wr_old');
+    const [newBrowser] = terminalSockets('pty_new', CURRENT_WRAPPER);
+    const { terminals, values } = fixture({
+      sockets: [oldBrowser, newBrowser],
+      getAllocationState: async () => ({ kind: 'connected', wrapperId: CURRENT_WRAPPER }),
+    });
+    values.set('control_terminal:pty_old', record('wr_old', 'pty_old'));
+    values.set('control_terminal:pty_new', record(CURRENT_WRAPPER, 'pty_new'));
+
+    await terminals.maintainAuthorization();
+
+    expect(values.get('control_terminal:pty_old')).toMatchObject({ state: 'ended' });
+    expect(oldBrowser.close).toHaveBeenCalled();
+    expect(values.get('control_terminal:pty_new')).toMatchObject({ state: 'running' });
+    expect(newBrowser.close).not.toHaveBeenCalled();
+    expect(await terminals.nextAuthorizationCheckAt()).not.toBeNull();
+  });
+
+  it('treats a logical stop as stopped even when the provider stop is unconfirmed', async () => {
+    const [browser] = terminalSockets('pty_1', CURRENT_WRAPPER);
+    const { terminals, values } = fixture({
+      sockets: [browser],
+      getAllocationState: async () => ({
+        kind: 'stopped',
+        unconfirmedProviderRef: 'mem_unconfirmed',
+      }),
+    });
+    values.set('control_terminal:pty_1', record(CURRENT_WRAPPER, 'pty_1'));
+
+    await terminals.maintainAuthorization();
+
+    expect(values.get('control_terminal:pty_1')).toMatchObject({ state: 'ended' });
+    expect(await terminals.nextAuthorizationCheckAt()).toBeNull();
+  });
+
+  it.each([
+    ['disconnected', async () => ({ kind: 'disconnected' as const })],
+    ['stopping', async () => ({ kind: 'stopping' as const })],
+    ['unreadable', async () => null],
+    [
+      'failed read',
+      async (): Promise<{ kind: AllocationKind } | null> => {
+        throw new Error('sandbox read failed');
+      },
+    ],
+  ])('preserves live records when the sandbox is %s', async (_name, getAllocationState) => {
+    const [browser] = terminalSockets('pty_1', CURRENT_WRAPPER);
+    const { terminals, values, checkAccess } = fixture({ sockets: [browser], getAllocationState });
+    values.set('control_terminal:pty_1', record(CURRENT_WRAPPER, 'pty_1'));
+    checkAccess.mockResolvedValue('allowed');
+
+    await terminals.maintainAuthorization();
+
+    expect(values.get('control_terminal:pty_1')).toMatchObject({ state: 'running' });
+    expect(browser.close).not.toHaveBeenCalled();
+    expect(await terminals.nextAuthorizationCheckAt()).not.toBeNull();
+  });
+
+  it('ends only the candidates that existed before the sandbox read', async () => {
+    const { terminals, values } = fixture({
+      getAllocationState: async () => {
+        // A terminal created while the cross-DO read is in flight is not a candidate.
+        values.set('control_terminal:pty_new', record(CURRENT_WRAPPER, 'pty_new'));
+        return { kind: 'stopped' };
+      },
+    });
+    values.set('control_terminal:pty_old', record(CURRENT_WRAPPER, 'pty_old'));
+
+    await terminals.maintainAuthorization();
+
+    expect(values.get('control_terminal:pty_old')).toMatchObject({ state: 'ended' });
+    expect(values.get('control_terminal:pty_new')).toMatchObject({ state: 'running' });
+  });
+
+  it('closes only the sockets that match both the PTY and the stale wrapper', async () => {
+    const [stale] = terminalSockets('pty_old', CURRENT_WRAPPER);
+    const [samePtyOtherWrapper] = terminalSockets('pty_old', 'wr_replacement');
+    const [otherPtySameWrapper] = terminalSockets('pty_new', CURRENT_WRAPPER);
+    const { terminals, values } = fixture({
+      sockets: [stale, samePtyOtherWrapper, otherPtySameWrapper],
+      getAllocationState: async () => {
+        values.set('control_terminal:pty_new', record(CURRENT_WRAPPER, 'pty_new'));
+        return { kind: 'stopped' };
+      },
+    });
+    values.set('control_terminal:pty_old', record(CURRENT_WRAPPER, 'pty_old'));
+
+    await terminals.maintainAuthorization();
+
+    expect(stale.close).toHaveBeenCalled();
+    expect(samePtyOtherWrapper.close).not.toHaveBeenCalled();
+    expect(otherPtySameWrapper.close).not.toHaveBeenCalled();
+  });
+
+  it('keeps an independent revocation retry scheduled after reconciling', async () => {
+    const { terminals, values, getWrapperId } = fixture({
+      getAllocationState: async () => ({ kind: 'stopped' }),
+    });
+    values.set('control_terminal:pty_1', record(CURRENT_WRAPPER, 'pty_1'));
+    getWrapperId.mockResolvedValue(undefined);
+    await terminals.revoke();
+    expect(await terminals.nextAuthorizationCheckAt()).not.toBeNull();
+
+    await terminals.maintainAuthorization();
+
+    expect(await terminals.nextAuthorizationCheckAt()).not.toBeNull();
   });
 });

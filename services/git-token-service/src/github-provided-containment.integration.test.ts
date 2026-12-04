@@ -222,7 +222,7 @@ describe.skipIf(!databaseUrl)(
       );
     }
 
-    it('rejects provided credentials explicitly when issuing a task capability', async () => {
+    it('forwards a provided credential for a task capability only within the task policy', async () => {
       await database.db
         .update(user_github_app_tokens)
         .set({
@@ -231,17 +231,25 @@ describe.skipIf(!databaseUrl)(
           refresh_token_expires_at: null,
         })
         .where(eq(user_github_app_tokens.kilo_user_id, userId));
-      await expect(
-        service.issueGitHubSessionCapability({
-          userId,
-          githubRepo: 'acme/repo',
-          expectedIntegrationId: integrationId,
-          outboundContainerId: 'container-1',
-          allowUserAuthorization: true,
-          taskScope: { scopeId: 'worktree_test', taskRef: 'refs/heads/main' },
-        })
-      ).resolves.toEqual({ success: false, reason: 'provided_token_not_supported' });
-      expect(upstreamRequests).toHaveLength(0);
+      const capability = await issue();
+      expect(capability).toMatch(/^kgh3\./);
+      const allowed = await proxyRequest(capability);
+      expect(allowed.status).toBe(200);
+      expect(upstreamRequests).toHaveLength(1);
+      expect(upstreamRequests[0].headers.get('authorization')).toBe(`Bearer ${token}`);
+      expect(
+        vi
+          .mocked(fetch)
+          .mock.calls.some(([input]) =>
+            (input instanceof Request ? input.url : String(input)).endsWith('/token/scoped')
+          )
+      ).toBe(false);
+      const denied = await proxyRequest(
+        capability,
+        'https://api.github.com/repos/acme/other/issues'
+      );
+      expect(denied.ok).toBe(false);
+      expect(upstreamRequests).toHaveLength(1);
     });
 
     it('retains user-authorized legacy issuance and redemption without a task scope', async () => {
@@ -277,12 +285,12 @@ describe.skipIf(!databaseUrl)(
       const [forwarded] = upstreamRequests;
       expect(forwarded.method).toBe('POST');
       expect(forwarded.headers.get('authorization')).toBe(`Bearer ${scopedToken}`);
-      expect(await forwarded.text()).toBe(body);
+      expect(await forwarded.text()).toBe('{"title":"Synthetic issue","body":"Issue description"}');
     });
 
     it('does not forward issue creation over the task JSON size limit', async () => {
       const body = ' '.repeat(MAX_GITHUB_TASK_JSON_BYTES) + '{"title":"Synthetic issue"}';
-      expect((await createIssue(body)).status).toBe(502);
+      expect((await createIssue(body)).status).toBe(403);
       expect(upstreamRequests).toHaveLength(0);
     });
 

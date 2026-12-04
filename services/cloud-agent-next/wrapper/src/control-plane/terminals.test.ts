@@ -154,7 +154,74 @@ function attachedTerminals(client: Harness) {
   return terminals;
 }
 
+function createPty(terminals: ReturnType<typeof createControlPlaneTerminals>) {
+  return terminals.handle({
+    type: 'terminal.create',
+    requestId: crypto.randomUUID(),
+    session,
+    payload: { operationId: crypto.randomUUID() },
+  });
+}
+
+function closePty(
+  terminals: ReturnType<typeof createControlPlaneTerminals>,
+  identity = session,
+  target = ptyId
+) {
+  return terminals.handle({
+    type: 'terminal.close',
+    requestId: crypto.randomUUID(),
+    session: identity,
+    payload: { ptyId: target },
+  });
+}
+
 describe('control-plane terminal adapter (B10)', () => {
+  it('acknowledges a repeated close after the first request finishes and still checks session ownership', async () => {
+    const client = fakeClient(serverUrl);
+    const deletion = Promise.withResolvers<boolean>();
+    let deletions = 0;
+    client.terminals.deletePty = async () => {
+      deletions++;
+      return deletion.promise;
+    };
+    const terminals = attachedTerminals(client);
+    try {
+      await terminals.handle({
+        type: 'terminal.create',
+        requestId: 'create_before_retry',
+        session,
+        payload: { operationId: crypto.randomUUID() },
+      });
+      const close = (identity = session) =>
+        terminals.handle({
+          type: 'terminal.close',
+          requestId: crypto.randomUUID(),
+          session: identity,
+          payload: { ptyId },
+        });
+      const forged = { ...session, kiloSessionId: 'another_session' };
+      expect(await close(forged)).toMatchObject({ ok: false, error: { code: 'unauthorized' } });
+      const other = {
+        sessionId: 'workspace_other',
+        kiloSessionId: 'kilo_other',
+        directory: '/workspace/other',
+      };
+      terminals.rememberAttachedSession(other, other.sessionId);
+      expect(await close(other)).toMatchObject({ ok: false, error: { code: 'unauthorized' } });
+      expect(deletions).toBe(0);
+
+      const pending = close();
+      deletion.resolve(true);
+      expect(await pending).toMatchObject({ ok: true, result: { success: true } });
+      expect(await close()).toMatchObject({ ok: true, result: { success: true } });
+      expect(deletions).toBe(1);
+      expect(await close(forged)).toMatchObject({ ok: false, error: { code: 'unauthorized' } });
+    } finally {
+      terminals.shutdown();
+    }
+  });
+
   it('rolls back the global root when attachment reads a restarting runtime client', () => {
     const runtime = fakeRuntime(fakeClient(serverUrl));
     Object.defineProperty(runtime, 'client', {
@@ -195,9 +262,152 @@ describe('control-plane terminal adapter (B10)', () => {
     terminals.shutdown();
   });
 
-  it('detaches without reading the client of a restarting runtime', async () => {
+  it('deletes the PTY when a session is detached from a surviving shared runtime', async () => {
+    const client = fakeClient(serverUrl);
+    const deleted: string[] = [];
+    client.terminals.deletePty = async id => {
+      deleted.push(id);
+      return true;
+    };
+    const terminals = createControlPlaneTerminals({
+      controlUrl: serverUrl,
+      wrapperId: 'wrapper_test',
+      runtimes: fakeRuntimes(fakeRuntime(client)),
+    });
+    try {
+      terminals.rememberAttachedSession(session, session.directory);
+      const created = await terminals.handle({
+        type: 'terminal.create',
+        requestId: 'shared_detach',
+        session,
+        payload: { operationId: crypto.randomUUID() },
+      });
+      expect(created).toMatchObject({ ok: true, result: { pty: { id: ptyId } } });
+      await terminals.forgetSession(session.sessionId);
+      expect(deleted).toEqual([ptyId]);
+      expect(rootForSession(session.kiloSessionId)).toBeUndefined();
+      expect(await closePty(terminals)).toMatchObject({ ok: true, result: { success: true } });
+      expect(
+        await closePty(terminals, { ...session, directory: '/workspace/other' })
+      ).toMatchObject({ ok: false, error: { code: 'unauthorized' } });
+      expect(await closePty(terminals, session, 'unknown_pty')).toMatchObject({ ok: false });
+      expect(deleted).toEqual([ptyId]);
+    } finally {
+      terminals.shutdown();
+    }
+  });
+
+  it.each(['false', 'reject'] as const)(
+    'retries detached cleanup after the delete returns %s without restoring terminal access',
+    async failure => {
+      const client = fakeClient(serverUrl);
+      const deletion = Promise.withResolvers<boolean>();
+      const deleted: Array<[string, string | undefined]> = [];
+      client.terminals.deletePty = async (id, directory) => {
+        deleted.push([id, directory]);
+        return deleted.length === 1 ? deletion.promise : true;
+      };
+      const terminals = attachedTerminals(client);
+      try {
+        expect(await createPty(terminals)).toMatchObject({ ok: true });
+        const detach = terminals.forgetSession(session.sessionId);
+        expect(rootForSession(session.kiloSessionId)).toBeUndefined();
+        expect(terminals.hasActivePty()).toBe(false);
+        expect(await createPty(terminals)).toMatchObject({ ok: false });
+        expect(
+          await terminals.handle({
+            type: 'terminal.resize',
+            requestId: crypto.randomUUID(),
+            session,
+            payload: { ptyId, cols: 80, rows: 24 },
+          })
+        ).toMatchObject({ ok: false });
+        expect(
+          await terminals.handle({
+            type: 'terminal.connect',
+            requestId: crypto.randomUUID(),
+            session,
+            payload: {
+              ptyId,
+              ownerId: 'user_1',
+              bridgeGeneration: crypto.randomUUID(),
+              capability: 'a'.repeat(64),
+            },
+          })
+        ).toMatchObject({ ok: false });
+        const concurrentClose = closePty(terminals);
+        if (failure === 'false') deletion.resolve(false);
+        else deletion.reject(new Error('fetch failed'));
+        await detach;
+        expect(await concurrentClose).toMatchObject(
+          failure === 'false'
+            ? { ok: true, result: { success: false } }
+            : { ok: false, error: { code: 'not_ready', retryable: true } }
+        );
+
+        for (const foreign of [
+          { ...session, sessionId: 'workspace_other' },
+          { ...session, kiloSessionId: 'kilo_other' },
+          { ...session, directory: '/workspace/other' },
+        ]) {
+          expect(await closePty(terminals, foreign)).toMatchObject({
+            ok: false,
+            error: { code: 'unauthorized' },
+          });
+        }
+
+        expect(deleted).toEqual([[ptyId, session.directory]]);
+
+        expect(await closePty(terminals)).toMatchObject({ ok: true, result: { success: true } });
+        expect(await closePty(terminals)).toMatchObject({ ok: true, result: { success: true } });
+        expect(deleted).toEqual([
+          [ptyId, session.directory],
+          [ptyId, session.directory],
+        ]);
+      } finally {
+        deletion.resolve(false);
+        terminals.shutdown();
+      }
+    }
+  );
+
+  it('bounds confirmed close acknowledgements without losing the most recent identity', async () => {
+    const client = fakeClient(serverUrl);
+    const create = client.terminals.createPty;
+    let created = 0;
+    client.terminals.createPty = async input => ({
+      ...(await create(input)),
+      id: `pty_${++created}`,
+    });
+    const terminals = attachedTerminals(client);
+    try {
+      for (let i = 1; i <= 1_025; i++) {
+        expect(await createPty(terminals)).toMatchObject({ ok: true });
+        expect(await closePty(terminals, session, `pty_${i}`)).toMatchObject({
+          ok: true,
+          result: { success: true },
+        });
+      }
+      await terminals.forgetSession(session.sessionId);
+      expect(await closePty(terminals, session, 'pty_1')).toMatchObject({ ok: false });
+      expect(await closePty(terminals, session, 'pty_1025')).toMatchObject({
+        ok: true,
+        result: { success: true },
+      });
+    } finally {
+      terminals.shutdown();
+    }
+  });
+
+  it('uses the original client when the runtime lookup cannot return a client at detach', async () => {
     for (const detachDirectory of [false, true]) {
-      const runtime = fakeRuntime(fakeClient(serverUrl));
+      const client = fakeClient(serverUrl);
+      const deleted: string[] = [];
+      client.terminals.deletePty = async id => {
+        deleted.push(id);
+        return true;
+      };
+      const runtime = fakeRuntime(client);
       const terminals = createControlPlaneTerminals({
         controlUrl: serverUrl,
         wrapperId: 'wrapper_test',
@@ -218,6 +428,8 @@ describe('control-plane terminal adapter (B10)', () => {
       });
       if (detachDirectory) await terminals.detachDirectory(session.directory);
       else await terminals.forgetSession(session.sessionId);
+      expect(deleted).toEqual([ptyId]);
+      expect(await closePty(terminals)).toMatchObject({ ok: true, result: { success: true } });
       if (!detachDirectory) expect(rootForSession(session.kiloSessionId)).toBeUndefined();
       forgetAttachedRoot(session.kiloSessionId, session.directory);
       terminals.shutdown();

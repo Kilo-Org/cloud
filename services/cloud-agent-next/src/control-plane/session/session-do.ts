@@ -71,6 +71,7 @@ import { z } from 'zod';
 import { type CustomerBillingFailure } from '@kilocode/session-ingest-contracts';
 import { readCloudAgentNextSecret } from '../../secrets.js';
 import { sessionIngestExportCredential } from '../../session-ingest-caller-auth.js';
+import { checkTerminalSessionAccess } from '../../terminal/session-access.js';
 import type { CallbackTarget } from '../../callbacks/index.js';
 import type { DurableAdmissionAck } from '../../execution/types.js';
 import { getSandboxProviderBinding } from '../../persistence/session-metadata.js';
@@ -314,6 +315,7 @@ import {
   type WorkspaceArtifactsChanged,
 } from '../sandbox/notifications.js';
 import { createControlPlaneTerminals, type ControlPlaneTerminals } from './terminals.js';
+import type { AllocationKind } from '../sandbox/allocation.js';
 import { createControlPlanePreview, type ControlPlanePreview } from './preview.js';
 import type {
   PreviewSandboxScope,
@@ -1053,6 +1055,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       getWrapperId: () => this.currentWrapperId(),
       isRouteReady: () => this.route.state === 'ready',
       getSandboxStatus: () => this.getSandboxStatus(),
+      getAllocationState: () => this.readSandboxAllocationState(),
+      checkAccess: metadata => this.checkTerminalAccess(metadata),
+      scheduleAuthorization: () => this.armAlarm(),
       request: (sandboxId, input) => this.terminalRequest(sandboxId, input),
     });
     this.preview = createControlPlanePreview({
@@ -1071,6 +1076,12 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       sessionId,
       sandboxId: this.metadata.workspace?.sandboxId,
     };
+  }
+
+  private async checkTerminalAccess(
+    metadata: SessionMetadata
+  ): Promise<'allowed' | 'denied' | 'unavailable'> {
+    return checkTerminalSessionAccess(this.env, metadata);
   }
 
   private async terminalRequest(
@@ -3813,6 +3824,13 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     await this.initialized;
     if (this.registration === null) return;
     await this.enqueue(async () => {
+      try {
+        await this.terminals.maintainAuthorization();
+      } catch {
+        logger
+          .withFields({ sessionId: this.sessionId })
+          .warn('Terminal authorization maintenance failed');
+      }
       // The alarm can wake an evicted instance; storage is authoritative.
       this.messages = await this.loadMessages();
       // Retry any report/callback obligation a previous attempt could not send.
@@ -3936,6 +3954,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       this.reportOutbox.nextDueAt() ?? null,
       this.messageCallbacks.nextCallbackDueAt() ?? null,
       statusDueAt,
+      await this.terminals.nextAuthorizationCheckAt(),
       harnessDueAt,
       await sandboxGrantRetryAt(this.ctx.storage),
     ].filter((value): value is number => value !== null);
@@ -4238,6 +4257,25 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   }
 
   /**
+   * The Sandbox DO's raw logical allocation state for terminal maintenance, or
+   * null when no sandbox is registered or the read fails. A failed read must
+   * never read as a stop.
+   */
+  private async readSandboxAllocationState(): Promise<{
+    kind: AllocationKind;
+    wrapperId: string | null;
+  } | null> {
+    const sandboxId = this.registration?.sandboxId;
+    const peer = sandboxId === undefined ? null : this.sandboxPeerFor(sandboxId);
+    if (peer === null) return null;
+    try {
+      return await peer.getAllocationState();
+    } catch {
+      return null;
+    }
+  }
+
+  /**
    * Worker-facing workspace status RPC. Composes the passive sandbox snapshot
    * with the sandbox's stored billing projection; it never prepares a route,
    * delivers a message or starts the container.
@@ -4478,11 +4516,15 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       closed++;
     }
     closed += this.terminals.closeBrowserSockets(1000, 'session access revoked');
+    // Revoke the terminal lease and sockets now, but do not spend the caller's
+    // route retirement budget on serial PTY close acknowledgements.
+    this.ctx.waitUntil(
+      this.terminals.revoke().catch(() => {
+        logger.withFields({ sessionId: this.sessionId }).warn('Terminal revocation failed');
+      })
+    );
     const peer = this.sandboxPeer();
     if (peer !== null) {
-      // No route (an unregistered or already released sandbox) makes this a
-      // no-op. A failed release stays visible to the caller, which reports the
-      // failed revocation close instead of assuming the route is gone.
       await withDORetry(
         () => this.sandboxPeer() ?? peer,
         current => current.release({ sessionId: this.sessionId }),
@@ -5018,7 +5060,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     rows?: number;
   }): Promise<OperationResult<{ pty: WrapperPty }>> {
     await this.initialized;
-    return this.terminals.create(input);
+    try {
+      return await this.terminals.create(input);
+    } finally {
+      await this.armAlarm();
+    }
   }
 
   async terminalResize(input: {
@@ -5032,7 +5078,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
 
   async terminalClose(input: { ptyId: string }): Promise<OperationResult<{ success: boolean }>> {
     await this.initialized;
-    return this.terminals.close(input);
+    try {
+      return await this.terminals.close(input);
+    } finally {
+      await this.armAlarm();
+    }
   }
 
   /**

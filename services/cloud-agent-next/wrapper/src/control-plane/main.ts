@@ -1,5 +1,6 @@
 import { constants } from 'node:fs';
 import fsp from 'node:fs/promises';
+import { rememberLogSecrets } from '../log-redaction.js';
 import {
   CONTROL_PLANE_ALLOCATION_ID_ENV,
   SANDBOX_SNAPSHOT_RESTORE_CONFIRMED_ENV,
@@ -198,15 +199,18 @@ export function createControlPlaneLifecycle(
     log(`control-plane wrapper stopping exitCode=${exitCode} reason=${reason}`);
     const sentryFlush = flushSentry ? deps.sentry?.flush() : undefined;
     deps.connection.close();
-    await settle(() => deps.stop?.() ?? Promise.resolve());
+    const runtimeStop = settle(() => deps.stop?.() ?? Promise.resolve());
     const detail = diagnosticDetail(reason);
     deps.diagnostics.onDiagnostic('wrapper.lifecycle', {
       phase,
       exitCode,
       ...(detail ? { detail } : {}),
     });
-    await settle(() => deps.diagnostics.finalize(DIAGNOSTICS_FINALIZE_TIMEOUT_MS));
-    await settle(() => deps.fileLogs.finalize(FILE_LOG_FINALIZE_TIMEOUT_MS));
+    await Promise.all([
+      runtimeStop,
+      settle(() => deps.diagnostics.finalize(DIAGNOSTICS_FINALIZE_TIMEOUT_MS)),
+      settle(() => deps.fileLogs.finalize(FILE_LOG_FINALIZE_TIMEOUT_MS)),
+    ]);
     if (sentryFlush) await settle(() => sentryFlush);
     deps.exit(exitCode);
   }
@@ -450,6 +454,7 @@ async function main(
   sentry: WrapperSentryReporter,
   sentryContext: ControlPlaneSentryContext
 ): Promise<ControlPlaneLifecycle | undefined> {
+  rememberLogSecrets(env);
   const uploadUrl = env.CONTROL_LOG_UPLOAD_URL;
   const uploadGrant = env.CONTROL_LOG_UPLOAD_GRANT;
   const url = env.SANDBOX_CONTROL_URL;

@@ -3,6 +3,7 @@ import type { HonoContext } from '../hono-context.js';
 import { logger } from '../logger.js';
 import { classifyScmAuthorization } from '../scm-broker/authorization.js';
 import { admitVercelScmForwardAtLocator } from '../scm-broker/vercel-admission.js';
+import { forwardUnmanagedScmRequest } from '../scm-broker/unmanaged-forwarding.js';
 import {
   forwardAdmissionDenied,
   forwardAdmittedScm,
@@ -102,7 +103,8 @@ async function forwardRestricted(
     },
     async allowed => {
       const authorization = scmAuthorization(allowed.headers);
-      if (classifyScmAuthorization(authorization).type === 'unmanaged') return fetch(allowed);
+      if (classifyScmAuthorization(authorization).type === 'unmanaged')
+        return forwardUnmanagedScmRequest(allowed, policy.githubAuthorization);
       const admission = await admitScm(env, sandboxId, {
         oidcToken,
         target: { url: allowed.url, method: allowed.method },

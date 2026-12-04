@@ -4,6 +4,7 @@ import type { SessionId } from './types/ids.js';
 import type { EnvironmentBuild } from './environment-build/environment-build-do.js';
 import type { AwsStackProxy } from './aws-stack-proxy/aws-stack-proxy-do.js';
 import type { PreviewTunnel } from './preview-tunnel/preview-tunnel-do.js';
+import type { GitHubTaskScope, GitHubTaskGrant } from '@kilocode/worker-utils/github-task-grant';
 import type { CloudAgentQueueReport } from '@kilocode/worker-utils/cloud-agent-queue-report';
 import type { CloudAgentAuthority } from '@kilocode/worker-utils/cloud-agent-authority';
 import type { BotWorkGrant } from './bot-work-grant.js';
@@ -239,12 +240,17 @@ type GetCloudAgentAuthForRepoResult =
     }
   | {
       success: false;
-      reason: GitHubRepositoryAuthorizationFailureReason | 'repository_permissions_unavailable';
+      reason:
+        | GitHubRepositoryAuthorizationFailureReason
+        | 'repository_permissions_unavailable'
+        | 'provided_token_not_supported'
+        | 'user_authorization_unavailable';
     };
 
 type IssueGitHubSessionCapabilityResult =
   | {
       success: true;
+      taskGrant?: GitHubTaskGrant;
       capability: string;
       permissionScope?: 'repository';
       installationId: string;
@@ -262,7 +268,14 @@ type IssueGitHubSessionCapabilityResult =
         | GitHubRepositoryAuthorizationFailureReason
         | 'capability_configuration_error'
         | 'repository_permissions_unavailable'
-        | 'github_installation_token_rejected';
+        | 'github_installation_token_rejected'
+        | 'provided_token_not_supported'
+        | 'user_authorization_unavailable'
+        | 'invalid_task_scope'
+        | 'repository_mismatch'
+        | 'ref_not_allowed'
+        | 'operation_not_allowed'
+        | 'source_unavailable';
     };
 
 type RedeemGitHubSessionCapabilityResult =
@@ -288,6 +301,9 @@ type RedeemGitHubSessionCapabilityResult =
         | 'source_unavailable'
         | 'repository_permissions_unavailable'
         | 'identity_mismatch'
+        | 'invalid_task_scope'
+        | 'operation_not_allowed'
+        | 'ref_not_allowed'
         | 'integration_mismatch';
     };
 
@@ -452,6 +468,7 @@ export type GitTokenService = {
       outboundContainerId: string;
       permissionScope?: 'repository';
       repositoryId?: number;
+      taskScope?: GitHubTaskScope;
     }
   ): Promise<IssueGitHubSessionCapabilityResult>;
   redeemGitHubSessionCapability(params: {
@@ -801,6 +818,7 @@ export type TRPCContext = {
   executionCtx?: SecretsExecutionContext;
   /** Set only for a tRPC action admitted by the native Code Review binding gate. */
   codeReviewBindingAction?: 'prepareSession' | 'updateSession';
+  securityAgentPrepareAttested?: true;
   userId: string;
   request: Request;
   authToken: string;

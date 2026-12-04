@@ -1,6 +1,7 @@
 import type { HistoryPageRequest } from './history-requests.js';
 import { createWorkspaceHistoryPreloader } from './workspace-history.js';
 import { runSetupScript } from '../setup-script.js';
+import { rememberLogSecrets } from '../log-redaction.js';
 import {
   createRuntimeProfileMaterializer,
   RuntimeProfileMismatchError,
@@ -1403,6 +1404,10 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         ),
         spec
       );
+      rememberLogSecrets(
+        { ...builtEnv, ...(credentials?.git?.token ? { GIT_TOKEN: credentials.git.token } : {}) },
+        spec.secretEnvKeys ?? []
+      );
       const redact = createSecretRedactor(
         inheritedEnv,
         [
@@ -1779,6 +1784,10 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         { ...route.spec, ...(cloudAgentMcp === undefined ? {} : { cloudAgentMcp }) }
       ),
       route.spec
+    );
+    rememberLogSecrets(
+      { ...nextEnv, GIT_TOKEN: credentials.git?.token },
+      route.spec.secretEnvKeys ?? []
     );
     await deps.runtimes.installCredentials(route.key, nextEnv, cloudAgentMcp);
     commitWorkspaceMcpGrant(route.key, cloudAgentMcp);

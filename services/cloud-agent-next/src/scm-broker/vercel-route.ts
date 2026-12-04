@@ -7,6 +7,7 @@ import type { Env } from '../types.js';
 import { isSafeSandboxId } from '../shared/control-plane-credential.js';
 import { admitVercelScmForwardAtLocator } from './vercel-admission.js';
 import { forwardResolvedScmCapability } from './managed-forwarding.js';
+import { forwardUnmanagedScmRequest } from './unmanaged-forwarding.js';
 
 export function originalTarget(headers: Headers): URL | null {
   const host = headers.get('vercel-forwarded-host');
@@ -95,7 +96,8 @@ export async function forwardAdmittedScm(
   env: Pick<Env, 'GIT_TOKEN_SERVICE'>,
   authority: Extract<ControlPlaneScmForwardAdmissionResult, { ok: true }>['authority']
 ): Promise<Response> {
-  if (authority.type === 'unmanaged') return await fetch(upstream);
+  if (authority.type === 'unmanaged')
+    return await forwardUnmanagedScmRequest(upstream, authority.githubAuthorization);
   return await forwardResolvedScmCapability(
     upstream,
     env.GIT_TOKEN_SERVICE,

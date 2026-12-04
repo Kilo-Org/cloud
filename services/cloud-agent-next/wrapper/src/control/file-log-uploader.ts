@@ -1,4 +1,5 @@
 import {
+  CONTROL_FINAL_LOG_ARCHIVE_NAME,
   controlUploadFailureStartsEpisode,
   type ControlDiagnosticProjector,
   type ControlDiagnosticReporter,
@@ -11,6 +12,7 @@ import { collectControlFileLogArchive, defaultControlHomeRoots } from './file-lo
 import {
   createSandboxTransferClient,
   sandboxTransferArchivePath,
+  sandboxTransferPath,
   type SandboxTransferClient,
 } from './sandbox-transfer-client.js';
 
@@ -56,6 +58,7 @@ export function createControlFileLogUploader(options: Options): ControlFileLogUp
       : undefined);
   const logPathPrefix = options.logPathPrefix ?? (explicitClient ? 'logs' : '');
   const archivePath = sandboxTransferArchivePath(logPathPrefix);
+  const finalArchivePath = sandboxTransferPath(logPathPrefix, CONTROL_FINAL_LOG_ARCHIVE_NAME);
   const wrapperLogPath = options.wrapperLogPath;
   const homeRoots = options.homeRoots ?? defaultControlHomeRoots();
   const redact = createSecretRedactor(
@@ -103,7 +106,10 @@ export function createControlFileLogUploader(options: Options): ControlFileLogUp
   }
 
   function uploadNow(): Promise<void> {
-    if (finalUpload) return finalUpload;
+    return finalUpload ?? queueUpload(archivePath);
+  }
+
+  function queueUpload(path: string): Promise<void> {
     if (stopped) return Promise.resolve();
     if (queuedUpload) return queuedUpload.promise;
     if (!client) return Promise.resolve();
@@ -136,7 +142,7 @@ export function createControlFileLogUploader(options: Options): ControlFileLogUp
 
             const payload = new ArrayBuffer(body.byteLength);
             new Uint8Array(payload).set(body);
-            const result = await client.put(archivePath, {
+            const result = await client.put(path, {
               body: payload,
               contentLength: payload.byteLength,
               contentType: 'application/gzip',
@@ -198,7 +204,8 @@ export function createControlFileLogUploader(options: Options): ControlFileLogUp
   function finalize(timeoutMs = FINAL_UPLOAD_TIMEOUT_MS): Promise<void> {
     if (finalUpload) return finalUpload;
     clearUploadInterval();
-    finalUpload = withTimeoutAndAbort(uploadNow(), {
+    cancelPendingUploads();
+    finalUpload = withTimeoutAndAbort(queueUpload(finalArchivePath), {
       timeoutMs,
       timeoutMessage: 'Final control file log upload timed out',
       abortMessage: 'Final control file log upload aborted',
@@ -214,8 +221,14 @@ export function createControlFileLogUploader(options: Options): ControlFileLogUp
   function stop(): void {
     stopped = true;
     clearUploadInterval();
+    cancelPendingUploads();
+  }
+
+  function cancelPendingUploads(): void {
     activeUpload?.abort.abort();
     queuedUpload?.abort.abort();
+    activeUpload = undefined;
+    queuedUpload = undefined;
   }
 
   return { start, uploadNow, finalize, stop };

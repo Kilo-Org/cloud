@@ -207,17 +207,16 @@ export type GetCloudAgentAuthForRepoSuccess = {
   fallbackReason?: ManagedGitHubFallbackReason;
 };
 
-export type GitHubUserAuthorizationFailure =
-  | 'user_authorization_unavailable'
-  | 'provided_token_not_supported';
+export type GitHubUserAuthorizationFailure = 'user_authorization_unavailable';
 export type GetCloudAgentAuthForRepoResult =
   | GetCloudAgentAuthForRepoSuccess
   | GetTokenForRepoFailure
   | { success: false; reason: 'repository_permissions_unavailable' }
   | { success: false; reason: GitHubUserAuthorizationFailure };
 
+export type GitHubCredentialSource = 'github_app' | 'provided_token';
 type PinnedGitHubUserAuthorization =
-  | (GetCloudAgentAuthForRepoSuccess & { credentialSource: 'github_app' | 'provided_token' })
+  | (GetCloudAgentAuthForRepoSuccess & { credentialSource: GitHubCredentialSource })
   | Exclude<GetCloudAgentAuthForRepoResult, { success: true }>;
 
 export type IssueGitHubSessionCapabilityParams = GetCloudAgentAuthForRepoParams & {
@@ -279,8 +278,7 @@ export type RedeemGitHubSessionCapabilityFailureReason =
   | 'source_unavailable'
   | 'repository_permissions_unavailable'
   | 'integration_mismatch'
-  | 'identity_mismatch'
-  | 'provided_token_not_supported';
+  | 'identity_mismatch';
 export type RedeemGitHubSessionCapabilityResult =
   | RedeemGitHubSessionCapabilitySuccess
   | { success: false; reason: RedeemGitHubSessionCapabilityFailureReason };
@@ -1013,8 +1011,6 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
 
     const selection = await this.githubUserAuthorizationService.selectUserAuthorization(params);
     if (!selection.selected) return installationAuth(selection.reason);
-    if (params.taskScope && selection.credentialSource === 'provided_token')
-      return { success: false, reason: 'provided_token_not_supported' };
 
     return {
       success: true,
@@ -1206,12 +1202,9 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
           : {}),
         githubRepo: `${claims.owner}/${claims.repo}`,
       };
-      let auth: GetCloudAgentAuthForRepoResult | null;
+      let auth: PinnedGitHubUserAuthorization | GetCloudAgentAuthForRepoResult | null;
       if (claims.source === 'user') {
-        const selected = await this.redeemPinnedUserAuthorization(authParams);
-        if (selected?.success && selected.credentialSource === 'provided_token')
-          return { success: false, reason: 'provided_token_not_supported' };
-        auth = selected;
+        auth = await this.redeemPinnedUserAuthorization(authParams);
       } else {
         try {
           auth = await this.resolveCloudAgentAuthForRepo(authParams);

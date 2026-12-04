@@ -147,6 +147,20 @@ Policy maps to `data_collection`, never `zdr`. Provider `training` and
 `retainsPrompts` follow the same split. See
 [OpenRouter's ZDR guide](https://openrouter.ai/docs/guides/features/zdr).
 
+## R2 request logs and provider metadata
+
+The API request log bucket (`R2_API_REQUEST_LOG_BUCKET_NAME`, the bodies of
+`api_request_log_2` rows) and the AI provider metadata bucket
+(`R2_AI_PROVIDER_METADATA_BUCKET_NAME`) each have an R2 object lifecycle rule
+that deletes objects 30 days after upload. The rules are bucket configuration in
+Cloudflare, not repository code, so a deploy does not change them.
+
+- Code never deletes these objects. The `cleanup-api-request-log` cron deletes
+  only `api_request_log_2` rows, and an object whose row insert failed is left
+  to the rule.
+- The cron's 30-day row retention matches the rule; change both together.
+- Readers must handle a missing object (`NoSuchKey`), since it may have expired.
+
 ## Runtime files
 
 - `src/lib/email.ts` reads `src/emails/*.html` from disk, relative to the app's

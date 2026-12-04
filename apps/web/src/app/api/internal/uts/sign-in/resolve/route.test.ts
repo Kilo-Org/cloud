@@ -119,7 +119,8 @@ it('does not commit a mailbox method when UTS already reserves the address', asy
   const fixture = await seed('linkedin');
   mockEmailReserved.mockResolvedValue(true);
   expect(await (await call({ provider: 'email', subject: fixture.email })).json()).toEqual({ outcome: 'refused' });
-  expect(mockEmailReserved).toHaveBeenCalledExactlyOnceWith(fixture.id, fixture.email);
+  expect(mockEmailReserved).toHaveBeenCalledTimes(1);
+  expect(mockEmailReserved).toHaveBeenCalledWith(fixture.id, fixture.email);
   expect(mockSend).not.toHaveBeenCalled();
   expect(await db.query.uts_account_import_outbox.findFirst({
     where: eq(uts_account_import_outbox.user_id, fixture.id),

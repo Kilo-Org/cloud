@@ -25,7 +25,7 @@ export function providerSubjectKeys(
   provider: UtsOAuthProvider | 'workos' | 'email',
   subject: string,
   anthropicIssuer = 'https://identity.anthropic.com/users'
-): readonly [bare: string, qualified?: string] {
+): readonly [bare: string] | readonly [bare: string, qualified: string] {
   const issuer = provider === 'anthropic' ? anthropicIssuer
     : provider === 'openai' ? 'https://auth.openai.com' : null;
   if (!issuer) return [subject];

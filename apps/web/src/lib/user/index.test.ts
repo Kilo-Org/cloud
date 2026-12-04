@@ -1024,7 +1024,8 @@ describe('User', () => {
         expect(link?.provider_account_id).toBe(email);
         expect(marker).toMatchObject({ status: 'pending', source_version: expect.any(Number) });
         expect(fetch).not.toHaveBeenCalled();
-        expect(mockUtsEmailExists).toHaveBeenCalledExactlyOnceWith(email);
+        expect(mockUtsEmailExists).toHaveBeenCalledTimes(1);
+        expect(mockUtsEmailExists).toHaveBeenCalledWith(email);
       } finally {
         await clearUtsCopyFixtures([created.user.id]);
       }

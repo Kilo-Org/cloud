@@ -362,6 +362,10 @@ overrides:
   # ^1.8.0, which leaves two copies of the same spawn helper in the tree. The
   # 1.8.0 API is a superset of 1.7.2, so align every dependent on it.
   '@expo/spawn-async': 1.8.0
+  # 7.0.6 and below mishandle quoting when they run a .bat/.cmd through cmd.exe
+  # on Windows (GHSA-ghv9-86vm-4v8m). Two parents pin 7.0.6 exactly, so the
+  # whole 7.x line moves to the patched release.
+  cross-spawn: 7.1.0
 packageExtensions:
   # Undeclared upstream deps that break config evaluation outside the Expo CLI
   # under pnpm's isolated linker (autoInstallPeers is false). An injected

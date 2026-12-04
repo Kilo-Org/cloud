@@ -396,23 +396,38 @@ export async function findAndSyncExistingUser(args: CreateOrUpdateUserArgs) {
   const existingUser = await findUserById(existing_kilo_user_id);
   assert(existingUser, `User not found for kiloUserId: ${existing_kilo_user_id}`);
 
-  if (existingUser.hosted_domain !== args.hosted_domain) {
-    //This really should only affect legacy users.
+  const hostedDomainChanged = existingUser.hosted_domain !== args.hosted_domain;
+  const imageUrlChanged =
+    Boolean(args.google_user_image_url) &&
+    existingUser.google_user_image_url !== args.google_user_image_url;
+  if (hostedDomainChanged || imageUrlChanged) {
     await db
       .update(kilocode_users)
-      .set({ hosted_domain: args.hosted_domain })
+      .set({
+        ...(hostedDomainChanged ? { hosted_domain: args.hosted_domain } : {}),
+        ...(imageUrlChanged ? { google_user_image_url: args.google_user_image_url } : {}),
+      })
       .where(eq(kilocode_users.id, existingUser.id));
-    console.log(
-      `Updated hosted_domain for user ${existingUser.id}: ${existingUser.hosted_domain} -> ${args.hosted_domain}`
-    );
-    existingUser.hosted_domain = args.hosted_domain;
+    if (hostedDomainChanged) {
+      //This really should only affect legacy users.
+      console.log(
+        `Updated hosted_domain for user ${existingUser.id}: ${existingUser.hosted_domain} -> ${args.hosted_domain}`
+      );
+      existingUser.hosted_domain = args.hosted_domain;
+    }
+    if (imageUrlChanged) {
+      existingUser.google_user_image_url = args.google_user_image_url;
+    }
   }
 
-  // Sync display_name from OAuth on every sign-in
-  if (args.display_name) {
+  // Sync display_name and avatar_url from OAuth on every sign-in
+  if (args.display_name || args.google_user_image_url) {
     await db
       .update(user_auth_provider)
-      .set({ display_name: args.display_name })
+      .set({
+        ...(args.display_name ? { display_name: args.display_name } : {}),
+        ...(args.google_user_image_url ? { avatar_url: args.google_user_image_url } : {}),
+      })
       .where(
         and(
           eq(user_auth_provider.kilo_user_id, existingUser.id),
@@ -712,6 +727,9 @@ export async function createOrUpdateUser(
             .update(kilocode_users)
             .set({
               web_session_pepper: randomUUID(),
+              ...(args.google_user_image_url
+                ? { google_user_image_url: args.google_user_image_url }
+                : {}),
             })
             .where(eq(kilocode_users.id, userByEmail.id))
             .returning();

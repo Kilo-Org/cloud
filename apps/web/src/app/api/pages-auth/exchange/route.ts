@@ -91,6 +91,23 @@ async function userIdFromPagesToken(token: string, audience: string): Promise<st
   }
 }
 
+const MAX_IMAGE_URL_LENGTH = 2048;
+
+function validHttpsImageUrl(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > MAX_IMAGE_URL_LENGTH) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' || parsed.username !== '' || parsed.password !== '') {
+      return null;
+    }
+    return trimmed;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Trades a Pages sign-in code, or a Pages-audience token, for the person it
  * names.
@@ -104,8 +121,11 @@ async function userIdFromPagesToken(token: string, audience: string): Promise<st
  *
  * The answer is identity only, and no Kilo token is issued:
  *
- *     { "user": { "id", "name", "verified_email"? }, "organizations": [...],
+ *     { "user": { "id", "name", "verified_email"?, "image_url"? }, "organizations": [...],
  *       "directory": { "capabilities": [...] }, "member_search_proof"? }
+ *
+ * `image_url` is present only when the account has a valid HTTPS profile
+ * picture URL (without embedded credentials); otherwise the key is absent.
  *
  * `directory.capabilities` names what Pages may ask Kilo about people
  * (`pagesDirectoryCapabilities`). `member_search_proof` is present only when
@@ -192,6 +212,7 @@ export const POST = withRestTiming('/api/pages-auth/exchange', async (request: R
     getUserAuthProviders(user.id),
   ]);
   const verified = hasPagesVerifiedPrimaryAddress(user.google_user_email, providers);
+  const imageUrl = validHttpsImageUrl(user.google_user_image_url);
   const capabilities = pagesDirectoryCapabilities();
   const memberSearchProof = capabilities.includes('member_search')
     ? await createPagesMemberSearchProof({ userId: user.id, audience })
@@ -203,6 +224,7 @@ export const POST = withRestTiming('/api/pages-auth/exchange', async (request: R
         id: user.id,
         name: user.google_user_name,
         ...(verified ? { verified_email: user.google_user_email } : {}),
+        ...(imageUrl ? { image_url: imageUrl } : {}),
       },
       organizations,
       directory: { capabilities },

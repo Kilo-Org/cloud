@@ -185,6 +185,7 @@ import {
   assertUserCanBeSoftDeleted,
   SoftDeletePreconditionError,
   findUsersByIds,
+  findAndSyncExistingUser,
   createOrUpdateUser,
   getAllUserProviders,
   getCrossAccountEmailConflicts,
@@ -988,6 +989,112 @@ describe('User', () => {
           workosHostedDomain: undefined,
         },
       });
+    });
+  });
+
+  describe('findAndSyncExistingUser', () => {
+    it('updates google_user_image_url and provider avatar_url when incoming image is non-empty', async () => {
+      const existingUser = await insertTestUserAndGoogleAuth({
+        google_user_email: 'sync-photo-update@example.com',
+        google_user_image_url: 'https://lh3.googleusercontent.com/a/old-photo',
+        hosted_domain: 'example.com',
+      });
+
+      const synced = await findAndSyncExistingUser({
+        google_user_email: existingUser.google_user_email,
+        google_user_name: existingUser.google_user_name,
+        google_user_image_url: 'https://lh3.googleusercontent.com/a/fresh-photo',
+        hosted_domain: 'example.com',
+        provider: 'google',
+        provider_account_id: `google-${existingUser.id}`,
+        display_name: 'Ada Lovelace',
+      });
+
+      expect(synced?.google_user_image_url).toBe('https://lh3.googleusercontent.com/a/fresh-photo');
+      const persistedUser = await db.query.kilocode_users.findFirst({
+        where: eq(kilocode_users.id, existingUser.id),
+      });
+      expect(persistedUser?.google_user_image_url).toBe(
+        'https://lh3.googleusercontent.com/a/fresh-photo'
+      );
+      const providerRow = await db.query.user_auth_provider.findFirst({
+        where: and(
+          eq(user_auth_provider.kilo_user_id, existingUser.id),
+          eq(user_auth_provider.provider, 'google')
+        ),
+      });
+      expect(providerRow?.avatar_url).toBe('https://lh3.googleusercontent.com/a/fresh-photo');
+      expect(providerRow?.display_name).toBe('Ada Lovelace');
+    });
+
+    it('preserves existing google_user_image_url and provider avatar_url when incoming image is empty', async () => {
+      const existingUser = await insertTestUserAndGoogleAuth({
+        google_user_email: 'sync-photo-preserve@example.com',
+        google_user_image_url: 'https://lh3.googleusercontent.com/a/keep-me',
+        hosted_domain: 'example.com',
+      });
+
+      const synced = await findAndSyncExistingUser({
+        google_user_email: existingUser.google_user_email,
+        google_user_name: existingUser.google_user_name,
+        google_user_image_url: '',
+        hosted_domain: 'example.com',
+        provider: 'google',
+        provider_account_id: `google-${existingUser.id}`,
+        display_name: 'Updated Name',
+      });
+
+      expect(synced?.google_user_image_url).toBe('https://lh3.googleusercontent.com/a/keep-me');
+      const persistedUser = await db.query.kilocode_users.findFirst({
+        where: eq(kilocode_users.id, existingUser.id),
+      });
+      expect(persistedUser?.google_user_image_url).toBe(
+        'https://lh3.googleusercontent.com/a/keep-me'
+      );
+      const providerRow = await db.query.user_auth_provider.findFirst({
+        where: and(
+          eq(user_auth_provider.kilo_user_id, existingUser.id),
+          eq(user_auth_provider.provider, 'google')
+        ),
+      });
+      expect(providerRow?.avatar_url).toBe('https://lh3.googleusercontent.com/a/keep-me');
+      expect(providerRow?.display_name).toBe('Updated Name');
+    });
+
+    it('updates avatar_url without overwriting display_name when display_name is omitted', async () => {
+      const existingUser = await insertTestUserAndGoogleAuth({
+        google_user_email: 'sync-avatar-only@example.com',
+        google_user_image_url: 'https://lh3.googleusercontent.com/a/initial',
+        hosted_domain: 'example.com',
+      });
+      await db
+        .update(user_auth_provider)
+        .set({ display_name: 'Existing Display' })
+        .where(
+          and(
+            eq(user_auth_provider.kilo_user_id, existingUser.id),
+            eq(user_auth_provider.provider, 'google')
+          )
+        );
+
+      const synced = await findAndSyncExistingUser({
+        google_user_email: existingUser.google_user_email,
+        google_user_name: existingUser.google_user_name,
+        google_user_image_url: 'https://lh3.googleusercontent.com/a/updated',
+        hosted_domain: 'example.com',
+        provider: 'google',
+        provider_account_id: `google-${existingUser.id}`,
+      });
+
+      expect(synced?.google_user_image_url).toBe('https://lh3.googleusercontent.com/a/updated');
+      const providerRow = await db.query.user_auth_provider.findFirst({
+        where: and(
+          eq(user_auth_provider.kilo_user_id, existingUser.id),
+          eq(user_auth_provider.provider, 'google')
+        ),
+      });
+      expect(providerRow?.avatar_url).toBe('https://lh3.googleusercontent.com/a/updated');
+      expect(providerRow?.display_name).toBe('Existing Display');
     });
   });
 
@@ -2193,6 +2300,70 @@ describe('User', () => {
         where: eq(user_auth_provider.kilo_user_id, existingUser.id),
       });
       expect(providers.map(row => row.provider)).toEqual(['workos']);
+    });
+
+    it('preserves existing google_user_image_url on WorkOS relink when incoming image is empty', async () => {
+      const existingUser = await insertTestUserAndGoogleAuth({
+        google_user_email: 'workos-keep-photo@example.com',
+        google_user_image_url: 'https://lh3.googleusercontent.com/a/existing-photo',
+      });
+
+      const result = await createOrUpdateUser(
+        {
+          google_user_email: existingUser.google_user_email,
+          google_user_name: 'WorkOS No Photo',
+          google_user_image_url: '',
+          hosted_domain: 'example.com',
+          provider: 'workos',
+          provider_account_id: 'workos-no-photo-id',
+        },
+        undefined,
+        true
+      );
+
+      expect(result.success).toBe(true);
+      if (!result.success) return;
+      expect(result.user.google_user_image_url).toBe(
+        'https://lh3.googleusercontent.com/a/existing-photo'
+      );
+      const updatedUser = await db.query.kilocode_users.findFirst({
+        where: eq(kilocode_users.id, existingUser.id),
+      });
+      expect(updatedUser?.google_user_image_url).toBe(
+        'https://lh3.googleusercontent.com/a/existing-photo'
+      );
+    });
+
+    it('updates google_user_image_url on WorkOS relink when incoming image is non-empty', async () => {
+      const existingUser = await insertTestUserAndGoogleAuth({
+        google_user_email: 'workos-update-photo@example.com',
+        google_user_image_url: 'https://lh3.googleusercontent.com/a/old-photo',
+      });
+
+      const result = await createOrUpdateUser(
+        {
+          google_user_email: existingUser.google_user_email,
+          google_user_name: 'WorkOS New Photo',
+          google_user_image_url: 'https://idp.example.com/avatars/new-photo.png',
+          hosted_domain: 'example.com',
+          provider: 'workos',
+          provider_account_id: 'workos-new-photo-id',
+        },
+        undefined,
+        true
+      );
+
+      expect(result.success).toBe(true);
+      if (!result.success) return;
+      expect(result.user.google_user_image_url).toBe(
+        'https://idp.example.com/avatars/new-photo.png'
+      );
+      const updatedUser = await db.query.kilocode_users.findFirst({
+        where: eq(kilocode_users.id, existingUser.id),
+      });
+      expect(updatedUser?.google_user_image_url).toBe(
+        'https://idp.example.com/avatars/new-photo.png'
+      );
     });
 
     it('returns deferredSignInEvent when deferSignInAnalytics is true and user is existing', async () => {

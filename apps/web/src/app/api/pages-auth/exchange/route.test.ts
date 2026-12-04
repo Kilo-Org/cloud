@@ -299,6 +299,70 @@ describe('POST /api/pages-auth/exchange', () => {
     });
   });
 
+  describe('image_url', () => {
+    const exchanges = [
+      [
+        'a code',
+        async () => exchange({ code: await codeFor(), audience: PAGES_DEV, state: STATE }),
+      ],
+      ['a token', () => exchange({ token: tokenFor(), audience: PAGES_DEV })],
+    ] as const;
+
+    describe.each(exchanges)('for %s', (_kind, send) => {
+      test('emits image_url for a valid https URL and trims surrounding whitespace', async () => {
+        mockedFindUserById.mockResolvedValueOnce({
+          id: 'user-1',
+          google_user_name: 'Ada Lovelace',
+          google_user_email: 'ada@kilo.test',
+          google_user_image_url: '  https://lh3.googleusercontent.com/a/ada=s96-c  ',
+          blocked_reason: null,
+        } as never);
+
+        const response = await send();
+
+        expect(response.status).toBe(200);
+        expect((await response.json()).user).toEqual({
+          id: 'user-1',
+          name: 'Ada Lovelace',
+          verified_email: 'ada@kilo.test',
+          image_url: 'https://lh3.googleusercontent.com/a/ada=s96-c',
+        });
+      });
+
+      test.each([
+        ['an empty string', ''],
+        ['only whitespace', '   '],
+        ['an http URL', 'http://example.com/avatar.png'],
+        ['a javascript URL', 'javascript:alert(1)'],
+        ['a data URL', 'data:image/png;base64,iVBORw0KGgo='],
+        ['a credentialed URL with user and password', 'https://u:p@example.com/avatar.png'],
+        ['a credentialed URL with user only', 'https://u@example.com/avatar.png'],
+        ['a credentialed URL with password only', 'https://:p@example.com/avatar.png'],
+        ['an unparseable string', 'not a url'],
+        ['a URL longer than 2048 characters', `https://example.com/${'a'.repeat(2029)}`],
+      ])('omits image_url for %s', async (_name, rawImageUrl) => {
+        mockedFindUserById.mockResolvedValueOnce({
+          id: 'user-1',
+          google_user_name: 'Ada Lovelace',
+          google_user_email: 'ada@kilo.test',
+          google_user_image_url: rawImageUrl,
+          blocked_reason: null,
+        } as never);
+
+        const response = await send();
+
+        expect(response.status).toBe(200);
+        const { user } = await response.json();
+        expect(user).toEqual({
+          id: 'user-1',
+          name: 'Ada Lovelace',
+          verified_email: 'ada@kilo.test',
+        });
+        expect('image_url' in user).toBe(false);
+      });
+    });
+  });
+
   test.each([
     ['no credential', null],
     ['a wrong secret', 'q'.repeat(40)],

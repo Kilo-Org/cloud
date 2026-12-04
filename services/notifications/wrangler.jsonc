@@ -32,7 +32,6 @@
     // Secrets Store bindings. Any other value refuses every read.
     "WORKER_ENV": "production",
     "KILO_WEB_API_BASE_URL": "https://app.kilo.ai",
-    "GLANCEABLE_SNAPSHOT_SENDER_AUTH": "sts",
     "INTERNAL_CREDENTIAL_ACCEPT": "legacy-and-sts",
     // The AI Gateway's low-balance push is its own STS-only contract on
     // `/internal/v1/dispatch`: the Gateway holds no shared secret for this

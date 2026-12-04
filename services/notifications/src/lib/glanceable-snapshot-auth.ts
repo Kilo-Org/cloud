@@ -3,6 +3,7 @@ import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   readStsToken,
   senderAuth,
+  type SenderAuth,
   type StsTokenUnavailableReason,
 } from '@kilocode/worker-utils/sts-sender';
 import { readNotificationsSecret, type NotificationsSecretsEnv } from '../secrets';
@@ -25,13 +26,14 @@ export const GLANCEABLE_SNAPSHOT_READ = {
 export const WEB_PRODUCTION_ORIGIN = 'https://app.kilo.ai';
 
 /**
- * `GLANCEABLE_SNAPSHOT_SENDER_AUTH` is this request's switch
+ * `GLANCEABLE_SNAPSHOT_SENDER_AUTH` is this request's switch outside production
  * (`@kilocode/worker-utils/sts-sender`): unset, empty or `legacy` sends the internal API secret in
  * `X-Internal-Secret`, exactly as before this switch; `sts` sends only a
  * `web:glanceable-snapshot.read` STS service token in `Authorization: Bearer`, and only to
  * `WEB_PRODUCTION_ORIGIN`, never the internal secret and no return to it without a token. Any
- * other value sends nothing. The web route must accept STS before a deployment sets `sts`;
- * rollback is unsetting the switch.
+ * other value sends nothing. Production (`WORKER_ENV=production`, the marker `src/secrets.ts`
+ * reads too) always sends STS: the deployed Worker has no selector, and its `wrangler.jsonc`
+ * pins nothing. Local `wrangler dev` keeps the selector (`.dev.vars.example` sets `legacy`).
  */
 export type GlanceableSnapshotAuthEnv = NotificationsSecretsEnv & {
   GLANCEABLE_SNAPSHOT_SENDER_AUTH?: string;
@@ -62,6 +64,15 @@ function originOf(baseUrl: string): string | null {
 }
 
 /**
+ * The mode of one request: production always sends STS, every other environment reads the
+ * switch. `WORKER_ENV` is the same production marker `src/secrets.ts` reads.
+ */
+function senderAuthMode(env: GlanceableSnapshotAuthEnv): SenderAuth | null {
+  if (env.WORKER_ENV === 'production') return 'sts';
+  return senderAuth(env.GLANCEABLE_SNAPSHOT_SENDER_AUTH);
+}
+
+/**
  * The credential of one snapshot request to `baseUrl`. `ctx` is the invocation (the user Durable
  * Object): a token renewal or a bundle revalidation runs under its `waitUntil`.
  */
@@ -70,7 +81,7 @@ export async function glanceableSnapshotAuth(
   baseUrl: string,
   ctx: SecretsExecutionContext
 ): Promise<GlanceableSnapshotAuth> {
-  const mode = senderAuth(env.GLANCEABLE_SNAPSHOT_SENDER_AUTH);
+  const mode = senderAuthMode(env);
   if (mode === null) return { kind: 'unavailable', reason: 'invalid_auth' };
 
   if (mode === 'legacy') {

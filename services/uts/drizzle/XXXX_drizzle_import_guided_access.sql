@@ -111,3 +111,4 @@ CREATE POLICY receipt_insert ON uts.unconfirmed_mailbox_receipts FOR INSERT TO u
 CREATE POLICY receipt_expiry ON uts.unconfirmed_mailbox_receipts FOR DELETE TO uts_app USING (expires_at < now());
 
 GRANT SELECT (intent_id, subject, state, batch_digest, applied_count) ON uts.authority_holds TO uts_app;
+GRANT SELECT (subject, reason) ON uts.subject_tombstones TO uts_app;

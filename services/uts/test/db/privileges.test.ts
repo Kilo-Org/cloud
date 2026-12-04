@@ -735,6 +735,7 @@ describe('table privileges', () => {
       ...['intent_id', 'subject', 'state', 'batch_digest', 'applied_count'].map(column =>
         app(`uts.authority_holds(${column})`, 'SELECT')
       ),
+      ...['subject', 'reason'].map(column => app(`uts.subject_tombstones(${column})`, 'SELECT')),
       ...['environment', 'fresh_until', 'generation'].map(column =>
         app(`uts.web_authority_readiness(${column})`, 'SELECT')
       ),

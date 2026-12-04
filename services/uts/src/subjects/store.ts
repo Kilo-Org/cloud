@@ -18,7 +18,7 @@ import {
 import { and, eq, exists, isNotNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { IdentityStoreError, type IdentityStore, type UtsDb } from '../db/client';
-import { accounts, appAccountEvents, authorityHolds, ssoConnections, ssoDomains } from '../db/schema';
+import { accounts, appAccountEvents, authorityHolds, orgSsoPolicies, ssoConnections, ssoDomains, subjectTombstones } from '../db/schema';
 import { type FeedEntry, StatementFeedEntriesSchema } from '../revocation/entries';
 import type { ImportContinuity } from './import-continuity';
 import { freshReadiness } from './readiness-store';
@@ -27,6 +27,47 @@ const READINESS_EXPIRED = Symbol('authority readiness expired');
 
 async function lockSubject(tx: UtsDb, subject: string) {
   await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended('uts.subject:' || ${subject}::text, 0))`);
+}
+
+async function lockSsoDomain(tx: UtsDb, mailbox: string) {
+  const domain = sql`split_part(${mailbox}::text, '@', 2)`;
+  await tx.execute(sql`SELECT pg_advisory_xact_lock_shared(hashtextextended('uts.sso_domain:' || ${domain}, 0))`);
+  return domain;
+}
+
+async function guardedImport(tx: UtsDb, { environment, workload, request, rpId }: ImportInput): Promise<ImportRow> {
+  const subject = request.app_user_id;
+  const mailbox = request.primary_email;
+  const sso = request.sso_authority;
+  await lockSubject(tx, subject);
+  const living = tx.select({ id: accounts.id }).from(accounts).where(eq(accounts.id, subject));
+  const deleted = tx.select({ subject: subjectTombstones.subject }).from(subjectTombstones)
+    .where(and(eq(subjectTombstones.subject, subject), eq(subjectTombstones.reason, 'account_deleted')));
+  const { rows: [state] } = await tx.execute<{ known: boolean }>(sql`
+    SELECT ${exists(living)} OR ${exists(deleted)} AS known
+  `);
+  if (!state.known) {
+    const domain = await lockSsoDomain(tx, mailbox);
+    const [required] = await tx.select({ org: ssoDomains.orgId }).from(ssoDomains)
+      .innerJoin(orgSsoPolicies, eq(orgSsoPolicies.orgId, ssoDomains.orgId))
+      .where(and(eq(ssoDomains.domain, domain), eq(ssoDomains.status, 'verified'),
+        eq(orgSsoPolicies.enforcement, 'required')));
+    if (required !== undefined && (sso === null || sso.app_organization_id.toLowerCase() !== required.org ||
+      !request.verified_identities.some(identity => identity.provider === 'workos' &&
+        identity.workos_connection_id === sso.workos_connection_id))) {
+      return { outcome: 'refused', error: 'sso_authority_mismatch' };
+    }
+  }
+  // The canonical writer continues to couple account creation to ownership and audit effects.
+  const { rows } = await tx.execute(sql`
+    SELECT outcome, error FROM uts.import_account(
+      ${environment}, ${workload}, ${subject}, ${mailbox}, ${request.status},
+      ${JSON.stringify(request.verified_identities)}::jsonb,
+      ${sso === null ? null : JSON.stringify(sso)}::jsonb,
+      ${JSON.stringify(request.passkeys)}::jsonb, ${rpId}, ${request.source_version}
+    )
+  `);
+  return ImportRowSchema.parse(rows[0]);
 }
 
 /**
@@ -375,8 +416,7 @@ export function identityStoreSubjects(
             if (sso !== null && !request.verified_identities.some(identity =>
               identity.provider === 'workos' && identity.workos_connection_id === sso.workos_connection_id
             )) return { outcome: 'refused', error: 'sso_authority_mismatch' };
-            const domain = sql`split_part(${mailbox}::text, '@', 2)`;
-            await tx.execute(sql`SELECT pg_advisory_xact_lock_shared(hashtextextended('uts.sso_domain:' || ${domain}, 0))`);
+            const domain = await lockSsoDomain(tx, mailbox);
             await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended('uts.primary_email:' || ${mailbox}::text, 0))`);
             if (!request.verified_identities.some(identity => identity.verified_email === mailbox)) {
               if (sso === null) return { outcome: 'refused', error: 'unverified_primary_email' };
@@ -393,16 +433,7 @@ export function identityStoreSubjects(
               if (connection === undefined) return { outcome: 'refused', error: 'sso_authority_mismatch' };
             }
             if ((await freshReadiness(tx, environment)).length === 0) return { outcome: 'not_ready' };
-            // This guarded writer still owns account/method/passkey creation and its audit effects.
-            const { rows } = await tx.execute(sql`
-              SELECT outcome, error FROM uts.import_account_guarded(
-                ${environment}, ${workload}, ${subject}, ${mailbox}, ${request.status},
-                ${JSON.stringify(request.verified_identities)}::jsonb,
-                ${sso === null ? null : JSON.stringify(sso)}::jsonb,
-                ${JSON.stringify(request.passkeys)}::jsonb, ${rpId}, ${request.source_version}
-              )
-            `);
-            const result = ImportRowSchema.parse(rows[0]);
+            const result = await guardedImport(tx, { environment, workload, request, rpId });
             if (result.outcome === 'imported' && (await freshReadiness(tx, environment)).length === 0) {
               throw READINESS_EXPIRED;
             }
@@ -449,10 +480,11 @@ export function identityStoreSubjects(
           ImportRowSchema
         );
       }
+      if (enforceSsoPolicy) {
+        return await store.transaction(tx => guardedImport(tx, { environment, workload, request, rpId }));
+      }
       return await one(
-        enforceSsoPolicy
-          ? 'SELECT result.outcome, result.error FROM uts.import_account_guarded($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) AS result'
-          : 'SELECT result.outcome, result.error FROM uts.import_account($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) AS result',
+        'SELECT result.outcome, result.error FROM uts.import_account($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) AS result',
         values,
         ImportRowSchema
       );

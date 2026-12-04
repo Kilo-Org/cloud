@@ -7,11 +7,11 @@ import {
 import { and, eq, inArray, ne, sql } from 'drizzle-orm';
 import { IdentityStoreError, type IdentityStore, type UtsDb } from '../db/client';
 import {
-  orgSsoPolicies, ssoConnections, ssoDomains, subjectOperations,
+  orgSsoPolicies, ssoConnections, ssoDomains,
   webOrganizationAuthorityDomains as reservations, webOrganizationAuthorityHolds as holds,
 } from '../db/schema';
 import { lockOrganizationAuthority } from './authority-locks';
-import { AuthorityConflict, invalidAuthorityInput, lockOrganizationDomains, syncSsoRows, writeSsoReceipt } from './sso-sync';
+import { AuthorityConflict, invalidAuthorityInput, lockOrganizationDomains, ssoReceiptExists, syncSsoRows, writeSsoReceipt } from './sso-sync';
 
 type Refusal = Extract<OrganizationAuthorityHoldAnswer, { outcome: 'refused' }>['error'];
 class HoldRefusal extends Error {
@@ -29,11 +29,6 @@ async function hasPolicyAuthority(tx: UtsDb, orgId: string) {
   const [connection] = await tx.select({ id: ssoConnections.id }).from(ssoConnections)
     .where(and(eq(ssoConnections.orgId, orgId), eq(ssoConnections.status, 'active'))).limit(1);
   return connection !== undefined;
-}
-
-async function operationExists(tx: UtsDb, id: string) {
-  const [receipt] = await tx.select({ id: subjectOperations.operationId }).from(subjectOperations).where(eq(subjectOperations.operationId, id));
-  return receipt !== undefined;
 }
 
 export async function applyOrganizationAuthorityHold(
@@ -82,7 +77,7 @@ export async function applyOrganizationAuthorityHold(
         if (live) throw new HoldRefusal('domain_conflict');
         if (effect.kind === 'bootstrap' && await hasPolicyAuthority(tx, orgId)) throw new HoldRefusal('policy_conflict');
         const operationId = crypto.randomUUID();
-        if (await operationExists(tx, operationId)) throw new HoldRefusal('intent_conflict');
+        if (await ssoReceiptExists(tx, operationId, null)) throw new HoldRefusal('intent_conflict');
         await tx.insert(holds).values({ intentId, orgId, predecessorVersion: String(version), operationId,
           effect, batchDigest: Buffer.from(digest, 'hex'), state: 'prepared' });
         if (domains.length !== 0) await tx.insert(reservations).values(domains.map(domain => ({ domain, intentId })));
@@ -101,7 +96,7 @@ export async function applyOrganizationAuthorityHold(
       const reserved = await tx.select({ domain: reservations.domain }).from(reservations).where(eq(reservations.intentId, intentId));
       await lockOrganizationDomains(tx, orgId, reserved.map(row => row.domain));
       if (action === 'commit') {
-        if (await operationExists(tx, saved.operationId)) throw new HoldRefusal('intent_conflict');
+        if (await ssoReceiptExists(tx, saved.operationId, null)) throw new HoldRefusal('intent_conflict');
         const effect = OrganizationAuthorityEffectSchema.parse(saved.effect);
         const version = Number(saved.version) + 1;
         const enforcement = effect.kind === 'bootstrap' ? 'optional' : effect.enforcement;
@@ -141,7 +136,7 @@ export async function applyOrganizationAuthorityHold(
         });
       }
       await tx.update(holds).set({ state: outcome, effect: null }).where(eq(holds.intentId, intentId));
-      await tx.execute(sql`select uts.release_organization_authority_domains(${intentId})`);
+      await tx.delete(reservations).where(eq(reservations.intentId, intentId));
       return answer(outcome, saved.digest);
     });
   } catch (error) {

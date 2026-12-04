@@ -139,12 +139,8 @@ const SSO_COLUMN_GRANTS = {
     INSERT: ['org_id', 'enforcement', 'event_version', 'updated_at'],
     UPDATE: ['enforcement', 'event_version', 'updated_at'],
   },
+  org_memberships: { UPDATE: ['account_id'] },
   web_organization_authority_holds: { UPDATE: ['state', 'effect'] },
-  subject_operations: {
-    SELECT: ['operation_id', 'operation', 'target', 'feed_entries'],
-    INSERT: ['operation_id', 'operation', 'target', 'source_version', 'expires_at', 'feed_entries'],
-  },
-  authority_holds: { SELECT: ['subject', 'state'] },
 };
 
 let db: TestDatabase;
@@ -716,8 +712,9 @@ describe('table privileges', () => {
           columns.map(column => app(`uts.${table}(${column})`, privilege))
         )
       ),
+      app('uts.sso_domains', 'DELETE'),
       ...['SELECT', 'INSERT'].map(privilege => app('uts.web_organization_authority_holds', privilege)),
-      ...['SELECT', 'INSERT'].map(privilege => app('uts.web_organization_authority_domains', privilege)),
+      ...['SELECT', 'INSERT', 'DELETE'].map(privilege => app('uts.web_organization_authority_domains', privilege)),
       ...views.rows.map(view => ({
         grantee: 'uts_reader',
         relation: `uts_read.${view.relname}`,
@@ -840,7 +837,6 @@ describe('functions', () => {
       { routine: 'prepare_authority_hold', grantee: 'uts_app' },
       { routine: 'prepare_fresh_authority_hold', grantee: 'uts_app' },
       { routine: 'prepare_guided_signin_resume', grantee: 'uts_app' },
-      { routine: 'prune_sso_domains', grantee: 'uts_app' },
       { routine: 'read_app_account_events', grantee: 'uts_app' },
       { routine: 'read_bot_runtime_delegation', grantee: 'uts_app' },
       { routine: 'read_browser_session', grantee: 'uts_app' },
@@ -857,7 +853,6 @@ describe('functions', () => {
       { routine: 'register_automation_runtime_delegation', grantee: 'uts_app' },
       { routine: 'register_bot_runtime_delegation', grantee: 'uts_app' },
       { routine: 'register_passkey', grantee: 'uts_app' },
-      { routine: 'release_organization_authority_domains', grantee: 'uts_app' },
       { routine: 'remove_org_member', grantee: 'uts_app' },
       { routine: 'renew_automation_runtime_delegation', grantee: 'uts_app' },
       { routine: 'renew_bot_runtime_delegation', grantee: 'uts_app' },

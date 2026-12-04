@@ -89,6 +89,19 @@ import {
   randomHash,
 } from './harness';
 
+async function waitForAppLock(type: 'advisory' | 'transactionid') {
+  await vi.waitFor(async () => {
+    await owner.query('SELECT pg_stat_clear_snapshot()');
+    const pending = await owner.query(
+      `SELECT 1 FROM pg_locks AS lock JOIN pg_stat_activity AS backend USING (pid)
+       WHERE backend.datname = current_database() AND backend.usename = 'uts_app_a'
+         AND NOT lock.granted AND lock.locktype = $1`,
+      [type]
+    );
+    expect(pending.rowCount).toBe(1);
+  }, { timeout: 700, interval: 5 });
+}
+
 let db: TestDatabase;
 let owner: pg.Client;
 let store: RuntimeDelegations;
@@ -871,6 +884,24 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
   expect((await register({ jti: otherEnvId, sessionId: `workspace_${otherEnvId}` })).status).toBe(
     200
   );
+  const stoppedLaunch = { jti: stoppedId, sessionId: `workspace_${stoppedId}` };
+  await owner.query('BEGIN');
+  await owner.query(
+    `SELECT pg_advisory_xact_lock(hashtextextended('bot_runtime:' || $1 || ':' || $2::uuid::text, 0))`,
+    [environment, stoppedId]
+  );
+  await owner.query(
+    `INSERT INTO uts.bot_runtime_stops (environment, id, expires_at)
+     VALUES ($1, $2, now() + interval '20 minutes')`, [environment, stoppedId]
+  );
+  const launchWaitingForStop = register(stoppedLaunch);
+  try {
+    await waitForAppLock('advisory');
+    await owner.query('COMMIT');
+  } finally {
+    await owner.query('ROLLBACK');
+  }
+  await invalidGrant(await launchWaitingForStop);
   expect((await act(stoppedId, { operation: 'revoke', botRuntime })).status).toBe(204);
   await invalidGrant(await act(ordinary.id, { botRuntime }));
   expect(publish).not.toHaveBeenCalled();
@@ -1152,6 +1183,20 @@ it.each(
   await invalidGrant(await act(id, { botRuntime }));
   valid = true;
   expect((await act(id, { botRuntime })).status).toBe(200);
+  if (job.root) {
+    const proof = await pepper(id);
+    if (proof === null) throw new Error('missing test pepper');
+    await owner.query('BEGIN');
+    await owner.query(`UPDATE uts.workflow_grants SET status = 'revoked', revoked_at = now() WHERE id = $1`, [enrollment]);
+    const renewal = store.issue({ id, environment, pepper: proof, issuedAt: new Date(now * 1000), automation: true });
+    try {
+      await waitForAppLock('transactionid');
+      await owner.query('COMMIT');
+    } finally {
+      await owner.query('ROLLBACK');
+    }
+    expect(await renewal).toBeNull();
+  }
   const disabledSigner = vi.fn(sign);
   const disabledAutomation: BotRuntime = {
     config,
@@ -1491,6 +1536,24 @@ describe('Cloud Agent runtime delegation', () => {
     expect((await act(id, { operation: 'revoke' })).status).toBe(204);
     expect((await act(id, { operation: 'revoke' })).status).toBe(204);
     await invalidGrant(await act(id));
+  });
+
+  it('does not renew a personal lease deleted while renewal waits for its row', async () => {
+    const { id } = await issue();
+    const proof = await pepper(id);
+    if (proof === null) throw new Error('missing test pepper');
+    await owner.query('BEGIN');
+    await owner.query('DELETE FROM uts.runtime_delegations WHERE id = $1', [id]);
+    const renewal = store.renew({
+      id, environment, actor, pepper: proof, issuedAt: new Date(now * 1000), maxLifetimeSeconds: 300,
+    });
+    try {
+      await waitForAppLock('transactionid');
+      await owner.query('COMMIT');
+    } finally {
+      await owner.query('ROLLBACK');
+    }
+    expect(await renewal).toBeNull();
   });
 
   it('refuses renewal after a signing-key revocation has left the feed', async () => {

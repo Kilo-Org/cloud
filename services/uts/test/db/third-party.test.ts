@@ -95,48 +95,130 @@ async function client(deviceGrant = false): Promise<string> {
 }
 
 describe('third-party device approval and redemption', () => {
-  it.each(['refresh_token', 'device_code', 'withdrawal'] as const)('ends the device family on %s', async action => {
-    const accountId = await insertAccount(owner);
-    const sessionTokenHash = await browserSession(accountId);
-    const clientId = await client(true);
-    const userCodeHash = randomBytes(32);
-    const deviceCodeHash = randomBytes(32);
-    expect(await signIn.createDeviceCode({
-      deviceCodeHash, userCodeHash, clientId, scopes: [SCOPE],
-      network: { clientIp: null, userAgent: null, asn: null, city: null, country: null },
-    })).toMatchObject({ outcome: 'created' });
-    const exchange = { environment, clientId, deviceCodeHash, refreshTokenHash: sha256(token()), scopes: null, resources: null };
-    expect(await signIn.exchangeDeviceCode(exchange)).toMatchObject({ outcome: 'authorization_pending' });
-    const approve = { environment, userCodeHash, sessionTokenHash, source: 'typed' as const, clientIp: null, approve: true,
-      thirdParty: { orgId: null, consent: [SCOPE], scopes: (name: string) => UTS_SCOPE_REGISTRY[name] ?? null } };
-    expect(await signIn.decideDeviceCode({ ...approve, source: 'link' })).toBe('gate_required');
-    expect(await signIn.decideDeviceCode({ ...approve, thirdParty: { ...approve.thirdParty, consent: [] } })).toBe('consent_required');
-    expect(await signIn.decideDeviceCode(approve)).toBe('approved');
-    const { rows } = await owner.query<{ id: string; consent_id: string; tier: string; action: string }>(
-      `SELECT family.id, family.consent_id, gate.tier, gate.action
+  it.each(['refresh_token', 'device_code', 'withdrawal'] as const)(
+    'ends the device family on %s',
+    async action => {
+      const accountId = await insertAccount(owner);
+      const sessionTokenHash = await browserSession(accountId);
+      const clientId = await client(true);
+      const userCodeHash = randomBytes(32);
+      const deviceCodeHash = randomBytes(32);
+      expect(
+        await signIn.createDeviceCode({
+          deviceCodeHash,
+          userCodeHash,
+          clientId,
+          scopes: [SCOPE],
+          network: { clientIp: null, userAgent: null, asn: null, city: null, country: null },
+        })
+      ).toMatchObject({ outcome: 'created' });
+      const exchange = {
+        environment,
+        clientId,
+        deviceCodeHash,
+        refreshTokenHash: sha256(token()),
+        scopes: null,
+        resources: null,
+      };
+      expect(await signIn.exchangeDeviceCode(exchange)).toMatchObject({
+        outcome: 'authorization_pending',
+      });
+      const approve = {
+        environment,
+        userCodeHash,
+        sessionTokenHash,
+        source: 'typed' as const,
+        clientIp: null,
+        approve: true,
+        thirdParty: {
+          orgId: null,
+          consent: [SCOPE],
+          scopes: (name: string) => UTS_SCOPE_REGISTRY[name] ?? null,
+        },
+      };
+      expect(await signIn.decideDeviceCode({ ...approve, source: 'link' })).toBe('gate_required');
+      expect(
+        await signIn.decideDeviceCode({
+          ...approve,
+          thirdParty: { ...approve.thirdParty, consent: [] },
+        })
+      ).toBe('consent_required');
+      expect(await signIn.decideDeviceCode(approve)).toBe('approved');
+      const { rows } = await owner.query<{
+        id: string;
+        consent_id: string;
+        tier: string;
+        action: string;
+      }>(
+        `SELECT family.id, family.consent_id, gate.tier, gate.action
         FROM uts.third_party_grant_families AS family
         JOIN uts.third_party_consents AS consent ON consent.id = family.consent_id AND consent.status = 'active'
         JOIN uts.gate_passes AS gate ON gate.id = consent.gate_pass_id AND gate.status = 'consumed'
-        WHERE family.account_id = $1 AND family.client_id = $2`, [accountId, clientId]);
-    expect(rows).toEqual([{ id: expect.any(String), consent_id: expect.any(String), tier: 'b', action: 'third_party_approve' }]);
-    const [{ id, consent_id: consentId }] = rows;
-    const refresh = { environment, clientId, tokenHash: exchange.refreshTokenHash, newTokenHash: sha256(token()), scopes: null, resources: null };
-    if (action === 'withdrawal') {
-      const withdrawn = await thirdParty.withdrawConsent({ environment, sessionTokenHash, consentId });
-      expect(withdrawn).toMatchObject({ outcome: 'withdrawn', endedFamilies: 1 });
-      expect(await signIn.exchangeDeviceCode(exchange)).toMatchObject({ outcome: 'invalid_grant' });
-    } else {
-      expect(await signIn.exchangeDeviceCode(exchange)).toMatchObject({ outcome: 'issued', grantId: id, subjectId: accountId, scopes: [SCOPE] });
-      if (action === 'device_code') {
-        expect(await signIn.exchangeDeviceCode(exchange)).toMatchObject({ outcome: 'invalid_grant', feedEntries: [expect.objectContaining({ id, kind: 'third_party_family' })] });
-        expect(await grants.refreshThirdParty(refresh)).toMatchObject({ outcome: 'invalid_grant' });
+        WHERE family.account_id = $1 AND family.client_id = $2`,
+        [accountId, clientId]
+      );
+      expect(rows).toEqual([
+        {
+          id: expect.any(String),
+          consent_id: expect.any(String),
+          tier: 'b',
+          action: 'third_party_approve',
+        },
+      ]);
+      const [{ id, consent_id: consentId }] = rows;
+      const refresh = {
+        environment,
+        clientId,
+        tokenHash: exchange.refreshTokenHash,
+        newTokenHash: sha256(token()),
+        scopes: null,
+        resources: null,
+      };
+      if (action === 'withdrawal') {
+        const withdrawn = await thirdParty.withdrawConsent({
+          environment,
+          sessionTokenHash,
+          consentId,
+        });
+        expect(withdrawn).toMatchObject({ outcome: 'withdrawn', endedFamilies: 1 });
+        expect(await signIn.exchangeDeviceCode(exchange)).toMatchObject({
+          outcome: 'invalid_grant',
+        });
       } else {
-        expect(await grants.refreshThirdParty(refresh)).toMatchObject({ outcome: 'issued', familyId: id });
-        expect(await grants.refreshThirdParty(refresh)).toMatchObject({ outcome: 'reuse_detected', feedEntries: [expect.objectContaining({ id, kind: 'third_party_family' })] });
-        expect(await grants.refreshThirdParty({ ...refresh, tokenHash: refresh.newTokenHash, newTokenHash: sha256(token()) })).toMatchObject({ outcome: 'invalid_grant' });
+        expect(await signIn.exchangeDeviceCode(exchange)).toMatchObject({
+          outcome: 'issued',
+          grantId: id,
+          subjectId: accountId,
+          scopes: [SCOPE],
+        });
+        if (action === 'device_code') {
+          expect(await signIn.exchangeDeviceCode(exchange)).toMatchObject({
+            outcome: 'invalid_grant',
+            feedEntries: [expect.objectContaining({ id, kind: 'third_party_family' })],
+          });
+          expect(await grants.refreshThirdParty(refresh)).toMatchObject({
+            outcome: 'invalid_grant',
+          });
+        } else {
+          expect(await grants.refreshThirdParty(refresh)).toMatchObject({
+            outcome: 'issued',
+            familyId: id,
+          });
+          expect(await grants.refreshThirdParty(refresh)).toMatchObject({
+            outcome: 'reuse_detected',
+            feedEntries: [expect.objectContaining({ id, kind: 'third_party_family' })],
+          });
+          expect(
+            await grants.refreshThirdParty({
+              ...refresh,
+              tokenHash: refresh.newTokenHash,
+              newTokenHash: sha256(token()),
+            })
+          ).toMatchObject({ outcome: 'invalid_grant' });
+        }
       }
     }
-  });
+  );
 });
 
 it('reads the latest consent for the same account and client as the organization default', async () => {
@@ -148,13 +230,35 @@ it('reads the latest consent for the same account and client as the organization
   const latest = randomUUID();
   expect(await thirdParty.consentOrganizations(accountId, clientId)).toEqual([]);
   for (const org of [older, latest]) {
-    await owner.query(`INSERT INTO uts.org_memberships (account_id, org_id, role, event_version) VALUES ($1, $2, 'member', 1)`, [accountId, org]);
-    expect(await thirdParty.grantConsent({ environment, sessionTokenHash, clientId, orgId: org, scopes: [SCOPE] })).toMatchObject({ outcome: 'granted' });
+    await owner.query(
+      `INSERT INTO uts.org_memberships (account_id, org_id, role, event_version) VALUES ($1, $2, 'member', 1)`,
+      [accountId, org]
+    );
+    expect(
+      await thirdParty.grantConsent({
+        environment,
+        sessionTokenHash,
+        clientId,
+        orgId: org,
+        scopes: [SCOPE],
+      })
+    ).toMatchObject({ outcome: 'granted' });
   }
-  expect(await thirdParty.grantConsent({ environment, sessionTokenHash, clientId: otherClient, orgId: older, scopes: [SCOPE] })).toMatchObject({ outcome: 'granted' });
-  expect(await thirdParty.consentOrganizations(accountId, clientId)).toEqual(expect.arrayContaining([
-    { id: older, lastConsented: false }, { id: latest, lastConsented: true },
-  ]));
+  expect(
+    await thirdParty.grantConsent({
+      environment,
+      sessionTokenHash,
+      clientId: otherClient,
+      orgId: older,
+      scopes: [SCOPE],
+    })
+  ).toMatchObject({ outcome: 'granted' });
+  expect(await thirdParty.consentOrganizations(accountId, clientId)).toEqual(
+    expect.arrayContaining([
+      { id: older, lastConsented: false },
+      { id: latest, lastConsented: true },
+    ])
+  );
 });
 
 it.each([

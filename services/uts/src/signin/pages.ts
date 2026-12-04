@@ -382,7 +382,10 @@ export function deviceApprovalPage(
   }
 ): Response {
   const place = [device.city, device.country].filter(part => part !== null).join(', ');
-  const scopes = thirdParty === undefined ? device.scopes.map(scope => `<li><code>${escapeHtml(scope)}</code></li>`).join('') : '';
+  const scopes =
+    thirdParty === undefined
+      ? device.scopes.map(scope => `<li><code>${escapeHtml(scope)}</code></li>`).join('')
+      : '';
   const linkNotice =
     source === 'link'
       ? `\n<p>This code came in a link, so approving asks for your passkey. No passkey? <a id="type-code" href="${UTS_DEVICE_VERIFICATION_PATH}">Type the code from your device</a> instead.</p>`
@@ -392,9 +395,11 @@ export function deviceApprovalPage(
   return render(
     'Approve a device sign-in',
     'device-approval',
-    `<p class="notice notice-warning">${thirdParty === undefined
-      ? 'Only approve this if you started the sign-in yourself and the code matches your device.'
-      : 'Only approve if you started this sign-in yourself on another device'}</p>${linkNotice}
+    `<p class="notice notice-warning">${
+      thirdParty === undefined
+        ? 'Only approve this if you started the sign-in yourself and the code matches your device.'
+        : 'Only approve if you started this sign-in yourself on another device'
+    }</p>${linkNotice}
 <div class="account">
 <p>Signed in as <strong>${escapeHtml(device.accountEmail)}</strong></p>
 <form method="post" action="${UTS_DEVICE_SIGN_OUT_PATH}" id="device-sign-out-form">
@@ -411,10 +416,14 @@ ${thirdParty === undefined ? '' : `<dt>Registered at</dt><dd><code>${escapeHtml(
 <dt>Device</dt><dd>${escapeHtml(device.userAgent ?? 'unknown')}</dd>
 ${thirdParty === undefined ? `<dt>Access</dt><dd><ul>${scopes}</ul></dd>` : ''}
 </dl>
-${thirdParty === undefined ? '' : `<div id="device-consent" data-approval-binding="${escapeHtml(thirdParty.binding)}">
+${
+  thirdParty === undefined
+    ? ''
+    : `<div id="device-consent" data-approval-binding="${escapeHtml(thirdParty.binding)}">
 ${organizationPicker(thirdParty.picker)}
 ${consentBoxes(thirdParty.lines)}
-</div>`}
+</div>`
+}
 <div class="actions" id="device-actions">
 ${approve}
 <button type="button" class="button-outline" id="device-deny">Deny</button>
@@ -517,9 +526,12 @@ export type OrganizationPicker = {
 
 function organizationPicker(picker: OrganizationPicker): string {
   if (picker.organizations.length === 0) return '';
-  const options = picker.organizations.map(({ id }) =>
-    `<option value="${escapeHtml(id)}"${picker.selected === id ? ' selected' : ''}>${escapeHtml(id)}</option>`
-  ).join('');
+  const options = picker.organizations
+    .map(
+      ({ id }) =>
+        `<option value="${escapeHtml(id)}"${picker.selected === id ? ' selected' : ''}>${escapeHtml(id)}</option>`
+    )
+    .join('');
   const empty = picker.allowPersonal
     ? '<option value="">Personal account</option>'
     : `<option value="" disabled${picker.selected === null ? ' selected' : ''}>Select an organization</option>`;
@@ -545,9 +557,12 @@ export type ConsentView = {
 };
 
 function consentBoxes(lines: ConsentView['lines']): string {
-  return lines.map((line, index) =>
-    `<label class="consent-option" for="consent-${index}"><input type="checkbox" id="consent-${index}" name="consent" value="${escapeHtml(line.scope)}" required><span>${escapeHtml(line.text)}</span></label>`
-  ).join('\n');
+  return lines
+    .map(
+      (line, index) =>
+        `<label class="consent-option" for="consent-${index}"><input type="checkbox" id="consent-${index}" name="consent" value="${escapeHtml(line.scope)}" required><span>${escapeHtml(line.text)}</span></label>`
+    )
+    .join('\n');
 }
 
 /**

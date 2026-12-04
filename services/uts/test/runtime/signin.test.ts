@@ -1068,7 +1068,12 @@ describe('device grant at the token endpoint', () => {
     return {
       store,
       grant: deviceCodeGrant(
-        { config, sign: signerAccess(env, config), scopes: testScopes, publish: recordingPublisher().publish },
+        {
+          config,
+          sign: signerAccess(env, config),
+          scopes: testScopes,
+          publish: recordingPublisher().publish,
+        },
         store.deps.signIn
       ),
     };

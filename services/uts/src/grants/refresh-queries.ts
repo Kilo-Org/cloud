@@ -26,16 +26,26 @@ export async function grantAuthority(
   orgId: string | null,
   amr: readonly string[]
 ) {
-  const [account] = await tx.select({ status: accounts.status }).from(accounts).where(eq(accounts.id, accountId));
-  const [member] = orgId === null ? [] : await tx.select({
-    status: orgMemberships.status,
-    role: orgMemberships.role,
-    enforcement: orgSsoPolicies.enforcement,
-  }).from(orgMemberships)
-    .leftJoin(orgSsoPolicies, eq(orgSsoPolicies.orgId, orgMemberships.orgId))
-    .where(and(eq(orgMemberships.accountId, accountId), eq(orgMemberships.orgId, orgId)));
+  const [account] = await tx
+    .select({ status: accounts.status })
+    .from(accounts)
+    .where(eq(accounts.id, accountId));
+  const [member] =
+    orgId === null
+      ? []
+      : await tx
+          .select({
+            status: orgMemberships.status,
+            role: orgMemberships.role,
+            enforcement: orgSsoPolicies.enforcement,
+          })
+          .from(orgMemberships)
+          .leftJoin(orgSsoPolicies, eq(orgSsoPolicies.orgId, orgMemberships.orgId))
+          .where(and(eq(orgMemberships.accountId, accountId), eq(orgMemberships.orgId, orgId)));
   return {
-    active: account?.status === 'active' && orgRequirementMet(orgId, member?.status ?? null, member?.enforcement ?? null, amr),
+    active:
+      account?.status === 'active' &&
+      orgRequirementMet(orgId, member?.status ?? null, member?.enforcement ?? null, amr),
     role: member?.role ?? null,
   };
 }

@@ -65,7 +65,11 @@ function fakeStore(implementation: Partial<ThirdPartyStore> = {}) {
     readClient: recorded('readClient', calls, implementation.readClient),
     saveClient: recorded('saveClient', calls, implementation.saveClient),
     extendClient: recorded('extendClient', calls, implementation.extendClient),
-    consentOrganizations: recorded('consentOrganizations', calls, implementation.consentOrganizations),
+    consentOrganizations: recorded(
+      'consentOrganizations',
+      calls,
+      implementation.consentOrganizations
+    ),
     findConsent: recorded('findConsent', calls, implementation.findConsent),
     grantConsent: recorded('grantConsent', calls, implementation.grantConsent),
     listConsents: recorded('listConsents', calls, implementation.listConsents),
@@ -77,7 +81,13 @@ function fakeStore(implementation: Partial<ThirdPartyStore> = {}) {
 
 const activeClient = (fresh: boolean): Extract<CachedClient, { status: 'active' }> => ({
   status: 'active',
-  record: { clientId: CLIENT_ID, name: 'Example', redirectUris: [REDIRECT], authorizationCode: true, deviceGrant: false },
+  record: {
+    clientId: CLIENT_ID,
+    name: 'Example',
+    redirectUris: [REDIRECT],
+    authorizationCode: true,
+    deviceGrant: false,
+  },
   etag: '"v1"',
   fresh,
 });
@@ -111,7 +121,13 @@ describe('the third-party client resolver', () => {
       await thirdPartyClients(resolverDeps(fresh.access, unusedFetch))(CLIENT_ID, ADDRESS)
     ).toEqual({
       kind: 'client',
-      client: { clientId: CLIENT_ID, name: 'Example', redirectUris: [REDIRECT], authorizationCode: true, deviceGrant: false },
+      client: {
+        clientId: CLIENT_ID,
+        name: 'Example',
+        redirectUris: [REDIRECT],
+        authorizationCode: true,
+        deviceGrant: false,
+      },
     });
     const blocked = fakeStore({ readClient: async () => ({ status: 'blocked' }) });
     expect(
@@ -268,42 +284,82 @@ describe('the third-party client resolver', () => {
   });
 });
 
-
 it('allows device authorization only for declared clients when enabled and discloses the application', async () => {
-  const deviceClient = { ...metadataDocument, client_name: 'Terminal <app>', grant_types: [UTS_GRANT_TYPES.deviceCode], redirect_uris: [] };
+  const deviceClient = {
+    ...metadataDocument,
+    client_name: 'Terminal <app>',
+    grant_types: [UTS_GRANT_TYPES.deviceCode],
+    redirect_uris: [],
+  };
   const grantId = crypto.randomUUID();
   const signIn = fakeSignIn({
-    createDeviceCode: async () => ({ outcome: 'created', expiresAt: new Date(Date.now() + 600_000), interval: 5 }),
+    createDeviceCode: async () => ({
+      outcome: 'created',
+      expiresAt: new Date(Date.now() + 600_000),
+      interval: 5,
+    }),
     readDeviceCode: async () => ({
-      outcome: 'pending_third_party', accountId: session.accountId, accountEmail: 'device-user@example.test',
-      clientId: CLIENT_ID, scopes: [KILO_MCP_CATALOG_READ_SCOPE], createdAt: new Date(), expiresAt: new Date(), userAgent: null, country: null, city: null,
+      outcome: 'pending_third_party',
+      accountId: session.accountId,
+      accountEmail: 'device-user@example.test',
+      clientId: CLIENT_ID,
+      scopes: [KILO_MCP_CATALOG_READ_SCOPE],
+      createdAt: new Date(),
+      expiresAt: new Date(),
+      userAgent: null,
+      country: null,
+      city: null,
     }),
     decideDeviceCode: async () => 'approved',
     exchangeDeviceCode: async () => ({
-      outcome: 'issued', grantId, subjectId: session.accountId, orgId: null, orgRole: null,
-      authTime: session.authTime, amr: ['passkey', 'device_grant'], tokenIds: [crypto.randomUUID()],
-      scopes: [KILO_MCP_CATALOG_READ_SCOPE], refreshExpiresAt: new Date(Date.now() + 86_400_000),
+      outcome: 'issued',
+      grantId,
+      subjectId: session.accountId,
+      orgId: null,
+      orgRole: null,
+      authTime: session.authTime,
+      amr: ['passkey', 'device_grant'],
+      tokenIds: [crypto.randomUUID()],
+      scopes: [KILO_MCP_CATALOG_READ_SCOPE],
+      refreshExpiresAt: new Date(Date.now() + 86_400_000),
     }),
   });
   const store = fakeStore({
     readClient: async () => null,
-    saveClient: async ({ metadata }) => ({ ...activeClient(true), record: {
-      ...activeClient(true).record,
-      name: metadata.client_name,
-      deviceGrant: metadata.grant_types?.includes(UTS_GRANT_TYPES.deviceCode) ?? false,
-    } }),
+    saveClient: async ({ metadata }) => ({
+      ...activeClient(true),
+      record: {
+        ...activeClient(true).record,
+        name: metadata.client_name,
+        deviceGrant: metadata.grant_types?.includes(UTS_GRANT_TYPES.deviceCode) ?? false,
+      },
+    }),
     consentOrganizations: async () => [],
   });
   const base = deviceDeps(signIn.deps);
-  const fixture = (metadata: typeof deviceClient | typeof metadataDocument) => ({ ...base, thirdParty: {
-    clients: thirdPartyClients(resolverDeps(store.access, async () => Response.json(metadata))), store: store.access,
-  } });
-  const start = () => pageForm('/device_authorization', { client_id: CLIENT_ID, scope: KILO_MCP_CATALOG_READ_SCOPE });
-  expect(await (await handleDeviceAuthorization(start(), base)).json()).toMatchObject({ error: 'unauthorized_client' });
-  expect(await (await handleDeviceAuthorization(start(), fixture(metadataDocument))).json()).toMatchObject({ error: 'unauthorized_client' });
+  const fixture = (metadata: typeof deviceClient | typeof metadataDocument) => ({
+    ...base,
+    thirdParty: {
+      clients: thirdPartyClients(resolverDeps(store.access, async () => Response.json(metadata))),
+      store: store.access,
+    },
+  });
+  const start = () =>
+    pageForm('/device_authorization', { client_id: CLIENT_ID, scope: KILO_MCP_CATALOG_READ_SCOPE });
+  expect(await (await handleDeviceAuthorization(start(), base)).json()).toMatchObject({
+    error: 'unauthorized_client',
+  });
+  expect(
+    await (await handleDeviceAuthorization(start(), fixture(metadataDocument))).json()
+  ).toMatchObject({ error: 'unauthorized_client' });
   const deps = fixture(deviceClient);
-  const issued = DeviceAuthorizationResponseSchema.parse(await (await handleDeviceAuthorization(start(), deps)).json());
-  const page = await handleDevicePage(pageForm('/device', { user_code: issued.user_code }, { cookie: COOKIE }), deps);
+  const issued = DeviceAuthorizationResponseSchema.parse(
+    await (await handleDeviceAuthorization(start(), deps)).json()
+  );
+  const page = await handleDevicePage(
+    pageForm('/device', { user_code: issued.user_code }, { cookie: COOKIE }),
+    deps
+  );
   const html = await page.text();
   expect(page.status).toBe(200);
   expect(html).toContain('Terminal &lt;app&gt;');
@@ -313,14 +369,31 @@ it('allows device authorization only for declared clients when enabled and discl
   expect(html).not.toContain('id="consent-organization"');
   const approvalSession = /data-approval-session="([^"]+)"/.exec(html)?.[1];
   const binding = /data-approval-binding="([^"]+)"/.exec(html)?.[1];
-  const decision = (source: 'typed' | 'link') => pageJson('/device/decision', {
-    user_code: issued.user_code, source, approval_session: approvalSession, approve: true,
-    third_party: { binding, organization: null, consent: [KILO_MCP_CATALOG_READ_SCOPE] },
-  }, { cookie: COOKIE });
+  const decision = (source: 'typed' | 'link') =>
+    pageJson(
+      '/device/decision',
+      {
+        user_code: issued.user_code,
+        source,
+        approval_session: approvalSession,
+        approve: true,
+        third_party: { binding, organization: null, consent: [KILO_MCP_CATALOG_READ_SCOPE] },
+      },
+      { cookie: COOKIE }
+    );
   expect((await handleDeviceDecision(decision('link'), deps)).status).toBe(404);
   expect((await handleDeviceDecision(decision('typed'), deps)).status).toBe(200);
   const fields = { client_id: CLIENT_ID, device_code: issued.device_code };
-  const poll = deviceCodeGrant({ config, sign: signerAccess(env, config), scopes: testScopes, publish: recordingPublisher().publish }, signIn.deps.signIn, deps.thirdParty.clients);
+  const poll = deviceCodeGrant(
+    {
+      config,
+      sign: signerAccess(env, config),
+      scopes: testScopes,
+      publish: recordingPublisher().publish,
+    },
+    signIn.deps.signIn,
+    deps.thirdParty.clients
+  );
   const redeemed = await poll(pageForm('/token', fields), paramsOf(new URLSearchParams(fields)));
   expect(redeemed.status).toBe(200);
   const body = TokenResponseSchema.parse(await redeemed.json());
@@ -471,22 +544,40 @@ describe('the consent screen', () => {
       const store = fakeStore({
         findConsent: async () => null,
         consentOrganizations: async () => ids,
-        grantConsent: async input => input.orgId === alternate ? { outcome: 'granted', consentId: CONSENT_ID } : { outcome: 'org_denied' },
+        grantConsent: async input =>
+          input.orgId === alternate
+            ? { outcome: 'granted', consentId: CONSENT_ID }
+            : { outcome: 'org_denied' },
       });
-      return consentStep({ config, thirdParty: store.access, scopes: testScopes, organizationPickerEnabled: true }, noSignInMethods);
+      return consentStep(
+        { config, thirdParty: store.access, scopes: testScopes, organizationPickerEnabled: true },
+        noSignInMethods
+      );
     };
     const without = await handoffFor([])(new Request(authorizeUrl), pending, session);
     if (without.status !== 'interaction') throw new Error('expected the consent page');
     expect(await without.response.text()).not.toContain('id="consent-organization"');
-    const handoff = handoffFor([{ id: alternate, lastConsented: false }, { id: prior, lastConsented: true }]);
+    const handoff = handoffFor([
+      { id: alternate, lastConsented: false },
+      { id: prior, lastConsented: true },
+    ]);
     const result = await handoff(new Request(authorizeUrl), pending, session);
     if (result.status !== 'interaction') throw new Error('expected the consent page');
     const html = await result.response.text();
     expect(html).toContain('<option value="' + prior + '" selected>');
     expect(html).toContain('<option value="' + alternate + '">');
-    expect(await handoff(consentPost({ decision: 'allow', consent: KILO_MCP_CATALOG_READ_SCOPE, organization: alternate }), pending, session)).toMatchObject({ status: 'approved', approval: { orgId: alternate } });
+    expect(
+      await handoff(
+        consentPost({
+          decision: 'allow',
+          consent: KILO_MCP_CATALOG_READ_SCOPE,
+          organization: alternate,
+        }),
+        pending,
+        session
+      )
+    ).toMatchObject({ status: 'approved', approval: { orgId: alternate } });
   });
-
 
   it('discloses catalog writes and only approves them with the invoke box selected', async () => {
     const store = fakeStore({

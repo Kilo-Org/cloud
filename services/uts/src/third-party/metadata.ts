@@ -145,13 +145,27 @@ export const ClientMetadataSchema = z
       .default([]),
     token_endpoint_auth_method: z.literal('none').optional(),
     grant_types: z
-      .array(z.enum([UTS_GRANT_TYPES.authorizationCode, UTS_GRANT_TYPES.refreshToken, UTS_GRANT_TYPES.deviceCode]))
-      .refine(types => types.includes(UTS_GRANT_TYPES.authorizationCode) || types.includes(UTS_GRANT_TYPES.deviceCode), 'an interactive grant is required')
+      .array(
+        z.enum([
+          UTS_GRANT_TYPES.authorizationCode,
+          UTS_GRANT_TYPES.refreshToken,
+          UTS_GRANT_TYPES.deviceCode,
+        ])
+      )
+      .refine(
+        types =>
+          types.includes(UTS_GRANT_TYPES.authorizationCode) ||
+          types.includes(UTS_GRANT_TYPES.deviceCode),
+        'an interactive grant is required'
+      )
       .optional(),
     response_types: z.array(z.literal('code')).min(1).optional(),
   })
   .refine(
-    document => (document.grant_types !== undefined && !document.grant_types.includes(UTS_GRANT_TYPES.authorizationCode)) || document.redirect_uris.length > 0,
+    document =>
+      (document.grant_types !== undefined &&
+        !document.grant_types.includes(UTS_GRANT_TYPES.authorizationCode)) ||
+      document.redirect_uris.length > 0,
     'authorization_code requires a redirect URI'
   )
   .refine(

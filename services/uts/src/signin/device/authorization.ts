@@ -65,19 +65,19 @@ export async function handleDeviceAuthorization(
   const identity = requestClient(form.params);
   if (identity instanceof Response) return identity;
   const network = requestNetwork(request);
-  const client = identity.kind === 'first_party'
-    ? identity.client
-    : await resolveDeviceClient(deps.thirdParty?.clients, identity.clientId, network.clientIp);
+  const client =
+    identity.kind === 'first_party'
+      ? identity.client
+      : await resolveDeviceClient(deps.thirdParty?.clients, identity.clientId, network.clientIp);
   if (client instanceof Response) return client;
   if (!client.deviceGrant) {
     return oauthError('unauthorized_client', 400, 'this client does not use the device grant');
   }
-  const maxScopes = identity.kind === 'first_party' ? MAX_PUBLIC_CLIENT_GRANT_SCOPES : UTS_MAX_TOKENS_PER_CALL;
+  const maxScopes =
+    identity.kind === 'first_party' ? MAX_PUBLIC_CLIENT_GRANT_SCOPES : UTS_MAX_TOKENS_PER_CALL;
   const scopeParam = form.params.one('scope');
   const requested =
-    scopeParam.status === 'present'
-      ? parseScopes(scopeParam.value, maxScopes)
-      : null;
+    scopeParam.status === 'present' ? parseScopes(scopeParam.value, maxScopes) : null;
   if (requested === null) {
     return oauthError(
       'invalid_scope',
@@ -86,10 +86,16 @@ export async function handleDeviceAuthorization(
     );
   }
   const scopes = requested.sort();
-  if (clientScopeRefusal(scopes, { kind: identity.kind, clientId: client.clientId }, deps.scopes) !== null) {
+  if (
+    clientScopeRefusal(scopes, { kind: identity.kind, clientId: client.clientId }, deps.scopes) !==
+    null
+  ) {
     return oauthError('invalid_scope', 400, 'a requested scope is not registered for this client');
   }
-  if (identity.kind === 'first_party' && orgScopeRefusal(scopes, null, null, deps.scopes) !== null) {
+  if (
+    identity.kind === 'first_party' &&
+    orgScopeRefusal(scopes, null, null, deps.scopes) !== null
+  ) {
     return oauthError('invalid_scope', 400, 'an organization scope requires browser authorization');
   }
   if (scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE) && scopes.length !== 1) {

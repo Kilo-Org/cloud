@@ -1,7 +1,14 @@
 import { and, desc, eq, gt, sql } from 'drizzle-orm';
 import { auditClientId } from '../../audit/write';
 import type { UtsDb } from '../../db/client';
-import { accounts, browserSessions, deviceCodes, gatePasses, stepUps, thirdPartyClients } from '../../db/schema';
+import {
+  accounts,
+  browserSessions,
+  deviceCodes,
+  gatePasses,
+  stepUps,
+  thirdPartyClients,
+} from '../../db/schema';
 import { grantAuthority } from '../../grants/refresh-queries';
 import { createThirdPartyFamily } from '../../grants/third-party-family';
 import { identifyClient } from '../../oauth/clients';
@@ -190,21 +197,46 @@ export async function decideDeviceCode(
   let consent: GrantConsentResult | undefined;
   if (thirdParty && input.thirdParty !== undefined) {
     const { orgId, consent: ticked, scopes } = input.thirdParty;
-    const [client] = await tx.select({ id: thirdPartyClients.clientId })
+    const [client] = await tx
+      .select({ id: thirdPartyClients.clientId })
       .from(thirdPartyClients)
-      .where(and(eq(thirdPartyClients.clientId, code.clientId), eq(thirdPartyClients.status, 'active'), gt(thirdPartyClients.cacheExpiresAt, now), declaresDeviceGrant))
+      .where(
+        and(
+          eq(thirdPartyClients.clientId, code.clientId),
+          eq(thirdPartyClients.status, 'active'),
+          gt(thirdPartyClients.cacheExpiresAt, now),
+          declaresDeviceGrant
+        )
+      )
       .for('share');
-    if (!client || clientScopeRefusal(code.scopes, { kind: 'third_party', clientId: code.clientId }, scopes) !== null) {
+    if (
+      !client ||
+      clientScopeRefusal(code.scopes, { kind: 'third_party', clientId: code.clientId }, scopes) !==
+        null
+    ) {
       return 'client_denied';
     }
-    if (ticked.length !== code.scopes.length || !code.scopes.every(scope => ticked.includes(scope))) {
+    if (
+      ticked.length !== code.scopes.length ||
+      !code.scopes.every(scope => ticked.includes(scope))
+    ) {
       return 'consent_required';
     }
     const { active, role } = await grantAuthority(tx, accountId, orgId, live.amr);
-    if (!active || orgScopeRefusal(code.scopes, orgId, role, scopes) !== null || accountOnlyRefusal(code.scopes, orgId, scopes) !== null) {
+    if (
+      !active ||
+      orgScopeRefusal(code.scopes, orgId, role, scopes) !== null ||
+      accountOnlyRefusal(code.scopes, orgId, scopes) !== null
+    ) {
       return 'org_denied';
     }
-    consent = await grantConsent(tx, { environment, sessionTokenHash, clientId: code.clientId, orgId, scopes: code.scopes });
+    consent = await grantConsent(tx, {
+      environment,
+      sessionTokenHash,
+      clientId: code.clientId,
+      orgId,
+      scopes: code.scopes,
+    });
     if (consent.outcome !== 'granted') {
       return consent.outcome === 'unknown_client' ? 'client_denied' : consent.outcome;
     }

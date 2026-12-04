@@ -4,7 +4,15 @@ import { alias } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
 import { auditClientId } from '../../audit/write';
 import type { UtsDb } from '../../db/client';
-import { accounts, deviceCodes, deviceSessions, refreshGrants, thirdPartyClients, thirdPartyConsents, thirdPartyGrantFamilies } from '../../db/schema';
+import {
+  accounts,
+  deviceCodes,
+  deviceSessions,
+  refreshGrants,
+  thirdPartyClients,
+  thirdPartyConsents,
+  thirdPartyGrantFamilies,
+} from '../../db/schema';
 import { endGrant } from '../../grants/end';
 import { consumeProof, grantAuthority, selectTokenScopes } from '../../grants/refresh-queries';
 import { createThirdPartyRefresh } from '../../grants/third-party-family';
@@ -58,10 +66,15 @@ export async function exchangeDeviceCode(
     if (!stored.live) return { outcome: 'expired_token' };
     if (stored.status === 'denied') return { outcome: 'access_denied' };
     if (stored.status === 'pending') {
-      await tx.update(code).set({
-        lastPolledAt: now,
-        ...(stored.early ? { pollIntervalSeconds: sql`least(60, ${code.pollIntervalSeconds} + 5)` } : {}),
-      }).where(eq(code.id, stored.id));
+      await tx
+        .update(code)
+        .set({
+          lastPolledAt: now,
+          ...(stored.early
+            ? { pollIntervalSeconds: sql`least(60, ${code.pollIntervalSeconds} + 5)` }
+            : {}),
+        })
+        .where(eq(code.id, stored.id));
       return { outcome: stored.early ? 'slow_down' : 'authorization_pending' };
     }
   }
@@ -71,11 +84,26 @@ export async function exchangeDeviceCode(
   const { clientClass, device, grantId, proof } = firstParty;
   const jkt = bytes(proof.jkt);
   if (retry && (!stored.live || stored.grantId !== grantId || !stored.jkt?.equals(jkt))) {
-    const revoked = stored.grantId === null ? null : await endGrant(tx, 'first_party', stored.grantId, 'reuse_detected');
+    const revoked =
+      stored.grantId === null
+        ? null
+        : await endGrant(tx, 'first_party', stored.grantId, 'reuse_detected');
     if (revoked !== null) {
-      await writeSignInAudit(tx, environment, 'ai.kilo.uts.device_code.reused', 6003, 99, 'denied', 'grant revoked', revoked, {
-        clientId: await auditClientId(clientId), deviceCodeId: stored.id, grantId: stored.grantId,
-      });
+      await writeSignInAudit(
+        tx,
+        environment,
+        'ai.kilo.uts.device_code.reused',
+        6003,
+        99,
+        'denied',
+        'grant revoked',
+        revoked,
+        {
+          clientId: await auditClientId(clientId),
+          deviceCodeId: stored.id,
+          grantId: stored.grantId,
+        }
+      );
     }
     return { outcome: 'invalid_grant' };
   }
@@ -184,48 +212,82 @@ export async function exchangeDeviceCode(
   };
 }
 
-async function exchangeThirdPartyDeviceCode(tx: UtsDb, input: DeviceExchangeInput, id: string, reused: boolean): Promise<DeviceExchangeResult> {
+async function exchangeThirdPartyDeviceCode(
+  tx: UtsDb,
+  input: DeviceExchangeInput,
+  id: string,
+  reused: boolean
+): Promise<DeviceExchangeResult> {
   const { environment, clientId, refreshTokenHash } = input;
   if (reused) {
     const accountId = await endGrant(tx, 'third_party', id, 'reuse_detected');
     if (accountId === null) return { outcome: 'invalid_grant' };
-    await writeSignInAudit(tx, environment, 'ai.kilo.uts.device_code.reused', 6003, 99, 'denied', 'grant revoked', accountId, {
-      clientId: await auditClientId(clientId), deviceCodeId: id, grantId: id,
-    });
+    await writeSignInAudit(
+      tx,
+      environment,
+      'ai.kilo.uts.device_code.reused',
+      6003,
+      99,
+      'denied',
+      'grant revoked',
+      accountId,
+      {
+        clientId: await auditClientId(clientId),
+        deviceCodeId: id,
+        grantId: id,
+      }
+    );
     return { outcome: 'invalid_grant', feedEntries: await feedEntriesOfTransaction(tx) };
   }
 
   const familyTable = alias(thirdPartyGrantFamilies, 'family');
-  const [family] = await tx.select({
-    accountId: familyTable.accountId,
-    orgId: familyTable.orgId,
-    scopes: familyTable.scopes,
-    authTime: familyTable.authTime,
-    amr: familyTable.amr,
-    browserSessionId: familyTable.selectedSsoBrowserSessionId,
-    connection: familyTable.selectedSsoConnection,
-    organization: familyTable.selectedSsoOrganization,
-    activation: thirdPartyConsents.selectedSsoActivation,
-  }).from(familyTable)
+  const [family] = await tx
+    .select({
+      accountId: familyTable.accountId,
+      orgId: familyTable.orgId,
+      scopes: familyTable.scopes,
+      authTime: familyTable.authTime,
+      amr: familyTable.amr,
+      browserSessionId: familyTable.selectedSsoBrowserSessionId,
+      connection: familyTable.selectedSsoConnection,
+      organization: familyTable.selectedSsoOrganization,
+      activation: thirdPartyConsents.selectedSsoActivation,
+    })
+    .from(familyTable)
     .innerJoin(thirdPartyClients, eq(thirdPartyClients.clientId, familyTable.clientId))
     .innerJoin(thirdPartyConsents, eq(thirdPartyConsents.id, familyTable.consentId))
-    .where(and(
-      eq(familyTable.id, id),
-      eq(familyTable.clientId, clientId),
-      eq(familyTable.status, 'active'),
-      gt(familyTable.expiresAt, now),
-      eq(thirdPartyClients.status, 'active'),
-      gt(thirdPartyClients.cacheExpiresAt, now),
-      declaresDeviceGrant,
-      eq(thirdPartyConsents.status, 'active')
-    )).for('update', { of: familyTable });
+    .where(
+      and(
+        eq(familyTable.id, id),
+        eq(familyTable.clientId, clientId),
+        eq(familyTable.status, 'active'),
+        gt(familyTable.expiresAt, now),
+        eq(thirdPartyClients.status, 'active'),
+        gt(thirdPartyClients.cacheExpiresAt, now),
+        declaresDeviceGrant,
+        eq(thirdPartyConsents.status, 'active')
+      )
+    )
+    .for('update', { of: familyTable });
   if (!family) return { outcome: 'invalid_grant' };
   const { accountId, orgId, authTime, amr } = family;
   if (family.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE)) {
-    const proof = family.browserSessionId !== null && orgId !== null
-      ? await selectedOrgSsoFromBrowser(tx, family.browserSessionId, accountId, orgId, new Date(authTime).toISOString())
-      : null;
-    if (!proof || proof.connection !== family.connection || proof.organization !== family.organization || proof.activation !== family.activation) {
+    const proof =
+      family.browserSessionId !== null && orgId !== null
+        ? await selectedOrgSsoFromBrowser(
+            tx,
+            family.browserSessionId,
+            accountId,
+            orgId,
+            new Date(authTime).toISOString()
+          )
+        : null;
+    if (
+      !proof ||
+      proof.connection !== family.connection ||
+      proof.organization !== family.organization ||
+      proof.activation !== family.activation
+    ) {
       return { outcome: 'invalid_grant' };
     }
   }
@@ -234,24 +296,45 @@ async function exchangeThirdPartyDeviceCode(tx: UtsDb, input: DeviceExchangeInpu
   const chosen = selectTokenScopes(family.scopes, input, role);
   if (chosen.outcome !== 'ok') return { outcome: chosen.outcome };
 
-  await tx.update(code).set({ status: 'consumed', consumedAt: now, grantId: id }).where(eq(code.id, id));
+  await tx
+    .update(code)
+    .set({ status: 'consumed', consumedAt: now, grantId: id })
+    .where(eq(code.id, id));
   const deadline = await createThirdPartyRefresh(tx, id, refreshTokenHash);
   const tokenIds = chosen.scopes.map(() => crypto.randomUUID());
-  await writeSignInAudit(tx, environment, 'ai.kilo.uts.grant.created', 3002, 1, 'success', null, accountId, {
-    grantType: 'device_code',
-    clientId: await auditClientId(clientId),
-    clientKind: 'third_party',
-    grantId: id,
-    deviceCodeId: id,
-    refreshRef: base64url(refreshTokenHash.subarray(0, 6)),
-    tokenRefs: tokenIds,
-    scopes: chosen.scopes,
-    audiences: chosen.audiences,
-    tokenLifetimeSeconds: chosen.scopes.map(scope => String(accessTokenLifetimeSeconds(scope))),
-    org: orgId,
-  });
+  await writeSignInAudit(
+    tx,
+    environment,
+    'ai.kilo.uts.grant.created',
+    3002,
+    1,
+    'success',
+    null,
+    accountId,
+    {
+      grantType: 'device_code',
+      clientId: await auditClientId(clientId),
+      clientKind: 'third_party',
+      grantId: id,
+      deviceCodeId: id,
+      refreshRef: base64url(refreshTokenHash.subarray(0, 6)),
+      tokenRefs: tokenIds,
+      scopes: chosen.scopes,
+      audiences: chosen.audiences,
+      tokenLifetimeSeconds: chosen.scopes.map(scope => String(accessTokenLifetimeSeconds(scope))),
+      org: orgId,
+    }
+  );
   return {
-    outcome: 'issued', grantId: id, subjectId: accountId, orgId, orgRole: role,
-    authTime: new Date(authTime), amr, tokenIds, scopes: chosen.scopes, refreshExpiresAt: new Date(deadline),
+    outcome: 'issued',
+    grantId: id,
+    subjectId: accountId,
+    orgId,
+    orgRole: role,
+    authTime: new Date(authTime),
+    amr,
+    tokenIds,
+    scopes: chosen.scopes,
+    refreshExpiresAt: new Date(deadline),
   };
 }

@@ -87,8 +87,10 @@ export async function consentOrganizationPicker(
   const organizations = scopes.some(scope => registry(scope)?.accountOnly === true)
     ? []
     : await store(access => access.consentOrganizations(accountId, clientId));
-  const selected = submitted !== undefined ? submitted :
-    organizations.find(org => org.lastConsented)?.id ?? hint;
+  const selected =
+    submitted !== undefined
+      ? submitted
+      : (organizations.find(org => org.lastConsented)?.id ?? hint);
   return { organizations, selected, allowPersonal };
 }
 
@@ -107,22 +109,36 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
             binding: await authorizationFormBinding(session.sessionId, request),
           }
         : undefined;
-    const view = async (state: ConsentView['state'], submitted?: string | null): Promise<HandoffResult> => {
+    const view = async (
+      state: ConsentView['state'],
+      submitted?: string | null
+    ): Promise<HandoffResult> => {
       try {
-        const picker = deps.organizationPickerEnabled === true && selected === undefined
-          ? await consentOrganizationPicker(deps.thirdParty, session.accountId, client.clientId, pending.scopes, deps.scopes, pending.orgHint, submitted)
-          : undefined;
-        return interaction(consentPage({
-          clientName: client.name,
-          clientId: client.clientId,
-          lines,
-          orgId: picker === undefined ? pending.orgHint : null,
-          picker,
-          redirectUri: pending.redirectUri,
-          rpId: deps.config.relyingParty.rpId,
-          confirmation: selected?.binding,
-          state,
-        }));
+        const picker =
+          deps.organizationPickerEnabled === true && selected === undefined
+            ? await consentOrganizationPicker(
+                deps.thirdParty,
+                session.accountId,
+                client.clientId,
+                pending.scopes,
+                deps.scopes,
+                pending.orgHint,
+                submitted
+              )
+            : undefined;
+        return interaction(
+          consentPage({
+            clientName: client.name,
+            clientId: client.clientId,
+            lines,
+            orgId: picker === undefined ? pending.orgHint : null,
+            picker,
+            redirectUri: pending.redirectUri,
+            rpId: deps.config.relyingParty.rpId,
+            confirmation: selected?.binding,
+            state,
+          })
+        );
       } catch (error) {
         return failed(error);
       }
@@ -189,17 +205,25 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
       return consentId === null ? await view('ask') : approved(session, pending, consentId);
     }
     const orgField = form.params.one('organization');
-    const submittedOrg = orgField.status === 'present' && orgField.value !== ''
-      ? z.uuid().safeParse(orgField.value).data
-      : null;
-    if (orgField.status === 'repeated' || submittedOrg === undefined || (orgField.status !== 'absent' && (selected !== undefined || deps.organizationPickerEnabled !== true))) {
+    const submittedOrg =
+      orgField.status === 'present' && orgField.value !== ''
+        ? z.uuid().safeParse(orgField.value).data
+        : null;
+    if (
+      orgField.status === 'repeated' ||
+      submittedOrg === undefined ||
+      (orgField.status !== 'absent' &&
+        (selected !== undefined || deps.organizationPickerEnabled !== true))
+    ) {
       return { status: 'denied' };
     }
-    const orgId = selected?.organizationId ?? (orgField.status === 'present' ? submittedOrg : pending.orgHint);
-    if (deps.organizationPickerEnabled === true && (
-      accountOnlyRefusal(pending.scopes, orgId, deps.scopes) !== null ||
-      (orgId === null && orgScopeRefusal(pending.scopes, null, null, deps.scopes) !== null)
-    )) {
+    const orgId =
+      selected?.organizationId ?? (orgField.status === 'present' ? submittedOrg : pending.orgHint);
+    if (
+      deps.organizationPickerEnabled === true &&
+      (accountOnlyRefusal(pending.scopes, orgId, deps.scopes) !== null ||
+        (orgId === null && orgScopeRefusal(pending.scopes, null, null, deps.scopes) !== null))
+    ) {
       return { status: 'denied' };
     }
     const ticked = new Set(form.params.all('consent'));

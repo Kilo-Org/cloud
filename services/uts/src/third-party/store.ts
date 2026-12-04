@@ -10,7 +10,13 @@ import {
   type WaitUntil,
   withIdentityStore,
 } from '../db/client';
-import { accounts, browserSessions, orgMemberships, thirdPartyClients, thirdPartyConsents } from '../db/schema';
+import {
+  accounts,
+  browserSessions,
+  orgMemberships,
+  thirdPartyClients,
+  thirdPartyConsents,
+} from '../db/schema';
 import type { FeedEntry } from '../revocation/entries';
 import { selectedOrgSsoFromBrowser } from '../subjects/selected-sso';
 import { grantConsent, withdrawConsent } from './consent-store';
@@ -52,7 +58,11 @@ export type GrantConsentInput = {
 };
 
 export type GrantConsentResult =
-  | { outcome: 'granted'; consentId: string; selectedSso?: { connection: string; organization: string; activation: string } }
+  | {
+      outcome: 'granted';
+      consentId: string;
+      selectedSso?: { connection: string; organization: string; activation: string };
+    }
   | { outcome: 'no_session' | 'unknown_client' | 'org_denied' | 'gate_required' };
 
 export type FindConsentInput = {
@@ -95,7 +105,10 @@ export type ThirdPartyStore = {
   /** Moves the cache time of a document its host revalidated with `304`. */
   extendClient(clientId: string, cacheSeconds: number): Promise<void>;
   /** Active memberships and the most recent active organization consent for this client. */
-  consentOrganizations(accountId: string, clientId: string): Promise<{ id: string; lastConsented: boolean }[]>;
+  consentOrganizations(
+    accountId: string,
+    clientId: string
+  ): Promise<{ id: string; lastConsented: boolean }[]>;
   /** The active consent of the account that covers every scope, or null. */
   findConsent(input: FindConsentInput): Promise<string | null>;
   grantConsent(input: GrantConsentInput): Promise<GrantConsentResult>;
@@ -148,7 +161,13 @@ function cachedClient(
   if (row.status === 'blocked') return { status: 'blocked' };
   return {
     status: 'active',
-    record: { clientId, name: row.name, redirectUris: row.redirectUris, authorizationCode: row.authorizationCode, deviceGrant: row.deviceGrant },
+    record: {
+      clientId,
+      name: row.name,
+      redirectUris: row.redirectUris,
+      authorizationCode: row.authorizationCode,
+      deviceGrant: row.deviceGrant,
+    },
     etag: row.etag,
     fresh: row.fresh,
   };
@@ -193,7 +212,8 @@ export function identityStoreThirdParty(store: IdentityStore): ThirdPartyStore {
             status: 'active',
             name: metadata.client_name,
             redirectUris: metadata.redirect_uris,
-            authorizationCode: metadata.grant_types?.includes(UTS_GRANT_TYPES.authorizationCode) ?? true,
+            authorizationCode:
+              metadata.grant_types?.includes(UTS_GRANT_TYPES.authorizationCode) ?? true,
             deviceGrant: metadata.grant_types?.includes(UTS_GRANT_TYPES.deviceCode) ?? false,
             etag,
             fresh: true,
@@ -263,23 +283,27 @@ export function identityStoreThirdParty(store: IdentityStore): ThirdPartyStore {
 
     async consentOrganizations(accountId, clientId) {
       return store.drizzle(db => {
-        const lastOrganization = db.select({ id: thirdPartyConsents.orgId })
+        const lastOrganization = db
+          .select({ id: thirdPartyConsents.orgId })
           .from(thirdPartyConsents)
-          .where(and(
-            eq(thirdPartyConsents.accountId, accountId),
-            eq(thirdPartyConsents.clientId, clientId),
-            eq(thirdPartyConsents.status, 'active'),
-            isNotNull(thirdPartyConsents.orgId)
-          ))
+          .where(
+            and(
+              eq(thirdPartyConsents.accountId, accountId),
+              eq(thirdPartyConsents.clientId, clientId),
+              eq(thirdPartyConsents.status, 'active'),
+              isNotNull(thirdPartyConsents.orgId)
+            )
+          )
           .orderBy(desc(thirdPartyConsents.grantedAt), desc(thirdPartyConsents.id))
           .limit(1);
-        return db.select({
-          id: orgMemberships.orgId,
-          lastConsented: sql<boolean>`coalesce(${orgMemberships.orgId} = (${lastOrganization}), false)`,
-        }).from(orgMemberships).where(and(
-          eq(orgMemberships.accountId, accountId),
-          eq(orgMemberships.status, 'active')
-        )).orderBy(orgMemberships.orgId);
+        return db
+          .select({
+            id: orgMemberships.orgId,
+            lastConsented: sql<boolean>`coalesce(${orgMemberships.orgId} = (${lastOrganization}), false)`,
+          })
+          .from(orgMemberships)
+          .where(and(eq(orgMemberships.accountId, accountId), eq(orgMemberships.status, 'active')))
+          .orderBy(orgMemberships.orgId);
       });
     },
 

@@ -21,10 +21,14 @@ import { selectedOrgSsoFromBrowser, selectedOrgSsoIsCurrent } from '../subjects/
 import { base64url } from '../token/credentials';
 import { accessTokenLifetimeSeconds } from '../token/mint';
 import { endGrant } from './end';
-import { consumeProof, grantAuthority, roleAllowsScopes, selectTokenScopes } from './refresh-queries';
+import {
+  consumeProof,
+  grantAuthority,
+  roleAllowsScopes,
+  selectTokenScopes,
+} from './refresh-queries';
 import type { ExchangeCodeInput, ExchangeResult, IssueCodeInput, IssueCodeResult } from './store';
 import { createThirdPartyFamily, createThirdPartyRefresh } from './third-party-family';
-
 
 export async function issueCode(tx: UtsDb, input: IssueCodeInput): Promise<IssueCodeResult> {
   const { accountId, orgId, client, scopes, audiences, browserSessionId, redirectUri } = input;
@@ -279,15 +283,19 @@ export async function exchangeCode(tx: UtsDb, input: ExchangeCodeInput): Promise
       deadline = idleExpiry;
     } else {
       if (code.consentId === null) return { outcome: 'invalid_grant', feedEntries: [] };
-      const [consent] = await tx.select({ id: thirdPartyConsents.id })
+      const [consent] = await tx
+        .select({ id: thirdPartyConsents.id })
         .from(thirdPartyConsents)
         .innerJoin(thirdPartyClients, eq(thirdPartyClients.clientId, thirdPartyConsents.clientId))
-        .where(and(
-          eq(thirdPartyConsents.id, code.consentId),
-          eq(thirdPartyConsents.status, 'active'),
-          eq(thirdPartyClients.status, 'active'),
-          sql`${thirdPartyConsents.scopes} @> ${sql.param(code.scopes)}::text[]`
-        )).for('share');
+        .where(
+          and(
+            eq(thirdPartyConsents.id, code.consentId),
+            eq(thirdPartyConsents.status, 'active'),
+            eq(thirdPartyClients.status, 'active'),
+            sql`${thirdPartyConsents.scopes} @> ${sql.param(code.scopes)}::text[]`
+          )
+        )
+        .for('share');
       if (!consent) return { outcome: 'invalid_grant', feedEntries: [] };
       await createThirdPartyFamily(tx, {
         id: grantId,
@@ -304,8 +312,10 @@ export async function exchangeCode(tx: UtsDb, input: ExchangeCodeInput): Promise
       });
       deadline = await createThirdPartyRefresh(tx, grantId, refreshTokenHash);
     }
-    await tx.update(authorizationCodes)
-      .set({ status: 'consumed', consumedAt: sql`now()`, grantId }).where(key);
+    await tx
+      .update(authorizationCodes)
+      .set({ status: 'consumed', consumedAt: sql`now()`, grantId })
+      .where(key);
   } else {
     const [grant] = await tx
       .select({

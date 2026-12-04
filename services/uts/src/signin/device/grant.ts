@@ -50,7 +50,11 @@ export function deviceCodeGrant(
       return oauthError('unauthorized_client', 400, 'this client does not use the device grant');
     }
     if (identity.kind === 'third_party' && thirdPartyClients === undefined) {
-      return oauthError('unauthorized_client', 400, 'this endpoint serves first-party clients only');
+      return oauthError(
+        'unauthorized_client',
+        400,
+        'this endpoint serves first-party clients only'
+      );
     }
     const deviceCode = required(params, 'device_code');
     if (deviceCode instanceof Response) return deviceCode;
@@ -73,7 +77,11 @@ export function deviceCodeGrant(
       const refused = refuseThirdPartyProof(request);
       if (refused !== null) return refused;
       if (!isRandomCredential(deviceCode)) return grantError('invalid_grant');
-      const client = await resolveDeviceClient(thirdPartyClients, clientId, requestNetwork(request).clientIp);
+      const client = await resolveDeviceClient(
+        thirdPartyClients,
+        clientId,
+        requestNetwork(request).clientIp
+      );
       if (client instanceof Response) return client;
       refreshToken = randomCredential();
     }

@@ -44,11 +44,13 @@ const DecisionSchema = z.strictObject({
   source: z.enum(['typed', 'link']),
   approval_session: z.string().length(43),
   approve: z.boolean(),
-  third_party: z.strictObject({
-    binding: z.string().length(43),
-    organization: z.uuid().nullable(),
-    consent: z.array(z.string()).max(UTS_MAX_TOKENS_PER_CALL),
-  }).optional(),
+  third_party: z
+    .strictObject({
+      binding: z.string().length(43),
+      organization: z.uuid().nullable(),
+      consent: z.array(z.string()).max(UTS_MAX_TOKENS_PER_CALL),
+    })
+    .optional(),
 });
 
 const UNKNOWN_CODE = 'That code is unknown or has expired. Check the code on your device.';
@@ -59,8 +61,14 @@ async function approvalSession(cookie: string): Promise<string> {
   return base64url(await sha256(`uts-device-approval:${cookie}`));
 }
 
-async function approvalBinding(cookie: string, code: string, source: UserCodeSource): Promise<string> {
-  return base64url(await sha256(JSON.stringify(['uts-third-party-device-approval', cookie, code, source])));
+async function approvalBinding(
+  cookie: string,
+  code: string,
+  source: UserCodeSource
+): Promise<string> {
+  return base64url(
+    await sha256(JSON.stringify(['uts-third-party-device-approval', cookie, code, source]))
+  );
 }
 
 /** GET /device shows the code entry page; POST /device, from that page, looks the code up. */
@@ -171,7 +179,11 @@ async function lookUpCode(request: Request, deps: DeviceDeps): Promise<Response>
       }
       case 'pending_third_party': {
         if (deps.thirdParty === undefined) return deviceCodeEntryPage(UNKNOWN_CODE, null);
-        const client = await resolveDeviceClient(deps.thirdParty.clients, read.clientId, entry.clientIp);
+        const client = await resolveDeviceClient(
+          deps.thirdParty.clients,
+          read.clientId,
+          entry.clientIp
+        );
         if (client instanceof Response) {
           return client.status === 503 || client.status === 429
             ? unavailablePage(true)
@@ -179,9 +191,20 @@ async function lookUpCode(request: Request, deps: DeviceDeps): Promise<Response>
         }
         const lines = consentLines(read.scopes, deps.scopes);
         if (lines === null) return deviceCodeEntryPage(UNKNOWN_CODE, null);
-        const picker = await consentOrganizationPicker(deps.thirdParty.store, read.accountId, read.clientId, read.scopes, deps.scopes, null);
+        const picker = await consentOrganizationPicker(
+          deps.thirdParty.store,
+          read.accountId,
+          read.clientId,
+          read.scopes,
+          deps.scopes,
+          null
+        );
         return deviceApprovalPage(
-          formatUserCode(normalized), source, client.name, read, deps.config.relyingParty.rpId,
+          formatUserCode(normalized),
+          source,
+          client.name,
+          read,
+          deps.config.relyingParty.rpId,
           await approvalSession(cookie),
           { binding: await approvalBinding(cookie, normalized, source), lines, picker }
         );
@@ -255,7 +278,11 @@ export async function handleDeviceDecision(request: Request, deps: DeviceDeps): 
       return jsonResponse({ error: 'session_changed' }, 409);
     }
     const consent = body.third_party;
-    if (consent !== undefined && (deps.thirdParty === undefined || consent.binding !== await approvalBinding(cookie, normalized, body.source))) {
+    if (
+      consent !== undefined &&
+      (deps.thirdParty === undefined ||
+        consent.binding !== (await approvalBinding(cookie, normalized, body.source)))
+    ) {
       return jsonResponse({ error: 'client_denied' }, 404);
     }
     const key = await importUserCodeKey(deps.userCodeSecret);
@@ -269,7 +296,13 @@ export async function handleDeviceDecision(request: Request, deps: DeviceDeps): 
         clientIp: requestNetwork(request).clientIp,
         source: body.source,
         approve: body.approve,
-        ...(consent !== undefined && { thirdParty: { orgId: consent.organization, consent: consent.consent, scopes: deps.scopes } }),
+        ...(consent !== undefined && {
+          thirdParty: {
+            orgId: consent.organization,
+            consent: consent.consent,
+            scopes: deps.scopes,
+          },
+        }),
       })
     );
     const status = DECISION_STATUS[outcome];

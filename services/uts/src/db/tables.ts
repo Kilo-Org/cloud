@@ -287,6 +287,13 @@ export const webAccountMirrors = uts.table('web_account_mirrors', {
   check('web_account_mirrors_hash_check', sql`octet_length(${table.snapshotHash}) = 32`),
 ]);
 
+export const webInvalidationFloors = uts.table('web_invalidation_floors', {
+  subject: text().primaryKey(),
+  sourceVersion: bigintString('source_version').notNull(),
+}, table => [
+  check('web_invalidation_floors_version_check', sql`${table.sourceVersion} BETWEEN 0 AND 9007199254740991`),
+]);
+
 export const ssoDomains = uts.table(
   'sso_domains',
   {

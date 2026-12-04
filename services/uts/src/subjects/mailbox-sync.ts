@@ -211,7 +211,7 @@ export async function syncPrimaryEmail(tx: UtsDb, request: EmailSyncInput): Prom
       .where(eq(receipts.operationId, operationId));
     if (receipt) {
       if (receipt.subject !== subject || !receipt.exact) rejectAuthorityEffect('22023');
-      const entries = (await repeatedOperation(tx, operationId, operation, subject)) ?? [];
+      const entries = (await repeatedOperation(tx, operationId, operation, subject, version)) ?? [];
       switch (receipt.outcome) {
         case 'applied':
         case 'already_applied':
@@ -235,7 +235,7 @@ export async function syncPrimaryEmail(tx: UtsDb, request: EmailSyncInput): Prom
     return settledMailbox(effect.outcome, effect.feedEntries, unconfirmed, effect.mailboxAction);
   if ((unconfirmed || effect.kind === 'held') && revokeEmailAccess !== true)
     rejectAuthorityEffect('40001');
-  const repeated = await repeatedOperation(tx, operationId, operation, subject);
+  const repeated = await repeatedOperation(tx, operationId, operation, subject, version);
   if (repeated !== null && unconfirmed) rejectAuthorityEffect('22023');
   let result: Settled;
   if (repeated !== null) {

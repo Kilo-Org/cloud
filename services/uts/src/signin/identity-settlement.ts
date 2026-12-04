@@ -13,6 +13,7 @@ import {
   ssoDomains,
 } from '../db/schema';
 import { recordBrowserSignIn } from '../notices/sign-in';
+import { mailboxDomain } from '../subjects/credential-authority';
 import type { AccountRefusal, SignedIn } from './providers/store';
 import type { AuthMethod, NetworkContext } from './store';
 import { claimAccountDeniedAudit } from './rate-store';
@@ -252,7 +253,7 @@ async function settleNewMethod(
   }
   if (holders.length !== 0) {
     if (!holder) return { outcome: 'link_required' };
-    if (provider === 'workos' ? !required : !emailProven) {
+    if (provider === 'workos' ? !required : provider !== 'email' || !emailProven) {
       await accountSignInDenied(tx, environment, holder.id, 'link_required', attributes);
       return { outcome: 'link_required' };
     }
@@ -351,7 +352,7 @@ export async function signInWithMethod(
         .innerJoin(connection, eq(membership.orgId, connection.orgId))
         .where(and(eq(membership.accountId, located.accountId), eq(membership.status, 'active'),
           eq(connection.id, sql`${identity.connectionId}`), eq(connection.status, 'active')));
-      if (!current || ssoDomain(known.email) !== ssoDomain(identity.email))
+      if (!current || identity.email === null || mailboxDomain(known.email) !== mailboxDomain(identity.email))
         return { outcome: 'sso_required' };
     }
     if (identity.provider !== 'workos' && (await ssoRequired(tx, known.email))) {

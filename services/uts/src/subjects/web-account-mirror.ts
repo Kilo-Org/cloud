@@ -16,6 +16,7 @@ import { identityRef, importBytes, lockMailboxes, mailboxDomain, passkeyRef, req
 import { syncCredentialRemoval } from './credential-removal';
 import { syncPrimaryEmail } from './mailbox-sync';
 import { rejectAuthorityEffect } from './held-effects';
+import { readWebInvalidationFloor } from './web-invalidation-floor';
 import { applySubjectOperation, revokeEverything } from './revoke-store';
 
 export type MirrorImportRow =
@@ -74,6 +75,36 @@ async function lockMirrorAuthority(tx: UtsDb, subject: string, request: LiveSnap
   await lockMailboxes(tx, request.primary_email);
 }
 
+export async function checkWebMailboxImport(tx: UtsDb, subject: string, email: string) {
+  await lockSubject(tx, subject);
+  const domain = mailboxDomain(email);
+  await lockSsoDomain(tx, domain, 'shared');
+  await lockMailboxes(tx, email);
+  const p = pendingMailboxMoves;
+  const [reservation] = await tx.select({ subject: p.subject }).from(p)
+    .where(or(eq(p.subject, subject), eq(p.primaryEmail, email))).limit(1);
+  if (reservation || await requiredSsoOrganization(tx, email) !== undefined) return false;
+  const [heldDomain] = await tx.select({ domain: webOrganizationAuthorityDomains.domain })
+    .from(webOrganizationAuthorityDomains).where(eq(webOrganizationAuthorityDomains.domain, domain)).limit(1);
+  if (heldDomain) return false;
+  const h = authorityHolds;
+  const [hold] = await tx.select({ id: h.intentId }).from(h)
+    .where(and(eq(h.subject, subject), eq(h.state, 'prepared'))).limit(1);
+  if (hold) return false;
+  const [tombstone] = await tx.select({ reason: t.reason }).from(t).where(eq(t.subject, subject))
+    .orderBy(desc(t.sourceVersion), desc(t.id)).limit(1);
+  if (tombstone?.reason === 'account_deleted' || tombstone?.reason === 'access_block') return false;
+  const [conflict] = await tx.select({ id: a.id }).from(a).where(or(
+    and(eq(a.primaryEmail, email), ne(a.id, subject)),
+    and(eq(a.id, subject), or(ne(a.status, 'active'), eq(a.credentialRecoveryRequired, true)))
+  )).limit(1);
+  if (conflict) return false;
+  const [owner] = await tx.select({ id: m.id }).from(m).where(and(
+    eq(m.provider, 'email'), eq(m.providerSubject, email), ne(m.accountId, subject)
+  )).limit(1);
+  return owner === undefined;
+}
+
 export async function reconcileWebAccount(
   tx: UtsDb,
   request: WebMirrorImportRequest,
@@ -83,6 +114,7 @@ export async function reconcileWebAccount(
   const { app_user_id: subject, source_version: sourceVersion } = request;
   const version = String(sourceVersion);
   await lockSubject(tx, subject);
+  if ((await readWebInvalidationFloor(tx, subject)) > BigInt(version)) return stale;
   const [previous] = await tx.select().from(w).where(eq(w.subject, subject));
   if (previous && BigInt(previous.sourceVersion) > BigInt(version)) return stale;
   const hash = snapshotHash(request);
@@ -208,12 +240,25 @@ export async function reconcileWebAccount(
   const removeKeys: typeof keys = [];
   let mirroredMethods = 0;
   let mirroredKeys = 0;
+  const adoptions: Array<{ id: string; provider: typeof m.$inferSelect.provider; providerSubject: string; ref: Buffer; email: string | null; narrowed: boolean }> = [];
+  const adoptMethods = async () => {
+    for (const adoption of adoptions) {
+      await tx.update(m).set({ legacyCredentialRef: adoption.ref, verifiedEmail: adoption.email })
+        .where(eq(m.id, adoption.id));
+    }
+    await recordImportReceipts(tx, subject, adoptions);
+  };
   for (const row of methods) {
     const key = methodKey(row.provider, row.providerSubject);
     const desired = wantedMethods.get(key);
     if (row.legacyCredentialRef === null) {
-      if (desired && (row.ssoConnectionId !== desired.ssoConnectionId ||
-        (row.provider === 'email' && row.verifiedEmail !== desired.verifiedEmail))) return conflict;
+      if (desired) {
+        if (row.ssoConnectionId !== desired.ssoConnectionId) return conflict;
+        const narrowed = row.verifiedEmail !== null && row.verifiedEmail !== desired.verifiedEmail;
+        if (replay && narrowed) return conflict;
+        adoptions.push({ id: row.id, provider: row.provider, providerSubject: row.providerSubject,
+          ref: desired.legacyCredentialRef, email: desired.verifiedEmail, narrowed });
+      }
       wantedMethods.delete(key);
       continue;
     }
@@ -240,6 +285,7 @@ export async function reconcileWebAccount(
     if (!account || account.status !== request.status || account.primaryEmail !== email ||
       mirroredMethods !== wantedMethods.size || mirroredKeys !== wantedKeys.size ||
       removeMethods.length !== 0 || removeKeys.length !== 0) return conflict;
+    await adoptMethods();
     return { outcome: 'already_imported', feedEntries: replay.feedEntries };
   }
 
@@ -264,7 +310,7 @@ export async function reconcileWebAccount(
     `);
     if (tombstones.length !== 0) await tx.delete(t).where(eq(t.subject, subject));
   } else {
-    const methodNarrowed = methods.some(row => {
+    const methodNarrowed = adoptions.some(row => row.narrowed) || methods.some(row => {
       const desired = wantedMethods.get(methodKey(row.provider, row.providerSubject));
       return desired && (row.ssoConnectionId !== desired.ssoConnectionId ||
         (row.verifiedEmail !== null && row.verifiedEmail !== desired.verifiedEmail));
@@ -273,6 +319,7 @@ export async function reconcileWebAccount(
       await revokeEverything(tx, subject, 'account_recovery', 70);
   }
   await mark([]);
+  await adoptMethods();
   const updatedMethods: { provider: typeof m.$inferSelect.provider; providerSubject: string }[] = [];
   for (const row of methods) {
     const key = methodKey(row.provider, row.providerSubject);

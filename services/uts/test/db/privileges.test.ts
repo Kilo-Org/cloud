@@ -1397,6 +1397,10 @@ describe('relation privileges', () => {
         app(`uts.${table}`, 'DELETE')
       ),
       app('uts.subject_operations', 'DELETE'),
+      app('uts.web_invalidation_floors', 'SELECT'),
+      app('uts.web_invalidation_floors', 'INSERT'),
+      app('uts.web_invalidation_floors(source_version)', 'UPDATE'),
+      app('uts.revocations(revoked_at)', 'UPDATE'),
       app('uts.unconfirmed_mailbox_receipts', 'DELETE'),
       app('uts.app_account_events', 'DELETE'),
       ...[

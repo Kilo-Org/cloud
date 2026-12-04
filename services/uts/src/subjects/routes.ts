@@ -40,6 +40,7 @@ import {
   UTS_SUBJECT_OPERATIONS_PATH_PREFIX,
   UTS_UNCONFIRMED_MAILBOX_PATH,
   WebAuthorityHeartbeatRequestSchema,
+  WebMailboxImportCheckSchema,
   WebMirrorImportRequestSchema,
 } from '@kilocode/uts-contracts';
 import {
@@ -478,10 +479,25 @@ export async function handleInternalRequest(
     if (typeof body === 'object' && body !== null && 'mode' in body) {
       if (check.workload !== 'web') return workloadRefused(scope, check.workload);
       if (!deps.webAccountCopyEnabled) return unavailable(AUTHORITY_SYNC_PAUSED_RETRY_SECONDS);
-      const mirror = WebMirrorImportRequestSchema.safeParse(body);
-      if (!mirror.success || requestedMode !== null) return invalidRequest();
+      if (requestedMode !== null) return invalidRequest();
       const writer = deps.bulkRequested ? deps.bulk?.subjects : importSubjects;
       if (!writer) return bulkNotReady();
+      if (body.mode === 'web_mailbox_check') {
+        const check = WebMailboxImportCheckSchema.safeParse(body);
+        if (!check.success) return invalidRequest();
+        try {
+          const { app_user_id: subject, email } = check.data;
+          const admissible = await writer.subjects(store =>
+            store.checkWebMailboxImport(subject, email, writer.environment)
+          );
+          return admissible === null ? bulkNotReady() :
+            jsonResponse({ admissible }, 200, { 'Cache-Control': 'no-store' });
+        } catch {
+          return unavailable(NO_VERIFIER_RETRY_SECONDS);
+        }
+      }
+      const mirror = WebMirrorImportRequestSchema.safeParse(body);
+      if (!mirror.success) return invalidRequest();
       return importResponse(await runWebMirrorImport(writer, mirror.data));
     }
     if (!deps.authoritySyncEnabled) return unavailable(AUTHORITY_SYNC_PAUSED_RETRY_SECONDS);

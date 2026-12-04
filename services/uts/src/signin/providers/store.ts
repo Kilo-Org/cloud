@@ -1,5 +1,5 @@
 import type { UtsEnvironment, UtsOAuthProvider } from '@kilocode/uts-contracts';
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { accounts, signInMethods } from '../../db/schema';
 import { type IdentityStore, type WaitUntil, withIdentityStore } from '../../db/client';
 import { completeEmailLink, finishEmailSignIn, readEmailLink, startEmail, verifyEmailCode } from '../email/store';
@@ -173,7 +173,7 @@ export type ProviderSignInStore = {
     provider: FlowProvider
   ): Promise<{ intent: 'sign_in' | 'link'; returnTo: string; connection: string | null } | null>;
   completeFlow(input: CompleteFlowInput): Promise<CompleteFlowResult>;
-  localSignInOwner(provider: FlowProvider | 'email', subject: string, email?: string): Promise<{ nativeId?: string; emailInUse: boolean }>;
+  localSignInOwner(provider: FlowProvider | 'email', subject: string, email?: string): Promise<{ nativeId?: string; exact?: true; emailInUse: boolean }>;
   startEmail(input: StartEmailInput): Promise<StartEmailResult>;
   verifyEmailCode(input: VerifyCodeInput): Promise<VerifyCodeResult>;
   completeEmailLink(input: EmailLinkInput): Promise<EmailLinkResult>;
@@ -202,11 +202,10 @@ export function identityStoreProviderSignIn(store: IdentityStore): ProviderSignI
     completeFlow: input => store.transaction(tx => completeFlow(tx, input)),
     localSignInOwner: (provider, subject, email) => store.drizzle(async db => {
       const m = signInMethods;
-      const [owner] = await db.select({ id: m.accountId }).from(m).where(and(
-        eq(m.provider, provider), eq(m.providerSubject, subject),
-        isNull(m.legacyCredentialRef)
-      ));
-      if (owner) return { nativeId: owner.id, emailInUse: false };
+      const [owner] = await db.select({ id: m.accountId, legacyRef: m.legacyCredentialRef })
+        .from(m).where(and(eq(m.provider, provider), eq(m.providerSubject, subject)));
+      if (owner)
+        return { nativeId: owner.legacyRef === null ? owner.id : undefined, exact: true, emailInUse: false };
       if (email === undefined) return { emailInUse: false };
       const [holder] = await db.select({ id: accounts.id }).from(accounts).where(eq(accounts.primaryEmail, email)).limit(1);
       return { emailInUse: holder !== undefined };

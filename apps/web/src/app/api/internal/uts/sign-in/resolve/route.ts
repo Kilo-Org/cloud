@@ -33,11 +33,18 @@ function primaryMailboxIndex(email: string) {
   return or(eq(users.google_user_email, email), eq(users.normalized_email, normalizeEmail(email)));
 }
 
-function exactKey(input: Exclude<UtsSignInResolveRequest, { provider: 'email' | 'passkey' }>) {
+function exactKey(input: Exclude<UtsSignInResolveRequest, { provider: 'email' | 'email_collision' | 'passkey' }>) {
   const provider: AuthProviderId = input.provider === 'anthropic' ? 'claude' : input.provider;
   const subject = provider === 'claude' ? `${CLAUDE_OIDC_ISSUER}#${input.subject}` :
     provider === 'openai' ? `${OPENAI_ISSUER}#${input.subject}` : input.subject;
   return and(eq(methods.provider, provider), eq(methods.provider_account_id, subject));
+}
+
+async function collisionOutcome(email: string) {
+  const existing = await db.query.kilocode_users.findFirst({
+    where: primaryMailboxIndex(getDeliveredEmailAddress(email)), columns: { id: true },
+  });
+  return existing ? emailInUse : missing;
 }
 
 async function pendingAuthority(tx: DrizzleTransaction, subject: string) {
@@ -55,12 +62,20 @@ async function pendingAuthority(tx: DrizzleTransaction, subject: string) {
 
 /** A verified, freshly redeemed email link/code is required to call this branch. */
 async function enrollMailbox(email: string): Promise<{ id: string } | typeof missing | typeof refused | typeof retry> {
+  const candidates = await db.select({ id: users.id, email: users.google_user_email })
+    .from(users).where(primaryMailboxIndex(email)).orderBy(users.id).limit(2);
+  if (candidates.length === 0) return missing;
+  if (candidates.length !== 1 || getDeliveredEmailAddress(candidates[0].email) !== email) return refused;
+  const candidate = candidates[0].id;
+  const admissible = await webMirrorAccountOperator()?.checkMailboxImport(candidate, email);
+  if (admissible !== true) return admissible === false ? refused : retry;
   return withWebAuthorityWriter(async tx => {
     const candidates = await tx.select({ id: users.id, email: users.google_user_email })
       .from(users).where(primaryMailboxIndex(email)).orderBy(users.id).limit(2).for('update');
     if (candidates.length === 0) return missing;
     if (candidates.length !== 1 || getDeliveredEmailAddress(candidates[0].email) !== email) return refused;
     const { id } = candidates[0];
+    if (id !== candidate) return retry;
     const user = await tx.query.kilocode_users.findFirst({
       where: and(eq(users.id, id), webCopySubject(users.id, users.is_bot)),
       columns: { blocked_at: true, blocked_reason: true, account_deletion_requested_at: true },
@@ -90,6 +105,7 @@ async function enrollMailbox(email: string): Promise<{ id: string } | typeof mis
 }
 
 async function resolve(input: UtsSignInResolveRequest): Promise<UtsSignInResolveResponse> {
+  if (input.provider === 'email_collision') return collisionOutcome(input.subject);
   let id: string | undefined;
   if (input.provider === 'email') {
     const enrolled = await enrollMailbox(getDeliveredEmailAddress(input.subject));
@@ -107,10 +123,7 @@ async function resolve(input: UtsSignInResolveRequest): Promise<UtsSignInResolve
       where: exactKey(input), columns: { kilo_user_id: true },
     });
     if ((!method || input.provider === 'linkedin') && input.provider !== 'workos' && input.emailHint) {
-      const existing = await db.query.kilocode_users.findFirst({
-        where: primaryMailboxIndex(getDeliveredEmailAddress(input.emailHint)), columns: { id: true },
-      });
-      if (existing || method) return emailInUse;
+      if (method || (await collisionOutcome(input.emailHint)).outcome === 'email_in_use') return emailInUse;
     }
     if (input.provider === 'linkedin' && method) return refused;
     id = method?.kilo_user_id;
@@ -172,7 +185,6 @@ async function resolve(input: UtsSignInResolveRequest): Promise<UtsSignInResolve
 }
 
 export async function POST(request: Request): Promise<Response> {
-  if (!webAccountCopyEnabled()) return new Response(null, { status: 404, headers });
   const deployment = await webStsDeployment();
   if (!deployment) return Response.json(retry, { status: 503, headers });
   const auth = await verifyServiceToken(request, deployment, grants,
@@ -180,6 +192,9 @@ export async function POST(request: Request): Promise<Response> {
   if (!auth.ok) return auth.response;
   const parsed = UtsSignInResolveRequestSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return Response.json({ error: 'invalid_request' }, { status: 400, headers });
+  if (parsed.data.provider !== 'email_collision' && !webAccountCopyEnabled()) {
+    return new Response(null, { status: 404, headers });
+  }
   try {
     return Response.json(await resolve(parsed.data), { headers });
   } catch {

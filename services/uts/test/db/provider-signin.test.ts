@@ -267,30 +267,18 @@ describe('provider sign-in', () => {
     });
   });
 
-  it('links a proven address to the one account that holds it and notifies the account', async () => {
+  it('does not attach a new provider method or open a session using a verified profile email', async () => {
     const email = address();
     const accountId = await accountWithEmail(email);
-    const result = await signIn('discord', { email, emailProven: true });
-    expect(result).toMatchObject({
-      outcome: 'signed_in',
-      signedIn: { accountId, accountCreated: false, methodLinked: true },
-    });
-    const rows = await auditRows(accountId);
-    expect(rows.map(row => row.type)).toEqual([
-      'ai.kilo.uts.sign_in_method.linked',
-      'ai.kilo.uts.session.created',
-    ]);
-    expect(rows[0].event.data.attributes).toMatchObject({
-      provider: 'discord',
-      linkedBy: 'verified_email',
-    });
-    const notices = await owner.query(
-      'SELECT kind, details FROM uts.notices WHERE account_id = $1',
-      [accountId]
-    );
-    expect(notices.rows).toEqual([
-      { kind: 'sign_in_method_changed', details: { change: 'added', provider: 'discord' } },
-    ]);
+    const subject = randomUUID();
+    expect(await signIn('discord', { subject, email, emailProven: true }))
+      .toMatchObject({ outcome: 'link_required' });
+    expect((await owner.query(
+      'SELECT id FROM uts.sign_in_methods WHERE account_id=$1 AND provider_subject=$2',
+      [accountId, subject]
+    )).rowCount).toBe(0);
+    expect((await owner.query('SELECT id FROM uts.browser_sessions WHERE account_id=$1', [accountId]))
+      .rowCount).toBe(0);
   });
 
   it('refuses to link an address the provider did not prove, with one denied row a minute', async () => {
@@ -1282,10 +1270,7 @@ describe('concurrent sign-ins', () => {
     }
     const first = await firstPending;
     if (first.outcome !== 'signed_in') throw new Error(first.outcome);
-    expect(await second).toMatchObject({
-      outcome: 'signed_in',
-      signedIn: { accountId: first.signedIn.accountId, accountCreated: false, methodLinked: true },
-    });
+    expect(await second).toMatchObject({ outcome: 'link_required' });
     const accounts = await owner.query('SELECT id FROM uts.accounts WHERE primary_email = $1', [
       email,
     ]);

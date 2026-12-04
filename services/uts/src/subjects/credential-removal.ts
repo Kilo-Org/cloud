@@ -83,18 +83,16 @@ export async function syncCredentialRemoval(
     .from(a)
     .where(eq(a.id, subject));
   const ops = subjectOperations;
-  const repeated = await repeatedOperation(tx, operationId, operation, subject);
+  const repeated = await repeatedOperation(tx, operationId, operation, subject, version);
   if (repeated !== null) {
     const [receipt] = await tx
       .select({
-        version: ops.sourceVersion,
         ref: ops.credentialTargetRef,
         recovery: ops.credentialRecoveryRequired,
       })
       .from(ops)
       .where(eq(ops.operationId, operationId));
-    if (BigInt(receipt.version) !== BigInt(version) || !receipt.ref?.equals(ref))
-      rejectAuthorityEffect('22023');
+    if (!receipt.ref?.equals(ref)) rejectAuthorityEffect('22023');
     const result = receipt.recovery
       ? ({ outcome: 'refused', error: recoveryError, feedEntries: repeated } as const)
       : ({ outcome: 'already_applied', feedEntries: repeated } as const);

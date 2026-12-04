@@ -24,7 +24,8 @@ import { syncOrgMembership } from './membership-sync';
 import { freshReadiness } from './readiness-store';
 import { applySubjectOperation } from './revoke-store';
 import { syncSsoOrganization } from './sso-sync';
-import { reconcileWebAccount, type MirrorImportRow } from './web-account-mirror';
+import { advanceWebInvalidationFloor } from './web-invalidation-floor';
+import { checkWebMailboxImport, reconcileWebAccount, type MirrorImportRow } from './web-account-mirror';
 
 /** Who called and what the app said, for every statement here. */
 type Caller = { environment: UtsEnvironment; workload: string };
@@ -122,6 +123,7 @@ export type SubjectStore = {
   applyOperation(input: OperationInput): Promise<OperationRow>;
   importAccount(input: ImportInput): Promise<ImportRow>;
   reconcileWebAccount(request: WebMirrorImportRequest, environment: UtsEnvironment, rpId: string): Promise<MirrorImportRow>;
+  checkWebMailboxImport(subject: string, email: string, environment: UtsEnvironment): Promise<boolean | null>;
   syncPrimaryEmail(input: EmailSyncInput): Promise<SyncRow>;
   syncCredentialRemoval(input: CredentialRemovalInput): Promise<SyncRow>;
   syncMembership(input: MembershipSyncInput): Promise<SyncRow>;
@@ -155,7 +157,17 @@ export function identityStoreSubjects(
   requireFreshHold = false
 ): SubjectStore {
   return {
-    applyOperation: input => store.transaction(tx => applySubjectOperation(tx, input)),
+    applyOperation: input => store.transaction(async tx => {
+      const result = await applySubjectOperation(tx, input);
+      if (input.workload === 'web' && input.operation !== 'unblock' && 'feedEntries' in result)
+        await advanceWebInvalidationFloor(tx, input.subject, input.sourceVersion);
+      return result;
+    }),
+    checkWebMailboxImport: (subject, email, environment) => store.transaction(async tx => {
+      if (additionalBulkProviders !== undefined && (await freshReadiness(tx, environment)).length === 0)
+        return null;
+      return checkWebMailboxImport(tx, subject, email);
+    }),
     async reconcileWebAccount(request, environment, rpId) {
       if (request.status !== 'deleted') {
         const admission = await continuity?.admits(request);
@@ -228,11 +240,26 @@ export function identityStoreSubjects(
       }
     },
 
-    syncPrimaryEmail: input => store.transaction(tx => syncPrimaryEmail(tx, input)),
+    syncPrimaryEmail: input => store.transaction(async tx => {
+      const result = await syncPrimaryEmail(tx, input);
+      if (input.workload === 'web' && input.move === 'unconfirmed' && 'feedEntries' in result)
+        await advanceWebInvalidationFloor(tx, input.subject, input.sourceVersion);
+      return result;
+    }),
 
-    syncCredentialRemoval: input => store.transaction(tx => syncCredentialRemoval(tx, input)),
+    syncCredentialRemoval: input => store.transaction(async tx => {
+      const result = await syncCredentialRemoval(tx, input);
+      if (input.workload === 'web' && 'feedEntries' in result)
+        await advanceWebInvalidationFloor(tx, input.request.subject, input.request.source_version);
+      return result;
+    }),
 
-    syncMembership: input => store.transaction(tx => syncOrgMembership(tx, input)),
+    syncMembership: input => store.transaction(async tx => {
+      const result = await syncOrgMembership(tx, input);
+      if (input.workload === 'web' && input.role === null && 'feedEntries' in result)
+        await advanceWebInvalidationFloor(tx, input.subject, input.sourceVersion);
+      return result;
+    }),
 
     syncSsoOrganization: input => syncSsoOrganization(store, input),
 

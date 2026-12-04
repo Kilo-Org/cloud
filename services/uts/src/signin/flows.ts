@@ -41,6 +41,7 @@ export type SignInMethods = {
   store: ProviderSignInAccess;
   email: EmailSignIn;
   resolve?: SignInResolver;
+  checkWebEmailCollision?: (email: string) => Promise<boolean | null>;
 };
 
 const PROVIDER_NAMES: Readonly<Record<UtsOAuthProvider, string>> = {
@@ -532,6 +533,7 @@ export async function finishFlow(
     return response;
   };
   const resolve = methods.resolve;
+  const checkCollision = provider === 'workos' ? undefined : methods.checkWebEmailCollision;
   const binder = flowBinder(request, cookieName);
   if (binder === null) {
     logSignInOutcome('flow', provider, 'no_binder');
@@ -540,7 +542,7 @@ export async function finishFlow(
   const secrets = await flowSecrets(binder);
   const binderHash = await sha256(binder);
   let flow;
-  if (resolve !== undefined) {
+  if (resolve !== undefined || checkCollision !== undefined) {
     try {
       flow = await methods.store(store => store.readFlow(stateHash, binderHash, provider));
     } catch (error) {
@@ -561,12 +563,19 @@ export async function finishFlow(
     return withCleared(upstreamFailurePage(identity.failure.kind === 'retryable', null));
   }
   let expectedAccount: string | undefined;
-  if (resolve !== undefined && flow?.intent === 'sign_in') {
+  if (flow?.intent === 'sign_in') {
     const proved = identity.identity;
     const email = proved.emailProven ? proved.email ?? undefined : undefined;
     try {
       const local = await methods.store(store => store.localSignInOwner(provider, proved.subject, email));
-      if (local.nativeId !== undefined) {
+      if (resolve === undefined) {
+        if (email !== undefined && !local.exact && local.nativeId === undefined && checkCollision) {
+          const collision = local.emailInUse || await checkCollision(email);
+          if (collision !== false)
+            return withCleared(lazyImportRefusal(methods.config,
+              collision ? 'email_in_use' : 'retry', flow.returnTo, email));
+        }
+      } else if (local.nativeId !== undefined) {
         expectedAccount = local.nativeId;
       } else {
         let result;
@@ -627,6 +636,11 @@ export async function finishFlow(
     }
     case 'account_missing':
       return withCleared(refusalPage('link_required', plainReturnPath(result.returnTo)));
+    case 'link_required':
+      if (flow?.intent === 'sign_in' && provider !== 'workos' && identity.identity.emailProven &&
+        identity.identity.email && expectedAccount === undefined)
+        return withCleared(lazyImportRefusal(methods.config, 'email_in_use', result.returnTo, identity.identity.email));
+      return withCleared(refusalPage(result.outcome, plainReturnPath(result.returnTo)));
     case 'invalid_state':
       logSignInOutcome('flow', provider, result.outcome);
       return withCleared(refusalPage('invalid_state', null));

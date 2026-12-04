@@ -166,6 +166,7 @@ export async function revokeEverything(
     VALUES ('subject', ${subject}, ${cutoff}, now() + make_interval(mins => ${keepMinutes}))
     ON CONFLICT (kind, subject_id) DO UPDATE SET
       revoked_before = greatest(${r.revokedBefore}, excluded.revoked_before),
+      revoked_at = now(),
       feed_expires_at = greatest(${r.feedExpiresAt}, excluded.feed_expires_at)
   `);
   await tx
@@ -251,7 +252,7 @@ async function applyUnheld(
       .where(target);
     if (account?.recovery) return { outcome: 'refused', error: 'credential_recovery_required' };
   }
-  const repeated = await repeatedOperation(tx, operationId, dbOperation, subject);
+  const repeated = await repeatedOperation(tx, operationId, dbOperation, subject, sourceVersion);
   if (repeated !== null) {
     if (reason === 'account_deleted')
       await tx.delete(credentialRemovalFences).where(eq(credentialRemovalFences.subject, subject));

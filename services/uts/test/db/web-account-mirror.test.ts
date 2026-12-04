@@ -107,6 +107,17 @@ it('orders block/unblock and does not restore an erased subject', async () => {
   expect((await owner.query('select id from uts.accounts where id=$1', [id])).rowCount).toBe(0);
 });
 
+it('publishes a fresh subject revocation when a previously blocked account is deleted', async () => {
+  const first = account();
+  const id = first.app_user_id;
+  expect(await write(first)).toMatchObject({ outcome: 'imported' });
+  expect(await write({ ...first, status: 'blocked', source_version: 101 }))
+    .toMatchObject({ outcome: 'imported', feedEntries: expect.arrayContaining([expect.objectContaining({ kind: 'subject', id })]) });
+  expect(await write({ mode: 'web_mirror', app_user_id: id, status: 'deleted', source_version: 102 }))
+    .toMatchObject({ outcome: 'imported', feedEntries: expect.arrayContaining([expect.objectContaining({ kind: 'subject', id })]) });
+  expect((await owner.query('select 1 from uts.accounts where id=$1', [id])).rowCount).toBe(0);
+});
+
 it('binds a WorkOS subject to the matching verified domain, connection and membership', async () => {
   const org = randomUUID();
   const externalOrg = `org_${randomUUID()}`;
@@ -136,6 +147,21 @@ it('binds a WorkOS subject to the matching verified domain, connection and membe
       from uts.sign_in_methods m join uts.org_memberships o on o.account_id=m.account_id
       where m.account_id=$1 and m.provider_subject=$2`, [snapshot.app_user_id, subject])).rows)
     .toEqual([{ sso_connection_id: bound.id, org_id: org, status: 'active', role: 'member' }]);
+  const methods = identityStoreProviderSignIn(new IdentityStore(await db.connect('uts_app_a')));
+  const stateHash = randomBytes(32);
+  const binderHash = randomBytes(32);
+  const environment = 'development';
+  await expect(methods.startFlow({
+    environment, provider: 'workos', stateHash, binderHash, intent: { kind: 'sign_in' },
+    ssoDomain: 'company.example.test', returnTo: '/signin/done',
+  })).resolves.toMatchObject({ outcome: 'started' });
+  await expect(methods.completeFlow({
+    environment, provider: 'workos', stateHash, binderHash,
+    identity: { subject, email: snapshot.primary_email, emailProven: true,
+      workosConnectionId: connection, workosOrganizationId: externalOrg },
+    sessionTokenHash: randomBytes(32), newAccountId: '', expectedAccount: snapshot.app_user_id,
+    network: { userAgent: null, clientIp: null, asn: null, country: null, city: null },
+  })).resolves.toMatchObject({ outcome: 'signed_in', signedIn: { accountId: snapshot.app_user_id, accountCreated: false } });
 });
 
 it('reconciles an attached method where ordinary import only acknowledges the existing ID', async () => {
@@ -199,6 +225,65 @@ it('revokes a session issued during delivery lag, then refuses the old snapshot'
   expect((await owner.query(`select status from uts.browser_sessions where id=$1`, [sessionId])).rows)
     .toEqual([{ status: 'revoked' }]);
   expect(await write(snapshot)).toEqual({ outcome: 'refused', error: 'stale' });
+});
+
+it('sets the stale snapshot floor when Web ends browser sessions without a block', async () => {
+  const first = account();
+  const subject = first.app_user_id;
+  expect(await write(first)).toMatchObject({ outcome: 'imported' });
+  const sessionId = await insertBrowserSession(owner, subject);
+  const ordinary = identityStoreSubjects(new IdentityStore(await db.connect('uts_app_a')));
+  const end = { environment: 'development', workload: 'web', operation: 'end-browser-sessions',
+    operationId: randomUUID(), subject, reason: 'staff_signout', actor: 'system:web', sourceVersion: 101 } as const;
+  expect(await ordinary.applyOperation(end)).toMatchObject({ outcome: 'applied' });
+  expect((await owner.query('select status from uts.browser_sessions where id=$1', [sessionId])).rows)
+    .toEqual([{ status: 'revoked' }]);
+  expect(await write(first)).toEqual({ outcome: 'refused', error: 'stale' });
+  await expect(ordinary.applyOperation({ ...end, sourceVersion: 200 })).rejects.toMatchObject({ sqlState: '22023' });
+  expect(await write({ ...first, source_version: 101 })).toMatchObject({ outcome: 'imported' });
+});
+
+it('checks reservations in the issuer before Web can enroll a verified mailbox', async () => {
+  const first = account();
+  const check = () => app.checkWebMailboxImport(first.app_user_id, first.primary_email, 'development');
+  expect(await check()).toBe(true);
+  await owner.query('insert into uts.pending_mailbox_moves (subject, primary_email, source_version) values ($1,$2,101)',
+    [first.app_user_id, first.primary_email]);
+  expect(await check()).toBe(false);
+  const other = account();
+  expect(await app.checkWebMailboxImport(other.app_user_id, first.primary_email, 'development')).toBe(false);
+});
+
+it('adopts an exact overlapping method and republishes subject revocation for each Web removal', async () => {
+  const first = account();
+  const subject = first.app_user_id;
+  const github = randomUUID();
+  expect(await write({ ...first, verified_identities: [first.verified_identities[1], {
+    ...first.verified_identities[0], provider: 'github', provider_subject: github,
+  }] })).toMatchObject({ outcome: 'imported' });
+  await owner.query(`insert into uts.sign_in_methods (account_id, provider, provider_subject)
+    values ($1, 'google', $1), ($1, 'discord', $1)`, [subject]);
+  expect(await write({ ...first, source_version: 101, verified_identities: [...first.verified_identities, {
+    ...first.verified_identities[0], provider: 'github', provider_subject: github,
+  }] })).toMatchObject({ outcome: 'imported' });
+  expect((await owner.query(`select provider, legacy_credential_ref is not null as mirrored
+    from uts.sign_in_methods where account_id=$1 and provider in ('google','discord') order by provider::text`, [subject]))
+    .rows).toEqual([{ provider: 'discord', mirrored: false }, { provider: 'google', mirrored: true }]);
+  const ordinary = identityStoreSubjects(new IdentityStore(await db.connect('uts_app_a')));
+  const remove = (provider: 'google' | 'github', providerSubject: string, version: number) =>
+    ordinary.syncCredentialRemoval({ workload: 'web', environment: 'development', request: {
+      operation_id: randomUUID(), subject, actor: 'system:web', source_version: version,
+      credential: { kind: 'identity', provider, provider_subject: providerSubject },
+      assurance: { kind: 'not_attested' },
+    } });
+  const publication = { outcome: 'applied', feedEntries: expect.arrayContaining([expect.objectContaining({ kind: 'subject', id: subject })]) };
+  expect(await remove('github', github, 102)).toMatchObject(publication);
+  const session = await insertBrowserSession(owner, subject);
+  expect(await remove('google', subject, 103)).toMatchObject(publication);
+  expect((await owner.query('select status from uts.browser_sessions where id=$1', [session])).rows)
+    .toEqual([{ status: 'revoked' }]);
+  expect((await owner.query(`select provider from uts.sign_in_methods where account_id=$1 order by provider::text`, [subject])).rows)
+    .toEqual([{ provider: 'discord' }, { provider: 'email' }]);
 });
 
 it('keeps a native passkey through an exact lazy replay', async () => {

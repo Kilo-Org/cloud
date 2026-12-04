@@ -219,6 +219,7 @@ export function oauthService(
   const buildSecretDeps = async (): Promise<SecretDeps> => {
     const read = await secrets();
     const settings = signInConfigFor(env, read, config);
+    const resolve = signInResolver(env.STS, config, ctx);
     const signIn: SignInDeps = {
       config,
       signIn: signInStore,
@@ -226,9 +227,11 @@ export function oauthService(
         config,
         settings,
         store: methodStore,
-        ...(config.webBrowserSignIn
-          ? { resolve: signInResolver(env.STS, config, ctx) }
-          : {}),
+        ...(config.webBrowserSignIn ? { resolve } : {}),
+        checkWebEmailCollision: async email => {
+          const { outcome } = await resolve({ provider: 'email_collision', subject: email });
+          return outcome === 'missing' ? false : outcome === 'email_in_use' ? true : null;
+        },
         email: emailSignIn(
           settings,
           config.endpoints.issuer,

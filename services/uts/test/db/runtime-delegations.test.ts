@@ -6,6 +6,7 @@ import {
   KILO_GATEWAY_AUDIENCE,
   automationWorkspaceId,
   AutomationRuntimeSourceSchema,
+  BotRuntimeLinkSchema,
   KILO_GATEWAY_INFERENCE_SCOPE,
   TokenExchangeResponseSchema,
   UTS_ACCESS_TOKEN_TYPE_URN,
@@ -90,16 +91,19 @@ import {
 } from './harness';
 
 async function waitForAppLock(type: 'advisory' | 'transactionid') {
-  await vi.waitFor(async () => {
-    await owner.query('SELECT pg_stat_clear_snapshot()');
-    const pending = await owner.query(
-      `SELECT 1 FROM pg_locks AS lock JOIN pg_stat_activity AS backend USING (pid)
+  await vi.waitFor(
+    async () => {
+      await owner.query('SELECT pg_stat_clear_snapshot()');
+      const pending = await owner.query(
+        `SELECT 1 FROM pg_locks AS lock JOIN pg_stat_activity AS backend USING (pid)
        WHERE backend.datname = current_database() AND backend.usename = 'uts_app_a'
          AND NOT lock.granted AND lock.locktype = $1`,
-      [type]
-    );
-    expect(pending.rowCount).toBe(1);
-  }, { timeout: 700, interval: 5 });
+        [type]
+      );
+      expect(pending.rowCount).toBe(1);
+    },
+    { timeout: 700, interval: 5 }
+  );
 }
 
 let db: TestDatabase;
@@ -745,6 +749,26 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
 
   await invalidGrant(await register({ scope: 'cloud-agent-next:slack.session.continue' }));
   await invalidGrant(await register({ sessionId: `workspace_${randomUUID()}` }));
+  const rootProof = await pepper(grant);
+  if (rootProof === null) throw new Error('missing test pepper');
+  expect(
+    await botRuntime.store.register({
+      environment,
+      id: grant,
+      scope: launchScope,
+      issuedAt: new Date(now * 1000),
+      kid,
+      deadline: new Date(botDeadline * 1000),
+      pepper: rootProof,
+      link: BotRuntimeLinkSchema.parse({
+        grantId: grant.toUpperCase(),
+        subject: account,
+        organizationId: null,
+        purpose: 'slack-bot',
+        target,
+      }),
+    })
+  ).toEqual({ status: 'invalid_grant' });
   const first = await register();
   expect(first.status).toBe(200);
   const reply = TokenExchangeResponseSchema.parse(await first.json());
@@ -846,6 +870,9 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
   publish.mockClear();
   expect((await act(id, { operation: 'revoke', botRuntime })).status).toBe(204);
   expect(publish.mock.calls).toEqual([initialFeedBatch]);
+  await expect(
+    app.query('UPDATE uts.bot_runtime_delegations SET revoked_at = NULL WHERE id = $1', [id])
+  ).rejects.toHaveProperty('code', expect.stringMatching(/^(23514|42501)$/));
   await invalidGrant(await act(id, { botRuntime }));
   expect(await compareLiveLease()).toBeNull();
   await invalidGrant(await register());
@@ -892,7 +919,8 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
   );
   await owner.query(
     `INSERT INTO uts.bot_runtime_stops (environment, id, expires_at)
-     VALUES ($1, $2, now() + interval '20 minutes')`, [environment, stoppedId]
+     VALUES ($1, $2, now() + interval '20 minutes')`,
+    [environment, stoppedId]
   );
   const launchWaitingForStop = register(stoppedLaunch);
   try {
@@ -1187,8 +1215,17 @@ it.each(
     const proof = await pepper(id);
     if (proof === null) throw new Error('missing test pepper');
     await owner.query('BEGIN');
-    await owner.query(`UPDATE uts.workflow_grants SET status = 'revoked', revoked_at = now() WHERE id = $1`, [enrollment]);
-    const renewal = store.issue({ id, environment, pepper: proof, issuedAt: new Date(now * 1000), automation: true });
+    await owner.query(
+      `UPDATE uts.workflow_grants SET status = 'revoked', revoked_at = now() WHERE id = $1`,
+      [enrollment]
+    );
+    const renewal = store.issue({
+      id,
+      environment,
+      pepper: proof,
+      issuedAt: new Date(now * 1000),
+      automation: true,
+    });
     try {
       await waitForAppLock('transactionid');
       await owner.query('COMMIT');
@@ -1545,7 +1582,12 @@ describe('Cloud Agent runtime delegation', () => {
     await owner.query('BEGIN');
     await owner.query('DELETE FROM uts.runtime_delegations WHERE id = $1', [id]);
     const renewal = store.renew({
-      id, environment, actor, pepper: proof, issuedAt: new Date(now * 1000), maxLifetimeSeconds: 300,
+      id,
+      environment,
+      actor,
+      pepper: proof,
+      issuedAt: new Date(now * 1000),
+      maxLifetimeSeconds: 300,
     });
     try {
       await waitForAppLock('transactionid');

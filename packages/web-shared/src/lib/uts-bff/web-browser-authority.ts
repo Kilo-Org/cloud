@@ -1028,6 +1028,16 @@ export async function consumeBrowserContinuation(
       const claimedOperation =
         typeof operation === 'string' ? operation : operation.onClaim(claimed);
       if (claimedOperation === null) throw claimLost;
+      if (keep) {
+        // Record the claim on the kept proof so a later start can tell this flow's reservation
+        // from an unrelated one before releasing it.
+        await tx
+          .update(web_browser_continuations)
+          .set({
+            facts: sql`coalesce(${web_browser_continuations.facts}, '{}'::jsonb) || jsonb_build_object('claim_hash', ${hash(claimedOperation)})`,
+          })
+          .where(claimable);
+      }
       if (action === null) {
         await releaseBrowserAuthority(expected, pendingOperation, tx);
       } else {

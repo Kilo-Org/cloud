@@ -29,6 +29,7 @@ import {
 import { isSameOriginNavigation } from '@/lib/auth/same-origin';
 import { credentialSessionRef } from '@kilocode/web-shared/lib/uts-bff/credential-issuer';
 import {
+  browserReservation,
   browserReservationIsLive,
   createBrowserBinding,
   isBrowserStartRecovery,
@@ -294,27 +295,37 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
     // an auth backend that cannot answer leaves the reservation for the old callback to retry.
     let staleConversionReservation = false;
     if (authority !== undefined && browserReservationIsLive(authority)) {
+      const reservation = browserReservation(authority);
       const staleConversion = await readBrowserContinuationForAuthority(authority, 'conversion');
-      if (staleConversion !== undefined) {
+      if (staleConversion !== undefined && reservation.kind === 'issue') {
         const facts = staleConversion.facts;
         const fact = (name: string): string | null => {
           if (typeof facts !== 'object' || facts === null || !(name in facts)) return null;
           const value = (facts as Record<string, unknown>)[name];
           return typeof value === 'string' ? value : null;
         };
-        const expected = fact('expected_subject');
-        const webSessionId = fact('nextauth_web_session_id');
-        const auth = await getUserFromSessionForCredentialIssuance();
-        const unavailable = auth.authFailedResponse?.status === 503;
-        const stillValid =
-          expected !== null &&
-          webSessionId !== null &&
-          auth.user !== null &&
-          auth.user.id === expected &&
-          auth.webSessionId === webSessionId;
-        if (!unavailable && !stillValid) {
-          await releaseBrowserReservation(authority);
-          staleConversionReservation = true;
+        const claimHash = fact('claim_hash');
+        // Release only this conversion's own claim: an unclaimed proof or an unrelated
+        // ordinary flow's reservation is left to its callback and normal lease handling.
+        if (
+          claimHash !== null &&
+          authority.reservation_hash !== null &&
+          claimHash === authority.reservation_hash
+        ) {
+          const expected = fact('expected_subject');
+          const webSessionId = fact('nextauth_web_session_id');
+          const auth = await getUserFromSessionForCredentialIssuance();
+          const unavailable = auth.authFailedResponse?.status === 503;
+          const stillValid =
+            expected !== null &&
+            webSessionId !== null &&
+            auth.user !== null &&
+            auth.user.id === expected &&
+            auth.webSessionId === webSessionId;
+          if (!unavailable && !stillValid) {
+            await releaseBrowserReservation(authority);
+            staleConversionReservation = true;
+          }
         }
       }
     }

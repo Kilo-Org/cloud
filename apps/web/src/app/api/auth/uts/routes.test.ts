@@ -834,6 +834,61 @@ describe('UTS browser session routes', () => {
     ).toBe(true);
   });
 
+  test('a fresh start keeps an unrelated ordinary reservation', async () => {
+    stage.mockResolvedValue({ kind: 'internal' });
+    retired.mockResolvedValue(false);
+    const owner = await insertTestUser({
+      google_user_email: `tester-${randomUUID()}@kilocode.ai`,
+    });
+    const bare = await bareNextAuthCookie(owner);
+    browserSends(bare);
+    const url = `${APP}/api/auth/uts/start?callbackPath=%2Fprofile&entry=internal`;
+    const bootstrap = await start(navigation(url, { cookie: bare }));
+    const binding = firstPair(bootstrap.headers.getSetCookie()[0] ?? '');
+    const cookie = `${binding}; ${bare}`;
+    browserSends(cookie);
+    // A conversion proof is stored but never claimed: it carries no claim of its own.
+    const conversion = await start(navigation(url, { cookie }));
+    expect(conversion.status).toBe(303);
+    // A later reauth flow claims the ordinary operation and its exchange is retryable.
+    const reauth = await start(
+      navigation(`${APP}/api/auth/uts/start?callbackPath=%2Fprofile&entry=reauth`, { cookie })
+    );
+    expect(reauth.status).toBe(303);
+    const transaction = firstPair(reauth.headers.getSetCookie()[0] ?? '');
+    const { verifier } = JSON.parse(
+      Buffer.from(transaction.slice(transaction.indexOf('=') + 1), 'base64url').toString('utf8')
+    ) as { verifier: string };
+    const state = new URL(reauth.headers.get('Location') ?? '').searchParams.get('state') ?? '';
+    const code = uts.issueCode(
+      owner.id,
+      REDIRECT_URI,
+      createHash('sha256').update(verifier).digest('base64url')
+    );
+    uts.failNext('/token', 503, { error: 'temporarily_unavailable' });
+    const retryable = await callback(
+      new NextRequest(`${REDIRECT_URI}?${new URLSearchParams({ code, state, iss: uts.issuer })}`, {
+        headers: { cookie: `${cookie}; ${transaction}`, 'sec-fetch-site': 'cross-site' },
+      })
+    );
+    expect(retryable.status).toBe(503);
+    // The fresh start sees the stale conversion but must not release the reauth reservation.
+    browserSends(cookie);
+    const fresh = await start(navigation(url, { cookie }));
+    expect(fresh.status).toBe(303);
+    const published = await callback(
+      new NextRequest(`${REDIRECT_URI}?${new URLSearchParams({ code, state, iss: uts.issuer })}`, {
+        headers: { cookie: `${cookie}; ${transaction}`, 'sec-fetch-site': 'cross-site' },
+      })
+    );
+    expect(published.status).toBe(303);
+    expect(
+      published.headers
+        .getSetCookie()
+        .some(value => firstPair(value).startsWith('kilo-web-authority-'))
+    ).toBe(true);
+  });
+
   test('a fresh start releases an abandoned conversion reservation', async () => {
     stage.mockResolvedValue({ kind: 'internal' });
     retired.mockResolvedValue(false);

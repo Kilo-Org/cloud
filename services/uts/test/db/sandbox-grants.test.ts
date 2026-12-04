@@ -425,6 +425,37 @@ describe('uts.mint_sandbox_token', () => {
     expect(rows).toHaveLength(1);
   });
 
+  it('rolls back an app retirement that has no matching end audit', async () => {
+    const binding = input();
+    const issued = await store.issue(binding);
+    if (issued.outcome !== 'issued') throw new Error('expected issued');
+    const direct = await db.connect('uts_app_b');
+    try {
+      await direct.query('BEGIN');
+      await direct.query(
+        `INSERT INTO uts.retired_sandbox_sessions (sandbox_session_id, authorization_id, allocation_id)
+         VALUES ($1, $2, $3)`,
+        [binding.sessionId, binding.authorizationId, binding.allocationId]
+      );
+      await direct.query(
+        "UPDATE uts.sandbox_grants SET status = 'ended', ended_at = now() WHERE id = $1",
+        [issued.grantId]
+      );
+      await expect(direct.query('COMMIT')).rejects.toMatchObject({
+        code: '23514', constraint: 'sandbox_end_audited',
+      });
+      expect(await store.mint({ grantId: issued.grantId, scope: SCOPES[0] })).toMatchObject({
+        outcome: 'issued',
+      });
+      const { rows } = await owner.query('SELECT 1 FROM uts.revocations WHERE subject_id = $1', [
+        issued.grantId,
+      ]);
+      expect(rows).toEqual([]);
+    } finally {
+      await direct.end();
+    }
+  });
+
   it('makes a mint wait for an explicit end that holds the grant row, then refuses it', async () => {
     const binding = input();
     const issued = await store.issue(binding);

@@ -121,10 +121,7 @@ describe('ordinary start liveness', () => {
       isNewUser: false,
     });
     const response = await GET(
-      start(
-        '/api/auth/uts/start?callbackPath=%2Fprofile&entry=internal',
-        'kilo-web-session=handle'
-      )
+      start('/api/auth/uts/start?callbackPath=%2Fprofile&entry=internal', 'kilo-web-session=handle')
     );
     expect(response.status).toBe(303);
     expect(response.headers.get('location')).toBe(

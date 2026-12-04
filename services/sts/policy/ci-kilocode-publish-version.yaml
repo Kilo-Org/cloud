@@ -1,0 +1,16 @@
+workload: ci-kilocode-publish-version
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/kilocode
+  repositoryId: '946087422'
+  repositoryOwnerId: '201822503'
+  environment: release
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [Kilo-Org/kilocode/.github/workflows/publish.yml@refs/heads/main]
+  events: [workflow_dispatch]
+  directWorkflow: true
+  legacySubject: true
+audiences: [uts]
+scopes: [uts:bot-token.mint]
+secrets: []

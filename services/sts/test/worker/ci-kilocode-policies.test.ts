@@ -123,6 +123,15 @@ const EXPECTED: Expected[] = [
     directWorkflow: true,
     secrets: [],
   },
+  {
+    workload: 'ci-kilocode-publish-version',
+    environment: 'release',
+    ref: MAIN,
+    workflows: ['publish.yml'],
+    events: ['workflow_dispatch'],
+    directWorkflow: true,
+    secrets: [],
+  },
 ];
 
 const pinned = (file: string, ref = MAIN) => `${WORKFLOWS}/${file}@${ref}`;
@@ -417,8 +426,10 @@ describe('shipped Kilo-Org/kilocode policies', () => {
     });
   });
 
-  it('refuses publish.yml from the release environment, which is not the trusted one', async () => {
+  it('resolves publish.yml in the release environment to the version job alone', async () => {
     const { verify } = await fixture('production');
+    // The release jobs keep `release-keys`; the version job that creates the draft release runs
+    // in `release` and receives only the UTS bot-mint scope.
     for (const sub of [
       `repo:Kilo-Org@${OWNER_ID}/kilocode@${REPOSITORY_ID}:environment:release`,
       'repo:Kilo-Org/kilocode:environment:release',
@@ -427,9 +438,16 @@ describe('shipped Kilo-Org/kilocode policies', () => {
         ...claims('release', 'publish.yml', 'workflow_dispatch'),
         sub,
       });
-      expect(outcome, sub).toMatchObject({ status: 'denied', reason: 'identity_rejected' });
+      expect(outcome, sub).toMatchObject({
+        status: 'verified',
+        workload: 'ci-kilocode-publish-version',
+      });
       expect(outcome, sub).not.toMatchObject({ workload: 'ci-kilocode-release' });
     }
+    expect(await verify(claims('release-keys', 'publish.yml', 'workflow_dispatch'))).toMatchObject({
+      status: 'verified',
+      workload: 'ci-kilocode-release',
+    });
   });
 
   it('refuses another repository, another owner, and subjects naming another repository', async () => {
@@ -503,7 +521,10 @@ describe('shipped Kilo-Org/kilocode policies', () => {
         { event_name: 'push' },
         { job_workflow_ref: pinned('ci.yml') },
         { environment: 'automation' },
-        { environment: 'release', sub: 'repo:Kilo-Org/kilocode:environment:release' },
+        {
+          environment: 'release-v2',
+          sub: 'repo:Kilo-Org/kilocode:environment:release-v2',
+        },
       ];
       for (const change of changes) {
         expect(await verify({ ...base, ...change }), JSON.stringify(change)).toMatchObject({

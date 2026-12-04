@@ -9,8 +9,8 @@ export async function register() {
     // Install only in Node; the runtime secret transport uses Node APIs.
     const { installStsSecretRead } = await import('@kilocode/web-shared/lib/sts-secret-reader');
     installStsSecretRead(GATEWAY_PRODUCTION_SECRET_NAMES, { requireCompleteBundle: true });
-    // Names this app in `x-kilo-caller` on every Bouncer call; BOUNCER_CLIENT_AUTH is checked per
-    // call (`bouncer/sts-auth.ts`), and unset sends the legacy key alone. The scopes come from
+    // Names this app in `x-kilo-caller` on every Bouncer call and sends the route's STS token,
+    // the only Bouncer credential (`bouncer/sts-auth.ts`). The scopes come from
     // `BOUNCER_APP_SCOPES`, which a test keeps equal to the production grant of `ai-gateway.yaml`.
     const { installBouncerAuth } = await import('@kilocode/web-shared/lib/bouncer/sts-auth');
     installBouncerAuth('kilocode-ai-gateway');

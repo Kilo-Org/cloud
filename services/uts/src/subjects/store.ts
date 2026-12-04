@@ -17,11 +17,17 @@ import {
 } from '@kilocode/uts-contracts';
 import { and, eq, exists, isNotNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import type { IdentityStore } from '../db/client';
-import { accounts, appAccountEvents, authorityHolds } from '../db/schema';
+import { IdentityStoreError, type IdentityStore, type UtsDb } from '../db/client';
+import { accounts, appAccountEvents, authorityHolds, ssoConnections, ssoDomains } from '../db/schema';
 import { type FeedEntry, StatementFeedEntriesSchema } from '../revocation/entries';
 import type { ImportContinuity } from './import-continuity';
 import { freshReadiness } from './readiness-store';
+
+const READINESS_EXPIRED = Symbol('authority readiness expired');
+
+async function lockSubject(tx: UtsDb, subject: string) {
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended('uts.subject:' || ${subject}::text, 0))`);
+}
 
 /**
  * The identity-import, authority-sync and subject-operation statements (migration
@@ -353,6 +359,60 @@ export function identityStoreSubjects(
       if (admission === 'unavailable') return { outcome: 'unavailable' };
       if (admission === 'refused')
         return { outcome: 'refused', error: 'provider_continuity_mismatch' };
+      if (replayMode === undefined && additionalBulkProviders !== undefined) {
+        if (workload !== 'web') {
+          throw new IdentityStoreError('permanent', {
+            sqlState: '22004', constraint: undefined, table: undefined, systemCode: undefined,
+          });
+        }
+        const subject = request.app_user_id;
+        const mailbox = request.primary_email;
+        const sso = request.sso_authority;
+        try {
+          return await store.transaction(async tx => {
+            await lockSubject(tx, subject);
+            if ((await freshReadiness(tx, environment)).length === 0) return { outcome: 'not_ready' };
+            if (sso !== null && !request.verified_identities.some(identity =>
+              identity.provider === 'workos' && identity.workos_connection_id === sso.workos_connection_id
+            )) return { outcome: 'refused', error: 'sso_authority_mismatch' };
+            const domain = sql`split_part(${mailbox}::text, '@', 2)`;
+            await tx.execute(sql`SELECT pg_advisory_xact_lock_shared(hashtextextended('uts.sso_domain:' || ${domain}, 0))`);
+            await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended('uts.primary_email:' || ${mailbox}::text, 0))`);
+            if (!request.verified_identities.some(identity => identity.verified_email === mailbox)) {
+              if (sso === null) return { outcome: 'refused', error: 'unverified_primary_email' };
+              const [connection] = await tx.select({ id: ssoConnections.id }).from(ssoConnections)
+                .innerJoin(ssoDomains, eq(ssoDomains.orgId, ssoConnections.orgId))
+                .where(and(
+                  eq(ssoConnections.status, 'active'),
+                  eq(ssoDomains.status, 'verified'),
+                  eq(ssoDomains.domain, domain),
+                  eq(ssoConnections.orgId, sso.app_organization_id),
+                  eq(ssoConnections.workosOrganizationId, sso.workos_organization_id),
+                  eq(ssoConnections.workosConnectionId, sso.workos_connection_id),
+                ));
+              if (connection === undefined) return { outcome: 'refused', error: 'sso_authority_mismatch' };
+            }
+            if ((await freshReadiness(tx, environment)).length === 0) return { outcome: 'not_ready' };
+            // This guarded writer still owns account/method/passkey creation and its audit effects.
+            const { rows } = await tx.execute(sql`
+              SELECT outcome, error FROM uts.import_account_guarded(
+                ${environment}, ${workload}, ${subject}, ${mailbox}, ${request.status},
+                ${JSON.stringify(request.verified_identities)}::jsonb,
+                ${sso === null ? null : JSON.stringify(sso)}::jsonb,
+                ${JSON.stringify(request.passkeys)}::jsonb, ${rpId}, ${request.source_version}
+              )
+            `);
+            const result = ImportRowSchema.parse(rows[0]);
+            if (result.outcome === 'imported' && (await freshReadiness(tx, environment)).length === 0) {
+              throw READINESS_EXPIRED;
+            }
+            return result;
+          });
+        } catch (error) {
+          if (error === READINESS_EXPIRED) return { outcome: 'not_ready' };
+          throw error;
+        }
+      }
       const values: unknown[] = [
         environment,
         workload,
@@ -385,14 +445,6 @@ export function identityStoreSubjects(
         }
         return await one(
           'SELECT result.outcome, result.error FROM uts.import_account_attested($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) AS result',
-          values,
-          ImportRowSchema
-        );
-      }
-      if (additionalBulkProviders !== undefined) {
-        values.push(additionalBulkProviders);
-        return await one(
-          'SELECT result.outcome, result.error FROM uts.import_bulk_account($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) AS result',
           values,
           ImportRowSchema
         );
@@ -504,11 +556,40 @@ export function identityStoreSubjects(
     async authorityHold(input) {
       const { environment, workload, action, request } = input;
       if (action === 'prepare') {
-        const prepare = requireFreshHold
-          ? 'prepare_fresh_authority_hold'
-          : 'prepare_authority_hold';
+        if (requireFreshHold) {
+          try {
+            return await store.transaction(async tx => {
+              await lockSubject(tx, request.subject);
+              const [prior] = await tx.select({ intent: authorityHolds.intentId }).from(authorityHolds)
+                .where(and(
+                  eq(authorityHolds.intentId, request.intent_id),
+                  eq(authorityHolds.subject, request.subject),
+                ));
+              if (prior === undefined && (await freshReadiness(tx, environment)).length === 0) {
+                return { outcome: 'refused', error: 'heartbeat_stale', intent_id: request.intent_id };
+              }
+              // Masking, intent/effect insertion and audit stay coupled inside the guarded writer.
+              const { rows } = await tx.execute(sql`
+                SELECT result.*, ${request.intent_id}::uuid AS intent_id FROM uts.prepare_authority_hold(
+                  ${environment}, ${workload}, ${request.intent_id}::uuid, ${request.subject},
+                  ${request.predecessor_version}::bigint, ${request.mutation_digest},
+                  ${JSON.stringify(request.effects)}::jsonb
+                ) AS result
+              `);
+              const result = HoldRowSchema.parse(rows[0]);
+              if (prior === undefined && result.outcome === 'prepared' &&
+                (await freshReadiness(tx, environment)).length === 0) throw READINESS_EXPIRED;
+              return result;
+            });
+          } catch (error) {
+            if (error === READINESS_EXPIRED) {
+              return { outcome: 'refused', error: 'heartbeat_stale', intent_id: request.intent_id };
+            }
+            throw error;
+          }
+        }
         return await one(
-          `SELECT result.*, $3::uuid AS intent_id FROM uts.${prepare}($1, $2, $3, $4, $5, $6, $7) AS result`,
+          'SELECT result.*, $3::uuid AS intent_id FROM uts.prepare_authority_hold($1, $2, $3, $4, $5, $6, $7) AS result',
           [
             environment,
             workload,
@@ -522,8 +603,13 @@ export function identityStoreSubjects(
         );
       }
       if (action === 'status') {
+        if (workload !== 'web') {
+          throw new IdentityStoreError('permanent', {
+            sqlState: '22004', constraint: undefined, table: undefined, systemCode: undefined,
+          });
+        }
         return await store.transaction(async tx => {
-          await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended('uts.subject:' || ${request.subject}::text, 0))`);
+          await lockSubject(tx, request.subject);
           const [held] = await tx.select({
             outcome: authorityHolds.state,
             applied_count: authorityHolds.appliedCount,

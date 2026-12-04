@@ -629,6 +629,20 @@ test('the release key policy pins the workflow, environment and events', () => {
       events: ['workflow_run', 'schedule', 'workflow_dispatch'],
     },
     secrets: ['KILOCODE_MAINTAINER_APP_KEY'],
+    dynamic: [
+      {
+        grant: 'github-app-token',
+        installation: 'kilo-maintainer',
+        repositories: ['Kilo-Org/cloud'],
+        permissions: {
+          contents: 'write',
+          pull_requests: 'write',
+          workflows: 'write',
+        },
+        maxPerHour: 6,
+        maxPerRun: 4,
+      },
+    ],
   });
   assert.match(
     readFileSync(join(HERE, '..', 'services', 'sts', 'src', 'policy', 'registry.ts'), 'utf8'),

@@ -183,6 +183,88 @@ describe('github-app-token grant schema', () => {
     }
   });
 
+  it('admits workflow_run only for the pinned ci-kilo-mcp-release grant and refuses any widening', () => {
+    const pinnedMcp = (extra: string) => `
+workload: ci-kilo-mcp-release
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/cloud
+  repositoryId: '1145038391'
+  repositoryOwnerId: '201822503'
+  environment: release-kilo-mcp
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/kilo-mcp-release.yml@refs/heads/main]
+  events: [workflow_run, schedule, workflow_dispatch]
+${extra}`;
+    const exactGrant = `dynamic:
+  - grant: github-app-token
+    installation: kilo-maintainer
+    repositories: [Kilo-Org/cloud]
+    permissions:
+      contents: write
+      pull_requests: write
+      workflows: write
+    maxPerHour: 6
+    maxPerRun: 4`;
+    expect(problems(pinnedMcp(`secrets: []\n${exactGrant}`))).toEqual([]);
+    expect(problems(pinnedMcp(`secrets: [KILOCODE_MAINTAINER_APP_KEY]\n${exactGrant}`))).toEqual([]);
+    expect(
+      problems(
+        pinnedMcp(
+          `secrets: []\n${exactGrant.replace('repositories: [Kilo-Org/cloud]', 'repositories: [Kilo-Org/cloud, Kilo-Org/kilocode]')}`
+        )
+      )
+    ).toContain(
+      `a github-oidc policy with dynamic ${GITHUB_APP_TOKEN_GRANT} cannot accept workflow_run`
+    );
+    expect(
+      problems(
+        pinnedMcp(
+          `secrets: []\n${exactGrant.replace('workflows: write', 'workflows: write\n      issues: write')}`
+        )
+      )
+    ).toContain(
+      `a github-oidc policy with dynamic ${GITHUB_APP_TOKEN_GRANT} cannot accept workflow_run`
+    );
+  });
+
+  it('admits issue_comment only for the pinned ci-meta-janitor-approve grant and refuses any widening', () => {
+    const pinnedJanitor = (extra: string) => `
+workload: ci-meta-janitor-approve
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/cloud
+  repositoryId: '1145038391'
+  repositoryOwnerId: '201822503'
+  environment: meta-janitor-approve
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/meta-janitor-approve.yml@refs/heads/main]
+  events: [issue_comment]
+${extra}`;
+    const exactGrant = `dynamic:
+  - grant: github-app-token
+    installation: kilo-maintainer
+    repositories: [Kilo-Org/cloud]
+    permissions:
+      pull_requests: write
+    maxPerHour: 12`;
+    expect(problems(pinnedJanitor(`secrets: []\n${exactGrant}`))).toEqual([]);
+    expect(
+      problems(pinnedJanitor(`secrets: [KILOCODE_MAINTAINER_APP_KEY]\n${exactGrant}`))
+    ).toEqual([]);
+    expect(
+      problems(
+        pinnedJanitor(
+          `secrets: []\n${exactGrant.replace('pull_requests: write', 'pull_requests: write\n      contents: write')}`
+        )
+      )
+    ).toContain(
+      'a github-oidc policy accepts issue_comment only as the pinned meta-janitor approval policy'
+    );
+  });
+
   it('refuses the grant on any other identity kind', () => {
     const worker = `
 workload: worker

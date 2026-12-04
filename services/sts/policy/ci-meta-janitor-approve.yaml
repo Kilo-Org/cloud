@@ -18,3 +18,10 @@ identity:
   jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/meta-janitor-approve.yml@refs/heads/main]
   events: [issue_comment]
 secrets: [KILOCODE_MAINTAINER_APP_KEY]
+dynamic:
+  - grant: github-app-token
+    installation: kilo-maintainer
+    repositories: [Kilo-Org/cloud]
+    permissions:
+      pull_requests: write
+    maxPerHour: 12

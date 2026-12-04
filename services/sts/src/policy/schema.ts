@@ -320,9 +320,42 @@ function usesCiBundleCarveOut(policy: Policy, identity: GithubIdentity): boolean
   );
 }
 
-/** M64: only the protected Cloud MCP release tag job may use this App-key bundle. */
+/** Exact comparison of a policy's one `github-app-token` grant against a pinned exception. */
+function matchesPinnedGithubAppGrant(
+  policy: Policy,
+  expected: {
+    installation: GithubAppInstallationName;
+    repositories: readonly string[];
+    permissions: Readonly<Record<string, 'read' | 'write'>>;
+  }
+): boolean {
+  if (policy.dynamic.length !== 1) return false;
+  const entry = githubAppTokenGrant(policy);
+  if (entry === undefined) return false;
+  if (entry.installation !== expected.installation) return false;
+  if (!sameList(entry.repositories, expected.repositories)) return false;
+  const actualKeys = Object.keys(entry.permissions).sort();
+  const expectedKeys = Object.keys(expected.permissions).sort();
+  if (!sameList(actualKeys, expectedKeys)) return false;
+  const permissions: Readonly<Record<string, 'read' | 'write'>> = entry.permissions;
+  return expectedKeys.every(key => permissions[key] === expected.permissions[key]);
+}
+
+const KILO_MCP_RELEASE_APP_GRANT = {
+  installation: 'kilo-maintainer',
+  repositories: ['Kilo-Org/cloud'],
+  permissions: { contents: 'write', pull_requests: 'write', workflows: 'write' },
+} as const;
+
+/** M64: only the protected Cloud MCP release workflow may use this App-token exception. */
 function usesKiloMcpReleaseBundleException(policy: Policy, identity: GithubIdentity): boolean {
   const cloud = D53_M112_CI_BUNDLE_CARVE_OUT;
+  const holdsLegacyKey =
+    policy.secrets.length === 1 && policy.secrets[0] === 'KILOCODE_MAINTAINER_APP_KEY';
+  const holdsPinnedGrant = matchesPinnedGithubAppGrant(policy, KILO_MCP_RELEASE_APP_GRANT);
+  const grantsMatch =
+    (holdsLegacyKey && (policy.dynamic.length === 0 || holdsPinnedGrant)) ||
+    (policy.secrets.length === 0 && holdsPinnedGrant);
   return (
     policy.workload === 'ci-kilo-mcp-release' &&
     identity.repository === cloud.repository &&
@@ -338,11 +371,9 @@ function usesKiloMcpReleaseBundleException(policy: Policy, identity: GithubIdent
     identity.jobWorkflowEvents === undefined &&
     policy.environments.length === 1 &&
     policy.environments[0] === 'production' &&
-    policy.secrets.length === 1 &&
-    policy.secrets[0] === 'KILOCODE_MAINTAINER_APP_KEY' &&
+    grantsMatch &&
     policy.audiences.length === 0 &&
     policy.scopes.length === 0 &&
-    policy.dynamic.length === 0 &&
     Object.keys(policy.environmentGrants).length === 0
   );
 }
@@ -400,13 +431,23 @@ export const CI_META_JANITOR_BUNDLE_EXCEPTION = [
     events: ['issue_comment'],
     environments: ['production'],
     secrets: ['KILOCODE_MAINTAINER_APP_KEY'],
+    githubAppToken: {
+      installation: 'kilo-maintainer',
+      repositories: ['Kilo-Org/cloud'],
+      permissions: { pull_requests: 'write' },
+    },
   },
 ] as const;
 
 /** True for the policy inside one `CI_META_JANITOR_BUNDLE_EXCEPTION` entry. */
 function usesMetaJanitorException(policy: Policy, identity: GithubIdentity): boolean {
-  return CI_META_JANITOR_BUNDLE_EXCEPTION.some(
-    exception =>
+  return CI_META_JANITOR_BUNDLE_EXCEPTION.some(exception => {
+    const holdsLegacyKey = sameList(policy.secrets, exception.secrets);
+    const holdsPinnedGrant = matchesPinnedGithubAppGrant(policy, exception.githubAppToken);
+    const grantsMatch =
+      (holdsLegacyKey && (policy.dynamic.length === 0 || holdsPinnedGrant)) ||
+      (policy.secrets.length === 0 && holdsPinnedGrant);
+    return (
       policy.workload === exception.workload &&
       identity.repository === exception.repository &&
       identity.repositoryId === exception.repositoryId &&
@@ -417,12 +458,12 @@ function usesMetaJanitorException(policy: Policy, identity: GithubIdentity): boo
       sameList(identity.events, exception.events) &&
       identity.jobWorkflowEvents === undefined &&
       sameList(policy.environments, exception.environments) &&
-      sameList(policy.secrets, exception.secrets) &&
+      grantsMatch &&
       policy.audiences.length === 0 &&
       policy.scopes.length === 0 &&
-      policy.dynamic.length === 0 &&
       Object.keys(policy.environmentGrants).length === 0
-  );
+    );
+  });
 }
 
 /** True for the policy inside one `CI_VERCEL_DECISION_BUNDLE_EXCEPTION` entry. */
@@ -870,6 +911,7 @@ function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): str
   }
   if (
     identity.kind === 'github-oidc' &&
+    !usesKiloMcpReleaseBundleException(policy, identity) &&
     (identity.events.includes('workflow_run') ||
       Object.values(identity.jobWorkflowEvents ?? {}).some(events =>
         events.includes('workflow_run')

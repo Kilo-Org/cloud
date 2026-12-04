@@ -24,7 +24,7 @@ type Expected = {
   events: string[];
   jobWorkflowEvents?: Record<string, string[]>;
   directWorkflow?: true;
-  dynamic?: { grant: string }[];
+  dynamic?: Record<string, unknown>[];
   secrets: string[];
 };
 
@@ -36,6 +36,16 @@ const EXPECTED: Expected[] = [
     workflows: ['publish.yml'],
     events: ['workflow_dispatch'],
     secrets: ['KILOCODE_AUR_KEY', 'KILOCODE_MAINTAINER_APP_KEY'],
+    dynamic: [
+      {
+        grant: 'github-app-token',
+        installation: 'kilo-maintainer',
+        repositories: ['Kilo-Org/kilocode', 'Kilo-Org/homebrew-tap'],
+        permissions: { contents: 'write', pull_requests: 'write' },
+        maxPerHour: 6,
+        maxPerRun: 6,
+      },
+    ],
   },
   {
     workload: 'ci-kilocode-release-jetbrains',
@@ -63,6 +73,16 @@ const EXPECTED: Expected[] = [
     events: ['push', 'workflow_dispatch'],
     jobWorkflowEvents: { 'docs-sync.yml': ['schedule', 'workflow_dispatch'] },
     secrets: ['KILOCODE_MAINTAINER_APP_KEY'],
+    dynamic: [
+      {
+        grant: 'github-app-token',
+        installation: 'kilo-maintainer',
+        repositories: ['Kilo-Org/kilocode', 'Kilo-Org/cloud'],
+        permissions: { contents: 'write', metadata: 'read', pull_requests: 'write' },
+        maxPerHour: 12,
+        maxPerRun: 4,
+      },
+    ],
   },
   {
     workload: 'ci-kilocode-app-key-v2',
@@ -79,6 +99,15 @@ const EXPECTED: Expected[] = [
     workflows: ['security-findings-notify.yml'],
     events: ['schedule', 'workflow_dispatch'],
     secrets: ['KILOCODE_MAINTAINER_APP_KEY', 'KILOCODE_SECURITY_ALERTS_SLACK_WEBHOOK'],
+    dynamic: [
+      {
+        grant: 'github-app-token',
+        installation: 'kilo-maintainer',
+        repositories: ['Kilo-Org/kilocode'],
+        permissions: { secret_scanning_alerts: 'read' },
+        maxPerHour: 4,
+      },
+    ],
   },
   {
     workload: 'ci-kilocode-community',
@@ -90,6 +119,15 @@ const EXPECTED: Expected[] = [
       'KILOCODE_MAINTAINER_APP_KEY',
       'KILOCODE_COMMUNITY_TRIAGE_SLACK_TOKEN',
       'KILOCODE_COMMUNITY_TRIAGE_SLACK_WEBHOOK',
+    ],
+    dynamic: [
+      {
+        grant: 'github-app-token',
+        installation: 'kilo-maintainer',
+        repositories: ['Kilo-Org/kilocode'],
+        permissions: { members: 'read' },
+        maxPerHour: 4,
+      },
     ],
   },
   {

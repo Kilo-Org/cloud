@@ -34,6 +34,7 @@ type Expected = {
   /** The top-level workflows whose runs may call the job, when the policy pins them. */
   callers?: string[];
   mint?: { audience: string; scope: string };
+  dynamic?: Record<string, unknown>[];
   /** Inside D53_M112_CI_BUNDLE_CARVE_OUT. */
   carveOut: boolean;
 };
@@ -133,6 +134,16 @@ const EXPECTED: Expected[] = [
     workflow: 'kilo-mcp-release.yml',
     events: ['workflow_run', 'schedule', 'workflow_dispatch'],
     secrets: ['KILOCODE_MAINTAINER_APP_KEY'],
+    dynamic: [
+      {
+        grant: 'github-app-token',
+        installation: 'kilo-maintainer',
+        repositories: ['Kilo-Org/cloud'],
+        permissions: { contents: 'write', pull_requests: 'write', workflows: 'write' },
+        maxPerHour: 6,
+        maxPerRun: 4,
+      },
+    ],
     carveOut: false,
   },
   {
@@ -152,6 +163,16 @@ const EXPECTED: Expected[] = [
     workflow: 'extension-store-release.yml',
     events: ['workflow_dispatch'],
     secrets: ['KILOCODE_MAINTAINER_APP_KEY'],
+    dynamic: [
+      {
+        grant: 'github-app-token',
+        installation: 'kilo-maintainer',
+        repositories: ['Kilo-Org/cloud'],
+        permissions: { contents: 'write', pull_requests: 'write', workflows: 'write' },
+        maxPerHour: 6,
+        maxPerRun: 4,
+      },
+    ],
     carveOut: false,
   },
   {
@@ -161,6 +182,16 @@ const EXPECTED: Expected[] = [
     workflow: 'kilo-app-release.yml',
     events: ['push', 'schedule', 'workflow_dispatch'],
     secrets: ['EXPO_TOKEN', 'KILOCODE_MAINTAINER_APP_KEY'],
+    dynamic: [
+      {
+        grant: 'github-app-token',
+        installation: 'kilo-maintainer',
+        repositories: ['Kilo-Org/cloud'],
+        permissions: { contents: 'write', pull_requests: 'write', workflows: 'write' },
+        maxPerHour: 6,
+        maxPerRun: 6,
+      },
+    ],
     carveOut: false,
   },
   {
@@ -201,6 +232,15 @@ const EXPECTED: Expected[] = [
     workflow: 'kilo-app-changelog-history.yml',
     events: ['workflow_dispatch'],
     secrets: ['KILOCODE_MAINTAINER_APP_KEY'],
+    dynamic: [
+      {
+        grant: 'github-app-token',
+        installation: 'kilo-maintainer',
+        repositories: ['Kilo-Org/cloud'],
+        permissions: { contents: 'read', pull_requests: 'write' },
+        maxPerHour: 4,
+      },
+    ],
     carveOut: false,
   },
   {
@@ -213,6 +253,15 @@ const EXPECTED: Expected[] = [
     workflow: 'meta-janitor-approve.yml',
     events: ['issue_comment'],
     secrets: ['KILOCODE_MAINTAINER_APP_KEY'],
+    dynamic: [
+      {
+        grant: 'github-app-token',
+        installation: 'kilo-maintainer',
+        repositories: ['Kilo-Org/cloud'],
+        permissions: { pull_requests: 'write' },
+        maxPerHour: 12,
+      },
+    ],
     carveOut: false,
   },
   {
@@ -358,7 +407,7 @@ describe('shipped Kilo-Org/cloud CI bundle policies', () => {
         secrets: expected.secrets,
         audiences: expected.mint ? [expected.mint.audience] : [],
         scopes: expected.mint ? [expected.mint.scope] : [],
-        dynamic: [],
+        dynamic: expected.dynamic ?? [],
         identity: {
           kind: 'github-oidc',
           repository: 'Kilo-Org/cloud',

@@ -15,6 +15,7 @@ import { lockSsoDomain, lockSubject, tryLockOrganizationAuthorityShared } from '
 import { identityRef, importBytes, lockMailboxes, mailboxDomain, passkeyRef, requiredSsoOrganization } from './credential-authority';
 import { syncCredentialRemoval } from './credential-removal';
 import { syncPrimaryEmail } from './mailbox-sync';
+import { syncOrgMembership } from './membership-sync';
 import { rejectAuthorityEffect } from './held-effects';
 import { readWebInvalidationFloor } from './web-invalidation-floor';
 import { applySubjectOperation } from './revoke-store';
@@ -147,6 +148,7 @@ export async function reconcileWebAccount(
     (sso === null) !== (workos.length === 0) ||
     workos.some(identity => identity.workos_connection_id !== sso?.workos_connection_id)) return ssoMismatch;
   let connectionId: string | null = null;
+  let membershipNeedsSync = false;
   if (sso !== null) {
     const c = ssoConnections;
     const [connection] = await tx.select({ id: c.id, org: c.orgId, status: c.status, organization: c.workosOrganizationId })
@@ -164,6 +166,7 @@ export async function reconcileWebAccount(
     if (membership && (BigInt(membership.eventVersion) > BigInt(version) ||
       (membership.eventVersion === version && (membership.status !== 'active' || membership.role !== sso.role)))) return stale;
     if (replay && (!membership || membership.status !== 'active' || membership.role !== sso.role)) return conflict;
+    membershipNeedsSync = membership?.eventVersion !== version;
     connectionId = connection.id;
   }
   if (identities.some(identity => identity.provider === 'email' &&
@@ -263,7 +266,7 @@ export async function reconcileWebAccount(
   if ((account?.statusVersion === version && account.status !== request.status) ||
     (lastStatus?.sourceVersion === version && (lastStatus.operation === 'unblock' ? 'active' : 'blocked') !== request.status) ||
     (account?.emailVersion === version && account.primaryEmail !== email)) return conflict;
-  if (account && (account.status !== request.status || account.statusVersion !== version)) {
+  if (account && account.status !== request.status) {
     const result = await applySubjectOperation(tx, request.status === 'blocked'
       ? { ...operation, operation: 'revoke', reason: 'access_block' }
       : { ...operation, operation: 'unblock', reason: 'access_unblock' });
@@ -332,15 +335,13 @@ export async function reconcileWebAccount(
       ${row.backupEligible}, ${row.backedUp}, ${rpId}, ${row.name}, ${row.addedAt},
       ${row.userHandle}, now())`), sql`, `)}
   `);
-  if (sso && orgId) {
-    const o = orgMemberships;
-    await tx.execute(sql`
-      INSERT INTO ${o} (org_id, account_id, role, event_version)
-      VALUES (${orgId}, ${subject}, ${sso.role}, ${version})
-      ON CONFLICT (org_id, account_id) DO UPDATE SET role = excluded.role, status = 'active',
-        removed_at = null, event_version = excluded.event_version, updated_at = now()
-      WHERE ${o.eventVersion} < excluded.event_version
-    `);
+  if (sso && orgId && membershipNeedsSync) {
+    await syncOrgMembership(tx, {
+      ...operation,
+      operationId: randomUUID(),
+      orgId,
+      role: sso.role,
+    });
   }
   if (account && account.primaryEmail !== email) {
     // The hold drain delivers its own mailbox operation. A conflicting snapshot retries until then.

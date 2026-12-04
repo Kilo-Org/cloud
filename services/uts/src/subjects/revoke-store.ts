@@ -263,6 +263,7 @@ async function applyUnheld(
     .select({
       status: a.status,
       version: a.statusVersion,
+      importVersion: a.credentialImportVersion,
       wait: sql<number>`CASE WHEN ${a.blockedAt} > now() - interval '60 seconds'
       THEN least(60, greatest(1, ceil(60 - extract(epoch FROM now() - ${a.blockedAt}))::integer)) ELSE 0 END`,
     })
@@ -295,7 +296,10 @@ async function applyUnheld(
     };
   }
   const r = revocations;
-  const stale = BigInt(account.version) > BigInt(version);
+  const stale =
+    BigInt(account.version) > BigInt(version) ||
+    (input.workload === 'web' && account.importVersion !== null &&
+      BigInt(account.importVersion) > BigInt(version));
   let changed: boolean;
   let event: string;
   let classUid = 3001;
@@ -386,7 +390,7 @@ async function applyUnheld(
       break;
     }
   }
-  if (reason === 'access_block' || reason === 'access_unblock') {
+  if (!stale && (reason === 'access_block' || reason === 'access_unblock')) {
     await tx
       .update(a)
       .set({ statusVersion: version })
@@ -401,6 +405,7 @@ async function applyUnheld(
   }
   if (changed) await audit(tx, input, event, classUid, activityId, counts);
   else if (
+    !stale &&
     (reason === 'access_block' || reason === 'access_unblock') &&
     BigInt(account.version) < BigInt(version)
   )

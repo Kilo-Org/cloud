@@ -33,6 +33,26 @@ GRANT SELECT (id, account_id, credential_id, public_key, sign_count, rp_id, user
   backed_up, rp_id, name, added_at, user_handle, imported_at), UPDATE (sign_count),
   DELETE ON uts.passkey_credentials TO uts_import;
 --> statement-breakpoint
+CREATE OR REPLACE FUNCTION uts.guard_passkey_counter_use() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  IF current_user = 'uts_import' AND OLD.imported_at IS NOT NULL
+    AND NEW.last_challenge_hash IS NOT DISTINCT FROM OLD.last_challenge_hash
+    AND NEW.sign_count >= OLD.sign_count
+  THEN
+    RETURN NEW;
+  END IF;
+  IF NEW.last_challenge_hash IS NULL OR NEW.last_challenge_hash IS NOT DISTINCT FROM OLD.last_challenge_hash
+    OR (NEW.sign_count <= OLD.sign_count AND (NEW.sign_count <> 0 OR OLD.sign_count <> 0))
+  THEN
+    RAISE EXCEPTION 'a passkey use requires a new challenge and a valid counter'
+      USING ERRCODE = '23514', CONSTRAINT = 'passkey_counter_use';
+  END IF;
+  NEW.last_used_at := now();
+  RETURN NEW;
+END
+$$;
+--> statement-breakpoint
 GRANT SELECT (id, org_id, workos_connection_id, workos_organization_id, status)
   ON uts.sso_connections TO uts_import;
 --> statement-breakpoint
@@ -43,6 +63,8 @@ GRANT SELECT (org_id, enforcement) ON uts.org_sso_policies TO uts_import;
 GRANT SELECT (org_id, account_id, role, status, event_version),
   INSERT (org_id, account_id, role, event_version),
   UPDATE (role, status, removed_at, event_version, updated_at) ON uts.org_memberships TO uts_import;
+--> statement-breakpoint
+GRANT SELECT (operation_id, subject, effect_digest) ON uts.absent_membership_receipts TO uts_import;
 --> statement-breakpoint
 GRANT SELECT (environment, fresh_until) ON uts.web_authority_readiness TO uts_import;
 --> statement-breakpoint

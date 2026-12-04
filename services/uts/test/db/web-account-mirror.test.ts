@@ -53,6 +53,17 @@ it('adds and removes exact keys, without treating an older or changed equal rece
   const sessionId = await insertBrowserSession(owner, id);
   expect(await write(next)).toMatchObject({ outcome: 'imported' });
   expect(await write(first)).toEqual({ outcome: 'refused', error: 'stale' });
+  expect(await authority.applyOperation({
+    ...caller,
+    operationId: randomUUID(),
+    subject: id,
+    operation: 'revoke',
+    reason: 'access_block',
+    actor: 'system:web',
+    sourceVersion: first.source_version,
+  })).toMatchObject({ outcome: 'already_applied', feedEntries: [] });
+  expect((await owner.query('select status from uts.accounts where id=$1', [id])).rows)
+    .toEqual([{ status: 'active' }]);
   expect((await owner.query('select provider, provider_subject from uts.sign_in_methods where account_id=$1 order by provider::text', [id])).rows)
     .toEqual([{ provider: 'email', provider_subject: first.primary_email }, { provider: 'github', provider_subject: 'github-new' }]);
   expect((await owner.query('select status from uts.browser_sessions where id=$1', [sessionId])).rows)

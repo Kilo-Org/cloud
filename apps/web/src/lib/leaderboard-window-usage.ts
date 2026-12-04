@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 
-const WINDOW_START_DAY = sql`(now() at time zone 'UTC')::date - 7`;
+const WINDOW_START_DAY = sql`((now() at time zone 'UTC')::date - 7)`;
 const TODAY = sql`(now() at time zone 'UTC')::date`;
 
 /**

@@ -104,11 +104,6 @@ import OAuthProvider, {
   type ResolveExternalTokenResult,
 } from '@cloudflare/workers-oauth-provider';
 import type { ZodError } from 'zod';
-import {
-  SECRET_EXPORT_PATH,
-  exportSecrets,
-} from '../../../scripts/secrets-migration/batch-copy/secret-export.mjs';
-
 /** The bundled catalog dumped by apps/web/src/scripts/mcp-catalog (s1). */
 const catalog = catalogJson as unknown as Catalog;
 /** Delegated callers see only the procedures covered by their consent. */
@@ -1274,9 +1269,6 @@ async function serve(
 
 export default {
   fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-    if (!request.url.endsWith(SECRET_EXPORT_PATH)) return serve(request, env, ctx);
-    return exportSecrets(request, env, 'workers/kilo-mcp').then(
-      response => response ?? serve(request, env, ctx)
-    );
+    return serve(request, env, ctx);
   },
 } satisfies ExportedHandler<Env>;

@@ -124,7 +124,14 @@ function unreachableFor(response: Response, action: string): ManagerUnreachableE
 
 async function managerFetch(input: URL | string, init: RequestInit): Promise<Response> {
   try {
-    return await fetch(input, { ...init, signal: AbortSignal.timeout(MANAGER_FETCH_TIMEOUT_MS) });
+    // Workerd rejects `redirect: 'error'` ("Invalid redirect value") before sending. `manual` is the
+    // strongest mode it has: a redirect arrives as a 3xx answer, which every caller refuses as a
+    // failure, so the Bearer token is never sent on to the redirect's target.
+    return await fetch(input, {
+      ...init,
+      redirect: 'manual',
+      signal: AbortSignal.timeout(MANAGER_FETCH_TIMEOUT_MS),
+    });
   } catch (error) {
     const timedOut = error instanceof Error && error.name === 'TimeoutError';
     throw new ManagerUnreachableError(

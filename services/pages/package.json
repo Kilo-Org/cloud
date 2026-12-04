@@ -4,7 +4,6 @@
   "type": "module",
   "scripts": {
     "build": "node scripts/build.mjs",
-    "build:export": "node scripts/build-export.mjs",
     "predeploy": "pnpm run build",
     "deploy": "wrangler deploy",
     "pin": "node scripts/pin.mjs",

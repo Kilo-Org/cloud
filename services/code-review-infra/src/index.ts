@@ -38,11 +38,6 @@ import {
   CodeReviewOrchestrator as CodeReviewOrchestratorBase,
   isBitbucketCloudReviewSessionInput,
 } from './code-review-orchestrator';
-import {
-  SECRET_EXPORT_PATH,
-  exportSecrets,
-} from '../../../scripts/secrets-migration/batch-copy/secret-export.mjs';
-
 // Export Durable Object (with Sentry instrumentation in production)
 export const CodeReviewOrchestrator = CodeReviewOrchestratorBase;
 
@@ -308,9 +303,6 @@ export { app };
 
 export default {
   fetch(request, env, ctx) {
-    if (!request.url.endsWith(SECRET_EXPORT_PATH)) return app.fetch(request, env, ctx);
-    return exportSecrets(request, env, 'workers/kilo-code-review-worker').then(
-      response => response ?? app.fetch(request, env, ctx)
-    );
+    return app.fetch(request, env, ctx);
   },
 } satisfies ExportedHandler<Env>;

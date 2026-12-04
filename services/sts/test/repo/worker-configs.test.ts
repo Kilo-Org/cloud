@@ -177,6 +177,12 @@ describe('repository Worker configs', () => {
     expect(workerBindingPolicyProblems(repoConfigs(), shippedPolicies())).toEqual([]);
   });
 
+  it('deploy the benchmark Web mint on an STS proof, not the shared secret', () => {
+    // Unsetting this var is the rollback to BOT_TOKEN_MINT_SECRET; production must send the proof.
+    const { config } = readWorkerConfig(repoRoot, 'services/auto-routing-benchmark/wrangler.jsonc');
+    expect(config.vars?.BENCHMARK_BOT_MINT_SENDER_AUTH).toBe('sts');
+  });
+
   it('set logpush: true in every raw block of each deploy config, bar the exceptions', () => {
     const paths = deployedWorkerConfigPaths(repoRoot);
     expect(paths).toContain('services/sts/wrangler.jsonc');

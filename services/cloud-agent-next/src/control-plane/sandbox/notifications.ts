@@ -90,7 +90,7 @@ type Entry = {
   attempts: number;
   graceRetried: boolean;
 };
-type Active = { entry: Entry; controller: AbortController; yielded: boolean };
+type Active = { entry: Entry; controller: AbortController; yielded: boolean; released: boolean };
 
 const SAFE_SESSION = /^workspace_[a-f0-9-]{36}$/;
 
@@ -338,7 +338,7 @@ export function createSandboxNotificationDispatcher(options: {
           entry.attempts = add(entry.attempts, 1);
           bytes += entry.bytes;
           const controller = new AbortController();
-          const running: Active = { entry, controller, yielded: false };
+          const running: Active = { entry, controller, yielded: false, released: false };
           active.set(sessionId, running);
           options.waitUntil(
             (async () => {
@@ -400,7 +400,7 @@ export function createSandboxNotificationDispatcher(options: {
                   }
                 }
               } finally {
-                if (!requeued) bytes -= entry.bytes;
+                if (!requeued && !running.released) bytes -= entry.bytes;
                 active.delete(sessionId);
                 schedulePump();
               }
@@ -418,6 +418,14 @@ export function createSandboxNotificationDispatcher(options: {
     );
   }
 
+  /** Abort a grace retry and release its reservation now, so admission sees the free capacity. */
+  function preempt(running: Active) {
+    running.yielded = true;
+    running.released = true;
+    bytes -= running.entry.bytes;
+    running.controller.abort();
+  }
+
   /** Grace yields: drop queued retries and abort an in-flight retry for this session. */
   function yieldToCritical(sessionId: string) {
     for (let index = pending.length - 1; index >= 0; index--) {
@@ -425,10 +433,7 @@ export function createSandboxNotificationDispatcher(options: {
       if (entry?.sessionId === sessionId && entry.graceRetried) drop(index, 'yielded');
     }
     const running = active.get(sessionId);
-    if (running?.entry.graceRetried === true) {
-      running.yielded = true;
-      running.controller.abort();
-    }
+    if (running?.entry.graceRetried === true && !running.yielded) preempt(running);
   }
 
   /**
@@ -444,8 +449,7 @@ export function createSandboxNotificationDispatcher(options: {
     for (const running of active.values()) {
       if (running.entry.sessionId === sessionId || running.yielded) continue;
       if (!running.entry.graceRetried) continue;
-      running.yielded = true;
-      running.controller.abort();
+      preempt(running);
       return;
     }
   }
@@ -490,6 +494,7 @@ export function createSandboxNotificationDispatcher(options: {
       if (
         adjacent !== undefined &&
         adjacent.attempts === 0 &&
+        !adjacent.graceRetried &&
         adjacent.notification.kind === 'events' &&
         notification.kind === 'events'
       ) {

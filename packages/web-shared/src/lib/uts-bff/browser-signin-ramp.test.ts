@@ -333,16 +333,17 @@ describe('utsPublicationAdmitsAccount', () => {
 describe('utsCallbackMayPublish', () => {
   const internalUser = user({ google_user_email: 'someone@kilocode.ai' });
 
-  test('a reauth of an established UTS session is always published', async () => {
-    for (const stage of [
-      { kind: 'off' } as const,
-      { kind: 'invalid' } as const,
-      { kind: 'internal' } as const,
-      { kind: 'percent', percent: 10 } as const,
-      { kind: 'complete' } as const,
-    ]) {
+  test('a reauth publishes at off/invalid and at the percentage stages, not past an internal refusal', async () => {
+    for (const stage of [{ kind: 'off' } as const, { kind: 'invalid' } as const]) {
       expect(await utsCallbackMayPublish(stage, null, true)).toBe(true);
+      expect(await utsCallbackMayPublish(stage, internalUser, false)).toBe(false);
     }
+    expect(await utsCallbackMayPublish({ kind: 'percent', percent: 10 }, null, true)).toBe(true);
+    expect(await utsCallbackMayPublish({ kind: 'complete' }, null, true)).toBe(true);
+    flagPayload.mockResolvedValue(undefined);
+    expect(await utsCallbackMayPublish({ kind: 'internal' }, user({}), true)).toBe(false);
+    flagPayload.mockResolvedValue({ allowUserIds: ['user-1'] });
+    expect(await utsCallbackMayPublish({ kind: 'internal' }, user({}), true)).toBe(true);
   });
 
   test('without reauth the stage and the internal tester decide', async () => {

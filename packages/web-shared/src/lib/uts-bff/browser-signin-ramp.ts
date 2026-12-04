@@ -265,16 +265,18 @@ export async function utsBrowserSessionServesAccount(
 
 /**
  * Whether the callback may publish a new UTS session for this account. `off` and an invalid stage
- * publish nothing (a rollback stops new UTS issuance); `internal` publishes only for an internal
- * tester; the percentage stages and `complete` publish for the account UTS authenticated. A
- * reauth of an established UTS session is always published: a rollback must not sign it out.
+ * publish a reauth only (a rollback must not sign a live UTS browser out); any other sign-in
+ * publishes nothing there. `internal` requires the internal tester even for a reauth, because a
+ * browser scoped before the cohort shrank must not re-publish a session the read backstop would
+ * immediately end. The percentage stages and `complete` publish for the account UTS authenticated.
  */
 export async function utsCallbackMayPublish(
   stage: BrowserSignInStage,
   user: Pick<User, 'id' | 'google_user_email'> | null,
   reauth: boolean
 ): Promise<boolean> {
-  return reauth || (await utsPublicationAdmitsAccount(stage, user));
+  if (stage.kind === 'off' || stage.kind === 'invalid') return reauth;
+  return utsPublicationAdmitsAccount(stage, user);
 }
 
 /**

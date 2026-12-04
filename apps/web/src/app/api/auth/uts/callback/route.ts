@@ -193,7 +193,7 @@ export async function GET(request: NextRequest): Promise<Response> {
     reserve,
     async (session, reauth) => {
       const account =
-        !reauth && stage.kind === 'internal'
+        stage.kind === 'internal'
           ? ((await findUserById(session.subject)) ?? null)
           : null;
       return utsCallbackMayPublish(stage, account, reauth);

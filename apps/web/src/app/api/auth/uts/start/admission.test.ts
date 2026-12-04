@@ -1,0 +1,89 @@
+jest.mock('@kilocode/web-shared/lib/uts-bff/browser-signin-ramp', () => {
+  const actual =
+    jest.requireActual<typeof RampModule>('@kilocode/web-shared/lib/uts-bff/browser-signin-ramp');
+  return {
+    ...actual,
+    readBrowserSignInStage: jest.fn(),
+    hasVerifiedUtsBrowser: jest.fn(),
+  };
+});
+jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => {
+  const actual = jest.requireActual<typeof AuthorityModule>(
+    '@kilocode/web-shared/lib/uts-bff/web-browser-authority'
+  );
+  return {
+    ...actual,
+    createBrowserBinding: jest.fn(
+      async () => 'kilo-web-binding-test=binding; Path=/; HttpOnly; SameSite=Lax'
+    ),
+  };
+});
+
+import { NextRequest } from 'next/server';
+import {
+  hasVerifiedUtsBrowser,
+  readBrowserSignInStage,
+} from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
+import type * as RampModule from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
+import type * as AuthorityModule from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import { GET } from './route';
+
+const stage = jest.mocked(readBrowserSignInStage);
+const verified = jest.mocked(hasVerifiedUtsBrowser);
+const APP = 'http://localhost:3000';
+
+const prior = {
+  UTS_BROWSER_SESSIONS: process.env.UTS_BROWSER_SESSIONS,
+  VERCEL: process.env.VERCEL,
+  VERCEL_ENV: process.env.VERCEL_ENV,
+  VERCEL_TARGET_ENV: process.env.VERCEL_TARGET_ENV,
+};
+
+beforeAll(() => {
+  process.env.UTS_BROWSER_SESSIONS = 'on';
+  process.env.VERCEL_ENV = 'development';
+  delete process.env.VERCEL;
+  delete process.env.VERCEL_TARGET_ENV;
+});
+
+afterAll(() => {
+  if (prior.UTS_BROWSER_SESSIONS === undefined) delete process.env.UTS_BROWSER_SESSIONS;
+  else process.env.UTS_BROWSER_SESSIONS = prior.UTS_BROWSER_SESSIONS;
+  if (prior.VERCEL === '1') process.env.VERCEL = '1';
+  else delete process.env.VERCEL;
+  if (prior.VERCEL_ENV === undefined) delete process.env.VERCEL_ENV;
+  else process.env.VERCEL_ENV = prior.VERCEL_ENV;
+  if (prior.VERCEL_TARGET_ENV === undefined) delete process.env.VERCEL_TARGET_ENV;
+  else process.env.VERCEL_TARGET_ENV = prior.VERCEL_TARGET_ENV;
+});
+
+beforeEach(() => {
+  stage.mockReset();
+  verified.mockReset();
+});
+
+function start(path = '/api/auth/uts/start?callbackPath=%2Fprofile') {
+  return new NextRequest(`${APP}${path}`, {
+    headers: { host: 'localhost:3000', 'sec-fetch-site': 'same-origin' },
+  });
+}
+
+describe('start admission at an invalid stage', () => {
+  test('refuses a browser without a verified UTS session with a retryable 503', async () => {
+    stage.mockResolvedValue({ kind: 'invalid' });
+    verified.mockResolvedValue(false);
+    const response = await GET(start());
+    expect(response.status).toBe(503);
+    expect(response.headers.getSetCookie()).toEqual([]);
+    expect(response.headers.get('location')).toBeNull();
+  });
+
+  test('admits a verified UTS reauth', async () => {
+    stage.mockResolvedValue({ kind: 'invalid' });
+    verified.mockResolvedValue(true);
+    const response = await GET(start());
+    expect(response.status).toBe(303);
+    expect(response.headers.get('location')).toBe(`${APP}/api/auth/uts/start?callbackPath=%2Fprofile`);
+    expect(response.headers.getSetCookie()).toHaveLength(1);
+  });
+});

@@ -12,6 +12,7 @@ import {
 import { signInRoutingHint } from '@kilocode/web-shared/lib/uts-bff/browser-signin-hint';
 import { SIGNIN_BUCKET_HEADER } from '@kilocode/web-shared/lib/uts-bff/browser-signin-bucket';
 import {
+  hasVerifiedUtsBrowser,
   readBrowserSignInStage,
   startIsAdmitted,
 } from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
@@ -122,15 +123,20 @@ async function setupUnavailable(reauth: readonly string[]): Promise<Response> {
  */
 async function admissionRefusal(request: NextRequest): Promise<Response | null> {
   const stage = await readBrowserSignInStage();
+  const cookieHeader = request.headers.get('cookie');
   if (stage.kind === 'invalid') {
-    return browserSessionResponse({
-      status: 503,
-      text: 'A new sign-in is unavailable. Your current session has not ended.',
-    });
+    // A genuine UTS browser (a reauth, or a live session) is admitted even when the flag is broken;
+    // everyone else gets a retryable 503, never a new UTS issuance.
+    return (await hasVerifiedUtsBrowser(cookieHeader))
+      ? null
+      : browserSessionResponse({
+          status: 503,
+          text: 'A new sign-in is unavailable. Your current session has not ended.',
+        });
   }
   const params = request.nextUrl.searchParams;
   const admitted = await startIsAdmitted(stage, {
-    cookieHeader: request.headers.get('cookie'),
+    cookieHeader,
     bucketHeader: request.headers.get(SIGNIN_BUCKET_HEADER),
     optIn: single(params, 'entry') === 'internal',
   });

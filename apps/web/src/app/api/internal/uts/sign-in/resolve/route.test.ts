@@ -14,6 +14,7 @@ jest.mock('@/lib/internal-api-auth', () => ({
 }));
 const mockSend = jest.fn<Promise<AccountImportDelivery>, [WebMirrorImportRequest]>();
 jest.mock('@kilocode/web-shared/lib/uts-bff/account-operator', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/account-operator'),
   webMirrorAccountOperator: () => ({ deliverAccountImport: mockSend }),
 }));
 

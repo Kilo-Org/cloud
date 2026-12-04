@@ -135,3 +135,23 @@ it('binds a WorkOS subject to the matching verified domain, connection and membe
       where m.account_id=$1 and m.provider_subject=$2`, [snapshot.app_user_id, subject])).rows)
     .toEqual([{ sso_connection_id: bound.id, org_id: org, status: 'active', role: 'member' }]);
 });
+
+it('reconciles an attached method where ordinary import only acknowledges the existing ID', async () => {
+  const { mode: _mode, rp_id: _rp, ...initial } = account();
+  const caller = { environment: 'development', workload: 'web', rpId } as const;
+  expect(await app.importAccount({ ...caller, request: initial })).toEqual({ outcome: 'imported' });
+  const next = {
+    ...initial,
+    source_version: 101,
+    verified_identities: [...initial.verified_identities, {
+      provider: 'github' as const, provider_subject: randomUUID(), linked_at: linkedAt,
+      verified_email: null, workos_connection_id: null,
+    }],
+  };
+  expect(await app.importAccount({ ...caller, request: next })).toEqual({ outcome: 'already_imported' });
+  const exact = `select provider_subject from uts.sign_in_methods where account_id=$1 and provider='github'`;
+  expect((await owner.query(exact, [initial.app_user_id])).rowCount).toBe(0);
+  expect(await write({ ...next, mode: 'web_mirror', rp_id: rpId })).toMatchObject({ outcome: 'imported' });
+  expect((await owner.query(exact, [initial.app_user_id])).rows)
+    .toEqual([{ provider_subject: next.verified_identities[2].provider_subject }]);
+});

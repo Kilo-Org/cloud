@@ -365,6 +365,118 @@ describe('Code Reviewer analytics router', () => {
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
   });
 
+  it('offers the toggle to an owner and a billing manager and refuses an admin', async () => {
+    const admin = await insertTestUser();
+    const billingManager = await insertTestUser();
+    await addUserToOrganization(organizationId, admin.id, 'admin');
+    await addUserToOrganization(organizationId, billingManager.id, 'billing_manager');
+    const adminCaller = await createCallerForUser(admin.id);
+    const billingCaller = await createCallerForUser(billingManager.id);
+    const dashboardInput = { organizationId, platform: 'github', periodDays: 7 } as const;
+
+    await expect(
+      adminCaller.codeReviews.analytics.setEnabled({
+        organizationId,
+        platform: 'github',
+        enabled: false,
+      })
+    ).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+      message: 'You do not have the required organizational role to access this feature',
+    });
+    const adminDashboard = await adminCaller.codeReviews.analytics.getDashboard(dashboardInput);
+    expect(adminDashboard.settings.canManage).toBe(false);
+
+    await expect(
+      billingCaller.codeReviews.analytics.setEnabled({
+        organizationId,
+        platform: 'github',
+        enabled: false,
+      })
+    ).resolves.toEqual({ enabled: false });
+    const billingDashboard = await billingCaller.codeReviews.analytics.getDashboard(dashboardInput);
+    expect(billingDashboard.settings.canManage).toBe(true);
+  });
+
+  it.each([
+    ['owner', true],
+    ['admin', false],
+    ['billing_manager', true],
+    ['member', false],
+  ] as const)('lets a %s change analytics collection: %s', async (role, allowed) => {
+    const user = await insertTestUser();
+    await addUserToOrganization(organizationId, user.id, role);
+    const caller = await createCallerForUser(user.id);
+    const toggle = caller.codeReviews.analytics.setEnabled({
+      organizationId,
+      platform: 'github',
+      enabled: true,
+    });
+
+    if (allowed) {
+      await expect(toggle).resolves.toEqual({ enabled: true });
+    } else {
+      await expect(toggle).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    }
+    const dashboard = await caller.codeReviews.analytics.getDashboard({
+      organizationId,
+      platform: 'github',
+      periodDays: 7,
+    });
+    expect(dashboard.settings.canManage).toBe(allowed);
+  });
+
+  it.each([
+    ['owner', true],
+    ['admin', false],
+    ['billing_manager', true],
+  ] as const)(
+    'applies a parent organization %s role to the analytics toggle on a child organization',
+    async (role, allowed) => {
+      const parentFounder = await insertTestUser();
+      const parent = await createTestOrganization(
+        `Analytics Parent ${crypto.randomUUID()}`,
+        parentFounder.id,
+        0
+      );
+      await db
+        .update(organizations)
+        .set({ parent_organization_id: parent.id })
+        .where(eq(organizations.id, organizationId));
+      const user = await insertTestUser();
+      await addUserToOrganization(parent.id, user.id, role);
+      const caller = await createCallerForUser(user.id);
+
+      try {
+        const toggle = caller.codeReviews.analytics.setEnabled({
+          organizationId,
+          platform: 'github',
+          enabled: true,
+        });
+        if (allowed) {
+          await expect(toggle).resolves.toEqual({ enabled: true });
+        } else {
+          await expect(toggle).rejects.toMatchObject({
+            code: 'UNAUTHORIZED',
+            message: 'You do not have the required organizational role to access this feature',
+          });
+        }
+        const dashboard = await caller.codeReviews.analytics.getDashboard({
+          organizationId,
+          platform: 'github',
+          periodDays: 7,
+        });
+        expect(dashboard.settings.canManage).toBe(allowed);
+      } finally {
+        await db
+          .update(organizations)
+          .set({ parent_organization_id: null })
+          .where(eq(organizations.id, organizationId));
+        await db.delete(organizations).where(eq(organizations.id, parent.id));
+      }
+    }
+  );
+
   it('allows owner toggles while rejecting member mutation and non-member reads', async () => {
     const memberCaller = await createCallerForUser(memberId);
     const ownerCaller = await createCallerForUser(ownerId);

@@ -222,12 +222,13 @@ async function openProtectedPage(
   ]);
   assert.equal(callback.status(), 303, 'the BFF completed the issuer authorization');
   await signedInAs(context, id);
-  const protectedPage = await page.goto(`${web}${protectedPath}`, {
-    waitUntil: 'domcontentloaded',
+  const accountTab = await context.newPage();
+  const protectedPage = await accountTab.goto(`${web}${protectedPath}`, {
+    waitUntil: 'commit',
     timeout: 60_000,
   });
   assert.equal(protectedPage?.status(), 200, 'the authenticated browser reached the protected page');
-  assert.equal(new URL(page.url()).pathname, protectedPath);
+  assert.equal(new URL(accountTab.url()).pathname, protectedPath);
 }
 
 async function noLink(context: BrowserContext, identity: Identity, expectedOwners: number, storedWebLink = 0) {

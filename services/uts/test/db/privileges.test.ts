@@ -56,6 +56,8 @@ const FUNCTION_WRITTEN_TABLES = [
   'org_memberships',
 ];
 
+const CLIENT_METADATA_COLUMNS = ['client_name', 'redirect_uris', 'document', 'etag', 'fetched_at', 'cache_expires_at'];
+
 /** Tables without a table-level SELECT grant to the app. */
 const FUNCTION_ONLY_TABLES = [
   'sign_in_flows',
@@ -116,9 +118,27 @@ const UPDATE_COLUMN: Partial<Record<string, string>> = {
   known_devices: 'last_seen_at',
   known_networks: 'last_seen_at',
   sign_ins: 'new_device',
-  notices: 'delivery',
+  notices: 'created_at',
   org_sso_policies: 'enforcement',
   web_authority_readiness: 'fresh_until',
+};
+
+const SSO_COLUMN_GRANTS = {
+  sso_connections: {
+    INSERT: ['org_id', 'workos_connection_id', 'workos_organization_id'],
+    UPDATE: ['org_id', 'workos_organization_id', 'status', 'updated_at'],
+  },
+  sso_domains: { INSERT: ['org_id', 'domain', 'status', 'verified_at'] },
+  org_sso_policies: {
+    INSERT: ['org_id', 'enforcement', 'event_version', 'updated_at'],
+    UPDATE: ['enforcement', 'event_version', 'updated_at'],
+  },
+  web_organization_authority_holds: { UPDATE: ['state', 'effect'] },
+  subject_operations: {
+    SELECT: ['operation_id', 'operation', 'target', 'feed_entries'],
+    INSERT: ['operation_id', 'operation', 'target', 'source_version', 'expires_at', 'feed_entries'],
+  },
+  authority_holds: { SELECT: ['subject', 'state'] },
 };
 
 let db: TestDatabase;
@@ -384,7 +404,7 @@ describe.each(['uts_app_a', 'uts_app_b'] as const)('app login %s', login => {
     ],
     ['insert a watermark row', 'INSERT INTO uts.audit_relay_watermarks (shard) VALUES (0)'],
     ['delete a watermark row', 'DELETE FROM uts.audit_relay_watermarks'],
-    ['move a watermark directly', 'UPDATE uts.audit_relay_watermarks SET last_id = last_id + 1'],
+    ['overwrite the watermark time', 'UPDATE uts.audit_relay_watermarks SET updated_at = now()'],
     [
       'call partition maintenance with a chosen time',
       `SELECT uts.audit_partition_maintenance_at(now() + interval '30 days', 7)`,
@@ -433,7 +453,7 @@ describe.each(['uts_app_a', 'uts_app_b'] as const)('app login %s', login => {
     );
   });
 
-  it.each(FUNCTION_WRITTEN_TABLES)(
+  it.each(FUNCTION_WRITTEN_TABLES.filter(table => table !== 'third_party_clients' && !(table in SSO_COLUMN_GRANTS)))(
     'cannot update the protected column or delete uts.%s directly',
     async table => {
       const app = await db.connect(login);
@@ -452,6 +472,17 @@ describe.each(['uts_app_a', 'uts_app_b'] as const)('app login %s', login => {
       }
     }
   );
+
+  it('cannot create blocked clients, change status, or delete clients directly', async () => {
+    const app = await db.connect(login);
+    for (const statement of [
+      `INSERT INTO uts.third_party_clients (status) VALUES ('blocked')`,
+      `UPDATE uts.third_party_clients SET status = 'active' WHERE false`,
+      `DELETE FROM uts.third_party_clients WHERE false`,
+    ]) {
+      expect(await sqlStateOf(() => app.query(statement))).toBe(INSUFFICIENT_PRIVILEGE);
+    }
+  });
 
   it.each([
     [
@@ -704,7 +735,6 @@ describe('table privileges', () => {
         account_user_code_failures: ['account_id', 'failures', 'window_started_at'],
         network_user_code_failures: ['client_network', 'failures', 'window_started_at'],
         network_email_code_failures: ['client_network', 'failures', 'window_started_at'],
-        notices: ['account_id', 'kind', 'details', 'audit_event_id'],
         email_code_limits: ['purpose', 'email_hash', 'hour_started_at', 'day_started_at'],
         email_codes: ['purpose', 'email_hash', 'email', 'link_hash', 'code_hash', 'binder_hash', 'return_to', 'expires_at'],
         accounts: ['id', 'primary_email'],
@@ -722,11 +752,39 @@ describe('table privileges', () => {
       ...['app_attest_keys', 'code_attestations'].flatMap(table => [app(`uts.${table}`, 'SELECT'), app(`uts.${table}`, 'DELETE')]),
       ...['subject', 'primary_email'].map(column => app(`uts.pending_mailbox_moves(${column})`, 'SELECT')),
       ...['subject', 'target_ref', 'effective_ref'].map(column => app(`uts.credential_removal_fences(${column})`, 'SELECT')),
+      ...['client_id', ...CLIENT_METADATA_COLUMNS].map(column =>
+        app(`uts.third_party_clients(${column})`, 'INSERT')
+      ),
+      ...CLIENT_METADATA_COLUMNS.map(column => app(`uts.third_party_clients(${column})`, 'UPDATE')),
       app('uts.audit_events', 'SELECT'),
       ...['account_id', 'event', 'event_id', 'event_type'].map(column =>
         app(`uts.audit_events(${column})`, 'INSERT')
       ),
       app('uts.audit_relay_watermarks', 'SELECT'),
+      ...['last_id', 'last_seq', 'last_txid'].map(column =>
+        app(`uts.audit_relay_watermarks(${column})`, 'UPDATE')
+      ),
+      ...[
+        'delivery', 'claim_id', 'claimed_at', 'rounds', 'delivered_at', 'failed_at',
+        'recipient_email', 'old_email', 'next_attempt_at',
+      ].map(column => app(`uts.notices(${column})`, 'UPDATE')),
+      ...['notice_id', 'round', 'position', 'channel', 'outcome', 'attempted_at'].map(column =>
+        app(`uts.notice_attempts(${column})`, 'INSERT')
+      ),
+      ...['account_id', 'kind', 'details', 'audit_event_id'].map(column =>
+        app(`uts.notices(${column})`, 'INSERT')
+      ),
+      ...['kind', 'subject_id', 'feed_expires_at'].map(column =>
+        app(`uts.revocations(${column})`, 'INSERT')
+      ),
+      ...Object.entries(SSO_COLUMN_GRANTS).flatMap(([table, grants]) =>
+        Object.entries(grants).flatMap(([privilege, columns]) =>
+          columns.map(column => app(`uts.${table}(${column})`, privilege))
+        )
+      ),
+      app('uts.sso_domains', 'DELETE'),
+      ...['SELECT', 'INSERT'].map(privilege => app('uts.web_organization_authority_holds', privilege)),
+      ...['SELECT', 'INSERT', 'DELETE'].map(privilege => app('uts.web_organization_authority_domains', privilege)),
       ...views.rows.map(view => ({
         grantee: 'uts_reader',
         relation: `uts_read.${view.relname}`,
@@ -825,6 +883,7 @@ describe('functions', () => {
       { routine: 'live_feed_entries_of_refresh_token', grantee: 'uts_app' },
       { routine: 'live_mobile_grants', grantee: 'uts_app' },
       { routine: 'lock_attestation_authorization_code', grantee: 'uts_app' },
+      { routine: 'lock_live_selected_sso', grantee: 'uts_app' },
       { routine: 'lookup_bot_key', grantee: 'uts_pat' },
       { routine: 'lookup_pat', grantee: 'uts_pat' },
       { routine: 'maintain_attestation_rows', grantee: 'uts_app' },

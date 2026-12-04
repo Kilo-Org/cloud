@@ -1,7 +1,10 @@
-import { maintainAttestationRows } from '../attest/statements';
+import { eq, sql, type SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
-import type { IdentityStore } from '../db/client';
+import { maintainAttestationRows } from '../attest/statements';
+import { IdentityStoreError, type IdentityStore } from '../db/client';
 import { AuditEventRowSchema } from '../db/rows';
+import { auditEvents, auditRelayWatermarks } from '../db/schema';
 import type { AuditOutbox, OutboxRead, ShardWatermark } from './relay';
 
 /**
@@ -15,30 +18,34 @@ import type { AuditOutbox, OutboxRead, ShardWatermark } from './relay';
  * transaction id at or above that horizon, so no later row can sort before a row this read
  * returned. A repeated read past the same watermark therefore starts with the same rows.
  */
-export const RELAY_READ = `SELECT watermark.last_seq AS watermark_seq, event.*
-  FROM uts.audit_relay_watermarks AS watermark
+function relayRead(shard: number | SQL, limit: number | SQL) {
+  return sql`SELECT watermark.last_seq AS watermark_seq, event.*
+  FROM ${auditRelayWatermarks} AS watermark
   CROSS JOIN LATERAL (
     SELECT candidate.*
-    FROM uts.audit_events AS candidate
+    FROM ${auditEvents} AS candidate
     WHERE candidate.shard = watermark.shard
       AND (candidate.txid, candidate.id) > (watermark.last_txid, watermark.last_id)
       AND candidate.txid < pg_snapshot_xmin(pg_current_snapshot())
     ORDER BY candidate.txid, candidate.id
-    LIMIT $2
+    LIMIT ${limit}
   ) AS event
-  WHERE watermark.shard = $1
+  WHERE watermark.shard = ${shard}
   ORDER BY event.txid, event.id`;
+}
+
+export const RELAY_READ = new PgDialect().sqlToQuery(relayRead(sql.raw('$1'), sql.raw('$2'))).sql;
 
 export const RelayReadRowSchema = AuditEventRowSchema.extend({ watermark_seq: z.bigint() });
 
-/**
- * Moves one shard's watermark only from the sequence number the relay read it at, so a second
- * runner of the same shard (an overlapping deploy) can never move it back or skip a range, and
- * only by the exact count of rows it passes (`uts.advance_audit_watermark`, migration 0002).
- */
-const ADVANCE_WATERMARK = `SELECT uts.advance_audit_watermark(
-    $1::smallint, $2::bigint, $3::xid8, $4::bigint, $5::bigint
-  ) AS advanced`;
+function invalidWatermark() {
+  return new IdentityStoreError('permanent', {
+    sqlState: '22023',
+    constraint: undefined,
+    table: undefined,
+    systemCode: undefined,
+  });
+}
 
 /**
  * Each shard's first unrelayed row by (`txid`, `id`), committed or held back behind the horizon,
@@ -104,25 +111,22 @@ const PartitionStepSchema = z.strictObject({
 });
 const RunwaySchema = z.strictObject({ days: z.number().int() });
 const OAuthStepSchema = z.strictObject({ kind: z.string(), deleted: z.number().int() });
-const AdvancedRowSchema = z.strictObject({ advanced: z.boolean() });
 
 export type PartitionStep = z.output<typeof PartitionStepSchema>;
 export type OAuthStep = z.output<typeof OAuthStepSchema>;
 export type ShardAge = { shard: number; ageSeconds: number };
 
-/** The relay's outbox port over the identity store; one statement per call. */
+/** The relay's outbox port over the identity store. */
 export function identityStoreOutbox(store: IdentityStore): AuditOutbox {
   return {
     async read(shard: number, limit: number): Promise<OutboxRead> {
-      const rows = await store.rows(
-        { text: RELAY_READ, values: [shard, limit] },
-        RelayReadRowSchema
-      );
-      if (rows.length === 0) return { status: 'empty' };
+      const { rows } = await store.drizzle(db => db.execute(relayRead(shard, limit)));
+      const events = rows.map(row => RelayReadRowSchema.parse(row));
+      if (events.length === 0) return { status: 'empty' };
       return {
         status: 'rows',
-        watermarkSeq: rows[0].watermark_seq,
-        rows: rows.map(row => ({
+        watermarkSeq: events[0].watermark_seq,
+        rows: events.map(row => ({
           txid: row.txid,
           id: row.id,
           event: row.event,
@@ -130,20 +134,28 @@ export function identityStoreOutbox(store: IdentityStore): AuditOutbox {
       };
     },
     async advance(shard: number, fromSeq: bigint, to: ShardWatermark): Promise<boolean> {
-      const [row] = await store.rows(
-        {
-          text: ADVANCE_WATERMARK,
-          values: [
-            shard,
-            fromSeq.toString(),
-            to.txid.toString(),
-            to.id.toString(),
-            to.seq.toString(),
-          ],
-        },
-        AdvancedRowSchema
-      );
-      return row?.advanced === true;
+      const watermark = auditRelayWatermarks;
+      return store.transaction(async tx => {
+        const [current] = await tx
+          .select({
+            sequence: watermark.lastSeq,
+            horizon: sql`pg_snapshot_xmin(pg_current_snapshot())::text`,
+          })
+          .from(watermark)
+          .where(eq(watermark.shard, shard))
+          .for('update');
+        if (!current) throw invalidWatermark();
+        if (BigInt(current.sequence) !== fromSeq) return false;
+        if (to.txid >= BigInt(z.string().parse(current.horizon))) throw invalidWatermark();
+
+        // The guard trigger also checks the horizon, exact row count and forward tuple
+        // against the row we hold locked, even for direct SQL and older callers.
+        await tx
+          .update(watermark)
+          .set({ lastTxid: to.txid.toString(), lastId: to.id.toString(), lastSeq: to.seq.toString() })
+          .where(eq(watermark.shard, shard));
+        return true;
+      });
     },
   };
 }

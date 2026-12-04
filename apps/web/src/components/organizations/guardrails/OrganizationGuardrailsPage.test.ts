@@ -12,7 +12,7 @@ import type { OrganizationGuardrailsPage as PageComponent } from './Organization
 
 type GuardrailsResponse = EnkryptGuardrailsConfig & {
   groups: GuardrailGroup[];
-  output_available: boolean;
+  output_available: true;
   invalid_saved_detectors: boolean;
   invalid_saved_output_detectors: boolean;
 };
@@ -111,7 +111,7 @@ jest.mock('./mcp-and-skills/McpSkillGuardrailsSection', () => ({
   McpSkillGuardrailsSection: () => createElement('div', null, 'MCP and skill guardrails'),
 }));
 
-describe('OrganizationGuardrailsPage output availability', () => {
+describe('OrganizationGuardrailsPage', () => {
   let container: HTMLElement;
   let root: Root;
   let cleanup: () => void;
@@ -126,7 +126,7 @@ describe('OrganizationGuardrailsPage output availability', () => {
       detectors: createKiloDefaultEnkryptInputDetectors(),
       output: { enabled: false, detectors: createEmptyEnkryptOutputDetectors() },
       groups: [],
-      output_available: false,
+      output_available: true,
       invalid_saved_detectors: false,
       invalid_saved_output_detectors: false,
     };
@@ -277,23 +277,23 @@ describe('OrganizationGuardrailsPage output availability', () => {
     });
   }
 
-  it('hides output controls but keeps saved-output errors and a recovery path visible', () => {
+  it('shows output controls with the saved-output error and a recovery path', () => {
     mockConfig.output.enabled = true;
     mockConfig.invalid_saved_output_detectors = true;
     render();
 
-    expect(container.textContent).not.toContain('Output guardrails');
+    expect(container.textContent).toContain('Output guardrails');
     expect(container.textContent).toContain("Saved output detector settings can't be read");
     expect(container.textContent).toContain('Responses are withheld');
     expect(container.textContent).toContain(
-      'Contact Kilo support to restore access to output detector settings.'
+      'Choose output detectors below. Your changes save automatically.'
     );
-    expect(container.textContent).not.toContain('Save detector settings');
-    expect(container.querySelectorAll('[role="radiogroup"]')).toHaveLength(2);
+    expect(container.textContent).not.toContain('Contact Kilo support');
+    expect(button('Save detector settings').disabled).toBe(true);
     expect(switchControl('Input guardrails').getAttribute('aria-checked')).toBe('true');
+    expect(switchControl('Output guardrails').getAttribute('aria-checked')).toBe('true');
     expect(checkedChoice('Prompt injection')).toBe('Log only');
     expect(checkedChoice('Policy violation')).toBe('Off');
-    expect(container.textContent).not.toContain('NSFW');
     expect(container.textContent).toContain(
       'If Enkrypt is unavailable, requests are sent unscanned rather than rejected.'
     );
@@ -302,7 +302,6 @@ describe('OrganizationGuardrailsPage output availability', () => {
   });
 
   it('shows input and output guardrails as sections of one Enkrypt AI guardrails card', () => {
-    mockConfig.output_available = true;
     render();
 
     const card = textElement('Enkrypt AI guardrails').closest('.bg-card');
@@ -379,6 +378,7 @@ describe('OrganizationGuardrailsPage output availability', () => {
       enabled: true,
       group_id: support.id,
       detectors: mockConfig.detectors,
+      output: mockConfig.output,
     });
     expect(container.textContent).toContain('All changes saved.');
 
@@ -401,9 +401,8 @@ describe('OrganizationGuardrailsPage output availability', () => {
     expect(groupSelect()).toBeUndefined();
   });
 
-  it('shows and saves output controls and warnings when available, independently of input guardrails', async () => {
+  it('shows and saves output controls and warnings independently of input guardrails', async () => {
     mockConfig.enabled = false;
-    mockConfig.output_available = true;
     mockConfig.output.enabled = true;
     mockConfig.output.detectors.toxicity.enabled = true;
     mockConfig.invalid_saved_output_detectors = true;
@@ -429,84 +428,49 @@ describe('OrganizationGuardrailsPage output availability', () => {
     expect(mockUpdate).toHaveBeenCalledTimes(1);
   });
 
-  it.each(['valid', 'no enabled detector', 'invalid topic', 'legacy action'])(
-    'omits hidden output from debounced input autosaves with %s output settings',
+  it('includes the saved output in debounced input autosaves', async () => {
+    mockConfig.output.enabled = true;
+    mockConfig.output.detectors.toxicity.enabled = true;
+    const savedOutput = structuredClone(mockConfig.output);
+    render();
+
+    act(() => switchControl('Input guardrails').click());
+    await advance(799);
+    expect(mockUpdate).not.toHaveBeenCalled();
+    await advance(1);
+
+    expect(mockUpdate).toHaveBeenCalledTimes(1);
+    expect(mockUpdate).toHaveBeenLastCalledWith({
+      organizationId,
+      enabled: false,
+      group_id: null,
+      detectors: mockConfig.detectors,
+      output: savedOutput,
+    });
+    expect(container.textContent).toContain('All changes saved.');
+    await advance();
+    expect(mockUpdate).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['no enabled detector', 'invalid topic'])(
+    'does not autosave input edits while saved output settings have %s',
     async outputCase => {
       mockConfig.output.enabled = true;
-      if (outputCase === 'valid') mockConfig.output.detectors.toxicity.enabled = true;
       if (outputCase === 'invalid topic') {
         mockConfig.output.detectors.topic_detector.enabled = true;
       }
-      if (outputCase === 'legacy action') {
-        Object.assign(mockConfig.output.detectors.toxicity, {
-          enabled: true,
-          action: 'revise',
-        });
-      }
-      mockConfig.invalid_saved_output_detectors = outputCase !== 'valid';
-      const savedOutput = structuredClone(mockConfig.output);
+      mockConfig.invalid_saved_output_detectors = true;
       render();
 
       act(() => switchControl('Input guardrails').click());
-      await advance(799);
-      expect(mockUpdate).not.toHaveBeenCalled();
-      await advance(1);
-
-      expect(mockUpdate).toHaveBeenCalledTimes(1);
-      expect(mockUpdate).toHaveBeenLastCalledWith({
-        organizationId,
-        enabled: false,
-        group_id: null,
-        detectors: mockConfig.detectors,
-      });
-      expect(mockUpdate.mock.calls[0][0]).not.toHaveProperty('output');
-      expect(mockConfig.output).toEqual(savedOutput);
-      expect(container.textContent).toContain('All changes saved.');
-      expect(container.textContent).not.toContain('Not saved yet.');
       await advance();
-      expect(mockUpdate).toHaveBeenCalledTimes(1);
-    }
-  );
 
-  it.each([false, true])(
-    'stops saving hidden response edits after availability is revoked with input dirty: %s',
-    async editInput => {
-      mockConfig.output_available = true;
-      mockConfig.output.detectors.toxicity.enabled = true;
-      const savedOutput = structuredClone(mockConfig.output);
-      render();
-
-      act(() => {
-        switchControl('Output guardrails').click();
-        if (editInput) switchControl('Input guardrails').click();
-      });
-      await advance(400);
       expect(mockUpdate).not.toHaveBeenCalled();
-
-      mockConfig = { ...mockConfig, output_available: false };
-      act(() => {
-        queryClient.setQueryData(queryKey, mockConfig);
-      });
-      await advance(400);
-      expect(container.textContent).not.toContain('Output guardrails');
-      expect(mockUpdate).toHaveBeenCalledTimes(editInput ? 1 : 0);
-      if (editInput) {
-        expect(mockUpdate).toHaveBeenLastCalledWith({
-          organizationId,
-          enabled: false,
-          group_id: null,
-          detectors: mockConfig.detectors,
-        });
-      }
-      expect(mockConfig.output).toEqual(savedOutput);
-      expect(container.textContent).not.toContain('Saving');
-
-      for (let cycle = 0; cycle < 3; cycle++) await advance();
-      expect(mockUpdate).toHaveBeenCalledTimes(editInput ? 1 : 0);
+      expect(container.textContent).toContain('Not saved yet.');
     }
   );
 
-  it('saves dirty input once when hidden output changes remotely', async () => {
+  it('saves dirty edits once when output changes remotely', async () => {
     render();
     act(() => switchControl('Input guardrails').click());
     await advance(400);
@@ -530,17 +494,15 @@ describe('OrganizationGuardrailsPage output availability', () => {
       enabled: false,
       group_id: null,
       detectors: mockConfig.detectors,
+      output: { enabled: false, detectors: createEmptyEnkryptOutputDetectors() },
     });
-    expect(mockConfig.output).toEqual(remoteOutput);
     expect(container.textContent).toContain('All changes saved.');
     for (let cycle = 0; cycle < 3; cycle++) await advance();
     expect(mockUpdate).toHaveBeenCalledTimes(1);
   });
 
-  it('omits hidden invalid output from input repair saves', async () => {
+  it('includes output in input repair saves', async () => {
     mockConfig.invalid_saved_detectors = true;
-    mockConfig.invalid_saved_output_detectors = true;
-    mockConfig.output.enabled = true;
     render();
 
     expect(button('Save detector settings').disabled).toBe(false);
@@ -553,12 +515,12 @@ describe('OrganizationGuardrailsPage output availability', () => {
       enabled: true,
       group_id: null,
       detectors: mockConfig.detectors,
+      output: mockConfig.output,
     });
     expect(container.textContent).not.toContain("Saved input detector settings can't be read");
   });
 
-  it('keeps failed autosaves paused and omits hidden invalid output on manual retry', async () => {
-    mockConfig.output.enabled = true;
+  it('keeps failed autosaves paused until a manual retry', async () => {
     mockUpdate.mockRejectedValueOnce(new Error('Save unavailable'));
     render();
     act(() => switchControl('Input guardrails').click());
@@ -572,7 +534,7 @@ describe('OrganizationGuardrailsPage output availability', () => {
     await act(async () => button('Try again').click());
     await advance(0);
     expect(mockUpdate).toHaveBeenCalledTimes(2);
-    expect(mockUpdate.mock.calls.every(([input]) => !('output' in input))).toBe(true);
+    expect(mockUpdate.mock.calls.every(([input]) => 'output' in input)).toBe(true);
     expect(container.textContent).toContain('All changes saved.');
   });
 });

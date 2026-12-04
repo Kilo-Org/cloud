@@ -5172,7 +5172,6 @@
     "inputDescription": "Mikaroka ny fampidirana rehetra miaraka amin'ny Enkrypt AI, anisan'izany ny valin'ny fitaovana. Rehefa tsy misy Enkrypt, ny fangatahana dia alefa tsy voakaroka fa tsy nolavina.",
     "outputTitle": "Fefin-tandro fivoahana",
     "outputDescription": "Mikaroka ny valiny miaraka amin'ny Enkrypt AI alohan'ny hahazoan'ny mpikambana azy. Tsy miasa raha tsy velesinao.",
-    "outputUnavailable": "Tsy nampandeha ny fikarohana amin'ny fivoahana ho an'ity fikambanana ity ny Kilo, ka tsy voamarina ny valiny ary tsy misy azo amboarina eto. Mifandraisa amin'ny {{supportEmail}} raha mangataka izany.",
     "detectorsHint": "Ny Sakano dia mandà fangatahana voamarika. Ny Rakitra fotsiny dia manoratra izany fotsiny nefa tsy manemotra ny fangatahana.",
     "detectorsHintOutput": "Ny Sakano dia mahatonga ny valiny voamarika tsy hahomby. Ny Rakitra fotsiny dia manoratra izany fotsiny nefa tsy manemotra ny valiny.",
     "choiceLog": "Rakitra fotsiny",

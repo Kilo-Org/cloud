@@ -5266,7 +5266,6 @@
     "inputDescription": "Scanează fiecare intrare cu Enkrypt AI, inclusiv rezultatele instrumentelor. Când Enkrypt nu este disponibil, cererile sunt trimise nescanate, în loc să fie respinse.",
     "outputTitle": "Bariere de protecție pentru ieșire",
     "outputDescription": "Scanează răspunsurile cu Enkrypt AI înainte ca membrii să le primească. Dezactivat dacă nu îl activați.",
-    "outputUnavailable": "Kilo nu a activat scanarea ieșirii pentru această organizație, așa că răspunsurile nu sunt verificate și nu este nimic de setat aici. Contactează {{supportEmail}} pentru a solicita acest lucru.",
     "detectorsHint": "Blochează respinge o cerere semnalată. Doar jurnalizarea o consemnează fără a întârzia cererea.",
     "detectorsHintOutput": "Blochează face ca un răspuns semnalat să eșueze. Doar jurnalizarea îl consemnează fără a întârzia răspunsul.",
     "choiceLog": "Doar jurnalizare",

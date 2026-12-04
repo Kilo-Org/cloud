@@ -5172,7 +5172,6 @@
     "inputDescription": "Ihlola konke okufakwayo nge-Enkrypt AI, kuhlanganise nemiphumela yamathuluzi. Uma i-Enkrypt AI ingatholakali, izicelo zithunyelwa zingahloliwe esikhundleni sokwenqatshwa.",
     "outputTitle": "Izivikelo zokuphuma",
     "outputDescription": "Ihlola izimpendulo nge-Enkrypt AI ngaphambi kokuba amalungu azithole. Icishiwe ngaphandle uma uyivula.",
-    "outputUnavailable": "I-Kilo ayikazange ivule ukuhlolwa kokuphuma kule nhlangano, ngakho izimpendulo azihlolwa futhi akukho okungalungiswa lapha. Xhumana ne-{{supportEmail}} ukuze ucele lokhu.",
     "detectorsHint": "Ukukhetha Vimba kunqaba isicelo esimakwe. Ukubhala kuphela kubhala isicelo ngaphandle kokusilibazisa.",
     "detectorsHintOutput": "Ukukhetha Vimba kwenza impendulo emakwe yehluleke. Ukubhala kuphela kubhala impendulo ngaphandle kokuyilibazisa.",
     "choiceLog": "Bhala kuphela",

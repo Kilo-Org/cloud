@@ -8077,6 +8077,8 @@ export type CloudAgentRunContainer = {
   allocationId?: string;
   instanceId?: string;
   instanceType?: string;
+  vcpus?: number;
+  memoryGib?: number;
   region?: string;
   imageRef?: string;
   snapshotId?: string;

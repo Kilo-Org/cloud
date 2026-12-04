@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import { AwsRequestError } from '@kilocode/worker-utils/aws-client';
-import { AWS_EC2_TAGS, awsEc2ByocConfigurationSchema } from '@kilocode/worker-utils/aws-ec2';
+import {
+  AWS_EC2_TAGS,
+  awsEc2ByocConfigurationSchema,
+  type AwsEc2InstanceType,
+} from '@kilocode/worker-utils/aws-ec2';
 import type {
   AwsEc2Client,
   AwsEc2Image,
@@ -14,6 +18,7 @@ import {
 } from './aws-ec2-lifecycle.js';
 import { createAwsEc2SnapshotCapture, type AwsEc2SnapshotOperation } from './aws-ec2-snapshot.js';
 import { ProviderStoppedError } from './provider.js';
+import { ProviderLifecycleError } from './provider-failure.js';
 
 const config = awsEc2ByocConfigurationSchema.parse({
   region: 'us-east-1',
@@ -37,7 +42,10 @@ const environmentImage = 'ami-0fedcba9876543210';
 const privateIp = '10.84.1.20';
 const startup = { command: { argv: ['start'] }, env: { GRANT: 'synthetic' } };
 
-function fixture(assertLaunchActive?: () => void) {
+function fixture(
+  assertLaunchActive?: () => void,
+  options: { instanceType?: AwsEc2InstanceType; tierSupported?: boolean } = {}
+) {
   const events: string[] = [];
   const documents = new Map<string, string>();
   let workspace: AwsEc2Workspace | undefined;
@@ -65,36 +73,43 @@ function fixture(assertLaunchActive?: () => void) {
       return volume ? [volume] : [];
     }),
     deleteVolume: vi.fn(async () => {}),
-    runInstance: vi.fn(async (_config: typeof config, generation: string, imageId?: string) => {
-      events.push('run');
-      vm = {
-        accountId: '123456789012',
-        id: instanceId,
-        state: 'running',
-        type: 'm7i.large',
-        imageId: imageId ?? config.imageId,
-        subnetId: config.subnetId,
-        rootDevice: root.device,
-        privateIp,
-        volumes: [root],
-        networkInterfaces: [{ id: 'eni-0123456789abcdef0', publicIp: false, hasIpv6: false }],
-        publicIp: false,
-        securityGroups: [config.securityGroupId],
-        profileArn: undefined,
-        metadata: {
-          endpoint: 'disabled',
-          tokens: 'optional',
-          hopLimit: '1',
-          instanceTags: 'disabled',
-        },
-        tags: new Map([
-          [AWS_EC2_TAGS.installation, config.installation],
-          [AWS_EC2_TAGS.generation, generation],
-        ]),
-      };
-      volumesRemain = true;
-      return vm;
-    }),
+    runInstance: vi.fn(
+      async (
+        _config: typeof config,
+        generation: string,
+        imageId?: string,
+        instanceType: AwsEc2InstanceType = 'm7i.large'
+      ) => {
+        events.push('run');
+        vm = {
+          accountId: '123456789012',
+          id: instanceId,
+          state: 'running',
+          type: instanceType,
+          imageId: imageId ?? config.imageId,
+          subnetId: config.subnetId,
+          rootDevice: root.device,
+          privateIp,
+          volumes: [root],
+          networkInterfaces: [{ id: 'eni-0123456789abcdef0', publicIp: false, hasIpv6: false }],
+          publicIp: false,
+          securityGroups: [config.securityGroupId],
+          profileArn: undefined,
+          metadata: {
+            endpoint: 'disabled',
+            tokens: 'optional',
+            hopLimit: '1',
+            instanceTags: 'disabled',
+          },
+          tags: new Map([
+            [AWS_EC2_TAGS.installation, config.installation],
+            [AWS_EC2_TAGS.generation, generation],
+          ]),
+        };
+        volumesRemain = true;
+        return vm;
+      }
+    ),
     describeVolume,
     start: vi.fn(async () => {
       events.push('start');
@@ -127,6 +142,10 @@ function fixture(assertLaunchActive?: () => void) {
     cleanStopExists: vi.fn(async () => false),
     deleteCleanStop: vi.fn(async () => {}),
   };
+  const assertTierSupport = vi.fn(async () => {
+    if (options.tierSupported === false)
+      throw new ProviderLifecycleError('byoc_aws_stack_outdated');
+  });
   const deps = {
     sandboxId: 'sbx_test',
     assertLaunchActive,
@@ -140,7 +159,8 @@ function fixture(assertLaunchActive?: () => void) {
       },
     },
     configuration: async () => config,
-    runtime: async () => ({ ec2, objects }),
+    runtime: async () => ({ ec2, objects, assertTierSupport }),
+    ...(options.instanceType === undefined ? {} : { instanceType: options.instanceType }),
     egress,
     now: () => now,
   };
@@ -153,6 +173,7 @@ function fixture(assertLaunchActive?: () => void) {
     egress,
     objects,
     documents,
+    assertTierSupport,
     advanceTime: (ms: number) => {
       now += ms;
     },
@@ -193,6 +214,58 @@ describe('EC2 retained workspace lifecycle', () => {
     expect(await f.controller.destroy(f.workspace().generation)).toBe('ready');
   });
 
+  it('launches a pinned size and checks tier support before RunInstances', async () => {
+    const f = fixture(undefined, { instanceType: 'c7i.xlarge' });
+    const ref = await f.controller.reserve(firstAllocation);
+    expect(await f.controller.launch(ref, startup, 5000)).toEqual({ startSource: 'image' });
+    expect(f.assertTierSupport).toHaveBeenCalledWith('c7i.xlarge', expect.any(Number));
+    expect(f.ec2.runInstance).toHaveBeenCalledWith(
+      config,
+      expect.any(String),
+      undefined,
+      'c7i.xlarge'
+    );
+  });
+
+  it('fails before RunInstances when the stack does not declare size tier support', async () => {
+    const f = fixture(undefined, { instanceType: 'c7i.xlarge', tierSupported: false });
+    const ref = await f.controller.reserve(firstAllocation);
+    await expect(f.controller.launch(ref, startup, 5000)).rejects.toMatchObject({
+      reason: 'byoc_aws_stack_outdated',
+    });
+    expect(f.assertTierSupport).toHaveBeenCalledWith('c7i.xlarge', expect.any(Number));
+    expect(f.ec2.runInstance).not.toHaveBeenCalled();
+  });
+
+  it('keeps a legacy configuration on the template default without reading tier support', async () => {
+    const f = fixture();
+    const ref = await f.controller.reserve(firstAllocation);
+    await f.controller.launch(ref, startup, 5000);
+    expect(f.assertTierSupport).not.toHaveBeenCalled();
+    expect(f.ec2.runInstance).toHaveBeenCalledWith(
+      config,
+      expect.any(String),
+      undefined,
+      'm7i.large'
+    );
+  });
+
+  it('keeps the pinned size for a retained workspace across a controller restart', async () => {
+    const f = fixture(undefined, { instanceType: 'c7i.xlarge' });
+    const ref = await f.controller.reserve(firstAllocation);
+    await f.controller.launch(ref, startup, 5000);
+    await f.controller.confirmAdmission(ref);
+    f.state('stopped');
+    expect(await f.controller.stop(firstAllocation)).toBe('ready');
+    const controller = f.restartController();
+    expect(await controller.hasRetainedWorkspace()).toBe(true);
+    const wakeRef = await controller.reserve(nextAllocation);
+    await controller.launch(wakeRef, startup, 5000);
+    expect(f.ec2.runInstance).toHaveBeenCalledTimes(1);
+    expect(f.ec2.start).toHaveBeenCalled();
+    expect(await controller.stop(firstAllocation)).toBe('ready');
+  });
+
   it('resumes the retained disk after a confirmed idle stop and issues a fresh launch document', async () => {
     const f = fixture();
     const ref = await f.controller.reserve(firstAllocation, environmentImage);
@@ -201,7 +274,8 @@ describe('EC2 retained workspace lifecycle', () => {
     expect(f.ec2.runInstance).toHaveBeenCalledWith(
       config,
       f.workspace().generation,
-      environmentImage
+      environmentImage,
+      'm7i.large'
     );
     expect(f.workspace()).toMatchObject({ privateIp, rootVolume: root.id });
     const firstKey = awsEc2LaunchKey(f.workspace());

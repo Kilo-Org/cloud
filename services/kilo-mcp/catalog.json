@@ -8906,7 +8906,12 @@
                         },
                         "instanceType": {
                           "type": "string",
-                          "const": "m7i.large"
+                          "enum": [
+                            "m7i.large",
+                            "c7i.large",
+                            "c7i.xlarge",
+                            "m7i.xlarge"
+                          ]
                         }
                       },
                       "required": [
@@ -8994,7 +8999,10 @@
                     "cloudflare-containers-standard-4",
                     "vercel-small",
                     "vercel-large",
-                    "aws-ec2-8g"
+                    "aws-ec2-4g",
+                    "aws-ec2-8g",
+                    "aws-ec2-8g-4vcpu",
+                    "aws-ec2-16g"
                   ]
                 }
               ]
@@ -9695,7 +9703,12 @@
                         },
                         "instanceType": {
                           "type": "string",
-                          "const": "m7i.large"
+                          "enum": [
+                            "m7i.large",
+                            "c7i.large",
+                            "c7i.xlarge",
+                            "m7i.xlarge"
+                          ]
                         }
                       },
                       "required": [
@@ -9783,7 +9796,10 @@
                     "cloudflare-containers-standard-4",
                     "vercel-small",
                     "vercel-large",
-                    "aws-ec2-8g"
+                    "aws-ec2-4g",
+                    "aws-ec2-8g",
+                    "aws-ec2-8g-4vcpu",
+                    "aws-ec2-16g"
                   ]
                 }
               ]
@@ -11136,7 +11152,10 @@
                 "cloudflare-containers-standard-4",
                 "vercel-small",
                 "vercel-large",
-                "aws-ec2-8g"
+                "aws-ec2-4g",
+                "aws-ec2-8g",
+                "aws-ec2-8g-4vcpu",
+                "aws-ec2-16g"
               ]
             },
             {
@@ -11236,7 +11255,10 @@
                 "cloudflare-containers-standard-4",
                 "vercel-small",
                 "vercel-large",
-                "aws-ec2-8g"
+                "aws-ec2-4g",
+                "aws-ec2-8g",
+                "aws-ec2-8g-4vcpu",
+                "aws-ec2-16g"
               ]
             },
             {
@@ -11750,7 +11772,10 @@
                 "cloudflare-containers-standard-4",
                 "vercel-small",
                 "vercel-large",
-                "aws-ec2-8g"
+                "aws-ec2-4g",
+                "aws-ec2-8g",
+                "aws-ec2-8g-4vcpu",
+                "aws-ec2-16g"
               ]
             },
             {
@@ -12952,7 +12977,10 @@
                 "cloudflare-containers-standard-4",
                 "vercel-small",
                 "vercel-large",
-                "aws-ec2-8g"
+                "aws-ec2-4g",
+                "aws-ec2-8g",
+                "aws-ec2-8g-4vcpu",
+                "aws-ec2-16g"
               ]
             },
             {
@@ -22594,7 +22622,12 @@
                             },
                             "instanceType": {
                               "type": "string",
-                              "const": "m7i.large"
+                              "enum": [
+                                "m7i.large",
+                                "c7i.large",
+                                "c7i.xlarge",
+                                "m7i.xlarge"
+                              ]
                             }
                           },
                           "required": [
@@ -22682,7 +22715,10 @@
                         "cloudflare-containers-standard-4",
                         "vercel-small",
                         "vercel-large",
-                        "aws-ec2-8g"
+                        "aws-ec2-4g",
+                        "aws-ec2-8g",
+                        "aws-ec2-8g-4vcpu",
+                        "aws-ec2-16g"
                       ]
                     }
                   ]
@@ -23389,7 +23425,12 @@
                             },
                             "instanceType": {
                               "type": "string",
-                              "const": "m7i.large"
+                              "enum": [
+                                "m7i.large",
+                                "c7i.large",
+                                "c7i.xlarge",
+                                "m7i.xlarge"
+                              ]
                             }
                           },
                           "required": [
@@ -23477,7 +23518,10 @@
                         "cloudflare-containers-standard-4",
                         "vercel-small",
                         "vercel-large",
-                        "aws-ec2-8g"
+                        "aws-ec2-4g",
+                        "aws-ec2-8g",
+                        "aws-ec2-8g-4vcpu",
+                        "aws-ec2-16g"
                       ]
                     }
                   ]
@@ -42794,7 +42838,10 @@
             "cloudflare-containers-standard-4",
             "vercel-small",
             "vercel-large",
-            "aws-ec2-8g"
+            "aws-ec2-4g",
+            "aws-ec2-8g",
+            "aws-ec2-8g-4vcpu",
+            "aws-ec2-16g"
           ]
         },
         "environmentId": {
@@ -43213,7 +43260,10 @@
                 "cloudflare-containers-standard-4",
                 "vercel-small",
                 "vercel-large",
-                "aws-ec2-8g"
+                "aws-ec2-4g",
+                "aws-ec2-8g",
+                "aws-ec2-8g-4vcpu",
+                "aws-ec2-16g"
               ]
             },
             {

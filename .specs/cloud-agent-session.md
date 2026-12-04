@@ -810,7 +810,12 @@ are not a complete recovery mechanism. Exact recovery limits are documented in
    locally invent `sleeping`; new authoritative evidence is required.
 9. Details MUST group the current text status, runtime information, and known
    lifecycle timing. Runtime information MUST identify the provider and bounded
-   sandbox type using plain-language labels. Hover, click, and touch MUST show
+   sandbox type using plain-language labels. For an AWS sandbox, runtime
+   information MUST also show the fixed instance type and its capacity from the
+   approved set: 2 vCPU · 4 GiB, 2 vCPU · 8 GiB, 4 vCPU · 8 GiB, or
+   4 vCPU · 16 GiB. The instance type identifies the AWS machine, so an AWS
+   sandbox MUST NOT show a separate `Sandbox type` row. No other value is shown.
+   Hover, click, and touch MUST show
    the same popup, including a Debug section collapsed by default with labeled
    control-plane mode and reported CLI/wrapper versions. Hover MUST NOT move
    keyboard focus. Moving into the popup MUST keep it open; clicking the trigger

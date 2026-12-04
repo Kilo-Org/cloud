@@ -1545,4 +1545,34 @@ describe('SandboxSessionV2 queued status check', () => {
     expect(peer.deliverCalls).toHaveLength(0);
     expect(await recoveryAt(stub)).toBeUndefined();
   });
+
+  it('shows the actionable stack update copy before and after settlement', async () => {
+    const { stub, peer } = await setup();
+    peer.prepareView = peer.view('preparing');
+    await stub.send(prompt('m1'));
+    const attemptId = peer.attemptId;
+    peer.statusViews.push({ state: 'failed', attemptId, reason: 'byoc_aws_stack_outdated' });
+    await stub.onRoute({ state: 'failed', attemptId, reason: 'byoc_aws_stack_outdated' });
+
+    const copy =
+      'The AWS stack needs an update before this sandbox can start. Update the existing CloudFormation stack, then try again.';
+    expect(await latestCloudStatus(stub)).toEqual({ type: 'error', message: copy });
+    await expect(freshConnectedSnapshot(stub)).resolves.toMatchObject({
+      cloudStatus: { type: 'error', message: copy },
+    });
+
+    const preparation = await runInDurableObject(stub, instance =>
+      readPreparationAttempt(
+        (instance as unknown as { eventQueries: Parameters<typeof readPreparationAttempt>[0] })
+          .eventQueries,
+        attemptId
+      )
+    );
+    expect(preparation).toMatchObject({ status: 'failed', safeError: copy });
+    // The stored message keeps the machine reason for telemetry and settled consumers.
+    expect((await rows(stub))[0]).toMatchObject({
+      state: 'failed',
+      reason: 'byoc_aws_stack_outdated',
+    });
+  });
 });

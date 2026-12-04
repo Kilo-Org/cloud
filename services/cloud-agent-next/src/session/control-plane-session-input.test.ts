@@ -6,6 +6,7 @@ import {
   buildControlPlaneMessagePayload,
   buildControlPlaneRegisterInput,
   buildControlPlanePromptPayload,
+  buildControlPlaneSandboxSelection,
 } from './control-plane-session-input.js';
 import { buildControlPlaneSessionRegistration } from '../control-plane/session/registration.js';
 import { controlPlaneSandboxSelectionSchema } from '../control-plane/session/sandbox-selection.js';
@@ -501,5 +502,38 @@ describe('buildControlPlaneCreateInput', () => {
 
     expect(input.metadata.agent?.model).toBe(FULL_MODEL);
     expect(input.message.agent.model).toBe('fake-deterministic');
+  });
+});
+
+describe('buildControlPlaneSandboxSelection AWS size', () => {
+  function metadataFor(allocation: 'aws-ec2-8g' | 'aws-ec2-8g-4vcpu' | 'aws-ec2-16g') {
+    return {
+      workspace: {
+        sandboxProvider: 'aws-ec2',
+        sandboxAllocation: allocation,
+        sandboxProviderBinding: {
+          kind: 'aws-ec2',
+          source: { kind: 'byoc', userId: 'user-1', credentialId: 'cred-1' },
+        },
+      },
+    } as unknown as SessionMetadata;
+  }
+
+  const selection = (allocation: 'aws-ec2-8g' | 'aws-ec2-8g-4vcpu' | 'aws-ec2-16g') =>
+    buildControlPlaneSandboxSelection(metadataFor(allocation), {} as Env, 'sbx-test' as never);
+
+  it('omits the legacy template default so a stored selection and a retry agree', () => {
+    expect(selection('aws-ec2-8g').configuration).toEqual({ provider: 'aws-ec2' });
+  });
+
+  it('pins a non-default size', () => {
+    expect(selection('aws-ec2-8g-4vcpu').configuration).toEqual({
+      provider: 'aws-ec2',
+      instanceType: 'c7i.xlarge',
+    });
+    expect(selection('aws-ec2-16g').configuration).toEqual({
+      provider: 'aws-ec2',
+      instanceType: 'm7i.xlarge',
+    });
   });
 });

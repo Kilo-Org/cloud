@@ -384,6 +384,7 @@ export async function handleLlmProxyRequest(
     request: requestBodyParsed,
     requestBodyText,
     autoDecisionToken,
+    publicModelsOnly,
     ipAddress,
     headers,
     providerHints: autoRoutingProviderHints,

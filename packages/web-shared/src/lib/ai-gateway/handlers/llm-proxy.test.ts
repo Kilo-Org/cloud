@@ -996,6 +996,80 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
       });
     });
 
+    it('refuses an Organization Auto private router for CIMD before lookup or dispatch', async () => {
+      await runWithDualMode(async () => {
+        const organizationId = randomUUID();
+        const pick = 'openai/gpt-4o';
+        const router: CustomRouterDefinition = {
+          id: randomUUID(),
+          ownerType: 'org',
+          ownerId: organizationId,
+          slug: 'fixture-private',
+          name: 'Private fixture',
+          baseRouter: 'efficient',
+          mode: 'best_accuracy',
+          entries: [{ kind: 'gateway', model: pick }],
+          defaultEntryKey: `gateway:${pick}`,
+        };
+        const autoModel = 'kilo-auto/org';
+        mockedGetBalanceAndOrgSettings.mockResolvedValue({
+          balance: 1000,
+          plan: 'enterprise',
+          settings: {
+            default_model: autoModel,
+            org_auto_model: {
+              routes: { code: 'kilo-auto/custom/org/fixture-private' },
+              fallback_model: 'kilo-auto/balanced',
+            },
+          },
+        });
+        mockedFindCustomRouter.mockResolvedValueOnce(router);
+        mockedFindDecisionPool.mockResolvedValueOnce({ router, aliasTargets: new Map() });
+        mockedFetchCustomRouterDecision.mockResolvedValueOnce({
+          kind: 'ok',
+          decision: {
+            model: pick,
+            entry: { kind: 'gateway', model: pick },
+            taskType: 'implementation',
+            subtaskType: 'feature_development',
+            source: 'benchmark',
+            tableVersion: 'fixture',
+            sticky: false,
+          },
+          costUsd: 0,
+        });
+        const { applyResolvedAutoModel: resolveAuto } = jest.requireActual<
+          typeof AutoModelResolution
+        >('@kilocode/web-shared/lib/ai-gateway/auto-model/resolution');
+        await mockedApplyResolvedAutoModel.withImplementation(resolveAuto, async () => {
+          const send = async (client_id: string) => {
+            const bearer = await fixture.token({ ...target, sub: user.id, client_id });
+            return handleLlmProxyRequest(
+              makeRequest(makeBody(autoModel), {
+                authorization: `Bearer ${bearer}`,
+                'x-kilocode-organizationid': organizationId,
+                'x-kilocode-mode': 'code',
+              })
+            );
+          };
+          const restricted = await send('https://client.example.com/oauth/client.json');
+          expect(restricted.status).toBe(404);
+          await expect(restricted.json()).resolves.toMatchObject({
+            error: { code: 'router_not_found' },
+          });
+          expect(mockedFindCustomRouter).not.toHaveBeenCalled();
+          expect(mockedFindDecisionPool).not.toHaveBeenCalled();
+          expect(mockedFetchCustomRouterDecision).not.toHaveBeenCalled();
+          expect(mockedFetchEfficientAutoDecision).not.toHaveBeenCalled();
+          expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+
+          expect((await send('kilo-cli')).status).toBe(200);
+          expect(mockedFetchCustomRouterDecision).toHaveBeenCalledTimes(1);
+          expect(mockedUpstreamRequest.mock.calls[0]?.[0].body.model).toBe(pick);
+        });
+      });
+    });
+
     it('checks the balance and charges personal delegated inference to the subject', async () => {
       await runWithDualMode(async () => {
         mockedGetProvider.mockResolvedValue(

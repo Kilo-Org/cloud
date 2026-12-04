@@ -220,12 +220,17 @@ describe('utsSignInEntry', () => {
     expect(await utsSignInEntry('kilo-signin-bucket=5', false)).toEqual({
       surface: 'uts',
       internal: false,
+      alreadySignedIn: false,
     });
   });
 
   test('marks the stage-0 opt-in as the internal entry', async () => {
     flagValue.mockResolvedValue('internal');
-    expect(await utsSignInEntry(null, true)).toEqual({ surface: 'uts', internal: true });
+    expect(await utsSignInEntry(null, true)).toEqual({
+      surface: 'uts',
+      internal: true,
+      alreadySignedIn: false,
+    });
     expect(await utsSignInEntry(null, false)).toEqual({ surface: 'nextauth' });
   });
 });
@@ -365,58 +370,79 @@ describe('startIsAdmitted', () => {
     'kilo-web-authority-0f0e0d0c-0000-4000-8000-000000000000=credential';
   const bareSession = 'a=b; kilo-web-session=credential; c=d';
 
-  test('at off, a scoped UTS family or a bare session admits; a NextAuth scoped family does not', async () => {
-    const stage = { kind: 'off' } as const;
-    readAuthority.mockResolvedValue(authority('uts'));
-    await expect(startIsAdmitted(stage, { cookieHeader: scoped, optIn: false })).resolves.toBe(
-      true
-    );
-    readAuthority.mockResolvedValue(authority('nextauth'));
-    await expect(startIsAdmitted(stage, { cookieHeader: scoped, optIn: false })).resolves.toBe(
-      false
-    );
-    await expect(startIsAdmitted(stage, { cookieHeader: null, optIn: true })).resolves.toBe(false);
-    await expect(startIsAdmitted(stage, { cookieHeader: bareSession, optIn: false })).resolves.toBe(
-      true
-    );
+  test('at off/invalid only an explicit reauth starts an established UTS browser', async () => {
+    for (const stage of [{ kind: 'off' } as const, { kind: 'invalid' } as const]) {
+      readAuthority.mockResolvedValue(authority('uts'));
+      await expect(
+        startIsAdmitted(stage, { cookieHeader: scoped, optIn: false }, false)
+      ).resolves.toBe(false);
+      await expect(
+        startIsAdmitted(stage, { cookieHeader: scoped, optIn: false }, true)
+      ).resolves.toBe(true);
+      readAuthority.mockResolvedValue(authority('nextauth'));
+      await expect(
+        startIsAdmitted(stage, { cookieHeader: scoped, optIn: false }, true)
+      ).resolves.toBe(false);
+      await expect(
+        startIsAdmitted(stage, { cookieHeader: bareSession, optIn: false }, false)
+      ).resolves.toBe(false);
+      await expect(
+        startIsAdmitted(stage, { cookieHeader: bareSession, optIn: false }, true)
+      ).resolves.toBe(true);
+      await expect(
+        startIsAdmitted(stage, { cookieHeader: null, optIn: true }, true)
+      ).resolves.toBe(false);
+    }
   });
 
-  test('at internal, the opt-in, a scoped UTS family or a bare session admits', async () => {
+  test('at internal, the opt-in or any verified UTS browser admits', async () => {
     const stage = { kind: 'internal' } as const;
     readAuthority.mockResolvedValue(authority('nextauth'));
-    await expect(startIsAdmitted(stage, { cookieHeader: scoped, optIn: false })).resolves.toBe(
-      false
-    );
-    await expect(startIsAdmitted(stage, { cookieHeader: scoped, optIn: true })).resolves.toBe(true);
-    await expect(startIsAdmitted(stage, { cookieHeader: null, optIn: true })).resolves.toBe(true);
+    await expect(
+      startIsAdmitted(stage, { cookieHeader: scoped, optIn: false }, false)
+    ).resolves.toBe(false);
+    await expect(
+      startIsAdmitted(stage, { cookieHeader: scoped, optIn: true }, false)
+    ).resolves.toBe(true);
+    await expect(
+      startIsAdmitted(stage, { cookieHeader: null, optIn: true }, false)
+    ).resolves.toBe(true);
     readAuthority.mockResolvedValue(authority('uts'));
-    await expect(startIsAdmitted(stage, { cookieHeader: scoped, optIn: false })).resolves.toBe(
-      true
-    );
-    await expect(startIsAdmitted(stage, { cookieHeader: bareSession, optIn: false })).resolves.toBe(
-      true
-    );
+    await expect(
+      startIsAdmitted(stage, { cookieHeader: scoped, optIn: false }, false)
+    ).resolves.toBe(true);
+    await expect(
+      startIsAdmitted(stage, { cookieHeader: bareSession, optIn: false }, false)
+    ).resolves.toBe(true);
   });
 
   test('at a percentage stage, the cohort or a verified UTS browser admits, nothing else', async () => {
     const stage = { kind: 'percent', percent: 10 } as const;
     await expect(
-      startIsAdmitted(stage, { cookieHeader: 'kilo-signin-bucket=5', optIn: false })
+      startIsAdmitted(stage, { cookieHeader: 'kilo-signin-bucket=5', optIn: false }, false)
     ).resolves.toBe(true);
     readAuthority.mockResolvedValue(authority('nextauth'));
     await expect(
-      startIsAdmitted(stage, { cookieHeader: `${scoped}; kilo-signin-bucket=50`, optIn: false })
+      startIsAdmitted(
+        stage,
+        { cookieHeader: `${scoped}; kilo-signin-bucket=50`, optIn: false },
+        false
+      )
     ).resolves.toBe(false);
     readAuthority.mockResolvedValue(authority('uts'));
     await expect(
-      startIsAdmitted(stage, { cookieHeader: `${scoped}; kilo-signin-bucket=50`, optIn: false })
+      startIsAdmitted(
+        stage,
+        { cookieHeader: `${scoped}; kilo-signin-bucket=50`, optIn: false },
+        false
+      )
     ).resolves.toBe(true);
   });
 
   test('an unavailable authority read never admits a scoped marker', async () => {
     readAuthority.mockResolvedValue({ kind: 'unavailable' });
     await expect(
-      startIsAdmitted({ kind: 'off' }, { cookieHeader: scoped, optIn: false })
+      startIsAdmitted({ kind: 'off' }, { cookieHeader: scoped, optIn: false }, true)
     ).resolves.toBe(false);
   });
 });
@@ -436,20 +462,28 @@ describe('utsSignInEntry verified family', () => {
     await expect(utsSignInEntry(scoped, true)).resolves.toEqual({
       surface: 'uts',
       internal: true,
+      alreadySignedIn: false,
     });
   });
 
-  test('a scoped UTS browser stays UTS at off and at internal without the opt-in', async () => {
+  test('a scoped UTS browser is already signed in at off and at internal without the opt-in', async () => {
     readAuthority.mockResolvedValue(authority('uts'));
     flagValue.mockResolvedValue('off');
     await expect(utsSignInEntry(scoped, false)).resolves.toEqual({
       surface: 'uts',
       internal: false,
+      alreadySignedIn: true,
     });
     flagValue.mockResolvedValue('internal');
     await expect(utsSignInEntry(scoped, false)).resolves.toEqual({
       surface: 'uts',
       internal: false,
+      alreadySignedIn: true,
+    });
+    await expect(utsSignInEntry(scoped, true)).resolves.toEqual({
+      surface: 'uts',
+      internal: false,
+      alreadySignedIn: false,
     });
   });
 });

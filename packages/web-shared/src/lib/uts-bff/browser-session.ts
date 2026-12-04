@@ -503,7 +503,7 @@ export type BrowserCallbackOutcome =
        * predecessor session was touched (the decision runs before any irreversible prior end).
        */
       kind: 'stage_refused';
-      userId: string;
+      userId?: string;
       setCookies: string[];
     };
 
@@ -570,10 +570,17 @@ export async function completeBrowserSignIn(
     | { kind: 'stale' }
   >,
   /**
+   * Consulted after the reservation and before the code exchange. UTS rotates the existing
+   * session's handle at exchange, so a refusal for an established session must happen here. A
+   * false answer returns `stage_refused` and UTS is never called.
+   */
+  beforeExchange?: (
+    context: { kind: 'reauth'; subject: string } | { kind: 'fresh' }
+  ) => Promise<boolean>,
+  /**
    * Consulted after the app admits the subject and before any irreversible predecessor end. A
    * false answer ends only the fresh handle and returns `stage_refused`; the browser's existing
-   * session is untouched. A reauth (`reauth` true) is always admitted so a rollback cannot sign a
-   * live UTS browser out.
+   * session is untouched.
    */
   beforePriorEnd?: (session: BrowserSession, reauth: boolean) => Promise<boolean>
 ): Promise<BrowserCallbackOutcome> {
@@ -641,6 +648,21 @@ export async function completeBrowserSignIn(
   const reauthSubject = reservation?.reauthSubject;
   if ((recoveryRequest === undefined) !== (reauthSubject === undefined))
     return restart('stale_authority');
+
+  if (beforeExchange !== undefined) {
+    const admitted = await beforeExchange(
+      reauthSubject === undefined ? { kind: 'fresh' } : { kind: 'reauth', subject: reauthSubject }
+    );
+    if (!admitted) {
+      // UTS is never called: the established session and its scoped cookie stay exactly as they
+      // were, and only the pending transaction cookie is cleared.
+      return {
+        kind: 'stage_refused',
+        ...(reauthSubject === undefined ? {} : { userId: reauthSubject }),
+        setCookies: [clearTransaction],
+      };
+    }
+  }
 
   const exchange = await setup.client.exchangeCode({
     code,

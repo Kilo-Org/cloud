@@ -300,12 +300,12 @@ describe('completeBrowserSignIn', () => {
     expect((await readBrowserSession(setup, prior.sessionCookie)).status).toBe('active');
   });
 
-  test('a beforePriorEnd refusal ends only the fresh handle and leaves the prior session live', async () => {
+  test('a beforeExchange refusal keeps the established session and never calls UTS', async () => {
     const prior = await signIn();
     const signed = await startBrowserRecovery(setup, '/profile');
     if (signed === null) throw new Error('expected a signed recovery start');
     const pending = pendingOf(signed);
-    let seenReauth = false;
+    const callsBefore = uts.calls.length;
     const outcome = await completeBrowserSignIn(
       setup,
       callbackRequest({
@@ -319,14 +319,29 @@ describe('completeBrowserSignIn', () => {
         scoped: true,
         reauthSubject: SUBJECT,
       }),
-      // The callback's policy always admits a reauth; a false answer here proves the decision runs
-      // before the predecessor end, so a refusal can never sign the existing session out.
-      async (_session, reauth) => {
-        seenReauth = reauth;
-        return false;
-      }
+      // A rollback after the flow started refuses before the exchange, which is what rotates the
+      // old handle inside UTS.
+      async () => false
     );
-    expect(seenReauth).toBe(true);
+    expect(outcome).toMatchObject({ kind: 'stage_refused', userId: SUBJECT });
+    expect(uts.calls.length).toBe(callsBefore);
+    expect((await readBrowserSession(setup, prior.sessionCookie)).status).toBe('active');
+  });
+
+  test('a post-exchange refusal of a fresh sign-in leaves the prior session live', async () => {
+    const prior = await signIn();
+    const pending = start();
+    const outcome = await completeBrowserSignIn(
+      setup,
+      callbackRequest({
+        requestUrl: callbackUrl({ code: codeFor(pending), state: pending.state, iss: uts.issuer }),
+        cookieHeader: `${pending.cookieHeader}; ${prior.sessionCookie}`,
+      }),
+      admitAll,
+      async () => ({ kind: 'ready', priorCookieHeader: prior.sessionCookie, scoped: true }),
+      undefined,
+      async () => false
+    );
     expect(outcome).toMatchObject({ kind: 'stage_refused', userId: SUBJECT });
     expect((await readBrowserSession(setup, prior.sessionCookie)).status).toBe('active');
   });

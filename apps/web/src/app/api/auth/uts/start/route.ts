@@ -13,9 +13,12 @@ import { signInRoutingHint } from '@kilocode/web-shared/lib/uts-bff/browser-sign
 import { SIGNIN_BUCKET_HEADER } from '@kilocode/web-shared/lib/uts-bff/browser-signin-bucket';
 import {
   hasVerifiedUtsBrowser,
+  internalAccountEligible,
   readBrowserSignInStage,
   startIsAdmitted,
+  type BrowserSignInStage,
 } from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
+import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { isSameOriginNavigation } from '@/lib/auth/same-origin';
 import { credentialSessionRef } from '@kilocode/web-shared/lib/uts-bff/credential-issuer';
 import {
@@ -121,25 +124,32 @@ async function setupUnavailable(reauth: readonly string[]): Promise<Response> {
  * `off`/unavailable no new UTS issuance happens for anyone without a live session. A 404 is
  * today's "not selected" answer; an invalid stage answers 503.
  */
-async function admissionRefusal(request: NextRequest): Promise<Response | null> {
-  const stage = await readBrowserSignInStage();
+async function admissionRefusal(
+  request: NextRequest,
+  stage: BrowserSignInStage
+): Promise<Response | null> {
   const cookieHeader = request.headers.get('cookie');
+  const params = request.nextUrl.searchParams;
+  const explicitReauth = params.getAll('reauth').length > 0;
   if (stage.kind === 'invalid') {
-    // A genuine UTS browser (a reauth, or a live session) is admitted even when the flag is broken;
-    // everyone else gets a retryable 503, never a new UTS issuance.
-    return (await hasVerifiedUtsBrowser(cookieHeader))
+    // A genuine UTS reauth is admitted even when the flag is broken; everyone else gets a
+    // retryable 503, never a new UTS issuance.
+    return explicitReauth && (await hasVerifiedUtsBrowser(cookieHeader))
       ? null
       : browserSessionResponse({
           status: 503,
           text: 'A new sign-in is unavailable. Your current session has not ended.',
         });
   }
-  const params = request.nextUrl.searchParams;
-  const admitted = await startIsAdmitted(stage, {
-    cookieHeader,
-    bucketHeader: request.headers.get(SIGNIN_BUCKET_HEADER),
-    optIn: single(params, 'entry') === 'internal',
-  });
+  const admitted = await startIsAdmitted(
+    stage,
+    {
+      cookieHeader,
+      bucketHeader: request.headers.get(SIGNIN_BUCKET_HEADER),
+      optIn: single(params, 'entry') === 'internal',
+    },
+    explicitReauth
+  );
   return admitted ? null : browserSessionResponse({ status: 404 });
 }
 
@@ -168,9 +178,10 @@ export async function GET(request: NextRequest): Promise<Response> {
     }
     return continuePage(setup, request.nextUrl.searchParams);
   }
-  const refused = await admissionRefusal(request);
+  const stage = await readBrowserSignInStage();
+  const refused = await admissionRefusal(request, stage);
   if (refused !== null) return refused;
-  return startSignIn(request, setup);
+  return startSignIn(request, setup, stage);
 }
 
 /** The Continue page's fresh start: a same-origin form submission, validated by `Origin`. */
@@ -181,12 +192,17 @@ export async function POST(request: NextRequest): Promise<Response> {
   if (!isAppOriginSubmission(setup, request)) {
     return browserSessionResponse({ status: 403, text: 'Start the sign-in from the app.' });
   }
-  const refused = await admissionRefusal(request);
+  const stage = await readBrowserSignInStage();
+  const refused = await admissionRefusal(request, stage);
   if (refused !== null) return refused;
-  return startSignIn(request, setup);
+  return startSignIn(request, setup, stage);
 }
 
-async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Promise<Response> {
+async function startSignIn(
+  request: NextRequest,
+  setup: BrowserSessionSetup,
+  stage: BrowserSignInStage
+): Promise<Response> {
   const params = request.nextUrl.searchParams;
   const reauth = params.getAll('reauth');
   const hint = requestedHint(params) ?? undefined;
@@ -220,6 +236,22 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
         text: 'Your sign-in has changed. Reload the account page.',
         setCookies: expiryCookies,
       });
+    }
+    // At internal a reauth needs the existing session's account to be an internal tester; refuse
+    // before any flow starts, so the browser's current session and scoped cookie stay intact.
+    if (reauth.length > 0 && stage.kind === 'internal') {
+      const userId =
+        selected.kind === 'current' && selected.authority.family === 'uts'
+          ? selected.authority.user_id
+          : null;
+      const user = userId === null ? null : ((await findUserById(userId)) ?? null);
+      if (!(await internalAccountEligible(user))) {
+        return browserSessionResponse({
+          status: 403,
+          text: 'This account cannot start a new sign-in. Your current session has not ended.',
+          setCookies: expiryCookies,
+        });
+      }
     }
     const recover =
       selected.kind === 'recoverable' ||

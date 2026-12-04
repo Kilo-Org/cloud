@@ -191,11 +191,20 @@ export async function GET(request: NextRequest): Promise<Response> {
     request,
     undefined,
     reserve,
+    async context => {
+      // Every refusal for an established session happens before the exchange: UTS rotates the
+      // old handle there. At off/invalid only an explicit reauth proceeds; at internal a reauth
+      // must be an internal tester. A fresh sign-in is checked after the exchange (fresh handle).
+      if (stage.kind === 'off' || stage.kind === 'invalid') return context.kind === 'reauth';
+      if (stage.kind === 'internal' && context.kind === 'reauth') {
+        const account = (await findUserById(context.subject)) ?? null;
+        return utsCallbackMayPublish(stage, account, true);
+      }
+      return true;
+    },
     async (session, reauth) => {
       const account =
-        stage.kind === 'internal'
-          ? ((await findUserById(session.subject)) ?? null)
-          : null;
+        stage.kind === 'internal' ? ((await findUserById(session.subject)) ?? null) : null;
       return utsCallbackMayPublish(stage, account, reauth);
     }
   ).catch(() => ({

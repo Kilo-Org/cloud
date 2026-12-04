@@ -84,6 +84,12 @@ export default async function SignInPage({
     headersList.get(SIGNIN_BUCKET_HEADER)
   );
   if (entry.surface === 'nextauth') return NextAuthSignInPage({ searchParams });
+  // A browser that already holds a verified UTS session is signed in; the sign-in page must not
+  // start a new flow (its exchange rotates the session handle). An explicit reauth or the stage-0
+  // opt-in is the exception.
+  if (entry.alreadySignedIn && params.reauth === undefined && params.uts !== '1') {
+    redirect(getSignInCallbackUrl(params));
+  }
 
   const hint = signInRoutingHintFromSearch(params);
   const startPath = utsStartPath(params, entry.internal, hint);

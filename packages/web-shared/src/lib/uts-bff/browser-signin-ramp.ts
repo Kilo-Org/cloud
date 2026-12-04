@@ -43,7 +43,9 @@ export type BrowserSignInStage =
  * What a browser's sign-in entry asks for. One union, so a caller can never hold two contradictory
  * answers about the same browser.
  */
-export type SignInEntry = { surface: 'uts'; internal: boolean } | { surface: 'nextauth' };
+export type SignInEntry =
+  | { surface: 'uts'; internal: boolean; alreadySignedIn: boolean }
+  | { surface: 'nextauth' };
 
 /** The cohort decision of §6, kept separate from the deployment stage so metrics can count it. */
 export type SignInCohortDecision =
@@ -158,7 +160,8 @@ export async function hasVerifiedUtsBrowser(cookieHeader: string | null): Promis
  */
 export async function startIsAdmitted(
   stage: BrowserSignInStage,
-  input: StageInput
+  input: StageInput,
+  explicitReauth: boolean
 ): Promise<boolean> {
   // Only the UTS-browser precedence is suppressed; the bucket is still this browser's.
   const bucket = readSignInBucket(input.cookieHeader, input.bucketHeader ?? null);
@@ -171,7 +174,10 @@ export async function startIsAdmitted(
     },
     false
   );
-  return decision.kind === 'in' || (await hasVerifiedUtsBrowser(input.cookieHeader));
+  if (decision.kind === 'in') return true;
+  if (!(await hasVerifiedUtsBrowser(input.cookieHeader))) return false;
+  // At off/invalid the browser is already signed in; only an explicit reauth starts a new flow.
+  return stage.kind === 'off' || stage.kind === 'invalid' ? explicitReauth : true;
 }
 
 /** Which page this browser gets. Undecided and refused both keep the NextAuth sign-in. */
@@ -187,7 +193,11 @@ export async function utsSignInEntry(
     utsBrowser
   );
   return cohort.kind === 'in'
-    ? { surface: 'uts', internal: cohort.reason === 'internal' }
+    ? {
+        surface: 'uts',
+        internal: cohort.reason === 'internal',
+        alreadySignedIn: cohort.reason === 'uts-cookie' && !optIn,
+      }
     : { surface: 'nextauth' };
 }
 
@@ -250,6 +260,13 @@ export function accountIsInternalTester(
   );
 }
 
+/** Whether this account is an internal tester (the exact primary domain or the allow-list). */
+export async function internalAccountEligible(
+  user: Pick<User, 'id' | 'google_user_email'> | null
+): Promise<boolean> {
+  return user !== null && accountIsInternalTester(user, await readInternalAllowUserIds());
+}
+
 /**
  * The read backstop: where the stage is `internal`, only an internal tester may hold a UTS browser
  * session. Every other stage admits any account UTS authenticated (a rollback never signs out a
@@ -260,7 +277,7 @@ export async function utsBrowserSessionServesAccount(
   user: Pick<User, 'id' | 'google_user_email'> | null
 ): Promise<boolean> {
   if (stage.kind !== 'internal') return true;
-  return user !== null && accountIsInternalTester(user, await readInternalAllowUserIds());
+  return internalAccountEligible(user);
 }
 
 /**
@@ -290,5 +307,5 @@ export async function utsPublicationAdmitsAccount(
 ): Promise<boolean> {
   if (stage.kind === 'off' || stage.kind === 'invalid') return false;
   if (stage.kind !== 'internal') return true;
-  return user !== null && accountIsInternalTester(user, await readInternalAllowUserIds());
+  return internalAccountEligible(user);
 }

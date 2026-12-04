@@ -1299,6 +1299,7 @@ describe('functions', () => {
       { routine: 'revoke_work_source', grantee: 'uts_app' },
       { routine: 'save_guided_signin_continuation', grantee: 'uts_app' },
       { routine: 'save_third_party_client', grantee: 'uts_app' },
+      { routine: 'selected_org_mcp_grant_is_current', grantee: 'uts_app' },
       { routine: 'selected_org_mobile_grant_is_current', grantee: 'uts_app' },
       { routine: 'settle_code_attestation', grantee: 'uts_app' },
       { routine: 'settle_guided_provider_callback', grantee: 'uts_app' },

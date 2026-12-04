@@ -35,19 +35,8 @@ const deadlineSchema = z
   .transform(value => Date.parse(value))
   .pipe(z.number().int());
 
-/** `--main-url`: the repository whose `main` must still be this checkout's commit. */
+/** `--main-url`: the repository whose `main` must carry the checkout's migration files. */
 const mainUrlSchema = z.string().regex(/^(https:\/\/|\/)[^\s]+$/);
-
-/** Whether `main` at `url` is this checkout's commit. */
-async function mainIsCheckout(url: string, timeout: number): Promise<boolean> {
-  const git = promisify(execFile);
-  const [remote, head] = await Promise.all([
-    git('git', ['ls-remote', url, 'refs/heads/main'], { timeout }),
-    git('git', ['-C', checkout, 'rev-parse', 'HEAD'], { timeout }),
-  ]);
-  const main = remote.stdout.split('\t')[0];
-  return main !== undefined && main !== '' && main === head.stdout.trim();
-}
 
 /** Automatic runs may apply an unchanged prefix when main has added later migrations. */
 async function mainMigrationsMatch(
@@ -174,26 +163,15 @@ try {
       apply: { type: 'boolean' },
       deadline: { type: 'string' },
       'main-url': { type: 'string' },
-      'main-files': { type: 'boolean' },
-      through: { type: 'string' },
     },
   });
   if (values.status ? values.expect !== undefined || values.apply : values.expect === undefined) {
     throw new Error('Use --status alone or supply --expect with optional --apply');
   }
-  const mainFiles = values['main-files'] === true;
-  if (
-    (!values.apply &&
-      (values.deadline !== undefined ||
-        values['main-url'] !== undefined ||
-        mainFiles ||
-        values.through !== undefined)) ||
-    (mainFiles && (values['main-url'] === undefined || values.through !== undefined))
-  ) {
+  if (!values.apply && (values.deadline !== undefined || values['main-url'] !== undefined)) {
     throw new Error('Invalid migration approval options');
   }
   const expected = values.expect ? z.array(migrationName).parse(values.expect.split(',')) : [];
-  const through = migrationName.optional().parse(values.through);
   const deadline =
     values.deadline === undefined ? undefined : deadlineSchema.parse(values.deadline);
   const mainUrl =
@@ -270,21 +248,14 @@ try {
         if (windowOver()) return refuse('The migration window has ended; nothing was applied.');
         if (mainUrl !== undefined) {
           const timeout = deadline === undefined ? 30_000 : Math.max(1, deadline - Date.now());
-          const agrees = mainFiles
-            ? await mainMigrationsMatch(mainUrl, timeout, migrations).catch(() => false)
-            : await mainIsCheckout(mainUrl, timeout).catch(() => false);
-          if (!agrees) {
-            return refuse(
-              mainFiles
-                ? 'main has changed the migrations since this commit; nothing was applied.'
-                : 'main has moved since this dispatch; nothing was applied.'
-            );
+          if (!(await mainMigrationsMatch(mainUrl, timeout, migrations).catch(() => false))) {
+            return refuse('main has changed the migrations since this commit; nothing was applied.');
           }
         }
         if (windowOver()) return refuse('The migration window has ended; nothing was applied.');
         return true;
       };
-      const run = await applyMigrations(client, migrations, approve, deadline, through);
+      const run = await applyMigrations(client, migrations, approve, deadline);
       for (const name of run.applied) console.log(`applied ${name}`);
     }
   } finally {

@@ -5,7 +5,7 @@ import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { createBotKey, createPat } from '../../src/account/credential-writes';
-import { type AccountStore, type CreatePatResult, identityStoreAccount } from '../../src/account/store';
+import { type AccountStore, type CreatePatInput, identityStoreAccount } from '../../src/account/store';
 import { IdentityStore } from '../../src/db/client';
 import { lookupBotKey, lookupPat } from '../../src/db/lookups';
 import { createSecret, hexOfHash, lastFour } from '../../src/pat/format';
@@ -369,38 +369,71 @@ describe('PAT create', () => {
     expect((await account.createPat(patInput(holder).input)).outcome).toBe('created');
   });
 
-  it.each(['legacy', 'drizzle'])('keeps the at-limit PAT create race ordered with a %s winner', async winner => {
+  it.each([
+    ['legacy', 'legacy'],
+    ['legacy', 'drizzle'],
+    ['drizzle', 'legacy'],
+    ['drizzle', 'drizzle'],
+  ])('serializes the final PAT slot with %s and %s writers', async (winner, waiter) => {
     const holder = await session();
     await insertPats(holder, 99, 'live');
     const first = await db.connect('uts_app_a');
     const second = await secondConnection();
     const input = patInput(holder).input;
-    let racing: Promise<CreatePatResult> | undefined;
+    const old = async (client: pg.Client, input: CreatePatInput) => {
+      const { rows } = await client.query<{ outcome: string }>(
+        'SELECT outcome FROM uts.create_pat($1,$2,$3,$4,$5,$6,$7,$8,$9)',
+        [input.environment, input.accountId, input.grantId, input.name, input.tokenHash,
+          input.lastFour, input.scope, input.orgId, input.lifetimeDays],
+      );
+      return rows[0];
+    };
     const startRace = async () => {
-      racing = second.account.createPat(patInput(holder).input);
+      const contender = patInput(holder).input;
+      const result = waiter === 'legacy' ? old(second.client, contender) : second.account.createPat(contender);
       await waitUntilBlocked(second.pid);
+      return { result };
     };
     if (winner === 'legacy') {
       await first.query('BEGIN');
       try {
-        const { rows } = await first.query<{ outcome: string }>(
-          'SELECT outcome FROM uts.create_pat($1,$2,$3,$4,$5,$6,$7,$8,$9)',
-          [input.environment, input.accountId, input.grantId, input.name, input.tokenHash,
-            input.lastFour, input.scope, input.orgId, input.lifetimeDays],
-        );
-        expect(rows[0]?.outcome).toBe('created');
-        await startRace();
+        expect((await old(first, input)).outcome).toBe('created');
+        const { result } = await startRace();
         await first.query('COMMIT');
+        expect((await result).outcome).toBe('limit_reached');
       } finally {
         await first.query('ROLLBACK');
       }
     } else {
-      await new IdentityStore(first).transaction(async tx => {
+      const { result } = await new IdentityStore(first).transaction(async tx => {
         expect((await createPat(tx, input)).outcome).toBe('created');
-        await startRace();
+        return startRace();
       });
+      expect((await result).outcome).toBe('limit_reached');
     }
-    expect(await racing).toMatchObject({ outcome: 'limit_reached' });
+    const { rows } = await owner.query<{ count: number }>(
+      'SELECT count(*)::int FROM uts.personal_access_tokens WHERE account_id = $1 AND status = $2',
+      [holder.accountId, 'active'],
+    );
+    expect(rows[0]?.count).toBe(100);
+  });
+
+  it('rolls back a direct revocation without its audit and feed effects', async () => {
+    const holder = await session();
+    const { result, token } = await createdPat(holder);
+    const failure = await sqlStateOf(() => app.query(
+      `UPDATE uts.personal_access_tokens
+       SET status = 'revoked', revoked_at = now(), revoke_reason = 'user_revoke'
+       WHERE id = $1 AND account_id = $2`,
+      [result.id, holder.accountId],
+    ));
+    expect(failure).toBe('23514');
+    expect(await lookupPat(new IdentityStore(patLogin), sha256(token))).not.toBeNull();
+    const { rows } = await owner.query<{ exists: boolean }>(
+      `SELECT EXISTS (SELECT 1 FROM uts.revocations WHERE kind = 'pat' AND subject_id = $1)`,
+      [result.id],
+    );
+    expect(rows[0]?.exists).toBe(false);
   });
 
   it('lets an account create 20 PATs an hour; revoked and expired ones count', async () => {

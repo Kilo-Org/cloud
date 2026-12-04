@@ -1,4 +1,4 @@
-import type { UtsEnvironment, UtsTicketPurpose } from '@kilocode/uts-contracts';
+import type { BrowserInheritedMembership, UtsEnvironment, UtsTicketPurpose } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
 import { ORG_ROLES } from '../db/enums';
@@ -74,7 +74,7 @@ export type MintInput = HandleInput & {
   scope: string;
   stepUp: boolean;
   orgId: string | null;
-  inheritedMembership?: { role: 'owner' | 'admin' };
+  inheritedMembership?: BrowserInheritedMembership;
 };
 /** `org_denied`: the subject cannot act in the named organization for this scope (design 5.8). */
 export type MintResult =

@@ -13,6 +13,7 @@ const browserId = randomUUID();
 const deviceId = randomUUID();
 const grantId = randomUUID();
 const orgId = randomUUID();
+const inheritedOrgId = randomUUID();
 const subjectTokenId = randomUUID();
 const environment = 'development';
 const delegatedFrom = 'kilo-api:cloud-agent.sessions.write';
@@ -82,12 +83,36 @@ async function capture(db: TestDatabase, arm: 'legacy' | 'drizzle', t: Date) {
   const firstRevoke = await revoke();
   const again = await revoke();
 
+  const bot = { ...pat, name: 'differential bot', tokenHash: hash('bot') };
+  const botId = await (async () => {
+    if (arm === 'drizzle') {
+      const made = await account.createBotKey(bot);
+      return made.outcome === 'created' ? made.id : null;
+    }
+    const { rows } = await login.query<{ new_key_id: string | null }>(
+      'SELECT new_key_id FROM uts.create_bot_key($1,$2,$3,$4,$5,$6,$7,$8,$9)',
+      [environment, subject, grantId, orgId, bot.name, bot.tokenHash, bot.lastFour, bot.scope, bot.lifetimeDays],
+    );
+    return rows[0]?.new_key_id;
+  })();
+  if (!botId) throw new Error('bot success fixture did not create');
+  await owner.query(`UPDATE uts.org_bot_keys SET status = 'flagged', flagged_at = $1 WHERE id = $2`, [t, botId]);
+  const botAction = { environment, accountId: subject, grantId, orgId, keyId: botId };
+  const kept = arm === 'drizzle' ? await account.keepBotKey(botAction) : (
+    await login.query<{ outcome: string }>('SELECT outcome FROM uts.keep_bot_key($1,$2,$3,$4,$5)',
+      [environment, subject, grantId, orgId, botId])
+  ).rows[0]?.outcome;
+  const botRevoked = arm === 'drizzle' ? (await account.revokeBotKey(botAction)).outcome : (
+    await login.query<{ outcome: string }>('SELECT outcome FROM uts.revoke_bot_key($1,$2,$3,$4,$5)',
+      [environment, subject, grantId, orgId, botId])
+  ).rows[0]?.outcome;
+
   const assertion = { jti: 'mint-fixture-assertion-001', jkt: hash('client-jkt'), expiresAt: new Date(t.getTime() + 60_000) };
   const mintInput = { environment, assertion, handleHash: hash('handle'),
     scope: 'uts:pats.manage', orgId: null, stepUp: false } satisfies MintInput;
-  const mint = async (): Promise<MintProjection | { outcome: string }> => {
+  const mint = async (input: MintInput): Promise<MintProjection | { outcome: string }> => {
     if (arm === 'drizzle') {
-      const result = await browser.mint(mintInput);
+      const result = await browser.mint(input);
       if (result.outcome !== 'issued') return result;
       return { outcome: result.outcome, subjectId: result.subjectId, sessionId: result.sessionId,
         orgId: result.orgId, orgRole: result.orgRole, authTime: result.authTime, amr: result.amr,
@@ -96,13 +121,21 @@ async function capture(db: TestDatabase, arm: 'legacy' | 'drizzle', t: Date) {
     const { rows } = await login.query<MintProjection>(`SELECT outcome, subject_id AS "subjectId", web_session_id AS "sessionId",
       bound_org_id AS "orgId", org_role AS "orgRole", signed_in_at AS "authTime", sign_in_methods AS amr,
       token_scopes AS scopes, token_ids AS "tokenIds", session_deadline AS "sessionDeadline"
-      FROM uts.mint_web_session_token($1,$2,$3,$4,$5,$6,$7,$8)`, [environment, mintInput.handleHash,
-      assertion.jkt, assertion.jti, assertion.expiresAt, mintInput.scope, false, null]);
+      FROM uts.mint_web_session_token($1,$2,$3,$4,$5,$6,$7,$8,$9)`, [environment, input.handleHash,
+      input.assertion.jkt, input.assertion.jti, input.assertion.expiresAt, input.scope, input.stepUp, input.orgId,
+      input.inheritedMembership?.role ?? null]);
     return rows[0]?.outcome === 'issued' ? rows[0] : { outcome: rows[0]?.outcome };
   };
-  const minted = await mint();
+  const minted = await mint(mintInput);
   if (!('tokenIds' in minted)) throw new Error('browser fixture did not mint');
-  const replay = await mint();
+  const replay = await mint(mintInput);
+  const inherited = await mint({ ...mintInput, orgId: inheritedOrgId,
+    inheritedMembership: { source: 'inherited', role: 'admin' },
+    scope: 'git-token-service:bitbucket.repositories.read',
+    assertion: { ...assertion, jti: 'mint-fixture-assertion-002' } });
+  if (!('tokenIds' in inherited)) throw new Error('inherited membership fixture did not mint');
+  expect(inherited.orgRole).toBe('admin');
+  expect(inherited.orgId).toBe(inheritedOrgId);
 
   const exchangeInput = { environment, clientKind: 'first_party', accountId: subject,
     clientId: 'kilo-cli', grantId, orgId: null, subjectScope: delegatedFrom, subjectIssuedAt: t,
@@ -124,28 +157,33 @@ async function capture(db: TestDatabase, arm: 'legacy' | 'drizzle', t: Date) {
     'pat', (SELECT jsonb_agg(jsonb_build_array(name, scope, audience, status, revoke_reason,
       expires_at - created_at, gate_pass_id = (SELECT id FROM uts.gate_passes WHERE action = 'pat_create')))
       FROM uts.personal_access_tokens),
-    'keys', (SELECT count(*) FROM uts.org_bot_keys),
+    'keys', (SELECT jsonb_agg(jsonb_build_array(name, scope, status, flagged_at, kept_by, revoked_by,
+      kept_at IS NOT NULL, revoked_at IS NOT NULL, expires_at - created_at,
+      gate_pass_id = (SELECT id FROM uts.gate_passes WHERE action = 'bot_key_create'))) FROM uts.org_bot_keys),
     'pass', (SELECT jsonb_agg(jsonb_build_array(tier, action, satisfied_by, status, consumed_at = passed_at,
-      expires_at - passed_at, device_session_id)) FROM uts.gate_passes),
-    'notices', (SELECT jsonb_agg(jsonb_build_array(kind, details - 'patId',
-      EXISTS (SELECT 1 FROM uts.audit_events WHERE event_id = notice.audit_event_id))) FROM uts.notices AS notice),
-    'feed', (SELECT jsonb_agg(jsonb_build_array(kind, subject_id = $1, feed_expires_at - revoked_at)) FROM uts.revocations),
-    'assertions', (SELECT jsonb_agg(jsonb_build_array(jti, expires_at)) FROM uts.dpop_proofs),
+      expires_at - passed_at, device_session_id) ORDER BY action) FROM uts.gate_passes),
+    'notices', (SELECT jsonb_agg(jsonb_build_array(kind, details - ARRAY['patId','botKeyId'],
+      EXISTS (SELECT 1 FROM uts.audit_events WHERE event_id = notice.audit_event_id)) ORDER BY details ->> 'credential') FROM uts.notices AS notice),
+    'feed', (SELECT jsonb_agg(jsonb_build_array(kind, subject_id = CASE WHEN kind = 'pat' THEN $1 ELSE $4 END,
+      feed_expires_at - revoked_at) ORDER BY kind) FROM uts.revocations),
+    'assertions', (SELECT jsonb_agg(jsonb_build_array(jti, expires_at) ORDER BY jti) FROM uts.dpop_proofs),
     'grantDenied', (SELECT denied_audited_at IS NOT NULL FROM uts.refresh_grants WHERE id = $2),
     'session', (SELECT jsonb_build_array(status, idle_expires_at, expires_at,
       denied_audited_at IS NOT NULL) FROM uts.browser_sessions WHERE id = $3),
     'audit', (SELECT jsonb_agg(jsonb_build_array(event_type, account_id, event #> '{data,outcome}',
       event #> '{data,outcomeDetail}', (event #> '{data,attributes}') - ARRAY[
-        'patId','patRef','tokenRefs','handleRef','gatePassId','expiresAt','tokenLifetimeCapSeconds']) ORDER BY id)
+        'patId','patRef','botKeyId','botKeyRef','tokenRefs','handleRef','gatePassId','expiresAt','tokenLifetimeCapSeconds']) ORDER BY id)
       FROM uts.audit_events)
-  ) AS snapshot`, [patId, grantId, browserId]);
+  ) AS snapshot`, [patId, grantId, browserId, botId]);
   const refs = await owner.query<{ event_type: string; refs: string[] }>(`SELECT event_type,
     event #> '{data,attributes,tokenRefs}' AS refs FROM uts.audit_events
     WHERE event_type IN ('ai.kilo.uts.token.issued', 'ai.kilo.uts.token.exchanged') ORDER BY id`);
-  expect(refs.rows.map(row => row.refs)).toEqual([minted.tokenIds, ['tokenId' in exchanged && exchanged.tokenId]]);
+  expect(refs.rows.map(row => row.refs)).toEqual([
+    minted.tokenIds, inherited.tokenIds, ['tokenId' in exchanged && exchanged.tokenId],
+  ]);
   const { tokenIds, ...claims } = minted;
   return { outcomes: [refused.outcome, created.outcome, firstRevoke.outcome, again.outcome,
-    minted.outcome, replay.outcome, exchanged.outcome, wrongDelegation.outcome],
+    kept, botRevoked, minted.outcome, replay.outcome, inherited.outcome, exchanged.outcome, wrongDelegation.outcome],
     feedMatches: firstRevoke.ids[0] === patId && again.ids[0] === patId,
     lifetime: created.expiresAt.getTime() - created.createdAt.getTime(), claims, tokens: tokenIds.length,
     state: state.rows[0].snapshot };
@@ -159,7 +197,7 @@ it('matches credential, assertion, delegated mint, feed and audit effects across
       capture(databases[0], 'legacy', t), capture(databases[1], 'legacy', t), capture(databases[2], 'drizzle', t),
     ]);
     expect(base.outcomes).toEqual(['gate_required', 'created', 'revoked', 'already_revoked',
-      'issued', 'assertion_replay', 'issued', 'invalid_scope']);
+      'kept', 'revoked', 'issued', 'assertion_replay', 'issued', 'issued', 'invalid_scope']);
     expect(base.feedMatches).toBe(true);
     expect(base.tokens).toBe(1);
     expect(base.lifetime).toBe(172_800_000);

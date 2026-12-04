@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { isPersonalRuntimeControlScope, utsScopeEntry, type UtsOrgRole } from '@kilocode/uts-contracts';
+import { isPersonalRuntimeControlScope, type UtsOrgRole } from '@kilocode/uts-contracts';
 import { and, eq, lt, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { writeAuditEvent } from '../audit/write';
@@ -7,6 +7,7 @@ import { acceptClientAssertion, liveWebSession } from '../bff/session-queries';
 import type { MintInput, MintResult } from '../bff/store';
 import type { UtsDb } from '../db/client';
 import { browserSessions, orgMemberships, orgSsoPolicies } from '../db/schema';
+import { roleAllowsScopes } from '../grants/refresh-queries';
 import { orgRequirementMet } from '../subjects/selected-sso';
 import { accessTokenLifetimeSeconds } from './mint';
 
@@ -23,7 +24,7 @@ const FreshnessRow = z.object({ needs_touch: z.boolean(), fresh_passkey: z.boole
 
 export async function mintBrowserToken(
   tx: UtsDb,
-  input: MintInput & { inheritedMembership?: { role: UtsOrgRole } },
+  input: MintInput,
 ): Promise<MintResult> {
   const { environment, scope, orgId, assertion, inheritedMembership } = input;
   const { rows } = await tx.execute(sql`select now()::text as mint_time, ${scope}::uts.scope`);
@@ -59,9 +60,8 @@ export async function mintBrowserToken(
     }
     orgRole = member.role;
   }
-  const orgRule = utsScopeEntry(scope)?.subjects;
-  if (orgRule?.kind === 'org_member' && orgRule.roles !== 'any' &&
-      (orgRole === null || !orgRule.roles.includes(orgRole))) return { outcome: 'org_denied' };
+  const scopes = [scope];
+  if (!roleAllowsScopes(scopes, orgRole)) return { outcome: 'org_denied' };
   const freshness = await tx.execute(sql`select
     ${live.lastSeenAt}::timestamptz < ${touchBefore} as needs_touch,
     ${live.handleAmr.includes('passkey')} and
@@ -89,10 +89,10 @@ export async function mintBrowserToken(
     activityId: 1, outcome: 'success', accountId: live.accountId, attributes: {
       grantType: 'browser_session', clientId: 'kilo-web', clientKind: 'confidential_web',
       sessionId: live.id, handleRef: hash.toString('base64url').slice(0, 8), tokenRefs: [tokenId],
-      scopes: [scope], audiences: [scope.split(':', 1)[0]], tokenLifetimeSeconds: [String(lifetime)],
+      scopes, audiences: [scope.split(':', 1)[0]], tokenLifetimeSeconds: [String(lifetime)],
       tokenLifetimeCapSeconds: [String(cap)], org: orgId,
       ...(inheritedMembership === undefined ? {} : { membershipSource: 'inherited' }),
     } });
   return { outcome: 'issued', sessionId: live.id, sessionDeadline, mintTime, subjectId: live.accountId,
-    orgId, orgRole, authTime: new Date(live.handleAuthTime), amr: live.handleAmr, tokenIds: [tokenId], scopes: [scope] };
+    orgId, orgRole, authTime: new Date(live.handleAuthTime), amr: live.handleAmr, tokenIds: [tokenId], scopes };
 }

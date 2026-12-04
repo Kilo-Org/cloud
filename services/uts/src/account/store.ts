@@ -9,7 +9,6 @@ import { z } from 'zod';
 import type { IdentityStore } from '../db/client';
 import type { FeedEntry } from '../revocation/entries';
 import { readBotKeys, readPats } from './credential-reads';
-
 import { createBotKey, createPat, keepBotKey, revokeBotKey, revokePat } from './credential-writes';
 
 /**
@@ -143,7 +142,6 @@ const BotKeyJsonSchema = z
   .pipe(BotKeySummarySchema);
 
 export function identityStoreAccount(store: IdentityStore): AccountStore {
-
   return {
     createPat: input => store.transaction(tx => createPat(tx, input)),
 

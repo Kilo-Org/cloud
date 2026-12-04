@@ -97,6 +97,21 @@ describe('AWS EC2 tier stack read', () => {
     expect(reads).toBe(2);
   });
 
+  it('retries the transport error the AWS client emits on a timeout', async () => {
+    let reads = 0;
+    const result = await readAwsEc2StackForTiers({
+      deadlineAt: 60_000,
+      ...noDelay,
+      read: async () => {
+        reads += 1;
+        if (reads === 1) throw new AwsRequestError(0, 'TransportError');
+        return value;
+      },
+    });
+    expect(result.kind).toBe('stack');
+    expect(reads).toBe(2);
+  });
+
   it('does not retry a forbidden read', async () => {
     let reads = 0;
     const result = await readAwsEc2StackForTiers({

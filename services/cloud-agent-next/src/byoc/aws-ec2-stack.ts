@@ -55,7 +55,12 @@ const TIER_READ_BACKOFF_MS = 250;
 
 function isTransientReadError(error: unknown): boolean {
   if (error instanceof AwsRequestError)
-    return error.status === 429 || error.status >= 500 || /throttl/i.test(error.code);
+    return (
+      error.status === 0 ||
+      error.status === 429 ||
+      error.status >= 500 ||
+      /throttl/i.test(error.code)
+    );
   const name = error instanceof Error ? error.name : '';
   return name === 'AbortError' || name === 'TimeoutError';
 }

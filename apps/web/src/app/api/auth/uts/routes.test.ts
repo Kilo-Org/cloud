@@ -703,12 +703,9 @@ describe('UTS browser session routes', () => {
     await revokeWebSessions(owner.id);
     browserSends(cookie);
     const refused = await callback(
-      new NextRequest(
-        `${REDIRECT_URI}?${new URLSearchParams({ code, state, iss: uts.issuer })}`,
-        {
-          headers: { cookie: `${cookie}; ${transaction}`, 'sec-fetch-site': 'cross-site' },
-        }
-      )
+      new NextRequest(`${REDIRECT_URI}?${new URLSearchParams({ code, state, iss: uts.issuer })}`, {
+        headers: { cookie: `${cookie}; ${transaction}`, 'sec-fetch-site': 'cross-site' },
+      })
     );
     expect(refused.status).toBe(400);
     expect(

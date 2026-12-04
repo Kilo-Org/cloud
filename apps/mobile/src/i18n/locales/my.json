@@ -2702,6 +2702,7 @@
       "errorPreparationTimeout": "ပတ်ဝန်းကျင် ပြင်ဆင်မှု အချိန်ကျော်လွန်သွားပါသည်",
       "errorWorkspaceSetupFailed": "ဝါ့ခ်စပေ့စ် ပြင်ဆင်သတ်မှတ်မှု မအောင်မြင်ပါ",
       "errorCredentialUpgradeRequired": "ဤဆက်ရှင်တွင် လိုအပ်သော credential အဆင့်မြှင့်မှု မရှိပါ။ ဆက်လက်ရန် ဆက်ရှင်အသစ် စတင်ပါ။",
+      "errorGithubInstallationTokenRejected": "GitHub သည် ရီပိုစီတာရီအတွက် credential ကို ထုတ်ပေးမထားပါ။ ခဏနေပြီး ထပ်စမ်းကြည့်ပါ။",
       "errorAgentUnavailable": "အေဂျင့်သည် အသုံးမပြုနိုင်တော့ပါ",
       "errorBillingBlocked": "ဆင်းဘောက်စ် ငွေတောင်းခံမှုအတွက် ခရက်ဒစ် အပို လိုအပ်ပါသည်",
       "errorBillingUnavailable": "ဆင်းဘောက်စ် ငွေတောင်းခံမှု (သို့) စွမ်းဆောင်ရည် စစ်ဆေးခြင်းကို အသုံးမပြုနိုင်ပါ။ ခဏနေပြီး ထပ်စမ်းကြည့်ပါ။",

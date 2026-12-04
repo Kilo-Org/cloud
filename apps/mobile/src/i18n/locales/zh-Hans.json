@@ -2158,6 +2158,7 @@
       "errorPreparationTimeout": "环境准备超时",
       "errorWorkspaceSetupFailed": "工作区设置失败",
       "errorCredentialUpgradeRequired": "此会话缺少所需的凭据升级。请启动新会话以继续。",
+      "errorGithubInstallationTokenRejected": "GitHub 未签发仓库凭据。请稍后重试。",
       "errorAgentUnavailable": "智能体不可用",
       "errorBillingBlocked": "沙盒计费需要更多额度",
       "errorBillingUnavailable": "沙盒计费或容量验证不可用。请稍后重试。",

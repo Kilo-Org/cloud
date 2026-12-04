@@ -2746,6 +2746,7 @@
       "errorPreparationTimeout": "Utayarishaji wa mazingira umeisha muda",
       "errorWorkspaceSetupFailed": "Usanidi wa eneo la kazi umeshindikana",
       "errorCredentialUpgradeRequired": "Kikao hiki hakina upandishaji wa hati-tambulishi unaohitajika. Anza kikao kipya ili uendelee.",
+      "errorGithubInstallationTokenRejected": "GitHub hakutoa hati-tambulishi kwa hazina. Jaribu tena baada ya muda mfupi.",
       "errorAgentUnavailable": "Wakala hapatiki tena",
       "errorBillingBlocked": "Malipo ya sandbox yanahitaji mikopo zaidi",
       "errorBillingUnavailable": "Malipo ya sandbox au uthibitishaji wa uwezo hayapatikani. Jaribu tena baada ya muda mfupi.",

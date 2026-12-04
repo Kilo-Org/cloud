@@ -2799,6 +2799,7 @@
       "errorPreparationTimeout": "Vreme za pripremu okruženja je isteklo",
       "errorWorkspaceSetupFailed": "Podešavanje radnog prostora nije uspelo",
       "errorCredentialUpgradeRequired": "Ova sesija nema potrebnu nadogradnju akreditiva. Započnite novu sesiju da biste nastavili.",
+      "errorGithubInstallationTokenRejected": "GitHub nije izdao akreditiv za repozitorijum. Pokušajte ponovo uskoro.",
       "errorAgentUnavailable": "Agent više nije dostupan",
       "errorBillingBlocked": "Naplata za sandbox zahteva dodatne kredite",
       "errorBillingUnavailable": "Provera naplate ili kapaciteta za sandbox nije dostupna. Pokušajte ponovo uskoro.",

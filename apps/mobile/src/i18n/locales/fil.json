@@ -2746,6 +2746,7 @@
       "errorPreparationTimeout": "Nag-time out ang paghahanda ng kapaligiran",
       "errorWorkspaceSetupFailed": "Nabigo ang pag-setup ng workspace",
       "errorCredentialUpgradeRequired": "Kulang ang session sa kinakailangang pag-upgrade ng credential. Magsimula ng bagong session para magpatuloy.",
+      "errorGithubInstallationTokenRejected": "Hindi naglabas ang GitHub ng credential para sa repository. Sumubok ulit sa lalong madaling panahon.",
       "errorAgentUnavailable": "Hindi na available ang agent",
       "errorBillingBlocked": "Kailangan ng karagdagang credits ang pag-bill sa sandbox",
       "errorBillingUnavailable": "Hindi available ang pag-bill sa sandbox o pag-verify ng kapasidad. Sumubok ulit sa lalong madaling panahon.",

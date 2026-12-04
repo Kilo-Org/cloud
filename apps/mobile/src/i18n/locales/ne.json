@@ -2746,6 +2746,7 @@
       "errorPreparationTimeout": "वातावरण तयारीको समय सकियो",
       "errorWorkspaceSetupFailed": "वर्कस्पेस सेटअप असफल भयो",
       "errorCredentialUpgradeRequired": "यो सेसनमा आवश्यक क्रेडेन्सियल अपग्रेड छुटेको छ। जारी राख्न नयाँ सेसन सुरु गर्नुहोस्।",
+      "errorGithubInstallationTokenRejected": "GitHub ले रिपोजिटोरीका लागि क्रेडेन्सियल जारी गरेन। छिट्टै पुनः प्रयास गर्नुहोस्।",
       "errorAgentUnavailable": "एजेन्ट उपलब्ध भएन",
       "errorBillingBlocked": "स्यान्डबक्स बिलिङलाई थप क्रेडिट चाहिन्छ",
       "errorBillingUnavailable": "स्यान्डबक्स बिलिङ वा क्षमता प्रमाणीकरण उपलब्ध छैन। छिट्टै पुनः प्रयास गर्नुहोस्।",

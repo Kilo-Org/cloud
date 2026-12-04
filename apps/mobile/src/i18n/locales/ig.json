@@ -2701,6 +2701,7 @@
       "errorPreparationTimeout": "Nkwadebe ebe ọrụ agafela oge",
       "errorWorkspaceSetupFailed": "Nhazi oghere ọrụ agaghị nke ọma",
       "errorCredentialUpgradeRequired": "Nnọkọ a enweghị nkwalite nzere achọrọ. Malite nnọkọ ọhụrụ iji gaa n'ihu.",
+      "errorGithubInstallationTokenRejected": "GitHub enyeghị nzere maka ebe nchekwa koodu. Nwalee ọzọ n'oge na-adịghị anya.",
       "errorAgentUnavailable": "Agent ahụ adịghịzi adị",
       "errorBillingBlocked": "Ịgụ ego sandbox chọrọ kredit ọzọ",
       "errorBillingUnavailable": "Ịgụ ego sandbox ma ọ nyocha ikike adịghị adị. Nwalee ọzọ n'oge na-adịghị anya.",

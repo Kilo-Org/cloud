@@ -426,6 +426,9 @@ export async function readGitHubChangedPaths(params: {
         per_page: PER_PAGE,
         page,
       });
+      // A force-pushed branch is diverged: the reviewed head is not an ancestor
+      // of the current head, so its file delta is not evidence of a fix.
+      if (data.status !== 'ahead' && data.status !== 'identical') return null;
       for (const file of data.files ?? []) {
         if (file.filename) files.add(file.filename);
         if (file.previous_filename) files.add(file.previous_filename);

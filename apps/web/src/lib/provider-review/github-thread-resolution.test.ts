@@ -331,7 +331,10 @@ describe('recheckGitHubCandidate', () => {
 describe('readGitHubChangedPaths', () => {
   it('returns the changed file set', async () => {
     mockCompareCommits.mockResolvedValue({
-      data: { files: [{ filename: 'src/a.ts', previous_filename: 'src/old.ts' }] },
+      data: {
+        status: 'ahead',
+        files: [{ filename: 'src/a.ts', previous_filename: 'src/old.ts' }],
+      },
     });
     const paths = await readGitHubChangedPaths({
       installationId: 'inst-1',
@@ -343,6 +346,26 @@ describe('readGitHubChangedPaths', () => {
       headSha: PINNED,
     });
     expect(paths).toEqual(new Set(['src/a.ts', 'src/old.ts']));
+  });
+
+  it('returns null when the reviewed head is not an ancestor (force push)', async () => {
+    mockCompareCommits.mockResolvedValue({
+      data: {
+        status: 'diverged',
+        files: [{ filename: 'src/a.ts' }],
+      },
+    });
+    await expect(
+      readGitHubChangedPaths({
+        installationId: 'inst-1',
+        appType: 'standard',
+        repositoryId: 123,
+        owner: 'o',
+        repo: 'r',
+        baseSha: PREVIOUS,
+        headSha: PINNED,
+      })
+    ).resolves.toBeNull();
   });
 
   it('returns null when the comparison fails', async () => {

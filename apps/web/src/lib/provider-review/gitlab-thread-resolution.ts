@@ -11,6 +11,7 @@ import 'server-only';
 
 import { z } from 'zod';
 import {
+  fetchGitLabMergeBaseSha,
   fetchGitLabMergeRequest,
   fetchGitLabUser,
 } from '@/lib/integrations/platforms/gitlab/adapter';
@@ -195,6 +196,18 @@ export async function readGitLabChangedPaths(params: {
   headSha: string;
 }): Promise<Set<string> | null> {
   try {
+    // A force-pushed branch has no ancestor path from the reviewed head to the
+    // current head. Leave the thread open instead of rebuilding an exact-commit
+    // diff from two unrelated commits.
+    const mergeBase = await fetchGitLabMergeBaseSha({
+      accessToken: params.accessToken,
+      instanceUrl: params.instanceUrl,
+      projectPath: params.projectPath,
+      fromSha: params.baseSha,
+      toSha: params.headSha,
+    });
+    if (mergeBase !== params.baseSha) return null;
+
     const raw = await requestGitLabJson<unknown>(
       { accessToken: params.accessToken, instanceUrl: params.instanceUrl },
       `/api/v4/projects/${projectSegment(params.projectPath)}/repository/compare`,

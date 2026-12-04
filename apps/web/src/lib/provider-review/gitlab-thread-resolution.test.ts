@@ -1,12 +1,14 @@
 const mockRequestGitLabJson = jest.fn();
 const mockFetchMergeRequest = jest.fn();
 const mockFetchGitLabUser = jest.fn();
+const mockFetchMergeBaseSha = jest.fn();
 
 jest.mock('./gitlab-http', () => ({
   requestGitLabJson: (...args: unknown[]) => mockRequestGitLabJson(...args),
 }));
 
 jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => ({
+  fetchGitLabMergeBaseSha: (...args: unknown[]) => mockFetchMergeBaseSha(...args),
   fetchGitLabMergeRequest: (...args: unknown[]) => mockFetchMergeRequest(...args),
   fetchGitLabUser: (...args: unknown[]) => mockFetchGitLabUser(...args),
 }));
@@ -56,6 +58,7 @@ function mergeRequest(overrides: Record<string, unknown> = {}) {
 beforeEach(() => {
   jest.clearAllMocks();
   mockFetchGitLabUser.mockResolvedValue({ id: 5, username: 'kilo-bot' });
+  mockFetchMergeBaseSha.mockResolvedValue(PREVIOUS);
   mockFetchMergeRequest.mockResolvedValue(mergeRequest());
   mockRequestGitLabJson.mockResolvedValue([discussion([note()])]);
 });
@@ -226,6 +229,20 @@ describe('readGitLabChangedPaths', () => {
         headSha: PINNED,
       })
     ).resolves.toEqual(new Set(['src/old.ts', 'src/a.ts']));
+  });
+
+  it('returns null when the reviewed head is not an ancestor (force push)', async () => {
+    mockFetchMergeBaseSha.mockResolvedValue('d'.repeat(40));
+    await expect(
+      readGitLabChangedPaths({
+        accessToken: 'token',
+        instanceUrl: 'https://gitlab.example.com',
+        projectPath: 'group/repo',
+        baseSha: PREVIOUS,
+        headSha: PINNED,
+      })
+    ).resolves.toBeNull();
+    expect(mockRequestGitLabJson).not.toHaveBeenCalled();
   });
 
   it('returns null when the comparison fails', async () => {

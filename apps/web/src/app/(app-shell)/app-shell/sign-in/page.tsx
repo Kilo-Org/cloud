@@ -68,9 +68,11 @@ export default async function AppShellSignInPage({ searchParams }: PageProps) {
     if (state.status === 'signed_in') {
       if (state.family === 'uts' || params.uts !== '1') redirect(callbackPath);
       const auth = await getUserFromAuth({ adminOnly: false });
+      const stage = await readBrowserSignInStage();
       if (
         auth.user === null ||
-        !(await utsCallbackMayPublish(await readBrowserSignInStage(), auth.user))
+        stage.kind !== 'internal' ||
+        !(await utsCallbackMayPublish(stage, auth.user))
       ) {
         redirect(callbackPath);
       }

@@ -224,9 +224,11 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
       // proceeds to UTS bound to its own account, instead of being sent back to the app.
       if (!optIn || state.family === 'uts') return liveRedirect();
       const auth = await getUserFromAuth({ adminOnly: false });
+      const stage = await readBrowserSignInStage();
       if (
         auth.user === null ||
-        !(await utsCallbackMayPublish(await readBrowserSignInStage(), auth.user))
+        stage.kind !== 'internal' ||
+        !(await utsCallbackMayPublish(stage, auth.user))
       ) {
         return liveRedirect();
       }

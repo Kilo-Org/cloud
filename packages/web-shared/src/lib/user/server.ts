@@ -2008,16 +2008,18 @@ async function resolveUserFromAuth(
 }
 
 /**
- * A replica that has not seen a session cookie yet answers 401, which would bounce the browser
- * back to sign-in. Only a presented session cookie makes the primary worth one more read.
+ * A replica that has not seen a session cookie yet answers a 401 or a stale SSO/domain refusal,
+ * which would bounce the browser back to sign-in. Only a presented session cookie makes the
+ * primary worth one more read; an unavailable check is not a miss.
  */
 export function sessionLookupNeedsPrimaryRetry(
   fromPrimary: boolean,
   cookieHeader: string | null,
   result: Pick<GetAuthResponse, 'user' | 'authFailedResponse'>
 ): boolean {
-  if (fromPrimary || result.user !== null || result.authFailedResponse?.status !== 401)
-    return false;
+  if (fromPrimary || result.user !== null) return false;
+  const status = result.authFailedResponse?.status;
+  if (status === undefined || status === 503) return false;
   return (
     hasScopedBrowserAuthority(cookieHeader) ||
     hasBrowserBinding(cookieHeader) ||

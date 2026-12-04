@@ -128,7 +128,7 @@ describe('ordinary start liveness', () => {
   });
 
   test('the stage-0 opt-in converts a NextAuth-signed-in browser', async () => {
-    stage.mockResolvedValue({ kind: 'complete' });
+    stage.mockResolvedValue({ kind: 'internal' });
     state.mockResolvedValue({
       status: 'signed_in',
       family: 'nextauth',

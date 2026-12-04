@@ -20,6 +20,10 @@ jest.mock('@/lib/auth/uts-internal-connection', () => ({
   }),
 }));
 
+jest.mock('@kilocode/web-shared/lib/uts-bff/browser-signin-ramp', () => {
+  const actual = jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-signin-ramp');
+  return { ...actual, readBrowserSignInStage: jest.fn(actual.readBrowserSignInStage) };
+});
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => {
   const actual = jest.requireActual<{ publishBrowserAuthority: typeof publishBrowserAuthority }>(
     '@kilocode/web-shared/lib/uts-bff/web-browser-authority'
@@ -48,6 +52,7 @@ import {
   reserveBrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { credentialSessionRef } from '@kilocode/web-shared/lib/uts-bff/credential-issuer';
+import { readBrowserSignInStage } from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
 import { publishLegacyBrowserSignIn } from '@/lib/auth/legacy-browser-publication';
 import {
   createFakeUts,
@@ -74,6 +79,11 @@ const publishBrowserAuthorityActual = jest.requireActual<{
   publishBrowserAuthority: typeof publishBrowserAuthority;
 }>('@kilocode/web-shared/lib/uts-bff/web-browser-authority').publishBrowserAuthority;
 const REDIRECT_URI = `${APP}/api/auth/uts/callback`;
+const stageActual =
+  jest.requireActual<typeof import('@kilocode/web-shared/lib/uts-bff/browser-signin-ramp')>(
+    '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp'
+  ).readBrowserSignInStage;
+const stage = jest.mocked(readBrowserSignInStage);
 
 let uts: FakeUts;
 
@@ -84,6 +94,8 @@ beforeEach(async () => {
   jest.spyOn(globalThis, 'fetch').mockImplementation(uts.fetch);
   mockHeaders.mockReset();
   mockHeaders.mockResolvedValue(new Headers());
+  stage.mockReset();
+  stage.mockImplementation(stageActual);
 });
 
 afterEach(() => {
@@ -510,7 +522,8 @@ describe('UTS browser session routes', () => {
   });
 
   test('a NextAuth-signed-in browser cannot convert into another account', async () => {
-    const owner = await insertTestUser();
+    stage.mockResolvedValue({ kind: 'internal' });
+    const owner = await insertTestUser({ google_user_email: 'tester@kilocode.ai' });
     const other = await insertTestUser();
     const cookie = await scopedNextAuthSessionCookie(owner);
     browserSends(cookie);
@@ -549,7 +562,8 @@ describe('UTS browser session routes', () => {
   });
 
   test('the stage-0 opt-in converts the same account to UTS', async () => {
-    const owner = await insertTestUser();
+    stage.mockResolvedValue({ kind: 'internal' });
+    const owner = await insertTestUser({ google_user_email: 'tester@kilocode.ai' });
     const cookie = await scopedNextAuthSessionCookie(owner);
     browserSends(cookie);
     const started = await start(
@@ -639,6 +653,37 @@ describe('UTS browser session routes', () => {
     );
     expect(retry.status).toBe(303);
     expect(new URL(retry.headers.get('Location') ?? '').origin).toBe(uts.issuer);
+    // The released reservation lets the second callback finish the sign-in it just started.
+    const retryTransaction = firstPair(retry.headers.getSetCookie()[0] ?? '');
+    const { verifier: retryVerifier } = JSON.parse(
+      Buffer.from(
+        retryTransaction.slice(retryTransaction.indexOf('=') + 1),
+        'base64url'
+      ).toString('utf8')
+    ) as { verifier: string };
+    const retryLocation = new URL(retry.headers.get('Location') ?? '');
+    const published = await callback(
+      new NextRequest(
+        `${REDIRECT_URI}?${new URLSearchParams({
+          code: uts.issueCode(
+            user.id,
+            REDIRECT_URI,
+            createHash('sha256').update(retryVerifier).digest('base64url')
+          ),
+          state: retryLocation.searchParams.get('state') ?? '',
+          iss: uts.issuer,
+        })}`,
+        {
+          headers: { cookie: `${cookie}; ${retryTransaction}`, 'sec-fetch-site': 'cross-site' },
+        }
+      )
+    );
+    expect(published.status).toBe(303);
+    expect(
+      published.headers
+        .getSetCookie()
+        .some(value => firstPair(value).startsWith('kilo-web-authority-'))
+    ).toBe(true);
   });
 
   test('a failed reauth publication keeps the old session usable', async () => {

@@ -241,11 +241,17 @@ export async function GET(request: NextRequest): Promise<Response> {
       } catch {
         // The publication and its retirement receipt commit together, or the original claim can retry.
       }
-      if (setCookies === null)
+      if (setCookies === null) {
+        // Publication failed after the exchange consumed the reservation: release it before
+        // answering, so the user's next start can claim the browser immediately.
+        if (claim !== undefined) {
+          await releaseBrowserAuthority(claim.authority, claim.operation).catch(() => undefined);
+        }
         return browserSessionResponse({
           status: 503,
           text: 'This browser could not confirm its sign-in.',
         });
+      }
       if (priorHandles.length > 0) {
         await runAfterResponse(() =>
           reconcileBrowserSessionRetirements(setup, generation).catch(() =>

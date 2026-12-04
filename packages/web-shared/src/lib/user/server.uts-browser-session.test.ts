@@ -711,6 +711,15 @@ describe('sessionLookupNeedsPrimaryRetry', () => {
     ).toBe(true);
   });
 
+  test('retries a stale SSO or domain refusal once', () => {
+    expect(
+      sessionLookupNeedsPrimaryRetry(false, 'next-auth.session-token=value', {
+        user: null,
+        authFailedResponse: { status: 403 },
+      } as unknown as Parameters<typeof sessionLookupNeedsPrimaryRetry>[2])
+    ).toBe(true);
+  });
+
   test('never retries a hit, an anonymous request, an unavailable read or a primary read', () => {
     expect(
       sessionLookupNeedsPrimaryRetry(

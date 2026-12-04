@@ -703,12 +703,16 @@ describe('table privileges', () => {
       ...['ticket_hash', 'purpose', 'audience', 'account_id', 'resource', 'expires_at', 'client_id', 'org_id', 'web_session_id', 'grant_id'].map(column =>
         app(`uts.tickets(${column})`, 'INSERT')
       ),
-      ...['last_seen_at', 'idle_expires_at', 'denied_audited_at', 'handle_hash', 'handle_issued_at', 'handle_auth_time', 'handle_amr', 'status', 'revoked_at', 'revoke_reason'].map(column =>
-        app(`uts.browser_sessions(${column})`, 'UPDATE')
-      ),
-      ...['handle_hash', 'handle_issued_at', 'handle_auth_time', 'handle_amr', 'sso_connection_id', 'sso_organization_id'].map(column =>
-        app(`uts.browser_sessions(${column})`, 'INSERT')
-      ),
+      ...[
+        'last_seen_at', 'idle_expires_at', 'denied_audited_at', 'handle_hash', 'handle_issued_at',
+        'handle_auth_time', 'handle_amr', 'status', 'revoked_at', 'revoke_reason', 'sso_connection_id',
+        'sso_organization_id', 'selected_sso_activation',
+      ].map(column => app(`uts.browser_sessions(${column})`, 'UPDATE')),
+      ...[
+        'account_id', 'token_hash', 'auth_time', 'amr', 'idle_expires_at', 'expires_at', 'user_agent',
+        'client_ip', 'asn', 'country', 'city', 'handle_hash', 'handle_issued_at', 'handle_auth_time',
+        'handle_amr', 'sso_connection_id', 'sso_organization_id',
+      ].map(column => app(`uts.browser_sessions(${column})`, 'INSERT')),
       ...['jkt', 'jti', 'expires_at'].map(column => app(`uts.dpop_proofs(${column})`, 'INSERT')),
       ...['status', 'revoked_at', 'revoke_reason'].map(column =>
         app(`uts.device_sessions(${column})`, 'UPDATE')

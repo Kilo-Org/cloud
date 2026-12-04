@@ -2,8 +2,12 @@ SET LOCAL ROLE uts_owner;
 
 GRANT UPDATE (status, consumed_at, denied_audited_at) ON uts.tickets TO uts_app;
 GRANT INSERT (ticket_hash, purpose, audience, account_id, resource, expires_at, client_id, org_id, web_session_id, grant_id) ON uts.tickets TO uts_app;
-GRANT INSERT (handle_hash, handle_issued_at, handle_auth_time, handle_amr, sso_connection_id, sso_organization_id) ON uts.browser_sessions TO uts_app;
-GRANT UPDATE (last_seen_at, idle_expires_at, denied_audited_at, handle_hash, handle_issued_at, handle_auth_time, handle_amr, status, revoked_at, revoke_reason) ON uts.browser_sessions TO uts_app;
+GRANT INSERT (account_id, token_hash, auth_time, amr, idle_expires_at, expires_at, user_agent,
+  client_ip, asn, country, city, handle_hash, handle_issued_at, handle_auth_time, handle_amr,
+  sso_connection_id, sso_organization_id) ON uts.browser_sessions TO uts_app;
+GRANT UPDATE (last_seen_at, idle_expires_at, denied_audited_at, handle_hash, handle_issued_at,
+  handle_auth_time, handle_amr, status, revoked_at, revoke_reason, sso_connection_id,
+  sso_organization_id, selected_sso_activation) ON uts.browser_sessions TO uts_app;
 GRANT INSERT (jkt, jti, expires_at) ON uts.dpop_proofs TO uts_app;
 GRANT UPDATE (status, revoked_at, revoke_reason) ON uts.device_sessions TO uts_app;
 GRANT SELECT, INSERT ON uts.runtime_handles, uts.preview_sessions TO uts_app;

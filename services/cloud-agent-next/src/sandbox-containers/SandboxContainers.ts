@@ -119,6 +119,7 @@ export type ContainersLaunchResult = {
   startSource: ContainersStartSource;
   snapshotFailed?: true;
   snapshotFailureReason?: SnapshotStartFailureReason;
+  startupFailure?: 'native_startup_probe_timeout';
 };
 
 export type ContainersObservation = {
@@ -216,6 +217,8 @@ class WrapperExecTimeoutError extends Error {
     this.name = 'WrapperExecTimeoutError';
   }
 }
+
+class NativeStartupProbeTimeout extends WrapperExecTimeoutError {}
 
 /**
  * Settlement of a retained handle's `exitCode`, observed without racing it. A
@@ -355,7 +358,16 @@ export class SandboxContainers extends DurableObject<Env> {
         }
       }
       signal.throwIfAborted();
-      return this.launchEntry(stored, ref, input, signal);
+      try {
+        return await this.launchEntry(stored, ref, input, signal);
+      } catch (error) {
+        if (!(error instanceof NativeStartupProbeTimeout)) throw error;
+        return {
+          started: false,
+          startSource: 'image',
+          startupFailure: 'native_startup_probe_timeout',
+        };
+      }
     });
   }
 
@@ -1379,6 +1391,9 @@ export class SandboxContainers extends DurableObject<Env> {
           timeoutPhase: observation.kind === 'deadline' ? observation.phase : undefined,
           ...mainProcessObservationFields(lastCompleted),
         });
+        if (start.mainProcess === 'supervisor' && start.source === 'image') {
+          throw new NativeStartupProbeTimeout();
+        }
         throw new WrapperExecTimeoutError();
       }
       await this.sleepWithinDeadline(deadlineAt);

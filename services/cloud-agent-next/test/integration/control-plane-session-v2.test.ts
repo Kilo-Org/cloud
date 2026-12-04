@@ -2,7 +2,7 @@ import { env, evictAllDurableObjects, reset, runInDurableObject, SELF } from 'cl
 import { eq, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
 import migrations from '../../src/control-plane/sandbox/drizzle/migrations.js';
 import {
@@ -20,6 +20,7 @@ import {
   DEVCONTAINER_RETIRED_MESSAGE,
 } from '../../src/persistence/session-metadata.js';
 import { ProviderCreationError } from '../../src/sandbox-control/provider.js';
+import { NativeStartupProbeTimeoutError } from '../../src/sandbox-control/cloudflare-containers-provider.js';
 import { VercelSandboxRestError } from '../../src/agent-sandbox/vercel/vercel-sandbox-rest-client.js';
 import {
   acceptMessages,
@@ -474,6 +475,7 @@ type FakeProvider = {
   launchEnvs: Record<string, string>[];
   stopCalls: (string | null)[];
   failure?: unknown;
+  launchFailure?: NativeStartupProbeTimeoutError;
 };
 
 function createFakeProvider(): FakeProvider {
@@ -494,6 +496,7 @@ function createFakeProvider(): FakeProvider {
       return { providerRef: ref };
     },
     async launch(_ref, { env: launchEnv }) {
+      if (provider.launchFailure !== undefined) throw provider.launchFailure;
       provider.launchEnvs.push({ ...launchEnv });
       return { startSource: 'image' as const };
     },
@@ -3358,14 +3361,17 @@ describe('SandboxSessionV2 end-to-end with the V2 Sandbox DO and fake wrapper', 
     new ProviderCreationError('stopping'),
     new ProviderCreationError('meter_unavailable'),
     new Error('insufficient credits invalid configuration'),
+    new NativeStartupProbeTimeoutError(),
     ...[400, 402, 409, 429, 500, 503].map(
       status => new VercelSandboxRestError('request_failed', 'create', status)
     ),
   ])('retains queued work and its attempt across transient %s', async failure => {
+    using logs = vi.spyOn(console, 'log');
     const sessionId = newSessionId();
     const sandboxId = unique('sbx__transient');
     const provider = createFakeProvider();
-    provider.failure = failure;
+    if (failure instanceof NativeStartupProbeTimeoutError) provider.launchFailure = failure;
+    else provider.failure = failure;
     const sandboxStub = sandboxes.getByName(sandboxId);
     await runInDurableObject(sandboxStub, async instance => {
       await instance.getAllocationState();
@@ -3397,6 +3403,7 @@ describe('SandboxSessionV2 end-to-end with the V2 Sandbox DO and fake wrapper', 
     expect(await messageStatus(sessionStub, 'm1')).toBe('queued');
     expect(provider.createCalls).toBe(1);
     provider.failure = undefined;
+    provider.launchFailure = undefined;
     await runInDurableObject(sandboxStub, async (instance, state) => {
       drizzle(state.storage)
         .update(allocationTable)
@@ -3429,14 +3436,40 @@ describe('SandboxSessionV2 end-to-end with the V2 Sandbox DO and fake wrapper', 
     wrapper.send({ type: 'session.outcome', sessionId, status: 'completed', lastMessageId: 'm1' });
     await waitFor(async () => expect(await messageStatus(sessionStub, 'm1')).toBe('completed'));
     expect(provider.createCalls).toBe(2);
+    if (failure instanceof NativeStartupProbeTimeoutError) {
+      expect(provider.stopCalls).toContain(provider.refs[0]);
+      expect(logs).toHaveBeenCalledWith(
+        expect.objectContaining({
+          level: 'warn',
+          diagnosticEvent: 'create_failed',
+          stage: 'launch',
+          errorName: 'NativeStartupProbeTimeoutError',
+        })
+      );
+      expect(logs).not.toHaveBeenCalledWith(
+        expect.objectContaining({ diagnosticEvent: 'native_startup_exhausted' })
+      );
+    }
     wrapper.close();
   });
 
-  it('fails the queued message when the create attempt budget is spent', async () => {
+  it.each(['create', 'native launch', 'caller launch deadline'] as const)(
+    'fails the queued message when the create attempt budget is spent (%s)',
+    checkCreateExhaustion,
+    20_000
+  );
+
+  async function checkCreateExhaustion(
+    stage: 'create' | 'native launch' | 'caller launch deadline'
+  ): Promise<void> {
+    using logs = vi.spyOn(console, 'log');
     const sessionId = newSessionId();
     const sandboxId = isolatedSandboxId();
     const provider = createFakeProvider();
-    provider.failure = new Error('provider unavailable');
+    if (stage === 'create') provider.failure = new Error('provider unavailable');
+    if (stage === 'native launch') provider.launchFailure = new NativeStartupProbeTimeoutError();
+    const pendingLaunch = vi.fn<ProviderAdapter['launch']>(() => new Promise(() => {}));
+    if (stage === 'caller launch deadline') provider.adapter.launch = pendingLaunch;
     const sandboxStub = sandboxes.getByName(sandboxId);
     await runInDurableObject(sandboxStub, async instance => {
       await instance.getAllocationState();
@@ -3449,6 +3482,9 @@ describe('SandboxSessionV2 end-to-end with the V2 Sandbox DO and fake wrapper', 
       Object.assign(instance, {
         createProviderAdapter: () => provider.adapter,
         provider: provider.adapter,
+        ...(stage === 'caller launch deadline'
+          ? { sandboxTimers: () => ({ ...CONTROL_PLANE_TIMERS.sandbox, providerCreateMs: 2_000 }) }
+          : {}),
       });
     });
     const sessionName = sessionDoName(SESSION_OWNER_ID, sessionId);
@@ -3478,6 +3514,10 @@ describe('SandboxSessionV2 end-to-end with the V2 Sandbox DO and fake wrapper', 
       const allocation = await sandboxStub.getAllocationState();
       expect(provider.createCalls).toBe(1);
       expect(allocation.kind).toBe('creating');
+      if (stage === 'caller launch deadline') {
+        expect(provider.stopCalls).toEqual([provider.refs[0]]);
+        expect(allocation.providerRef).toBeNull();
+      }
       // The pause the first failure persisted, not the first create deadline.
       expect(allocation.createDeadlineAt).toBeLessThanOrEqual(
         Date.now() + CONTROL_PLANE_TIMERS.sandbox.providerCreateRetryMs
@@ -3525,6 +3565,26 @@ describe('SandboxSessionV2 end-to-end with the V2 Sandbox DO and fake wrapper', 
       expect((await sandboxStub.getAllocationState()).kind).toBe('stopped')
     );
     expect(provider.createCalls).toBe(2);
+    if (stage === 'caller launch deadline') {
+      expect(pendingLaunch).toHaveBeenCalledTimes(2);
+      expect(provider.stopCalls).toEqual(provider.refs);
+      const attemptWarnings = logs.mock.calls.flatMap(([line]) =>
+        line?.diagnosticEvent === 'create_failed' ? [line] : []
+      );
+      expect(attemptWarnings).toMatchObject([
+        { level: 'warn', launchFailure: 'launch_deadline' },
+        { level: 'warn', launchFailure: 'launch_deadline' },
+      ]);
+    }
+    const exhaustionLogs = logs.mock.calls.flatMap(([line]) =>
+      line?.diagnosticEvent === 'native_startup_exhausted' ? [line] : []
+    );
+    if (stage === 'create') {
+      expect(exhaustionLogs).toEqual([]);
+    } else {
+      const reason = stage === 'native launch' ? 'native_startup_probe_timeout' : 'launch_deadline';
+      expect(exhaustionLogs).toMatchObject([{ level: 'error', reason, attempt: 2 }]);
+    }
     stream.close();
     // A fresh client opens into the same error status rather than a retrying
     // preparation: the failure survives the session's own reconnect.
@@ -3534,7 +3594,7 @@ describe('SandboxSessionV2 end-to-end with the V2 Sandbox DO and fake wrapper', 
       cloudStatus: { type: 'error', message: 'sandbox_create_failed' },
     });
     reopened.close();
-  }, 20_000);
+  }
 
   it('completes a cold message and streams queued, sent, and completed', async () => {
     const sessionId = newSessionId();

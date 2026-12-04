@@ -237,9 +237,12 @@ export async function reconcileWebAccount(
   }
   if (!account) {
     const cutoff = tombstones.find(row => row.operation === 'revoke')?.createdAt;
-    await tx.insert(a).values({ id: subject, primaryEmail: email, status: request.status,
-      blockedAt: request.status === 'blocked' ? now : null, statusVersion: version,
-      emailVersion: version, credentialImportVersion: version, importedAt: now, revokedBefore: cutoff });
+    await tx.execute(sql`
+      INSERT INTO ${a} (id, primary_email, status, blocked_at, status_version,
+        email_version, credential_import_version, imported_at, revoked_before)
+      VALUES (${subject}, ${email}, ${request.status}, ${request.status === 'blocked' ? now : null},
+        ${version}, ${version}, ${version}, now(), ${cutoff ?? null})
+    `);
     if (tombstones.length !== 0) await tx.delete(t).where(eq(t.subject, subject));
   } else {
     const methodNarrowed = methods.some(row => {
@@ -268,13 +271,30 @@ export async function reconcileWebAccount(
     }).where(eq(k.id, row.id));
     wantedKeys.delete(key);
   }
-  if (wantedMethods.size !== 0) await tx.insert(m).values([...wantedMethods.values()]);
-  if (wantedKeys.size !== 0) await tx.insert(k).values([...wantedKeys.values()]);
+  if (wantedMethods.size !== 0) await tx.execute(sql`
+    INSERT INTO ${m} (account_id, provider, provider_subject, verified_email, sso_connection_id,
+      legacy_credential_ref, added_at)
+    VALUES ${sql.join([...wantedMethods.values()].map(row => sql`(${subject}, ${row.provider},
+      ${row.providerSubject}, ${row.verifiedEmail}, ${row.ssoConnectionId}, ${row.legacyCredentialRef},
+      ${row.addedAt})`), sql`, `)}
+  `);
+  if (wantedKeys.size !== 0) await tx.execute(sql`
+    INSERT INTO ${k} (account_id, credential_id, public_key, sign_count, aaguid, transports,
+      backup_eligible, backed_up, rp_id, name, added_at, user_handle, imported_at)
+    VALUES ${sql.join([...wantedKeys.values()].map(row => sql`(${subject}, ${row.credentialId},
+      ${row.publicKey}, ${row.signCount}, ${row.aaguid}, ${sql.param(row.transports)},
+      ${row.backupEligible}, ${row.backedUp}, ${rpId}, ${row.name}, ${row.addedAt},
+      ${row.userHandle}, now())`), sql`, `)}
+  `);
   if (sso && orgId) {
     const o = orgMemberships;
-    await tx.insert(o).values({ orgId, accountId: subject, role: sso.role, eventVersion: version })
-      .onConflictDoUpdate({ target: [o.orgId, o.accountId], setWhere: sql`${o.eventVersion} < ${version}::bigint`,
-        set: { role: sso.role, status: 'active', removedAt: null, eventVersion: version, updatedAt: now } });
+    await tx.execute(sql`
+      INSERT INTO ${o} (org_id, account_id, role, event_version)
+      VALUES (${orgId}, ${subject}, ${sso.role}, ${version})
+      ON CONFLICT (org_id, account_id) DO UPDATE SET role = excluded.role, status = 'active',
+        removed_at = null, event_version = excluded.event_version, updated_at = now()
+      WHERE ${o.eventVersion} < excluded.event_version
+    `);
   }
   if (account) {
     const result = await syncPrimaryEmail(tx, { ...operation, operationId: randomUUID(),

@@ -97,7 +97,7 @@ const OAUTH_COLUMN_GRANTS: Record<string, { INSERT?: string[]; UPDATE?: string[]
 
 const OAUTH_GUARDED_DELETES = [
   'authorization_codes', 'third_party_clients', 'third_party_refresh_tokens',
-  'third_party_rotated_tokens', 'revocations', 'dpop_proofs',
+  'third_party_rotated_tokens', 'dpop_proofs',
 ];
 
 /**
@@ -467,7 +467,7 @@ describe.each(['uts_app_a', 'uts_app_b'] as const)('app login %s', login => {
     ['insert a PAT', `INSERT INTO uts.personal_access_tokens (name) VALUES ('ci')`],
     ['insert an org bot key', `INSERT INTO uts.org_bot_keys (name) VALUES ('bot')`],
     ['insert a CI trust policy', `INSERT INTO uts.ci_trust_policies (repository_id) VALUES (1)`],
-    ['insert a third-party consent', 'INSERT INTO uts.third_party_consents (org_id) VALUES (NULL)'],
+    ['insert a pre-revoked third-party consent', "INSERT INTO uts.third_party_consents (status) VALUES ('revoked')"],
     [
       'insert an approved device code',
       `INSERT INTO uts.device_codes (status, approved_at) VALUES ('approved', now())`,

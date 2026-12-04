@@ -19,7 +19,7 @@ FOR EACH ROW WHEN (current_user <> 'uts_owner' AND OLD.status = 'active' AND NEW
 EXECUTE FUNCTION uts.require_consent_families_revoked();
 
 GRANT DELETE ON uts.authorization_codes, uts.third_party_clients, uts.third_party_refresh_tokens,
-  uts.third_party_rotated_tokens, uts.revocations, uts.dpop_proofs TO uts_app;
+  uts.third_party_rotated_tokens, uts.dpop_proofs TO uts_app;
 
 CREATE FUNCTION uts.protect_live_oauth_row() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp
@@ -38,7 +38,6 @@ BEGIN
     );
     WHEN 'third_party_rotated_tokens' THEN can_delete := OLD.family_expires_at <= now()
       AND NOT EXISTS (SELECT 1 FROM uts.third_party_grant_families WHERE id = OLD.family_id AND expires_at > now());
-    WHEN 'revocations' THEN can_delete := OLD.feed_expires_at < now();
     WHEN 'dpop_proofs' THEN can_delete := OLD.expires_at < now();
     ELSE can_delete := false;
   END CASE;
@@ -56,8 +55,6 @@ FOR EACH ROW WHEN (current_user <> 'uts_owner') EXECUTE FUNCTION uts.protect_liv
 CREATE TRIGGER third_party_refresh_tokens_keep_active BEFORE DELETE ON uts.third_party_refresh_tokens
 FOR EACH ROW WHEN (current_user <> 'uts_owner') EXECUTE FUNCTION uts.protect_live_oauth_row();
 CREATE TRIGGER third_party_rotated_tokens_keep_replay_window BEFORE DELETE ON uts.third_party_rotated_tokens
-FOR EACH ROW WHEN (current_user <> 'uts_owner') EXECUTE FUNCTION uts.protect_live_oauth_row();
-CREATE TRIGGER revocations_keep_live_feed BEFORE DELETE ON uts.revocations
 FOR EACH ROW WHEN (current_user <> 'uts_owner') EXECUTE FUNCTION uts.protect_live_oauth_row();
 CREATE TRIGGER dpop_proofs_keep_replay_window BEFORE DELETE ON uts.dpop_proofs
 FOR EACH ROW WHEN (current_user <> 'uts_owner') EXECUTE FUNCTION uts.protect_live_oauth_row();

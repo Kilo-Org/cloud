@@ -207,11 +207,20 @@ async function signedInAs(context: BrowserContext, id: string) {
   assert.equal(issued.rowCount, 1, 'UTS session belongs to the original Kilo user');
 }
 
-async function openProtectedAccounts(page: Page, context: BrowserContext, id: string) {
-  await page.waitForURL(
-    url => url.origin === web && (url.pathname === '/users/continue' || url.pathname === protectedPath),
-    { waitUntil: 'commit', timeout: 60_000 }
-  );
+async function openProtectedAccounts(
+  page: Page,
+  context: BrowserContext,
+  id: string,
+  signIn: () => Promise<void>
+) {
+  const [callback] = await Promise.all([
+    page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return url.origin === web && url.pathname === '/api/auth/uts/callback';
+    }, { timeout: 60_000 }),
+    signIn(),
+  ]);
+  assert.equal(callback.status(), 303, 'the BFF completed the issuer authorization');
   await signedInAs(context, id);
   const accounts = await page.goto(`${web}${protectedPath}`, {
     waitUntil: 'domcontentloaded',
@@ -378,8 +387,9 @@ try {
     }
 
     await scenario('exact Google link signs in as the same Kilo user', async (page, context) => {
-      assert.equal(await open(page, google), 303);
-      await openProtectedAccounts(page, context, googleId);
+      await openProtectedAccounts(page, context, googleId, async () => {
+        assert.equal(await open(page, google), 303);
+      });
     });
     await scenario('unknown Google identity reaches normal signup', async (page, context) => {
       const identity = { ...google, subject: randomUUID(), email: email('new') };
@@ -409,8 +419,9 @@ try {
       const message = z.object({ link: z.url() }).parse(await outbox.json());
       assert.equal(new URL(message.link).origin, uts);
       await page.goto(message.link);
-      await page.getByRole('button', { name: /^Sign in as / }).click();
-      await openProtectedAccounts(page, context, linkedinId);
+      await openProtectedAccounts(page, context, linkedinId, () =>
+        page.getByRole('button', { name: /^Sign in as / }).click()
+      );
     });
     assert.equal(failed, 0, 'all browser scenarios passed');
   } finally {

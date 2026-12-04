@@ -264,7 +264,7 @@ export const BenchmarkChargesInputSchema = refineUsageWindow(
 );
 
 const BenchmarkModelChargeSchema = z.object({
-  /** Concrete dispatched model, as recorded on the usage row. */
+  /** The usage `model` dimension; benchmark calls request the concrete model they dispatch. */
   model: z.string(),
   costMicrodollars: z.number(),
   requestCount: z.number(),

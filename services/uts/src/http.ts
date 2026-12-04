@@ -5,8 +5,10 @@ import {
   SESSION_INGEST_RUNTIME_TOKEN_PATH,
   UTS_ACCOUNT_IMPORT_PATH,
   UTS_AUTHORIZATION_SERVER_METADATA_PATH,
+  UTS_BITBUCKET_CODE_REVIEW_GRANT_REVOKE_PATH,
   UTS_BOT_RUNTIME_ISSUE_PATH,
   UTS_BOT_TOKEN_PATH,
+  UTS_BITBUCKET_WORKSPACE_ACCESS_TOKEN_GRANT_REVOKE_PATH,
   UTS_CI_BOT_ACCOUNT_PATH,
   UTS_PAT_PROBE_PATH,
   UTS_ORGANIZATION_AUTHORITY_HOLD_PATH,
@@ -99,12 +101,14 @@ import { workflowTokenPolicies } from './workflow-grants/policy';
 import {
   type WorkflowGrantDeps,
   type WorkflowTokenDeps,
+  handleBitbucketWorkspaceAccessTokenGrantRevoke,
+  handleBitbucketCodeReviewGrantRevoke,
   handleWorkflowGrantRequest,
   handleWorkflowTokenRequest,
 } from './workflow-grants/routes';
 import { workflowGrantAccess } from './workflow-grants/store';
 import { handleWorkSourceDerive, handleWorkSourceRevoke } from './workflow-grants/work-source';
-import { workSources } from './workflow-grants/work-source-store';
+import { revokeGitForgeGrant, workSources } from './workflow-grants/work-source-store';
 import {
   botRuntimeLinkValidator,
   automationRuntimeLinkValidator,
@@ -662,6 +666,18 @@ export async function handleRequest(
   if (pathname === UTS_WORKFLOW_TOKENS_PATH) {
     return await handleWorkflowTokenRequest(request, workflowTokenDeps(env, ctx, config, mint));
   }
+  if (pathname === UTS_BITBUCKET_WORKSPACE_ACCESS_TOKEN_GRANT_REVOKE_PATH) {
+    return await handleBitbucketWorkspaceAccessTokenGrantRevoke(request, {
+      ...workflowTokenDeps(env, ctx, config, mint),
+      publish: feedPublisher(env, config, ctx),
+    });
+  }
+  if (pathname === UTS_BITBUCKET_CODE_REVIEW_GRANT_REVOKE_PATH) {
+    return await handleBitbucketCodeReviewGrantRevoke(request, {
+      ...workflowTokenDeps(env, ctx, config, mint),
+      publish: feedPublisher(env, config, ctx),
+    });
+  }
   if (pathname === UTS_WORK_GRANT_DERIVE_PATH && env.UTS_WORK_SOURCES === 'on') {
     const binding = identityStoreBinding(env);
     if (binding.kind !== 'ready') return temporarilyUnavailable();
@@ -682,6 +698,8 @@ export async function handleRequest(
       store: workSources(binding.connectionString, ctx),
       publish: feedPublisher(env, config, ctx),
       validateWebRevocation: workGrantLinkValidator(env.STS, config, ctx),
+      revokeGitForgeGrant: (grantId: string, scope: string) =>
+        revokeGitForgeGrant(binding.connectionString, ctx, config.environment, grantId, scope),
     });
   }
   if (account !== null) {

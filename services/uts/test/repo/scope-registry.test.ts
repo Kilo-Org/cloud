@@ -1,4 +1,5 @@
 import {
+  BITBUCKET_CODE_REVIEW_SCOPES,
   KILO_API_BENCHMARK_CATALOG_SCOPE,
   KILO_API_WATCH_CATALOG_SCOPE,
   KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
@@ -30,6 +31,7 @@ import {
   firstPartyClient,
   protectedResourceMetadataFor,
   utsScopeEntry,
+  workflowScopeEligible,
 } from '@kilocode/uts-contracts';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -365,6 +367,7 @@ describe('the UTS scope registry', () => {
     ['user-data-export:exports.dispatch', ['kilo-web'], true, 300, false],
     ['user-data-export:exports.download', ['kilo-web'], true, 300, false],
     ['git-token-service:github-user-authorizations.disconnect', ['kilo-web'], true, 300, false],
+    ['git-token-service:github-user-authorizations.read', ['kilo-web'], true, 300, false],
     ['git-token-service:bitbucket.repositories.read', ['kilo-web'], true, 600, true],
   ] as const)(
     'lists %s for %j, session %s, %i seconds, org claim %s, and no PAT carries it',
@@ -380,7 +383,10 @@ describe('the UTS scope registry', () => {
         privileged: false,
         requiresSession,
         requiresOrgClaim: orgClaim,
-        ...(scope === 'session-ingest:live.connect' ? { accountOnly: true } : {}),
+        ...(scope === 'session-ingest:live.connect' ||
+        scope === 'git-token-service:github-user-authorizations.read'
+          ? { accountOnly: true }
+          : {}),
         delegable: false,
         issuance: 'grant',
         delegatesTo:
@@ -388,6 +394,32 @@ describe('the UTS scope registry', () => {
         consentText: null,
       });
       expect(credentialScopeCheck(scope, null)).toEqual({ status: 'not_pat_eligible' });
+    }
+  );
+
+  it.each(Object.values(BITBUCKET_CODE_REVIEW_SCOPES))(
+    'lists %s for the Code Reviewer workflow grant only: org managers, 5 minutes, no session',
+    scope => {
+      const entry = utsScopeEntry(scope);
+      expect(entry).toEqual({
+        audience: 'git-token-service',
+        maxLifetimeSeconds: 300,
+        allowedClients: ['kilo-web'],
+        subjects: { kind: 'org_member', roles: ['owner', 'admin', 'billing_manager'] },
+        thirdPartySafe: false,
+        stepUp: false,
+        patEligible: false,
+        privileged: false,
+        requiresSession: false,
+        requiresOrgClaim: true,
+        delegable: false,
+        issuance: 'grant',
+        delegatesTo: [],
+        consentText: null,
+      });
+      expect(entry !== null && workflowScopeEligible(scope, entry)).toBe(true);
+      expect(credentialScopeCheck(scope, null)).toEqual({ status: 'not_pat_eligible' });
+      expect(orgScopeRefusal([scope], null, null, utsScopeEntry)).toBe(scope);
     }
   );
 

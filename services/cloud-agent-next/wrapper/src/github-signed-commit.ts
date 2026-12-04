@@ -27,13 +27,13 @@ const GITHUB_API_VERSION = '2022-11-28';
 const GITHUB_API_TIMEOUT_MS = 20_000;
 const GITHUB_LOCAL_TIMEOUT_MS = 30_000;
 const GITHUB_NETWORK_TIMEOUT_MS = 60_000;
-// One request carries every added file as base64 through the SCM broker's 3 MiB
-// GraphQL inspection cap. 2 MiB raw files base64-encode to ~2.67 MiB, leaving
+// One request carries every added file as base64 through the SCM broker's 6 MiB
+// GraphQL inspection cap. 4 MiB raw files base64-encode to ~5.33 MiB, leaving
 // headroom for up to 1,000 file paths, the 64 KiB commit message, and JSON framing.
 export const MAX_SIGNED_COMMIT_FILES = 1_000;
-export const MAX_SIGNED_COMMIT_FILE_BYTES = 2 * 1024 * 1024;
-export const MAX_SIGNED_COMMIT_TOTAL_BYTES = 2 * 1024 * 1024;
-export const MAX_SIGNED_COMMIT_GRAPHQL_BYTES = 3 * 1024 * 1024;
+export const MAX_SIGNED_COMMIT_FILE_BYTES = 4 * 1024 * 1024;
+export const MAX_SIGNED_COMMIT_TOTAL_BYTES = 4 * 1024 * 1024;
+export const MAX_SIGNED_COMMIT_GRAPHQL_BYTES = 6 * 1024 * 1024;
 const MAX_SIGNED_COMMIT_MESSAGE_BYTES = 64 * 1024;
 const MAX_DIFF_BYTES = 8 * 1024 * 1024;
 const MAX_ERROR_DETAIL_CHARS = 300;
@@ -649,7 +649,7 @@ export async function publishSignedCommit(
       Buffer.byteLength(JSON.stringify(buildMutationPayload(expectedHeadOid)), 'utf8') >
       MAX_SIGNED_COMMIT_GRAPHQL_BYTES
     ) {
-      return unavailable('the signed commit request exceeds the 3 MiB API payload limit');
+      return unavailable('the signed commit request exceeds the 6 MiB API payload limit');
     }
 
     if (createBranch) {

@@ -176,13 +176,13 @@ describe('forwardResolvedScmCapability', () => {
     expect(forward).not.toHaveBeenCalled();
   });
 
-  it('forwards kgh2 GraphQL createCommitOnBranch bodies up to 3 MiB and rejects bodies above 3 MiB', async () => {
+  it('forwards kgh2 GraphQL createCommitOnBranch bodies up to 6 MiB and rejects bodies above 6 MiB', async () => {
     const largePayload = JSON.stringify({
       query: 'mutation { createCommitOnBranch(input: $input) { commit { oid } } }',
       variables: {
         input: {
           branch: { repositoryNameWithOwner: 'acme/repo', branchName: 'main' },
-          fileChanges: { additions: [{ path: 'big.txt', contents: 'A'.repeat(2 * 1024 * 1024) }] },
+          fileChanges: { additions: [{ path: 'big.txt', contents: 'A'.repeat(4 * 1024 * 1024) }] },
         },
       },
     });
@@ -232,7 +232,7 @@ describe('forwardResolvedScmCapability', () => {
         headers: {
           Authorization: 'Bearer kgh2.resolved',
           'Content-Type': 'application/json',
-          'Content-Length': String(3 * 1024 * 1024 + 1),
+          'Content-Length': String(6 * 1024 * 1024 + 1),
         },
         body: 'x',
       }),

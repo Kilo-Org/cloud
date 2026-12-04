@@ -42,7 +42,7 @@ describe('consumeBoundedRequestBodyBytes', () => {
       headers: { 'Content-Length': String(payload.byteLength) },
       body: payload,
     });
-    const exact = await consumeBoundedRequestBodyBytes(exactRequest, 3 * 1024 * 1024);
+    const exact = await consumeBoundedRequestBodyBytes(exactRequest, 6 * 1024 * 1024);
     expect(exact).toBeDefined();
     expect(exact?.byteLength).toBe(payload.byteLength);
     expect(exact?.buffer.byteLength).toBe(payload.byteLength);
@@ -55,7 +55,7 @@ describe('consumeBoundedRequestBodyBytes', () => {
       },
     });
     const chunkedRequest = streamRequest(chunkedStream);
-    const chunked = await consumeBoundedRequestBodyBytes(chunkedRequest, 3 * 1024 * 1024);
+    const chunked = await consumeBoundedRequestBodyBytes(chunkedRequest, 6 * 1024 * 1024);
     expect(chunked).toBeDefined();
     expect(chunked?.byteLength).toBe(payload.byteLength);
     expect(chunked?.buffer.byteLength).toBe(payload.byteLength);

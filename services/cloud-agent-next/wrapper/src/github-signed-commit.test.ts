@@ -187,7 +187,7 @@ describe('collectFileChanges', () => {
     expect(modeChange.kind).toBe('unavailable');
   });
 
-  it('returns unavailable (never unsigned fallback) when total bytes exceed the 2 MiB signed-commit cap', async () => {
+  it('returns unavailable (never unsigned fallback) when total bytes exceed the 4 MiB signed-commit cap', async () => {
     const oversized = await collectFileChanges({
       changes: [
         {

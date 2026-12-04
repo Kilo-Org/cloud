@@ -1604,6 +1604,7 @@ describe('functions', () => {
       { routine: 'list_bot_keys', grantee: 'uts_app' },
       { routine: 'list_pats', grantee: 'uts_app' },
       { routine: 'list_third_party_consents', grantee: 'uts_app' },
+      { routine: 'live_feed_entries', grantee: 'uts_app' },
       { routine: 'live_feed_entries_of_refresh_token', grantee: 'uts_app' },
       { routine: 'live_mobile_grants', grantee: 'uts_app' },
       { routine: 'lookup_bot_key', grantee: 'uts_pat' },

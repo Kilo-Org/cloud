@@ -3,11 +3,13 @@ import {
   type SelectedOrganizationMcpCurrentRequest,
 } from '@kilocode/uts-contracts';
 import { type WaitUntil, withIdentityStore } from '../db/client';
-import type { Env } from '../env';
 import { identityStoreBinding } from '../grants/binding';
 import { selectedOrgMcpGrantIsCurrent } from '../grants/third-party-refresh';
 
-export function selectedOrganizationMcpCurrent(env: Pick<Env, 'IDENTITY_STORE'>, ctx: WaitUntil) {
+export function selectedOrganizationMcpCurrent(
+  env: { IDENTITY_STORE?: Pick<Hyperdrive, 'connectionString'> },
+  ctx: WaitUntil
+) {
   const binding = identityStoreBinding(env);
   if (binding.kind !== 'ready') return undefined;
   return async (request: SelectedOrganizationMcpCurrentRequest) => ({

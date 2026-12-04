@@ -217,10 +217,7 @@ test('workflow is created-comment-only, least-privilege, and never checks out PR
   assert.equal(approve.env.GH_TOKEN, '${{ steps.token.outputs.token }}');
   assert.equal(approve.env.SHA, '${{ steps.validate.outputs.sha }}');
   assert.equal(approve.env.SIGNAL, '${{ steps.validate.outputs.signal }}');
-  assert.match(
-    approve.run,
-    /gh api -X POST "repos\/\$GITHUB_REPOSITORY\/pulls\/\$PR\/reviews"/
-  );
+  assert.match(approve.run, /gh api -X POST "repos\/\$GITHUB_REPOSITORY\/pulls\/\$PR\/reviews"/);
   assert.match(approve.run, /-f commit_id="\$SHA"/);
   assert.match(approve.run, /-f event=APPROVE/);
   assert.match(approve.run, /Signal: \$SIGNAL/);
@@ -345,9 +342,7 @@ test('out-of-scope candidates are rejected before reading reviews or comments', 
 
 test('does not duplicate an existing App approval for the same SHA', async () => {
   const data = fixture();
-  data.reviews = [
-    { user: { login: 'kilo-maintainer[bot]' }, state: 'APPROVED', commit_id: sha },
-  ];
+  data.reviews = [{ user: { login: 'kilo-maintainer[bot]' }, state: 'APPROVED', commit_id: sha }];
   assert.equal((await run(data)).approvals.length, 0);
 });
 

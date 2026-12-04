@@ -102,11 +102,13 @@ test('store builds use public config and release tags use the scoped App key', (
   assert.equal(open.environment, 'release');
   assert.equal(open.permissions['id-token'], 'write');
   assert.equal(open.permissions['pull-requests'], 'write');
-  assert.deepEqual(
-    open.steps.find(step => step.uses === './.github/actions/sts-bundle').with,
-    { workload: 'ci-cloud-extension-release', secrets: 'KILOCODE_MAINTAINER_APP_KEY' }
+  assert.deepEqual(open.steps.find(step => step.uses === './.github/actions/sts-bundle').with, {
+    workload: 'ci-cloud-extension-release',
+    secrets: 'KILOCODE_MAINTAINER_APP_KEY',
+  });
+  const prToken = open.steps.find(step =>
+    step.uses?.startsWith('actions/create-github-app-token@')
   );
-  const prToken = open.steps.find(step => step.uses?.startsWith('actions/create-github-app-token@'));
   assert.equal(prToken.with.repositories, 'cloud');
   assert.equal(prToken.with['permission-contents'], 'read');
   assert.equal(prToken.with['permission-pull-requests'], 'write');

@@ -387,9 +387,7 @@ export const CI_META_JANITOR_BUNDLE_EXCEPTION = [
     repositoryOwnerId: '201822503',
     environment: 'meta-janitor-approve',
     refs: ['refs/heads/main'],
-    jobWorkflowRefs: [
-      'Kilo-Org/cloud/.github/workflows/meta-janitor-approve.yml@refs/heads/main',
-    ],
+    jobWorkflowRefs: ['Kilo-Org/cloud/.github/workflows/meta-janitor-approve.yml@refs/heads/main'],
     events: ['issue_comment'],
     environments: ['production'],
     secrets: ['KILOCODE_MAINTAINER_APP_KEY'],
@@ -1030,7 +1028,9 @@ function githubProblems(policy: Policy, identity: GithubIdentity): string[] {
   // in a `jobWorkflowEvents` override, fails to load.
   const listsIssueComment =
     identity.events.includes('issue_comment') ||
-    Object.values(identity.jobWorkflowEvents ?? {}).some(events => events.includes('issue_comment'));
+    Object.values(identity.jobWorkflowEvents ?? {}).some(events =>
+      events.includes('issue_comment')
+    );
   if (listsIssueComment && !usesMetaJanitorException(policy, identity)) {
     problems.push(
       'a github-oidc policy accepts issue_comment only as the pinned meta-janitor approval policy'

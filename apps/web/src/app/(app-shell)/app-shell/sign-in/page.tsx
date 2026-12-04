@@ -3,7 +3,10 @@ import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { allow_fake_login } from '@kilocode/web-shared/lib/constants';
 import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
-import { hasNextAuthSessionCookie } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import {
+  hasNextAuthSessionCookie,
+  hasUtsBrowserCookie,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { SIGNIN_BUCKET_HEADER } from '@kilocode/web-shared/lib/uts-bff/browser-signin-bucket';
 import { signInRoutingHintFromSearch } from '@kilocode/web-shared/lib/uts-bff/browser-signin-hint';
 import { utsSignInEntry } from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
@@ -50,12 +53,16 @@ export default async function AppShellSignInPage({ searchParams }: PageProps) {
     );
   }
 
-  const state = await getBrowserSessionState();
-  if (state.status === 'signed_in') redirect(callbackPath);
-
   const headersList = await headers();
+  const cookieHeader = headersList.get('cookie');
+  // Without a session cookie the full auth answer is signed out, and its 401 log would fire for
+  // every anonymous arrival on a page whose normal state is anonymous.
+  if (hasUtsBrowserCookie(cookieHeader) || hasNextAuthSessionCookie(cookieHeader)) {
+    const state = await getBrowserSessionState();
+    if (state.status === 'signed_in') redirect(callbackPath);
+  }
   const entry = await utsSignInEntry(
-    headersList.get('cookie'),
+    cookieHeader,
     params.uts === '1',
     headersList.get(SIGNIN_BUCKET_HEADER)
   );

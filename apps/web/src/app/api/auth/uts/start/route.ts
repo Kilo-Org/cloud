@@ -18,6 +18,10 @@ import {
   type BrowserSignInStage,
 } from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
 import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
+import {
+  hasNextAuthSessionCookie,
+  hasUtsBrowserCookie,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { isSameOriginNavigation } from '@/lib/auth/same-origin';
 import { credentialSessionRef } from '@kilocode/web-shared/lib/uts-bff/credential-issuer';
 import {
@@ -200,8 +204,12 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
   const cookieHeader = request.headers.get('cookie');
   // An ordinary start must not replace a live session, and must not mint a transaction when
   // liveness cannot be checked. The full server auth decides, so a NextAuth, Web-pepper or
-  // stage-internal session answers exactly as the app itself would.
-  if (reauth.length === 0) {
+  // stage-internal session answers exactly as the app itself would. Without any session cookie
+  // the answer is signed out, and the app's auth must not log a failure for every anonymous start.
+  if (
+    reauth.length === 0 &&
+    (hasUtsBrowserCookie(cookieHeader) || hasNextAuthSessionCookie(cookieHeader))
+  ) {
     const state = await getBrowserSessionState();
     if (state.status === 'signed_in') {
       const returnTo = safeReturnPath(single(params, 'callbackPath') ?? '') ?? '/';

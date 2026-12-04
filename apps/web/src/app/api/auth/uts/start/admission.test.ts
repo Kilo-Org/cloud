@@ -95,7 +95,9 @@ describe('ordinary start liveness', () => {
       expires: new Date(Date.now() + 60_000).toISOString(),
       isNewUser: false,
     });
-    const response = await GET(start('/api/auth/uts/start?callbackPath=%2Fprofile'));
+    const response = await GET(
+      start('/api/auth/uts/start?callbackPath=%2Fprofile', 'kilo-web-session=handle')
+    );
     expect(response.status).toBe(303);
     expect(response.headers.get('location')).toBe(`${APP}/profile`);
     expect(response.headers.getSetCookie()).toEqual([]);
@@ -104,7 +106,7 @@ describe('ordinary start liveness', () => {
   test('an unavailable read answers the retry page without writes', async () => {
     stage.mockResolvedValue({ kind: 'complete' });
     state.mockResolvedValue({ status: 'unavailable', retryAfterSeconds: null });
-    const response = await GET(start());
+    const response = await GET(start(undefined, 'kilo-web-session=handle'));
     expect(response.status).toBe(503);
     expect(await response.text()).toContain('Could not check your sign-in');
     expect(response.headers.getSetCookie()).toEqual([]);
@@ -112,7 +114,7 @@ describe('ordinary start liveness', () => {
 
   test('a signed-out browser starts a flow', async () => {
     stage.mockResolvedValue({ kind: 'complete' });
-    const response = await GET(start());
+    const response = await GET(start(undefined, 'kilo-web-session=handle'));
     expect(response.status).toBe(303);
     expect(response.headers.getSetCookie()).toHaveLength(1);
   });

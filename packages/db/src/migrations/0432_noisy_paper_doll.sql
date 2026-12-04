@@ -1,8 +1,11 @@
--- The ADD COLUMN takes an ACCESS EXCLUSIVE lock on a table that live dispatch and
--- callback traffic writes. Give it its own transaction, take the lock with a short
--- wait, and retry inside the block: a failed attempt releases the request, so traffic
--- waits at most one lock_timeout per attempt. The column guard makes a retry after a
--- partially applied migration a no-op.
+-- Nullable ADD COLUMN on a busy table takes an ACCESS EXCLUSIVE lock. Give it one
+-- transaction with a short lock wait and retry inside the block, so a failed attempt
+-- releases the request and traffic is never blocked for longer than the timeout. The
+-- pg_attribute guard makes a retry after a partial apply skip the statement.
+-- This follows 0422_widget_grant_provenance.sql: the leading COMMIT closes Drizzle's
+-- outer transaction and the final BEGIN restores it for the migrator's bookkeeping.
+COMMIT;
+--> statement-breakpoint
 BEGIN;
 --> statement-breakpoint
 SET LOCAL lock_timeout = '1s';
@@ -34,3 +37,5 @@ BEGIN
 END $$;
 --> statement-breakpoint
 COMMIT;
+--> statement-breakpoint
+BEGIN;

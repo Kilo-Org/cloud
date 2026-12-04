@@ -1,21 +1,15 @@
 import 'server-only';
 import {
-  KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_INFERENCE_SCOPE,
-  UTS_ENDPOINTS,
   UTS_PROTECTED_RESOURCE_METADATA_PATH,
-  resourceOriginOf,
 } from '@kilocode/uts-contracts';
 import { kiloApiBearerAcceptance } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
-import { utsDeploymentEnvironment } from '@kilocode/web-shared/lib/user/uts-environment-transport';
+import { gatewayUtsDeployment } from '@kilocode/web-shared/lib/ai-gateway/gateway-uts-deployment';
 
 function gatewayOAuthResource() {
   if (process.env.KILO_GATEWAY_OAUTH_DISCOVERY !== 'true') return null;
   if (!kiloApiBearerAcceptance(process.env.KILO_GATEWAY_BEARER_ACCEPT ?? '')?.uts) return null;
-  const environment = utsDeploymentEnvironment();
-  if (environment === null) return null;
-  const resource = resourceOriginOf(environment, KILO_GATEWAY_AUDIENCE);
-  return resource === null ? null : { environment, resource };
+  return gatewayUtsDeployment();
 }
 
 export function handleGatewayProtectedResourceMetadata(): Response {
@@ -25,7 +19,7 @@ export function handleGatewayProtectedResourceMetadata(): Response {
   }
   return Response.json({
     resource: discovery.resource,
-    authorization_servers: [UTS_ENDPOINTS[discovery.environment].issuer],
+    authorization_servers: [discovery.transport.issuer],
     scopes_supported: [KILO_GATEWAY_INFERENCE_SCOPE],
     bearer_methods_supported: ['header'],
   });

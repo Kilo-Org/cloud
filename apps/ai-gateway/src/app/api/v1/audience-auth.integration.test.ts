@@ -19,7 +19,6 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => {
 });
 
 jest.mock('@kilocode/web-shared/lib/user/uts-environment-transport', () => ({
-  ...jest.requireActual('@kilocode/web-shared/lib/user/uts-environment-transport'),
   utsEnvironmentTransport: () => mockUtsTransport(),
 }));
 
@@ -282,13 +281,19 @@ describe('gateway models audience authentication', () => {
         status: 'configured',
         transport: {
           ...fixture.transport({ list: emptyRevocationList(), available: true }),
+          environment: 'production',
           scopeRegistry: (audience, scope) =>
             audience === KILO_GATEWAY_AUDIENCE && scope === INFERENCE_SCOPE
               ? { requiresSession: false, patEligible: true }
               : null,
         },
       });
-      const claims = { sub: user.id, aud: KILO_GATEWAY_AUDIENCE, scope: INFERENCE_SCOPE };
+      const claims = {
+        sub: user.id,
+        aud: KILO_GATEWAY_AUDIENCE,
+        scope: INFERENCE_SCOPE,
+        env: 'production',
+      };
       const tokenCases = [
         [signToken(user.id, user.api_token_pepper, KILO_GATEWAY_AUDIENCE), 400],
         [signToken(user.id, crypto.randomUUID(), KILO_GATEWAY_AUDIENCE), 401],
@@ -331,6 +336,11 @@ describe('gateway models audience authentication', () => {
         const existingTokenResponses = await responses();
 
         process.env.KILO_GATEWAY_OAUTH_DISCOVERY = 'true';
+        mockUtsTransport.mockReturnValueOnce({ status: 'unconfigured', reason: 'invalid STS_URL' });
+        const noVerifier = await POST(request());
+        expect(noVerifier.status).toBe(401);
+        expect(noVerifier.headers.get('www-authenticate')).toBeNull();
+
         const challenged = await POST(request());
         expect(challenged.status).toBe(401);
         expect(challenged.headers.get('www-authenticate')).toBe(

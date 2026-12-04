@@ -201,7 +201,10 @@ import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-
 import type * as DomainGatesModule from '@kilocode/web-shared/lib/user/domain-gates';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import type * as UserLookupModule from '@kilocode/web-shared/lib/user/find-user-by-id';
-import { utsEnvironmentTransport } from '@kilocode/web-shared/lib/user/uts-environment-transport';
+import {
+  utsEnvironmentTransport,
+  utsEnvironmentTransportFor,
+} from '@kilocode/web-shared/lib/user/uts-environment-transport';
 import {
   createUtsFixture,
   emptyRevocationList,
@@ -3859,13 +3862,14 @@ describe('POST /api/v1/chat/completions request handling', () => {
   it('advertises OAuth for paid inference without interrupting anonymous free inference', async () => {
     const env = jest.replaceProperty(process, 'env', {
       ...process.env,
-      VERCEL_ENV: 'preview',
-      VERCEL_TARGET_ENV: 'staging',
       KILO_GATEWAY_BEARER_ACCEPT: 'legacy-and-uts-additive',
       KILO_GATEWAY_OAUTH_DISCOVERY: 'true',
     });
     try {
       setAnonymousAuth();
+      jest.mocked(utsEnvironmentTransport).mockReturnValueOnce(
+        utsEnvironmentTransportFor('staging', 'http://localhost:8790')
+      );
       const paid = await handleLlmProxyRequest(makeRequest(makeBody()));
       expect(paid.status).toBe(401);
       expect(paid.headers.get('www-authenticate')).toBe(

@@ -834,6 +834,7 @@ describe('functions', () => {
     expect(result.rows).toEqual([
       { routine: 'ack_app_account_events', grantee: 'uts_app' },
       { routine: 'advance_audit_watermark', grantee: 'uts_app' },
+      { routine: 'anonymous_writer', grantee: 'uts_app' },
       { routine: 'apply_subject_operation', grantee: 'uts_app' },
       { routine: 'begin_bound_guided_provider_attempt', grantee: 'uts_app' },
       { routine: 'begin_guided_provider_attempt', grantee: 'uts_app' },

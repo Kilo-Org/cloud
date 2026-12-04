@@ -43,7 +43,7 @@ CREATE FUNCTION uts.guard_runtime_attestation() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp
 AS $$
 BEGIN
-  IF NOT pg_has_role(current_user, 'uts_app', 'USAGE') THEN
+  IF current_user = 'uts_owner' OR NOT pg_has_role(current_user, 'uts_app', 'USAGE') THEN
     IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
     RETURN NEW;
   END IF;

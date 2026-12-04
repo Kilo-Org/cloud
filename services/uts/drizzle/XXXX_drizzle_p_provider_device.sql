@@ -10,6 +10,7 @@ GRANT INSERT (device_code_hash, user_code_hash, client_id, scopes, expires_at, u
     last_polled_at, poll_interval_seconds) ON uts.device_codes TO uts_app;
 GRANT DELETE ON uts.email_codes, uts.email_code_limits, uts.network_email_code_failures TO uts_app;
 
+GRANT EXECUTE ON FUNCTION uts.anonymous_writer(inet) TO uts_app;
 -- The row fence is also used by the legacy function. Its narrow privileges cover the shared
 -- organization lock, without granting the Worker general writes on the SSO connection.
 ALTER FUNCTION uts.fence_workos_callback_during_organization_hold() SECURITY DEFINER;
@@ -43,7 +44,9 @@ AS $$
 DECLARE
   eligible boolean;
 BEGIN
-  IF NOT pg_has_role(current_user, 'uts_app', 'USAGE') THEN RETURN OLD; END IF;
+  IF current_user = 'uts_owner' OR NOT pg_has_role(current_user, 'uts_app', 'USAGE') THEN
+    RETURN OLD;
+  END IF;
   CASE TG_TABLE_NAME
     WHEN 'sign_in_flows' THEN eligible := OLD.expires_at < now() - interval '1 hour';
     WHEN 'email_codes' THEN eligible := OLD.purpose = 'sign_in' AND OLD.expires_at < now() - interval '1 hour';

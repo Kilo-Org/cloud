@@ -9,6 +9,7 @@ import {
   type FlowIntent,
   type FlowProvider,
   type ProviderIdentity,
+  type CompleteFlowResult,
   type ProviderSignInStore,
   identityStoreProviderSignIn,
 } from '../../src/signin/providers/store';
@@ -1250,20 +1251,26 @@ describe('concurrent sign-ins', () => {
         network,
         newAccountId: newAccountId(),
       });
-    // The first sign-in's transaction stays open, holding the address's lock.
-    await firstClient.query('BEGIN');
-    const first = await completion(firstStore, google.flow);
-    const second = completion(secondStore, github.flow);
-    // The second sign-in waits on that lock: the server shows its advisory lock not granted.
-    let waiting = 0;
-    for (let probe = 0; probe < 200 && waiting === 0; probe += 1) {
-      const locks = await owner.query<{ waiting: number }>(
-        `SELECT count(*)::int AS waiting FROM pg_locks WHERE locktype = 'advisory' AND NOT granted`
+    const firstPid = (await firstClient.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0].pid;
+    const secondPid = (await secondClient.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0].pid;
+    const blocked = (pid: number) => vi.waitFor(async () => {
+      const { rows } = await owner.query<{ waiting: boolean }>(
+        'SELECT cardinality(pg_blocking_pids($1)) > 0 AS waiting', [pid]
       );
-      waiting = locks.rows[0].waiting;
+      expect(rows[0].waiting).toBe(true);
+    }, { interval: 5, timeout: 500 });
+    await owner.query('BEGIN');
+    await owner.query("SELECT pg_advisory_xact_lock(hashtextextended('uts.primary_email:' || $1, 0))", [email]);
+    const firstPending = completion(firstStore, google.flow);
+    let second: Promise<CompleteFlowResult>;
+    try {
+      await blocked(firstPid);
+      second = completion(secondStore, github.flow);
+      await blocked(secondPid);
+    } finally {
+      await owner.query('COMMIT');
     }
-    expect(waiting).toBe(1);
-    await firstClient.query('COMMIT');
+    const first = await firstPending;
     if (first.outcome !== 'signed_in') throw new Error(first.outcome);
     expect(await second).toMatchObject({
       outcome: 'signed_in',

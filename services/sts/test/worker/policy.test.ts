@@ -947,7 +947,7 @@ secrets: [KILOCODE_MAINTAINER_APP_KEY]
       expectThrow({ 'ci-release.yaml': policy(138) }, 'does not match the policy schema');
     });
 
-    it.each(['pull_request', 'pull_request_target', 'issues', 'issue_comment', 'merge_group'])(
+    it.each(['pull_request', 'pull_request_target', 'issues', 'merge_group'])(
       'cannot list the %s event',
       event => {
         expectThrow(
@@ -956,6 +956,33 @@ secrets: [KILOCODE_MAINTAINER_APP_KEY]
         );
       }
     );
+
+    it('refuses issue_comment for any policy but the pinned janitor approval', () => {
+      const refused =
+        'a github-oidc policy accepts issue_comment only as the pinned meta-janitor approval policy';
+      expectThrow({ 'ci-release.yaml': github({ events: '[issue_comment]' }) }, refused);
+      // The workload name alone unlocks nothing: the whole policy must match.
+      expectThrow(
+        {
+          'ci-release.yaml': github({
+            workload: 'ci-meta-janitor-approve',
+            events: '[issue_comment]',
+          }),
+        },
+        refused
+      );
+      // A jobWorkflowEvents override replaces `events` at runtime, so listing it
+      // only in an override must be refused too.
+      expectThrow(
+        {
+          'ci-release.yaml': github({
+            events: '[push]',
+            identity: `\n  jobWorkflowEvents: {${RELEASE}: [issue_comment]}`,
+          }),
+        },
+        refused
+      );
+    });
 
     it('accepts workflow_run only as the one event of a policy', () => {
       expect(() =>

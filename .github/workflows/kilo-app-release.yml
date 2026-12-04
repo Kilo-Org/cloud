@@ -965,10 +965,14 @@ jobs:
     if: needs.check-changes.outputs.should_build == 'true' && needs.check-changes.outputs.allowed == 'true' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud'
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 10
+    # What the PR reports: whether the section landed, and the shape the land
+    # verified. None of it is a credential.
+    outputs:
+      landed: ${{ steps.land.outputs.landed }}
+      head: ${{ steps.land.outputs.head }}
+      files: ${{ steps.land.outputs.files }}
     permissions:
       contents: write # push the section onto the version-bump branch
-      pull-requests: write # open or refresh the version-bump PR
-      issues: write # PR assignees are an Issues API operation; pull-requests: write alone does not cover --assignee
     steps:
       - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
         env:
@@ -1016,17 +1020,63 @@ jobs:
             echo "::notice::The version-bump branch was already merged — this build's changelog section waits on $PENDING for the next build's section. The submission itself succeeded."
           fi
 
-      # Only a branch that now carries the section gets a PR: a human who merges
-      # it takes the version line and the changelog line to main in one merge.
+  # Only a branch that now carries the section gets a PR: a human who merges it
+  # takes the version line and the changelog line to main in one merge.
+  #
+  # The token is minted here because a job output drops a masked value: the App
+  # action masks the token, so handing it to another job yields an empty string.
+  # This job runs no repository code: a pinned checkout of the workflow commit
+  # (for the STS action and for gh's repository context), the STS read, the
+  # token, and gh.
+  open-pr:
+    needs: [check-changes, bump-version, build-and-submit, changelog]
+    if: needs.changelog.outputs.landed == 'true' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud'
+    environment: release
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 5
+    permissions:
+      contents: read # check out the workflow commit for the local action and gh
+      pull-requests: write # open or refresh the PR, request nothing else
+      issues: write # PR assignees are an Issues API operation; pull-requests: write alone does not cover --assignee
+      id-token: write # request the GitHub OIDC token the STS policy verifies
+    steps:
+      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Read the App key from STS
+        id: sts-open-pr
+        if: vars.EXPO_CI_SECRET_SOURCE == 'sts'
+        uses: ./.github/actions/sts-bundle
+        with:
+          workload: ci-kilo-app-release
+          secrets: KILOCODE_MAINTAINER_APP_KEY
+
+      # Contents: read is what gh needs to resolve the head branch; Pull
+      # requests: write is the create and the refresh. Nothing else.
+      - name: Mint the PR token
+        id: token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: Iv23liaoCOSZgYYc58tR # kilo-maintainer
+          private-key: ${{ steps.sts-open-pr.outputs.KILOCODE_MAINTAINER_APP_KEY || (vars.EXPO_CI_SECRET_SOURCE != 'sts' && secrets.KILO_MAINTAINER_APP_SECRET) || '' }}
+          repositories: cloud
+          permission-contents: read
+          permission-pull-requests: write
+
       - name: Open or refresh the version-bump PR
-        if: steps.land.outputs.landed == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_TOKEN: ${{ steps.token.outputs.token }}
           BRANCH: ${{ needs.bump-version.outputs.branch }}
           OLD: ${{ needs.check-changes.outputs.version }}
-          HEAD_SHA: ${{ steps.land.outputs.head }}
-          FILES: ${{ steps.land.outputs.files }}
+          HEAD_SHA: ${{ needs.changelog.outputs.head }}
+          FILES: ${{ needs.changelog.outputs.files }}
         run: |
+          set -euo pipefail
           NEW="${BRANCH#kilo-app-version-bump-}"
           RUN_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           # The files and the head come from the land-time check, so the body
@@ -1046,9 +1096,9 @@ jobs:
 
           ## What to do
 
-          1. Required checks show as pending: PRs opened with the default GITHUB_TOKEN
-             do not trigger workflow runs. Close and reopen this PR (or push an empty
-             commit) to start CI.
+          1. Wait for the required checks. The PR is opened by the Kilo Maintainer
+             App, so opening it starts the mobile suite; nothing needs closing and
+             reopening.
           2. Review and merge. Against main this branch changes only $FILES.
              Verified head $HEAD_SHA. No product code.
           EOF
@@ -1059,12 +1109,16 @@ jobs:
             gh pr edit "$PR" --body-file "$RUNNER_TEMP/kilo-app-bump-pr.md"
             echo "Refreshed the version-bump PR #$PR for $BRANCH"
           else
-            # --head is required: this job checks out main, and without it gh
-            # resolves the head to the checked-out branch and the API refuses
-            # the PR with "No commits between main and main".
-            gh pr create --base main \
+            # --head is required: this job checks out the workflow commit, and
+            # without it gh resolves the head to the checked-out commit and the
+            # API refuses the PR with "No commits between main and main".
+            # The create runs with the App token: the repository refuses a
+            # GITHUB_TOKEN pull-request create. Assigning is not part of that
+            # refusal, so it keeps GITHUB_TOKEN and this job's Issues scope.
+            PR_URL=$(GH_TOKEN="$PR_TOKEN" gh pr create --base main \
               --head "$BRANCH" \
               --title "chore(kilo-app): bump version to $NEW" \
-              --body-file "$RUNNER_TEMP/kilo-app-bump-pr.md" \
-              --assignee iscekic
+              --body-file "$RUNNER_TEMP/kilo-app-bump-pr.md")
+            gh pr edit "$PR_URL" --add-assignee iscekic
+            echo "Opened the version-bump PR $PR_URL for $BRANCH"
           fi

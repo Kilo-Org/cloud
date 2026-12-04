@@ -538,6 +538,7 @@ test('the App key is read from STS only by the isolated tag job', () => {
     }
   }
   assert.equal(tag.steps.length, 6);
+  assert.equal(tag.outputs, undefined, 'no token leaves the job: the runner drops a masked output');
 
   // The local action executes its workspace copy, so it is checked out from main
   // into its own directory instead of from the deployed candidate.
@@ -557,16 +558,58 @@ test('the release, changelog and SBOM behavior stays in the keyless publish job'
   assert.equal(publish.permissions['id-token'], undefined);
   assert.deepEqual(publish.permissions, {
     contents: 'write',
-    'pull-requests': 'write',
-    issues: 'write',
   });
+  assert.doesNotMatch(
+    JSON.stringify(publish.steps),
+    /gh pr create/,
+    'publish pushes the changelog branch; open-pr opens the PR'
+  );
   assert.equal(
     stepNamed(publish, 'Download the SBOM').with.name,
     'kilo-mcp-sbom-${{ inputs.source_sha }}'
   );
   assert.match(stepNamed(publish, 'Publish the release').run, /gh release create/);
   assert.match(stepNamed(publish, 'Land the changelog section').run, /release-notes\.mjs land/);
-  assert.match(stepNamed(publish, 'Open or refresh the changelog PR').run, /gh pr create/);
+});
+
+test('the changelog PR opens from a job that reads the key and runs no repository code', () => {
+  const { open } = releaseWorkflow().jobs;
+
+  assert.ok(open, 'the open-pr job is missing');
+  assert.deepEqual(open.needs, ['prepare', 'tag', 'publish']);
+  assert.equal(open.if, "${{ needs.prepare.outputs.release == 'true' }}");
+  assert.equal(
+    open.environment,
+    `\${{ ${SELECTOR} && 'release-kilo-mcp' || 'release' }}`,
+    'the policy names this environment'
+  );
+  assert.deepEqual(open.permissions, {
+    contents: 'read',
+    'pull-requests': 'write',
+    issues: 'write',
+    'id-token': 'write',
+  });
+  assert.equal(open.outputs, undefined, 'no token leaves the job');
+  const read = stepNamed(open, 'Read the App key from STS');
+  assert.equal(read.uses, './.github/actions/sts-bundle');
+  assert.equal(read.if, SELECTOR);
+  assert.deepEqual(read.with, {
+    workload: 'ci-kilo-mcp-release',
+    secrets: 'KILOCODE_MAINTAINER_APP_KEY',
+  });
+  const mint = stepNamed(open, 'Mint the PR token');
+  assert.match(mint.uses, /^actions\/create-github-app-token@/);
+  assert.equal(mint.with.repositories, 'cloud');
+  assert.equal(mint.with['permission-contents'], 'read');
+  assert.equal(mint.with['permission-pull-requests'], 'write');
+  assert.equal(mint.with['skip-token-revoke'], undefined, 'the minting job uses its own token');
+  for (const step of open.steps) {
+    assert.doesNotMatch(step.run ?? '', /\b(?:pnpm|npm|npx|yarn|node|wrangler)\b/, step.name);
+  }
+  const openPr = stepNamed(open, 'Open or refresh the changelog PR');
+  assert.equal(openPr.env.PR_TOKEN, '${{ steps.token.outputs.token }}');
+  assert.match(openPr.run, /GH_TOKEN="\$PR_TOKEN" gh pr create[\s\S]*?--head kilo-mcp-changelog/);
+  assert.match(openPr.run, /gh pr edit "\$PR_URL" --add-assignee iscekic --add-reviewer iscekic/);
 });
 
 test('the release key policy pins the workflow, environment and events', () => {

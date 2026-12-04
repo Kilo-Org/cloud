@@ -90,6 +90,44 @@ test('store builds use public config and release tags use the scoped App key', (
     "${{ steps.sts-release-key.outputs.KILOCODE_MAINTAINER_APP_KEY || (vars.CLOUD_EXTENSION_RELEASE_KEY_SOURCE != 'sts' && secrets.KILO_MAINTAINER_APP_SECRET) || '' }}"
   );
   assert.ok(release.steps.indexOf(read) < release.steps.indexOf(mint));
+  // The App key reaches only the jobs that run no repository code: the release
+  // that tags and publishes, and the job that opens the bump PR. The token
+  // cannot cross jobs: the action masks it and the runner drops a masked job
+  // output, so open-pr mints its own.
+  const minting = Object.entries(workflow.jobs)
+    .filter(([, job]) => job.permissions?.['id-token'] !== undefined)
+    .map(([id]) => id)
+    .sort();
+  assert.deepEqual(minting, ['open-pr', 'release']);
+  assert.equal(workflow.jobs.release.outputs.pr_token, undefined);
+  assert.equal(workflow.jobs['bump-version'].outputs.pr_token, undefined);
+  const open = workflow.jobs['open-pr'];
+  assert.equal(open.environment, 'release');
+  assert.equal(open.permissions['id-token'], 'write');
+  assert.equal(open.permissions['pull-requests'], 'write');
+  assert.deepEqual(
+    open.steps.find(step => step.uses === './.github/actions/sts-bundle').with,
+    { workload: 'ci-cloud-extension-release', secrets: 'KILOCODE_MAINTAINER_APP_KEY' }
+  );
+  const prToken = open.steps.find(step => step.uses?.startsWith('actions/create-github-app-token@'));
+  assert.equal(prToken.with.repositories, 'cloud');
+  assert.equal(prToken.with['permission-contents'], 'read');
+  assert.equal(prToken.with['permission-pull-requests'], 'write');
+  assert.equal(prToken.with['skip-token-revoke'], undefined, 'the minting job uses its own token');
+  for (const step of open.steps) {
+    assert.doesNotMatch(step.run ?? '', /\b(?:pnpm|npm|npx|yarn|node)\b/, step.name);
+  }
+  const openPr = open.steps.find(step => /\bgh pr create\b/.test(step.run ?? ''));
+  assert.ok(openPr, 'open-pr must open the bump PR');
+  assert.equal(openPr.env.PR_TOKEN, '${{ steps.token.outputs.token }}');
+  assert.match(openPr.run, /BRANCH="extension-version-bump-\$NEW"/);
+  assert.match(openPr.run, /gh pr create[\s\S]*?--head "\$BRANCH"/);
+  assert.match(openPr.run, /gh pr edit "\$PR_URL" --add-assignee iscekic --add-reviewer iscekic/);
+  assert.equal(
+    workflow.jobs['bump-version'].steps.some(step => /\bgh pr create\b/.test(step.run ?? '')),
+    false,
+    'bump-version pushes the branch; open-pr opens the PR'
+  );
   assert.doesNotMatch(JSON.stringify(release.steps), /pnpm (install|run)|npm install/);
   const build = workflow.jobs['build-artifacts'];
   assert.equal(build.env.VITE_POSTHOG_API_KEY, '${{ vars.VITE_POSTHOG_API_KEY }}');

@@ -12,28 +12,80 @@ import { writeSignInAudit } from '../store-effects';
 const now = sql<string>`now()`;
 const code = deviceCodes;
 const grant = refreshGrants;
-const DeviceAuthoritySchema = z.object({ accountId: z.string(), authTime: z.string(), amr: z.array(z.string()).min(1) });
+const DeviceAuthoritySchema = z.object({
+  accountId: z.string(),
+  authTime: z.string(),
+  amr: z.array(z.string()).min(1),
+});
 
-export async function exchangeDeviceCode(tx: UtsDb, input: DeviceExchangeInput): Promise<DeviceExchangeResult> {
-  const { environment, deviceCodeHash, clientId, clientClass, proof, grantId, refreshTokenHash, device } = input;
-  requireInputs(environment, deviceCodeHash, clientId, clientClass, proof.jkt, proof.jti, grantId, refreshTokenHash);
+export async function exchangeDeviceCode(
+  tx: UtsDb,
+  input: DeviceExchangeInput
+): Promise<DeviceExchangeResult> {
+  const {
+    environment,
+    deviceCodeHash,
+    clientId,
+    clientClass,
+    proof,
+    grantId,
+    refreshTokenHash,
+    device,
+  } = input;
+  requireInputs(
+    environment,
+    deviceCodeHash,
+    clientId,
+    clientClass,
+    proof.jkt,
+    proof.jti,
+    grantId,
+    refreshTokenHash
+  );
   const jkt = bytes(proof.jkt);
   const refresh = bytes(refreshTokenHash);
-  const [stored] = await tx.select({ id: code.id, clientId: code.clientId, status: code.status,
-    accountId: code.accountId, gatePassId: code.gatePassId, scopes: code.scopes, authTime: code.authTime,
-    amr: code.amr, grantId: code.grantId, jkt: code.dpopJkt,
-    live: sql<boolean>`${code.expiresAt} > now()`,
-    early: sql<boolean>`${code.lastPolledAt} > now() - make_interval(secs => ${code.pollIntervalSeconds})`,
-  }).from(code).where(eq(code.deviceCodeHash, bytes(deviceCodeHash))).for('update');
+  const [stored] = await tx
+    .select({
+      id: code.id,
+      clientId: code.clientId,
+      status: code.status,
+      accountId: code.accountId,
+      gatePassId: code.gatePassId,
+      scopes: code.scopes,
+      authTime: code.authTime,
+      amr: code.amr,
+      grantId: code.grantId,
+      jkt: code.dpopJkt,
+      live: sql<boolean>`${code.expiresAt} > now()`,
+      early: sql<boolean>`${code.lastPolledAt} > now() - make_interval(secs => ${code.pollIntervalSeconds})`,
+    })
+    .from(code)
+    .where(eq(code.deviceCodeHash, bytes(deviceCodeHash)))
+    .for('update');
   if (!stored || stored.clientId !== clientId) return { outcome: 'invalid_grant' };
   const retry = stored.status === 'consumed';
   if (retry) {
     if (!stored.live || stored.grantId !== grantId || !stored.jkt?.equals(jkt)) {
-      const revoked = stored.grantId === null ? null : await endGrant(tx, 'first_party', stored.grantId, 'reuse_detected');
+      const revoked =
+        stored.grantId === null
+          ? null
+          : await endGrant(tx, 'first_party', stored.grantId, 'reuse_detected');
       if (revoked !== null) {
-        await writeSignInAudit(tx, environment, 'ai.kilo.uts.device_code.reused', 6003, 99,
-          'denied', 'grant revoked', revoked,
-          { clientId: await auditClientId(clientId), deviceCodeId: stored.id, grantId: stored.grantId });
+        await writeSignInAudit(
+          tx,
+          environment,
+          'ai.kilo.uts.device_code.reused',
+          6003,
+          99,
+          'denied',
+          'grant revoked',
+          revoked,
+          {
+            clientId: await auditClientId(clientId),
+            deviceCodeId: stored.id,
+            grantId: stored.grantId,
+          }
+        );
       }
       return { outcome: 'invalid_grant' };
     }
@@ -41,35 +93,51 @@ export async function exchangeDeviceCode(tx: UtsDb, input: DeviceExchangeInput):
     if (!stored.live) return { outcome: 'expired_token' };
     if (stored.status === 'denied') return { outcome: 'access_denied' };
     if (stored.status === 'pending') {
-      await tx.update(code).set({ lastPolledAt: now,
-        ...(stored.early ? { pollIntervalSeconds: sql`least(60, ${code.pollIntervalSeconds} + 5)` } : {}),
-      }).where(eq(code.id, stored.id));
+      await tx
+        .update(code)
+        .set({
+          lastPolledAt: now,
+          ...(stored.early
+            ? { pollIntervalSeconds: sql`least(60, ${code.pollIntervalSeconds} + 5)` }
+            : {}),
+        })
+        .where(eq(code.id, stored.id));
       return { outcome: stored.early ? 'slow_down' : 'authorization_pending' };
     }
   }
 
-  if (!await consumeProof(tx, jkt, proof.jti)) return { outcome: 'dpop_replay' };
+  if (!(await consumeProof(tx, jkt, proof.jti))) return { outcome: 'dpop_replay' };
   const chosen = selectTokenScopes(stored.scopes, input);
   if (chosen.outcome !== 'ok') return { outcome: chosen.outcome };
   const { accountId, authTime, amr } = DeviceAuthoritySchema.parse(stored);
-  const [account] = await tx.select({ status: accounts.status }).from(accounts).where(eq(accounts.id, accountId));
+  const [account] = await tx
+    .select({ status: accounts.status })
+    .from(accounts)
+    .where(eq(accounts.id, accountId));
   if (account?.status !== 'active') return { outcome: 'invalid_grant' };
 
   let refreshExpiresAt: string;
   let previous: Buffer | undefined;
   if (!retry) {
-    await tx.update(code).set({ status: 'consumed', consumedAt: now, grantId, dpopJkt: jkt })
+    await tx
+      .update(code)
+      .set({ status: 'consumed', consumedAt: now, grantId, dpopJkt: jkt })
       .where(eq(code.id, stored.id));
     const s = deviceSessions;
-    const { rows: [session] } = await tx.execute<{ id: string }>(sql`
+    const {
+      rows: [session],
+    } = await tx.execute<{ id: string }>(sql`
       insert into ${s} (${col(s.accountId)}, ${col(s.clientClass)}, ${col(s.deviceLabel)}, ${col(s.platform)},
         ${col(s.authTime)}, ${col(s.amr)}, ${col(s.clientIp)}, ${col(s.asn)}, ${col(s.country)}, ${col(s.city)})
       values (${accountId}, ${clientClass}, ${device.label}, ${device.platform}, ${authTime}, ${sql.param(amr)}::uts.auth_method[],
         ${device.clientIp}, ${device.asn}, ${device.country}, ${device.city}) returning ${s.id}
     `);
     const idle = clientClass === 'desktop' ? sql`interval '30 days'` : sql`interval '60 days'`;
-    const absolute = clientClass === 'desktop' ? sql`interval '180 days'` : sql`interval '365 days'`;
-    const { rows: [issued] } = await tx.execute<{ idle_expires_at: string }>(sql`
+    const absolute =
+      clientClass === 'desktop' ? sql`interval '180 days'` : sql`interval '365 days'`;
+    const {
+      rows: [issued],
+    } = await tx.execute<{ idle_expires_at: string }>(sql`
       insert into ${grant} (${col(grant.id)}, ${col(grant.accountId)}, ${col(grant.deviceSessionId)}, ${col(grant.clientId)},
         ${col(grant.clientClass)}, ${col(grant.tokenHash)}, ${col(grant.dpopJkt)}, ${col(grant.allowedScopes)},
         ${col(grant.idleExpiresAt)}, ${col(grant.expiresAt)})
@@ -78,9 +146,15 @@ export async function exchangeDeviceCode(tx: UtsDb, input: DeviceExchangeInput):
     `);
     refreshExpiresAt = issued.idle_expires_at;
   } else {
-    const [current] = await tx.select({ status: grant.status, tokenHash: grant.tokenHash,
-      expires: sql<string>`least(${grant.idleExpiresAt}, ${grant.expiresAt})`,
-    }).from(grant).where(eq(grant.id, grantId)).for('update');
+    const [current] = await tx
+      .select({
+        status: grant.status,
+        tokenHash: grant.tokenHash,
+        expires: sql<string>`least(${grant.idleExpiresAt}, ${grant.expiresAt})`,
+      })
+      .from(grant)
+      .where(eq(grant.id, grantId))
+      .for('update');
     if (current?.status !== 'active') return { outcome: 'invalid_grant' };
     await tx.update(grant).set({ tokenHash: refresh }).where(eq(grant.id, grantId));
     refreshExpiresAt = current.expires;
@@ -88,16 +162,42 @@ export async function exchangeDeviceCode(tx: UtsDb, input: DeviceExchangeInput):
   }
 
   const tokenIds = chosen.scopes.map(() => crypto.randomUUID());
-  await writeSignInAudit(tx, environment, retry ? 'ai.kilo.uts.token.issued' : 'ai.kilo.uts.grant.created',
-    retry ? 6003 : 3002, 1, 'success', null, accountId, {
-      grantType: 'device_code', clientId: await auditClientId(clientId), clientKind: 'first_party',
-      grantId, deviceCodeId: stored.id,
-      ...(previous ? { rotation: 'device_code_retry', previousRefreshRef: previous.toString('base64url').slice(0, 8) }
+  await writeSignInAudit(
+    tx,
+    environment,
+    retry ? 'ai.kilo.uts.token.issued' : 'ai.kilo.uts.grant.created',
+    retry ? 6003 : 3002,
+    1,
+    'success',
+    null,
+    accountId,
+    {
+      grantType: 'device_code',
+      clientId: await auditClientId(clientId),
+      clientKind: 'first_party',
+      grantId,
+      deviceCodeId: stored.id,
+      ...(previous
+        ? {
+            rotation: 'device_code_retry',
+            previousRefreshRef: previous.toString('base64url').slice(0, 8),
+          }
         : { gatePassId: stored.gatePassId }),
-      refreshRef: refresh.toString('base64url').slice(0, 8), tokenRefs: tokenIds,
-      scopes: chosen.scopes, audiences: chosen.audiences, tokenLifetimeSeconds: 600,
-    });
-  return { outcome: 'issued', subjectId: accountId, orgId: null, authTime: new Date(authTime), amr,
-    tokenIds, scopes: chosen.scopes, refreshExpiresAt: new Date(refreshExpiresAt),
+      refreshRef: refresh.toString('base64url').slice(0, 8),
+      tokenRefs: tokenIds,
+      scopes: chosen.scopes,
+      audiences: chosen.audiences,
+      tokenLifetimeSeconds: 600,
+    }
+  );
+  return {
+    outcome: 'issued',
+    subjectId: accountId,
+    orgId: null,
+    authTime: new Date(authTime),
+    amr,
+    tokenIds,
+    scopes: chosen.scopes,
+    refreshExpiresAt: new Date(refreshExpiresAt),
   };
 }

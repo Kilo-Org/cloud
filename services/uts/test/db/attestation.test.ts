@@ -468,7 +468,15 @@ describe('maintain_attestation_rows', () => {
   });
 
   it('does not grant the app login changes to enrolled key identity or authorization code ownership', async () => {
-    expect(await sqlStateOf(() => app.query('UPDATE uts.app_attest_keys SET public_key = public_key WHERE false'))).toBe('42501');
-    expect(await sqlStateOf(() => app.query('UPDATE uts.code_attestations SET code_hash = code_hash WHERE false'))).toBe('42501');
+    expect(
+      await sqlStateOf(() =>
+        app.query('UPDATE uts.app_attest_keys SET public_key = public_key WHERE false')
+      )
+    ).toBe('42501');
+    expect(
+      await sqlStateOf(() =>
+        app.query('UPDATE uts.code_attestations SET code_hash = code_hash WHERE false')
+      )
+    ).toBe('42501');
   });
 });

@@ -6,7 +6,14 @@ import type { DeviceContext, ProofBinding } from '../grants/store';
 import { type FeedEntry, StatementFeedEntriesSchema } from '../revocation/entries';
 import { exchangeDeviceCode } from './device/exchange-store';
 import { createDeviceCode, decideDeviceCode, readDeviceCode } from './device/store';
-import { completeSignIn, completeStepUp, createChallenge, readAssertion, recordPasskeyFailure, registerPasskey } from './passkey/store';
+import {
+  completeSignIn,
+  completeStepUp,
+  createChallenge,
+  readAssertion,
+  recordPasskeyFailure,
+  registerPasskey,
+} from './passkey/store';
 
 export type AuthMethod = (typeof AUTH_METHODS)[number];
 

@@ -12,22 +12,40 @@ const code = authorizationCodes;
 const key = appAttestKeys;
 
 export async function claimCodeAttestation(tx: UtsDb, input: ClaimInput): Promise<ClaimResult> {
-  requireInputs(input.codeHash, input.clientId, input.redirectUri, input.codeChallenge, input.dpopJkt, input.claimId);
+  requireInputs(
+    input.codeHash,
+    input.clientId,
+    input.redirectUri,
+    input.codeChallenge,
+    input.dpopJkt,
+    input.claimId
+  );
   const { proof } = input;
-  if (proof && ((proof.type === 'play_integrity') !== (proof.keyId === null))) throw dbInputError('22004');
+  if (proof && (proof.type === 'play_integrity') !== (proof.keyId === null))
+    throw dbInputError('22004');
   const hash = bytes(input.codeHash);
-  const [storedCode] = await tx.select({ status: code.status, matches: sql<boolean>`
+  const [storedCode] = await tx
+    .select({
+      status: code.status,
+      matches: sql<boolean>`
     (${code.expiresAt} > now() and ${code.clientKind} = 'first_party' and ${code.clientId} = ${input.clientId}
       and ${code.redirectUri} = ${input.redirectUri} and ${code.codeChallenge} = ${input.codeChallenge}
       and ${code.dpopJkt} = ${bytes(input.dpopJkt)}) is true`,
-  }).from(code).where(eq(code.codeHash, hash)).for('update');
+    })
+    .from(code)
+    .where(eq(code.codeHash, hash))
+    .for('update');
   if (!storedCode) return { outcome: 'invalid_grant' };
-  if (!storedCode.matches) return { outcome: storedCode.status === 'consumed' ? 'reused' : 'invalid_grant' };
+  if (!storedCode.matches)
+    return { outcome: storedCode.status === 'consumed' ? 'reused' : 'invalid_grant' };
 
-  const [existing] = await tx.select({ state: claim.state,
-    busy: gt(claim.claimedAt, sql`now() - interval '15 seconds'`),
-  }).from(claim).where(eq(claim.codeHash, hash)).for('update');
-  if (existing?.state === 'attested' || existing?.state === 'exempt') return { outcome: 'attested' };
+  const [existing] = await tx
+    .select({ state: claim.state, busy: gt(claim.claimedAt, sql`now() - interval '15 seconds'`) })
+    .from(claim)
+    .where(eq(claim.codeHash, hash))
+    .for('update');
+  if (existing?.state === 'attested' || existing?.state === 'exempt')
+    return { outcome: 'attested' };
   if (existing?.state === 'refused') return { outcome: 'refused' };
   if (storedCode.status === 'consumed') return { outcome: 'invalid_grant' };
   if (existing?.busy) return { outcome: 'busy' };
@@ -36,7 +54,9 @@ export async function claimCodeAttestation(tx: UtsDb, input: ClaimInput): Promis
   const keyId = proof.keyId === null ? null : bytes(proof.keyId);
   let storedKey: Extract<ClaimResult, { outcome: 'claimed' }>['storedKey'] = null;
   if (proof.type === 'app_attest_assertion') {
-    const [stored] = await tx.select({ publicKey: key.publicKey, signCount: key.signCount }).from(key)
+    const [stored] = await tx
+      .select({ publicKey: key.publicKey, signCount: key.signCount })
+      .from(key)
       .where(eq(key.keyId, sql`${keyId}`));
     if (!stored) return { outcome: 'unknown_key' };
     storedKey = { publicKey: stored.publicKey, signCount: Number(stored.signCount) };
@@ -54,12 +74,21 @@ export async function claimCodeAttestation(tx: UtsDb, input: ClaimInput): Promis
 export async function settleCodeAttestation(tx: UtsDb, input: SettleInput): Promise<SettleOutcome> {
   const { result } = input;
   requireInputs(input.environment, input.codeHash, input.claimId);
-  if (result.kind === 'refused' && !/^[a-z_]{1,48}$/.test(result.reason)) throw dbInputError('22004');
+  if (result.kind === 'refused' && !/^[a-z_]{1,48}$/.test(result.reason))
+    throw dbInputError('22004');
   const hash = bytes(input.codeHash);
-  const [existing] = await tx.select({ state: claim.state, claimId: claim.claimId,
-    type: claim.attestationType, keyId: claim.keyId,
-  }).from(claim).where(eq(claim.codeHash, hash)).for('update');
-  if (!existing || existing.claimId !== input.claimId || existing.state !== 'verifying') return 'stale';
+  const [existing] = await tx
+    .select({
+      state: claim.state,
+      claimId: claim.claimId,
+      type: claim.attestationType,
+      keyId: claim.keyId,
+    })
+    .from(claim)
+    .where(eq(claim.codeHash, hash))
+    .for('update');
+  if (!existing || existing.claimId !== input.claimId || existing.state !== 'verifying')
+    return 'stale';
   if (result.kind === 'released') {
     await tx.delete(claim).where(eq(claim.codeHash, hash));
     return 'released';
@@ -82,8 +111,11 @@ export async function settleCodeAttestation(tx: UtsDb, input: SettleInput): Prom
     } else if (existing.type === 'app_attest_assertion') {
       if (publicKey !== null || signCount === null) throw dbInputError('22004');
       const count = String(signCount);
-      const updated = await tx.update(key).set({ signCount: count, lastUsedAt: now })
-        .where(and(eq(key.keyId, sql`${existing.keyId}`), lt(key.signCount, count))).returning({ id: key.keyId });
+      const updated = await tx
+        .update(key)
+        .set({ signCount: count, lastUsedAt: now })
+        .where(and(eq(key.keyId, sql`${existing.keyId}`), lt(key.signCount, count)))
+        .returning({ id: key.keyId });
       if (updated.length === 0) refusal = 'counter_not_increased';
     } else if (publicKey !== null || signCount !== null) {
       throw dbInputError('22004');
@@ -92,20 +124,38 @@ export async function settleCodeAttestation(tx: UtsDb, input: SettleInput): Prom
   const outcome = refusal === null ? 'attested' : 'refused';
   await tx.update(claim).set({ state: outcome, settledAt: now }).where(eq(claim.codeHash, hash));
   if (refusal !== null) {
-    const [owner] = await tx.select({ accountId: code.accountId, clientId: code.clientId }).from(code)
+    const [owner] = await tx
+      .select({ accountId: code.accountId, clientId: code.clientId })
+      .from(code)
       .where(eq(code.codeHash, hash));
-    await writeSignInAudit(tx, input.environment, 'ai.kilo.uts.token.denied', 6003, 1,
-      'denied', 'attestation refused', owner.accountId,
-      { grantType: 'authorization_code', clientId: await auditClientId(owner.clientId),
-        codeRef: hash.toString('base64url').slice(0, 8), attestationType: existing.type, reason: refusal,
-      });
+    await writeSignInAudit(
+      tx,
+      input.environment,
+      'ai.kilo.uts.token.denied',
+      6003,
+      1,
+      'denied',
+      'attestation refused',
+      owner.accountId,
+      {
+        grantType: 'authorization_code',
+        clientId: await auditClientId(owner.clientId),
+        codeRef: hash.toString('base64url').slice(0, 8),
+        attestationType: existing.type,
+        reason: refusal,
+      }
+    );
   }
   return outcome;
 }
 
 export async function maintainAttestationRows(tx: UtsDb) {
-  const stale = tx.select({ keyId: key.keyId }).from(key)
-    .where(lt(key.lastUsedAt, sql`now() - interval '400 days'`)).orderBy(key.lastUsedAt).limit(5000);
+  const stale = tx
+    .select({ keyId: key.keyId })
+    .from(key)
+    .where(lt(key.lastUsedAt, sql`now() - interval '400 days'`))
+    .orderBy(key.lastUsedAt)
+    .limit(5000);
   const { rowCount } = await tx.delete(key).where(sql`${key.keyId} in (${stale})`);
   return [{ kind: 'app_attest_keys', deleted: rowCount ?? 0 }];
 }

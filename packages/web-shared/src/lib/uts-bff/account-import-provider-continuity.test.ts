@@ -646,7 +646,8 @@ it('refuses a row without a proof when Web registration is not the attested lega
 
 it.each([
   ['openai', `${OPENAI_ISSUER}#openai-subject`, 'openai-subject', '2026-09-18T14:08:15.000Z'],
-  ['linkedin', 'member-subject', 'member-subject', '2026-01-20T09:00:00.000Z'],
+  // After the env change but before the first production deployment from this repository.
+  ['linkedin', 'member-subject', 'member-subject', '2026-02-03T23:30:00.000Z'],
 ] as const)(
   'keeps a proof required for a %s row linked before the current Web registration',
   (provider, accountId, subject, createdAt) => {

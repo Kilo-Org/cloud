@@ -6,6 +6,7 @@ import type { WrapperKiloClient } from './kilo-api.js';
 import { git, getCurrentBranch, hasGitUpstream, logToFile as writeLog } from './utils.js';
 import { createWorktreeGitExecutor, pushFailureReason } from './control/worktree-git-operations.js';
 import { createSecretRedactor } from './redact-output.js';
+import { publishSignedCommit } from './github-signed-commit.js';
 
 /** Timeout for local git operations (status, add, commit) */
 const GIT_LOCAL_TIMEOUT_MS = 30_000;
@@ -199,6 +200,27 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
     return { success: true };
   }
 
+  /** Replaces local evidence with the signed commit GitHub created. */
+  async function adoptPublishedCommit(commitOid: string, message: string): Promise<void> {
+    try {
+      const metadata = await readCommitObject(workspacePath, commitOid, {
+        timeoutMs: COMMIT_EVIDENCE_TIMEOUT_MS,
+      });
+      evidence = {
+        commitHash: commitOid,
+        commitMessage: metadata.commitMessage,
+        committedAt: metadata.committedAt,
+        ...(metadata.commitMessageTruncated === true ? { commitMessageTruncated: true } : {}),
+      };
+    } catch {
+      evidence = {
+        commitHash: commitOid,
+        ...(message === '' ? {} : { commitMessage: message }),
+      };
+    }
+    locallyCommitted = true;
+  }
+
   async function rememberPushedRemote(branch: string, trackingUpstream: boolean): Promise<void> {
     try {
       const executor = createWorktreeGitExecutor({
@@ -375,11 +397,45 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
       return completeLocalCommit('Changes committed (push not attempted)');
     }
 
+    // Publish. Only Kilo-Org requires signed commits, so only there does the
+    // wrapper ask GitHub to create the commit; every other repository keeps the
+    // plain Git push it always had.
+    pushStatus = 'unknown';
+    const publication = await publishSignedCommit({
+      workspacePath,
+      branch,
+      trackingUpstream,
+      ...(env === undefined ? {} : { env }),
+      ...(signal === undefined ? {} : { signal }),
+      log: logToFile,
+    });
+    if (publication.kind === 'committed') {
+      logToFile(`auto-commit: published signed commit ${publication.commitOid}`);
+      await adoptPublishedCommit(publication.commitOid, publication.commitMessage);
+      await rememberPushedRemote(branch, trackingUpstream);
+      logToFile('auto-commit: push command completed');
+      logToFile('auto-commit: completed successfully');
+      return completeLocalCommit('Changes committed; push command completed');
+    }
+    if (publication.kind === 'not_required') {
+      logToFile('auto-commit: repository does not require signed commits; pushing with git');
+    } else {
+      // Kilo-Org blocks an unsigned commit, so a Git push would only produce a
+      // rejection loop. Report the failure and keep the local commit.
+      const publicationError = redact(publication.reason);
+      logToFile(`auto-commit: signed commit unavailable: ${publicationError}`);
+      pushStatus = publication.kind === 'failed' && publication.unknown ? 'unknown' : 'failed';
+      return completeLocalCommit(
+        `Changes committed (push failed: ${publicationError})`,
+        publication.kind === 'failed' && publication.remoteBranchChanged
+          ? 'remote_branch_changed'
+          : undefined
+      );
+    }
+
     // Push
     const pushArgs = trackingUpstream ? ['push'] : ['push', '-u', 'origin', branch];
     logToFile(`auto-commit: pushing with args: git ${pushArgs.join(' ')}`);
-
-    pushStatus = 'unknown';
     const pushResult = await git(pushArgs, {
       cwd: workspacePath,
       ...(env ? { env, inheritEnv: false } : {}),

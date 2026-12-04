@@ -726,9 +726,13 @@ export function isBrowserStartRecovery(authority: BrowserAuthority, family?: 'ut
   );
 }
 
-/** A same-origin start can reconcile a dead generation without issuing a new binding. */
+/**
+ * A same-origin start can reconcile a dead generation without issuing a new binding. A `current`
+ * read is dead only once the caller has confirmed that the server answers its NextAuth session as
+ * signed out (a rotated pepper, a removed account); only a NextAuth generation can end this way.
+ */
 export async function recoverBrowserAuthority(
-  read: Extract<BrowserAuthorityRead, { kind: 'recoverable' | 'ended' }>,
+  read: Extract<BrowserAuthorityRead, { kind: 'recoverable' | 'ended' | 'current' }>,
   cookieHeader: string | null,
   secure: boolean,
   startState?: string
@@ -743,7 +747,7 @@ export async function recoverBrowserAuthority(
   if (
     credential !== undefined &&
     (read.kind === 'ended' ||
-      read.retirement === 'local' ||
+      (read.kind === 'recoverable' && read.retirement === 'local') ||
       hash(credential) !== authority.credential_hash)
   ) {
     return undefined;
@@ -773,7 +777,7 @@ export async function recoverBrowserAuthority(
           claimableReservation('end'),
           read.kind === 'ended'
             ? eq(web_browser_authorities.last_end_hash, recoveryMarker)
-            : read.retirement === 'expired'
+            : read.kind === 'recoverable' && read.retirement === 'expired'
               ? lte(web_browser_authorities.expires_at, sql`now()`)
               : eq(web_browser_authorities.family, 'nextauth')
         )

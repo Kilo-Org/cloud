@@ -5172,7 +5172,6 @@
     "inputDescription": "Skanon çdo hyrje me Enkrypt AI, duke përfshirë rezultatet e mjeteve. Kur Enkrypt nuk është i disponueshëm, kërkesat dërgohen pa u skanuar në vend që të refuzohen.",
     "outputTitle": "Mbrojtëset e daljes",
     "outputDescription": "Skanon përgjigjet me Enkrypt AI përpara se anëtarët t'i marrin ato. Është e fikur nëse nuk e aktivizoni.",
-    "outputUnavailable": "Kilo nuk ka aktivizuar skanimin e daljes për këtë organizatë, prandaj përgjigjet nuk kontrollohen dhe këtu nuk ka asgjë për të vendosur. Kontakto {{supportEmail}} për ta kërkuar.",
     "detectorsHint": "Bllokimi e refuzon një kërkesë të sinjalizuar. Vetëm regjistrimi e shënon atë pa e vonuar kërkesën.",
     "detectorsHintOutput": "Bllokimi e dështon një përgjigje të sinjalizuar. Vetëm regjistrimi e shënon atë pa e vonuar përgjigjen.",
     "choiceLog": "Vetëm regjistro",

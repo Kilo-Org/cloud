@@ -73,24 +73,15 @@ function outputDetectorsKey(detectors: OrgGuardrailsOutputDetectors) {
  * A configuration's identity by content, for the dirty check and for noticing a
  * refetch that moved the baseline. Every field is serialized in its schema
  * order, so two readings of the same settings agree even though PostgreSQL
- * `jsonb` reorders the keys it stores. Output guardrails are left out where they
- * are unavailable, because a save then leaves them untouched.
+ * `jsonb` reorders the keys it stores.
  */
-export function configKey(config: OrgGuardrailsConfig, outputAvailable: boolean): string {
-  const head = [config.enabled, config.group_id ?? '', inputDetectorsKey(config.detectors)];
-  if (!outputAvailable) {
-    return JSON.stringify(head);
-  }
+export function configKey(config: OrgGuardrailsConfig): string {
   return JSON.stringify([
-    head,
+    [config.enabled, config.group_id ?? '', inputDetectorsKey(config.detectors)],
     [config.output.enabled, outputDetectorsKey(config.output.detectors)],
   ]);
 }
 
-export function draftsEqual(
-  a: GuardrailsDraft,
-  b: GuardrailsDraft,
-  outputAvailable: boolean
-): boolean {
-  return configKey(fromDraft(a), outputAvailable) === configKey(fromDraft(b), outputAvailable);
+export function draftsEqual(a: GuardrailsDraft, b: GuardrailsDraft): boolean {
+  return configKey(fromDraft(a)) === configKey(fromDraft(b));
 }

@@ -792,6 +792,8 @@ no token, lease or deploy token; their bundles are `/ci/<workload>`, read with
 | `ci-kilo-app-release` | production | `release` | `kilo-app-release.yml` | `push`, `schedule`, `workflow_dispatch` | `EXPO_TOKEN`, `KILOCODE_MAINTAINER_APP_KEY` |
 | `ci-kilo-app-release-preflight` | production | `release-expo-preflight` | `kilo-app-release.yml` | `push`, `schedule`, `workflow_dispatch` | `EXPO_TOKEN` |
 | `ci-kilo-mcp-release` | production | `release-kilo-mcp` | `kilo-mcp-release.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `KILOCODE_MAINTAINER_APP_KEY` |
+| `ci-meta-janitor-approve` | production | `meta-janitor-approve` | `meta-janitor-approve.yml` | `issue_comment` | `KILOCODE_MAINTAINER_APP_KEY` |
+| `ci-kilo-app-changelog-pr` | production | `kilo-app-changelog-pr` | `kilo-app-changelog-history.yml` | `workflow_dispatch` | `KILOCODE_MAINTAINER_APP_KEY` |
 | `ci-uts-migrate` | production | `uts-production-migrations` | `uts-production-migrations.yml` | `push`, `workflow_dispatch` | `UTS_MIGRATION_DB_PASSWORD` (local-only) |
 
 The stage job runs in one GitHub environment per Vercel environment and project, and each of those
@@ -1114,10 +1116,15 @@ Rules the loader enforces:
   (deploy-production.yml, deploy-staging.yml). A policy without it accepts any caller on a listed
   ref that calls a listed reusable workflow there, with a listed event and in the policy's
   environment. Neither format compares `workflow_sha` or `job_workflow_sha`.
-- `events` is an allowlist of `push`, `schedule`, `workflow_dispatch` and `workflow_run`. No event
-  that a fork author can start (`pull_request`, `pull_request_target`, `issues`, `issue_comment`,
-  `pull_request_review`, `discussion`, `merge_group` and the rest) can be listed. A policy that
-  lists `workflow_run` lists no other event, binds an `environment`, and does not grant
+- `events` is an allowlist of `push`, `schedule`, `workflow_dispatch`, `workflow_run` and
+  `issue_comment`. `issue_comment` is admitted for exactly one policy,
+  `ci-meta-janitor-approve`, and only when the whole policy equals
+  `CI_META_JANITOR_BUNDLE_EXCEPTION` in `src/policy/schema.ts` (one workload, repository and ids,
+  the `meta-janitor-approve` environment, `refs/heads/main`, one workflow file, one event, one
+  secret); every other policy that lists it fails to load, because anyone can comment on a public
+  pull request. No other event a fork author can start (`pull_request`, `pull_request_target`,
+  `issues`, `pull_request_review`, `discussion`, `merge_group` and the rest) can be listed. A policy
+  that lists `workflow_run` lists no other event, binds an `environment`, and does not grant
   `production`: GitHub gives a `workflow_run` job the default branch as its `ref` even when a fork's
   pull request started the upstream run, and STS cannot see that run. Three carve-outs: trigger-only
   policies (Q71, below), the deploy-only policies of `Q71_CLOUDFLARE_DEPLOY_CARVE_OUT` (Q71b,

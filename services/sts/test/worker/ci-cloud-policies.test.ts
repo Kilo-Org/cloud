@@ -193,6 +193,29 @@ const EXPECTED: Expected[] = [
     carveOut: false,
   },
   {
+    // The rewrite job's PR create, in its own environment so the bundle that runs
+    // the rewrite script never carries the App key.
+    workload: 'ci-kilo-app-changelog-pr',
+    stsEnvironment: 'production',
+    environment: 'kilo-app-changelog-pr',
+    workflow: 'kilo-app-changelog-history.yml',
+    events: ['workflow_dispatch'],
+    secrets: ['KILOCODE_MAINTAINER_APP_KEY'],
+    carveOut: false,
+  },
+  {
+    // The only policy that accepts `issue_comment`: the janitor approval opens a
+    // review with the App token, because the repository refuses a GITHUB_TOKEN
+    // approve and the janitor PR's author is kilo-code-bot.
+    workload: 'ci-meta-janitor-approve',
+    stsEnvironment: 'production',
+    environment: 'meta-janitor-approve',
+    workflow: 'meta-janitor-approve.yml',
+    events: ['issue_comment'],
+    secrets: ['KILOCODE_MAINTAINER_APP_KEY'],
+    carveOut: false,
+  },
+  {
     workload: 'ci-deploy-pages-dev',
     stsEnvironment: 'production',
     environment: 'deploy-pages-dev',
@@ -230,6 +253,8 @@ const GITHUB_ENVIRONMENTS = [
   'release-kilo-mcp',
   'release-expo-preflight',
   'release-catalog-notes',
+  'kilo-app-changelog-pr',
+  'meta-janitor-approve',
   'kilo-mcp-release',
   'cloud-agent-e2e',
   'cloud-agent-runtime-publication',

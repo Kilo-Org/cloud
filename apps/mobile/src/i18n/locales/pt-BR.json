@@ -5360,7 +5360,6 @@
     "inputDescription": "Verifica cada entrada com o Enkrypt AI, incluindo resultados de ferramentas. Quando o Enkrypt não está disponível, as solicitações são enviadas sem verificação em vez de rejeitadas.",
     "outputTitle": "Salvaguardas de saída",
     "outputDescription": "Verifica as respostas com o Enkrypt AI antes que os membros as recebam. Fica desativado a menos que você o ative.",
-    "outputUnavailable": "O Kilo não ativou a verificação de saída para esta organização, então as respostas não são verificadas e não há nada para configurar aqui. Entre em contato com {{supportEmail}} para solicitar.",
     "detectorsHint": "Bloquear rejeita uma solicitação sinalizada. A opção Somente registrar apenas registra a solicitação sem atrasá-la.",
     "detectorsHintOutput": "Bloquear faz uma resposta sinalizada falhar. A opção Somente registrar apenas registra a resposta sem atrasá-la.",
     "choiceLog": "Somente registrar",

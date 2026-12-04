@@ -52,12 +52,21 @@ export const JobWorkflowRefSchema = z
 /**
  * The events a GitHub policy may accept, an allowlist (kilocode CI design 3.1). Every event a fork
  * author can start (`pull_request`, `pull_request_target`, `issues`, `issue_comment`,
- * `pull_request_review`, `discussion`, `merge_group` and the rest) is in no list, so no policy can
- * accept it. `workflow_run` runs with the base repository's privileges after a run that a pull
- * request, even a fork's, may have started, and its token names the default branch whatever that
- * run was, so a policy that accepts it accepts nothing else and grants no production.
+ * `pull_request_review`, `discussion`, `merge_group` and the rest) is refused, with one pinned
+ * exception: `issue_comment` is listed by `ci-meta-janitor-approve` alone
+ * (`CI_META_JANITOR_BUNDLE_EXCEPTION`), which a comment from `kilo-code-bot[bot]` starts and which
+ * `githubProblems` admits only for that whole policy. `workflow_run` runs with the base
+ * repository's privileges after a run that a pull request, even a fork's, may have started, and its
+ * token names the default branch whatever that run was, so a policy that accepts it accepts nothing
+ * else and grants no production.
  */
-export const GITHUB_EVENTS = ['push', 'schedule', 'workflow_dispatch', 'workflow_run'] as const;
+export const GITHUB_EVENTS = [
+  'push',
+  'schedule',
+  'workflow_dispatch',
+  'workflow_run',
+  'issue_comment',
+] as const;
 const GithubEventListSchema = z.array(z.enum(GITHUB_EVENTS)).min(1).max(GITHUB_EVENTS.length);
 
 /** A production GitHub policy accepts only jobs that run on this ref (design 4.2). */
@@ -368,6 +377,52 @@ export const CI_VERCEL_DECISION_BUNDLE_EXCEPTION = [
     secrets: ['VERCEL_TOKEN_APP', 'VERCEL_TOKEN_AI_GATEWAY'],
   },
 ] as const;
+
+/**
+ * The one policy that accepts `issue_comment`: the meta-janitor approval, which a comment from
+ * `kilo-code-bot[bot]` starts. Anyone can comment on a public pull request, so the event is not a
+ * trigger-only event; the workflow itself refuses every comment that is not the bot's exact
+ * SHA-bound signal, and this entry pins the whole policy: one workload, one repository and its
+ * ids, one GitHub environment, one ref, one workflow file, one event and one secret, with no
+ * token, dynamic or environment grant. `githubProblems` refuses `issue_comment` for every other
+ * policy, so adding an event here never widens another one. The App key comes from `/shared`.
+ */
+export const CI_META_JANITOR_BUNDLE_EXCEPTION = [
+  {
+    workload: 'ci-meta-janitor-approve',
+    repository: 'Kilo-Org/cloud',
+    repositoryId: '1145038391',
+    repositoryOwnerId: '201822503',
+    environment: 'meta-janitor-approve',
+    refs: ['refs/heads/main'],
+    jobWorkflowRefs: ['Kilo-Org/cloud/.github/workflows/meta-janitor-approve.yml@refs/heads/main'],
+    events: ['issue_comment'],
+    environments: ['production'],
+    secrets: ['KILOCODE_MAINTAINER_APP_KEY'],
+  },
+] as const;
+
+/** True for the policy inside one `CI_META_JANITOR_BUNDLE_EXCEPTION` entry. */
+function usesMetaJanitorException(policy: Policy, identity: GithubIdentity): boolean {
+  return CI_META_JANITOR_BUNDLE_EXCEPTION.some(
+    exception =>
+      policy.workload === exception.workload &&
+      identity.repository === exception.repository &&
+      identity.repositoryId === exception.repositoryId &&
+      identity.repositoryOwnerId === exception.repositoryOwnerId &&
+      identity.environment === exception.environment &&
+      sameList(identity.refs, exception.refs) &&
+      sameList(identity.jobWorkflowRefs, exception.jobWorkflowRefs) &&
+      sameList(identity.events, exception.events) &&
+      identity.jobWorkflowEvents === undefined &&
+      sameList(policy.environments, exception.environments) &&
+      sameList(policy.secrets, exception.secrets) &&
+      policy.audiences.length === 0 &&
+      policy.scopes.length === 0 &&
+      policy.dynamic.length === 0 &&
+      Object.keys(policy.environmentGrants).length === 0
+  );
+}
 
 /** True for the policy inside one `CI_VERCEL_DECISION_BUNDLE_EXCEPTION` entry. */
 function usesVercelDecisionException(policy: Policy, identity: GithubIdentity): boolean {
@@ -1078,6 +1133,19 @@ function githubProblems(policy: Policy, identity: GithubIdentity): string[] {
     usesCiBundleCarveOut(policy, identity) ||
     usesKiloMcpReleaseBundleException(policy, identity) ||
     usesVercelDecisionException(policy, identity);
+  // `issue_comment` is startable by anyone who can comment on a public pull request, so only the
+  // pinned meta-janitor approval policy lists it; every other policy that lists it, in `events` or
+  // in a `jobWorkflowEvents` override, fails to load.
+  const listsIssueComment =
+    identity.events.includes('issue_comment') ||
+    Object.values(identity.jobWorkflowEvents ?? {}).some(events =>
+      events.includes('issue_comment')
+    );
+  if (listsIssueComment && !usesMetaJanitorException(policy, identity)) {
+    problems.push(
+      'a github-oidc policy accepts issue_comment only as the pinned meta-janitor approval policy'
+    );
+  }
   if (!carvedOut && identity.events.includes('workflow_run') && identity.events.length > 1) {
     problems.push('a github-oidc policy that accepts workflow_run accepts no other event');
   }

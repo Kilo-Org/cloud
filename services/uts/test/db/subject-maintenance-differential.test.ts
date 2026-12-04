@@ -6,6 +6,8 @@ import { TestDatabase } from './harness';
 
 const expired = '11111111-1111-4111-8111-111111111111';
 const live = '22222222-2222-4222-8222-222222222222';
+const feed = { kind: 'pat', id: 'item', revokedBefore: null, revokedAt: 10, expiresAt: 20 } as const;
+const storedFeed = { kind: 'pat', id: 'item', revoked_before: null, revoked_at: 10, expires_at: 20 };
 
 async function capture(arm: 'old' | 'new') {
   const db = await TestDatabase.create();
@@ -18,12 +20,19 @@ async function capture(arm: 'old' | 'new') {
       [expired]
     );
     if (arm === 'old') {
-      await owner.query(`SELECT uts.record_operation($1, 'revoke', 'fixture', 2, '[]')`, [live]);
+      await owner.query(`SELECT uts.record_operation($1, 'revoke', 'fixture', 2, $2::jsonb)`, [
+        live,
+        JSON.stringify([storedFeed]),
+      ]);
     } else {
       const store = new IdentityStore(login);
-      await store.transaction(tx => recordOperation(tx, live, 'revoke', 'fixture', 2, []));
-      await expect(store.drizzle(tx => repeatedOperation(tx, live, 'revoke', 'fixture'))).resolves.toEqual([]);
-      await expect(store.drizzle(tx => repeatedOperation(tx, live, 'revoke', 'other'))).rejects.toMatchObject({
+      await store.transaction(tx => recordOperation(tx, live, 'revoke', 'fixture', 2, [feed]));
+      await expect(
+        store.drizzle(tx => repeatedOperation(tx, live, 'revoke', 'fixture'))
+      ).resolves.toEqual([feed]);
+      await expect(
+        store.drizzle(tx => repeatedOperation(tx, live, 'revoke', 'other'))
+      ).rejects.toMatchObject({
         sqlState: '22023',
       });
     }
@@ -40,7 +49,7 @@ async function capture(arm: 'old' | 'new') {
     const blockedOperations = await login.query('DELETE FROM uts.subject_operations');
     const blockedMailboxes = await login.query('DELETE FROM uts.unconfirmed_mailbox_receipts');
     const operations = await owner.query(
-      'SELECT operation_id, source_version::text FROM uts.subject_operations'
+      'SELECT operation_id, source_version::text, feed_entries FROM uts.subject_operations'
     );
     const mailboxes = await owner.query(
       'SELECT operation_id, outcome FROM uts.unconfirmed_mailbox_receipts'
@@ -64,7 +73,7 @@ it('preserves both live receipt types while deleting the expired set', async () 
       { kind: 'unconfirmed_mailbox_receipts', deleted: 1 },
     ],
     blockedDeletes: [0, 0],
-    operations: [{ operation_id: live, source_version: '2' }],
+    operations: [{ operation_id: live, source_version: '2', feed_entries: [storedFeed] }],
     mailboxes: [{ operation_id: live, outcome: 'applied' }],
   });
   expect(await capture('old')).toEqual(base);

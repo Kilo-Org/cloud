@@ -1,6 +1,11 @@
 import { inArray, lt, lte, sql } from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
-import { guidedProviderAttempts, guidedSigninContinuations, subjectOperations, unconfirmedMailboxReceipts } from '../db/schema';
+import {
+  guidedProviderAttempts,
+  guidedSigninContinuations,
+  subjectOperations,
+  unconfirmedMailboxReceipts,
+} from '../db/schema';
 
 export async function maintainGuidedAttempts(tx: UtsDb) {
   const stale = tx.$with('stale').as(
@@ -45,16 +50,22 @@ export async function maintainSubjectOperationRows(tx: UtsDb) {
   const operations = await tx.delete(subjectOperations).where(
     inArray(
       subjectOperations.operationId,
-      tx.select({ operationId: subjectOperations.operationId }).from(subjectOperations)
-        .where(lt(subjectOperations.expiresAt, sql`now()`)).limit(5000)
+      tx
+        .select({ operationId: subjectOperations.operationId })
+        .from(subjectOperations)
+        .where(lt(subjectOperations.expiresAt, sql`now()`))
+        .limit(5000)
     )
   );
   const mailbox = await tx.delete(unconfirmedMailboxReceipts).where(
     inArray(
       unconfirmedMailboxReceipts.operationId,
-      tx.select({ operationId: unconfirmedMailboxReceipts.operationId }).from(unconfirmedMailboxReceipts)
+      tx
+        .select({ operationId: unconfirmedMailboxReceipts.operationId })
+        .from(unconfirmedMailboxReceipts)
         .where(lt(unconfirmedMailboxReceipts.expiresAt, sql`now()`))
-        .orderBy(unconfirmedMailboxReceipts.expiresAt).limit(5000)
+        .orderBy(unconfirmedMailboxReceipts.expiresAt)
+        .limit(5000)
     )
   );
   return [

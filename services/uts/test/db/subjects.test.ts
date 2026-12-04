@@ -2299,9 +2299,13 @@ describe('the user-created event', () => {
     await expect(subjects.ackAppEvents(rows.map(row => row.event_id))).rejects.toMatchObject({
       sqlState: '22023',
     });
-    expect(await sqlStateOf(() => app.query(
-      `DELETE FROM uts.app_account_events WHERE primary_email LIKE 'event-batch-%@example.test'`
-    ))).toBe('22023');
+    expect(
+      await sqlStateOf(() =>
+        app.query(
+          `DELETE FROM uts.app_account_events WHERE primary_email LIKE 'event-batch-%@example.test'`
+        )
+      )
+    ).toBe('22023');
     expect(await subjects.ackAppEvents(rows.slice(0, 100).map(row => row.event_id))).toBe(100);
     expect(await subjects.ackAppEvents([rows[100].event_id])).toBe(1);
   });

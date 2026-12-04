@@ -765,9 +765,14 @@ describe('table privileges', () => {
       ...['operation_id', 'operation', 'target', 'feed_entries', 'expires_at'].map(column =>
         app(`uts.subject_operations(${column})`, 'SELECT')
       ),
-      ...['operation_id', 'operation', 'target', 'source_version', 'feed_entries', 'expires_at'].map(column =>
-        app(`uts.subject_operations(${column})`, 'INSERT')
-      ),
+      ...[
+        'operation_id',
+        'operation',
+        'target',
+        'source_version',
+        'feed_entries',
+        'expires_at',
+      ].map(column => app(`uts.subject_operations(${column})`, 'INSERT')),
       ...['operation_id', 'expires_at'].map(column =>
         app(`uts.unconfirmed_mailbox_receipts(${column})`, 'SELECT')
       ),

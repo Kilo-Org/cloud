@@ -39,7 +39,10 @@ const READINESS_EXPIRED = Symbol('authority readiness expired');
 const BOUND_REPLACEMENT_LOST = Symbol('bound replacement no longer attested');
 
 function boundParameters(values: readonly unknown[]) {
-  return sql.join(values.map(value => sql.param(value)), sql`, `);
+  return sql.join(
+    values.map(value => sql.param(value)),
+    sql`, `
+  );
 }
 
 async function lockSubject(tx: UtsDb, subject: string) {
@@ -495,7 +498,6 @@ const SsoRowSchema = z.discriminatedUnion('outcome', [
   }),
 ]);
 
-
 /** The providers the bulk import statement admits without an additional-provider setting. */
 const BULK_BASE_PROVIDERS: Readonly<Record<string, true>> = {
   google: true,
@@ -522,7 +524,10 @@ export function identityStoreSubjects(
     return result;
   }
 
-  async function guardedRow<Row extends z.ZodType>(statement: SQL, schema: Row): Promise<z.output<Row>> {
+  async function guardedRow<Row extends z.ZodType>(
+    statement: SQL,
+    schema: Row
+  ): Promise<z.output<Row>> {
     return await store.transaction(async tx => {
       const { rows } = await tx.execute(statement);
       return schema.parse(rows[0]);
@@ -950,7 +955,9 @@ export function identityStoreSubjects(
         });
       }
       return await store.transaction(async tx => {
-        const deleted = await tx.delete(appAccountEvents).where(inArray(appAccountEvents.eventId, eventIds));
+        const deleted = await tx
+          .delete(appAccountEvents)
+          .where(inArray(appAccountEvents.eventId, eventIds));
         return deleted.rowCount ?? 0;
       });
     },

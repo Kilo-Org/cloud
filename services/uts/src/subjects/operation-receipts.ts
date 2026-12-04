@@ -12,7 +12,11 @@ export async function repeatedOperation(
   target: string
 ): Promise<FeedEntry[] | null> {
   const [row] = await tx
-    .select({ operation: subjectOperations.operation, target: subjectOperations.target, entries: subjectOperations.feedEntries })
+    .select({
+      operation: subjectOperations.operation,
+      target: subjectOperations.target,
+      entries: subjectOperations.feedEntries,
+    })
     .from(subjectOperations)
     .where(eq(subjectOperations.operationId, operationId));
   if (row === undefined) return null;
@@ -35,8 +39,15 @@ export async function recordOperation(
   sourceVersion: number,
   feedEntries: readonly FeedEntry[]
 ): Promise<void> {
+  const storedEntries = feedEntries.map(entry => ({
+    kind: entry.kind,
+    id: entry.id,
+    revoked_before: entry.revokedBefore,
+    revoked_at: entry.revokedAt,
+    expires_at: entry.expiresAt,
+  }));
   await tx.execute(sql`
     INSERT INTO ${subjectOperations} (operation_id, operation, target, source_version, feed_entries, expires_at)
-    VALUES (${operationId}, ${operation}, ${target}, ${sourceVersion}, ${JSON.stringify(feedEntries)}::jsonb, now() + interval '7 days')
+    VALUES (${operationId}, ${operation}, ${target}, ${sourceVersion}, ${JSON.stringify(storedEntries)}::jsonb, now() + interval '7 days')
   `);
 }

@@ -12,6 +12,7 @@ import {
   UTS_BOT_TOKEN_PATH,
   UTS_BITBUCKET_WORKSPACE_ACCESS_TOKEN_GRANT_REVOKE_PATH,
   UTS_CI_BOT_ACCOUNT_PATH,
+  UTS_INTERNAL_BOT_ACCOUNT_PATH,
   UTS_PAT_PROBE_PATH,
   UTS_ORGANIZATION_AUTHORITY_HOLD_PATH,
   UTS_RUNTIME_DELEGATION_PATHS,
@@ -94,7 +95,12 @@ import { deployedStsCallers } from './sts-callers';
 import { botTokenPolicies } from './bot-token/policy';
 import { type BotTokenDeps, handleBotTokenRequest } from './bot-token/route';
 import { botTokenAccess } from './bot-token/store';
-import { ensureCiBotAccount, handleCiBotAccount } from './bot-token/ci-account';
+import {
+  ensureCiBotAccount,
+  ensureInternalBotAccount,
+  handleCiBotAccount,
+  handleInternalBotAccount,
+} from './bot-token/ci-account';
 import { handleSandboxRequest, type SandboxRouteDeps, type SandboxRoutes } from './sandbox/routes';
 import { sandboxGrantAccess } from './sandbox/store';
 import { type RuntimeTokenDeps, handleRuntimeTokenRequest } from './session-ingest-runtime/route';
@@ -642,6 +648,17 @@ export async function handleRequest(
       mint.serviceTokens,
       binding.kind === 'ready'
         ? organizationId => ensureCiBotAccount(binding.connectionString, ctx, organizationId)
+        : null
+    );
+  }
+  if (pathname === UTS_INTERNAL_BOT_ACCOUNT_PATH) {
+    const binding = identityStoreBinding(env);
+    return await handleInternalBotAccount(
+      request,
+      env.UTS_INTERNAL_BOT_ENSURE_MODE,
+      mint.serviceTokens,
+      binding.kind === 'ready'
+        ? bot => ensureInternalBotAccount(binding.connectionString, ctx, config.environment, bot)
         : null
     );
   }

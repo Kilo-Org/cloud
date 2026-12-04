@@ -30,6 +30,7 @@
     "MANAGER_PROJECT_SLUG": "e2e-project",
     "MANAGER_ENVIRONMENT_SLUG": "staging",
     "MANAGER_IDENTITY_ID": "test-identity-id",
+    "MINTING_MANAGER_IDENTITY_ID": "",
     "DO_JURISDICTION": "none",
     "TOKEN_SIGNING_KIDS_REVOKED": "",
     "MIGRATION_PROXY_AUDIENCE": "",

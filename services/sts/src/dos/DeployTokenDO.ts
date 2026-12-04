@@ -278,7 +278,8 @@ class WindowCheckFailure extends Error {
 
 /**
  * One object per environment (design 6.1 job 3, 4.4): it mints Cloudflare account API tokens for
- * GitHub deploy jobs with the minting credential from `MINTING_FOLDER`, keeps one row per token
+ * GitHub deploy jobs with the minting credential from `MINTING_FOLDER`, read as its own `minting`
+ * manager identity (README "Cloudflare deploy tokens"), keeps one row per token
  * with its owner (never the token or the credential), enforces each workload's active and hourly
  * limits, deletes tokens on revoke and at expiry, and owns the `sts:<environment>:deploy-tokens`
  * audit stream. A token is returned only with its `deploy_token.minted` row committed; one STS
@@ -298,6 +299,7 @@ export class DeployTokenDO extends DurableObject<Env> {
   readonly #db: DeployTokenDatabase;
   readonly #audit: AuditLog;
   readonly #stream: string;
+  /** The `minting` identity's login, used for the `/ci/minting` read alone. */
   readonly #manager: InfisicalClient;
   /** Deletions in flight, by token id: concurrent ones (callers and the alarm) share one call. */
   readonly #deleting = new Map<string, Promise<DeployTokenDeletionResult>>();
@@ -321,7 +323,9 @@ export class DeployTokenDO extends DurableObject<Env> {
     this.#db = drizzle(ctx.storage, { schema });
     this.#audit = new AuditLog(ctx.storage, env.AUDIT_QUEUE);
     this.#stream = `sts:${config.environment}:deploy-tokens`;
-    this.#manager = new InfisicalClient(config.manager, () => signManagerAssertion(env, config));
+    this.#manager = new InfisicalClient(config.minting, () =>
+      signManagerAssertion(env, config, 'minting')
+    );
     void ctx.blockConcurrencyWhile(async () => {
       await migrate(this.#db, migrations);
       const hold = this.#db

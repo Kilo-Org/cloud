@@ -69,6 +69,13 @@ export const EnvVarsSchema = z.object({
   MANAGER_PROJECT_SLUG: z.union([z.literal(''), z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/)]),
   MANAGER_ENVIRONMENT_SLUG: z.string().min(1),
   MANAGER_IDENTITY_ID: z.string().min(1),
+  /**
+   * The identity the deploy-token object reads `/ci/minting` as, one per environment
+   * (`sts-minting-production`, `sts-minting-staging`). Empty: those reads log in as
+   * `MANAGER_IDENTITY_ID` with the refresher subject, the pre-split behavior (README
+   * "Cloudflare deploy tokens").
+   */
+  MINTING_MANAGER_IDENTITY_ID: z.union([z.literal(''), z.string().min(1)]),
   DO_JURISDICTION: z.enum(['eu', 'none']),
   TOKEN_SIGNING_KIDS_REVOKED: RevokedKidsSchema,
   /**
@@ -86,6 +93,13 @@ export const EnvVarsSchema = z.object({
     .regex(/^[A-Za-z0-9_-]{43}$/)
     .optional(),
 });
+
+/**
+ * The two manager identities STS logs in as: `refresher` for every folder read but `/ci/minting`,
+ * `minting` for the deploy-token object's `/ci/minting` read alone (README "Cloudflare deploy
+ * tokens").
+ */
+export type ManagerPrincipal = 'refresher' | 'minting';
 
 /** The claims Infisical JWT Auth checks on the login JWT; every value is exact (design 4.2). */
 export type ManagerLoginClaims = {
@@ -108,7 +122,10 @@ export type StsConfig = {
   environment: StsEnvironment;
   issuer: string;
   jurisdiction: 'eu' | 'none';
+  /** The refresher identity's login: every folder read but `/ci/minting`. */
   manager: ManagerConfig;
+  /** The deploy-token object's login: the `/ci/minting` read alone. */
+  minting: ManagerConfig;
   /** Token-signing key ids never used again and dropped from the key set (emergency removal). */
   revokedTokenKids: readonly string[];
   /** The audience `attestGithubRun` verifies with, or null when this environment attests none. */
@@ -137,6 +154,7 @@ export type Env = {
   MANAGER_PROJECT_SLUG: string;
   MANAGER_ENVIRONMENT_SLUG: string;
   MANAGER_IDENTITY_ID: string;
+  MINTING_MANAGER_IDENTITY_ID: string;
   DO_JURISDICTION: string;
   TOKEN_SIGNING_KIDS_REVOKED: string;
   MIGRATION_PROXY_AUDIENCE: string;
@@ -162,28 +180,43 @@ export type Env = {
 export const MANAGER_AUTH_PATH = '/manager-auth';
 export const MANAGER_JWKS_PATH = `${MANAGER_AUTH_PATH}/.well-known/jwks.json`;
 
+/** The manager config one identity logs in with; its subject names the principal that signs. */
+function managerConfig(
+  vars: z.infer<typeof EnvVarsSchema>,
+  identityId: string,
+  principal: ManagerPrincipal
+): ManagerConfig {
+  return {
+    baseUrl: vars.MANAGER_BASE_URL,
+    projectId: vars.MANAGER_PROJECT_ID,
+    projectSlug: vars.MANAGER_PROJECT_SLUG === '' ? null : vars.MANAGER_PROJECT_SLUG,
+    environmentSlug: vars.MANAGER_ENVIRONMENT_SLUG,
+    identityId,
+    login: {
+      issuer: `${vars.STS_ISSUER}${MANAGER_AUTH_PATH}`,
+      audience: `${vars.MANAGER_BASE_URL}/identities/${identityId}`,
+      subject: `sts:${vars.STS_ENVIRONMENT}:${principal}`,
+    },
+  };
+}
+
 /** Validates every plain configuration var. Called at the start of each entry. */
 export function readConfig(env: Env): StsConfig {
   const vars = EnvVarsSchema.parse(env);
   if (vars.MIGRATION_PROXY_AUDIENCE === vars.STS_ISSUER) {
     throw new Error('MIGRATION_PROXY_AUDIENCE must differ from STS_ISSUER');
   }
+  const manager = managerConfig(vars, vars.MANAGER_IDENTITY_ID, 'refresher');
   return {
     environment: vars.STS_ENVIRONMENT,
     issuer: vars.STS_ISSUER,
     jurisdiction: vars.DO_JURISDICTION,
-    manager: {
-      baseUrl: vars.MANAGER_BASE_URL,
-      projectId: vars.MANAGER_PROJECT_ID,
-      projectSlug: vars.MANAGER_PROJECT_SLUG === '' ? null : vars.MANAGER_PROJECT_SLUG,
-      environmentSlug: vars.MANAGER_ENVIRONMENT_SLUG,
-      identityId: vars.MANAGER_IDENTITY_ID,
-      login: {
-        issuer: `${vars.STS_ISSUER}${MANAGER_AUTH_PATH}`,
-        audience: `${vars.MANAGER_BASE_URL}/identities/${vars.MANAGER_IDENTITY_ID}`,
-        subject: `sts:${vars.STS_ENVIRONMENT}:refresher`,
-      },
-    },
+    manager,
+    // Empty: one identity and login subject for both reads, the pre-split behavior.
+    minting:
+      vars.MINTING_MANAGER_IDENTITY_ID === ''
+        ? manager
+        : managerConfig(vars, vars.MINTING_MANAGER_IDENTITY_ID, 'minting'),
     revokedTokenKids: vars.TOKEN_SIGNING_KIDS_REVOKED,
     migrationProxyAudience:
       vars.MIGRATION_PROXY_AUDIENCE === '' ? null : vars.MIGRATION_PROXY_AUDIENCE,

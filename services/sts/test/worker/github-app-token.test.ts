@@ -57,6 +57,7 @@ ${limits}
 
 const PLAIN_WORKFLOW = `${WORKFLOWS}/lint.yml@refs/heads/main`;
 const RUN_WORKFLOW = `${WORKFLOWS}/publish-run.yml@refs/heads/main`;
+const SPLIT_WORKFLOW = `${WORKFLOWS}/split.yml@refs/heads/main`;
 
 const authority: MintAuthority = {
   scopes: {},
@@ -66,6 +67,36 @@ const authority: MintAuthority = {
       'ci-app-token-run',
       '    maxPerHour: 3\n    maxPerRun: 2'
     ).replace(WORKFLOW, RUN_WORKFLOW),
+    // Two disjoint github-app-token entries: write on kilocode, metadata:read only on cloud.
+    'ci-app-token-split.yaml': `
+workload: ci-app-token-split
+environments: [staging]
+identity:
+  kind: github-oidc
+  repository: acme/maintainer
+  repositoryId: '900'
+  repositoryOwnerId: '902'
+  environment: production
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [${SPLIT_WORKFLOW}]
+  events: [push]
+secrets: []
+dynamic:
+  - grant: github-app-token
+    installation: kilo-maintainer
+    repositories: [Kilo-Org/kilocode]
+    permissions:
+      contents: write
+      metadata: read
+      pull_requests: write
+    maxPerHour: 6
+  - grant: github-app-token
+    installation: kilo-maintainer
+    repositories: [Kilo-Org/cloud]
+    permissions:
+      metadata: read
+    maxPerHour: 6
+`,
     // The same identity without the grant: a verified caller that holds nothing.
     'ci-app-token-none.yaml': `
 workload: ci-app-token-none
@@ -683,6 +714,56 @@ describe('mint', () => {
     const limited = await mint({ ...run, run_attempt: '4' });
     expect(limited.status).toBe(429);
     expect(limited.result).toMatchObject({ status: 'limited', reason: 'rate_limited' });
+  });
+
+  it('matches a multi-entry policy against one entry only and refuses cross-repo write or union', async () => {
+    const installed = fake();
+    const splitClaims = {
+      ...JOB_CLAIMS,
+      job_workflow_ref: SPLIT_WORKFLOW,
+      workflow_ref: SPLIT_WORKFLOW,
+      run_id: '8001',
+    };
+    // Entry 1: write on kilocode succeeds.
+    const kilo = await mint(
+      splitClaims,
+      JSON.stringify({ repositories: ['Kilo-Org/kilocode'], permissions: { contents: 'write' } })
+    );
+    expect(kilo.status).toBe(200);
+    issued(kilo.result);
+    // Entry 2: metadata:read on cloud succeeds.
+    const cloudRead = await mint(
+      splitClaims,
+      JSON.stringify({ repositories: ['Kilo-Org/cloud'], permissions: { metadata: 'read' } })
+    );
+    expect(cloudRead.status).toBe(200);
+    issued(cloudRead.result);
+    const callsBeforeDenials = installed.calls.length;
+
+    // Cross-repo write escalation (cloud contents:write) is refused before any GitHub call.
+    const cloudWrite = await mint(
+      splitClaims,
+      JSON.stringify({ repositories: ['Kilo-Org/cloud'], permissions: { contents: 'write' } })
+    );
+    expect(cloudWrite.status).toBe(403);
+    expect(cloudWrite.result).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+
+    // Unioning repositories across entries is refused.
+    const unionRepos = await mint(
+      splitClaims,
+      JSON.stringify({
+        repositories: ['Kilo-Org/kilocode', 'Kilo-Org/cloud'],
+        permissions: { metadata: 'read' },
+      })
+    );
+    expect(unionRepos.status).toBe(403);
+    expect(unionRepos.result).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+
+    // Omitting repositories on a multi-entry policy is refused.
+    const omittedRepos = await mint(splitClaims, '{}');
+    expect(omittedRepos.status).toBe(403);
+    expect(omittedRepos.result).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+    expect(installed.calls.length).toBe(callsBeforeDenials);
   });
 });
 

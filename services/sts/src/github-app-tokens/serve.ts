@@ -12,7 +12,7 @@ import { getGithubAppTokenStub } from '../dos/stubs';
 import type { Env, StsConfig } from '../env';
 import type { GithubRun } from '../identity/verify';
 import type { PolicyIndex } from '../policy/load';
-import { githubAppTokenGrant, type GithubAppTokenGrant } from '../policy/schema';
+import { githubAppTokenGrants, type GithubAppTokenGrant } from '../policy/schema';
 import { callWithDeadline } from '../rpc';
 
 /**
@@ -82,12 +82,40 @@ function narrowGrant(
 }
 
 /**
- * A GitHub App installation token for a verified GitHub job: the policy must list a
+ * Matches a request against one `github-app-token` entry of the policy. Never unions repositories
+ * or permissions across entries. When a policy lists more than one entry, the caller must name
+ * `repositories` explicitly so the request binds to one entry alone.
+ */
+function selectGrant(
+  grants: readonly GithubAppTokenGrant[],
+  request: { repositories?: string[]; permissions?: Record<string, GithubAppPermissionLevel> }
+): {
+  grant: GithubAppTokenGrant;
+  repositories: string[];
+  permissions: Record<string, GithubAppPermissionLevel>;
+} | null {
+  if (grants.length === 1) {
+    const only = grants[0];
+    if (only === undefined) return null;
+    const narrowed = narrowGrant(only, request);
+    return narrowed === null ? null : { grant: only, ...narrowed };
+  }
+  if (request.repositories === undefined) return null;
+  for (const grant of grants) {
+    const narrowed = narrowGrant(grant, request);
+    if (narrowed !== null) return { grant, ...narrowed };
+  }
+  return null;
+}
+
+/**
+ * A GitHub App installation token for a verified GitHub job: the policy must list at least one
  * `github-app-token` grant (default deny; the loader admits one only on a GitHub policy bound to
- * a protected environment on `main`). The caller may ask for a subset of the grant, never more.
- * Then one object hop, bounded by `GITHUB_APP_TOKEN_OBJECT_DEADLINE_MS` and never retried (a
- * creation may have made a token), which enforces the workload's limits, signs the App JWT, mints
- * the token and commits its audit row.
+ * a protected environment on `main`). The caller may ask for a subset of one grant entry, never
+ * more and never a union across entries. Then one object hop, bounded by
+ * `GITHUB_APP_TOKEN_OBJECT_DEADLINE_MS` and never retried (a creation may have made a token),
+ * which enforces the workload's limits, signs the App JWT, mints the token and commits its audit
+ * row.
  */
 export async function serveGithubAppToken(
   env: Env,
@@ -103,8 +131,8 @@ export async function serveGithubAppToken(
   const parsed = GithubAppTokenRequestSchema.safeParse(input.request);
   if (!parsed.success) return { status: 'invalid_request' };
   const policy = input.policies.get(config.environment, caller.workload);
-  const grant = policy === null ? undefined : githubAppTokenGrant(policy);
-  if (grant === undefined) {
+  const grants = policy === null ? [] : githubAppTokenGrants(policy);
+  if (grants.length === 0) {
     const reason = policy === null ? 'unknown_workload' : 'grant_not_allowed';
     recordGithubAppTokenDenial(env, config, caller, waitUntil, reason);
     return { status: 'denied', reason };
@@ -114,8 +142,8 @@ export async function serveGithubAppToken(
     recordGithubAppTokenDenial(env, config, caller, waitUntil, 'identity_rejected');
     return { status: 'denied', reason: 'identity_rejected' };
   }
-  const narrowed = narrowGrant(grant, parsed.data);
-  if (narrowed === null) {
+  const matched = selectGrant(grants, parsed.data);
+  if (matched === null) {
     recordGithubAppTokenDenial(env, config, caller, waitUntil, 'request_exceeds_grant');
     return { status: 'denied', reason: 'request_exceeds_grant' };
   }
@@ -132,9 +160,9 @@ export async function serveGithubAppToken(
       await getGithubAppTokenStub(env, config).mint({
         environment: config.environment,
         caller: auditCaller,
-        grant,
-        repositories: narrowed.repositories,
-        permissions: narrowed.permissions,
+        grant: matched.grant,
+        repositories: matched.repositories,
+        permissions: matched.permissions,
         requestedAt,
       }),
     GITHUB_APP_TOKEN_OBJECT_DEADLINE_MS

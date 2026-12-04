@@ -16,3 +16,11 @@ identity:
   jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/kilo-app-changelog-history.yml@refs/heads/main]
   events: [workflow_dispatch]
 secrets: [KILOCODE_MAINTAINER_APP_KEY]
+dynamic:
+  - grant: github-app-token
+    installation: kilo-maintainer
+    repositories: [Kilo-Org/cloud]
+    permissions:
+      contents: read
+      pull_requests: write
+    maxPerHour: 4

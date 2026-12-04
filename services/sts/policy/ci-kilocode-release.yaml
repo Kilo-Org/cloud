@@ -20,3 +20,14 @@ identity:
 secrets:
   - KILOCODE_AUR_KEY
   - KILOCODE_MAINTAINER_APP_KEY
+dynamic:
+  - grant: github-app-token
+    installation: kilo-maintainer
+    repositories:
+      - Kilo-Org/kilocode
+      - Kilo-Org/homebrew-tap
+    permissions:
+      contents: write
+      pull_requests: write
+    maxPerHour: 6
+    maxPerRun: 6
